@@ -2,9 +2,9 @@ import { fetch } from 'expo/fetch';
 import type { TFunction } from 'i18next';
 import { AssistantClient } from './AssistantClient';
 import type {
+    AccountUsageScope,
     AccountUsageSnapshot,
     ChatGptCredits,
-    ChatGptSubscriptionInfo,
     ChatGptUsageSection,
     ChatGptUsageWindow,
     DeepSeekBalanceItem,
@@ -69,23 +69,20 @@ function isChatGptCredits(value: unknown): value is ChatGptCredits {
         && nullableString(value.balance);
 }
 
-function isChatGptSubscription(value: unknown): value is ChatGptSubscriptionInfo {
-    return isRecord(value)
-        && nullableString(value.billingPeriod)
-        && nullableString(value.renewsAt)
-        && nullableString(value.expiresAt)
-        && nullableString(value.cancelsAt)
-        && typeof value.isDelinquent === 'boolean';
-}
-
 function isChatGptSection(value: unknown): value is ChatGptUsageSection {
     return isRecord(value)
-        && (value.status === 'ok' || value.status === 'unconfigured' || value.status === 'auth_expired' || value.status === 'error')
+        && (value.status === 'ok'
+            || value.status === 'unconfigured'
+            || value.status === 'auth_expired'
+            || value.status === 'rate_limited'
+            || value.status === 'error')
         && nullableString(value.planType)
         && Array.isArray(value.windows)
         && value.windows.every(isChatGptWindow)
         && (value.credits === null || isChatGptCredits(value.credits))
-        && (value.subscription === null || isChatGptSubscription(value.subscription))
+        && (value.retryAfterAt === undefined
+            || value.retryAfterAt === null
+            || (typeof value.retryAfterAt === 'number' && Number.isFinite(value.retryAfterAt)))
         && (value.errorCode === undefined || typeof value.errorCode === 'string');
 }
 
@@ -112,14 +109,14 @@ export function isAccountUsageSnapshot(data: unknown): data is AccountUsageSnaps
         && typeof data.activeModel === 'string'
         && typeof data.fetchedAt === 'number'
         && Number.isFinite(data.fetchedAt)
-        && isChatGptSection(data.chatgpt)
-        && isDeepSeekSection(data.deepseek);
+        && (data.chatgpt === null || isChatGptSection(data.chatgpt))
+        && (data.deepseek === null || isDeepSeekSection(data.deepseek));
 }
 
 export const accountUsageService = {
     async fetchUsage(
         connection: AccountUsageConnection,
-        options?: { forceRefresh?: boolean; signal?: AbortSignal },
+        options?: { forceRefresh?: boolean; scope?: AccountUsageScope; signal?: AbortSignal },
     ): Promise<AccountUsageSnapshot> {
         const httpUrl = AssistantClient.toHttpUrl(connection.serverUrl);
         const token = connection.serverToken.trim();
@@ -155,7 +152,10 @@ export const accountUsageService = {
         const timeoutId = setTimeout(timeoutHandler, REQUEST_TIMEOUT_MS);
 
         try {
-            const query = options?.forceRefresh ? '?refresh=1' : '';
+            const params: string[] = [];
+            if (options?.scope === 'active') params.push('scope=active');
+            if (options?.forceRefresh) params.push('refresh=1');
+            const query = params.length > 0 ? `?${params.join('&')}` : '';
             const base = parsedUrl.toString().replace(/\/+$/, '');
             return await Promise.race([
                 cancelledOrTimedOut,
@@ -258,7 +258,7 @@ export function selectMeRowHeadline(
     if (!snapshot) return undefined;
     const provider = activeProviderOverride || snapshot.activeProvider;
     if (provider === 'deepseek-official') {
-        if (snapshot.deepseek.status !== 'ok') return undefined;
+        if (!snapshot.deepseek || snapshot.deepseek.status !== 'ok') return undefined;
         if (snapshot.deepseek.isAvailable === false) {
             return t('accountUsage.insufficientBalance');
         }
@@ -266,6 +266,7 @@ export function selectMeRowHeadline(
         return primary ? formatCurrencyAmount(primary.currency, primary.totalBalance) : undefined;
     }
     if (provider === 'openai-codex') {
+        if (!snapshot.chatgpt) return undefined;
         if (snapshot.chatgpt.status === 'auth_expired') {
             return t('accountUsage.mePendingRefresh');
         }
@@ -286,17 +287,6 @@ export function formatWindowLabel(limitWindowSeconds: number, t: TFunction): str
     }
     const hours = Math.max(1, Math.round(limitWindowSeconds / 3600));
     return t('accountUsage.windowHours', { count: hours });
-}
-
-export function formatIsoDate(iso: string | null): string | null {
-    if (!iso) return null;
-    const ms = Date.parse(iso);
-    if (!Number.isFinite(ms)) return null;
-    const date = new Date(ms);
-    const year = date.getFullYear();
-    const month = String(date.getMonth() + 1).padStart(2, '0');
-    const day = String(date.getDate()).padStart(2, '0');
-    return `${year}-${month}-${day}`;
 }
 
 export function formatResetTime(timestampMs: number, language: string): string {

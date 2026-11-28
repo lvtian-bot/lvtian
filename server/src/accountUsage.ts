@@ -1,6 +1,8 @@
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { attributionHeaders } from '@deepseek-ai/dsh-llm';
 import yaml from 'yaml';
 import type { DshModelSelection } from './dshConfigManager.js';
 
@@ -18,20 +20,12 @@ export interface ChatGptCredits {
     balance: string | null;
 }
 
-export interface ChatGptSubscriptionInfo {
-    billingPeriod: string | null;
-    renewsAt: string | null;
-    expiresAt: string | null;
-    cancelsAt: string | null;
-    isDelinquent: boolean;
-}
-
 export interface ChatGptUsageSection {
-    status: 'ok' | 'unconfigured' | 'auth_expired' | 'error';
+    status: 'ok' | 'unconfigured' | 'auth_expired' | 'rate_limited' | 'error';
     planType: string | null;
     windows: ChatGptUsageWindow[];
     credits: ChatGptCredits | null;
-    subscription: ChatGptSubscriptionInfo | null;
+    retryAfterAt?: number | null;
     errorCode?: string;
 }
 
@@ -49,12 +43,14 @@ export interface DeepSeekUsageSection {
     errorCode?: string;
 }
 
+export type AccountUsageScope = 'all' | 'active';
+
 export interface AccountUsageSnapshot {
     activeProvider: string;
     activeModel: string;
     fetchedAt: number;
-    chatgpt: ChatGptUsageSection;
-    deepseek: DeepSeekUsageSection;
+    chatgpt: ChatGptUsageSection | null;
+    deepseek: DeepSeekUsageSection | null;
 }
 
 export interface AccountUsageOptions {
@@ -64,11 +60,17 @@ export interface AccountUsageOptions {
     chatgptBaseUrl?: string;
     fetchFn?: typeof fetch;
     now?: () => number;
-    cacheTtlMs?: number;
+    chatGptCacheTtlMs?: number;
+    chatGptMinRefreshIntervalMs?: number;
+    chatGptRateLimitCooldownMs?: number;
+    deepSeekCacheTtlMs?: number;
     requestTimeoutMs?: number;
 }
 
-const DEFAULT_CACHE_TTL_MS = 30_000;
+const DEFAULT_CHATGPT_CACHE_TTL_MS = 5 * 60_000;
+const DEFAULT_CHATGPT_MIN_REFRESH_INTERVAL_MS = 60_000;
+const DEFAULT_CHATGPT_RATE_LIMIT_COOLDOWN_MS = 30 * 60_000;
+const DEFAULT_DEEPSEEK_CACHE_TTL_MS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
 const DEFAULT_CHATGPT_BASE_URL = 'https://chatgpt.com';
@@ -82,6 +84,20 @@ function nonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
 }
 
+export function resolveDshHomeDir(dshProfileDir?: string): string {
+    const envHome = nonEmptyString(process.env.DSH_HOME);
+    if (envHome) return envHome;
+    if (dshProfileDir) {
+        const normalized = path.resolve(dshProfileDir);
+        const marker = path.join('.dsh', 'profiles', 'acp');
+        if (normalized.endsWith(marker)) {
+            const home = normalized.slice(0, -marker.length).replace(/[/\\]+$/, '') || '/';
+            return path.join(home, '.dsh');
+        }
+    }
+    return path.join(os.homedir(), '.dsh');
+}
+
 function normalizeDeepSeekBaseUrl(raw: string): string {
     const trimmed = raw.trim().replace(/\/+$/, '');
     return trimmed.endsWith('/v1') ? trimmed.slice(0, -3) : trimmed;
@@ -89,6 +105,17 @@ function normalizeDeepSeekBaseUrl(raw: string): string {
 
 function normalizeChatGptBaseUrl(raw: string): string {
     return raw.trim().replace(/\/+$/, '');
+}
+
+function resolveDshUserAgent(): string {
+    try {
+        const headers = attributionHeaders();
+        const ua = nonEmptyString(headers?.['user-agent']);
+        if (ua) return ua;
+    } catch {
+        // fallback below
+    }
+    return 'deepseek-harness';
 }
 
 function decodePlanTypeFromJwt(token: string): string | null {
@@ -157,21 +184,19 @@ function parseCredits(raw: unknown): ChatGptCredits | null {
     };
 }
 
-function parseSubscriptionInfo(raw: unknown, accountId: string | null): ChatGptSubscriptionInfo | null {
-    if (!isRecord(raw) || !isRecord(raw.accounts)) return null;
-    const accounts = raw.accounts;
-    const matched = (accountId && isRecord(accounts[accountId]) ? accounts[accountId] : undefined)
-        ?? (isRecord(accounts.default) ? accounts.default : undefined);
-    if (!matched || !isRecord(matched.entitlement)) return null;
-    const entitlement = matched.entitlement;
-    if (entitlement.has_active_subscription !== true) return null;
-    return {
-        billingPeriod: nonEmptyString(entitlement.billing_period),
-        renewsAt: nonEmptyString(entitlement.renews_at),
-        expiresAt: nonEmptyString(entitlement.expires_at),
-        cancelsAt: nonEmptyString(entitlement.cancels_at),
-        isDelinquent: entitlement.is_delinquent === true,
-    };
+function parseRetryAfterMs(headerValue: string | null, nowMs: number): number {
+    if (!headerValue) return 0;
+    const trimmed = headerValue.trim();
+    if (!trimmed) return 0;
+    const seconds = Number(trimmed);
+    if (Number.isFinite(seconds) && seconds >= 0) {
+        return Math.round(seconds * 1000);
+    }
+    const targetMs = Date.parse(trimmed);
+    if (Number.isFinite(targetMs)) {
+        return Math.max(0, targetMs - nowMs);
+    }
+    return 0;
 }
 
 function classifyFetchError(err: unknown, timedOut: boolean): string {
@@ -185,58 +210,252 @@ interface ParsedCredentialsFile {
     deepSeekKeyRef?: string;
 }
 
+interface CachedChatGptEntry {
+    tokenFingerprint: string;
+    fetchedAt: number;
+    section: ChatGptUsageSection;
+}
+
+interface CachedDeepSeekEntry {
+    fetchedAt: number;
+    section: DeepSeekUsageSection;
+}
+
 export class AccountUsageService {
     private readonly dshHomeDir: string;
     private readonly fetchFn: typeof fetch;
     private readonly now: () => number;
-    private readonly cacheTtlMs: number;
+    private readonly chatGptCacheTtlMs: number;
+    private readonly chatGptMinRefreshIntervalMs: number;
+    private readonly chatGptRateLimitCooldownMs: number;
+    private readonly deepSeekCacheTtlMs: number;
     private readonly requestTimeoutMs: number;
     private readonly chatgptBaseUrl: string;
-    private cachedSnapshot: AccountUsageSnapshot | null = null;
-    private inFlight: Promise<AccountUsageSnapshot> | null = null;
+    private readonly dshUserAgent: string;
+
+    private chatGptCache: CachedChatGptEntry | null = null;
+    private chatGptInFlight: { tokenFingerprint: string; promise: Promise<CachedChatGptEntry | ChatGptUsageSection> } | null = null;
+    private rejectedTokenFingerprint: string | null = null;
+    private chatGptCooldownUntil = 0;
+
+    private deepSeekCache: CachedDeepSeekEntry | null = null;
+    private deepSeekInFlight: Promise<DeepSeekUsageSection> | null = null;
 
     constructor(private readonly options: AccountUsageOptions = {}) {
-        this.dshHomeDir = options.dshHomeDir ?? (nonEmptyString(process.env.DSH_HOME) || path.join(os.homedir(), '.dsh'));
+        this.dshHomeDir = options.dshHomeDir ?? resolveDshHomeDir();
         this.fetchFn = options.fetchFn ?? globalThis.fetch;
         this.now = options.now ?? Date.now;
-        this.cacheTtlMs = options.cacheTtlMs ?? DEFAULT_CACHE_TTL_MS;
+        this.chatGptCacheTtlMs = options.chatGptCacheTtlMs ?? DEFAULT_CHATGPT_CACHE_TTL_MS;
+        this.chatGptMinRefreshIntervalMs =
+            options.chatGptMinRefreshIntervalMs ?? DEFAULT_CHATGPT_MIN_REFRESH_INTERVAL_MS;
+        this.chatGptRateLimitCooldownMs =
+            options.chatGptRateLimitCooldownMs ?? DEFAULT_CHATGPT_RATE_LIMIT_COOLDOWN_MS;
+        this.deepSeekCacheTtlMs = options.deepSeekCacheTtlMs ?? DEFAULT_DEEPSEEK_CACHE_TTL_MS;
         this.requestTimeoutMs = options.requestTimeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS;
         this.chatgptBaseUrl = normalizeChatGptBaseUrl(options.chatgptBaseUrl ?? DEFAULT_CHATGPT_BASE_URL);
+        this.dshUserAgent = resolveDshUserAgent();
     }
 
     public async getSnapshot(
         activeModel: DshModelSelection,
-        options?: { forceRefresh?: boolean },
+        options?: { forceRefresh?: boolean; scope?: AccountUsageScope },
     ): Promise<AccountUsageSnapshot> {
         const forceRefresh = options?.forceRefresh === true;
-        if (!forceRefresh && this.cachedSnapshot && this.now() - this.cachedSnapshot.fetchedAt < this.cacheTtlMs) {
+        const scope: AccountUsageScope = options?.scope ?? 'all';
+        const credentials = this.readCredentialsFile();
+        const deepSeekKey = this.resolveDeepSeekApiKey(credentials);
+
+        const needChatGpt = scope === 'all' || activeModel.provider === 'openai-codex';
+        const needDeepSeek = scope === 'all' || activeModel.provider === 'deepseek-official';
+
+        const [chatGptResult, deepSeekResult] = await Promise.all([
+            needChatGpt
+                ? this.resolveChatGpt(credentials.codexPayload, forceRefresh)
+                : Promise.resolve(this.peekChatGptCache(credentials.codexPayload)),
+            needDeepSeek
+                ? this.resolveDeepSeek(deepSeekKey, forceRefresh)
+                : Promise.resolve(this.peekDeepSeekCache()),
+        ]);
+
+        const timestamps: number[] = [];
+        if (chatGptResult) timestamps.push(chatGptResult.fetchedAt);
+        if (deepSeekResult) timestamps.push(deepSeekResult.fetchedAt);
+        const fetchedAt = timestamps.length > 0 ? Math.max(...timestamps) : this.now();
+
+        return {
+            activeProvider: activeModel.provider,
+            activeModel: activeModel.model,
+            fetchedAt,
+            chatgpt: chatGptResult ? chatGptResult.section : null,
+            deepseek: deepSeekResult ? deepSeekResult.section : null,
+        };
+    }
+
+    private peekChatGptCache(
+        codexPayload: Record<string, unknown> | undefined,
+    ): { section: ChatGptUsageSection; fetchedAt: number } | null {
+        if (!this.chatGptCache) return null;
+        const access = codexPayload ? nonEmptyString(codexPayload.access) : null;
+        if (!access) return null;
+        const fingerprint = createHash('sha256').update(access).digest('hex');
+        if (this.chatGptCache.tokenFingerprint !== fingerprint) return null;
+        if (this.now() - this.chatGptCache.fetchedAt >= this.chatGptCacheTtlMs) return null;
+        return { section: this.chatGptCache.section, fetchedAt: this.chatGptCache.fetchedAt };
+    }
+
+    private peekDeepSeekCache(): { section: DeepSeekUsageSection; fetchedAt: number } | null {
+        if (!this.deepSeekCache) return null;
+        if (this.now() - this.deepSeekCache.fetchedAt >= this.deepSeekCacheTtlMs) return null;
+        return { section: this.deepSeekCache.section, fetchedAt: this.deepSeekCache.fetchedAt };
+    }
+
+    private async resolveChatGpt(
+        codexPayload: Record<string, unknown> | undefined,
+        forceRefresh: boolean,
+    ): Promise<{ section: ChatGptUsageSection; fetchedAt: number }> {
+        const access = codexPayload ? nonEmptyString(codexPayload.access) : null;
+        if (!access) {
+            this.chatGptCache = null;
+            this.rejectedTokenFingerprint = null;
             return {
-                ...this.cachedSnapshot,
-                activeProvider: activeModel.provider,
-                activeModel: activeModel.model,
+                section: {
+                    status: 'unconfigured',
+                    planType: null,
+                    windows: [],
+                    credits: null,
+                },
+                fetchedAt: this.now(),
             };
         }
 
-        if (!this.inFlight) {
-            this.inFlight = this.fetchFreshSnapshot(activeModel)
-                .then((snapshot) => {
-                    const bothTransientError =
-                        snapshot.chatgpt.status === 'error' && snapshot.deepseek.status === 'error';
-                    if (!bothTransientError) {
-                        this.cachedSnapshot = snapshot;
-                    }
-                    return snapshot;
-                })
-                .finally(() => {
-                    this.inFlight = null;
-                });
+        const tokenFingerprint = createHash('sha256').update(access).digest('hex');
+        const jwtPlanType = decodePlanTypeFromJwt(access);
+
+        if (this.chatGptCache && this.chatGptCache.tokenFingerprint !== tokenFingerprint) {
+            this.chatGptCache = null;
+        }
+        if (this.rejectedTokenFingerprint && this.rejectedTokenFingerprint !== tokenFingerprint) {
+            this.rejectedTokenFingerprint = null;
         }
 
-        const snapshot = await this.inFlight;
+        const expires = codexPayload?.expires;
+        if (typeof expires === 'number' && Number.isFinite(expires) && this.now() >= expires) {
+            return {
+                section: {
+                    status: 'auth_expired',
+                    planType: jwtPlanType,
+                    windows: [],
+                    credits: null,
+                    errorCode: 'token_expired',
+                },
+                fetchedAt: this.now(),
+            };
+        }
+
+        if (this.rejectedTokenFingerprint === tokenFingerprint) {
+            return {
+                section: {
+                    status: 'auth_expired',
+                    planType: jwtPlanType,
+                    windows: [],
+                    credits: null,
+                    errorCode: 'auth_expired',
+                },
+                fetchedAt: this.now(),
+            };
+        }
+
+        const nowMs = this.now();
+        if (nowMs < this.chatGptCooldownUntil) {
+            return {
+                section: {
+                    status: 'rate_limited',
+                    planType: jwtPlanType,
+                    windows: [],
+                    credits: null,
+                    retryAfterAt: this.chatGptCooldownUntil,
+                    errorCode: 'rate_limited',
+                },
+                fetchedAt: nowMs,
+            };
+        }
+
+        if (this.chatGptCache) {
+            const ageMs = nowMs - this.chatGptCache.fetchedAt;
+            if ((!forceRefresh && ageMs < this.chatGptCacheTtlMs)
+                || (forceRefresh && ageMs < this.chatGptMinRefreshIntervalMs)) {
+                return { section: this.chatGptCache.section, fetchedAt: this.chatGptCache.fetchedAt };
+            }
+        }
+
+        const accountId = codexPayload ? nonEmptyString(codexPayload.accountId) : null;
+        if (!this.chatGptInFlight || this.chatGptInFlight.tokenFingerprint !== tokenFingerprint) {
+            const promise = this.fetchWhamUsage(access, accountId, jwtPlanType, tokenFingerprint)
+                .then((section) => {
+                    const completedAt = this.now();
+                    if (section.status === 'ok') {
+                        const entry: CachedChatGptEntry = {
+                            tokenFingerprint,
+                            fetchedAt: completedAt,
+                            section,
+                        };
+                        this.chatGptCache = entry;
+                        return entry;
+                    }
+                    return section;
+                })
+                .finally(() => {
+                    if (this.chatGptInFlight?.promise === promise) {
+                        this.chatGptInFlight = null;
+                    }
+                });
+            this.chatGptInFlight = { tokenFingerprint, promise };
+        }
+
+        const outcome = await this.chatGptInFlight.promise;
+        if ('tokenFingerprint' in outcome) {
+            return { section: outcome.section, fetchedAt: outcome.fetchedAt };
+        }
+        return { section: outcome, fetchedAt: this.now() };
+    }
+
+    private async resolveDeepSeek(
+        apiKey: string | undefined,
+        forceRefresh: boolean,
+    ): Promise<{ section: DeepSeekUsageSection; fetchedAt: number }> {
+        if (!apiKey) {
+            this.deepSeekCache = null;
+            return {
+                section: { status: 'unconfigured', isAvailable: null, balances: [] },
+                fetchedAt: this.now(),
+            };
+        }
+
+        const nowMs = this.now();
+        if (!forceRefresh && this.deepSeekCache && nowMs - this.deepSeekCache.fetchedAt < this.deepSeekCacheTtlMs) {
+            return { section: this.deepSeekCache.section, fetchedAt: this.deepSeekCache.fetchedAt };
+        }
+
+        if (!this.deepSeekInFlight) {
+            const promise = this.fetchDeepSeekSection(apiKey)
+                .then((section) => {
+                    if (section.status !== 'error') {
+                        this.deepSeekCache = { fetchedAt: this.now(), section };
+                    }
+                    return section;
+                })
+                .finally(() => {
+                    if (this.deepSeekInFlight === promise) {
+                        this.deepSeekInFlight = null;
+                    }
+                });
+            this.deepSeekInFlight = promise;
+        }
+
+        const section = await this.deepSeekInFlight;
         return {
-            ...snapshot,
-            activeProvider: activeModel.provider,
-            activeModel: activeModel.model,
+            section,
+            fetchedAt: this.deepSeekCache && section.status !== 'error' ? this.deepSeekCache.fetchedAt : this.now(),
         };
     }
 
@@ -280,28 +499,45 @@ export class AccountUsageService {
         return nonEmptyString(process.env.DEEPSEEK_API_KEY) ?? credentials.deepSeekKeyRef;
     }
 
-    private async fetchWithTimeout(
+    private async fetchTextWithTimeout(
         url: string,
         headers: Record<string, string>,
-    ): Promise<{ response: Response } | { errorCode: string }> {
+    ): Promise<{ status: number; ok: boolean; headers: Headers; text: string } | { errorCode: string }> {
         const controller = new AbortController();
         let timedOut = false;
+        let rejectOnAbort!: (err: Error) => void;
+        const abortPromise = new Promise<never>((_resolve, reject) => {
+            rejectOnAbort = reject;
+        });
+        abortPromise.catch(() => undefined);
+
         const timer = setTimeout(() => {
             timedOut = true;
             controller.abort();
+            rejectOnAbort(new Error('timeout'));
         }, this.requestTimeoutMs);
         timer.unref?.();
+
         try {
-            const response = await this.fetchFn(url, {
-                method: 'GET',
-                headers,
-                redirect: 'error',
-                signal: controller.signal,
-            });
+            const response = await Promise.race([
+                this.fetchFn(url, {
+                    method: 'GET',
+                    headers,
+                    redirect: 'error',
+                    signal: controller.signal,
+                }),
+                abortPromise,
+            ]);
             if (response.redirected) {
                 return { errorCode: 'upstream_error' };
             }
-            return { response };
+            const text = await Promise.race([response.text(), abortPromise]);
+            return {
+                status: response.status,
+                ok: response.ok,
+                headers: response.headers,
+                text,
+            };
         } catch (err: unknown) {
             return { errorCode: classifyFetchError(err, timedOut) };
         } finally {
@@ -309,47 +545,25 @@ export class AccountUsageService {
         }
     }
 
-    private async fetchFreshSnapshot(activeModel: DshModelSelection): Promise<AccountUsageSnapshot> {
-        const credentials = this.readCredentialsFile();
-        const deepSeekKey = this.resolveDeepSeekApiKey(credentials);
-
-        const [chatgpt, deepseek] = await Promise.all([
-            this.fetchChatGptSection(credentials.codexPayload),
-            this.fetchDeepSeekSection(deepSeekKey),
-        ]);
-
-        return {
-            activeProvider: activeModel.provider,
-            activeModel: activeModel.model,
-            fetchedAt: this.now(),
-            chatgpt,
-            deepseek,
-        };
-    }
-
-    private async fetchDeepSeekSection(apiKey: string | undefined): Promise<DeepSeekUsageSection> {
-        if (!apiKey) {
-            return { status: 'unconfigured', isAvailable: null, balances: [] };
-        }
+    private async fetchDeepSeekSection(apiKey: string): Promise<DeepSeekUsageSection> {
         const rawBase = this.options.getDeepSeekBaseUrl?.() ?? process.env.DEEPSEEK_BASE_URL ?? DEFAULT_DEEPSEEK_BASE_URL;
         const baseUrl = normalizeDeepSeekBaseUrl(rawBase || DEFAULT_DEEPSEEK_BASE_URL);
-        const result = await this.fetchWithTimeout(`${baseUrl}/user/balance`, {
+        const result = await this.fetchTextWithTimeout(`${baseUrl}/user/balance`, {
             Authorization: `Bearer ${apiKey}`,
             Accept: 'application/json',
         });
         if ('errorCode' in result) {
             return { status: 'error', isAvailable: null, balances: [], errorCode: result.errorCode };
         }
-        const { response } = result;
-        if (response.status === 401 || response.status === 403) {
+        if (result.status === 401 || result.status === 403) {
             return { status: 'auth_invalid', isAvailable: null, balances: [], errorCode: 'auth_invalid' };
         }
-        if (!response.ok) {
+        if (!result.ok) {
             return { status: 'error', isAvailable: null, balances: [], errorCode: 'upstream_error' };
         }
         let body: unknown;
         try {
-            body = await response.json();
+            body = JSON.parse(result.text);
         } catch {
             return { status: 'error', isAvailable: null, balances: [], errorCode: 'invalid_response' };
         }
@@ -384,107 +598,80 @@ export class AccountUsageService {
         };
     }
 
-    private async fetchChatGptSection(
-        codexPayload: Record<string, unknown> | undefined,
+    private async fetchWhamUsage(
+        access: string,
+        accountId: string | null,
+        jwtPlanType: string | null,
+        tokenFingerprint: string,
     ): Promise<ChatGptUsageSection> {
-        const access = codexPayload ? nonEmptyString(codexPayload.access) : null;
-        if (!access) {
-            return {
-                status: 'unconfigured',
-                planType: null,
-                windows: [],
-                credits: null,
-                subscription: null,
-            };
-        }
-
-        const jwtPlanType = decodePlanTypeFromJwt(access);
-        const expires = codexPayload?.expires;
-        if (typeof expires === 'number' && Number.isFinite(expires) && this.now() >= expires) {
-            return {
-                status: 'auth_expired',
-                planType: jwtPlanType,
-                windows: [],
-                credits: null,
-                subscription: null,
-                errorCode: 'token_expired',
-            };
-        }
-
-        const accountId = codexPayload ? nonEmptyString(codexPayload.accountId) : null;
         const headers: Record<string, string> = {
             Authorization: `Bearer ${access}`,
             Accept: 'application/json',
-            'User-Agent': 'CodexBar',
+            'User-Agent': this.dshUserAgent,
+            originator: 'pi',
         };
         if (accountId) {
             headers['ChatGPT-Account-Id'] = accountId;
         }
 
-        const [usageOutcome, subscription] = await Promise.all([
-            this.fetchWhamUsage(headers, jwtPlanType),
-            this.fetchSubscriptionInfo(headers, accountId),
-        ]);
-
-        if (usageOutcome.status !== 'ok') {
-            return usageOutcome;
-        }
-
-        return {
-            ...usageOutcome,
-            subscription,
-        };
-    }
-
-    private async fetchWhamUsage(
-        headers: Record<string, string>,
-        jwtPlanType: string | null,
-    ): Promise<ChatGptUsageSection> {
-        const result = await this.fetchWithTimeout(`${this.chatgptBaseUrl}/backend-api/wham/usage`, headers);
+        const result = await this.fetchTextWithTimeout(`${this.chatgptBaseUrl}/backend-api/wham/usage`, headers);
         if ('errorCode' in result) {
             return {
                 status: 'error',
                 planType: jwtPlanType,
                 windows: [],
                 credits: null,
-                subscription: null,
                 errorCode: result.errorCode,
             };
         }
 
-        const { response } = result;
-        if (response.status === 401) {
+        if (result.status === 401) {
+            this.rejectedTokenFingerprint = tokenFingerprint;
+            this.chatGptCache = null;
             return {
                 status: 'auth_expired',
                 planType: jwtPlanType,
                 windows: [],
                 credits: null,
-                subscription: null,
                 errorCode: 'auth_expired',
             };
         }
-        if (!response.ok) {
+
+        if (result.status === 403 || result.status === 429) {
+            const nowMs = this.now();
+            const retryAfterMs = parseRetryAfterMs(result.headers.get('retry-after'), nowMs);
+            const cooldownMs = Math.max(this.chatGptRateLimitCooldownMs, retryAfterMs);
+            this.chatGptCooldownUntil = Math.max(this.chatGptCooldownUntil, nowMs + cooldownMs);
+            this.chatGptCache = null;
+            return {
+                status: 'rate_limited',
+                planType: jwtPlanType,
+                windows: [],
+                credits: null,
+                retryAfterAt: this.chatGptCooldownUntil,
+                errorCode: 'rate_limited',
+            };
+        }
+
+        if (!result.ok) {
             return {
                 status: 'error',
                 planType: jwtPlanType,
                 windows: [],
                 credits: null,
-                subscription: null,
                 errorCode: 'upstream_error',
             };
         }
 
         let body: unknown;
         try {
-            const text = await response.text();
-            body = JSON.parse(text);
+            body = JSON.parse(result.text);
         } catch {
             return {
                 status: 'error',
                 planType: jwtPlanType,
                 windows: [],
                 credits: null,
-                subscription: null,
                 errorCode: 'upstream_error',
             };
         }
@@ -495,7 +682,6 @@ export class AccountUsageService {
                 planType: jwtPlanType,
                 windows: [],
                 credits: null,
-                subscription: null,
                 errorCode: 'invalid_response',
             };
         }
@@ -515,26 +701,6 @@ export class AccountUsageService {
             planType,
             windows,
             credits: parseCredits(body.credits),
-            subscription: null,
         };
-    }
-
-    private async fetchSubscriptionInfo(
-        headers: Record<string, string>,
-        accountId: string | null,
-    ): Promise<ChatGptSubscriptionInfo | null> {
-        const result = await this.fetchWithTimeout(
-            `${this.chatgptBaseUrl}/backend-api/accounts/check/v4-2023-04-27`,
-            headers,
-        );
-        if ('errorCode' in result) return null;
-        const { response } = result;
-        if (!response.ok) return null;
-        try {
-            const body: unknown = await response.json();
-            return parseSubscriptionInfo(body, accountId);
-        } catch {
-            return null;
-        }
     }
 }

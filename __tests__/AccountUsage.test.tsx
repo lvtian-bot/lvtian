@@ -56,13 +56,6 @@ function makeSnapshot(overrides: Partial<AccountUsageSnapshot> = {}): AccountUsa
                 },
             ],
             credits: null,
-            subscription: {
-                billingPeriod: 'monthly',
-                renewsAt: '2026-12-01T08:38:47+00:00',
-                expiresAt: '2026-12-02T09:38:47+00:00',
-                cancelsAt: null,
-                isDelinquent: false,
-            },
         },
         deepseek: {
             status: 'ok',
@@ -94,7 +87,7 @@ describe('AccountUsageService 与纯格式化函数', () => {
         mockFetch.mockReset();
     });
 
-    it('fetchUsage 正确发送 Bearer 鉴权、redirect:error、?refresh=1 与处理 404/非法载荷/超时', async () => {
+    it('fetchUsage 正确发送 Bearer 鉴权、redirect:error、?scope=active、?refresh=1 与处理错误', async () => {
         const snapshot = makeSnapshot();
         mockFetchResponse(snapshot);
 
@@ -108,9 +101,15 @@ describe('AccountUsageService 与纯格式化函数', () => {
             }),
         );
 
-        await accountUsageService.fetchUsage(connection, { forceRefresh: true });
+        await accountUsageService.fetchUsage(connection, { scope: 'active' });
         expect(mockFetch).toHaveBeenLastCalledWith(
-            'https://agent.example.com/api/account-usage?refresh=1',
+            'https://agent.example.com/api/account-usage?scope=active',
+            expect.objectContaining({ method: 'GET', redirect: 'error' }),
+        );
+
+        await accountUsageService.fetchUsage(connection, { scope: 'active', forceRefresh: true });
+        expect(mockFetch).toHaveBeenLastCalledWith(
+            'https://agent.example.com/api/account-usage?scope=active&refresh=1',
             expect.objectContaining({ method: 'GET', redirect: 'error' }),
         );
 
@@ -139,7 +138,7 @@ describe('AccountUsageService 与纯格式化函数', () => {
         }
     });
 
-    it('格式化套餐名称、主币种、窗口选择与「我」页行尾摘要', async () => {
+    it('格式化套餐名称、主币种、窗口选择与「我」页行尾摘要（含 null 与熔断态）', async () => {
         await i18n.changeLanguage('zh');
         const t = i18n.t.bind(i18n);
 
@@ -153,7 +152,6 @@ describe('AccountUsageService 与纯格式化函数', () => {
             { currency: 'CNY', totalBalance: '29.73', grantedBalance: '0.00', toppedUpBalance: '29.73' },
         ])?.currency).toBe('CNY');
 
-        // Plus 双窗口优先挑 7 天周窗口
         const plusSnapshot = makeSnapshot({
             chatgpt: {
                 status: 'ok',
@@ -163,13 +161,11 @@ describe('AccountUsageService 与纯格式化函数', () => {
                     { limitWindowSeconds: 604800, usedPercent: 40, remainingPercent: 60, resetAt: null, resetAfterSeconds: 86400 },
                 ],
                 credits: null,
-                subscription: null,
             },
         });
-        expect(pickWeeklyWindow(plusSnapshot.chatgpt.windows)?.isWeekly).toBe(true);
+        expect(pickWeeklyWindow(plusSnapshot.chatgpt!.windows)?.isWeekly).toBe(true);
         expect(selectMeRowHeadline(plusSnapshot, 'openai-codex', t)).toBe('周剩余 60%');
 
-        // 仅有短窗口时降级显示 剩余 X%
         const shortOnlySnapshot = makeSnapshot({
             chatgpt: {
                 status: 'ok',
@@ -178,23 +174,28 @@ describe('AccountUsageService 与纯格式化函数', () => {
                     { limitWindowSeconds: 18000, usedPercent: 25, remainingPercent: 75, resetAt: null, resetAfterSeconds: 3600 },
                 ],
                 credits: null,
-                subscription: null,
             },
         });
         expect(selectMeRowHeadline(shortOnlySnapshot, 'openai-codex', t)).toBe('剩余 75%');
 
-        // DeepSeek 正常余额与余额不足
         expect(selectMeRowHeadline(plusSnapshot, 'deepseek-official', t)).toBe('¥29.73');
         const depleted = makeSnapshot({
             deepseek: { status: 'ok', isAvailable: false, balances: [] },
         });
         expect(selectMeRowHeadline(depleted, 'deepseek-official', t)).toBe('余额不足');
 
-        // ChatGPT 待刷新
         const expired = makeSnapshot({
-            chatgpt: { status: 'auth_expired', planType: 'prolite', windows: [], credits: null, subscription: null },
+            chatgpt: { status: 'auth_expired', planType: 'prolite', windows: [], credits: null },
         });
         expect(selectMeRowHeadline(expired, 'openai-codex', t)).toBe('待刷新');
+
+        const rateLimited = makeSnapshot({
+            chatgpt: { status: 'rate_limited', planType: 'prolite', windows: [], credits: null, retryAfterAt: 1_800_000_000_000 },
+        });
+        expect(selectMeRowHeadline(rateLimited, 'openai-codex', t)).toBeUndefined();
+
+        const partial = makeSnapshot({ chatgpt: null });
+        expect(selectMeRowHeadline(partial, 'openai-codex', t)).toBeUndefined();
     });
 });
 
@@ -254,12 +255,10 @@ describe('AccountUsageScreen 页面渲染与交互', () => {
         expect(texts).toContain('充值 ¥29.73 · 赠送 ¥0.00');
         expect(texts.some(line => line.startsWith('上次更新 '))).toBe(true);
 
-        // 严禁包含下拉刷新 RefreshControl
         expect(renderer!.root.findAllByType(RefreshControl)).toHaveLength(0);
         const scrollView = renderer!.root.findByType(ScrollView);
         expect(scrollView.props.refreshControl).toBeUndefined();
 
-        // 从 navigation.setOptions 提取最新 headerRight 并点击触发强制刷新
         const lastOptions = mockSetOptions.mock.calls[mockSetOptions.mock.calls.length - 1][0] as {
             headerRight: () => React.ReactElement;
         };
@@ -287,7 +286,7 @@ describe('AccountUsageScreen 页面渲染与交互', () => {
         });
     });
 
-    it('未连接、加载中与独立异常状态提示正确', async () => {
+    it('未连接、加载中、保护熔断态与独立异常提示正确', async () => {
         await act(async () => {
             useAssistantStore.setState({ connectionState: 'disconnected' });
             renderer = ReactTestRenderer.create(<AccountUsageScreen />);
@@ -295,7 +294,6 @@ describe('AccountUsageScreen 页面渲染与交互', () => {
         expect(getTexts()).toContain('请先连接服务端后查看');
         expect(mockFetch).not.toHaveBeenCalled();
 
-        // 恢复连接并模拟首次加载中
         let resolveFirst!: (value: Awaited<ReturnType<typeof fetch>>) => void;
         mockFetch.mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }));
         await act(async () => {
@@ -304,7 +302,6 @@ describe('AccountUsageScreen 页面渲染与交互', () => {
         expect(renderer!.root.findAllByType(ActivityIndicator).length).toBeGreaterThan(0);
         expect(getTexts()).toContain('读取中…');
 
-        // 返回双方独立错误/降级态
         await act(async () => {
             resolveFirst({
                 ok: true,
@@ -312,11 +309,11 @@ describe('AccountUsageScreen 页面渲染与交互', () => {
                 redirected: false,
                 json: async () => makeSnapshot({
                     chatgpt: {
-                        status: 'auth_expired',
+                        status: 'rate_limited',
                         planType: 'prolite',
                         windows: [],
                         credits: null,
-                        subscription: null,
+                        retryAfterAt: 1_800_000_000_000,
                     },
                     deepseek: {
                         status: 'unconfigured',
@@ -329,9 +326,10 @@ describe('AccountUsageScreen 页面渲染与交互', () => {
         await act(async () => {
             await new Promise(resolve => setTimeout(resolve, 0));
         });
+
         const stateTexts = getTexts();
-        expect(stateTexts).toContain('待刷新');
-        expect(stateTexts).toContain('登录凭据待刷新，发起一次 GPT 对话后可自动更新');
+        expect(stateTexts).toContain('已暂停');
+        expect(stateTexts).toContain('查询受限，已暂停请求以保护账号，请稍后再试');
         expect(stateTexts).toContain('未配置 DeepSeek API 密钥');
     });
 });

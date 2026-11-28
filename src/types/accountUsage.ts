@@ -12,20 +12,12 @@ export interface ChatGptCredits {
     balance: string | null;
 }
 
-export interface ChatGptSubscriptionInfo {
-    billingPeriod: string | null;
-    renewsAt: string | null;
-    expiresAt: string | null;
-    cancelsAt: string | null;
-    isDelinquent: boolean;
-}
-
 export interface ChatGptUsageSection {
-    status: 'ok' | 'unconfigured' | 'auth_expired' | 'error';
+    status: 'ok' | 'unconfigured' | 'auth_expired' | 'rate_limited' | 'error';
     planType: string | null;
     windows: ChatGptUsageWindow[];
     credits: ChatGptCredits | null;
-    subscription: ChatGptSubscriptionInfo | null;
+    retryAfterAt?: number | null;
     errorCode?: string;
 }
 
@@ -43,10 +35,19 @@ export interface DeepSeekUsageSection {
     errorCode?: string;
 }
 
+export type AccountUsageScope = 'all' | 'active';
+
 export interface AccountUsageSnapshot {
     activeProvider: string;
     activeModel: string;
     fetchedAt: number;
-    chatgpt: ChatGptUsageSection;
-    deepseek: DeepSeekUsageSection;
+    chatgpt: ChatGptUsageSection | null;
+    deepseek: DeepSeekUsageSection | null;
+}
+
+let lastChangeStamp = 0;
+
+export function nextAccountUsageStamp(): number {
+    lastChangeStamp = Math.max(Date.now(), lastChangeStamp + 1);
+    return lastChangeStamp;
 }

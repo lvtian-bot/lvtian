@@ -26,9 +26,19 @@ export const MeScreen = () => {
     const navigation = useNavigation<SettingsScreenNavigationProp>();
 
     const { userAvatar, setUserAvatar } = useSettingsStore();
-    const { serverUrl, serverToken, connectionState, agentModelSelection } = useAssistantStore();
-    const { serverIdentity: usageIdentity, snapshot: usageSnapshot, errorCode: usageErrorCode } =
-        useAccountUsageStore();
+    const {
+        serverUrl,
+        serverToken,
+        connectionState,
+        agentModelSelection,
+        agentModelSelectionUpdatedAt,
+    } = useAssistantStore();
+    const {
+        serverIdentity: usageIdentity,
+        snapshot: usageSnapshot,
+        snapshotReceivedAt: usageReceivedAt,
+        errorCode: usageErrorCode,
+    } = useAccountUsageStore();
 
     const isConnected = connectionState === 'connected';
 
@@ -37,7 +47,7 @@ export const MeScreen = () => {
             if (isConnected && serverUrl && serverToken) {
                 useAccountUsageStore
                     .getState()
-                    .refresh({ serverUrl, serverToken }, { forceRefresh: false })
+                    .refresh({ serverUrl, serverToken }, { forceRefresh: false, scope: 'active' })
                     .catch(() => undefined);
             }
         }, [isConnected, serverToken, serverUrl]),
@@ -49,9 +59,13 @@ export const MeScreen = () => {
         expectedUsageIdentity && usageIdentity === expectedUsageIdentity && !usageErrorCode
             ? usageSnapshot
             : null;
+    const activeProviderOverride =
+        agentModelSelection && agentModelSelectionUpdatedAt > usageReceivedAt
+            ? agentModelSelection.provider
+            : null;
     const usageHeadline = selectMeRowHeadline(
         matchedUsageSnapshot,
-        agentModelSelection?.provider ?? null,
+        activeProviderOverride,
         t,
     );
 

@@ -1,5 +1,5 @@
 import type http from 'node:http';
-import type { AccountUsageService } from './accountUsage.js';
+import type { AccountUsageScope, AccountUsageService } from './accountUsage.js';
 import type { DshModelSelection } from './dshConfigManager.js';
 
 function json(res: http.ServerResponse, status: number, value: unknown): void {
@@ -19,10 +19,21 @@ export async function handleAccountUsageHttp(
         return;
     }
 
+    const scopeParam = url.searchParams.get('scope');
+    let scope: AccountUsageScope;
+    if (scopeParam === null || scopeParam === 'all') {
+        scope = 'all';
+    } else if (scopeParam === 'active') {
+        scope = 'active';
+    } else {
+        json(res, 400, { code: 'invalid_input' });
+        return;
+    }
+
     try {
         const refreshParam = url.searchParams.get('refresh');
         const forceRefresh = refreshParam === '1' || refreshParam === 'true';
-        const snapshot = await accountUsage.getSnapshot(getActiveModel(), { forceRefresh });
+        const snapshot = await accountUsage.getSnapshot(getActiveModel(), { forceRefresh, scope });
         json(res, 200, snapshot);
     } catch {
         json(res, 503, { code: 'account_usage_unavailable' });

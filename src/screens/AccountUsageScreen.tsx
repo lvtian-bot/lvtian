@@ -21,14 +21,13 @@ import {
 import {
     formatClockTime,
     formatCurrencyAmount,
-    formatIsoDate,
     formatPlanName,
     formatResetTime,
     formatWindowLabel,
 } from '../services/AccountUsageService';
 import { accountUsageIdentity, useAccountUsageStore } from '../store/useAccountUsageStore';
 import { useAssistantStore } from '../store/useAssistantStore';
-import type { ChatGptSubscriptionInfo, ChatGptUsageSection, DeepSeekUsageSection } from '../types/accountUsage';
+import type { ChatGptUsageSection, DeepSeekUsageSection } from '../types/accountUsage';
 import type { RootStackParamList } from '../types/navigation';
 import { auxFontSizes } from '../utils/fontSize';
 import { theme } from '../utils/theme';
@@ -61,24 +60,6 @@ function Badge({ label, tone }: { label: string; tone: BadgeTone }) {
     );
 }
 
-function formatSubscriptionLine(sub: ChatGptSubscriptionInfo | null, t: TFunction): string | null {
-    if (!sub) return null;
-    if (!sub.cancelsAt && sub.renewsAt) {
-        const date = formatIsoDate(sub.renewsAt);
-        if (!date) return null;
-        const period = sub.billingPeriod?.toLowerCase();
-        if (period === 'monthly') {
-            return t('accountUsage.subscriptionMonthlyRenews', { date });
-        }
-        if (period === 'yearly' || period === 'annual') {
-            return t('accountUsage.subscriptionYearlyRenews', { date });
-        }
-        return t('accountUsage.subscriptionRenews', { date });
-    }
-    const expiryDate = formatIsoDate(sub.cancelsAt ?? sub.expiresAt);
-    return expiryDate ? t('accountUsage.subscriptionExpires', { date: expiryDate }) : null;
-}
-
 function ChatGptCard({
     section,
     language,
@@ -98,13 +79,13 @@ function ChatGptCard({
         }
     } else if (section.status === 'auth_expired') {
         badge = { label: t('accountUsage.badgePendingRefresh'), tone: 'warn' };
+    } else if (section.status === 'rate_limited') {
+        badge = { label: t('accountUsage.badgePaused'), tone: 'warn' };
     } else if (section.status === 'unconfigured') {
         badge = { label: t('connectors.status.unavailable'), tone: 'muted' };
     } else {
         badge = { label: t('common.error'), tone: 'muted' };
     }
-
-    const subscriptionLine = section.status === 'ok' ? formatSubscriptionLine(section.subscription, t) : null;
 
     return (
         <View style={styles.card}>
@@ -124,10 +105,6 @@ function ChatGptCard({
 
             {section.status === 'ok' ? (
                 <View style={styles.cardBody}>
-                    {subscriptionLine ? (
-                        <Text style={styles.subText}>{subscriptionLine}</Text>
-                    ) : null}
-
                     {section.windows.map((win, index) => {
                         const isCritical = win.remainingPercent <= 10;
                         const isLow = !isCritical && win.remainingPercent <= 25;
@@ -189,6 +166,8 @@ function ChatGptCard({
                         ? t('accountUsage.chatgptUnconfigured')
                         : section.status === 'auth_expired'
                         ? t('accountUsage.chatgptAuthExpired')
+                        : section.status === 'rate_limited'
+                        ? t('accountUsage.chatgptRateLimited')
                         : t('accountUsage.fetchFailed')}
                 </Text>
             )}
@@ -281,10 +260,13 @@ export const AccountUsageScreen = () => {
     const expectedIdentity = serverUrl && serverToken ? accountUsageIdentity({ serverUrl, serverToken }) : '';
     const currentSnapshot = expectedIdentity && serverIdentity === expectedIdentity ? snapshot : null;
     const currentErrorCode = expectedIdentity && serverIdentity === expectedIdentity ? errorCode : null;
+    const hasCompleteSnapshot = Boolean(
+        currentSnapshot && currentSnapshot.chatgpt !== null && currentSnapshot.deepseek !== null,
+    );
 
     const handleManualRefresh = useCallback(() => {
         if (!isConnected) return;
-        refresh({ serverUrl, serverToken }, { forceRefresh: true }).catch(() => undefined);
+        refresh({ serverUrl, serverToken }, { forceRefresh: true, scope: 'all' }).catch(() => undefined);
     }, [isConnected, refresh, serverToken, serverUrl]);
 
     const headerRight = useCallback(() => (
@@ -316,7 +298,7 @@ export const AccountUsageScreen = () => {
     useFocusEffect(
         useCallback(() => {
             if (isConnected) {
-                refresh({ serverUrl, serverToken }, { forceRefresh: false }).catch(() => undefined);
+                refresh({ serverUrl, serverToken }, { forceRefresh: false, scope: 'all' }).catch(() => undefined);
             }
         }, [isConnected, refresh, serverToken, serverUrl]),
     );
@@ -332,14 +314,14 @@ export const AccountUsageScreen = () => {
                     badge={t('assistant.badgeDisconnected')}
                     onPress={() => navigation.navigate('AssistantConfig')}
                 />
-            ) : !currentSnapshot && loading ? (
+            ) : !hasCompleteSnapshot && loading ? (
                 <View style={styles.loadingCard}>
                     <ActivityIndicator size="small" color={theme.colors.primaryDark} />
                     <Text style={[styles.loadingText, { fontSize: font.chatBody }]}>
                         {t('assistant.remoteValuePending')}
                     </Text>
                 </View>
-            ) : !currentSnapshot && currentErrorCode ? (
+            ) : !hasCompleteSnapshot && currentErrorCode ? (
                 <View style={styles.card}>
                     <Text accessibilityRole="alert" style={[styles.stateMessage, { fontSize: font.chatBody }]}>
                         {currentErrorCode === 'unsupported'
@@ -357,7 +339,7 @@ export const AccountUsageScreen = () => {
                         </View>
                     ) : null}
                 </View>
-            ) : currentSnapshot ? (
+            ) : currentSnapshot && currentSnapshot.chatgpt && currentSnapshot.deepseek ? (
                 <>
                     {currentErrorCode ? (
                         <View style={styles.staleBanner}>

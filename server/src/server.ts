@@ -21,7 +21,7 @@ import { SkillManager } from './skillManager.js';
 import { ContextConsolidator } from './contextConsolidator.js';
 import { ClipperMomentsClient, MomentsArchive } from './moments.js';
 import { handleMomentsHttp } from './momentsHttp.js';
-import { AccountUsageService } from './accountUsage.js';
+import { AccountUsageService, resolveDshHomeDir } from './accountUsage.js';
 import { handleAccountUsageHttp } from './accountUsageHttp.js';
 import { handleNativeTaskHttp, isNativeTaskPath } from './nativeTaskHttp.js';
 import type { NativeTaskRuntime } from './nativeTaskRuntime.js';
@@ -148,7 +148,7 @@ export class LvtianServer {
         this.moments = new MomentsArchive(config.workspace);
         this.skillManager = skillManager || new SkillManager(config.workspace);
         this.contextConsolidator = contextConsolidator || new ContextConsolidator(sessionManager);
-        this.accountUsage = accountUsage ?? new AccountUsageService();
+        this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir: resolveDshHomeDir(config.dshProfileDir) });
         const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();
         this.googleCalendar = googleCalendar ?? new GoogleCalendarConnector(loadGoogleCalendarConfig(
             process.env.LVTIAN_GOOGLE_CALENDAR_DIR, [allowedRoot, workspaceDir, config.workspace],

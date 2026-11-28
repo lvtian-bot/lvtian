@@ -226,15 +226,15 @@ describe('MeScreen 与 AppSettingsScreen', () => {
         expect(mockNavigate).toHaveBeenCalledWith('AssistantConfig');
     });
 
-    it('MeScreen 在卡片一展示「订阅与余额」并按在用提供商显示摘要，断连时留空', async () => {
+    it('MeScreen 在卡片一展示「订阅与余额」并按最新快照与模型更新顺序展示摘要，断连时留空', async () => {
         const { fetch: mockExpoFetch } = require('expo/fetch') as { fetch: jest.Mock };
         mockExpoFetch.mockResolvedValue({
             ok: true,
             status: 200,
             redirected: false,
             json: async () => ({
-                activeProvider: 'openai-codex',
-                activeModel: 'gpt-6.2-sol',
+                activeProvider: 'deepseek-official',
+                activeModel: 'deepseek-flash',
                 fetchedAt: 1_796_000_000_000,
                 chatgpt: {
                     status: 'ok',
@@ -249,7 +249,6 @@ describe('MeScreen 与 AppSettingsScreen', () => {
                         },
                     ],
                     credits: null,
-                    subscription: null,
                 },
                 deepseek: {
                     status: 'ok',
@@ -266,13 +265,22 @@ describe('MeScreen 与 AppSettingsScreen', () => {
                 serverUrl: 'https://agent.example.com',
                 serverToken: 'test-token',
                 connectionState: 'connected',
-                agentModelSelection: { provider: 'openai-codex', model: 'gpt-6.2-sol' },
+            });
+            // 模拟早先在智能体页缓存的旧模型选择，随后被更新的服务器快照超越
+            useAssistantStore.getState().setAgentModelSelection({
+                provider: 'openai-codex',
+                model: 'gpt-6.2-sol',
             });
             currentRenderer = ReactTestRenderer.create(<MeScreen />);
         });
         await ReactTestRenderer.act(async () => {
             await new Promise(resolve => setTimeout(resolve, 0));
         });
+
+        expect(mockExpoFetch).toHaveBeenCalledWith(
+            'https://agent.example.com/api/account-usage?scope=active',
+            expect.objectContaining({ method: 'GET' }),
+        );
 
         const getUsageRow = () =>
             currentRenderer!.root
@@ -281,7 +289,8 @@ describe('MeScreen 与 AppSettingsScreen', () => {
 
         const usageRow = getUsageRow();
         expect(usageRow).toBeDefined();
-        expect(usageRow!.props.value).toBe('周剩余 63%');
+        // 新获取的快照显示 DeepSeek，不被早先的本地缓存遮蔽
+        expect(usageRow!.props.value).toBe('¥29.73');
         expect(usageRow!.props.last).toBeUndefined();
 
         await ReactTestRenderer.act(async () => {
@@ -289,13 +298,14 @@ describe('MeScreen 与 AppSettingsScreen', () => {
         });
         expect(mockNavigate).toHaveBeenCalledWith('AccountUsage');
 
-        // 切换至 DeepSeek 模型后行尾立即切换为余额
+        // 快照之后在本机主动切换至 ChatGPT 模型，立即显示周剩余额度
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({
-                agentModelSelection: { provider: 'deepseek-official', model: 'deepseek-flash' },
+            useAssistantStore.getState().setAgentModelSelection({
+                provider: 'openai-codex',
+                model: 'gpt-6.2-sol',
             });
         });
-        expect(getUsageRow()!.props.value).toBe('¥29.73');
+        expect(getUsageRow()!.props.value).toBe('周剩余 63%');
 
         // 断连后行尾留空
         await ReactTestRenderer.act(async () => {
