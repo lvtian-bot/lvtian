@@ -24,7 +24,7 @@ test('real ACP child publishes a job-notice reply after the user request closes,
         { insert: [{ id: 'local-autonomous-smoke', name: fileURLToPath(new URL('./fixtures/autonomousReplySmokePlugin.mjs', import.meta.url)) }] },
     ]));
     const dataDir = path.join(root, 'data');
-    const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+    const config = { workspace: root, dataDir, dshProfileDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(root);
     const engine = new AcpEngineManager(root, memory, sessions, {
@@ -43,6 +43,14 @@ test('real ACP child publishes a job-notice reply after the user request closes,
     assert.equal(terminal?.[0], 'done', JSON.stringify(terminal));
     assert.equal(text, '普通回复');
     sessions.setPendingBackground('main', '已有摘要：作业仍在运行', true);
+    // Exercise the installed ACP implementation, not just the mock's close handler.
+    const context = engine.connection?.context;
+    assert.ok(context);
+    const project = await context.request('session/new', { cwd: root, mcpServers: [] });
+    await context.request('session/close', { sessionId: project.sessionId });
+    await assert.rejects(context.request('session/prompt', { sessionId: project.sessionId, prompt: [] }));
+    const resumed = await context.request('session/resume', { sessionId: project.sessionId, cwd: root });
+    assert.ok(Array.isArray(resumed.configOptions));
     const waitLimit = Date.now() + 6000;
     while (!sessions.getOrCreateSession('main').messages.some(message => message.id.startsWith('job-reply-')) && Date.now() < waitLimit) {
         await new Promise(resolve => setTimeout(resolve, 25));
