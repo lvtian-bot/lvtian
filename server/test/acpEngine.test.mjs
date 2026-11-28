@@ -194,6 +194,12 @@ function createMockEngineApp(options = {}) {
             }
             return { stopReason: options.stopReason ?? 'end_turn' };
         })
+        .onRequest(acp.methods.agent.session.close, async (c) => {
+            if (!options.onCloseSession) throw new acp.RequestError(-32601, 'session/close not available');
+            await options.onCloseSession(c.params.sessionId);
+            activeOnConnection.delete(c.params.sessionId);
+            return {};
+        })
         .onNotification(acp.methods.agent.session.cancel, (c) => { options.onCancel?.(c.params.sessionId); });
 }
 
@@ -705,6 +711,104 @@ test('无进展看门狗：静默挂死先取消再回收，任务以 task_timeo
     await manager.execute('main', 'asst-2', '回收后的新任务', collectCallbacks(events2));
     assert.strictEqual(lastStatus(events2), 'done', '看门狗回收后应能重建引擎并继续执行');
 });
+
+test('项目取消无响应时，优先关闭项目会话，不回收仍健康的主聊天连接', { timeout: 3000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    let finishMain, finishProject, signalMain, signalProject;
+    const mainGate = new Promise(resolve => { finishMain = resolve; });
+    const projectGate = new Promise(resolve => { finishProject = resolve; });
+    const mainReady = new Promise(resolve => { signalMain = resolve; });
+    const projectReady = new Promise(resolve => { signalProject = resolve; });
+    let closeStarted, finishClose;
+    const closing = new Promise(resolve => { closeStarted = resolve; });
+    const closeGate = new Promise(resolve => { finishClose = resolve; });
+    const closedSessions = [];
+    const closedConnections = [];
+    const { manager, sessionManager } = buildManager({
+        closeLog: closedConnections,
+        onCloseSession: async id => { closedSessions.push(id); finishProject(); closeStarted(); await closeGate; },
+        promptBehavior: async (c, notify) => {
+            const update = (text) => notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
+            const prompt = c.params.prompt[0]?.text;
+            if (prompt === 'project work') {
+                signalProject();
+                await projectGate;
+                return { stopReason: 'cancelled' };
+            }
+            if (prompt === 'main work') {
+                await update('main-started');
+                signalMain();
+                await mainGate;
+                await update('main-finished');
+            }
+            return { stopReason: 'end_turn' };
+        },
+    }, { stopTimeoutMs: 30, taskTimeoutMs: 50 });
+    t.after(async () => { finishMain(); finishProject(); finishClose(); await manager.stopAll(); });
+    const mainEvents = [];
+    const main = manager.execute('main', 'main-1', 'main work', collectCallbacks(mainEvents));
+    await mainReady;
+    sessionManager.addMessage('project', { id: 'project-1', role: 'assistant', content: '', timestamp: Date.now(), status: 'processing' });
+    const projectEvents = [];
+    const project = manager.execute('project', 'project-1', 'project work', collectCallbacks(projectEvents));
+    await projectReady;
+    const projectBinding = sessionManager.getDshSessionId('project');
+    assert.ok(projectBinding);
+    assert.equal(manager.stop('project'), true);
+    t.mock.timers.tick(30);
+    await closing;
+    // Prompt 已返回，但 close 确认仍在途；让无进展期限经过这段窗口。
+    await new Promise(resolve => setImmediate(resolve));
+    try {
+        assert.equal(manager.isRunning('project'), true);
+        assert.equal(manager.stop('project'), true);
+        assert.equal(manager.isRunning('main'), true);
+        finishMain();
+        await main;
+        t.mock.timers.tick(20);
+    } finally {
+        finishClose();
+    }
+    await project;
+    const stopped = sessionManager.getOrCreateSession('project');
+    assert.equal(stopped.taskState, 'stopped');
+    assert.equal(stopped.messages.find(m => m.id === 'project-1').errorMessage, 'task_stopped');
+    assert.ok(!projectEvents.some(e => e.payload?.code === 'task_timeout'));
+    const anotherProjectRound = [];
+    await manager.execute('project', 'project-2', 'resume project', collectCallbacks(anotherProjectRound));
+    assert.deepEqual(closedSessions, [projectBinding]);
+    assert.deepEqual(closedConnections, []);
+    assert.equal(lastStatus(mainEvents), 'done');
+    assert.equal(deltas(mainEvents), 'main-startedmain-finished');
+    assert.equal(lastStatus(anotherProjectRound), 'done');
+    assert.equal(sessionManager.getDshSessionId('project'), projectBinding);
+});
+
+for (const failure of ['rejects', 'hangs', 'acks-without-prompt']) {
+    test(`项目会话关闭 ${failure} 时有界回收共享连接，不永久占用`, { timeout: 3000 }, async (t) => {
+        keepEventLoopAlive(t);
+        let signalStarted;
+        const started = new Promise(resolve => { signalStarted = resolve; });
+        const closeLog = [];
+        const closeAttempts = [];
+        const { manager } = buildManager({ closeLog, onCloseSession: async id => {
+            closeAttempts.push(id);
+            if (failure === 'rejects') throw new Error('session close failed');
+            if (failure === 'hangs') await new Promise(() => {});
+        }, promptBehavior: async () => {
+            signalStarted();
+            await new Promise(() => {});
+        } }, { stopTimeoutMs: 30 });
+        t.after(() => manager.stopAll());
+        const task = manager.execute('project', 'stuck', 'stuck project', collectCallbacks([]));
+        await started;
+        assert.equal(manager.stop('project'), true);
+        await task;
+        assert.equal(closeAttempts.length, 1);
+        assert.deepEqual(closeLog, [1]);
+        assert.equal(manager.isRunning('project'), false);
+    });
+}
 
 test('实质文本/思考/工具进展允许任务超过原总时长期限', { timeout: 3000 }, async () => {
     const closeLog = [];
