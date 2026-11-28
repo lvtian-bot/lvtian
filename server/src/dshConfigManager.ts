@@ -17,8 +17,17 @@ export const LEGACY_DSH_PATCH_SANDBOX_POLICY_ID = 'sandboxPolicy';
  * 定位 DSH ACP profile 的补丁配置文件路径 (~/.dsh/profiles/acp/cordis.patch.yml)
  */
 export function resolveDshProfilePatchPath(customDir?: string): string {
-    const baseDir = customDir || path.join(os.homedir(), '.dsh', 'profiles', 'acp');
+    const baseDir = customDir || path.join(resolveMainDshHome(), 'profiles', 'acp');
     return path.join(baseDir, 'cordis.patch.yml');
+}
+
+export function resolveMainDshHome(customDir?: string): string {
+    const configuredHome = process.env.DSH_HOME?.trim();
+    if (configuredHome) return path.resolve(configuredHome);
+    const profile = customDir && path.resolve(customDir);
+    const acpSuffix = path.join('.dsh', 'profiles', 'acp');
+    if (profile && profile.endsWith(path.sep + acpSuffix)) return path.dirname(path.dirname(profile));
+    return path.join(os.homedir(), '.dsh');
 }
 
 /**
@@ -267,36 +276,45 @@ export interface DshModelSelection {
     model: string;
 }
 
-/** 读取助理模型选择：优先 ACP 补丁条目，其次共享默认条目；两者均缺失或字段不完整时返回 null */
-export function getDshModelSelection(customDir?: string): DshModelSelection | null {
-    const filePath = resolveDshProfilePatchPath(customDir);
-    if (!fs.existsSync(filePath)) {
-        return null;
-    }
-
+/** 文件未创建时返回空补丁，其他读取错误由调用方处理。 */
+export function readDshProfilePatches(filePath: string): unknown[] {
+    let content: string;
     try {
-        const content = fs.readFileSync(filePath, 'utf8');
-        const parsed = yaml.parse(content);
-        if (!Array.isArray(parsed)) {
-            return null;
+        content = fs.readFileSync(filePath, 'utf8');
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+        throw error;
+    }
+    const parsed: unknown = yaml.parse(content);
+    if (!Array.isArray(parsed)) throw new Error('invalid_dsh_profile_patch');
+    return parsed;
+}
+
+/** 优先 ACP 条目，其次共享默认条目。调用方可区分未配置和无法读取。 */
+export function readDshModelSelection(filePath: string): DshModelSelection | null {
+    const patches = readDshProfilePatches(filePath);
+    let incomplete = false;
+    for (const id of [DSH_PATCH_ACP_ID, DSH_PATCH_AGENT_DEFAULT_MODEL_ID]) {
+        const entry = patches.find(item =>
+            item && typeof item === 'object' && (item as { id?: string }).id === id,
+        ) as { config?: { provider?: unknown; model?: unknown } } | undefined;
+        const { provider, model } = entry?.config ?? {};
+        if (typeof provider === 'string' && provider && typeof model === 'string' && model) {
+            return { provider, model };
         }
-        for (const id of [DSH_PATCH_ACP_ID, DSH_PATCH_AGENT_DEFAULT_MODEL_ID]) {
-            const entry = parsed.find(
-                (item: unknown) =>
-                    item &&
-                    typeof item === 'object' &&
-                    (item as { id?: string }).id === id
-            ) as { config?: { provider?: unknown; model?: unknown } } | undefined;
-            const provider = entry?.config?.provider;
-            const model = entry?.config?.model;
-            if (typeof provider === 'string' && provider && typeof model === 'string' && model) {
-                return { provider, model };
-            }
-        }
+        if (provider !== undefined || model !== undefined) incomplete = true;
+    }
+    if (incomplete) throw new Error('incomplete_dsh_model_selection');
+    return null;
+}
+
+export function getDshModelSelection(customDir?: string): DshModelSelection | null {
+    try {
+        return readDshModelSelection(resolveDshProfilePatchPath(customDir));
     } catch (err) {
         console.warn(`[DshConfig] 读取模型选择失败，视为未选择: ${err}`);
+        return null;
     }
-    return null;
 }
 
 /** 预测写入目标模型选择是否会导致补丁配置变更（含补丁文件或任一标准条目缺失的情形） */

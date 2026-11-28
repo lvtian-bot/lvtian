@@ -1,8 +1,10 @@
 import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import yaml from 'yaml';
 
 export interface NativeTaskHostEndpoint {
     origin: string;
@@ -16,6 +18,7 @@ export interface NativeTaskHostOptions {
     workspace: string;
     /** Existing controlled model environment; values are never written to disk. */
     modelEnvironment?: Readonly<Record<string, string>>;
+    mainModelSource?: { profilePatch: string; dshHome: string };
     launcher?: string;
     runner?: string;
     migrationTimeoutMs?: number;
@@ -35,6 +38,37 @@ async function replaceManagedOverlay(target: string, content: string): Promise<v
     const temporary = `${target}.${process.pid}.tmp`;
     await fs.writeFile(temporary, content, { mode: 0o600 });
     await fs.rename(temporary, target);
+}
+
+async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskHostOptions['mainModelSource']>): Promise<string> {
+    const plugin = fileURLToPath(new URL('./nativeTaskModel.js', import.meta.url));
+    const homePatch = path.join(source.dshHome, 'cordis.patch.yml');
+    // Evaluate inside Cordis so adapter config never passes through a generated
+    // file or the environment inherited by task tools.
+    const readProviders = `process.getBuiltinModule('node:module').createRequire(${JSON.stringify(plugin)})`
+        + `(${JSON.stringify(plugin)}).readCodexProviders(${JSON.stringify(source.profilePatch)}, ${JSON.stringify(homePatch)})`;
+    const content = yaml.stringify([
+        { insert: [
+            { id: 'lvtian-native-task-model', name: plugin, config: { mainProfilePatch: source.profilePatch } },
+            {
+                id: 'lvtian-native-task-codex-credentials', name: '@deepseek-ai/dsh-credentials-local',
+                isolate: { credentials: 'lvtian-native-task-codex' },
+                config: { path: path.join(source.dshHome, '.credentials.yaml') },
+            },
+        ] },
+        {
+            id: 'llm-pi-ai', isolate: { credentials: 'lvtian-native-task-codex' },
+            config: { providers: { __jsExpr: readProviders } },
+        },
+    ]);
+    const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
+    const overlay = path.join(root, `managed-model-${digest}.patch.yml`);
+    try { await fs.writeFile(overlay, content, { flag: 'wx', mode: 0o600 }); }
+    catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+        if (await fs.readFile(overlay, 'utf8') !== content) throw new Error('native_host_model_overlay_conflict');
+    }
+    return overlay;
 }
 
 /** Owns only a native Harness process. It never computes a task's execution time. */
@@ -79,6 +113,7 @@ export class NativeTaskHost {
             }
             const launcher = this.options.launcher ?? path.join(path.dirname(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json')), 'lib', 'bin.js');
             const runner = this.options.runner ?? fileURLToPath(new URL('./nativeTaskHostRunner.js', import.meta.url));
+            const modelOverlay = this.options.mainModelSource ? await prepareModelOverlay(root, this.options.mainModelSource) : undefined;
             await fs.mkdir(workspaceData, { recursive: true, mode: 0o700 });
             const env: NodeJS.ProcessEnv = {
                 PATH: process.env.PATH,
@@ -99,7 +134,10 @@ export class NativeTaskHost {
                 sessionsTarget: sessionsRoot,
                 sessionsState: path.join(root, 'sessions-workspace-migration.json'),
             });
-            const child = spawn(process.execPath, [runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay, '--host', '127.0.0.1', '--port', '0', '--no-open'], {
+            const child = spawn(process.execPath, [
+                runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay,
+                ...(modelOverlay ? ['--patch', modelOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
+            ], {
                 cwd: this.options.workspace, env, stdio: ['pipe', 'pipe', 'pipe'],
             });
             this.child = child;

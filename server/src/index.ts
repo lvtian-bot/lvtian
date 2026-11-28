@@ -7,7 +7,7 @@ import { SessionManager } from './sessionManager.js';
 import { AcpEngineManager } from './acpEngineManager.js';
 import { FileManager } from './fileManager.js';
 import { ContextConsolidator } from './contextConsolidator.js';
-import { getDshPermissionMode } from './dshConfigManager.js';
+import { getDshPermissionMode, resolveDshProfilePatchPath, resolveMainDshHome } from './dshConfigManager.js';
 import { LvtianServer } from './server.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
 import { prepareSessionTitleOverlay } from './sessionTitleConfig.js';
@@ -82,6 +82,10 @@ async function main() {
     const nativeTasks = config.nativeTasksEnabled ? new NativeTaskRuntime({
         root: path.join(config.dataDir, 'native-tasks'),
         workspace: config.workspace,
+        mainModelSource: {
+            profilePatch: path.resolve(resolveDshProfilePatchPath(config.dshProfileDir)),
+            dshHome: resolveMainDshHome(config.dshProfileDir),
+        },
         modelEnvironment: {
             ...(process.env.DEEPSEEK_API_KEY ? { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY } : {}),
             DSH_PERMISSION_MODE: getDshPermissionMode(config.dshProfileDir),
