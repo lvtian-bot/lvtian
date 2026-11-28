@@ -47,7 +47,7 @@ function createMockEngineApp(options = {}) {
                 throw new acp.RequestError(-32002, 'session not found');
             }
             activeOnConnection.add(c.params.sessionId);
-            return { sessionId: c.params.sessionId };
+            return { configOptions: [] }; // DSH rc.5 resumes the requested ID without returning it.
         })
         .onRequest(acp.methods.agent.session.prompt, async (c) => {
             const sessionId = c.params.sessionId;
