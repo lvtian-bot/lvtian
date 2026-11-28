@@ -411,6 +411,7 @@ export class AcpEngineManager {
     private approvalSeq = 0;
     /** 停止回收计时器（键为会话 ID）：执行结束即取消，防止误杀同会话的后续请求 */
     private stopRecoveryTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
+    private scopedRecoveries = new Map<string, { done: Promise<void>; finishing: boolean }>();
     /** 任务占用看门狗计时器（键为会话 ID）：执行结束即取消 */
     private taskWatchdogTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
     /** 空闲等待者队列：用于优雅停机避让等待所有正在运行的任务结束 */
@@ -627,7 +628,7 @@ export class AcpEngineManager {
 
     /** 手动停止：通知引擎取消当前轮次，并就地终态化消息状态（引擎侧 cancelled 响应到达后跳过重复终态） */
     public stop(sessionId: string): boolean {
-        if (this.timedOutSessions.has(sessionId)) return true;
+        if (this.timedOutSessions.has(sessionId) || this.scopedRecoveries.has(sessionId)) return true;
         const runtime = this.runtimes.get(sessionId);
         if (runtime) {
             this.stoppedSessions.add(sessionId);
@@ -671,20 +672,58 @@ export class AcpEngineManager {
      * 窗口内该执行已结束、同会话开启新请求时不误杀新连接。
      */
     private scheduleStopRecovery(sessionId: string, assistantMessageId: string): void {
+        if (this.scopedRecoveries.has(sessionId)) return;
         clearTimeout(this.stopRecoveryTimers.get(sessionId));
         const timer = setTimeout(() => {
             this.stopRecoveryTimers.delete(sessionId);
             if (this.activeSessions.get(sessionId) !== assistantMessageId) {
                 return; // 被停止的执行已结束（同会话新请求占用或空闲），不属于本次回收范围
             }
-            console.warn(`[AcpEngine] 停止后 ${this.stopTimeoutMs}ms 引擎仍未结束，强制回收引擎连接`);
-            this.reclaimConnection({ sessionId, assistantMessageId }).catch((err: unknown) => {
-                console.warn(`[AcpEngine] 回收引擎连接失败: ${err instanceof Error ? err.message : String(err)}`);
-            });
+            const connection = this.connection;
+            const runtime = this.runtimes.get(sessionId);
+            if (sessionId !== 'main' && connection && runtime?.assistantMessageId === assistantMessageId) {
+                const recovery = { finishing: false, done: Promise.resolve() };
+                this.scopedRecoveries.set(sessionId, recovery);
+                recovery.done = this.closeStoppedSession(connection, runtime.engineSessionId, sessionId, assistantMessageId, recovery);
+                return;
+            }
+            this.forceStopRecovery(sessionId, assistantMessageId);
         }, this.stopTimeoutMs);
         // 计时器不得阻止进程退出（Node Timeout 专属能力，其他环境安全跳过）
         timer.unref?.();
         this.stopRecoveryTimers.set(sessionId, timer);
+    }
+
+    private async closeStoppedSession(
+        connection: EngineConnection, engineSessionId: string, sessionId: string, assistantMessageId: string,
+        recovery: { finishing: boolean },
+    ): Promise<void> {
+        try {
+            // Keep the original execution reserved until close has settled; next turn must resume, not reuse it.
+            await withTimeout(connection.context.request('session/close', { sessionId: engineSessionId }),
+                this.stopTimeoutMs, '停止后的会话回收');
+            if (this.connection !== connection) return;
+            this.engineSessionIndex.delete(engineSessionId);
+            if (recovery.finishing) return;
+            // A close acknowledgement need not arrive after the prompt reply. Give it one bounded grace period.
+            const timer = setTimeout(() => {
+                this.stopRecoveryTimers.delete(sessionId);
+                if (this.connection === connection && this.activeSessions.get(sessionId) === assistantMessageId) {
+                    this.forceStopRecovery(sessionId, assistantMessageId);
+                }
+            }, this.stopTimeoutMs);
+            timer.unref?.();
+            this.stopRecoveryTimers.set(sessionId, timer);
+        } catch {
+            if (this.connection === connection) this.forceStopRecovery(sessionId, assistantMessageId);
+        }
+    }
+
+    private forceStopRecovery(sessionId: string, assistantMessageId: string): void {
+        console.warn('[AcpEngine] 停止后会话未能收尾，强制回收引擎连接');
+        this.reclaimConnection({ sessionId, assistantMessageId }).catch((err: unknown) => {
+            console.warn(`[AcpEngine] 回收引擎连接失败: ${err instanceof Error ? err.message : String(err)}`);
+        });
     }
 
     /** 实质进展重置无进展期限；工具 pending 本身、usage 与重复状态不是活性证明。 */
@@ -977,6 +1016,14 @@ export class AcpEngineManager {
             });
             this.sessionManager.setTaskState(sessionId, 'error');
         } finally {
+            // Prompt 已收尾；等待 session/close 确认不再计入本轮无进展期限。
+            this.clearTaskWatchdog(sessionId);
+            const recovery = this.scopedRecoveries.get(sessionId);
+            if (recovery) {
+                recovery.finishing = true;
+                await recovery.done;
+                this.scopedRecoveries.delete(sessionId);
+            }
             replyScope?.bridge.release(replyScope.engineSessionId);
             const timedOut = this.timedOutSessions.delete(sessionId);
             this.runtimes.delete(sessionId);
@@ -984,13 +1031,12 @@ export class AcpEngineManager {
             this.activeExecutions.delete(sessionId);
             resolveDone();
             this.notifyIdleIfEmpty();
-            // 执行已收尾：取消停止回收与占用看门狗计时器，避免误杀同会话的后续请求
+            // 执行已收尾：取消停止回收计时器，避免误杀同会话的后续请求。
             const recoveryTimer = this.stopRecoveryTimers.get(sessionId);
             if (recoveryTimer) {
                 clearTimeout(recoveryTimer);
                 this.stopRecoveryTimers.delete(sessionId);
             }
-            this.clearTaskWatchdog(sessionId);
             // 释放执行后才广播终态，让既有排队唤醒逻辑不会在取消宽限期内提前耗尽。
             if (timedOut) callbacks.onStatusChange('error', { code: 'task_timeout' });
         }
@@ -1266,7 +1312,7 @@ export class AcpEngineManager {
 
         if (saved) {
             try {
-                const resumed = await context.request<{ sessionId?: string }>('session/resume', {
+                const resumed = await context.request<{ sessionId?: string; configOptions?: unknown }>('session/resume', {
                     sessionId: saved,
                     cwd: this.workspace,
                 });
@@ -1281,6 +1327,11 @@ export class AcpEngineManager {
                         return { id: resumed.sessionId, replaced: true, savedId: saved };
                     }
                     return { id: resumed.sessionId, replaced: false };
+                }
+                // DSH rc.5 uses the requested ID and returns only configuration options on success.
+                if (Array.isArray(resumed?.configOptions)) {
+                    this.engineSessionIndex.set(saved, sessionId);
+                    return { id: saved, replaced: false };
                 }
             } catch (err: unknown) {
                 console.warn(

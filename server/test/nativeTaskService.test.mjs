@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { execFile } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import { promisify } from 'node:util';
 import { NativeTaskService, NativeTaskServiceError } from '../dist/nativeTaskService.js';
 
 const input = { requestId: 'r1', title: 'Title', prompt: 'Task instructions', timing: { kind: 'at', at: '2099-01-01T08:00:00Z' } };
@@ -87,6 +90,35 @@ test('lost creation response reconciles without replay', async t => {
   assert.equal((await restarted.create(input)).status, 'unknown');
   f.setTasks([f.task]); assert.equal((await restarted.getOperationStatus(input.requestId)).status, 'ready'); assert.equal(f.calls.create, 1);
 });
+test('process exit after native create reconciles from the catalog without a second write', async t => {
+  const f = await fixture(t);
+  const catalogPath = path.join(f.options.workspace, 'native-catalog.json');
+  const child = fileURLToPath(new URL('./fixtures/nativeTaskCreateInterrupted.mjs', import.meta.url));
+  await assert.rejects(promisify(execFile)(process.execPath, [
+    child, f.options.workspace, f.metadataPath, catalogPath, JSON.stringify({ input, task: f.task }),
+  ], { timeout: 5000 }), { code: 79 });
+
+  const [unconfirmed] = JSON.parse(await fs.readFile(f.metadataPath, 'utf8')).operations;
+  assert.equal(unconfirmed.status, 'unknown');
+  assert.equal(unconfirmed.sessionId, f.task.target.sessionId);
+  assert.equal(unconfirmed.taskId, undefined);
+  assert.deepEqual(JSON.parse(await fs.readFile(catalogPath, 'utf8')), [f.task]);
+
+  const calls = [];
+  const restarted = new NativeTaskService({ ...f.options, clientFactory: async () => ({
+    catalog: async () => { calls.push('catalog'); return JSON.parse(await fs.readFile(catalogPath, 'utf8')); },
+    createSession: async () => { calls.push('createSession'); throw new Error('unexpected session write'); },
+    create: async () => { calls.push('create'); throw new Error('unexpected task write'); },
+  }) });
+  assert.deepEqual(await restarted.create(input), {
+    requestId: input.requestId, status: 'ready', sessionId: f.task.target.sessionId, taskId: f.task.id,
+  });
+  assert.deepEqual(calls, ['catalog']);
+  const [confirmed] = JSON.parse(await fs.readFile(f.metadataPath, 'utf8')).operations;
+  assert.equal(confirmed.status, 'ready');
+  assert.equal(confirmed.taskId, f.task.id);
+});
+
 test('unknown session creation never creates a second session', async t => {
   let attempts = 0;
   const f = await fixture(t, { createSession: async () => { attempts++; throw new Error('timeout'); } });
