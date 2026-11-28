@@ -1,6 +1,7 @@
+import { existsSync } from 'node:fs';
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
 
-export const inject = ['llm', 'agents'];
+export const inject = ['llm', 'agents', 'jobs'];
 
 export function apply(ctx) {
     class LocalAdapter extends LlmAdapter {
@@ -28,6 +29,29 @@ export function apply(ctx) {
     ctx.on('agent/inbox/claimed', ({ agent, message }) => {
         if (message.source.kind !== 'user' || waiting.has(agent)) return;
         waiting.add(agent);
+        const releaseFile = process.env.LVTIAN_TEST_JOB_RELEASE;
+        if (releaseFile) {
+            ctx.jobs.start({
+                kind: 'bash', label: 'test background wait', owner: agent.session.id,
+                run() {
+                    const done = Promise.withResolvers();
+                    const timer = setInterval(() => {
+                        if (!existsSync(releaseFile)) return;
+                        clearInterval(timer);
+                        done.resolve({ status: 'completed' });
+                    }, 20);
+                    timer.unref();
+                    return {
+                        done: done.promise,
+                        cancel() {
+                            clearInterval(timer);
+                            done.resolve({ status: 'killed' });
+                        },
+                    };
+                },
+            });
+            return;
+        }
         setTimeout(() => agent.followup(createUserMessage({
             source: { kind: 'tool-jobs', form: 'notice', summary: 'synthetic job finished' },
             content: [{ type: 'text', text: 'synthetic job finished' }],

@@ -11,7 +11,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 
-test('real ACP child publishes a job-notice reply after the user request closes, without a second user request', { timeout: 20_000 }, async t => {
+test('real ACP job leaves chat available and publishes one persistent reply after settlement', { timeout: 20_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-autonomous-reply-acp-'));
     const dshHome = path.join(root, '.dsh');
     const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
@@ -23,27 +23,37 @@ test('real ACP child publishes a job-notice reply after the user request closes,
         { id: 'session-telemetry-otel', disabled: true },
         { insert: [{ id: 'local-autonomous-smoke', name: fileURLToPath(new URL('./fixtures/autonomousReplySmokePlugin.mjs', import.meta.url)) }] },
     ]));
+    const releaseFile = path.join(root, 'release-job');
     const dataDir = path.join(root, 'data');
     const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(root);
     const engine = new AcpEngineManager(root, memory, sessions, {
-        dshProfileDir, privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
+        dshProfileDir, privateEnvironment: {
+            DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_JOB_RELEASE: releaseFile,
+        },
         additionalPatches: [synthetic, await prepareAutonomousJobReplyOverlay(dataDir)], autonomousJobReplies: true,
     });
     const server = new LvtianServer(config, sessions, memory, engine);
     t.after(async () => { await server.stop(); await fs.rm(root, { recursive: true, force: true }); });
     await server.start();
-    let text = '';
-    let terminal;
-    await engine.execute('main', 'first-response', '启动一个测试任务', {
-        onDelta: part => { text += part; }, onToolCall: () => {}, onApprovalRequest: () => {},
-        onStatusChange: (status, detail) => { if (status === 'done' || status === 'error') terminal = [status, detail]; },
-    });
-    assert.equal(terminal?.[0], 'done', JSON.stringify(terminal));
-    assert.equal(text, '普通回复');
+    async function expectNormalTurn(id, prompt) {
+        let text = '';
+        let terminal;
+        await engine.execute('main', id, prompt, {
+            onDelta: part => { text += part; }, onToolCall: () => {}, onApprovalRequest: () => {},
+            onStatusChange: (status, detail) => { if (status === 'done' || status === 'error') terminal = [status, detail]; },
+        });
+        assert.equal(terminal?.[0], 'done', JSON.stringify(terminal));
+        assert.equal(text, '普通回复');
+    }
+    await expectNormalTurn('first-response', '启动一个测试任务');
+    await expectNormalTurn('second-response', '后台等待期间继续聊天');
+    assert.equal(engine.isRunning('main'), false);
+    assert.ok(!sessions.getOrCreateSession('main').messages.some(message => message.id.startsWith('job-reply-')));
     sessions.setPendingBackground('main', '已有摘要：作业仍在运行', true);
     const waitLimit = Date.now() + 6000;
+    await fs.writeFile(releaseFile, 'settle');
     while (!sessions.getOrCreateSession('main').messages.some(message => message.id.startsWith('job-reply-')) && Date.now() < waitLimit) {
         await new Promise(resolve => setTimeout(resolve, 25));
     }
