@@ -1266,7 +1266,7 @@ export class AcpEngineManager {
 
         if (saved) {
             try {
-                const resumed = await context.request<{ sessionId?: string }>('session/resume', {
+                const resumed = await context.request<{ sessionId?: string; configOptions?: unknown }>('session/resume', {
                     sessionId: saved,
                     cwd: this.workspace,
                 });
@@ -1281,6 +1281,11 @@ export class AcpEngineManager {
                         return { id: resumed.sessionId, replaced: true, savedId: saved };
                     }
                     return { id: resumed.sessionId, replaced: false };
+                }
+                // DSH rc.5 uses the requested ID and returns only configuration options on success.
+                if (Array.isArray(resumed?.configOptions)) {
+                    this.engineSessionIndex.set(saved, sessionId);
+                    return { id: saved, replaced: false };
                 }
             } catch (err: unknown) {
                 console.warn(
