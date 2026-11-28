@@ -1726,6 +1726,15 @@ export class AssistantClient {
                 break;
             }
 
+            case 'work_record_title': {
+                const existing = store.messages.find(message => message.id === msg.messageId);
+                if (existing && !existing.workRecordTitle) {
+                    store.addOrUpdateMessage({ ...existing, workRecordTitle: msg.title });
+                    store.setCurrentSeq(Math.max(store.currentSeq, msg.seq));
+                }
+                break;
+            }
+
             case 'approval_request': {
                 store.setCurrentSeq(msg.seq);
                 // 追加到待审批队列：同一会话并发多个工具各自请求审批时逐卡展示

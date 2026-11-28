@@ -19,6 +19,8 @@ import { AcpEngineManager, EngineStatusPayload, type EngineFailure } from './acp
 import { FileManager, FileManagerError } from './fileManager.js';
 import { SkillManager } from './skillManager.js';
 import { ContextConsolidator } from './contextConsolidator.js';
+import { DEEPSEEK_FLASH_ROUTE } from './sessionTitleConfig.js';
+import { WORK_REQUEST_LIMIT, type WorkRecordTitleInput } from './workRecordTitle.js';
 import { ClipperMomentsClient, MomentsArchive } from './moments.js';
 import { handleMomentsHttp } from './momentsHttp.js';
 import { handleNativeTaskHttp, isNativeTaskPath } from './nativeTaskHttp.js';
@@ -61,7 +63,7 @@ const SAVE_BODY_MAX_BYTES = 5 * 1024 * 1024 * 6 + 2 * 1024 * 1024;
  * 模型 ID。清单由服务端统一维护并经 GET /api/model 下发，App 侧不硬编码。
  */
 const MODEL_OPTIONS: ReadonlyArray<DshModelSelection> = [
-    { provider: 'deepseek-official', model: 'deepseek-flash' },
+    DEEPSEEK_FLASH_ROUTE,
     { provider: 'openai-codex', model: 'gpt-6.2-sol' },
 ];
 
@@ -236,7 +238,8 @@ export class LvtianServer {
         const boundary = Number.isSafeInteger(clearedSeq) && clearedSeq > 0 && clearedSeq <= currentSeq ? clearedSeq : 0;
         const lastSeq = canResume ? Math.max(boundary, cursor.seq) : boundary;
         const reconcile = this.sessionManager.getReconcileData(sessionId, lastSeq, canResume || boundary > 0);
-        const changes = compact && canResume ? reconcile.messages.map(compactChatMessage) : reconcile.messages;
+        const visible = boundary > 0 ? reconcile.messages.filter(message => message.seq > boundary) : reconcile.messages;
+        const changes = compact && canResume ? visible.map(compactChatMessage) : visible;
         const history = compact && (!canResume || Buffer.byteLength(JSON.stringify(changes)) > CHAT_PAGE_BYTES)
             ? chatHistoryPage(session, boundary, this.chatSyncEpoch) : undefined;
         return {
@@ -1126,16 +1129,26 @@ export class LvtianServer {
         });
 
         let receivedModelText = false;
+        const titleInput: WorkRecordTitleInput | undefined = sessionId === 'main' && replyTo
+            ? { request: content.trim().slice(0, WORK_REQUEST_LIMIT), reply: '' }
+            : undefined;
+        let titleSupplements = '';
         // 4. 调用 ACP 引擎管理器驱动底层任务 (捕获异步异常，避免 unhandled rejection 导致主进程崩溃)
         this.acpEngine.execute(
             sessionId,
             assistantMessageId,
             content,
             {
+            onWorkRecordReply: titleInput ? excerpt => { titleInput.reply = excerpt; } : undefined,
             takeSupplement: () => {
                 if (!replyTo || this.isDraining) return;
                 const next = this.sessionManager.takeQueuedMessage(sessionId, replyTo);
                 if (!next) return;
+                if (titleInput && next.content.trim()) {
+                    const supplementLimit = WORK_REQUEST_LIMIT / 2 - 2;
+                    titleSupplements = [titleSupplements, next.content.trim().slice(-supplementLimit)]
+                        .filter(Boolean).join('\n\n').slice(-supplementLimit);
+                }
                 this.broadcastSession(sessionId, { type: 'message_ack', messageId: next.id,
                     seq: next.seq, role: 'user', status: 'sent', content: next.content, timestamp: next.timestamp,
                     replyTo });
@@ -1243,6 +1256,13 @@ export class LvtianServer {
                 this.pushCompletedChatReply(sessionId, message);
                 // 本轮结束，检查会话排队队列并推进下一项
                 this.scheduleProcessQueue(sessionId);
+                if (message?.status === 'done' && titleInput) {
+                    if (titleSupplements) {
+                        titleInput.request = [titleInput.request.slice(0, WORK_REQUEST_LIMIT / 2), titleSupplements]
+                            .filter(Boolean).join('\n\n');
+                    }
+                    this.publishWorkRecordTitle(sessionId, message, titleInput);
+                }
             },
         },
         attachments,
@@ -1263,6 +1283,21 @@ export class LvtianServer {
             });
             this.scheduleProcessQueue(sessionId);
         });
+    }
+
+    private async publishWorkRecordTitle(sessionId: string, message: AssistantMessage, input: WorkRecordTitleInput): Promise<void> {
+        try {
+            const title = await this.acpEngine.requestWorkRecordTitle(input);
+            if (!title) return;
+            const saved = this.sessionManager.setWorkRecordTitle(sessionId, message, title);
+            if (saved?.workRecordTitleSeq !== undefined) {
+                this.broadcastSession(sessionId, {
+                    type: 'work_record_title', sessionId, messageId: saved.id, seq: saved.workRecordTitleSeq, title,
+                });
+            }
+        } catch {
+            console.warn('[WorkRecordTitle] Could not publish title');
+        }
     }
 
     private scheduleProcessQueue(sessionId: string): void {

@@ -9,6 +9,7 @@ import { MemoryManager } from './memoryManager.js';
 import { SessionManager } from './sessionManager.js';
 import { ToolCallState, ApprovalRequest, ChatAttachment } from './protocol.js';
 import type { ContextConsolidator } from './contextConsolidator.js';
+import { createWorkRecordTitleClient, WORK_REPLY_LIMIT, type WorkRecordTitleInput } from './workRecordTitle.js';
 import { getDshPermissionMode } from './dshConfigManager.js';
 import { WORKSPACE_CONTEXT_VERSION } from './workspaceContext.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
@@ -99,7 +100,7 @@ function chatPromptBlocks(workspace: string, fullPrompt: string, attachments?: C
 export interface EngineCallbacks {
     takeSupplement?: () => { id: string; content: string; attachments?: ChatAttachment[]; remaining: number } | undefined;
     onDelta: (delta: string) => void;
-    onFinalText?: (fullText: string) => void;
+    onWorkRecordReply?: (excerpt: string) => void;
     onToolCall: (toolCall: ToolCallState) => void;
     onApprovalRequest?: (request: ApprovalRequest) => void;
     /** Reports must claim the actual DSH session before a prompt can be written. */
@@ -111,6 +112,7 @@ export interface EngineCallbacks {
 /** 已建立的引擎连接：生产环境为 dsh 子进程的 stdio 流，测试可注入进程内模拟 */
 export interface EngineConnection {
     context: acp.ClientContext;
+    requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<string | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
     closed: Promise<void>;
     /** 主动关停连接并回收子进程 */
@@ -139,6 +141,8 @@ export interface AcpEngineManagerOptions {
     privateEnvironment?: Readonly<Record<string, string>>;
     /** Enable the private reply pipe when its matching overlay is mounted. */
     autonomousJobReplies?: boolean;
+    /** Allow one-shot work record titles through the managed child IPC. */
+    workRecordTitles?: boolean;
 }
 
 /** 会话任务运行时状态：一次 prompt 执行期间的聚合上下文 */
@@ -150,7 +154,7 @@ interface SessionRuntime {
     outstandingTools: Map<string, ToolCallState>;
     toolSeq: number;
     toolProgress: Map<string, Record<string, unknown>>;
-    committedText: string;
+    latestAssistantText?: { id?: string; excerpt: string };
 }
 
 /** 挂起中的审批：等待客户端应答或超时；协议允许同一会话并发多个审批，按 approvalId 独立记账 */
@@ -380,6 +384,7 @@ export class AcpEngineManager {
     private dshProfileDir?: string;
     private additionalPatches: readonly string[];
     private readonly autonomousJobReplies: boolean;
+    private readonly workRecordTitles: boolean;
     private replyBridge?: AutonomousJobReplyBridge;
     onAutonomousJobReply?: (sessionId: string, reply: AutonomousJobReply) => void;
     private privateEnvironment: Readonly<Record<string, string>>;
@@ -438,11 +443,16 @@ export class AcpEngineManager {
         this.dshProfileDir = options?.dshProfileDir;
         this.additionalPatches = options?.additionalPatches ?? [];
         this.autonomousJobReplies = options?.autonomousJobReplies === true;
+        this.workRecordTitles = options?.workRecordTitles === true;
         this.privateEnvironment = options?.privateEnvironment ?? {};
     }
 
     public setContextConsolidator(cc: ContextConsolidator): void {
         this.contextConsolidator = cc;
+    }
+
+    public async requestWorkRecordTitle(input: WorkRecordTitleInput): Promise<string | undefined> {
+        return this.connection?.requestWorkRecordTitle?.(input);
     }
 
     public getDshProfileDir(): string | undefined {
@@ -897,7 +907,6 @@ export class AcpEngineManager {
                 outstandingTools: new Map(),
                 toolSeq: 0,
                 toolProgress: new Map(),
-                committedText: '',
             };
             if (this.replyBridge) replyScope = { bridge: this.replyBridge, engineSessionId };
             this.runtimes.set(sessionId, runtime);
@@ -1267,6 +1276,8 @@ export class AcpEngineManager {
         return {
             context,
             closed,
+            requestWorkRecordTitle: this.autonomousJobReplies && this.workRecordTitles
+                ? createWorkRecordTitleClient(child) : undefined,
             close: async () => {
                 resolveStop();
                 await closed;
@@ -1366,12 +1377,16 @@ export class AcpEngineManager {
         };
         switch (update.sessionUpdate) {
             case 'agent_message_chunk': {
-                const content = (update as { content?: { type?: string; text?: string } }).content;
+                const { content, messageId } = update as { content?: { type?: string; text?: string }; messageId?: string };
                 const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
                 if (text) {
                     if (text.trim()) progress();
                     // 文本不隐式终结进行中的工具：工具只从自己的终态更新收尾（协议允许重叠），未终结的由任务收尾兜底
-                    runtime.committedText += text;
+                    if (runtime.callbacks.onWorkRecordReply) {
+                        const previous = runtime.latestAssistantText;
+                        const prefix = previous && previous.id === messageId ? previous.excerpt : '';
+                        runtime.latestAssistantText = { id: messageId, excerpt: (prefix + text).slice(-WORK_REPLY_LIMIT) };
+                    }
                     runtime.callbacks.onDelta(text);
                 }
                 break;
@@ -1490,6 +1505,7 @@ export class AcpEngineManager {
         }
 
         // 截断提示由客户端按 stopReason 本地化插入，服务端不内嵌展示文案
+        runtime.callbacks.onWorkRecordReply?.(runtime.latestAssistantText?.excerpt.trim() ?? '');
         runtime.callbacks.onStatusChange('done', source === 'task_report' || stopReason === 'max_tokens' ? { stopReason } : undefined);
         this.sessionManager.setTaskState(sessionId, 'completed');
         // 唯真实交互推进主聊天活跃时间
