@@ -1,14 +1,16 @@
-import React, { useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, ScrollView, Image, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as ImagePicker from 'expo-image-picker';
 
+import { selectMeRowHeadline } from '../services/AccountUsageService';
 import { chatNotificationsAvailable } from '../services/chatNotifications';
 import { fsService } from '../services/FileSystemService';
+import { accountUsageIdentity, useAccountUsageStore } from '../store/useAccountUsageStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { theme } from '../utils/theme';
@@ -24,9 +26,34 @@ export const MeScreen = () => {
     const navigation = useNavigation<SettingsScreenNavigationProp>();
 
     const { userAvatar, setUserAvatar } = useSettingsStore();
-    const { serverUrl, connectionState } = useAssistantStore();
+    const { serverUrl, serverToken, connectionState, agentModelSelection } = useAssistantStore();
+    const { serverIdentity: usageIdentity, snapshot: usageSnapshot, errorCode: usageErrorCode } =
+        useAccountUsageStore();
 
     const isConnected = connectionState === 'connected';
+
+    useFocusEffect(
+        useCallback(() => {
+            if (isConnected && serverUrl && serverToken) {
+                useAccountUsageStore
+                    .getState()
+                    .refresh({ serverUrl, serverToken }, { forceRefresh: false })
+                    .catch(() => undefined);
+            }
+        }, [isConnected, serverToken, serverUrl]),
+    );
+
+    const expectedUsageIdentity =
+        isConnected && serverUrl && serverToken ? accountUsageIdentity({ serverUrl, serverToken }) : '';
+    const matchedUsageSnapshot =
+        expectedUsageIdentity && usageIdentity === expectedUsageIdentity && !usageErrorCode
+            ? usageSnapshot
+            : null;
+    const usageHeadline = selectMeRowHeadline(
+        matchedUsageSnapshot,
+        agentModelSelection?.provider ?? null,
+        t,
+    );
 
     // 头像加载容错
     const [avatarBroken, setAvatarBroken] = useState(false);
@@ -163,6 +190,12 @@ export const MeScreen = () => {
                             title={t('settings.agentConfig', 'AI 智能体')}
                             icon="robot-outline"
                             onPress={() => navigation.navigate('AgentConfig')}
+                        />
+                        <SettingsRow
+                            title={t('accountUsage.title')}
+                            icon="wallet-outline"
+                            value={usageHeadline}
+                            onPress={() => navigation.navigate('AccountUsage')}
                         />
                         <SettingsRow
                             title={t('connectors.title')}

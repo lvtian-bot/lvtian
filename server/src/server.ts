@@ -21,6 +21,8 @@ import { SkillManager } from './skillManager.js';
 import { ContextConsolidator } from './contextConsolidator.js';
 import { ClipperMomentsClient, MomentsArchive } from './moments.js';
 import { handleMomentsHttp } from './momentsHttp.js';
+import { AccountUsageService } from './accountUsage.js';
+import { handleAccountUsageHttp } from './accountUsageHttp.js';
 import { handleNativeTaskHttp, isNativeTaskPath } from './nativeTaskHttp.js';
 import type { NativeTaskRuntime } from './nativeTaskRuntime.js';
 import { GOOGLE_CALENDAR_CALLBACK, loadGoogleCalendarConfig } from './googleCalendarConfig.js';
@@ -121,6 +123,7 @@ export class LvtianServer {
     private readonly clipperMoments = new ClipperMomentsClient(
         process.env.LVTIAN_WEB_CLIPPER_API_URL, process.env.LVTIAN_WEB_CLIPPER_API_TOKEN,
     );
+    private readonly accountUsage: AccountUsageService;
 
     constructor(
         config: ServerConfig,
@@ -134,6 +137,7 @@ export class LvtianServer {
         skillManager?: SkillManager,
         googleCalendar?: GoogleCalendarConnector,
         private readonly chatSyncPush: ChatSyncPush | undefined = createChatSyncPush(config.dataDir),
+        accountUsage?: AccountUsageService,
     ) {
         this.config = config;
         this.sessionManager = sessionManager;
@@ -144,6 +148,7 @@ export class LvtianServer {
         this.moments = new MomentsArchive(config.workspace);
         this.skillManager = skillManager || new SkillManager(config.workspace);
         this.contextConsolidator = contextConsolidator || new ContextConsolidator(sessionManager);
+        this.accountUsage = accountUsage ?? new AccountUsageService();
         const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();
         this.googleCalendar = googleCalendar ?? new GoogleCalendarConnector(loadGoogleCalendarConfig(
             process.env.LVTIAN_GOOGLE_CALENDAR_DIR, [allowedRoot, workspaceDir, config.workspace],
@@ -490,6 +495,17 @@ export class LvtianServer {
             const current = getDshModelSelection(this.config.dshProfileDir) ?? DEFAULT_MODEL_OPTION;
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ provider: current.provider, model: current.model, options: MODEL_OPTIONS }));
+            return;
+        }
+
+        if (pathname === '/api/account-usage') {
+            await handleAccountUsageHttp(
+                req,
+                res,
+                urlObj,
+                this.accountUsage,
+                () => getDshModelSelection(this.config.dshProfileDir) ?? DEFAULT_MODEL_OPTION,
+            );
             return;
         }
 
