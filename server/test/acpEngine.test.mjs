@@ -713,7 +713,7 @@ test('无进展看门狗：静默挂死先取消再回收，任务以 task_timeo
 });
 
 test('项目取消无响应时，优先关闭项目会话，不回收仍健康的主聊天连接', { timeout: 3000 }, async (t) => {
-    keepEventLoopAlive(t);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
     let finishMain, finishProject, signalMain, signalProject;
     const mainGate = new Promise(resolve => { finishMain = resolve; });
     const projectGate = new Promise(resolve => { finishProject = resolve; });
@@ -743,29 +743,39 @@ test('项目取消无响应时，优先关闭项目会话，不回收仍健康�
             }
             return { stopReason: 'end_turn' };
         },
-    }, { stopTimeoutMs: 30 });
+    }, { stopTimeoutMs: 30, taskTimeoutMs: 50 });
     t.after(async () => { finishMain(); finishProject(); finishClose(); await manager.stopAll(); });
     const mainEvents = [];
     const main = manager.execute('main', 'main-1', 'main work', collectCallbacks(mainEvents));
     await mainReady;
-    const project = manager.execute('project', 'project-1', 'project work', collectCallbacks([]));
+    sessionManager.addMessage('project', { id: 'project-1', role: 'assistant', content: '', timestamp: Date.now(), status: 'processing' });
+    const projectEvents = [];
+    const project = manager.execute('project', 'project-1', 'project work', collectCallbacks(projectEvents));
     await projectReady;
     const projectBinding = sessionManager.getDshSessionId('project');
     assert.ok(projectBinding);
     assert.equal(manager.stop('project'), true);
+    t.mock.timers.tick(30);
     await closing;
+    // Prompt 已返回，但 close 确认仍在途；让无进展期限经过这段窗口。
+    await new Promise(resolve => setImmediate(resolve));
     try {
         assert.equal(manager.isRunning('project'), true);
         assert.equal(manager.stop('project'), true);
+        assert.equal(manager.isRunning('main'), true);
+        finishMain();
+        await main;
+        t.mock.timers.tick(20);
     } finally {
         finishClose();
     }
     await project;
+    const stopped = sessionManager.getOrCreateSession('project');
+    assert.equal(stopped.taskState, 'stopped');
+    assert.equal(stopped.messages.find(m => m.id === 'project-1').errorMessage, 'task_stopped');
+    assert.ok(!projectEvents.some(e => e.payload?.code === 'task_timeout'));
     const anotherProjectRound = [];
     await manager.execute('project', 'project-2', 'resume project', collectCallbacks(anotherProjectRound));
-    assert.equal(manager.isRunning('main'), true);
-    finishMain();
-    await main;
     assert.deepEqual(closedSessions, [projectBinding]);
     assert.deepEqual(closedConnections, []);
     assert.equal(lastStatus(mainEvents), 'done');

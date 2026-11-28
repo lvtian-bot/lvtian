@@ -1007,6 +1007,8 @@ export class AcpEngineManager {
             });
             this.sessionManager.setTaskState(sessionId, 'error');
         } finally {
+            // Prompt 已收尾；等待 session/close 确认不再计入本轮无进展期限。
+            this.clearTaskWatchdog(sessionId);
             const recovery = this.scopedRecoveries.get(sessionId);
             if (recovery) {
                 recovery.finishing = true;
@@ -1020,13 +1022,12 @@ export class AcpEngineManager {
             this.activeExecutions.delete(sessionId);
             resolveDone();
             this.notifyIdleIfEmpty();
-            // 执行已收尾：取消停止回收与占用看门狗计时器，避免误杀同会话的后续请求
+            // 执行已收尾：取消停止回收计时器，避免误杀同会话的后续请求。
             const recoveryTimer = this.stopRecoveryTimers.get(sessionId);
             if (recoveryTimer) {
                 clearTimeout(recoveryTimer);
                 this.stopRecoveryTimers.delete(sessionId);
             }
-            this.clearTaskWatchdog(sessionId);
             // 释放执行后才广播终态，让既有排队唤醒逻辑不会在取消宽限期内提前耗尽。
             if (timedOut) callbacks.onStatusChange('error', { code: 'task_timeout' });
         }
