@@ -4,15 +4,11 @@ import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
-import { NativeTaskHost } from './nativeTaskHost.js';
+import { NativeTaskHost, type NativeTaskHostOptions } from './nativeTaskHost.js';
 import { NativeTaskClient } from './nativeTaskClient.js';
 import { NativeTaskService } from './nativeTaskService.js';
 
-export interface NativeTaskRuntimeOptions {
-    root: string;
-    workspace: string;
-    modelEnvironment?: Readonly<Record<string, string>>;
-}
+export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'workspace' | 'modelEnvironment' | 'mainModelSource'>;
 
 /** Process/connection supervision only. All time rules and delivery belong to Harness. */
 export class NativeTaskRuntime {
