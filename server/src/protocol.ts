@@ -47,6 +47,10 @@ export interface AssistantMessage {
     reportDeliveryId?: string;
     /** 助手回复或用户补充所属的首条用户消息 ID */
     replyTo?: string;
+    /** 已完成轮次在工作记录里显示的标题，随助手回复保存。 */
+    workRecordTitle?: string;
+    /** 标题更新的对账序号，保留原消息序号供清空历史使用。 */
+    workRecordTitleSeq?: number;
     content: string;
     timestamp: number;
     completedAt?: number;
@@ -162,6 +166,13 @@ export type ServerMessage =
           status?: 'thinking' | 'running_tool' | 'done' | 'error';
           /** 服务端创建该条助手消息的时刻，客户端据此建消息，避免设备时钟把回答排到提问之前 */
           timestamp?: number;
+      }
+    | {
+          type: 'work_record_title';
+          sessionId: string;
+          messageId: string;
+          seq: number;
+          title: string;
       }
     | {
           type: 'approval_request';

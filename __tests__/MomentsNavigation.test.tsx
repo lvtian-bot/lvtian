@@ -9,14 +9,15 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
 import { TabNavigator } from '../src/navigation/TabNavigator';
+import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import type { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('../src/screens/ChatScreen', () => ({ ChatScreen: () => null }));
 jest.mock('../src/screens/FlashScreen', () => ({ FlashScreen: () => null }));
 jest.mock('../src/screens/TodoScreen', () => ({ TodoScreen: () => null }));
 jest.mock('../src/screens/MeScreen', () => ({ MeScreen: () => null }));
-jest.mock('../src/screens/WorkRecordsScreen', () => ({ WorkRecordsScreen: () => null }));
 
 // Only the native pager/stack hosts are unavailable in Jest. The material tab
 // navigator, focus effects, summary screen and service use their real code.
@@ -63,6 +64,7 @@ jest.mock('@react-navigation/native-stack', () => {
         const descriptor = descriptors[state.routes[state.index].key];
         return ReactModule.createElement(NavigationContent, null,
             ReactModule.createElement(Label, { testID: 'stack-header' }, descriptor.options.title),
+            descriptor.options.headerRight?.({}),
             descriptor.render(),
         );
     }
@@ -125,6 +127,45 @@ describe('从绿天底栏进入动态', () => {
             </SafeAreaProvider></I18nextProvider>);
         });
     };
+
+    it('从主聊天右上角进入工作记录，实时更新列表、详情标题并可从对账恢复', async () => {
+        const request: AssistantMessage = { id: 'request', seq: 1, role: 'user', status: 'sent',
+            content: '那就改吧', timestamp: first.clippedAt };
+        const reply: AssistantMessage = { id: 'reply', seq: 2, role: 'assistant', status: 'done', replyTo: request.id,
+            content: '已修复切回前台时的重复重连', timestamp: first.clippedAt + 1, completedAt: first.clippedAt + 60_000 };
+        const title = '修复前台重复重连';
+        const client = AssistantClient.getInstance();
+        const receiver = client as unknown as { handleServerMessage(message: ServerMessage): void };
+        const pressTestId = async (testID: string) => {
+            const button = renderer.root.findAllByProps({ testID }).find(node => typeof node.props.onPress === 'function');
+            expect(button).toBeDefined();
+            await act(async () => button?.props.onPress());
+        };
+        useAssistantStore.setState({ messages: [request, reply], currentSeq: 3, clearedSeq: 0 });
+        try {
+            await mount();
+            await pressTestId('chat-work-records-entry');
+            expect(texts()).toEqual(expect.arrayContaining(['工作记录', request.content, reply.content]));
+            await pressTestId('work-record-request');
+            await act(async () => receiver.handleServerMessage({
+                type: 'work_record_title', sessionId: 'main', messageId: reply.id, seq: 4, title,
+            }));
+            expect(texts().filter(value => value === title)).toHaveLength(2);
+            expect(texts()).toEqual(expect.arrayContaining([request.content, reply.content, '工作过程', '结论']));
+            expect(useAssistantStore.getState().messages).toEqual([request, { ...reply, workRecordTitle: title }]);
+
+            await act(async () => {
+                useAssistantStore.setState({ messages: [] });
+                receiver.handleServerMessage({
+                    type: 'sync_result', sessionId: 'main', currentSeq: 4, taskState: 'completed', replaceCache: true,
+                    messages: [request, { ...reply, workRecordTitle: title }],
+                });
+            });
+            expect(texts().filter(value => value === title)).toHaveLength(2);
+        } finally {
+            await act(async () => client.disconnect());
+        }
+    });
 
     it('从底栏进入后只显示可点的摘要标题，翻页、重写及确认整篇删除', async () => {
         mockFetch.mockResolvedValueOnce(response(page))
