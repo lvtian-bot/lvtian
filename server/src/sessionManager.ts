@@ -684,6 +684,21 @@ export class SessionManager {
         return msg;
     }
 
+    public setWorkRecordTitle(sessionId: string, completed: AssistantMessage, title: string): AssistantMessage | undefined {
+        const session = this.getOrCreateSession(sessionId);
+        const index = session.messages.indexOf(completed);
+        if (index < 0 || completed.status !== 'done' || completed.workRecordTitle) return;
+        const seq = ++session.currentSeq;
+        const message = { ...completed, workRecordTitle: title, workRecordTitleSeq: seq };
+        session.messages[index] = message;
+        if (!this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq, m: message })) {
+            session.messages[index] = completed;
+            session.currentSeq--;
+            return;
+        }
+        return message;
+    }
+
     /** Durability barrier used before acknowledging a cross-store task report publication. */
     public persistDurableMessage(sessionId: string, messageId: string): void {
         const session = this.getOrCreateSession(sessionId);
@@ -878,7 +893,7 @@ export class SessionManager {
         const session = this.getOrCreateSession(sessionId);
         // 如果客户端是初次同步（lastSeq <= 0），返回最近 100 条消息窗口切片；如果增量同步，返回当前会话中大于 lastSeq 的消息
         const messages = incremental
-            ? session.messages.filter((m) => (m.seq ?? 0) > lastSeq)
+            ? session.messages.filter((m) => Math.max(m.seq ?? 0, m.workRecordTitleSeq ?? 0) > lastSeq)
             : session.messages.slice(-100);
 
         const deletedMessageIds = incremental && session.deletedMessages

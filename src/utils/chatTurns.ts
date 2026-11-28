@@ -76,6 +76,7 @@ export function buildChatTurns(messages: AssistantMessage[]): ChatTurn[] {
         const target = message.replyTo ? turnsById.get(message.replyTo) : current;
         if (!target) continue;
 
+        if (message.workRecordTitle) target.title = message.workRecordTitle;
         if (message.content.trim()) {
             target.answer = target.answer
                 ? `${target.answer}\n\n${message.content}`

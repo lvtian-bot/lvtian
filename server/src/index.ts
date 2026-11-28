@@ -96,6 +96,7 @@ async function main() {
         dshProfileDir: config.dshProfileDir,
         additionalPatches: [contextOverlay, ...(taskOverlay ? [taskOverlay] : []), replyOverlay, titleOverlay],
         autonomousJobReplies: true,
+        workRecordTitles: true,
         ...(taskOverlay ? {
             privateEnvironment: {
                 LVTIAN_TASK_API_ORIGIN: `http://${taskApiHost}:${config.port}`,
