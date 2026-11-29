@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import { once } from 'node:events';
 import fs from 'node:fs/promises';
 import http from 'node:http';
@@ -222,4 +223,17 @@ test('personal binding storage refuses to overwrite credentials or use a file ro
     assert.throws(() => saveNewWeixinBinding(dir, { ...binding, token: 'different' }), { code: 'EEXIST' });
     assert.deepEqual(loadWeixinBinding(dir), binding);
     assert.equal((await fs.stat(path.join(dir, 'binding.json'))).mode & 0o777, 0o600);
+});
+
+test('the binding command prints the terminal language before trying to contact iLink', () => {
+    const cli = fileURLToPath(new URL('../dist/weixinBindCli.js', import.meta.url));
+    for (const [locale, expected] of [['zh_CN.UTF-8', '用法'], ['en_US.UTF-8', 'Usage']]) {
+        const result = spawnSync(process.execPath, [cli], {
+            env: { ...process.env, LC_ALL: locale },
+            encoding: 'utf8',
+        });
+        assert.equal(result.status, 1);
+        assert.ok(result.stderr.includes(expected));
+        assert.ok(result.stderr.includes('npm run weixin:bind'));
+    }
 });
