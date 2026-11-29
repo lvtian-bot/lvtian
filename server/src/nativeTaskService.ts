@@ -1,13 +1,22 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import type { ScheduleCatalogEntry, ScheduleRecord, ScheduleTiming, ScheduleEditResult, ScheduleDeliveryHistoryResult, ScheduleDeliveryReceipt } from '@deepseek-ai/dsh-schedule';
+import { parseCronInput, ScheduleInputError, type AtInput, type ScheduleCatalogEntry, type ScheduleRecord, type ScheduleTiming, type ScheduleEditResult, type ScheduleDeliveryHistoryResult, type ScheduleDeliveryReceipt } from '@deepseek-ai/dsh-schedule';
+import { canonicalClientTimeZone, formatFourDigitYearInstant, parseLocalCalendar, parseOffsetInstant, resolveLocalInstant, RRule } from '@deepseek-ai/dsh-util-time';
 import type { SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller';
 import { NativeTaskClientError, type NativeTaskClient } from './nativeTaskClient.js';
 
-export type NativeTaskTiming = { kind: 'at'; at: string } | { kind: 'daily'; time: string; timeZone: string } | { kind: 'weekly'; time: string; timeZone: string; weekdays: number[] };
+export type NativeTaskTiming =
+  | { kind: 'at'; at: AtInput }
+  | { kind: 'after'; afterSeconds: number }
+  | { kind: 'every'; everySeconds: number }
+  | { kind: 'daily'; time: string; timeZone: string }
+  | { kind: 'weekly'; time: string; timeZone: string; weekdays: number[] }
+  | { kind: 'cron'; expression: string; timeZone: string }
+  | { kind: 'rrule'; rrule: string };
+type NormalizedTiming = Exclude<NativeTaskTiming, { kind: 'at' }> | { kind: 'at'; at: string };
 export interface NativeTaskCreateInput { requestId: string; title: string; prompt: string; timing: NativeTaskTiming }
-export interface NativeTaskUpdateInput { expected: ScheduleRecord & { updatedAt?: string }; title?: string; prompt?: string; timing?: NativeTaskTiming }
+export interface NativeTaskUpdateInput { expected: ScheduleRecord & { updatedAt?: string }; title?: string; prompt?: string; timing?: NativeTaskTiming; active?: boolean }
 export interface NativeTaskOperation { requestId: string; status: 'pending' | 'unknown' | 'ready'; sessionId?: string; taskId?: string }
 export interface NativeTaskResult {
   taskId: string;
@@ -28,7 +37,7 @@ export class NativeTaskServiceError extends Error {
     this.httpStatus = code === 'invalid_input' ? 400 : code === 'request_conflict' ? 409 : code === 'not_found' ? 404 : 503;
   }
 }
-type OwnedTask = Omit<ScheduleCatalogEntry, 'status'> & { sessionId: string; status: 'active' | 'inactive' };
+type OwnedTask = ScheduleCatalogEntry & { sessionId: string };
 interface Intent extends NativeTaskOperation { fingerprint: string }
 interface Metadata { version: 1; operations: Intent[] }
 function fail(code: ConstructorParameters<typeof NativeTaskServiceError>[0]): never { throw new NativeTaskServiceError(code); }
@@ -36,17 +45,39 @@ function text(value: string, max: number): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) fail('invalid_input');
   return value.trim();
 }
-function timing(value: NativeTaskTiming): NativeTaskTiming {
+function absoluteTime(value: AtInput): string {
+  let epoch: number | undefined;
+  if (typeof value === 'string') {
+    const parsed = parseOffsetInstant(value.trim());
+    if (parsed.kind === 'accepted') epoch = parsed.epoch;
+  } else if (value && typeof value.date === 'string' && typeof value.time === 'string' && typeof value.time_zone === 'string') {
+    const local = parseLocalCalendar(value.date, value.time);
+    const zone = canonicalClientTimeZone(value.time_zone);
+    if (local.kind === 'accepted' && zone) epoch = resolveLocalInstant(local.time, zone);
+  }
+  const at = epoch === undefined ? undefined : formatFourDigitYearInstant(epoch);
+  return at ?? fail('invalid_input');
+}
+function timing(value: NativeTaskTiming): NormalizedTiming {
   if (!value || typeof value !== 'object') fail('invalid_input');
-  if (value.kind === 'at') {
-    const at = text(value.at, 40);
-    if (!/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,3})?(?:Z|[+-]\d\d:\d\d)$/.test(at) || !Number.isFinite(Date.parse(at))) fail('invalid_input');
-    // Round-trip the local calendar portion to reject dates JS would silently roll over.
-    const local = at.slice(0, 19);
-    if (new Date(`${local}Z`).toISOString().slice(0, 19) !== local) fail('invalid_input');
-    const canonical = new Date(at).toISOString();
-    if (!/^\d{4}-/.test(canonical)) fail('invalid_input');
-    return { kind: 'at', at: canonical };
+  if (value.kind === 'at') return { kind: 'at', at: absoluteTime(value.at) };
+  if (value.kind === 'after') {
+    if (!Number.isSafeInteger(value.afterSeconds) || value.afterSeconds <= 0) fail('invalid_input');
+    return { kind: 'after', afterSeconds: value.afterSeconds };
+  }
+  if (value.kind === 'every') {
+    if (!Number.isSafeInteger(value.everySeconds)) fail('invalid_input');
+    return { kind: 'every', everySeconds: value.everySeconds };
+  }
+  if (value.kind === 'cron') {
+    try { return { kind: 'cron', ...parseCronInput({ expression: value.expression, time_zone: value.timeZone }) }; }
+    catch (error) { if (error instanceof ScheduleInputError) return fail('invalid_input'); throw error; }
+  }
+  if (value.kind === 'rrule') {
+    if (typeof value.rrule !== 'string') fail('invalid_input');
+    const parsed = RRule.parse(value.rrule);
+    if (parsed.kind !== 'accepted') fail('invalid_input');
+    return { kind: 'rrule', rrule: parsed.rule.expression };
   }
   if (value.kind !== 'daily' && value.kind !== 'weekly') fail('invalid_input');
   const zone = text(value.timeZone, 100);
@@ -61,18 +92,30 @@ function timing(value: NativeTaskTiming): NativeTaskTiming {
   if (!Array.isArray(value.weekdays) || !value.weekdays.length || value.weekdays.length > 7 || value.weekdays.some(day => !Number.isInteger(day) || day < 1 || day > 7) || new Set(value.weekdays).size !== value.weekdays.length) fail('invalid_input');
   return { kind: 'weekly', time, timeZone, weekdays: [...value.weekdays].sort((a, b) => a - b) };
 }
-function fingerprint(title: string, prompt: string, rule: NativeTaskTiming): string {
+function fingerprint(title: string, prompt: string, rule: NormalizedTiming): string {
   return createHash('sha256').update(JSON.stringify({ title, prompt, timing: rule })).digest('hex');
 }
-function nativeTiming(rule: NativeTaskTiming): ScheduleTiming {
-  if (rule.kind === 'at') return rule;
-  const daily = { time: rule.time, time_zone: rule.timeZone };
-  return rule.kind === 'daily' ? { kind: 'daily', daily } : { kind: 'weekly', weekly: { ...daily, weekdays: rule.weekdays } };
+function nativeTiming(rule: NormalizedTiming): ScheduleTiming {
+  switch (rule.kind) {
+    case 'at': case 'rrule': return rule;
+    case 'after': return { kind: 'after', after_seconds: rule.afterSeconds };
+    case 'every': return { kind: 'every', every_seconds: rule.everySeconds };
+    case 'daily': return { kind: 'daily', daily: { time: rule.time, time_zone: rule.timeZone } };
+    case 'weekly': return { kind: 'weekly', weekly: { time: rule.time, time_zone: rule.timeZone, weekdays: rule.weekdays } };
+    case 'cron': return { kind: 'cron', cron: { expression: rule.expression, time_zone: rule.timeZone } };
+  }
 }
-function recordFingerprint(record: ScheduleRecord): string | undefined {
-  if (record.kind === 'at' || record.kind === 'after') return fingerprint(record.title, record.prompt, { kind: 'at', at: record.scheduledAt });
-  if (record.kind !== 'daily' && record.kind !== 'weekly') return undefined;
-  return fingerprint(record.title, record.prompt, timing(record.kind === 'daily' ? { kind: 'daily', time: record.time, timeZone: record.timeZone } : { kind: 'weekly', time: record.time, timeZone: record.timeZone, weekdays: record.weekdays }));
+function recordFingerprint(record: ScheduleRecord): string {
+  const { title, prompt } = record;
+  switch (record.kind) {
+    case 'at': return fingerprint(title, prompt, { kind: 'at', at: record.scheduledAt });
+    case 'after': return fingerprint(title, prompt, { kind: 'after', afterSeconds: record.afterSeconds });
+    case 'every': return fingerprint(title, prompt, { kind: 'every', everySeconds: record.everySeconds });
+    case 'daily': return fingerprint(title, prompt, timing({ kind: 'daily', time: record.time, timeZone: record.timeZone }));
+    case 'weekly': return fingerprint(title, prompt, timing({ kind: 'weekly', time: record.time, timeZone: record.timeZone, weekdays: record.weekdays }));
+    case 'cron': return fingerprint(title, prompt, { kind: 'cron', expression: record.expression, timeZone: record.timeZone });
+    case 'rrule': return fingerprint(title, prompt, { kind: 'rrule', rrule: record.rrule });
+  }
 }
 function object(value: unknown): Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
 function publicOperation(intent: Intent): NativeTaskOperation { return { requestId: intent.requestId, status: intent.status, ...(intent.sessionId ? { sessionId: intent.sessionId } : {}), ...(intent.taskId ? { taskId: intent.taskId } : {}) }; }
@@ -127,7 +170,7 @@ export class NativeTaskService {
     this.assertOpen();
     const data = await this.serial(() => this.load());
     const sessions = new Set(data.operations.flatMap(row => row.sessionId ? [row.sessionId] : []));
-    return (await (await this.options.clientFactory()).catalog()).flatMap(row => row.target.kind === 'session' && sessions.has(row.target.sessionId) ? [{ ...row, sessionId: row.target.sessionId, status: row.status === 'active' ? 'active' as const : 'inactive' as const }] : []);
+    return (await (await this.options.clientFactory()).catalog()).flatMap(row => row.target.kind === 'session' && sessions.has(row.target.sessionId) ? [{ ...row, sessionId: row.target.sessionId }] : []);
   }
   listOwnedTasks(): Promise<OwnedTask[]> { return this.catalog(); }
   create(input: NativeTaskCreateInput): Promise<NativeTaskOperation> {
@@ -140,7 +183,7 @@ export class NativeTaskService {
     const promise = this.begin(requestId, title, prompt, rule, hash).finally(() => { this.inFlight.delete(requestId); });
     this.inFlight.set(requestId, { fingerprint: hash, promise }); return promise;
   }
-  private async begin(requestId: string, title: string, prompt: string, rule: NativeTaskTiming, hash: string): Promise<NativeTaskOperation> {
+  private async begin(requestId: string, title: string, prompt: string, rule: NormalizedTiming, hash: string): Promise<NativeTaskOperation> {
     // A connection failure before the first native write is safe to retry. Do not
     // reserve the id as unknown until a usable host is available.
     const client = await this.options.clientFactory();
@@ -160,7 +203,17 @@ export class NativeTaskService {
     try {
       await client.create({ title, prompt, timing: nativeTiming(rule), target: { kind: 'session', sessionId: session.sessionId } });
       await this.patch(requestId, { status: 'pending' });
-    } catch { /* Unknown admission is reconciled, never replayed. */ }
+    } catch (error) {
+      if (error instanceof NativeTaskClientError && error.code === 'invalid_input') {
+        // DSH rejected the input before writing. Let the caller correct it using the same request id.
+        await this.serial(async () => {
+          const data = await this.load();
+          data.operations = data.operations.filter(row => row.requestId !== requestId);
+          await this.save(data);
+        });
+        return fail('invalid_input');
+      }
+    }
     return this.getOperationStatus(requestId);
   }
   getOperationStatus(requestId: string): Promise<NativeTaskOperation> {
@@ -183,7 +236,8 @@ export class NativeTaskService {
   async update(taskId: string, input: NativeTaskUpdateInput): Promise<ScheduleEditResult> {
     const row = await this.owned(taskId);
     if (!input || typeof input !== 'object' || !input.expected || input.expected.id !== row.id || (input.expected.updatedAt !== undefined && typeof input.expected.updatedAt !== 'string')) fail('invalid_input');
-    const patch = { ...(input.title !== undefined ? { title: text(input.title, 120) } : {}), ...(input.prompt !== undefined ? { prompt: text(input.prompt, 16000) } : {}), ...(input.timing !== undefined ? { timing: nativeTiming(timing(input.timing)) } : {}) };
+    if (input.active !== undefined && typeof input.active !== 'boolean') fail('invalid_input');
+    const patch = { ...(input.title !== undefined ? { title: text(input.title, 120) } : {}), ...(input.prompt !== undefined ? { prompt: text(input.prompt, 16000) } : {}), ...(input.timing !== undefined ? { timing: nativeTiming(timing(input.timing)) } : {}), ...(input.active !== undefined ? { active: input.active } : {}) };
     if (!Object.keys(patch).length) fail('invalid_input');
     return (await this.options.clientFactory()).edit({ id: row.id, action: 'update', expectedUpdatedAt: input.expected.updatedAt ?? null, patch });
   }

@@ -17,6 +17,12 @@ export function taskDateTime(value: string, language: string, timeZone?: string)
 }
 
 export function taskTimeZone(task: AutomaticTask): string | undefined {
+    if (task.kind === 'rrule') {
+        // Read the zone on the saved DTSTART for display; DSH computes all occurrences.
+        const start = task.rrule.split('\n', 1)[0];
+        if (start.startsWith('DTSTART:') && start.endsWith('Z')) return 'UTC';
+        return /^DTSTART;TZID=([^:]+):/.exec(start)?.[1];
+    }
     return 'timeZone' in task ? task.timeZone : undefined;
 }
 
@@ -45,7 +51,7 @@ export function taskFrequency(task: AutomaticTask, t: TFunction): string {
             time: taskClock(task.time),
             days: [...task.weekdays].sort((a, b) => a - b).map(day => t(`automaticTasks.weekday${day}`)).join(t('automaticTasks.separator')),
         });
-        case 'cron': return t('automaticTasks.ruleCustom');
+        case 'cron': case 'rrule': return t('automaticTasks.ruleCustom');
     }
 }
 

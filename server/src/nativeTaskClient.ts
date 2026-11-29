@@ -25,7 +25,7 @@ export interface NativeTaskClientOptions {
   readonly bootToken: string;
   readonly timeoutMs?: number;
 }
-export type NativeTaskClientErrorCode = 'invalid_endpoint' | 'invalid_token' | 'authentication_failed' | 'connection_failed' | 'timeout' | 'disposed' | 'remote_failed' | 'dispose_failed';
+export type NativeTaskClientErrorCode = 'invalid_endpoint' | 'invalid_token' | 'authentication_failed' | 'connection_failed' | 'timeout' | 'disposed' | 'remote_failed' | 'dispose_failed' | 'invalid_input';
 export class NativeTaskClientError extends Error {
   constructor(
     readonly code: NativeTaskClientErrorCode,
@@ -173,7 +173,7 @@ export class NativeTaskClient {
     } catch (error) {
       if (timedOut) { this.#invalidate('timeout'); throw new NativeTaskClientError('timeout', operation, write); }
       if (this.#failure) throw new NativeTaskClientError(this.#failure, operation, write);
-      if (error instanceof NativeTaskClientError) throw new NativeTaskClientError(error.code, operation, write);
+      if (error instanceof NativeTaskClientError) throw new NativeTaskClientError(error.code, operation, write && error.code !== 'invalid_input');
       this.#invalidate('connection_failed');
       throw new NativeTaskClientError('connection_failed', operation, write);
     } finally {
@@ -185,7 +185,10 @@ export class NativeTaskClient {
     return this.#bounded(operation, write, async signal => {
       if (!this.#remote) throw new NativeTaskClientError('connection_failed', operation);
       const result = await run(this.#remote, signal);
-      if (!result.ok) throw new NativeTaskClientError('remote_failed', operation, write);
+      if (!result.ok) {
+        if (result.error.code === 'schedule/input-invalid') throw new NativeTaskClientError('invalid_input', operation);
+        throw new NativeTaskClientError('remote_failed', operation, write);
+      }
       return result.value;
     });
   }
