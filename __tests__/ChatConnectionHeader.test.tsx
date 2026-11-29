@@ -27,6 +27,7 @@ jest.mock('@react-navigation/native', () => {
 });
 
 describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
+    const defaultAppState = AppState.currentState;
     let headerRenderer: ReactTestRenderer.ReactTestRenderer | undefined;
     let screenRenderer: ReactTestRenderer.ReactTestRenderer | undefined;
 
@@ -40,6 +41,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
     beforeEach(async () => {
         jest.useFakeTimers();
         jest.clearAllMocks();
+        AppState.currentState = 'active';
         await i18n.changeLanguage('zh');
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockResolvedValue(undefined);
         await act(async () => {
@@ -76,6 +78,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
             screenRenderer = undefined;
         }
         jest.restoreAllMocks();
+        AppState.currentState = defaultAppState;
         jest.useRealTimers();
     });
 
@@ -217,7 +220,10 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
             listeners.add(listener);
             return { remove: () => { listeners.delete(listener); } };
         });
-        const changeAppState = (state: AppStateStatus) => listeners.forEach(listener => listener(state));
+        const changeAppState = (state: AppStateStatus) => {
+            AppState.currentState = state;
+            listeners.forEach(listener => listener(state));
+        };
         const unreachableBanners = () => screenRenderer!.root.findAllByProps({ testID: 'chat-unreachable-banner' });
 
         await act(async () => {
