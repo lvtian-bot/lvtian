@@ -57,6 +57,7 @@ import { AssistantClient } from '../services/AssistantClient';
 import { getChatTimeline, ChatTimelineMessage } from '../utils/chatTimeline';
 import { AssistantMessage, ChatAttachment } from '../types/assistantProtocol';
 import { getAssistantDisplayParts } from '../utils/assistantMessageParts';
+import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import { ChatMessageMenu, type MessageAction, type MessageMenuAnchor } from '../components/ChatMessageMenu';
 import { ChatBubbleText } from '../components/ChatBubbleText';
@@ -464,8 +465,10 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     const chooseMessageAction = (action: MessageAction) => {
         setMenu(undefined);
         if (!menuMessage) return;
-        if (action === 'copy') Clipboard.setStringAsync(menuMessage.content).catch(() => {});
-        else if (action === 'select') setSelecting(menuMessage.id);
+        if (action === 'copy') {
+            const text = getBackgroundRecoveryText(menuMessage, t) ?? menuMessage.content;
+            Clipboard.setStringAsync(text).catch(() => {});
+        } else if (action === 'select') setSelecting(menuMessage.id);
         else AssistantClient.getInstance().withdrawPending(menuMessage.id, action);
     };
 
@@ -931,9 +934,10 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                     const isUser = item.role === 'user';
                     const time = formatChatTime(item.timestamp, chatI18n.language);
                     // 工具调用已移出聊天：正文仍按锚点切段，但只渲染文字，不生成工具卡片。
-                    const assistantParts = !isUser
-                        ? getAssistantDisplayParts(item).filter((part) => part.type === 'text')
-                        : [];
+                    const recoveryText = getBackgroundRecoveryText(item, t);
+                    const assistantParts = isUser ? [] : recoveryText !== undefined
+                        ? [{ type: 'text' as const, key: 'text-0', text: recoveryText }]
+                        : getAssistantDisplayParts(item).filter((part) => part.type === 'text');
                     const lastTextPartKey = [...assistantParts].reverse().find((part) => part.type === 'text')?.key;
                     // Status changes must not move the clock from a footer into
                     // the body after acknowledgement. Only actionable states need a footer.

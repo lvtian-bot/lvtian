@@ -1,3 +1,5 @@
+import type { BackgroundRecoveryNotice } from './backgroundRecoveryLocale.js';
+
 export type ConnectionState = 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'error';
 
 export type TaskExecutionState = 'idle' | 'processing' | 'awaiting_approval' | 'stopped' | 'completed' | 'error';
@@ -47,6 +49,9 @@ export interface AssistantMessage {
     /** Background reply shown in chat but not associated with a user request. */
     source?: 'native_task_report' | 'autonomous_job_reply';
     reportDeliveryId?: string;
+    backgroundRecovery?: BackgroundRecoveryNotice;
+    /** Hashed native message identity attached only when its ordinary App reply is saved. */
+    nativeReplyReceipt?: string;
     /** 助手回复或用户补充所属的首条用户消息 ID */
     replyTo?: string;
     /** 已完成轮次在工作记录里显示的标题，随助手回复保存。 */

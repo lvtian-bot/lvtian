@@ -11,10 +11,16 @@ export interface BackgroundRecoveryJob {
     settled: boolean;
     /** Stable ids of any matching autonomous reports; the parent verifies its own log. */
     reportTurns: number[];
+    /** Candidate ordinary reply receipts. A native turn end alone is not delivery. */
+    foregroundReceipts?: string[];
 }
 
 export function autonomousReplyId(sessionId: string, turn: number): string {
     return 'job-reply-' + createHash('sha256').update(`${sessionId}:${turn}`).digest('hex');
+}
+
+export function engineMessageReceipt(sessionId: string, messageId: string): string {
+    return createHash('sha256').update(JSON.stringify([sessionId, messageId])).digest('hex');
 }
 
 export function backgroundRecoveryId(sessionId: string, jobId: string): string {
@@ -26,12 +32,11 @@ export function collectBackgroundRecovery(
     sessionId: string, events: readonly SessionEvent[], since: number, before: number,
 ): BackgroundRecoveryJob[] {
     const jobs = new Map<string, BackgroundRecoveryJob>();
-    const consumed = new Set<string>();
     const reads = new Map<string, string>();
     const inbox = { 'next-step': [] as string[], 'next-turn': [] as string[] };
     let turn: {
         number: number; mixed: boolean; claimed: Set<string>; notices: Set<string>;
-        foregroundReads: Set<string>; hasFinalText: boolean;
+        foregroundReads: Set<string>; finalMessageId?: string;
     } | undefined;
     const retainReceiptCandidates = () => {
         // The App receipt proves delivery even if the tail of the native turn was torn by the crash.
@@ -54,7 +59,7 @@ export function collectBackgroundRecovery(
             case 'turn/start':
                 turn = {
                     number: event.data.turn, mixed: false, claimed: new Set(), notices: new Set(),
-                    foregroundReads: new Set(), hasFinalText: false,
+                    foregroundReads: new Set(),
                 };
                 reads.clear();
                 break;
@@ -92,20 +97,24 @@ export function collectBackgroundRecovery(
                 break;
             }
             case 'step/start':
-                if (turn?.number === event.data.turn) turn.hasFinalText = false;
+                if (turn?.number === event.data.turn) turn.finalMessageId = undefined;
                 break;
             case 'assistant/message':
                 if (turn?.number === event.data.turn) {
-                    turn.hasFinalText = !event.data.interrupted && event.data.message.content.some(
+                    turn.finalMessageId = !event.data.interrupted && event.data.message.content.some(
                         block => block.type === 'text' && block.text.trim().length > 0,
-                    );
+                    ) ? event.data.message.id : undefined;
                 }
                 break;
             case 'turn/end':
                 if (!turn || turn.number !== event.data.turn) break;
-                // A normal response may already include these results. No independent report was required.
-                if (turn.mixed && event.data.reason.kind === 'completed' && turn.hasFinalText) {
-                    for (const id of [...turn.notices, ...turn.foregroundReads]) consumed.add(id);
+                // A normal response may include these results. The parent must prove it was saved.
+                if (turn.mixed && event.data.reason.kind === 'completed' && turn.finalMessageId) {
+                    const receipt = engineMessageReceipt(sessionId, turn.finalMessageId);
+                    for (const id of new Set([...turn.notices, ...turn.foregroundReads])) {
+                        const job = jobs.get(id);
+                        if (job) (job.foregroundReceipts ??= []).push(receipt);
+                    }
                 } else {
                     retainReceiptCandidates();
                 }
@@ -114,7 +123,7 @@ export function collectBackgroundRecovery(
         }
     }
     retainReceiptCandidates();
-    return [...jobs.values()].filter(job => !consumed.has(job.jobId));
+    return [...jobs.values()];
 }
 
 const RECOVERY_TIMEOUT = 5000;

@@ -18,7 +18,7 @@ import {
     setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
-import { readBackgroundRecovery, type BackgroundRecoveryJob } from './backgroundJobRecovery.js';
+import { engineMessageReceipt, readBackgroundRecovery, type BackgroundRecoveryJob } from './backgroundJobRecovery.js';
 
 /**
  * 引擎模块用户可见消息的错误码：客户端按码本地化渲染（i18n），码值是持久化与流式的稳定契约。
@@ -38,6 +38,7 @@ export interface EngineStatusPayload {
     stopReason?: string;
     failure?: EngineFailure;
     promptSettled?: boolean;
+    nativeReplyReceipt?: string;
 }
 
 export type EngineFailure = 'authentication' | 'quota' | 'context_overflow' | 'transient' | 'attachment_too_large' | 'unknown';
@@ -167,6 +168,7 @@ interface SessionRuntime {
     toolSeq: number;
     toolProgress: Map<string, Record<string, unknown>>;
     latestAssistantText?: { id?: string; excerpt: string };
+    nativeReplyReceipt?: string;
 }
 
 /** 挂起中的审批：等待客户端应答或超时；协议允许同一会话并发多个审批，按 approvalId 独立记账 */
@@ -1573,7 +1575,12 @@ export class AcpEngineManager {
                 const { content, messageId } = update as { content?: { type?: string; text?: string }; messageId?: string };
                 const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
                 if (text) {
-                    if (text.trim()) progress();
+                    if (text.trim()) {
+                        progress();
+                        if (sessionId === 'main' && typeof messageId === 'string') {
+                            runtime.nativeReplyReceipt = engineMessageReceipt(engineSessionId, messageId);
+                        }
+                    }
                     // 文本不隐式终结进行中的工具：工具只从自己的终态更新收尾（协议允许重叠），未终结的由任务收尾兜底
                     if (runtime.callbacks.onWorkRecordReply) {
                         const previous = runtime.latestAssistantText;
@@ -1699,7 +1706,10 @@ export class AcpEngineManager {
 
         // 截断提示由客户端按 stopReason 本地化插入，服务端不内嵌展示文案
         runtime.callbacks.onWorkRecordReply?.(runtime.latestAssistantText?.excerpt.trim() ?? '');
-        runtime.callbacks.onStatusChange('done', source === 'task_report' || stopReason === 'max_tokens' ? { stopReason } : undefined);
+        const payload: EngineStatusPayload = {};
+        if (source === 'task_report' || stopReason === 'max_tokens') payload.stopReason = stopReason;
+        if (runtime.nativeReplyReceipt) payload.nativeReplyReceipt = runtime.nativeReplyReceipt;
+        runtime.callbacks.onStatusChange('done', Object.keys(payload).length ? payload : undefined);
         this.sessionManager.setTaskState(sessionId, 'completed');
         // 唯真实交互推进主聊天活跃时间
         if (source === 'user') this.sessionManager.recordActivity(sessionId);

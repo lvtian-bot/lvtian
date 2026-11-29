@@ -48,6 +48,11 @@ export interface ChatAttachment {
     content?: string;
 }
 
+export interface BackgroundRecoveryNotice {
+    state: 'settled_without_report' | 'unconfirmed';
+    jobId?: string;
+}
+
 export interface AssistantMessage {
     id: string;
     seq: number;
@@ -57,6 +62,8 @@ export interface AssistantMessage {
     /** Background reply shown in chat but not associated with a user request. */
     source?: 'native_task_report' | 'autonomous_job_reply';
     reportDeliveryId?: string;
+    /** Render this recovery notice in the current language; content remains the legacy fallback. */
+    backgroundRecovery?: BackgroundRecoveryNotice;
     /** 助手回复或用户补充所属的首条用户消息 ID */
     replyTo?: string;
     /** 已完成轮次在工作记录里显示的标题，随助手回复保存。 */

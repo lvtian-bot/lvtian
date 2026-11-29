@@ -1,6 +1,12 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test } from 'node:test';
-import { collectBackgroundRecovery, autonomousReplyId, backgroundRecoveryId } from '../dist/backgroundJobRecovery.js';
+import { collectBackgroundRecovery, autonomousReplyId, backgroundRecoveryId, engineMessageReceipt } from '../dist/backgroundJobRecovery.js';
+import { SessionManager } from '../dist/sessionManager.js';
+import { MemoryManager } from '../dist/memoryManager.js';
+import { LvtianServer } from '../dist/server.js';
 
 const session = 'main-fixture';
 const event = (type, data, time = 20, surfaceOp) => ({ type, data, time, surfaceOp });
@@ -8,7 +14,7 @@ const register = (jobId, time, owner = session) => event('job/registered', { job
 const settled = jobId => event('job/settled', { jobId, owner: session, status: 'failed' });
 const start = turn => event('turn/start', { turn });
 const complete = turn => event('turn/end', { turn, reason: { kind: 'completed' } });
-const final = turn => event('assistant/message', { turn, message: { content: [{type:'text', text:'response'}] } });
+const final = turn => event('assistant/message', { turn, message: { id: `final-${turn}`, content: [{ type: 'text', text: 'response' }] } });
 function notice(jobId, messageId, outcome) {
     const message = { id: messageId, source: { kind: 'tool-jobs', form: 'notice' }, content: [{ type: 'text', text: `background job ${jobId}: settled` }] };
     return [
@@ -42,7 +48,7 @@ test('exact native claims yield receipt candidates, not guesses based on cancell
     assert.notEqual(autonomousReplyId(session, 2), backgroundRecoveryId(session, 'one'));
 });
 
-test('results already handled in a completed foreground reply do not require a separate autonomous report', () => {
+test('a completed foreground turn produces receipt candidates but does not hide missing reports', () => {
     assert.deepEqual(collectBackgroundRecovery(session, [
         register('inline', 11), register('awaited', 12), register('would-be-result', 15),
         settled('inline'), start(2), ...notice('inline', 'claimed'),
@@ -51,5 +57,43 @@ test('results already handled in a completed foreground reply do not require a s
         settled('awaited'),
         event('tool/result', { turn: 2, message: { toolCallId: 'read' } }),
         final(2), complete(2), settled('would-be-result'),
-    ], 10, 30), [{ jobId: 'would-be-result', settled: true, reportTurns: [] }]);
+    ], 10, 30), [
+        { jobId: 'inline', settled: true, reportTurns: [], foregroundReceipts: [engineMessageReceipt(session, 'final-2')] },
+        { jobId: 'awaited', settled: true, reportTurns: [], foregroundReceipts: [engineMessageReceipt(session, 'final-2')] },
+        { jobId: 'would-be-result', settled: true, reportTurns: [] },
+    ]);
+});
+
+test('foreground candidate suppresses recovery only with a completed receipt in the App log', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-recovery-receipt-'));
+    const dataDir = path.join(root, 'data');
+    const sessions = new SessionManager(dataDir);
+    const receipt = engineMessageReceipt(session, 'saved-native-text');
+    const missing = engineMessageReceipt(session, 'not-saved-native-text');
+    sessions.setDshSessionId('main', session);
+    sessions.addMessage('main', { id: 'ordinary-reply', role: 'assistant', status: 'done',
+        content: 'Answer visible in chat', timestamp: Date.now(), nativeReplyReceipt: receipt });
+    sessions.addMessage('main', { id: 'interrupted-reply', role: 'assistant', status: 'error',
+        content: 'Partial answer', timestamp: Date.now(), nativeReplyReceipt: missing });
+    const file = path.join(dataDir, 'background-recovery.json');
+    await fs.writeFile(file, '{"since":1,"clean":false}');
+    const mockEngine = {
+        supportsBackgroundRecovery: () => true,
+        readBackgroundRecovery: async () => [
+            { jobId: 'saved', settled: true, reportTurns: [], foregroundReceipts: [receipt] },
+            { jobId: 'gap', settled: true, reportTurns: [], foregroundReceipts: [missing] },
+        ],
+        stopAll: async () => {},
+    };
+    const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+    const server = new LvtianServer(config, new SessionManager(dataDir), new MemoryManager(root), mockEngine);
+    t.after(async () => {
+        if (server.httpServer.listening) await server.stop();
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    await server.start();
+    const persisted = new SessionManager(dataDir).getOrCreateSession('main').messages;
+    assert.deepEqual(persisted.filter(message => message.backgroundRecovery).map(message => message.backgroundRecovery), [
+        { jobId: 'gap', state: 'settled_without_report' },
+    ]);
 });

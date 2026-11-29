@@ -4,6 +4,7 @@ import { SERVER_VERSION } from './buildVersion.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import { autonomousReplyId, backgroundRecoveryId } from './backgroundJobRecovery.js';
+import { backgroundRecoveryText, type BackgroundRecoveryNotice } from './backgroundRecoveryLocale.js';
 import path from 'node:path';
 import { NativeTaskReporting, TaskReportStore, reportMessageId, taskReportPrompt, type TaskReport } from './nativeTaskReporting.js';
 import fs from 'node:fs';
@@ -134,16 +135,20 @@ export class LvtianServer {
                     ...session.messages.filter(message => message.source === 'autonomous_job_reply' && message.status === 'done').map(message => message.id),
                     ...(session.deletedMessages ?? []).map(message => message.id),
                 ]);
+                const foregroundReceipts = new Set(session.messages.filter(message => message.status === 'done')
+                    .map(message => message.nativeReplyReceipt).filter(Boolean));
                 for (const job of jobs) {
                     const id = backgroundRecoveryId(nativeId, job.jobId);
-                    if (known.has(id) || job.reportTurns.some(turn => known.has(autonomousReplyId(nativeId, turn)))) continue;
-                    const label = /^[\w-]{1,128}$/.test(job.jobId) ? `后台作业 \`${job.jobId}\`` : '后台作业';
-                    const content = job.settled
-                        ? `${label}：作业已结束，未找到汇报。`
-                        : `${label}：服务已重启，作业结果未确认。`;
+                    if (known.has(id) || job.reportTurns.some(turn => known.has(autonomousReplyId(nativeId, turn)))
+                        || job.foregroundReceipts?.some(receipt => foregroundReceipts.has(receipt))) continue;
+                    const backgroundRecovery: BackgroundRecoveryNotice = {
+                        state: job.settled ? 'settled_without_report' : 'unconfirmed',
+                        ...(/^[\w-]{1,128}$/.test(job.jobId) ? { jobId: job.jobId } : {}),
+                    };
                     const timestamp = Date.now();
                     const message = this.sessionManager.addMessage('main', {
-                        id, role: 'assistant', source: 'autonomous_job_reply', content, status: 'done', timestamp, completedAt: timestamp,
+                        id, role: 'assistant', source: 'autonomous_job_reply', backgroundRecovery,
+                        content: backgroundRecoveryText(backgroundRecovery), status: 'done', timestamp, completedAt: timestamp,
                     });
                     this.sessionManager.persistDurableMessage('main', id);
                     known.add(id);
@@ -165,7 +170,9 @@ export class LvtianServer {
         }
         // Only legacy device registrations limit system notifications to task reports.
         const kind = message.source === 'native_task_report' ? 'task' : 'chat';
-        this.chatSyncPush?.wakeDevices(message.id, message.content.trim() ? { kind, content: message.content } : undefined);
+        this.chatSyncPush?.wakeDevices(message.id, message.content.trim() ? {
+            kind, content: message.content, ...(message.backgroundRecovery ? { backgroundRecovery: message.backgroundRecovery } : {}),
+        } : undefined);
     }
     private sessionManager: SessionManager;
     private memoryManager: MemoryManager;
@@ -1262,7 +1269,10 @@ export class LvtianServer {
                 }
                 const message = this.sessionManager.updateMessage(sessionId, assistantMessageId, (m) => {
                     m.status = status === 'done' ? 'done' : 'error';
-                    if (completedAt) m.completedAt = completedAt;
+                    if (completedAt) {
+                        m.completedAt = completedAt;
+                        if (payload?.nativeReplyReceipt) m.nativeReplyReceipt = payload.nativeReplyReceipt;
+                    }
                     if (payload?.code) m.errorMessage = payload.code;
                     if (payload?.stopReason) m.stopReason = payload.stopReason;
                 });

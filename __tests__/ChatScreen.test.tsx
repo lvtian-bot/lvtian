@@ -4,6 +4,7 @@ import { FlatList, Keyboard, StyleSheet, Text, TextInput, TouchableOpacity, View
 import * as Reanimated from 'react-native-reanimated';
 import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
 import { ChatMessageCell } from '../src/components/ChatMessageCell';
+import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
 import { ChatMessageMenu } from '../src/components/ChatMessageMenu';
 import { TypingIndicator } from '../src/components/TypingIndicator';
 import * as Clipboard from 'expo-clipboard';
@@ -91,6 +92,49 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.update(renderRow()));
         expect(row.root.findAllByType(Text).some(node => node.props.selectable && node.props.children === older.content)).toBe(true);
         await ReactTestRenderer.act(async () => row.unmount());
+    });
+
+    it('localizes recovery notices for display and copy without rewriting older messages', async () => {
+        const content = '后台作业 `job-123`：作业已结束，未找到汇报。';
+        const english = 'Background job `job-123`: The job ended, but no report was found.';
+        const legacy = { id: 'legacy-recovery', seq: 1, role: 'assistant', status: 'done', content, timestamp: 1 } as const;
+        const recovery = { ...legacy, id: 'localized-recovery', seq: 2, timestamp: 2,
+            backgroundRecovery: { state: 'settled_without_report', jobId: 'job-123' } } as const;
+        const copy = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true);
+        const previousLanguage = i18n.language;
+        let row: ReactTestRenderer.ReactTestRenderer | undefined;
+        let legacyRow: ReactTestRenderer.ReactTestRenderer | undefined;
+        try {
+            await ReactTestRenderer.act(async () => {
+                await i18n.changeLanguage('en');
+                useAssistantStore.setState({ messages: [legacy, recovery] });
+                currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+            });
+            const root = currentRenderer!.root;
+            const list = () => root.findByType(FlatList);
+            const renderRow = (index: number) => list().props.renderItem({ item: list().props.data[index], index });
+            await ReactTestRenderer.act(async () => {
+                row = ReactTestRenderer.create(renderRow(0));
+                legacyRow = ReactTestRenderer.create(renderRow(1));
+            });
+            expect(row!.root.findByType(ChatMarkdownBubble).props.text).toBe(english);
+            expect(legacyRow!.root.findByType(ChatMarkdownBubble).props.text).toBe(content);
+            await ReactTestRenderer.act(async () => row!.root
+                .findAll(node => typeof node.props.onLongPress === 'function')[0]
+                .props.onLongPress({ nativeEvent: { pageX: 50, pageY: 75 } }));
+            await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('copy'));
+            expect(copy).toHaveBeenCalledWith(english);
+            await ReactTestRenderer.act(async () => { await i18n.changeLanguage('zh'); });
+            await ReactTestRenderer.act(async () => row!.update(renderRow(0)));
+            expect(row!.root.findByType(ChatMarkdownBubble).props.text).toBe(content);
+            expect(useAssistantStore.getState().messages).toEqual([legacy, recovery]);
+        } finally {
+            await ReactTestRenderer.act(async () => {
+                row?.unmount();
+                legacyRow?.unmount();
+                await i18n.changeLanguage(previousLanguage);
+            });
+        }
     });
 
     it('长按待发气泡可编辑，收件后菜单即时更新，整条复制与局部选择共享原文', async () => {
