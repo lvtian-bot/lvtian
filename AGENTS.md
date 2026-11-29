@@ -253,6 +253,7 @@ lvtian/
 
 ### 3.3 服务与数据约束
 
+*   **优先复用 DSH 原生能力**：先核对项目当前使用的 DSH 版本。DSH 已支持的底层能力直接复用，绿天只做必要的接入和产品层逻辑。不另造一套底层实现，也不擅自限制原生能力。确需偏离时，先说明原因和影响，取得用户确认后再实施。
 *   **云服务校验**：`CloudService` 操作前必须校验 `isConfigured()`。
 *   **Hydration 顺序**：`CloudService` 依赖 `useSettingsStore` 的配置（Provider 类型），调用 `initProvider()` 前需确保 Store 已 Hydrate（`hasHydrated` 标志为 true）。
 *   **闪念时间格式**：`FlashNoteService` 追加写入 `flash_notes.md`，格式严守 `## YYYY-MM-DD HH:mm:ss`。

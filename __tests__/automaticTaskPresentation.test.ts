@@ -44,11 +44,18 @@ describe('automatic task presentation', () => {
         expect(taskFrequency({ ...rule, kind: 'weekly', weekdays: [6] }, t)).toBe(`每周 周六 ${displayTime}`);
     });
     it('renders elapsed intervals with real plural-aware translations', () => {
+        expect(taskFrequency({ ...base, kind: 'every', everySeconds: 10800 }, i18n.getFixedT('zh'))).toBe('每 3 小时');
         expect(taskFrequency({ ...base, kind: 'every', everySeconds: 3600 }, i18n.getFixedT('en'))).toBe('Every 1 hour');
         expect(taskFrequency({ ...base, kind: 'every', everySeconds: 7200 }, i18n.getFixedT('en'))).toBe('Every 2 hours');
         expect(taskFrequency({ ...base, kind: 'every', everySeconds: 7200 }, i18n.getFixedT('zh'))).toBe('每 2 小时');
         expect(taskFrequency({ ...base, kind: 'every', everySeconds: 120 }, i18n.getFixedT('zh'))).toBe('每 2 分钟');
         expect(taskFrequency({ ...base, kind: 'every', everySeconds: 61 }, i18n.getFixedT('zh'))).toBe('每 61 秒');
+    });
+    it('shows a native recurrence using the saved anchor zone', () => {
+        const rule: AutomaticTask = { ...base, kind: 'rrule', rrule: 'DTSTART;TZID=Asia/Shanghai:20990101T090000\nRRULE:FREQ=MONTHLY' };
+        expect(taskTimeZone(rule)).toBe('Asia/Shanghai');
+        expect(taskTimeZone({ ...rule, rrule: 'DTSTART:20990101T090000Z\nRRULE:FREQ=MONTHLY' })).toBe('UTC');
+        expect(taskFrequency(rule, i18n.getFixedT('zh'))).toBe('自定义时间计划');
     });
     it.each([
         ['ended', 'completed', 'completed'], ['ended', 'failed', 'failed'], ['ended', 'error', 'failed'],

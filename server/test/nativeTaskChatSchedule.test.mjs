@@ -1,0 +1,216 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import WebSocket from 'ws';
+import yaml from 'yaml';
+import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { MemoryManager } from '../dist/memoryManager.js';
+import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
+import { LvtianServer } from '../dist/server.js';
+import { SessionManager } from '../dist/sessionManager.js';
+
+async function until(read, timeout = 15000) {
+  const end = Date.now() + timeout;
+  do {
+    const value = await read();
+    if (value) return value;
+    await delay(100);
+  } while (Date.now() < end);
+  assert.fail('Timed out waiting for a chat or Schedule result');
+}
+
+function stream(response, content, stopReason) {
+  const events = [
+    { type: 'message_start', message: { usage: { input_tokens: 1 } } },
+    { type: 'content_block_start', index: 0, content_block: content },
+    { type: 'content_block_stop', index: 0 },
+    { type: 'message_delta', delta: { stop_reason: stopReason }, usage: { output_tokens: 1 } },
+    { type: 'message_stop' },
+  ];
+  response.writeHead(200, { 'content-type': 'text/event-stream' });
+  response.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
+}
+
+test('main chat schedules an interval and native Schedule delivers after restart', { timeout: 135000 }, async () => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-schedule-'));
+  const workspace = path.join(root, 'workspace');
+  const dataDir = path.join(root, 'data');
+  const nativeRoot = path.join(dataDir, 'native-tasks');
+  const dshHome = path.join(root, 'acp-home');
+  const token = 'chat-schedule-test';
+  const plans = new Map();
+  let modelError;
+  const models = http.createServer(async (request, response) => {
+    try {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      const { messages, tools } = JSON.parse(Buffer.concat(chunks));
+      const last = messages.at(-1).content;
+      const result = last.find(block => block.type === 'tool_result');
+      if (result && result.tool_use_id.startsWith('schedule-test-')) {
+        plans.get(result.tool_use_id).result = JSON.parse(result.content[0].text);
+      } else {
+        const plan = [...plans.values()].find(item => last.some(block => block.type === 'text' && block.text.includes(item.text)));
+        if (plan) {
+          assert.ok(tools.some(tool => tool.name === plan.name), `ACP must publish ${plan.name}`);
+          stream(response, { type: 'tool_use', name: plan.name, id: plan.id, input: plan.input }, 'tool_use');
+          return;
+        }
+      }
+      stream(response, { type: 'text', text: 'schedule fixture result' }, 'end_turn');
+    } catch (error) {
+      modelError = error;
+      response.writeHead(500).end();
+    }
+  });
+  let server;
+  let socket;
+  try {
+    await mkdir(workspace);
+    models.listen(0, '127.0.0.1');
+    await once(models, 'listening');
+    const baseURL = `http://127.0.0.1:${models.address().port}`;
+    const nativeProfile = path.join(nativeRoot, 'home', 'profiles', 'web');
+    await mkdir(nativeProfile, { recursive: true });
+    const provider = [{ id: 'llm-deepseek', config: { baseURL } }, { id: 'session-title-llm', disabled: true }];
+    await writeFile(path.join(nativeProfile, 'cordis.patch.yml'), yaml.stringify(provider));
+    const profile = path.join(root, 'test-acp.patch.yml');
+    await writeFile(profile, yaml.stringify([...provider,
+      { id: 'session-log-deepseek', disabled: true }, { id: 'session-telemetry-otel', disabled: true },
+      { id: 'acp', config: { provider: 'deepseek-official', model: 'deepseek-flash' } },
+    ]));
+    let origin;
+    let sessions;
+    async function start() {
+      const modelEnvironment = { HOME: root, DEEPSEEK_API_KEY: 'isolated-model-key', DSH_TELEMETRY_DISABLED: '1' };
+      const runtime = new NativeTaskRuntime({ root: nativeRoot, workspace, modelEnvironment });
+      sessions = new SessionManager(dataDir);
+      const memory = new MemoryManager(workspace);
+      const privateEnvironment = { ...modelEnvironment, DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, 'agents'), LVTIAN_TASK_API_TOKEN: token };
+      const engine = new AcpEngineManager(workspace, memory, sessions, {
+        dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
+        additionalPatches: [await runtime.prepareAcpOverlay(), profile], privateEnvironment,
+      });
+      server = new LvtianServer({ host: '127.0.0.1', port: 0, token, workspace, dataDir, assistantName: 'Test' },
+        sessions, memory, engine, undefined, undefined, runtime);
+      await server.start();
+      const port = server.httpServer.address().port;
+      origin = privateEnvironment.LVTIAN_TASK_API_ORIGIN = `http://127.0.0.1:${port}`;
+      await runtime.start();
+      socket = new WebSocket(`ws://127.0.0.1:${port}`);
+      const received = [];
+      socket.on('message', raw => received.push(JSON.parse(raw.toString())));
+      await once(socket, 'open');
+      socket.send(JSON.stringify({ type: 'auth', token }));
+      await until(() => received.some(message => message.type === 'auth_result' && message.success));
+    }
+    async function request(route, body, status = 200) {
+      const response = await fetch(`${origin}${route}`, {
+        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
+      });
+      const value = await response.json();
+      assert.equal(response.status, status, `${route} (${body?.timing?.kind ?? 'read/edit'}): ${JSON.stringify(value)}`);
+      return value;
+    }
+    async function chat(text, name, input) {
+      const id = `schedule-test-${plans.size + 1}`;
+      const plan = { id, text, name, input };
+      plans.set(id, plan);
+      const count = sessions.getOrCreateSession('main').messages.filter(message => message.role === 'assistant' && message.status === 'done').length;
+      socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', content: text, messageId: `user-${id}` }));
+      await until(() => {
+        if (modelError) throw modelError;
+        return plan.result && sessions.getOrCreateSession('main').messages.filter(message => message.role === 'assistant' && message.status === 'done').length > count;
+      });
+      return plan.result;
+    }
+
+    await start();
+    const title = 'interval fixture';
+    const prompt = 'Return an isolated test result.';
+    const input = { requestId: 'every-three-hours', title, prompt, timing: { kind: 'every', everySeconds: 10800 } };
+    const { operation } = await chat('请每 3 小时运行一次例行检查', 'lvtian_task_create', input);
+    assert.equal(operation.status, 'ready');
+    const taskId = operation.taskId;
+    const readTask = async () => (await request('/api/tasks?view=native')).tasks.find(task => task.id === taskId);
+    const { tasks } = await chat('请读取例行检查的排程', 'lvtian_task_list', {});
+    const original = tasks.find(task => task.id === taskId);
+    assert.equal(original.everySeconds, 10800);
+    assert.equal(Date.parse(original.scheduledAt) - Date.parse(original.createdAt), 10800 * 1000);
+    assert.notEqual(original.sessionId, sessions.getDshSessionId('main'));
+    assert.deepEqual((await request('/api/task-operations/every-three-hours')).operation, operation);
+    const { result: edited } = await chat('请修改例行检查的名称', 'lvtian_task_update', { taskId, expected: original, title: 'edited interval' });
+    assert.equal(edited.title, 'edited interval');
+    assert.equal(edited.scheduledAt, original.scheduledAt);
+    const { result: paused } = await chat('请暂停例行检查', 'lvtian_task_update', { taskId, expected: edited, active: false });
+    assert.equal(paused.status, 'paused');
+    const updateRoute = `/api/tasks/${taskId}/update`;
+    assert.equal((await request(updateRoute, { expected: edited, active: true })).result.code, 'schedule_conflict');
+
+    const otherRules = [
+      { kind: 'at', at: { date: '2099-01-01', time: '09:00:00', time_zone: 'Asia/Shanghai' } },
+      { kind: 'daily', time: '08:00', timeZone: 'Asia/Shanghai' },
+      { kind: 'weekly', time: '08:00', timeZone: 'UTC', weekdays: [5, 1] },
+      { kind: 'cron', expression: '0  9 * * 1-5', timeZone: 'Asia/Shanghai' },
+      { kind: 'rrule', rrule: 'DTSTART;TZID=Asia/Shanghai:20990101T090000\r\nRRULE:FREQ=MONTHLY;COUNT=3' },
+      { kind: 'after', afterSeconds: 15 },
+    ];
+    const stored = new Map();
+    for (const timing of otherRules) {
+      const args = { requestId: timing.kind, title, prompt, timing };
+      const { operation: created } = await request('/api/tasks', args);
+      assert.equal(created.status, 'ready');
+      assert.deepEqual((await request('/api/tasks', args)).operation, created);
+      stored.set(timing.kind, created.taskId);
+    }
+    const legacy = (await request('/api/tasks')).tasks;
+    assert.equal(legacy.find(task => task.id === taskId).status, 'inactive');
+    assert.ok(!legacy.some(task => task.kind === 'rrule'));
+    const rejected = { requestId: 'correct-invalid', title, prompt, timing: { kind: 'every', everySeconds: 1 } };
+    assert.equal((await request('/api/tasks', rejected, 400)).code, 'invalid_input');
+    assert.equal((await request('/api/tasks', { ...rejected, timing: input.timing })).operation.status, 'ready');
+
+    socket.terminate();
+    await server.stop();
+    await start();
+    assert.equal((await readTask()).status, 'paused');
+    const restored = (await request('/api/tasks?view=native')).tasks;
+    for (const [kind, id] of stored) assert.equal(restored.find(task => task.id === id).kind, kind);
+    const { result: resumed } = await chat('请恢复例行检查', 'lvtian_task_update', {
+      taskId, expected: await readTask(), active: true,
+    });
+    assert.equal(resumed.status, 'active');
+    assert.equal(resumed.everySeconds, 10800);
+    assert.equal(Date.parse(resumed.scheduledAt) - Date.parse(resumed.updatedAt), 10800 * 1000);
+    const { result: shortened } = await chat('请把验证频率改为每分钟一次', 'lvtian_task_update', {
+      taskId, expected: await readTask(), timing: { kind: 'every', everySeconds: 60 },
+    });
+    assert.equal(shortened.everySeconds, 60);
+    assert.equal((await readTask()).scheduledAt, shortened.scheduledAt);
+    socket.terminate();
+
+    for (const id of [stored.get('after'), taskId]) {
+      const result = await until(async () => {
+        const { result } = await request(`/api/tasks/${id}/result`);
+        return result.status === 'ended' && result;
+      }, 78000);
+      assert.equal(result.endReason, 'completed');
+      assert.deepEqual(result.assistantText, ['schedule fixture result']);
+      const { history } = await request(`/api/tasks/${id}/history`);
+      assert.equal(history.records[0].messageId, result.delivery.messageId);
+    }
+    assert.equal(Date.parse((await readTask()).scheduledAt) - Date.parse(shortened.scheduledAt), 60000);
+  } finally {
+    socket?.terminate();
+    await server?.stop();
+    models.closeAllConnections();
+    if (models.listening) await new Promise(resolve => models.close(resolve));
+    await rm(root, { recursive: true, force: true });
+  }
+});

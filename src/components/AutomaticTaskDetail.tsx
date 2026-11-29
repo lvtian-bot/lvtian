@@ -151,6 +151,7 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
                     <Text style={[body, styles.secondary]}>{t('automaticTasks.nextRun', { time: taskDateTime(task.scheduledAt, i18n.language, zone) })}</Text>
                     <Text style={[body, styles.secondary]}>{zone ? t('automaticTasks.timeZone', { zone }) : t('automaticTasks.deviceTimeZone')}</Text>
                     {task.kind === 'cron' && <Text selectable style={[body, styles.secondary]}>{t('automaticTasks.ruleCron', { expression: task.expression })}</Text>}
+                    {task.kind === 'rrule' && <Text selectable style={[body, styles.secondary]}>{task.rrule}</Text>}
                 </View>
                 <Text accessibilityRole="header" style={[body, styles.sectionTitle]}>{t('automaticTasks.activity')}</Text>
                 {error && <View style={styles.notice}>
