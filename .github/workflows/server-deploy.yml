@@ -75,6 +75,27 @@ jobs:
             echo "=== 进入部署目录: ${DEPLOY_DIR} ==="
             cd "${DEPLOY_DIR}"
 
+            PORT_DETECTED=$(grep -o '"port": *[0-9]*' /home/${SERVER_USER}/.config/lvtian/config.json 2>/dev/null | grep -o '[0-9]*' || echo "1999")
+            HEALTH_URL="http://127.0.0.1:${PORT_DETECTED:-1999}/health"
+            UNIT=lvtian-server.service
+            SYSTEMCTL=(systemctl --user)
+            if [[ $("${SYSTEMCTL[@]}" show "$UNIT" -p LoadState --value) != loaded ]]; then
+              UNIT="lvtian-server@${SERVER_USER}.service"
+              SYSTEMCTL=(systemctl)
+            fi
+            OLD_PID=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
+            ACTIVE_STATE=$("${SYSTEMCTL[@]}" show "$UNIT" -p ActiveState --value)
+            if [[ "$OLD_PID" =~ ^[1-9][0-9]*$ ]]; then
+              if ! curl --noproxy '*' -fsS --max-time 5 -D - -o /dev/null "$HEALTH_URL" \
+                | tr -d '\r' | grep -Fxi "X-Lvtian-Upgrade-Drain: 1; pid=$OLD_PID" >/dev/null; then
+                echo '::error::当前运行版本未确认安全停机能力，未修改部署目录；首次更新需安排维护窗口。'
+                exit 1
+              fi
+            elif [[ "$OLD_PID" != 0 || ( "$ACTIVE_STATE" != inactive && "$ACTIVE_STATE" != failed ) ]]; then
+              echo '::error::无法确认服务处于停止状态，暂缓部署。'
+              exit 1
+            fi
+
             echo "=== 获取主分支并检出已核验提交 ${DEPLOY_SHA} ==="
             PREVIOUS_SHA=$(git rev-parse HEAD)
             git fetch origin main
@@ -94,32 +115,30 @@ jobs:
             fi
             npm run build
 
-            echo "=== 发送优雅升级信号 ==="
-            npm run upgrade-notify || true
-
-            echo "=== 确保服务重启与运行 ==="
-            # 优先使用无需 sudo 的用户级实例 lvtian-server.service，再尝试系统级模板单元
-            if systemctl --user is-active --quiet lvtian-server.service 2>/dev/null; then
-              systemctl --user restart lvtian-server.service
-            elif systemctl is-active --quiet "lvtian-server@${SERVER_USER}.service" 2>/dev/null; then
-              sudo -n systemctl restart "lvtian-server@${SERVER_USER}.service"
-            else
-              # 老进程已优雅退出处于非激活态时，依次尝试拉起用户级或系统级服务
-              systemctl --user restart lvtian-server.service 2>/dev/null || sudo -n systemctl restart "lvtian-server@${SERVER_USER}.service" 2>/dev/null || true
+            echo "=== 等待已核验的旧进程安全退出 ==="
+            if [[ "$OLD_PID" != 0 ]]; then
+              LVTIAN_UPGRADE_PID="$OLD_PID" LVTIAN_UPGRADE_PORT="${PORT_DETECTED:-1999}" npm run upgrade-notify
             fi
 
-            echo "=== 健康检查（等待服务拉起） ==="
-            PORT_DETECTED=$(grep -o '"port": *[0-9]*' /home/${SERVER_USER}/.config/lvtian/config.json 2>/dev/null | grep -o '[0-9]*' || echo "1999")
-            HEALTH_URL="http://127.0.0.1:${PORT_DETECTED:-1999}/health"
+            # start 对已由 systemd 拉起的实例是幂等的，绝不再发送停止或重启信号。
+            if [[ "${SYSTEMCTL[*]}" == 'systemctl --user' ]]; then
+              "${SYSTEMCTL[@]}" start "$UNIT"
+            else
+              sudo -n systemctl start "$UNIT"
+            fi
+
+            echo "=== 健康检查（等待新进程） ==="
             SUCCESS=0
             for i in $(seq 1 30); do
-              HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "${HEALTH_URL}" || true)
-              if [ "$HTTP_CODE" = "200" ]; then
+              NEW_PID=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
+              if [[ "$NEW_PID" =~ ^[1-9][0-9]*$ && "$NEW_PID" != "$OLD_PID" ]] &&
+                curl --noproxy '*' -fsS --max-time 3 -D - -o /dev/null "$HEALTH_URL" \
+                  | tr -d '\r' | grep -Fxi "X-Lvtian-Upgrade-Drain: 1; pid=$NEW_PID" >/dev/null; then
                 echo "✅ 健康检查通过 (HTTP 200)！耗时约 $((i * 2)) 秒。"
                 SUCCESS=1
                 break
               fi
-              echo "等待服务就绪... (${i}/30) HTTP: ${HTTP_CODE}"
+              echo "等待新服务进程通过健康检查... (${i}/30)"
               sleep 2
             done
 

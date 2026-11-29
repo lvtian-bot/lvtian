@@ -121,6 +121,7 @@ export class LvtianServer {
     private nextConnectionId = 0;
     private readonly chatSyncEpoch = randomUUID();
     private isDraining = false;
+    private preparingUpgrade = false;
     private taskReporting?: NativeTaskReporting;
     private taskReportStore?: TaskReportStore;
     private readonly googleCalendar: GoogleCalendarConnector;
@@ -138,7 +139,7 @@ export class LvtianServer {
         fileManager?: FileManager,
         contextConsolidator?: ContextConsolidator,
         private readonly nativeTasks?: Pick<NativeTaskRuntime, 'service' | 'start' | 'stop'>
-            & Partial<Pick<NativeTaskRuntime, 'watchChanges' | 'status'>>,
+            & Partial<Pick<NativeTaskRuntime, 'watchChanges' | 'status' | 'holdForUpgrade' | 'releaseUpgradeHold'>>,
         googleCalendar?: GoogleCalendarConnector,
         private readonly chatSyncPush: ChatSyncPush | undefined = createChatSyncPush(config.dataDir),
         accountUsage?: AccountUsageService,
@@ -295,6 +296,8 @@ export class LvtianServer {
 
         // 健康检查（仅提供存活状态，不泄露工作区内部路径）
         if (pathname === '/health' && req.method === 'GET') {
+            if ((req.socket.remoteAddress === '127.0.0.1' || req.socket.remoteAddress === '::ffff:127.0.0.1')
+                && req.headers.host?.startsWith('127.0.0.1:')) res.setHeader('X-Lvtian-Upgrade-Drain', `1; pid=${process.pid}`);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(
                 JSON.stringify({
@@ -1509,57 +1512,40 @@ export class LvtianServer {
         return this.isDraining;
     }
 
-    /**
-     * 优雅避让与升级停机：
-     * 1. 标记 isDraining = true，拒绝新的高开销后台长期任务；
-     * 2. 第一时间向所有在线客户端广播即将升级通知，让客户端提前获悉状态并进入排队态；
-     * 3. 若当前有任务正在生成，等待本轮对话完成（带超时熔断兜底）；
-     * 4. 再次向在线客户端广播确认（覆盖避让期间新建立连接的客户端）；
-     * 5. 等待 500ms 确保网络缓冲区刷出；
-     * 6. 安全关闭服务。
-     */
+    /** 只有聊天和原生任务都安全收尾才停机，否则恢复接单并保留原进程。 */
     public async gracefulDrainAndStop(options?: {
         estimatedSeconds?: number;
         targetVersion?: string;
         reason?: string;
         timeoutMs?: number;
-    }): Promise<void> {
-        if (this.isDraining) {
-            return;
+    }): Promise<boolean> {
+        if (this.isDraining || this.preparingUpgrade) return false;
+        this.preparingUpgrade = true;
+        const timeout = options?.timeoutMs ?? 60_000;
+        const deadline = performance.now() + timeout;
+        let ready = false;
+        try {
+            if (this.nativeTasks && !await this.nativeTasks.holdForUpgrade?.(timeout)) return false;
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) return false;
+            await this.acpEngine.waitForIdle(remaining);
+            if (this.isDraining || this.acpEngine.hasActiveTasks()) return false;
+            // Until both sides have drained, chats remain accepted. Otherwise a
+            // declined upgrade would leave older mobile clients waiting for reconnect.
+            this.isDraining = ready = true;
+        } finally {
+            this.preparingUpgrade = false;
+            if (!ready) this.nativeTasks?.releaseUpgradeHold?.();
         }
-        this.isDraining = true;
-        console.log('[Server] 开始执行优雅停机避让流程 (Graceful Drain)...');
-
-        const estimatedSeconds = options?.estimatedSeconds ?? 5;
-        console.log(`[Server] 第一时间向所有在线客户端广播即将升级通知 (预计 ${estimatedSeconds} 秒)...`);
         this.broadcastAll({
             type: 'service_upgrading',
-            estimatedSeconds,
+            estimatedSeconds: options?.estimatedSeconds ?? 5,
             targetVersion: options?.targetVersion,
             reason: options?.reason,
         });
-
-        if (this.acpEngine.hasActiveTasks()) {
-            const timeout = options?.timeoutMs ?? 30000;
-            console.log(`[Server] 检测到当前有活跃生成任务，等待本轮对话完成（最多 ${timeout / 1000}s 熔断保护）...`);
-            await this.acpEngine.waitForIdle(timeout);
-            console.log('[Server] 活跃生成任务已结束或已达超时熔断点');
-
-            // 避让等待结束后，再次广播确保期间新连上的客户端也收到升级通知
-            this.broadcastAll({
-                type: 'service_upgrading',
-                estimatedSeconds,
-                targetVersion: options?.targetVersion,
-                reason: options?.reason,
-            });
-        }
-
-        // 等待 500ms 确保网络缓冲区完全刷出给所有连接的客户端
         await new Promise((resolve) => setTimeout(resolve, 500));
-
-        console.log('[Server] 正在停止服务与回收资源...');
         await this.stop();
-        console.log('[Server] 服务已优雅停机');
+        return true;
     }
 
     public async start(): Promise<void> {

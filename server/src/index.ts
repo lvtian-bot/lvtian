@@ -140,9 +140,17 @@ async function main() {
         if (isShuttingDown) return;
         isShuttingDown = true;
         console.log('\n[Server] 收到 SIGUSR1 升级信号，开始执行优雅避让停机...');
-        await server.gracefulDrainAndStop({ estimatedSeconds: 5 });
-        console.log('[Server] 优雅避让停机完成，服务安全退出。');
-        process.exit(0);
+        try {
+            if (await server.gracefulDrainAndStop({ estimatedSeconds: 5 })) {
+                console.log('[Server] 优雅避让停机完成，服务安全退出。');
+                process.exit(0);
+            }
+            console.warn('[Server] 尚未确认任务安全收尾，暂缓升级。');
+        } catch {
+            console.error('[Server] 未完成升级停机，部署不得强制重启。');
+        } finally {
+            isShuttingDown = false;
+        }
     };
 
     process.on('SIGINT', shutdown);
