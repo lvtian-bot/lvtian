@@ -114,10 +114,11 @@ export const AgentConfigScreen = () => {
         applyRemote: (url, token, selection) =>
             AssistantClient.updateModelSelection(url, token, selection.provider, selection.model),
         isSameValue: (a, b) => a.provider === b.provider && a.model === b.model,
+        allowWhileTaskRunning: true,
         confirmBeforeApply: (selection) => ({
             title: t('assistant.modelSwitchConfirmTitle', { defaultValue: '确认切换模型？' }),
             content: t('assistant.modelSwitchConfirmContent', {
-                defaultValue: '切换将重启助理会话并自动提炼备忘录无缝接力。确认切换到「{{model}}」？',
+                defaultValue: '确认切换到『{{model}}』？新一轮对话将使用所选模型。',
                 model: modelLabel(selection),
             }),
             confirmText: t('common.confirm', { defaultValue: '确认' }),
@@ -133,7 +134,7 @@ export const AgentConfigScreen = () => {
             taskRunning: t('assistant.remoteTaskRunning', {
                 defaultValue: '当前有正在执行的任务，请先停止任务后再切换设置',
             }),
-            applySuccess: t('assistant.remoteApplySuccess', { defaultValue: '已切换并完成会话交接' }),
+            applySuccess: t('assistant.modelApplySuccess', { defaultValue: '已切换助理模型' }),
             applyFailed: t('assistant.remoteApplyFailed', { defaultValue: '切换失败，请检查服务连接' }),
             applyUnconfirmed: t('assistant.remoteUnconfirmed', {
                 defaultValue: '切换请求超时，结果未确认；请稍后重新查看实际生效值',

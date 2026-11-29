@@ -260,8 +260,7 @@ export function setDshPermissionMode(mode: DshPermissionMode, customDir?: string
 // ----------------------------------------------------------------------
 // 助理模型选择：DSH 官方 acp / agent-default-model 补丁的 provider+model 配置。
 // acp 决定每个 ACP 新建会话使用的模型；agent-default-model 为所有入口共享的
-// 默认模型。两者同步写入保持一致；已存在的 DSH 会话不受影响，须由调用方触发
-// 会话交接让新模型在下一个会话生效。
+// 默认模型。两者同步写入保持一致；调用方通过 ACP 会话配置应用已选模型。
 // ----------------------------------------------------------------------
 
 /** DSH 官方标准补丁 ID：ACP 入口的会话模型选择 */
@@ -314,43 +313,6 @@ export function getDshModelSelection(customDir?: string): DshModelSelection | nu
     } catch (err) {
         console.warn(`[DshConfig] 读取模型选择失败，视为未选择: ${err}`);
         return null;
-    }
-}
-
-/** 预测写入目标模型选择是否会导致补丁配置变更（含补丁文件或任一标准条目缺失的情形） */
-export function willDshModelChange(target: DshModelSelection, customDir?: string): boolean {
-    const filePath = resolveDshProfilePatchPath(customDir);
-    if (!fs.existsSync(filePath)) {
-        return true;
-    }
-
-    try {
-        const content = fs.readFileSync(filePath, 'utf8');
-        const parsed = yaml.parse(content);
-        if (!Array.isArray(parsed)) {
-            return true;
-        }
-        const expectedEntries = [DSH_PATCH_ACP_ID, DSH_PATCH_AGENT_DEFAULT_MODEL_ID];
-        for (const id of expectedEntries) {
-            const entry = parsed.find(
-                (item: unknown) =>
-                    item &&
-                    typeof item === 'object' &&
-                    (item as { id?: string }).id === id
-            ) as { config?: Record<string, unknown> } | undefined;
-            if (!entry) {
-                return true;
-            }
-            const config = entry.config && typeof entry.config === 'object' && !Array.isArray(entry.config)
-                ? entry.config
-                : undefined;
-            if (config?.provider !== target.provider || config?.model !== target.model) {
-                return true;
-            }
-        }
-        return false;
-    } catch {
-        return true;
     }
 }
 
