@@ -30,7 +30,14 @@ export async function handleNativeTaskHttp(
     };
     try {
         if (url.pathname === '/api/tasks') {
-            if (req.method === 'GET') { json(res, 200, { tasks: await service.catalog() }); return; }
+            if (req.method === 'GET') {
+                const catalog = await service.catalog();
+                // Released Apps reject the whole catalog on an unknown rule or status.
+                const tasks = url.searchParams.get('view') === 'native' ? catalog : catalog
+                    .filter(task => task.kind !== 'rrule')
+                    .map(task => task.status === 'paused' || task.status === 'ended' ? { ...task, status: 'inactive' } : task);
+                json(res, 200, { tasks }); return;
+            }
             if (req.method === 'POST') {
                 const body = await parseBody();
                 if (!record(body) || typeof body.requestId !== 'string' || typeof body.title !== 'string' || typeof body.prompt !== 'string' || !record(body.timing)) throw new NativeTaskServiceError('invalid_input');
@@ -67,7 +74,7 @@ export async function handleNativeTaskHttp(
         json(res, 405, { code: 'method_not_allowed' });
     } catch (error) {
         if (error instanceof NativeTaskServiceError) { json(res, error.httpStatus, { code: error.code }); return; }
-        if (error instanceof NativeTaskClientError) { json(res, 503, { code: error.code, outcomeUnknown: error.outcomeUnknown }); return; }
+        if (error instanceof NativeTaskClientError) { json(res, error.code === 'invalid_input' ? 400 : 503, { code: error.code, outcomeUnknown: error.outcomeUnknown }); return; }
         // Never forward parser messages, filesystem errors, native cookie/URL or model output.
         json(res, error instanceof SyntaxError || error instanceof URIError ? 400 : 503, { code: error instanceof SyntaxError || error instanceof URIError ? 'invalid_input' : 'native_tasks_unavailable' });
     }

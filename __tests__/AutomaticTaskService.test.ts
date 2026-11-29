@@ -42,13 +42,20 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
         fetcher.mockResolvedValue(response({ result: { taskId: task.id, status: 'not_delivered', assistantText: [], truncated: false } }));
         await service.getResult(task.id);
         expect(fetcher.mock.calls.map(call => call[0])).toEqual([
-            'https://example.test/api/tasks', 'https://example.test/api/tasks/task%2F1/history', 'https://example.test/api/tasks/task%2F1/result',
+            'https://example.test/api/tasks?view=native', 'https://example.test/api/tasks/task%2F1/history', 'https://example.test/api/tasks/task%2F1/result',
         ]);
         for (const [, init] of fetcher.mock.calls) {
             expect(init).toEqual(expect.objectContaining({ method: 'GET', redirect: 'error', headers: { Authorization: 'Bearer secret' }, signal: expect.any(AbortSignal) }));
             expect(init).not.toHaveProperty('body');
         }
         for (const method of ['create', 'update', 'delete', 'getOperationStatus']) expect(method in service).toBe(false);
+        service.dispose();
+    });
+    it('accepts native active, paused and ended tasks alongside existing catalog entries', async () => {
+        const rule = { ...task, sessionId: 'session', kind: 'rrule', rrule: 'DTSTART:20990101T090000Z\nRRULE:FREQ=MONTHLY' };
+        const tasks = [{ ...task, sessionId: 'session', status: 'active' }, { ...rule, status: 'paused' }, { ...rule, status: 'ended' }];
+        const { service } = setup({ tasks });
+        expect((await service.catalog()).tasks).toEqual(tasks);
         service.dispose();
     });
     it('retains delivery pagination, retention and lookup misses', async () => {
@@ -199,7 +206,7 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
             const first = await service.catalog();
             expect(first.generation).toBe(service.generation);
             expect(load).toHaveBeenCalledTimes(1);
-            expect(fetcher.mock.calls[0][0]).toBe('http://saved.test/api/tasks');
+            expect(fetcher.mock.calls[0][0]).toBe('http://saved.test/api/tasks?view=native');
             expect(fetcher.mock.calls[0][1].headers.Authorization).toBe('Bearer saved');
             expect((await service.catalog()).generation).toBe(first.generation);
             expect(load).toHaveBeenCalledTimes(1);
@@ -236,7 +243,7 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
                 serverUrl: 'https://memory.test', serverToken: 'memory' });
             await expect(service.catalog()).resolves.toMatchObject({ tasks: [] });
             expect(fetcher).toHaveBeenCalledTimes(1);
-            expect(fetcher.mock.calls[0][0]).toBe('https://saved.test/api/tasks');
+            expect(fetcher.mock.calls[0][0]).toBe('https://saved.test/api/tasks?view=native');
             expect(fetcher.mock.calls[0][1].headers.Authorization).toBe('Bearer saved');
         } finally { service.dispose(); }
     });

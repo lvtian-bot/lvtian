@@ -30,18 +30,18 @@ test('all tools forward exact routes, arguments and execution cancellation signa
   await invoke(definitions, 'lvtian_task_list');
   await invoke(definitions, 'lvtian_task_operation', { requestId: 'intent/ ?#' });
   const expected = { id: 'schedule-1', sessionId: 'session-1', kind: 'at', active: true, scheduledAt: body.timing.at };
-  await invoke(definitions, 'lvtian_task_update', { taskId: 'schedule-1', expected, title: 'Changed' });
+  await invoke(definitions, 'lvtian_task_update', { taskId: 'schedule-1', expected, title: 'Changed', active: false });
   await invoke(definitions, 'lvtian_task_delete', { taskId: 'schedule-1' });
   await invoke(definitions, 'lvtian_task_history', { taskId: 'schedule/1', limit: 7, before: 'a&b' });
   await invoke(definitions, 'lvtian_task_result', { taskId: 'schedule-1' });
   assert.deepEqual(calls.map(call => [call.method, call.path]), [
-    ['POST', '/api/tasks'], ['GET', '/api/tasks'], ['GET', '/api/task-operations/intent%2F%20%3F%23'],
+    ['POST', '/api/tasks'], ['GET', '/api/tasks?view=native'], ['GET', '/api/task-operations/intent%2F%20%3F%23'],
     ['POST', '/api/tasks/schedule-1/update'], ['POST', '/api/tasks/schedule-1/delete'],
     ['GET', '/api/tasks/schedule%2F1/history?limit=7&before=a%26b'], ['GET', '/api/tasks/schedule-1/result'],
   ]);
   assert.deepEqual(calls[0].body, body);
   assert.equal(calls[0].signal, abortSignal);
-  assert.deepEqual(calls[3].body, { expected, title: 'Changed' });
+  assert.deepEqual(calls[3].body, { expected, title: 'Changed', active: false });
 });
 
 test('create enforces required requestId and explicit supported timing schemas', async () => {
@@ -50,9 +50,16 @@ test('create enforces required requestId and explicit supported timing schemas',
   const base = { title: 'a', prompt: 'b', timing: { kind: 'daily', time: '10:00', timeZone: 'Asia/Shanghai' } };
   await assert.rejects(invoke(definitions, 'lvtian_task_create', base));
   await assert.rejects(invoke(definitions, 'lvtian_task_create', { ...base, requestId: 'r', timing: { kind: 'cron', cron: '*' } }));
-  await invoke(definitions, 'lvtian_task_create', { ...base, requestId: 'daily' });
-  await invoke(definitions, 'lvtian_task_create', { ...base, requestId: 'weekly', timing: { kind: 'weekly', time: '10:00', timeZone: 'UTC', weekdays: [1, 7] } });
-  assert.equal(called, 2);
+  const rules = [base.timing,
+    { kind: 'weekly', time: '10:00', timeZone: 'UTC', weekdays: [1, 7] },
+    { kind: 'at', at: { date: '2099-01-01', time: '13:30:00', time_zone: 'Asia/Shanghai' } },
+    { kind: 'after', afterSeconds: 600 },
+    { kind: 'every', everySeconds: 10800 },
+    { kind: 'cron', expression: '0 9 * * 1-5', timeZone: 'Asia/Shanghai' },
+    { kind: 'rrule', rrule: 'DTSTART:20990101T090000Z\nRRULE:FREQ=MONTHLY;COUNT=4' },
+  ];
+  for (const timing of rules) await invoke(definitions, 'lvtian_task_create', { ...base, requestId: timing.kind, timing });
+  assert.equal(called, rules.length);
 });
 
 test('HTTP sends Bearer privately, manual redirects, and preserves full successful objects', async () => {

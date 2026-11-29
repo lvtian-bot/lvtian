@@ -15,6 +15,7 @@ export type AutomaticTaskRecord = ScheduleRecordBase & (
     | { readonly kind: 'daily'; readonly time: string; readonly timeZone: string }
     | { readonly kind: 'weekly'; readonly time: string; readonly timeZone: string; readonly weekdays: number[] }
     | { readonly kind: 'cron'; readonly expression: string; readonly timeZone: string }
+    | { readonly kind: 'rrule'; readonly rrule: string }
 );
 export interface AutomaticTaskDelivery {
     readonly scheduledAt: string;
@@ -23,7 +24,7 @@ export interface AutomaticTaskDelivery {
 }
 export type AutomaticTask = AutomaticTaskRecord & {
     readonly sessionId: string;
-    readonly status: 'active' | 'inactive';
+    readonly status: 'active' | 'paused' | 'ended' | 'inactive';
     readonly lastDelivery?: AutomaticTaskDelivery;
 };
 export interface AutomaticTaskHistoryOptions { limit?: number; before?: string }

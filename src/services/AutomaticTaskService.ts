@@ -95,12 +95,13 @@ function record(value: unknown): value is AutomaticTaskRecord {
             && value.weekdays.every((day: unknown) => integer(day) && day >= 1 && day <= 7)
             && new Set(value.weekdays).size === value.weekdays.length;
         case 'cron': return text(value.expression) && text(value.timeZone);
+        case 'rrule': return text(value.rrule);
         default: return false;
     }
 }
 export function isAutomaticTask(value: unknown): value is AutomaticTask {
     return record(value) && 'sessionId' in value && text(value.sessionId) && 'status' in value
-        && (value.status === 'active' || value.status === 'inactive')
+        && (value.status === 'active' || value.status === 'paused' || value.status === 'ended' || value.status === 'inactive')
         && (!('lastDelivery' in value) || value.lastDelivery === undefined || delivery(value.lastDelivery));
 }
 function history(value: unknown): value is AutomaticTaskHistory {
@@ -264,7 +265,7 @@ export class AutomaticTaskService {
         return encodeURIComponent(value);
     }
     catalog(options: AutomaticTaskRequestOptions = {}): Promise<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>> {
-        return this.request('/api/tasks', body => {
+        return this.request('/api/tasks?view=native', body => {
             if (!object(body) || !Array.isArray(body.tasks) || !body.tasks.every(isAutomaticTask)) return this.invalid();
             return { tasks: body.tasks };
         }, options);
