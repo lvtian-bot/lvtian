@@ -27,17 +27,14 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: 读取版本号并校验 tag 一致
+      - name: 校验 App、服务端和发版 tag 版本一致
         run: |
-          PKG_VERSION=$(node -p "require('./package.json').version")
-          echo "PKG_VERSION=$PKG_VERSION" >> "$GITHUB_ENV"
+          args=()
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
-            TAG_VERSION="${GITHUB_REF_NAME#v}"
-            if [[ "$PKG_VERSION" != "$TAG_VERSION" ]]; then
-              echo "::error::tag $GITHUB_REF_NAME 与 package.json 版本 $PKG_VERSION 不一致，拒绝发布"
-              exit 1
-            fi
+            args+=("$GITHUB_REF_NAME")
           fi
+          PKG_VERSION=$(node .github/scripts/check-product-version.mjs "${args[@]}")
+          echo "PKG_VERSION=$PKG_VERSION" >> "$GITHUB_ENV"
 
       - name: 还原 .env 与签名文件
         env:

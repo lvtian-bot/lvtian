@@ -55,7 +55,7 @@ cd "${SERVER_DIR}"
 
 # 启动前编译服务端代码，确保产物与最新源码严格一致
 echo "正在编译服务端代码..."
-npx tsc
+npm run build
 
 nohup node "${SERVER_DIR}/dist/index.js" >> "${LOG_FILE}" 2>&1 &
 NEW_PID=$!
