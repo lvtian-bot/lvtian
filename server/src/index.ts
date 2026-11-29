@@ -6,7 +6,6 @@ import { MemoryManager } from './memoryManager.js';
 import { SessionManager } from './sessionManager.js';
 import { AcpEngineManager } from './acpEngineManager.js';
 import { FileManager } from './fileManager.js';
-import { ContextConsolidator } from './contextConsolidator.js';
 import { getDshPermissionMode, resolveDshProfilePatchPath, resolveMainDshHome } from './dshConfigManager.js';
 import { LvtianServer } from './server.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
@@ -74,7 +73,6 @@ async function main() {
 
     const memoryManager = new MemoryManager(config.workspace);
     const sessionManager = new SessionManager(config.dataDir);
-    const contextConsolidator = new ContextConsolidator(sessionManager);
     if (config.nativeTasksEnabled && !['0.0.0.0', '::', '127.0.0.1', '::1'].includes(config.host)) {
         throw new Error('Native task bridge requires an existing loopback or wildcard server listener');
     }
@@ -96,7 +94,6 @@ async function main() {
     const titleOverlay = await prepareSessionTitleOverlay(config.dataDir);
     const replyOverlay = await prepareAutonomousJobReplyOverlay(config.dataDir);
     const acpEngine = new AcpEngineManager(config.workspace, memoryManager, sessionManager, {
-        contextConsolidator,
         dshProfileDir: config.dshProfileDir,
         additionalPatches: [contextOverlay, ...(taskOverlay ? [taskOverlay] : []), replyOverlay, titleOverlay],
         autonomousJobReplies: true,
@@ -110,7 +107,8 @@ async function main() {
     });
     const fileManager = new FileManager(config.workspace);
 
-    const server = new LvtianServer(config, sessionManager, memoryManager, acpEngine, fileManager, contextConsolidator, nativeTasks);
+    const server = new LvtianServer(config, sessionManager, memoryManager, acpEngine, fileManager, undefined, nativeTasks);
+    acpEngine.setContextConsolidator(server.getContextConsolidator());
     await server.start();
 
     const maskedToken = `${config.token.slice(0, 4)}****${config.token.slice(-4)}`;

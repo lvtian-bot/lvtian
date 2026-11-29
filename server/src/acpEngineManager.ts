@@ -9,8 +9,9 @@ import { MemoryManager } from './memoryManager.js';
 import { SessionManager } from './sessionManager.js';
 import { ToolCallState, ApprovalRequest, ChatAttachment } from './protocol.js';
 import type { ContextConsolidator } from './contextConsolidator.js';
+import { createContextSummaryClient, type ContextSummaryModel } from './contextSummaryModel.js';
 import { createWorkRecordTitleClient, WORK_REPLY_LIMIT, type WorkRecordTitleInput } from './workRecordTitle.js';
-import { getDshPermissionMode } from './dshConfigManager.js';
+import { getDshPermissionMode, type DshModelSelection } from './dshConfigManager.js';
 import { WORKSPACE_CONTEXT_VERSION } from './workspaceContext.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
 
@@ -112,6 +113,7 @@ export interface EngineCallbacks {
 /** 已建立的引擎连接：生产环境为 dsh 子进程的 stdio 流，测试可注入进程内模拟 */
 export interface EngineConnection {
     context: acp.ClientContext;
+    prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<string | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
     closed: Promise<void>;
@@ -445,6 +447,12 @@ export class AcpEngineManager {
         this.autonomousJobReplies = options?.autonomousJobReplies === true;
         this.workRecordTitles = options?.workRecordTitles === true;
         this.privateEnvironment = options?.privateEnvironment ?? {};
+    }
+
+    public async prepareContextSummary(route: DshModelSelection): Promise<ContextSummaryModel | undefined> {
+        if (!this.autonomousJobReplies) return;
+        await this.ensureEngine();
+        return this.connection?.prepareContextSummary?.(route);
     }
 
     public setContextConsolidator(cc: ContextConsolidator): void {
@@ -1276,6 +1284,7 @@ export class AcpEngineManager {
         return {
             context,
             closed,
+            prepareContextSummary: this.autonomousJobReplies ? createContextSummaryClient(child) : undefined,
             requestWorkRecordTitle: this.autonomousJobReplies && this.workRecordTitles
                 ? createWorkRecordTitleClient(child) : undefined,
             close: async () => {

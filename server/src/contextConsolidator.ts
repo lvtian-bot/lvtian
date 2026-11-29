@@ -2,14 +2,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SessionManager } from './sessionManager.js';
+import type { ContextSummaryModel } from './contextSummaryModel.js';
 
 export interface ContextConsolidatorOptions {
-    /** 模型 API 访问密钥，默认成组从 DEEPSEEK_API_KEY 或 OPENAI_API_KEY 获取 */
-    apiKey?: string;
-    /** 模型接口 Base URL，默认根据提供方匹配 https://api.deepseek.com 或 https://api.openai.com */
-    baseUrl?: string;
-    /** 模型名称，默认根据提供方匹配 deepseek-flash 或 gpt-4o-mini；可用 DEEPSEEK_MODEL 覆盖 */
-    model?: string;
+    /** 为一次提炼锁定助理模型与其上下文容量。 */
+    prepareModel?: () => Promise<ContextSummaryModel | undefined>;
     /** 外置提示词模板文件绝对路径，默认指向 server/prompts/context_consolidation.md */
     promptPath?: string;
     /** 判定空闲超时门禁（毫秒），默认 3 小时 (10800000ms)，即「满 3h 才轮换」的生效点 */
@@ -20,52 +17,6 @@ export interface ContextConsolidatorOptions {
     minCapacityRatio?: number;
     /** 单次提炼调用的输入字符上限，默认 500,000 字符；正常会话整段一次发完，仅极端超长时才有必要分段 */
     maxDialogueChars?: number;
-    /** 测试注入自定义 fetch 实现 */
-    fetchFn?: typeof fetch;
-}
-
-export interface ResolvedProviderConfig {
-    apiKey: string;
-    baseUrl: string;
-    model: string;
-}
-
-export function resolveProviderConfig(
-    options: ContextConsolidatorOptions = {}
-): ResolvedProviderConfig | null {
-    // 1. 如果调用方显式提供了 apiKey
-    if (options.apiKey) {
-        const isOpenAiHint =
-            Boolean(options.model?.toLowerCase().startsWith('gpt')) ||
-            Boolean(options.baseUrl && options.baseUrl.includes('openai.com'));
-        const defaultBaseUrl = isOpenAiHint ? 'https://api.openai.com' : 'https://api.deepseek.com';
-        const defaultModel = isOpenAiHint ? 'gpt-4o-mini' : 'deepseek-flash';
-        return {
-            apiKey: options.apiKey,
-            baseUrl: options.baseUrl ?? defaultBaseUrl,
-            model: options.model ?? defaultModel,
-        };
-    }
-
-    // 2. 优先按 DeepSeek 环境变量成组读取
-    if (process.env.DEEPSEEK_API_KEY) {
-        return {
-            apiKey: process.env.DEEPSEEK_API_KEY,
-            baseUrl: options.baseUrl ?? process.env.DEEPSEEK_BASE_URL ?? 'https://api.deepseek.com',
-            model: options.model ?? process.env.DEEPSEEK_MODEL ?? 'deepseek-flash',
-        };
-    }
-
-    // 3. 其次按 OpenAI 环境变量成组读取 (严禁跨厂商错位发送凭据)
-    if (process.env.OPENAI_API_KEY) {
-        return {
-            apiKey: process.env.OPENAI_API_KEY,
-            baseUrl: options.baseUrl ?? process.env.OPENAI_BASE_URL ?? 'https://api.openai.com',
-            model: options.model ?? process.env.OPENAI_MODEL ?? 'gpt-4o-mini',
-        };
-    }
-
-    return null;
 }
 
 const DEFAULT_CONSOLIDATION_PROMPT = `你是一位深谙主人心意的私人机要参谋。
@@ -94,22 +45,9 @@ const DEFAULT_CONSOLIDATION_PROMPT = `你是一位深谙主人心意的私人机
 - ❌ 严禁记录失败的执行噪音：禁止记录调试过程中的报错堆栈、打错的命令、临时的探测步骤；
 - ❌ 字数硬约束：控制在 300~500 字以内，讲人话，密度第一。`;
 
-function normalizeChatCompletionsUrl(base: string): string {
-    const trimmed = base.trim().replace(/\/+$/, '');
-    if (trimmed.endsWith('/chat/completions')) {
-        return trimmed;
-    }
-    if (trimmed.endsWith('/v1')) {
-        return `${trimmed}/chat/completions`;
-    }
-    return `${trimmed}/v1/chat/completions`;
-}
-
 /**
- * 后台睡眠期记忆巩固器 (Cognitive Memory Consolidation)：
- * 在 3 小时空闲静默且上下文占用达到 20% 时，由服务端直发大模型 API 自发自解，
- * 异步预提炼《前序对话背景提要》并原子写入 pending_background.txt；
- * 彻底不经过 DSH 引擎，零副作用、零进程恢复开销，为下次交互提供秒级冷启动。
+ * 空闲且达到容量门禁时，调用 DSH 模型服务预提炼《前序对话背景提要》，
+ * 将结果原子写入该会话的 pending_background.txt，供下次会话轮换使用。
  */
 export class ContextConsolidator {
     private sessionManager: SessionManager;
@@ -203,46 +141,11 @@ export class ContextConsolidator {
                 return null;
             }
 
-            const providerConfig = resolveProviderConfig(this.options);
-            if (!providerConfig) {
-                console.log(`[ContextConsolidator] 未配置 DEEPSEEK_API_KEY / OPENAI_API_KEY，跳过即时提炼`);
-                return null;
-            }
-
+            const model = await this.options.prepareModel?.();
+            if (!model) return null;
             const promptTemplate = await this.loadPromptTemplate();
-            const endpoint = normalizeChatCompletionsUrl(providerConfig.baseUrl);
-            const fetchFn = this.options.fetchFn ?? globalThis.fetch;
-
-            const callModel = async (userContent: string): Promise<string | null> => {
-                const res = await fetchFn(endpoint, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${providerConfig.apiKey}`,
-                    },
-                    body: JSON.stringify({
-                        model: providerConfig.model,
-                        messages: [
-                            { role: 'system', content: promptTemplate },
-                            { role: 'user', content: userContent },
-                        ],
-                        temperature: 0.3,
-                        max_tokens: 1000,
-                    }),
-                    signal: AbortSignal.timeout(30000),
-                });
-                if (!res.ok) {
-                    const text = await res.text().catch(() => '');
-                    console.warn(`[ContextConsolidator] 即时提炼请求失败 (${res.status}): ${text.slice(0, 200)}`);
-                    return null;
-                }
-                const data = (await res.json()) as {
-                    choices?: Array<{ message?: { content?: string } }>;
-                };
-                return data.choices?.[0]?.message?.content?.trim() || null;
-            };
-
-            const chunkChars = this.options.maxDialogueChars ?? 500_000;
+            const callModel = (content: string) => model.summarize(promptTemplate, content);
+            const chunkChars = this.getChunkChars(model.contextWindow, promptTemplate.length);
             const chunks = splitDialogueByChars(dialogue, chunkChars);
             let extracted: string | null = null;
 
@@ -276,7 +179,7 @@ export class ContextConsolidator {
     }
 
     /**
-     * 对指定会话执行直发模型提炼（自发自解、原子落盘）
+     * 对指定会话执行后台模型提炼并原子落盘
      */
     public async consolidate(sessionId: string): Promise<string | null> {
         if (this.inFlight.has(sessionId)) {
@@ -295,54 +198,15 @@ export class ContextConsolidator {
                 return null;
             }
 
-            const providerConfig = resolveProviderConfig(this.options);
-            if (!providerConfig) {
-                console.log(`[ContextConsolidator] 未配置 DEEPSEEK_API_KEY / OPENAI_API_KEY，跳过后台背景提炼`);
-                return null;
-            }
-
             // 记录发起提炼前的会话状态指纹，用于识别网络请求期间是否有新交互或已发生轮换
             const startLastActiveAt = this.sessionManager.getLastActiveAt(sessionId);
             const startSeq = startSession.currentSeq;
             const startDshSessionId = startSession.dshSessionId;
 
+            const model = await this.options.prepareModel?.();
+            if (!model) return null;
             const promptTemplate = await this.loadPromptTemplate();
-            const endpoint = normalizeChatCompletionsUrl(providerConfig.baseUrl);
-
-            const fetchFn = this.options.fetchFn ?? globalThis.fetch;
-            const callModel = async (userContent: string): Promise<string | null> => {
-                const res = await fetchFn(endpoint, {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json',
-                        Authorization: `Bearer ${providerConfig.apiKey}`,
-                    },
-                    body: JSON.stringify({
-                        model: providerConfig.model,
-                        messages: [
-                            { role: 'system', content: promptTemplate },
-                            { role: 'user', content: userContent },
-                        ],
-                        temperature: 0.3,
-                        max_tokens: 1000,
-                    }),
-                    signal: AbortSignal.timeout(30000),
-                });
-                if (!res.ok) {
-                    const text = await res.text().catch(() => '');
-                    console.warn(`[ContextConsolidator] 提炼请求失败 (${res.status}): ${text.slice(0, 200)}`);
-                    return null;
-                }
-                const data = (await res.json()) as {
-                    choices?: Array<{ message?: { content?: string } }>;
-                };
-                const content = data.choices?.[0]?.message?.content?.trim();
-                if (!content) {
-                    console.warn('[ContextConsolidator] 模型未返回有效提要内容');
-                    return null;
-                }
-                return content;
-            };
+            const callModel = (content: string) => model.summarize(promptTemplate, content);
 
             const sessionChanged = (): boolean => {
                 const currentSession = this.sessionManager.getOrCreateSession(sessionId);
@@ -353,8 +217,7 @@ export class ContextConsolidator {
                     || currentSession.dshSessionId !== startDshSessionId;
             };
 
-            // 仅支持 100 万窗口的模型；单次 50 万字符（中文按约 1 字符/token 保守估算，留出模板与输出余量）
-            const chunkChars = this.options.maxDialogueChars ?? 500_000;
+            const chunkChars = this.getChunkChars(model.contextWindow, promptTemplate.length);
             const chunks = splitDialogueByChars(dialogue, chunkChars);
             let extracted: string | null;
 
@@ -409,6 +272,15 @@ export class ContextConsolidator {
         } finally {
             this.inFlight.delete(sessionId);
         }
+    }
+
+    private getChunkChars(contextWindow: number | undefined, promptChars: number): number {
+        // 继续按字符估算，给模板、额外指令及输出预留空间。
+        const maxChars = this.options.maxDialogueChars ?? 500_000;
+        if (contextWindow === undefined) return maxChars;
+        const budget = contextWindow - promptChars - 8192;
+        if (budget < 1) throw new Error('context_summary_model_window_too_small');
+        return Math.min(maxChars, budget);
     }
 }
 
