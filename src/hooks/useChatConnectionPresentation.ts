@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, type AppStateStatus } from 'react-native';
+import { AppState } from 'react-native';
 import { AssistantClient } from '../services/AssistantClient';
 import { useAssistantStore } from '../store/useAssistantStore';
 import {
@@ -103,7 +103,7 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
     }, []);
 
     useEffect(() => {
-        const applyAppState = (state: AppStateStatus) => {
+        const applyAppState = (state: string) => {
             const active = state === 'active';
             if (active === appActiveRef.current) return;
             appActiveRef.current = active;
