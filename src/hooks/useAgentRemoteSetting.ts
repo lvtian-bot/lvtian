@@ -44,6 +44,8 @@ export interface RemoteSettingDefinition<T> {
     applyRemote: (serverUrl: string, serverToken: string, value: T) => Promise<RemoteApplyResult>;
     /** 值相同判定（目标与当前一致时视为无需切换） */
     isSameValue: (a: T, b: T) => boolean;
+    /** 该设置可在主聊天执行中提交。 */
+    allowWhileTaskRunning?: boolean;
     /** 可选：切换前二次确认（返回 null 则直接切换） */
     confirmBeforeApply?: (value: T) => ConfirmSpec | null;
     texts: RemoteSettingTexts<T>;
@@ -162,7 +164,7 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
             if (switchingRef.current) {
                 return;
             }
-            if (task === 'processing' || task === 'awaiting_approval') {
+            if (!def.allowWhileTaskRunning && (task === 'processing' || task === 'awaiting_approval')) {
                 Alert.alert(def.texts.noticeTitle, def.texts.taskRunning);
                 return;
             }

@@ -11,7 +11,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
     test('服务端确认切换成功时返回 changed', async () => {
         fetchMock.mockResolvedValueOnce({
             ok: true,
-            json: async () => ({ success: true, changed: true }),
+            json: async () => ({ success: true, changed: true, provider: 'deepseek-official', model: 'deepseek-flash' }),
         });
         const res = await AssistantClient.updateModelSelection(
             'http://127.0.0.1:3000',
@@ -24,8 +24,22 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:3000/api/model');
     });
 
+    test.each([null, { success: false }, { success: true, provider: 'openai-codex', model: 'gpt-6.2-sol' }])(
+        '未收到目标模型的确认时返回失败 (%p)',
+        async (body) => {
+            fetchMock.mockResolvedValueOnce({ ok: true, json: async () => body });
+            const res = await AssistantClient.updateModelSelection(
+                'http://127.0.0.1:3000',
+                'token-a',
+                'deepseek-official',
+                'deepseek-flash'
+            );
+            expect(res.success).toBe(false);
+        }
+    );
+
     test('请求超时中止归类为 REQUEST_UNCONFIRMED 而非失败', async () => {
-        // 服务端在触发会话交接前已写入新配置，超时只代表结果未确认
+        // 超时时服务端可能已经应用并保存新配置。
         fetchMock.mockRejectedValueOnce(new Error('Aborted'));
         const res = await AssistantClient.updateModelSelection(
             'http://127.0.0.1:3000',

@@ -107,6 +107,7 @@ test('saved main model controls existing native deliveries across switch and res
       const sessions = new SessionManager(dataDir);
       const memory = new MemoryManager(workspace);
       const engine = new AcpEngineManager(workspace, memory, sessions, {
+        dshProfileDir,
         // Task reports are outside the test, so their generation cannot call a live model.
         connectEngine: async () => { throw new Error('test_main_model_transport_disabled'); },
       });

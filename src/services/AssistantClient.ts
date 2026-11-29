@@ -482,7 +482,7 @@ export class AssistantClient {
     }
 
     /**
-     * 修改服务端助理模型并触发统一会话交接（新模型自下一个会话生效）
+     * 保存助理模型并应用到当前 ACP 会话。
      */
     public static async updateModelSelection(
         serverUrl: string,
@@ -495,7 +495,6 @@ export class AssistantClient {
         let timeoutId: ReturnType<typeof setTimeout> | undefined;
         try {
             const controller = new AbortController();
-            // 模型切换与会话交接共用流水线，可能包含服务端即时提炼《心智接力备忘录》的深度大模型调用，放宽超时至 60 秒
             timeoutId = setTimeout(() => controller.abort(), 60000);
             const res = await fetch(`${httpUrl}/api/model`, {
                 method: 'POST',
@@ -506,7 +505,7 @@ export class AssistantClient {
                 body: JSON.stringify({ provider, model }),
                 signal: controller.signal,
             });
-            const result = await AssistantClient.parseRemoteApplyResponse(res);
+            const result = await AssistantClient.parseRemoteApplyResponse(res, { provider, model });
             if (!result.success) {
                 recordOperation('remote_setting', 'model_rejected', { httpStatus: res.status });
             }
@@ -525,10 +524,16 @@ export class AssistantClient {
 
     /** 远程设置切换类 POST 的统一响应解析：成功透传 changed，失败透传服务端错误码 */
     private static async parseRemoteApplyResponse(
-        res: Response
+        res: Response,
+        expectedModel?: { provider: string; model: string }
     ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
         if (res.ok) {
-            const data = (await res.json().catch(() => null)) as { changed?: boolean } | null;
+            const data = (await res.json().catch(() => null)) as {
+                success?: boolean; changed?: boolean; provider?: string; model?: string;
+            } | null;
+            if (expectedModel && (data?.success !== true || data.provider !== expectedModel.provider || data.model !== expectedModel.model)) {
+                return { success: false };
+            }
             return { success: true, changed: data?.changed };
         }
         const data = (await res.json().catch(() => null)) as { code?: string; error?: string } | null;

@@ -52,7 +52,7 @@ async function until(read, failure) {
     assert.fail(failure());
 }
 
-test('生产服务入口在预生成、切模型和手动重置时走 DSH，向下一轮交接摘要', { timeout: 45_000 }, async t => {
+test('生产服务入口仅在正常接力和手动重置时用已选模型提炼，标题固定 Flash', { timeout: 45_000 }, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-context-summary-'));
     const dshHome = path.join(root, '.dsh');
     const profile = path.join(dshHome, 'profiles', 'acp');
@@ -177,24 +177,38 @@ test('生产服务入口在预生成、切模型和手动重置时走 DSH，向�
         await until(() => packets.filter(packet => packet.type === 'work_record_title').length === completed, () => logs);
     }
     await chat('first', 'CHAT_MARKER 定案绿竹', 1);
+    const originalSessionId = new SessionManager(dataDir).getDshSessionId('main');
+    assert.ok(originalSessionId);
+    const callsForSummary = () => calls.filter(call => call.kind === 'summary');
 
     assert.equal((await api('/api/model', codex)).changed, true);
     assert.equal((await api('/api/model')).model, codex.model);
-    assert.equal(await memo('main'), summary, logs + JSON.stringify(calls.map(({ body, tools, ...call }) => call)));
-    const callsForSummary = () => calls.filter(call => call.kind === 'summary');
-    const switched = callsForSummary()[1];
-    assert.equal(switched.isFlash, false);
-    assert.equal(switched.model, codex.model);
-    assert.match(JSON.stringify(switched.body), /定案绿竹/);
-    assert.doesNotMatch(JSON.stringify(switched.body), /隔离的空闲会话/);
-    assert.equal(await memo('idle'), summary);
+    assert.equal(callsForSummary().length, 1);
+    assert.equal(await memo('main'), undefined);
 
     await chat('second', 'CHAT_MARKER 继续核对', 2);
     const chats = calls.filter(call => call.kind === 'chat');
     assert.equal(chats.length, 2);
     assert.equal(chats[0].isFlash, true);
     assert.equal(chats[1].model, codex.model);
-    assert.match(JSON.stringify(chats[1].body), new RegExp(summary));
+    assert.match(JSON.stringify(chats[1].body), /定案绿竹/);
+    assert.doesNotMatch(JSON.stringify(chats[1].body), new RegExp(summary));
+    assert.equal(new SessionManager(dataDir).getDshSessionId('main'), originalSessionId);
+    assert.equal(callsForSummary().length, 1);
+
+    assert.equal((await api('/api/session/reset', {})).success, true);
+    const reset = callsForSummary()[1];
+    assert.equal(reset.isFlash, false);
+    assert.equal(reset.model, codex.model);
+    assert.match(JSON.stringify(reset.body), /定案绿竹/);
+    assert.doesNotMatch(JSON.stringify(reset.body), /隔离的空闲会话/);
+    assert.equal(await memo('main'), summary);
+    assert.equal(await memo('idle'), summary);
+    await chat('third', 'CHAT_MARKER 重置后继续', 3);
+    const resumed = calls.filter(call => call.kind === 'chat')[2];
+    assert.equal(resumed.model, codex.model);
+    assert.match(JSON.stringify(resumed.body), new RegExp(summary));
+    assert.notEqual(new SessionManager(dataDir).getDshSessionId('main'), originalSessionId);
     assert.equal(await memo('main'), undefined);
 
     failSummary = true;
@@ -202,10 +216,10 @@ test('生产服务入口在预生成、切模型和手动重置时走 DSH，向�
     assert.equal(callsForSummary().length, 3);
     assert.equal(callsForSummary()[2].model, codex.model);
     assert.equal(await memo('main'), undefined);
-    await chat('third', 'CHAT_MARKER 重置后继续', 3);
-    const resumed = calls.filter(call => call.kind === 'chat')[2];
-    assert.equal(resumed.model, codex.model);
-    assert.match(JSON.stringify(resumed.body), /继续核对/);
+    await chat('fourth', 'CHAT_MARKER 摘要失败后继续', 4);
+    const fallback = calls.filter(call => call.kind === 'chat')[3];
+    assert.equal(fallback.model, codex.model);
+    assert.match(JSON.stringify(fallback.body), /重置后继续/);
     assert.equal(callsForSummary().length, 3);
     assert.ok(callsForSummary().every(call =>
         call.body.filter(message => message.role === 'user').length === 1 && !call.tools?.length));
