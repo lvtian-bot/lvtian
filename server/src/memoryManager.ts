@@ -32,20 +32,21 @@ export class MemoryManager {
             // ignore
         }
 
-        const memoryFiles = ['SOUL.md', 'IDENTITY.md', 'USER.md', 'MEMORY.md'];
-        for (const name of memoryFiles) {
+        for (const name of ['AGENTS.md', 'SOUL.md', 'IDENTITY.md', 'USER.md']) {
             const targetFile = path.join(this.baseDir, name);
-            if (name !== 'MEMORY.md' && !fs.existsSync(targetFile)) {
+            if (!fs.existsSync(targetFile)) {
                 try {
                     fs.writeFileSync(targetFile, loadOpenClawTemplate(name), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
                 } catch (error) {
                     if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
                 }
             }
-            // 保留既有记忆档案的权限策略，用户自己的助理身份文件原样保留。
-            if (name === 'IDENTITY.md') continue;
+        }
+
+        // 沿用既有记忆档案的权限策略。
+        for (const name of ['SOUL.md', 'USER.md', 'MEMORY.md']) {
             try {
-                fs.chmodSync(targetFile, 0o600);
+                fs.chmodSync(path.join(this.baseDir, name), 0o600);
             } catch {
                 // ignore
             }

@@ -22,6 +22,7 @@ test('真实主聊天 ACP：原文、按需读日记、同会话刷新和恢复�
     const dataDir = path.join(root, 'data');
     const dshHome = path.join(root, '.dsh');
     const captureFile = path.join(root, 'captured.jsonl');
+    const toolNamesFile = path.join(root, 'tools.json');
     let engine;
     t.after(async () => {
         await engine?.stopAll();
@@ -30,8 +31,9 @@ test('真实主聊天 ACP：原文、按需读日记、同会话刷新和恢复�
 
     await fs.mkdir(workspace);
     const memory = new MemoryManager(workspace);
-    const contents = new Map();
-    for (const name of ['AGENTS', 'SOUL', 'IDENTITY', 'USER', 'MEMORY', 'BOOTSTRAP']) {
+    const workspaceInstructions = await fs.readFile(path.join(workspace, 'AGENTS.md'), 'utf8');
+    const contents = new Map([['AGENTS', workspaceInstructions]]);
+    for (const name of ['SOUL', 'IDENTITY', 'USER', 'MEMORY', 'BOOTSTRAP']) {
         const content = `# 自定义 ${name} 标题\n\n  ${name} 原文 {{literal}}。\n`;
         contents.set(name, content);
         await fs.writeFile(path.join(workspace, name + '.md'), content);
@@ -56,7 +58,7 @@ test('真实主聊天 ACP：原文、按需读日记、同会话刷新和恢复�
         { id: 'session-telemetry-otel', disabled: true },
         { id: 'agent-instructions', config: { maxBytes: 65536, instructionFileCandidates: ['AGENTS.md', 'PROJECT.md'] } },
         { insert: [{ id: 'local-context-capture', name: fileURLToPath(new URL('./fixtures/contextCapturePlugin.mjs', import.meta.url)),
-            config: { captureFile, dailyPath: dailyPaths[0] } }] },
+            config: { captureFile, toolNamesFile, dailyPath: dailyPaths[0] } }] },
     ]));
     const overlay = await prepareWorkspaceContextOverlay(dataDir);
     let sessions;
@@ -84,10 +86,18 @@ test('真实主聊天 ACP：原文、按需读日记、同会话刷新和恢复�
     await ask('第一问');
     await ask('第二问');
     const [first, second] = await captured();
-    assert.ok(first.some(message => message.role === 'system' && text(message).includes('Before writing memory files, read them first.')));
+    const system = first.filter(message => message.role === 'system').map(text).join('\n');
+    const tools = JSON.parse(await fs.readFile(toolNamesFile, 'utf8'));
+    assert.ok(tools.includes('read'));
+    assert.ok(!tools.includes('memory_search') && !tools.includes('memory_get'));
+    const localRules = await fs.readFile(new URL('../prompts/既有工作区规则.md', import.meta.url), 'utf8');
+    assert.ok(system.includes(localRules.trim()));
+    assert.doesNotMatch(system, /## (Session Startup|Memory Recall)|memory_search|memory_get/);
+    for (const content of contents.values()) assert.ok(!system.includes(content.trim()));
     assert.deepEqual(first.filter(message => message.source?.kind === 'user').map(text), ['第一问']);
     assert.equal(files(first).length, 1);
     assert.equal(files(second).length, 1);
+    assert.equal(files(first)[0].role, 'user');
     assert.deepEqual(changes(files(first)[0]).map(([name]) => name).sort(),
         ['AGENTS.md', 'BOOTSTRAP.md', 'IDENTITY.md', 'MEMORY.md', 'PROJECT.md', 'SOUL.md', 'USER.md']);
     for (const content of contents.values()) assert.ok(text(files(first)[0]).includes(content));

@@ -11,6 +11,9 @@ export function apply(ctx, config) {
             return { provider, id: model, name: model, systemPromptUpdate: 'in-history' };
         }
         async *stream(request) {
+            if (config.toolNamesFile && !fs.existsSync(config.toolNamesFile)) {
+                fs.writeFileSync(config.toolNamesFile, JSON.stringify(request.tools?.map(tool => tool.name) ?? []));
+            }
             fs.appendFileSync(config.captureFile, JSON.stringify(request.messages) + '\n');
             const input = request.messages.findLast(message => message.source?.kind === 'user')?.content[0]?.text;
             const tool = input === '按需读取日记' ? { name: 'read', args: { file_path: config.dailyPath } }
