@@ -21,10 +21,13 @@
   "dependencies": {
     "@agentclientprotocol/sdk": "1.4.0",
     "@deepseek-ai/cordis": "4.1.0",
+    "@deepseek-ai/cordis-plugin-loader": "1.1.0",
     "@deepseek-ai/dsh": "0.2.2-rc.5",
     "@deepseek-ai/dsh-acp": "0.2.2-rc.5",
     "@deepseek-ai/dsh-agent": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-agent-instructions": "0.2.2-rc.5",
     "@deepseek-ai/dsh-attachment": "0.2.2-rc.5",
+    "@deepseek-ai/dsh-fs": "0.2.2-rc.5",
     "@deepseek-ai/dsh-llm": "0.2.2-rc.5",
     "@deepseek-ai/dsh-schedule": "0.2.2-rc.5",
     "@deepseek-ai/dsh-session-query": "0.2.2-rc.5",

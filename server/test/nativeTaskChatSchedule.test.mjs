@@ -13,6 +13,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
+import { prepareWorkspaceContextOverlay } from '../dist/workspaceContextConfig.js';
 
 async function until(read, timeout = 15000) {
   const end = Date.now() + timeout;
@@ -43,14 +44,27 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const nativeRoot = path.join(dataDir, 'native-tasks');
   const dshHome = path.join(root, 'acp-home');
   const token = 'chat-schedule-test';
+  const prompt = 'Return an isolated test result.';
+  const personalMarkers = ['fixture-soul-private', 'fixture-identity-private', 'fixture-user-private', 'fixture-memory-private'];
   const plans = new Map();
   let modelError;
+  let mainSawProfile = false;
+  let scheduleSawPrompt = false;
   const models = http.createServer(async (request, response) => {
     try {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const { messages, tools } = JSON.parse(Buffer.concat(chunks));
       const last = messages.at(-1).content;
+      const hasText = (blocks, value) => blocks.some(block => block.type === 'text' && block.text.includes(value));
+      const hasPersonalMarker = marker => messages.some(message => hasText(message.content, marker));
+      if (hasText(last, '请每 3 小时运行一次例行检查')) {
+        mainSawProfile = personalMarkers.every(hasPersonalMarker);
+      }
+      if (hasText(last, prompt)) {
+        scheduleSawPrompt = true;
+        assert.ok(personalMarkers.every(marker => !hasPersonalMarker(marker)));
+      }
       const result = last.find(block => block.type === 'tool_result');
       if (result && result.tool_use_id.startsWith('schedule-test-')) {
         plans.get(result.tool_use_id).result = JSON.parse(result.content[0].text);
@@ -72,6 +86,9 @@ test('main chat schedules an interval and native Schedule delivers after restart
   let socket;
   try {
     await mkdir(workspace);
+    for (const [index, name] of ['SOUL', 'IDENTITY', 'USER', 'MEMORY'].entries()) {
+      await writeFile(path.join(workspace, name + '.md'), `# ${name}\n\n${personalMarkers[index]}\n`);
+    }
     models.listen(0, '127.0.0.1');
     await once(models, 'listening');
     const baseURL = `http://127.0.0.1:${models.address().port}`;
@@ -94,7 +111,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
       const privateEnvironment = { ...modelEnvironment, DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, 'agents'), LVTIAN_TASK_API_TOKEN: token };
       const engine = new AcpEngineManager(workspace, memory, sessions, {
         dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
-        additionalPatches: [await runtime.prepareAcpOverlay(), profile], privateEnvironment,
+        additionalPatches: [await runtime.prepareAcpOverlay(), profile, await prepareWorkspaceContextOverlay(dataDir)], privateEnvironment,
       });
       server = new LvtianServer({ host: '127.0.0.1', port: 0, token, workspace, dataDir, assistantName: 'Test' },
         sessions, memory, engine, undefined, undefined, runtime);
@@ -133,9 +150,9 @@ test('main chat schedules an interval and native Schedule delivers after restart
 
     await start();
     const title = 'interval fixture';
-    const prompt = 'Return an isolated test result.';
     const input = { requestId: 'every-three-hours', title, prompt, timing: { kind: 'every', everySeconds: 10800 } };
     const { operation } = await chat('请每 3 小时运行一次例行检查', 'lvtian_task_create', input);
+    assert.equal(mainSawProfile, true);
     assert.equal(operation.status, 'ready');
     const taskId = operation.taskId;
     const readTask = async () => (await request('/api/tasks?view=native')).tasks.find(task => task.id === taskId);
@@ -202,6 +219,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
       }, 78000);
       assert.equal(result.endReason, 'completed');
       assert.deepEqual(result.assistantText, ['schedule fixture result']);
+      assert.equal(scheduleSawPrompt, true);
       const { history } = await request(`/api/tasks/${id}/history`);
       assert.equal(history.records[0].messageId, result.delivery.messageId);
     }

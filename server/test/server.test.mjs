@@ -288,6 +288,7 @@ test('MemoryManager loads context from workspace directory and preserves existin
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-mm-'));
     // 写入预置工作区文件
     fs.writeFileSync(path.join(tmpDir, 'SOUL.md'), '# 自定义灵魂准则\n忠诚敏锐');
+    fs.writeFileSync(path.join(tmpDir, 'IDENTITY.md'), '# 已有助理身份\n- **Name:** 绿天');
     fs.writeFileSync(path.join(tmpDir, 'MEMORY.md'), '# 自定义长期记忆\n偏好中文交流');
     fs.writeFileSync(path.join(tmpDir, 'USER.md'), '# 主人档案\n称呼：先生');
 
@@ -295,11 +296,27 @@ test('MemoryManager loads context from workspace directory and preserves existin
     assert.equal(mm.getBaseDir(), tmpDir);
 
     assert.equal(fs.readFileSync(path.join(tmpDir, 'SOUL.md'), 'utf8'), '# 自定义灵魂准则\n忠诚敏锐');
+    assert.equal(fs.readFileSync(path.join(tmpDir, 'IDENTITY.md'), 'utf8'), '# 已有助理身份\n- **Name:** 绿天');
     assert.equal(fs.readFileSync(path.join(tmpDir, 'MEMORY.md'), 'utf8'), '# 自定义长期记忆\n偏好中文交流');
     assert.equal(fs.readFileSync(path.join(tmpDir, 'USER.md'), 'utf8'), '# 主人档案\n称呼：先生');
     assert.deepEqual(fs.readdirSync(path.join(tmpDir, 'memory')), []);
 
     fs.rmSync(tmpDir, { recursive: true, force: true });
+});
+
+test('MemoryManager seeds the official workspace templates and leaves MEMORY until the first write', t => {
+    const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-default-workspace-'));
+    t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
+    new MemoryManager(workspace);
+    for (const name of ['SOUL.md', 'IDENTITY.md', 'USER.md']) {
+        const source = fs.readFileSync(new URL(`../prompts/openclaw/templates/${name}`, import.meta.url), 'utf8');
+        const heading = source.indexOf('# ');
+        assert.ok(heading > 0);
+        assert.equal(fs.readFileSync(path.join(workspace, name), 'utf8'), source.slice(heading));
+    }
+    for (const name of ['AGENTS.md', 'MEMORY.md', 'BOOTSTRAP.md']) {
+        assert.equal(fs.existsSync(path.join(workspace, name)), false);
+    }
 });
 
 test('MemoryManager preserves existing Git-cloned workspace files and normalizes permissions', () => {

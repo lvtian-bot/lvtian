@@ -2,6 +2,12 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 
+/** OpenClaw 的模板加载器只写入正文，文档站点的 frontmatter 不进入工作区文件。 */
+function loadOpenClawTemplate(name: string): string {
+    const source = fs.readFileSync(new URL(`../prompts/openclaw/templates/${name}`, import.meta.url), 'utf8');
+    return source.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n\s*/, '');
+}
+
 export class MemoryManager {
     private baseDir: string;
     private memoryDir: string;
@@ -26,45 +32,18 @@ export class MemoryManager {
             // ignore
         }
 
-        const memoryFiles = [
-            {
-                name: 'SOUL.md',
-                defaultContent: `# 绿天 (Lvtian) - 个人助理准则
-
-你是主人的专属长期个人助理“绿天”。
-
-## 行为哲学
-1. **直接务实**：就事论事，言简意赅。完成工作时给出清晰的结果汇报，不复述冗长的过程，不讲空话客套。
-2. **忠诚随身**：你常驻在主人的专属机器上，用户目录的 ~/workspace 是你的核心工作台。
-3. **安全透明**：所有长期记忆以清晰的 Markdown 形式存放在工作区；遇到敏感、高危或不可逆的操作，主动触发人工审批卡片请求主人确认。
-`,
-            },
-            {
-                name: 'MEMORY.md',
-                defaultContent: `# 绿天长期记忆
-
-> 本文件记录主人的核心偏好、长期约定和最新关键状态，保持精简。
-
-- 助理初始化日期：${new Date().toISOString().slice(0, 10)}
-- 默认工作区：~/workspace/
-`,
-            },
-            {
-                name: 'USER.md',
-                defaultContent: `# 主人档案
-
-- 称谓：主人
-- 主力设备：安卓移动端
-`,
-            },
-        ];
-
-        for (const file of memoryFiles) {
-            const targetFile = path.join(this.baseDir, file.name);
-            if (!fs.existsSync(targetFile)) {
-                fs.writeFileSync(targetFile, file.defaultContent, { encoding: 'utf8', mode: 0o600 });
+        const memoryFiles = ['SOUL.md', 'IDENTITY.md', 'USER.md', 'MEMORY.md'];
+        for (const name of memoryFiles) {
+            const targetFile = path.join(this.baseDir, name);
+            if (name !== 'MEMORY.md' && !fs.existsSync(targetFile)) {
+                try {
+                    fs.writeFileSync(targetFile, loadOpenClawTemplate(name), { encoding: 'utf8', flag: 'wx', mode: 0o600 });
+                } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+                }
             }
-            // 无论是 Git 检出的既有仓库文件还是新初始化的模板，尽力收紧为仅本用户读写
+            // 保留既有记忆档案的权限策略，用户自己的助理身份文件原样保留。
+            if (name === 'IDENTITY.md') continue;
             try {
                 fs.chmodSync(targetFile, 0o600);
             } catch {
