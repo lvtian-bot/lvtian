@@ -1,0 +1,148 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { setTimeout as delay } from 'node:timers/promises';
+import { test } from 'node:test';
+import yaml from 'yaml';
+import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { LvtianServer } from '../dist/server.js';
+import { MemoryManager } from '../dist/memoryManager.js';
+import { SessionManager } from '../dist/sessionManager.js';
+import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
+
+const flash = { provider: 'deepseek-official', model: 'deepseek-flash' };
+const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
+
+async function waitFor(read, description) {
+    const deadline = Date.now() + 6_000;
+    while (Date.now() < deadline) {
+        const result = await read();
+        if (result) return result;
+        await delay(20);
+    }
+    assert.fail(`Timed out waiting for ${description}`);
+}
+
+test('App model API switches the same real ACP session through requests, jobs and recovery', { timeout: 30_000 }, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-acp-model-'));
+    const dshHome = path.join(root, '.dsh');
+    const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
+    const patchFile = path.join(dshProfileDir, 'cordis.patch.yml');
+    const overlay = path.join(root, 'local-models.patch.yml');
+    const dataDir = path.join(root, 'data');
+    const config = { workspace: root, dataDir, dshProfileDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+    await fs.writeFile(overlay, yaml.stringify([
+        { id: 'llm-deepseek', disabled: true },
+        { id: 'llm-deepseek-account', disabled: true },
+        { id: 'llm-pi-ai', disabled: true },
+        { id: 'session-title-llm', disabled: true },
+        { id: 'session-log-deepseek', disabled: true },
+        { id: 'session-telemetry-otel', disabled: true },
+        { insert: [{ id: 'local-switch-models', name: fileURLToPath(new URL('./fixtures/modelSwitchAdapter.mjs', import.meta.url)) }] },
+    ]));
+    const replyOverlay = await prepareAutonomousJobReplyOverlay(dataDir);
+    let server;
+    t.after(async () => { await server?.stop(); await fs.rm(root, { recursive: true, force: true }); });
+
+    async function start() {
+        const sessions = new SessionManager(dataDir);
+        const memory = new MemoryManager(root);
+        const engine = new AcpEngineManager(root, memory, sessions, {
+            dshProfileDir, additionalPatches: [overlay, replyOverlay], autonomousJobReplies: true,
+            privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
+        });
+        server = new LvtianServer(config, sessions, memory, engine);
+        await server.start();
+        const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+        async function model(target, expectedStatus = 200) {
+            const response = await fetch(origin + '/api/model', {
+                ...(target ? { method: 'POST', body: JSON.stringify(target) } : {}),
+                headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
+            });
+            const data = await response.json();
+            assert.equal(response.status, expectedStatus, JSON.stringify(data));
+            return data;
+        }
+        async function prompt(input, expectedModel) {
+            let text = '';
+            let terminal;
+            await engine.execute('main', input, input, {
+                onDelta: part => { text += part; }, onToolCall: () => {}, onApprovalRequest: () => {},
+                onStatusChange: (status, detail) => { terminal = [status, detail]; },
+            });
+            assert.equal(terminal?.[0], 'done', JSON.stringify(terminal));
+            assert.equal(text, expectedModel);
+        }
+        return { engine, sessions, model, prompt, origin };
+    }
+
+    async function calls() {
+        try {
+            const log = await fs.readFile(path.join(root, 'model-calls.jsonl'), 'utf8');
+            return log.trim().split('\n').map(line => JSON.parse(line));
+        } catch (error) {
+            if (error.code === 'ENOENT') return [];
+            throw error;
+        }
+    }
+
+    let runtime = await start();
+    const status = await fetch(runtime.origin + '/api/runtime-status', { headers: { Authorization: `Bearer ${config.token}` } });
+    assert.equal((await status.json()).dshVersion, '0.2.2-rc.5');
+    await runtime.model(flash);
+    const first = runtime.prompt('hold this request', flash.model);
+    // Shutdown cancels the held request if a later assertion fails.
+    first.catch(() => {});
+    const oldRequest = await waitFor(async () => (await calls())[0], 'Flash request');
+    const sessionId = runtime.sessions.getDshSessionId('main');
+    const connection = runtime.engine.connection;
+    assert.ok(sessionId && connection);
+    assert.equal(runtime.engine.isRunning('main'), true);
+    assert.equal(oldRequest.model, flash.model);
+    const originalPatch = await fs.readFile(patchFile, 'utf8');
+    assert.match((await runtime.model(codex, 500)).error, /unknown model option/);
+    assert.equal((await runtime.model()).model, flash.model);
+    assert.equal(await fs.readFile(patchFile, 'utf8'), originalPatch);
+
+    await fs.writeFile(path.join(root, 'allow-codex'), '');
+    const switches = await Promise.all([runtime.model(codex), runtime.model(codex)]);
+    assert.deepEqual(switches.sort((a, b) => Number(b.changed) - Number(a.changed)), [
+        { success: true, ...codex, changed: true },
+        { success: true, ...codex, changed: false },
+    ]);
+    assert.equal((await runtime.model()).model, codex.model);
+    assert.equal(runtime.engine.connection, connection);
+    assert.equal(runtime.sessions.getDshSessionId('main'), sessionId);
+    assert.equal(runtime.engine.isRunning('main'), true);
+    assert.equal(runtime.sessions.isHandoffPending('main'), false);
+    assert.equal(runtime.sessions.getPendingBackground('main'), null);
+    assert.equal((await calls()).length, 1);
+    await fs.writeFile(path.join(root, 'release-prompt'), '');
+    await first;
+    await runtime.prompt('continue in the same session', codex.model);
+    assert.deepEqual((await calls())[1], { ...codex, prompts: ['hold this request', 'continue in the same session'] });
+
+    await fs.writeFile(path.join(root, 'release-job'), '');
+    const report = await waitFor(() => runtime.sessions.getOrCreateSession('main').messages.find(
+        message => message.source === 'autonomous_job_reply',
+    ), 'background job report');
+    assert.equal(report.content, 'background job completed');
+    assert.equal(runtime.engine.connection, connection);
+    assert.equal(runtime.sessions.getDshSessionId('main'), sessionId);
+
+    await server.stop();
+    runtime = await start();
+    assert.equal((await runtime.model()).model, codex.model);
+    await runtime.prompt('resume the chosen model', codex.model);
+    assert.equal(runtime.sessions.getDshSessionId('main'), sessionId);
+
+    await server.stop();
+    runtime = await start();
+    assert.equal((await runtime.model(flash)).changed, true);
+    assert.equal(runtime.engine.connection, null);
+    await runtime.prompt('apply the saved selection on resume', flash.model);
+    assert.equal(runtime.sessions.getDshSessionId('main'), sessionId);
+    assert.equal((await calls()).at(-1).prompts.includes('hold this request'), true);
+});

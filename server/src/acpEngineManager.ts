@@ -11,7 +11,10 @@ import { ToolCallState, ApprovalRequest, ChatAttachment } from './protocol.js';
 import type { ContextConsolidator } from './contextConsolidator.js';
 import { createContextSummaryClient, type ContextSummaryModel } from './contextSummaryModel.js';
 import { createWorkRecordTitleClient, WORK_REPLY_LIMIT, type WorkRecordTitleInput } from './workRecordTitle.js';
-import { getDshPermissionMode, type DshModelSelection } from './dshConfigManager.js';
+import {
+    getDshPermissionMode, readDshModelSelection, readDshProfilePatches, resolveDshProfilePatchPath,
+    setDshModelSelection, type DshModelSelection,
+} from './dshConfigManager.js';
 import { WORKSPACE_CONTEXT_VERSION } from './workspaceContext.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
 
@@ -178,6 +181,27 @@ interface AcpPermissionRequest {
 
 /** 引擎连接建立与 initialize 握手的总限时：进程活着但协议挂死时按启动失败回收 */
 const ENGINE_START_TIMEOUT_MS = 30_000;
+const MODEL_CONFIG_TIMEOUT_MS = 8_000;
+
+interface AcpModelConfigState {
+    configOptions?: acp.SessionConfigOption[] | null;
+}
+
+interface MainSessionModel {
+    connection: EngineConnection;
+    sessionId: string;
+    value?: string;
+}
+
+function currentModelValue(state: AcpModelConfigState | undefined): string | undefined {
+    const option = state?.configOptions?.find(option => option.id === 'model');
+    return option?.type === 'select' ? option.currentValue : undefined;
+}
+
+function modelConfigValue(selection: DshModelSelection): string {
+    // DSH rc.5's ACP selector encodes the exact provider and model as a JSON pair.
+    return JSON.stringify([selection.provider, selection.model]);
+}
 
 /** dsh-acp 对 NewSessionRequest 的 mcpServers 字段强制必填（比标准更严格），空对象表示不挂载 */
 const EMPTY_MCP: Record<string, never> = {};
@@ -406,6 +430,8 @@ export class AcpEngineManager {
     private runtimes: Map<string, SessionRuntime> = new Map();
     /** 引擎侧会话 ID → 绿天会话 ID 反查（审批请求与事件路由使用） */
     private engineSessionIndex: Map<string, string> = new Map();
+    private mainSessionModel?: MainSessionModel;
+    private mainModelTail: Promise<unknown> = Promise.resolve();
     /** 挂起中的审批（键为 approvalId）：同一会话可并发多个审批，各自独立应答与超时 */
     private pendingPermissions: Map<string, PendingPermission> = new Map();
     private stoppedSessions: Set<string> = new Set();
@@ -467,6 +493,67 @@ export class AcpEngineManager {
 
     public getDshProfileDir(): string | undefined {
         return this.dshProfileDir;
+    }
+
+    /** Save the common model setting after the live main session acknowledges it. */
+    public setMainModel(target: DshModelSelection): Promise<boolean> {
+        return this.withMainModel(async () => {
+            const patchPath = resolveDshProfilePatchPath(this.dshProfileDir);
+            readDshProfilePatches(patchPath); // Check the source before changing a live session.
+            const session = this.mainSessionModel;
+            if (!session || !this.isCurrentMainModelSession(session)) {
+                return setDshModelSelection(target, this.dshProfileDir);
+            }
+
+            const value = modelConfigValue(target);
+            const previous = session.value;
+            if (previous === value) return setDshModelSelection(target, this.dshProfileDir);
+            try {
+                await this.applyMainSessionModel(session, value);
+                return setDshModelSelection(target, this.dshProfileDir);
+            } catch (error) {
+                if (error instanceof acp.RequestError && error.code === -32602) {
+                    // DSH rejects invalid model options before mutating the session.
+                    session.value = previous;
+                } else if (previous && this.isCurrentMainModelSession(session)) {
+                    try { await this.applyMainSessionModel(session, previous); }
+                    catch (rollbackError) { console.warn('[AcpEngine] 无法恢复上一次模型选择:', rollbackError); }
+                }
+                throw error;
+            }
+        });
+    }
+
+    private withMainModel<T>(operation: () => Promise<T>): Promise<T> {
+        const result = this.mainModelTail.then(operation);
+        this.mainModelTail = result.catch(() => undefined);
+        return result;
+    }
+
+    private isCurrentMainModelSession(session: MainSessionModel): boolean {
+        return this.connection === session.connection
+            && this.engineSessionIndex.get(session.sessionId) === 'main'
+            && this.sessionManager.getDshSessionId('main') === session.sessionId;
+    }
+
+    private async applyMainSessionModel(session: MainSessionModel, value: string): Promise<void> {
+        session.value = undefined;
+        const response = await withTimeout(session.connection.context.request(
+            'session/set_config_option', { sessionId: session.sessionId, configId: 'model', value },
+            { cancellationSignal: AbortSignal.timeout(MODEL_CONFIG_TIMEOUT_MS) },
+        ), MODEL_CONFIG_TIMEOUT_MS, '设置会话模型');
+        if (currentModelValue(response) !== value || !this.isCurrentMainModelSession(session)) {
+            throw new Error('DSH 未确认当前主会话的模型');
+        }
+        session.value = value;
+    }
+
+    private rememberMainSessionModel(
+        sessionId: string, connection: EngineConnection, engineSessionId: string, state: AcpModelConfigState,
+    ): void {
+        if (sessionId === 'main') {
+            this.mainSessionModel = { connection, sessionId: engineSessionId, value: currentModelValue(state) };
+        }
     }
 
     /**
@@ -776,6 +863,7 @@ export class AcpEngineManager {
         if (expected && this.activeSessions.get(expected.sessionId) !== expected.assistantMessageId) return;
         const conn = this.connection;
         this.connection = null;
+        this.mainSessionModel = undefined;
         this.engineSessionIndex.clear();
         if (conn) {
             await conn.close().catch((err: unknown) => {
@@ -892,6 +980,20 @@ export class AcpEngineManager {
                     `[AcpEngine] 会话 ${sessionId} 的底层会话已被替换（原 ${resolved.savedId ?? '未知'}），按断档注入接力上下文`
                 );
                 this.sessionManager.setHandoffPending(sessionId, true);
+            }
+            if (sessionId === 'main') {
+                await this.withMainModel(async () => {
+                    if (this.timedOutSessions.has(sessionId) || this.stoppedSessions.has(sessionId)) return;
+                    const selection = readDshModelSelection(resolveDshProfilePatchPath(this.dshProfileDir));
+                    if (!selection) return;
+                    const session = this.mainSessionModel;
+                    if (!session || session.sessionId !== engineSessionId || !this.isCurrentMainModelSession(session)) {
+                        throw new Error('当前主会话不可用，无法确认模型');
+                    }
+                    const value = modelConfigValue(selection);
+                    if (session.value !== value) await this.applyMainSessionModel(session, value);
+                });
+                if (this.timedOutSessions.has(sessionId)) return;
             }
             if (earlyReturn && !resolved.replaced) {
                 // 确认旧会话仍可复用：丢弃预生成提要，保持温热会话不切断
@@ -1144,6 +1246,7 @@ export class AcpEngineManager {
         connection.closed.then(() => {
             if (this.connection === connection) {
                 this.connection = null;
+                this.mainSessionModel = undefined;
                 this.engineDead = true;
                 this.engineSessionIndex.clear();
                 for (const sessionId of [...this.runtimes.keys()]) {
@@ -1325,7 +1428,8 @@ export class AcpEngineManager {
         if (!this.connection) {
             throw new Error('引擎连接不可用');
         }
-        const context = this.connection.context;
+        const connection = this.connection;
+        const context = connection.context;
         const saved = this.sessionManager.getDshSessionId(sessionId);
 
         if (saved && this.engineSessionIndex.has(saved)) {
@@ -1334,7 +1438,7 @@ export class AcpEngineManager {
 
         if (saved) {
             try {
-                const resumed = await context.request<{ sessionId?: string; configOptions?: unknown }>('session/resume', {
+                const resumed = await context.request<AcpModelConfigState & { sessionId?: string }>('session/resume', {
                     sessionId: saved,
                     cwd: this.workspace,
                 });
@@ -1343,6 +1447,7 @@ export class AcpEngineManager {
                         this.engineSessionIndex.delete(saved);
                     }
                     this.engineSessionIndex.set(resumed.sessionId, sessionId);
+                    this.rememberMainSessionModel(sessionId, connection, resumed.sessionId, resumed);
                     if (resumed.sessionId !== saved) {
                         // 引擎把损坏的旧会话替换成了新会话：绑定更新，但必须让调用方补上下文
                         this.sessionManager.setDshSessionId(sessionId, resumed.sessionId);
@@ -1353,6 +1458,7 @@ export class AcpEngineManager {
                 // DSH rc.5 uses the requested ID and returns only configuration options on success.
                 if (Array.isArray(resumed?.configOptions)) {
                     this.engineSessionIndex.set(saved, sessionId);
+                    this.rememberMainSessionModel(sessionId, connection, saved, resumed);
                     return { id: saved, replaced: false };
                 }
             } catch (err: unknown) {
@@ -1362,7 +1468,7 @@ export class AcpEngineManager {
             }
         }
 
-        const created = await context.request<{ sessionId?: string }>('session/new', {
+        const created = await context.request<AcpModelConfigState & { sessionId?: string }>('session/new', {
             cwd: this.workspace,
             mcpServers: EMPTY_MCP,
         });
@@ -1371,6 +1477,7 @@ export class AcpEngineManager {
         }
         this.sessionManager.setDshSessionId(sessionId, created.sessionId);
         this.engineSessionIndex.set(created.sessionId, sessionId);
+        this.rememberMainSessionModel(sessionId, connection, created.sessionId, created);
         return { id: created.sessionId, replaced: Boolean(saved), savedId: saved };
     }
 

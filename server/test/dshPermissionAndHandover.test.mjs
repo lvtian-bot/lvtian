@@ -11,7 +11,6 @@ import {
     willDshPermissionChange,
     getDshModelSelection,
     setDshModelSelection,
-    willDshModelChange,
     DEFAULT_PERMISSION_MODE,
 } from '../dist/dshConfigManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -127,12 +126,10 @@ test('DshConfigManager: 模型选择读写、双条目同步维护、既有字�
         assert.equal(getDshModelSelection(tmpDir), null);
         const gptOption = { provider: 'openai-codex', model: 'gpt-6.1-sol' };
         const flashOption = { provider: 'deepseek-official', model: 'deepseek-flash' };
-        assert.equal(willDshModelChange(gptOption, tmpDir), true);
 
         // 2. 补丁文件不存在时写入：创建文件并同步写入 acp 与 agent-default-model 两个条目
         assert.equal(setDshModelSelection(gptOption, tmpDir), true, '补丁文件缺失时首次写入应判定为变更');
         assert.deepEqual(getDshModelSelection(tmpDir), gptOption);
-        assert.equal(willDshModelChange(gptOption, tmpDir), false, '两个条目均已一致时预测应为无变更');
         assert.equal(setDshModelSelection(gptOption, tmpDir), false, '相同有效配置再次设置应判定为幂等未变更');
 
         // 3. 模拟生产形态：已存在其它插件 patch，acp 条目携带额外配置字段，且缺少 agent-default-model 条目
@@ -142,7 +139,6 @@ test('DshConfigManager: 模型选择读写、双条目同步维护、既有字�
             { id: 'acp', config: { provider: 'openai-codex', model: 'gpt-6.1-sol', sessionListPageSize: 50 } },
         ]), 'utf8');
         assert.deepEqual(getDshModelSelection(tmpDir), gptOption);
-        assert.equal(willDshModelChange(gptOption, tmpDir), true, 'agent-default-model 条目缺失时应判定需要变更');
         assert.equal(setDshModelSelection(gptOption, tmpDir), true, '补齐缺失条目应判定为变更');
 
         // 4. 切换模型：两个条目的 provider/model 同步更新，acp 的既有额外字段与其它插件 patch 原样保留
@@ -681,7 +677,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
     }
 });
 
-test('Server API: GET/POST /api/model 接口鉴权、白名单校验、任务门禁与会话交接', async () => {
+test('Server API: GET/POST /api/model 接口鉴权、白名单校验与懒启动保存', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-server-model-test-'));
     try {
         const workspaceDir = path.join(tmpDir, 'workspace');
@@ -693,24 +689,10 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验、任务门
 
         const sessionManager = new SessionManager(dataDir);
         const memoryManager = new MemoryManager(workspaceDir);
-        const fileManager = new FileManager(workspaceDir);
-        const contextConsolidator = new ContextConsolidator(sessionManager);
-
-        let handoverCount = 0;
-        let executeCount = 0;
-        const mockEngine = {
-            isRunning: () => false,
-            stop: () => false,
-            stopAll: async () => {},
-            rebuildSystemPrompt: () => false,
-            execute: async () => {
-                executeCount++;
-            },
-            handleApproval: () => false,
-            triggerHandover: async () => {
-                handoverCount++;
-            },
-        };
+        const engine = new AcpEngineManager(workspaceDir, memoryManager, sessionManager, {
+            dshProfileDir,
+            connectEngine: async () => { assert.fail('保存设置前无需启动还没有会话的引擎'); },
+        });
 
         const config = {
             host: '127.0.0.1',
@@ -722,14 +704,7 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验、任务门
             dshProfileDir,
         };
 
-        const server = new LvtianServer(
-            config,
-            sessionManager,
-            memoryManager,
-            mockEngine,
-            fileManager,
-            contextConsolidator
-        );
+        const server = new LvtianServer(config, sessionManager, memoryManager, engine);
 
         await server.start();
         const port = server.httpServer.address().port;
@@ -752,7 +727,7 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验、任务门
         assert.equal(getData.model, gptOption.model);
         assert.deepEqual(getData.options, [flashOption, gptOption]);
 
-        // 2.1 已有 GPT-6.1 会话继续呈现实际配置，直到用户切换并触发接力。
+        // 2.1 已有 GPT-6.1 会话继续呈现实际配置，直到用户更新模型。
         const previousGptOption = { provider: 'openai-codex', model: 'gpt-6.1-sol' };
         fs.writeFileSync(path.join(dshProfileDir, 'cordis.patch.yml'), yaml.stringify([
             { id: 'acp', config: previousGptOption },
@@ -786,30 +761,7 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验、任务门
         assert.equal(badPostRes.status, 400);
         assert.equal((await badPostRes.json()).code, 'PARAM_INVALID');
 
-        // 4. 任务运行中且有实际变更时，POST 被门禁拦截返回 409 TASK_RUNNING
-        mockEngine.isRunning = (sid) => sid === 'main';
-        const busyPostRes = await fetch(`${baseUrl}/api/model`, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${config.token}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify(gptOption),
-        });
-        assert.equal(busyPostRes.status, 409);
-        assert.equal((await busyPostRes.json()).code, 'TASK_RUNNING');
-        mockEngine.isRunning = () => false;
-
-        // 5. POST 正确切换模型：补丁双条目落盘并触发一次会话交接
-        // 5.5 模拟交接窗口内排队的聊天消息：交接结束后应被显式唤醒队列推进为已发送并执行
-        sessionManager.getOrCreateSession('main');
-        sessionManager.addMessage('main', {
-            id: 'queued-during-model-handover',
-            role: 'user',
-            content: '交接期间的排队消息',
-            timestamp: Date.now(),
-            status: 'queued',
-        });
+        // 4. 保存设置时同步更新两个条目，保持 ACP 引擎懒启动。
         const postRes = await fetch(`${baseUrl}/api/model`, {
             method: 'POST',
             headers: {
@@ -824,14 +776,7 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验、任务门
         assert.equal(postData.provider, gptOption.provider);
         assert.equal(postData.model, gptOption.model);
         assert.equal(postData.changed, true);
-        assert.equal(handoverCount, 1);
-
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        const queuedMsg = sessionManager
-            .getOrCreateSession('main')
-            .messages.find((m) => m.id === 'queued-during-model-handover');
-        assert.equal(queuedMsg?.status, 'sent', '交接结束后排队消息应被队列唤醒推进为已发送');
-        assert.ok(executeCount >= 1, '队列唤醒后应驱动助理执行排队消息');
+        assert.equal(engine.connection, null);
 
         const patchFile = path.join(dshProfileDir, 'cordis.patch.yml');
         const afterSwitch = yaml.parse(fs.readFileSync(patchFile, 'utf8'));
@@ -840,8 +785,7 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验、任务门
         assert.deepEqual(acpEntry.config, gptOption);
         assert.deepEqual(defaultModelEntry.config, gptOption);
 
-        // 6. 相同选择再次 POST：即便是任务执行中，也应幂等放行返回 changed: false，且不触发 handover
-        mockEngine.isRunning = (sid) => sid === 'main';
+        // 5. 相同选择再次 POST 返回 changed: false。
         const postSameRes = await fetch(`${baseUrl}/api/model`, {
             method: 'POST',
             headers: {
@@ -853,8 +797,6 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验、任务门
         assert.equal(postSameRes.status, 200);
         const postSameData = await postSameRes.json();
         assert.equal(postSameData.changed, false);
-        assert.equal(handoverCount, 1);
-        mockEngine.isRunning = () => false;
 
         // 7. 再次 GET 确认更新生效
         const getUpdated = await fetch(`${baseUrl}/api/model`, {
@@ -876,7 +818,11 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验、任务门
         });
         assert.equal(postCorruptRes.status, 500);
         const corruptData = await postCorruptRes.json();
-        assert.ok(corruptData.error.includes('读取或解析现有 DSH 配置文件失败'));
+        assert.match(corruptData.error, /invalid_dsh_profile_patch/);
+        const getCorruptRes = await fetch(`${baseUrl}/api/model`, {
+            headers: { Authorization: `Bearer ${config.token}` },
+        });
+        assert.equal(getCorruptRes.status, 500);
 
         await server.stop();
     } finally {

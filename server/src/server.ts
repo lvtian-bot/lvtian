@@ -38,8 +38,6 @@ import {
     getDshModelSelection,
     readDshModelSelection,
     resolveDshProfilePatchPath,
-    setDshModelSelection,
-    willDshModelChange,
     DshPermissionMode,
     DshModelSelection,
 } from './dshConfigManager.js';
@@ -510,7 +508,7 @@ export class LvtianServer {
 
         // 查询当前助理模型与可选项（DSH 补丁未记录选择时呈现默认选项）
         if (pathname === '/api/model' && req.method === 'GET') {
-            const current = getDshModelSelection(this.config.dshProfileDir) ?? DEFAULT_MODEL_OPTION;
+            const current = readDshModelSelection(resolveDshProfilePatchPath(this.config.dshProfileDir)) ?? DEFAULT_MODEL_OPTION;
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ provider: current.provider, model: current.model, options: MODEL_OPTIONS }));
             return;
@@ -527,7 +525,7 @@ export class LvtianServer {
             return;
         }
 
-        // 修改助理模型并触发统一会话交接（新模型自下一个会话生效）
+        // 在现有 ACP 会话中更新模型，并保存主聊天与定时任务的共同选择。
         if (pathname === '/api/model' && req.method === 'POST') {
             try {
                 const body = await this.readJsonBody<{ provider?: string; model?: string }>(req, 1024);
@@ -545,29 +543,7 @@ export class LvtianServer {
                     return;
                 }
 
-                // 门禁检查：若本次选择将导致补丁配置变更与会话交接，严格禁止在任务执行中途切换
-                const willChange = willDshModelChange(target, this.config.dshProfileDir);
-                if (willChange && this.acpEngine.isRunning('main')) {
-                    res.writeHead(409, { 'Content-Type': 'application/json' });
-                    res.end(
-                        JSON.stringify({
-                            error: '当前有正在执行的任务，请先停止任务后再切换模型',
-                            code: 'TASK_RUNNING',
-                        })
-                    );
-                    return;
-                }
-
-                // 1. 原子更新 DSH 官方配置文件 cordis.patch.yml（由配置管理器验证语法并返回是否发生真正变更）
-                const changed = setDshModelSelection(target, this.config.dshProfileDir);
-
-                // 2. 仅当配置真正发生变更时触发会话交接，避免无谓中断与提炼开销
-                if (changed) {
-                    await this.acpEngine.triggerHandover('main', `model_switch_to_${target.provider}_${target.model}`);
-                }
-
-                // 3. 交接窗口内被任务运行门禁排队的聊天消息，须在交接结束后显式唤醒队列推进（对齐 /api/session/reset）
-                this.scheduleProcessQueue('main');
+                const changed = await this.acpEngine.setMainModel(target);
 
                 res.writeHead(200, { 'Content-Type': 'application/json' });
                 res.end(JSON.stringify({ success: true, provider: target.provider, model: target.model, changed }));
