@@ -1,7 +1,7 @@
 import { CHAT_PAGE_BYTES, chatHistoryPage, compactChatMessage, compactChatTool } from './chatHistory.js';
 import http from 'node:http';
 import { SERVER_VERSION } from './buildVersion.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import { autonomousReplyId, backgroundRecoveryId } from './backgroundJobRecovery.js';
 import { backgroundRecoveryText, type BackgroundRecoveryNotice } from './backgroundRecoveryLocale.js';
