@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import * as acp from '@agentclientprotocol/sdk';
 import { createChatSkillClient, type ChatSkill } from './chatSkillCatalog.js';
 import { MemoryManager } from './memoryManager.js';
-import { SessionManager } from './sessionManager.js';
+import { SessionManager, WORKSPACE_CONTEXT_VERSION } from './sessionManager.js';
 import { ToolCallState, ApprovalRequest, ChatAttachment } from './protocol.js';
 import type { ContextConsolidator } from './contextConsolidator.js';
 import { createContextSummaryClient, type ContextSummaryModel } from './contextSummaryModel.js';
@@ -17,7 +17,6 @@ import {
     getDshPermissionMode, readDshModelSelection, readDshProfilePatches, resolveDshProfilePatchPath,
     setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
-import { WORKSPACE_CONTEXT_VERSION } from './workspaceContext.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
 
 /**

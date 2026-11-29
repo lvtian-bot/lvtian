@@ -90,7 +90,7 @@ async function main() {
         },
     }) : undefined;
     const taskOverlay = await nativeTasks?.prepareAcpOverlay();
-    const contextOverlay = await prepareWorkspaceContextOverlay(config.dataDir, config.workspace);
+    const contextOverlay = await prepareWorkspaceContextOverlay(config.dataDir);
     const titleOverlay = await prepareSessionTitleOverlay(config.dataDir);
     const replyOverlay = await prepareAutonomousJobReplyOverlay(config.dataDir);
     const acpEngine = new AcpEngineManager(config.workspace, memoryManager, sessionManager, {
@@ -122,7 +122,7 @@ async function main() {
     console.log(`\n🔑 访问令牌:         ${maskedToken} (安全脱敏，查看完整凭据: npm run token 或 node dist/index.js --show-token)`);
     console.log(`🛡️ 助理权限模式:     ${currentMode === 'danger-full-access' ? '完全权限模式 (danger-full-access)' : '安全工作区模式 (workspace-write)'}`);
     console.log(`📂 工作区目录:       ${config.workspace}`);
-    console.log(`🧠 记忆系统目录:     ${memoryManager.getBaseDir()} (SOUL.md, MEMORY.md, USER.md)`);
+    console.log(`🧠 记忆系统目录:     ${memoryManager.getBaseDir()} (SOUL.md, IDENTITY.md, USER.md, MEMORY.md)`);
     console.log(`⚙️ 配置文件路径:     ~/.config/lvtian/config.json (权限 0600)`);
     console.log('====================================================\n');
 

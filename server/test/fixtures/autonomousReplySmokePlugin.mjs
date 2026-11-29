@@ -7,7 +7,8 @@ export function apply(ctx) {
     class LocalAdapter extends LlmAdapter {
         async resolveModel(provider, model) { return { provider, id: model, name: model }; }
         async *stream(request) {
-            const latest = request.messages.filter(message => message.role === 'user' && message.source?.kind !== 'runtime-context').at(-1);
+            const latest = request.messages.findLast(message =>
+                message.source?.kind === 'user' || message.source?.kind === 'tool-jobs');
             if (latest?.source?.kind === 'user' && latest.content.some(block => block.type === 'text' && block.text.includes('ACP_BURST'))) {
                 // The installed ACP adapter emits one notification per committed block,
                 // so distinct block indexes exercise >1,024 actual ACP notifications.

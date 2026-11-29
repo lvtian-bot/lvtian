@@ -1,7 +1,9 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { AssistantMessage, TaskExecutionState, ApprovalRequest, ToolCallState } from './protocol.js';
-import { WORKSPACE_CONTEXT_VERSION } from './workspaceContext.js';
+
+/** 版本 2 开始，工作区档案由 DSH 原生指令加载器提供。 */
+export const WORKSPACE_CONTEXT_VERSION = 2;
 
 export interface SessionData {
     /** 事件日志结构版本：2 起快照携带完整 state，新增字段无需再逐个补进快照拼装 */

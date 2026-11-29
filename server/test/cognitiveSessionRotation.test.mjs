@@ -1047,7 +1047,7 @@ test('旧上下文绑定首次迁移一次并持久化，新会话接力不包�
     try {
         const mm = new MemoryManager(root);
         let sm = new SessionManager(root);
-        sm.setDshSessionId('main', 'legacy-engine', 0);
+        sm.setDshSessionId('main', 'legacy-snapshot-engine', 1);
         sm.addMessage('main', { id: 'old-user', role: 'user', content: '继续核对上次未完成的清单', timestamp: Date.now() });
         sm = new SessionManager(root);
         const tracker = {};
@@ -1062,7 +1062,7 @@ test('旧上下文绑定首次迁移一次并持久化，新会话接力不包�
         assert.equal(tracker.createdSessions.length, 1);
         assert.equal(tracker.prompts[1].text, '接着做');
         const restored = new SessionManager(root);
-        assert.equal(restored.getOrCreateSession('main').workspaceContextVersion, 1);
+        assert.equal(restored.getOrCreateSession('main').workspaceContextVersion, 2);
     } finally {
         await engine?.stopAll();
         cleanupTempDir(root);
