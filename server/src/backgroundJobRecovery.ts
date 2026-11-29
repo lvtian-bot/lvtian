@@ -6,6 +6,48 @@ import type {} from '@deepseek-ai/dsh-session-query';
 import type {} from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-jobs';
 
+export interface BackgroundRecoveryWindow {
+    sessionId: string;
+    since: number;
+    before: number;
+}
+
+export interface BackgroundRecoveryCheckpoint {
+    since: number;
+    clean: boolean;
+    pending: BackgroundRecoveryWindow[];
+}
+
+const validTime = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
+function validWindow(value: unknown): value is BackgroundRecoveryWindow {
+    if (!value || typeof value !== 'object') return false;
+    const { sessionId, since, before } = value as Record<string, unknown>;
+    return typeof sessionId === 'string' && sessionId.length > 0 && sessionId.length <= 256
+        && validTime(since) && validTime(before) && since < before;
+}
+
+export function readRecoveryCheckpoint(value: unknown): BackgroundRecoveryCheckpoint {
+    if (!value || typeof value !== 'object') throw new Error('background_recovery_invalid_checkpoint');
+    const { since, clean, pending = [] } = value as Record<string, unknown>;
+    if (!validTime(since) || typeof clean !== 'boolean' || !Array.isArray(pending) || !pending.every(validWindow)) {
+        throw new Error('background_recovery_invalid_checkpoint');
+    }
+    return { since, clean, pending };
+}
+
+/** Deduplicate identical or overlapping ranges without discarding an uninspected session. */
+export function addRecoveryWindow(pending: BackgroundRecoveryWindow[], window: BackgroundRecoveryWindow): BackgroundRecoveryWindow[] {
+    if (window.since >= window.before) return pending;
+    if (pending.some(entry => entry.sessionId === window.sessionId && entry.since <= window.since && entry.before >= window.before)) return pending;
+    const overlapping = pending.filter(entry => entry.sessionId === window.sessionId
+        && entry.since <= window.before && window.since <= entry.before);
+    return [...pending.filter(entry => !overlapping.includes(entry)), {
+        sessionId: window.sessionId,
+        since: Math.min(window.since, ...overlapping.map(entry => entry.since)),
+        before: Math.max(window.before, ...overlapping.map(entry => entry.before)),
+    }];
+}
+
 export interface BackgroundRecoveryJob {
     jobId: string;
     settled: boolean;

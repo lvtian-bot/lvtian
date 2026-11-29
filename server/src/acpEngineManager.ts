@@ -422,6 +422,7 @@ export class AcpEngineManager {
     private readonly workRecordTitles: boolean;
     private replyBridge?: AutonomousJobReplyBridge;
     onAutonomousJobReply?: (sessionId: string, reply: AutonomousJobReply) => void;
+    onUnexpectedMainDisconnect?: (engineSessionId: string) => void;
     private privateEnvironment: Readonly<Record<string, string>>;
 
     private connection: EngineConnection | null = null;
@@ -1306,6 +1307,8 @@ export class AcpEngineManager {
                 this.connection = null;
                 this.mainSessionModel = undefined;
                 this.engineDead = true;
+                const main = this.sessionManager.getDshSessionId('main');
+                if (main && this.engineSessionIndex.get(main) === 'main') this.onUnexpectedMainDisconnect?.(main);
                 this.engineSessionIndex.clear();
                 for (const sessionId of [...this.runtimes.keys()]) {
                     this.rejectPendingPermission(sessionId, '引擎进程已退出');

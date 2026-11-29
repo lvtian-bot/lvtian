@@ -3,6 +3,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import { collectBackgroundRecovery, autonomousReplyId, backgroundRecoveryId, engineMessageReceipt } from '../dist/backgroundJobRecovery.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
@@ -97,3 +98,51 @@ test('foreground candidate suppresses recovery only with a completed receipt in 
         { jobId: 'gap', state: 'settled_without_report' },
     ]);
 });
+
+for (const readFails of [false, true]) {
+    test(`startup reconciliation survives rebinding${readFails ? ' and a failed read followed by restart' : ''}`, async t => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-recovery-rebind-'));
+        const dataDir = path.join(root, 'data');
+        const file = path.join(dataDir, 'background-recovery.json');
+        const sessions = new SessionManager(dataDir);
+        const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+        const oldId = 'old-native-session';
+        const newId = 'new-native-session';
+        const jobs = [{ jobId: 'old-job', settled: true, reportTurns: [] }];
+        const started = Promise.withResolvers();
+        const lookup = Promise.withResolvers();
+        const open = (manager, read) => new LvtianServer(config, manager, new MemoryManager(root), {
+            supportsBackgroundRecovery: () => true, readBackgroundRecovery: read, stopAll: async () => {},
+        });
+        sessions.setDshSessionId('main', oldId);
+        await fs.writeFile(file, '{"since":1,"clean":false}');
+        let server = open(sessions, id => { started.resolve(id); return lookup.promise; });
+        t.after(async () => {
+            if (server.httpServer.listening) await server.stop();
+            await fs.rm(root, { recursive: true, force: true });
+        });
+        await server.start();
+        assert.equal(await started.promise, oldId);
+        sessions.setDshSessionId('main', newId);
+        const pendingOnDisk = async () => JSON.parse(await fs.readFile(file, 'utf8')).pending;
+        assert.deepEqual((await pendingOnDisk()).map(window => window.sessionId), [oldId]);
+        if (readFails) {
+            lookup.reject(new Error('temporary history failure'));
+            await server.stop();
+            const reopened = new SessionManager(dataDir);
+            assert.equal(reopened.getDshSessionId('main'), newId);
+            assert.deepEqual((await pendingOnDisk()).map(window => window.sessionId), [oldId]);
+            server = open(reopened, async id => id === oldId ? jobs : []);
+            await server.start();
+        } else lookup.resolve(jobs);
+        const deadline = Date.now() + 2000;
+        while ((await pendingOnDisk()).length) {
+            assert.ok(Date.now() < deadline, 'old recovery window not persisted and retired');
+            await delay(20);
+        }
+        const sessionAfter = new SessionManager(dataDir).getOrCreateSession('main');
+        assert.deepEqual(sessionAfter.messages.filter(message => message.backgroundRecovery).map(message => message.id), [
+            backgroundRecoveryId(oldId, 'old-job'),
+        ]);
+    });
+}

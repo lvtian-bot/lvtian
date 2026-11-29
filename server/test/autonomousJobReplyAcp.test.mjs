@@ -105,11 +105,20 @@ for (const scenario of ['registered', 'settled', 'delivered']) {
         const connectionClosed = first.engine.connection.closed;
         process.kill(pid, 'SIGKILL');
         await connectionClosed;
-        await first.server.stop();
+        if (scenario === 'registered') {
+            // No child remains to drain, but an upgrade must not erase its pending recovery.
+            assert.equal(await first.server.gracefulDrainAndStop({ timeoutMs: 4000 }), true);
+            const checkpoint = JSON.parse(await fs.readFile(checkpointFile, 'utf8'));
+            assert.equal(checkpoint.clean, true);
+            assert.deepEqual(checkpoint.pending.map(entry => entry.sessionId), [first.sessions.getDshSessionId('main')]);
+        } else await first.server.stop();
 
         const openAndCheck = async () => {
             current = await startRuntime(t, false, root);
-            await until(async () => (await fs.readFile(checkpointFile, 'utf8')) !== firstCheckpoint, 'recovery did not checkpoint');
+            await until(async () => {
+                const checkpoint = await fs.readFile(checkpointFile, 'utf8');
+                return checkpoint !== firstCheckpoint && JSON.parse(checkpoint).pending.length === 0;
+            }, 'recovery did not checkpoint');
             assert.equal(current.engine.engineSessionIndex.size, 0, 'cold inspection must not resume a session');
             const reports = persistedReports(first.dataDir);
             assert.equal(reports.length, 1);
