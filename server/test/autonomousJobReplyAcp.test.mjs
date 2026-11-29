@@ -73,7 +73,7 @@ async function until(read, description, timeout = 9000) {
     assert.fail(description);
 }
 
-for (const scenario of ['registered', 'settled', 'delivered']) {
+for (const scenario of ['registered', 'settled', 'delivered', 'forced-reclaim']) {
     test(`abrupt ACP restart reconciles ${scenario} native work without reopening the session`, { timeout: 30_000 }, async t => {
         const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-job-recovery-'));
         let current;
@@ -88,7 +88,7 @@ for (const scenario of ['registered', 'settled', 'delivered']) {
         const exists = file => fs.stat(file).then(() => true, () => false);
         await first.expectNormalTurn('recovery-test', '启动测试后台作业');
         await until(() => exists(pathFor('registered')), 'registration never reached durable DSH history');
-        if (scenario !== 'registered') {
+        if (scenario === 'settled' || scenario === 'delivered') {
             await fs.writeFile(first.releaseFile, 'finish the job');
             await until(() => exists(pathFor('settled')), 'settlement never reached durable DSH history');
         }
@@ -100,12 +100,20 @@ for (const scenario of ['registered', 'settled', 'delivered']) {
             await until(() => exists(pathFor('turn-2')), 'autonomous turn did not finish durably');
             await until(() => persistedReports(first.dataDir).length === 1, 'normal reply was not delivered');
         }
-        const pid = Number(await fs.readFile(pathFor('pid'), 'utf8'));
-        assert.ok(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid && first.engine.connection);
-        const connectionClosed = first.engine.connection.closed;
-        process.kill(pid, 'SIGKILL');
-        await connectionClosed;
-        if (scenario === 'registered') {
+        if (scenario === 'forced-reclaim') {
+            const assistantMessageId = 'unresponsive-turn';
+            first.engine.activeSessions.set('main', assistantMessageId);
+            await first.engine.reclaimConnection({ sessionId: 'main', assistantMessageId });
+            first.engine.activeSessions.delete('main');
+            assert.equal(first.engine.connection, null);
+        } else {
+            const pid = Number(await fs.readFile(pathFor('pid'), 'utf8'));
+            assert.ok(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid && first.engine.connection);
+            const connectionClosed = first.engine.connection.closed;
+            process.kill(pid, 'SIGKILL');
+            await connectionClosed;
+        }
+        if (scenario === 'registered' || scenario === 'forced-reclaim') {
             // No child remains to drain, but an upgrade must not erase its pending recovery.
             assert.equal(await first.server.gracefulDrainAndStop({ timeoutMs: 4000 }), true);
             const checkpoint = JSON.parse(await fs.readFile(checkpointFile, 'utf8'));
@@ -125,6 +133,7 @@ for (const scenario of ['registered', 'settled', 'delivered']) {
             if (scenario === 'registered') assert.match(reports[0].content, /服务已重启，作业结果未确认/);
             if (scenario === 'settled') assert.match(reports[0].content, /作业已结束，未找到汇报/);
             if (scenario === 'delivered') assert.equal(reports[0].content, '后台结果：已完成');
+            if (scenario === 'forced-reclaim') assert.ok(reports[0].backgroundRecovery);
             return reports[0].id;
         };
         const id = await openAndCheck();

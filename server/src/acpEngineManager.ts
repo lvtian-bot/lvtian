@@ -422,7 +422,7 @@ export class AcpEngineManager {
     private readonly workRecordTitles: boolean;
     private replyBridge?: AutonomousJobReplyBridge;
     onAutonomousJobReply?: (sessionId: string, reply: AutonomousJobReply) => void;
-    onUnexpectedMainDisconnect?: (engineSessionId: string) => void;
+    onUncleanMainDisconnect?: (engineSessionId: string) => void;
     private privateEnvironment: Readonly<Record<string, string>>;
 
     private connection: EngineConnection | null = null;
@@ -913,6 +913,11 @@ export class AcpEngineManager {
         this.taskWatchdogTimers.set(sessionId, timer);
     }
 
+    private retainMainAfterUncleanDisconnect(): void {
+        const main = this.sessionManager.getDshSessionId('main');
+        if (main && this.engineSessionIndex.get(main) === 'main') this.onUncleanMainDisconnect?.(main);
+    }
+
     /** 强制回收引擎连接：若有在途启动中的引擎先等待就位，同步置空连接并清理映射再异步关闭，防止下一个请求抢在清理前复用已关闭的死连接 */
     private async reclaimConnection(expected?: { sessionId: string; assistantMessageId: string }): Promise<void> {
         if (this.engineStarting) {
@@ -920,6 +925,8 @@ export class AcpEngineManager {
         }
         if (expected && this.activeSessions.get(expected.sessionId) !== expected.assistantMessageId) return;
         const conn = this.connection;
+        // A stop watchdog can reclaim a shared connection without waiting for main's background reports.
+        if (expected && conn) this.retainMainAfterUncleanDisconnect();
         this.connection = null;
         this.mainSessionModel = undefined;
         this.engineSessionIndex.clear();
@@ -1307,8 +1314,7 @@ export class AcpEngineManager {
                 this.connection = null;
                 this.mainSessionModel = undefined;
                 this.engineDead = true;
-                const main = this.sessionManager.getDshSessionId('main');
-                if (main && this.engineSessionIndex.get(main) === 'main') this.onUnexpectedMainDisconnect?.(main);
+                this.retainMainAfterUncleanDisconnect();
                 this.engineSessionIndex.clear();
                 for (const sessionId of [...this.runtimes.keys()]) {
                     this.rejectPendingPermission(sessionId, '引擎进程已退出');

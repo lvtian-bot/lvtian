@@ -238,7 +238,7 @@ export class LvtianServer {
         this.memoryManager = memoryManager;
         this.acpEngine = acpEngine;
         this.acpEngine.onAutonomousJobReply = (sessionId, reply) => this.publishAutonomousJobReply(sessionId, reply);
-        this.acpEngine.onUnexpectedMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
+        this.acpEngine.onUncleanMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
         this.fileManager = fileManager || new FileManager(config.workspace);
         this.moments = new MomentsArchive(config.workspace);
         this.contextConsolidator = contextConsolidator ?? new ContextConsolidator(sessionManager, {
