@@ -923,7 +923,9 @@ async function buildWiredServer(engineOptions = {}, managerOptions = {}) {
             close: async () => { resolveStop(); await closed; },
         };
     };
-    const engine = new AcpEngineManager(tmp, memoryManager, sessionManager, { connectEngine, ...managerOptions });
+    const engine = new AcpEngineManager(tmp, memoryManager, sessionManager, {
+        dshProfileDir: path.join(tmp, '.dsh', 'profiles', 'acp'), connectEngine, ...managerOptions,
+    });
     const config = {
         port: 0,
         host: '127.0.0.1',
@@ -1288,11 +1290,16 @@ test('服务端优雅停机：向所有在线客户端广播 service_upgrading �
     fs.rmSync(tmp, { recursive: true, force: true });
 });
 
-test('服务端优雅停机避让：等待活跃任务完成后再广播升级与停机', async () => {
-    // 模拟一个包含耗时分块的执行引擎（总耗时约 300ms，以产生真实避让窗口）
+test('服务端优雅停机避让：超时保留连接，活跃任务完成后才广播并停机', { timeout: 8000 }, async () => {
+    const started = Promise.withResolvers();
+    const finish = Promise.withResolvers();
     const { server, tmp, port } = await buildWiredServer({
-        chunkCount: 2,
-        chunkDelayMs: 150,
+        async promptBehavior(_context, notify) {
+            started.resolve();
+            await finish.promise;
+            await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '正常完成' } });
+            return { stopReason: 'end_turn' };
+        },
     });
     const token = 'test-token-wired-12345';
     const received = [];
@@ -1301,36 +1308,28 @@ test('服务端优雅停机避让：等待活跃任务完成后再广播升级�
     // 发送任务
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u-drain-1', content: '测试排空' }));
 
-    // 等待任务已进入执行状态
-    await delay(30);
+    await started.promise;
+    assert.equal(await server.gracefulDrainAndStop({ timeoutMs: 20 }), false);
+    assert.equal(ws.readyState, WebSocket.OPEN);
+    assert.ok(!received.some(message => message.type === 'service_upgrading'));
 
-    // 此时触发优雅停机（应避让等待本任务完成）
+    // 再次尝试时仍等同一轮正常完成。
     const drainPromise = server.gracefulDrainAndStop({
         estimatedSeconds: 3,
         timeoutMs: 5000,
     });
 
-    // 排空期间新任务应该被拒绝
-    const receivedReject = [];
-    const ws2 = await openAuthenticatedClient(port, token, receivedReject);
-    ws2.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u-drain-2', content: '排空中被拒' }));
-    await waitForMsg(receivedReject, (m) => m.type === 'message_ack' && m.status === 'error', '排空期拒绝回执');
-    const rejAck = receivedReject.find((m) => m.type === 'message_ack' && m.messageId === 'u-drain-2');
-    assert.equal(rejAck?.error, 'service_upgrading', '排空期拒绝回执应使用可国际化的稳定错误码');
+    assert.equal(server.isShuttingDownOrDraining(), false, '等待期间继续接单，避免暂缓后客户端停留在升级态');
+    finish.resolve();
+    assert.equal(await drainPromise, true);
 
-    await drainPromise;
-
-    // 验证先前正在执行的任务完整跑完，且收到提前与收尾的 service_upgrading 广播
+    // 先前的任务必须正常完成，之后才能发送升级通知。
     const completedMsg = received.find((m) => m.type === 'task_status' && m.state === 'completed');
     const upgradingMsgs = received.filter((m) => m.type === 'service_upgrading');
     assert.ok(completedMsg, '先前执行的任务必须顺利执行完毕 (completed)');
-    assert.ok(upgradingMsgs.length >= 2, '避让流程开始与收尾阶段均应广播 service_upgrading');
+    assert.equal(upgradingMsgs.length, 1);
 
-    const firstUpgradeIdx = received.indexOf(upgradingMsgs[0]);
-    const lastUpgradeIdx = received.lastIndexOf(upgradingMsgs[upgradingMsgs.length - 1]);
-    const completedIdx = received.indexOf(completedMsg);
-    assert.ok(firstUpgradeIdx < completedIdx, '升级预告必须在避让流程开始时第一时间送达客户端');
-    assert.ok(completedIdx < lastUpgradeIdx, '活跃任务必须在最终关停升级广播之前完整收尾（执行避让）');
+    assert.ok(received.indexOf(completedMsg) < received.indexOf(upgradingMsgs[0]));
 
     fs.rmSync(tmp, { recursive: true, force: true });
 });

@@ -88,49 +88,26 @@ function findServerPid() {
 
 async function main() {
     console.log('[UpgradeNotify] 正在检测运行中的绿天服务端进程...');
-    const pid = findServerPid();
-
-    if (!pid) {
-        console.log('[UpgradeNotify] 未检测到正在运行的绿天服务端进程，无需发送升级信号。');
-        process.exit(0);
+    const expectedPid = process.env.LVTIAN_UPGRADE_PID;
+    const pid = expectedPid === undefined ? findServerPid() : Number(expectedPid);
+    if (!Number.isSafeInteger(pid) || pid <= 1 || !isCurrentServerProcess(pid)) {
+        throw new Error('无法确认运行中的服务端进程，暂缓升级');
+    }
+    const port = process.env.LVTIAN_UPGRADE_PORT ?? '1999';
+    if (!/^\d{1,5}$/.test(port)) throw new Error('升级探针端口无效');
+    const response = await fetch(`http://127.0.0.1:${port}/health`, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
+    if (!response.ok || response.headers.get('X-Lvtian-Upgrade-Drain') !== `1; pid=${pid}` || !isCurrentServerProcess(pid)) {
+        throw new Error('当前进程没有确认安全停机能力；首次升级需安排维护窗口');
     }
 
-    console.log(`[UpgradeNotify] 发现运行中的服务端进程 (PID: ${pid})，发送 SIGUSR1 优雅升级信号...`);
-    try {
-        process.kill(pid, 'SIGUSR1');
-    } catch (err) {
-        console.warn(`[UpgradeNotify] 发送信号失败: ${err.message}`);
-        process.exit(0);
+    console.log(`[UpgradeNotify] 向已核验的服务端进程 (PID: ${pid}) 请求安全停机。`);
+    process.kill(pid, 'SIGUSR1');
+    const deadline = performance.now() + 90_000;
+    while (isPidAlive(pid) && performance.now() < deadline) {
+        await new Promise(resolve => setTimeout(resolve, 500));
     }
-
-    console.log('[UpgradeNotify] 等待老进程优雅避让与停机（最多等待 35 秒）...');
-    const startTime = Date.now();
-    const timeoutMs = 35000;
-    let fallbackTermSent = false;
-
-    while (Date.now() - startTime < timeoutMs) {
-        if (!isPidAlive(pid)) {
-            console.log(`[UpgradeNotify] 服务端老进程 (PID: ${pid}) 已优雅退出完毕。`);
-            try {
-                if (fs.existsSync(pidFile)) fs.unlinkSync(pidFile);
-            } catch {}
-            process.exit(0);
-        }
-
-        // 兼容尚未支持 SIGUSR1 的旧版老进程：如果 6 秒后仍存活，发送 SIGTERM 兜底停机
-        if (!fallbackTermSent && Date.now() - startTime >= 6000) {
-            console.log(`[UpgradeNotify] 老进程未响应 SIGUSR1 (可能为旧版实例)，发送 SIGTERM 进行停机...`);
-            try {
-                process.kill(pid, 'SIGTERM');
-            } catch {}
-            fallbackTermSent = true;
-        }
-
-        await new Promise((resolve) => setTimeout(resolve, 500));
-    }
-
-    console.warn(`[UpgradeNotify] 等待进程 ${pid} 退出超时，可能已被 systemd 重启或需强制回收。`);
-    process.exit(0);
+    if (isPidAlive(pid)) throw new Error('旧进程仍在运行，暂缓部署；不会强制终止');
+    console.log('[UpgradeNotify] 旧进程已退出。');
 }
 
 main().catch((err) => {

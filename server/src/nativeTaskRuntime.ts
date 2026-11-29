@@ -17,6 +17,7 @@ export class NativeTaskRuntime {
     private client?: NativeTaskClient;
     private connecting?: Promise<NativeTaskClient>;
     private closed = false;
+    private upgradeHeld = false;
     private retry?: ReturnType<typeof setTimeout>;
     private retryMs = 500;
     private readonly ownerLease: { close(): void };
@@ -55,7 +56,7 @@ export class NativeTaskRuntime {
     }
 
     private scheduleRecovery(): void {
-        if (this.closed || this.retry) return;
+        if (this.closed || this.upgradeHeld || this.retry) return;
         this.retry = setTimeout(() => {
             this.retry = undefined;
             this.getClient().catch(() => this.scheduleRecovery());
@@ -72,6 +73,7 @@ export class NativeTaskRuntime {
                 try { await this.client.catalog(); return this.client; }
                 catch { await this.client.dispose().catch(() => undefined); this.client = undefined; }
             }
+            if (this.upgradeHeld) throw new Error('native_tasks_upgrade_pending');
             const endpoint = await this.host.start();
             const client = await NativeTaskClient.connect({ origin: endpoint.origin, bootToken: endpoint.token });
             if (this.closed) { await client.dispose(); throw new Error('native_tasks_stopped'); }
@@ -86,6 +88,24 @@ export class NativeTaskRuntime {
     async watchChanges(onChange: () => void, signal: AbortSignal): Promise<void> {
         const client = await this.getClient();
         if (!signal.aborted) await client.watchChanges(onChange, signal);
+    }
+
+    async holdForUpgrade(timeoutMs: number): Promise<boolean> {
+        this.upgradeHeld = true;
+        let held = false;
+        try {
+            held = await this.host.holdForUpgrade(timeoutMs);
+            return held;
+        } finally {
+            if (!held) this.releaseUpgradeHold();
+        }
+    }
+
+    releaseUpgradeHold(): void {
+        if (!this.upgradeHeld) return;
+        this.host.releaseUpgradeHold();
+        this.upgradeHeld = false;
+        this.scheduleRecovery();
     }
 
     stop(): Promise<void> {

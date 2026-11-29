@@ -1,5 +1,5 @@
-import { spawn, type ChildProcessWithoutNullStreams } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -73,9 +73,10 @@ async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskH
 
 /** Owns only a native Harness process. It never computes a task's execution time. */
 export class NativeTaskHost {
-    private child?: ChildProcessWithoutNullStreams;
+    private child?: ChildProcess;
     private starting?: Promise<NativeTaskHostEndpoint>;
     private stopping?: Promise<void>;
+    private releaseUpgrade?: () => void;
     private endpoint?: NativeTaskHostEndpoint;
 
     constructor(private readonly options: NativeTaskHostOptions) {}
@@ -134,15 +135,24 @@ export class NativeTaskHost {
                 sessionsTarget: sessionsRoot,
                 sessionsState: path.join(root, 'sessions-workspace-migration.json'),
             });
+            const drainOverlay = path.join(root, 'managed-upgrade-drain.patch.yml');
+            const drainContent = yaml.stringify([{ insert: [{ id: 'lvtian-native-task-upgrade-drain',
+                name: fileURLToPath(new URL('./nativeTaskUpgradeDrain.js', import.meta.url)) }] }]);
+            try { await fs.writeFile(drainOverlay, drainContent, { flag: 'wx', mode: 0o600 }); }
+            catch (error) {
+                if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || await fs.readFile(drainOverlay, 'utf8') !== drainContent) throw error;
+            }
             const child = spawn(process.execPath, [
                 runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay,
-                ...(modelOverlay ? ['--patch', modelOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
+                '--patch', drainOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
             ], {
-                cwd: this.options.workspace, env, stdio: ['pipe', 'pipe', 'pipe'],
+                cwd: this.options.workspace, env, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
             });
             this.child = child;
+            const { stdin, stdout, stderr } = child;
+            if (!stdin || !stdout || !stderr) throw new Error('native_host_stdio_unavailable');
             // Keep the pipe open: the runner terminates when this supervisor disappears.
-            child.stdin.on('error', () => undefined);
+            stdin.on('error', () => undefined);
             child.once('exit', () => {
                 if (this.child !== child) return;
                 this.endpoint = undefined;
@@ -191,7 +201,7 @@ export class NativeTaskHost {
                 };
                 child.once('error', () => settle(undefined, new Error('native_host_spawn_failed')));
                 child.once('exit', () => settle(undefined, new Error('native_host_exited')));
-                for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk: Buffer) => {
+                for (const stream of [stdout, stderr]) stream.on('data', (chunk: Buffer) => {
                     if (settled) return;
                     // Keep startup credentials in memory only; discard other host diagnostics.
                     const buffer = ((buffers.get(stream) ?? '') + chunk.toString('utf8')).slice(-65536);
@@ -207,6 +217,41 @@ export class NativeTaskHost {
             await this.terminate();
             throw error;
         }
+    }
+
+    async holdForUpgrade(timeoutMs: number): Promise<boolean> {
+        const child = this.child;
+        if (!this.endpoint || !child?.connected || timeoutMs <= 0) return false;
+        const id = randomUUID();
+        return new Promise(resolve => {
+            let settled = false;
+            const release = () => { if (child.connected) child.send({ type: 'lvtian-upgrade-release', id }, () => undefined); };
+            const finish = (ready: boolean) => {
+                if (settled) return;
+                settled = true;
+                clearTimeout(timer);
+                child.off('message', receive);
+                child.off('disconnect', disconnected);
+                const accepted = ready && this.child === child && child.connected;
+                if (accepted) this.releaseUpgrade = release;
+                else release();
+                resolve(accepted);
+            };
+            const disconnected = () => finish(false);
+            const receive = (message: unknown) => {
+                if (message && typeof message === 'object' && 'type' in message && message.type === 'lvtian-upgrade-held'
+                    && 'id' in message && message.id === id && 'ready' in message) finish(message.ready === true);
+            };
+            const timer = setTimeout(() => finish(false), timeoutMs);
+            child.on('message', receive);
+            child.once('disconnect', disconnected);
+            child.send({ type: 'lvtian-upgrade-hold', id }, error => { if (error) finish(false); });
+        });
+    }
+
+    releaseUpgradeHold(): void {
+        this.releaseUpgrade?.();
+        this.releaseUpgrade = undefined;
     }
 
     async stop(): Promise<void> {
