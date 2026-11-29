@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, Text, TouchableOpacity } from 'react-native';
+import { ActivityIndicator, AppState, Text, TouchableOpacity, type AppStateStatus } from 'react-native';
 import { ChatHeaderTitle } from '../src/components/ChatHeaderTitle';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
@@ -206,6 +206,66 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         });
         expect(screenTexts()).toContain('暂时无法连接服务');
         expect(screenTexts()).toContain('重试');
+    });
+
+    it.each([
+        { scenario: '很快恢复', recovers: true },
+        { scenario: '一直未恢复', recovers: false },
+    ])('后台断线后回到主聊天，$scenario 时从前台重新判断提示', async ({ recovers }) => {
+        const listeners = new Set<(state: AppStateStatus) => void>();
+        jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, listener) => {
+            listeners.add(listener);
+            return { remove: () => { listeners.delete(listener); } };
+        });
+        const changeAppState = (state: AppStateStatus) => listeners.forEach(listener => listener(state));
+        const unreachableBanners = () => screenRenderer!.root.findAllByProps({ testID: 'chat-unreachable-banner' });
+
+        await act(async () => {
+            useAssistantStore.getState().setConnectionState('connected');
+            headerRenderer = ReactTestRenderer.create(<ChatHeaderTitle />);
+            screenRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        await act(async () => {
+            changeAppState('background');
+            useAssistantStore.getState().setConnectionState('reconnecting');
+        });
+        await act(async () => {
+            jest.advanceTimersByTime(49000);
+            changeAppState('active');
+            useAssistantStore.getState().setConnectionState('connecting');
+        });
+        expect(headerTexts()).toEqual(['主聊天']);
+        expect(unreachableBanners()).toHaveLength(0);
+
+        if (recovers) {
+            await act(async () => {
+                jest.advanceTimersByTime(1200);
+                useAssistantStore.getState().setConnectionState('connected');
+            });
+            await act(async () => {
+                jest.advanceTimersByTime(UNREACHABLE_BANNER_DELAY_MS);
+            });
+            expect(headerTexts()).toEqual(['主聊天']);
+            expect(unreachableBanners()).toHaveLength(0);
+            return;
+        }
+
+        await act(async () => {
+            jest.advanceTimersByTime(CONNECTING_GRACE_MS - 1);
+        });
+        expect(headerTexts()).toEqual(['主聊天']);
+        await act(async () => {
+            jest.advanceTimersByTime(1);
+        });
+        expect(headerTexts()).toEqual(['连接中…']);
+        await act(async () => {
+            jest.advanceTimersByTime(UNREACHABLE_BANNER_DELAY_MS - CONNECTING_GRACE_MS - 1);
+        });
+        expect(unreachableBanners()).toHaveLength(0);
+        await act(async () => {
+            jest.advanceTimersByTime(1);
+        });
+        expect(screenTexts()).toContain('暂时无法连接服务');
     });
 
     it('认证失败时顶栏保持标题不转圈，立即展示错误横幅并提供去设置跳转', async () => {

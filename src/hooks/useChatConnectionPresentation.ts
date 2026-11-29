@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AppState, type AppStateStatus } from 'react-native';
 import { AssistantClient } from '../services/AssistantClient';
 import { useAssistantStore } from '../store/useAssistantStore';
 import {
@@ -22,7 +23,7 @@ export interface ChatConnectionPresentation {
  * 1) 正常建连前 2 秒静默不提示，避免冷启动/热切画面跳动；
  * 2) 超过 2 秒才在顶栏轻量显示「连接中…/更新中…」，出现后至少停留 0.6 秒；
  * 3) 明确无网络时立即在顶栏提示「等待网络…」；
- * 4) 仅在服务端升级、鉴权失败或连续 8 秒连不上时展开顶部横幅。
+ * 4) 仅在服务端升级、鉴权失败或在前台连续 8 秒连不上时展开顶部横幅。
  */
 export function useChatConnectionPresentation(): ChatConnectionPresentation {
     const serverUrl = useAssistantStore((state) => state.serverUrl);
@@ -47,8 +48,12 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
         isNetworkOffline,
     });
 
+    const [foreground, setForeground] = useState(() => ({
+        active: (AppState.currentState ?? 'active') === 'active',
+    }));
+    const appActiveRef = useRef(foreground.active);
     const [headerMode, setHeaderMode] = useState<ChatHeaderConnectionMode>(() => (
-        targetHeaderMode === 'waiting_network' ? 'waiting_network' : 'title'
+        foreground.active && targetHeaderMode === 'waiting_network' ? 'waiting_network' : 'title'
     ));
     const [showUnreachableBanner, setShowUnreachableBanner] = useState(false);
     const [unreachableWindowVersion, setUnreachableWindowVersion] = useState(0);
@@ -98,6 +103,27 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
     }, []);
 
     useEffect(() => {
+        const applyAppState = (state: AppStateStatus) => {
+            const active = state === 'active';
+            if (active === appActiveRef.current) return;
+            appActiveRef.current = active;
+
+            clearGraceTimer();
+            clearMinHoldTimer();
+            clearUnreachableTimer();
+            disconnectedSinceRef.current = null;
+            setShowUnreachableBanner(false);
+            commitHeaderMode('title');
+            // 即使切出和切回被 React 合并渲染，也要重新开启前台计时。
+            setForeground({ active });
+        };
+        const subscription = AppState.addEventListener('change', applyAppState);
+        applyAppState(AppState.currentState ?? 'active');
+        return () => subscription.remove();
+    }, [clearGraceTimer, clearMinHoldTimer, clearUnreachableTimer, commitHeaderMode]);
+
+    useEffect(() => {
+        if (!foreground.active) return;
         const immediateTitleReset = !hasServerConfig || !credentialsReady || isServerUpgrading || isAuthError;
         if (immediateTitleReset) {
             clearGraceTimer();
@@ -161,6 +187,7 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
             }, CONNECTING_GRACE_MS);
         }
     }, [
+        foreground,
         hasServerConfig,
         credentialsReady,
         isServerUpgrading,
@@ -173,7 +200,8 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
 
     useEffect(() => {
         const shouldWaitForReachability =
-            hasServerConfig
+            foreground.active
+            && hasServerConfig
             && credentialsReady
             && !isServerUpgrading
             && !isAuthError
@@ -211,6 +239,7 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
             }, remaining);
         }
     }, [
+        foreground,
         hasServerConfig,
         credentialsReady,
         isServerUpgrading,
@@ -242,7 +271,7 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
             banner = { kind: 'upgrading' };
         } else if (isAuthError) {
             banner = { kind: 'auth_error', message: connectionError };
-        } else if (!isNetworkOffline && connectionState !== 'connected' && showUnreachableBanner) {
+        } else if (foreground.active && !isNetworkOffline && connectionState !== 'connected' && showUnreachableBanner) {
             banner = { kind: 'unreachable' };
         }
     }
