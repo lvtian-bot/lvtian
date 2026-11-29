@@ -20,6 +20,9 @@ export async function prepareAutonomousJobReplyOverlay(dataDir: string): Promise
     }, {
         id: 'lvtian-context-summary',
         name: fileURLToPath(new URL('./contextSummaryModel.js', import.meta.url)),
+    }, {
+        id: 'lvtian-chat-skill-catalog',
+        name: fileURLToPath(new URL('./chatSkillCatalog.js', import.meta.url)),
     }] }]);
     const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
     const target = path.join(root, `acp-autonomous-job-reply-${digest}.patch.yml`);

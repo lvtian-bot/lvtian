@@ -303,15 +303,15 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
         }
     }, [showToast]);
 
-    useEffect(() => {
-        if (connectionState === 'connected') {
-            AssistantClient.getInstance().fetchSkills().catch(() => {});
-        }
-    }, [connectionState]);
-
     const showSlashMenu = useMemo(() => {
         return inputContent.startsWith('/') && !inputContent.includes(' ') && !inputContent.includes('\n');
     }, [inputContent]);
+
+    useEffect(() => {
+        if (showSlashMenu && connectionState === 'connected') {
+            AssistantClient.getInstance().fetchSkills().catch(() => {});
+        }
+    }, [connectionState, showSlashMenu]);
 
     const filterText = useMemo(() => {
         return showSlashMenu ? inputContent.slice(1).toLowerCase().trim() : '';

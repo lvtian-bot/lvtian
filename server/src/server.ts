@@ -18,7 +18,6 @@ import { createWeixinChat, type WeixinChat } from './weixinChat.js';
 import { MemoryManager } from './memoryManager.js';
 import { AcpEngineManager, EngineStatusPayload, type EngineFailure } from './acpEngineManager.js';
 import { FileManager, FileManagerError } from './fileManager.js';
-import { SkillManager } from './skillManager.js';
 import { ContextConsolidator } from './contextConsolidator.js';
 import { DEEPSEEK_FLASH_ROUTE } from './sessionTitleConfig.js';
 import { WORK_REQUEST_LIMIT, type WorkRecordTitleInput } from './workRecordTitle.js';
@@ -114,7 +113,6 @@ export class LvtianServer {
     private memoryManager: MemoryManager;
     private acpEngine: AcpEngineManager;
     private fileManager: FileManager;
-    private skillManager: SkillManager;
     private contextConsolidator: ContextConsolidator;
     private httpServer: http.Server;
     private wss: WebSocketServer;
@@ -141,7 +139,6 @@ export class LvtianServer {
         contextConsolidator?: ContextConsolidator,
         private readonly nativeTasks?: Pick<NativeTaskRuntime, 'service' | 'start' | 'stop'>
             & Partial<Pick<NativeTaskRuntime, 'watchChanges' | 'status'>>,
-        skillManager?: SkillManager,
         googleCalendar?: GoogleCalendarConnector,
         private readonly chatSyncPush: ChatSyncPush | undefined = createChatSyncPush(config.dataDir),
         accountUsage?: AccountUsageService,
@@ -154,7 +151,6 @@ export class LvtianServer {
         this.acpEngine.onAutonomousJobReply = (sessionId, reply) => this.publishAutonomousJobReply(sessionId, reply);
         this.fileManager = fileManager || new FileManager(config.workspace);
         this.moments = new MomentsArchive(config.workspace);
-        this.skillManager = skillManager || new SkillManager(config.workspace);
         this.contextConsolidator = contextConsolidator ?? new ContextConsolidator(sessionManager, {
             prepareModel: async () => {
                 if (this.isDraining) return;
@@ -558,11 +554,16 @@ export class LvtianServer {
             return;
         }
 
-        // 获取所有可用技能列表
+        // 主聊天斜杠菜单使用同一 ACP 进程的技能目录。
         if (pathname === '/api/skills' && req.method === 'GET') {
-            const skills = this.skillManager.listSkills();
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ skills }));
+            res.setHeader('Cache-Control', 'no-store');
+            try {
+                if (this.isDraining) throw new Error('chat_skills_unavailable');
+                const skills = await this.acpEngine.listMainChatSkills();
+                res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ skills }));
+            } catch {
+                res.writeHead(503).end();
+            }
             return;
         }
 

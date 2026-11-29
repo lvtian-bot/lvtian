@@ -5,6 +5,7 @@ import { Writable, Readable } from 'node:stream';
 import path from 'node:path';
 import fs from 'node:fs';
 import * as acp from '@agentclientprotocol/sdk';
+import { createChatSkillClient, type ChatSkill } from './chatSkillCatalog.js';
 import { MemoryManager } from './memoryManager.js';
 import { SessionManager } from './sessionManager.js';
 import { ToolCallState, ApprovalRequest, ChatAttachment } from './protocol.js';
@@ -116,6 +117,7 @@ export interface EngineCallbacks {
 /** 已建立的引擎连接：生产环境为 dsh 子进程的 stdio 流，测试可注入进程内模拟 */
 export interface EngineConnection {
     context: acp.ClientContext;
+    listSkills?: (sessionId?: string) => Promise<ChatSkill[]>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<string | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
@@ -481,6 +483,22 @@ export class AcpEngineManager {
         if (!this.autonomousJobReplies) return;
         await this.ensureEngine();
         return this.connection?.prepareContextSummary?.(route);
+    }
+
+    public listMainChatSkills(): Promise<ChatSkill[]> {
+        return withTimeout(this.readMainChatSkills(), 5000, '主聊天技能目录');
+    }
+
+    private async readMainChatSkills(): Promise<ChatSkill[]> {
+        await this.ensureEngine();
+        const connection = this.connection;
+        const sessionId = this.sessionManager.getDshSessionId('main');
+        if (!connection?.listSkills) throw new Error('chat_skills_unavailable');
+        const skills = await connection.listSkills(sessionId);
+        if (this.connection !== connection || this.sessionManager.getDshSessionId('main') !== sessionId) {
+            throw new Error('chat_skills_unavailable');
+        }
+        return skills;
     }
 
     public setContextConsolidator(cc: ContextConsolidator): void {
@@ -1400,6 +1418,7 @@ export class AcpEngineManager {
         return {
             context,
             closed,
+            listSkills: this.autonomousJobReplies ? createChatSkillClient(child) : undefined,
             prepareContextSummary: this.autonomousJobReplies ? createContextSummaryClient(child) : undefined,
             requestWorkRecordTitle: this.autonomousJobReplies && this.workRecordTitles
                 ? createWorkRecordTitleClient(child) : undefined,

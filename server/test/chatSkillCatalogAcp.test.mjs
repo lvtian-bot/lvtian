@@ -1,0 +1,168 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { WebSocket } from 'ws';
+import yaml from 'yaml';
+import { SessionManager } from '../dist/sessionManager.js';
+
+test('生产 App 技能接口与真实主聊天 ACP 的技能调用使用同一目录', { timeout: 40_000 }, async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-skills-'));
+    const workspace = path.join(root, 'workspace');
+    const nextWorkspace = path.join(workspace, 'other');
+    const dshHome = path.join(root, 'dsh-home');
+    const agentsHome = path.join(root, 'agents-home');
+    const profile = path.join(dshHome, 'profiles', 'acp');
+    const configDir = path.join(root, '.config', 'lvtian');
+    const dataDir = path.join(root, 'data');
+    const captureFile = path.join(root, 'captured.jsonl');
+    const customSkills = path.join(root, 'profile-skills');
+    const token = 'isolated-skill-catalog';
+    let child;
+    let socket;
+    let logs = '';
+
+    async function stop() {
+        socket?.terminate();
+        if (child && child.exitCode === null && child.signalCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+    }
+    t.after(async () => {
+        await stop();
+        await rm(root, { recursive: true, force: true });
+    });
+
+    for (const directory of [profile, configDir, dataDir, path.join(workspace, '.git'), path.join(nextWorkspace, '.git')]) {
+        await mkdir(directory, { recursive: true });
+    }
+    async function skill(dir, name, description, policy = {}) {
+        const bundle = path.join(dir, name);
+        await mkdir(bundle, { recursive: true });
+        const metadata = yaml.stringify({ name, description, ...policy });
+        await writeFile(path.join(bundle, 'SKILL.md'), `---\n${metadata}---\n说明正文：${description}\n`);
+    }
+
+    const projectDsh = path.join(workspace, '.dsh', 'skills');
+    const projectAgents = path.join(workspace, '.agents', 'skills');
+    await skill(projectDsh, 'same-name', '项目 DSH 获胜\n原生多行简介');
+    await skill(projectAgents, 'same-name', '项目 Agents 同名');
+    await skill(path.join(dshHome, 'skills'), 'same-name', '用户级同名');
+    await skill(projectAgents, 'project-agent', '项目 Agents 技能');
+    await skill(path.join(dshHome, 'skills'), 'user-dsh', '用户 DSH 技能');
+    await skill(path.join(agentsHome, 'skills'), 'user-agent', '用户 Agents 技能');
+    await skill(customSkills, 'profile-only', 'ACP profile 配置的技能');
+    await skill(projectDsh, 'user-only', '允许用户直接选择', { 'disable-model-invocation': true });
+    await skill(projectDsh, 'model-only', '仅允许模型调用', { 'user-invocable': false });
+    await skill(path.join(nextWorkspace, '.dsh', 'skills'), 'other-workspace', '另一个工作区技能');
+    await writeFile(path.join(projectAgents, 'invalid.md'), '# 缺少技能元数据\n');
+
+    await writeFile(path.join(profile, 'cordis.patch.yml'), yaml.stringify([
+        { id: 'acp', config: { provider: 'lvtian-context-test', model: 'synthetic' } },
+        { id: 'agent-default-model', config: { provider: 'lvtian-context-test', model: 'synthetic' } },
+        { id: 'skill-filesystem', config: { customSkillDirs: [customSkills] } },
+        { id: 'session-log-deepseek', disabled: true },
+        { id: 'session-telemetry-otel', disabled: true },
+        { insert: [{ id: 'local-skill-capture', name: fileURLToPath(new URL('./fixtures/chatSkillCapturePlugin.mjs', import.meta.url)),
+            config: { captureFile, nextWorkspace } }] },
+    ]));
+
+    const listener = net.createServer().listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const { port } = listener.address();
+    await new Promise(resolve => listener.close(resolve));
+    await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
+        host: '127.0.0.1', port, token, dataDir, workspace, dshProfileDir: profile,
+    }));
+    const origin = `http://127.0.0.1:${port}`;
+    const packets = [];
+
+    async function until(predicate) {
+        for (let i = 0; i < 400; i++) {
+            if (predicate()) return;
+            await delay(25);
+        }
+        assert.fail(logs);
+    }
+    async function start() {
+        logs = '';
+        child = spawn(process.execPath, [fileURLToPath(new URL('../dist/index.js', import.meta.url))], {
+            cwd: workspace,
+            env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
+                HOME: root, USERPROFILE: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome, DSH_TELEMETRY_DISABLED: '1' },
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        child.stdout.on('data', data => { logs += data; });
+        child.stderr.on('data', data => { logs += data; });
+        await until(() => logs.includes(`服务已成功启动并在端口 ${port} 监听`));
+    }
+    async function catalog() {
+        const response = await fetch(`${origin}/api/skills`, { headers: { Authorization: `Bearer ${token}` } });
+        assert.equal(response.status, 200, logs);
+        return (await response.json()).skills;
+    }
+    const binding = () => new SessionManager(dataDir).getDshSessionId('main');
+
+    await start();
+    assert.equal((await fetch(`${origin}/api/skills`)).status, 401);
+    assert.equal(logs.includes('[AcpEngine] 启动引擎'), false);
+    const expected = [
+        { name: 'profile-only', description: 'ACP profile 配置的技能' },
+        { name: 'project-agent', description: '项目 Agents 技能' },
+        { name: 'same-name', description: '项目 DSH 获胜\n原生多行简介' },
+        { name: 'user-agent', description: '用户 Agents 技能' },
+        { name: 'user-dsh', description: '用户 DSH 技能' },
+        { name: 'user-only', description: '允许用户直接选择' },
+    ];
+    assert.deepEqual(await catalog(), expected);
+    assert.equal(binding(), undefined);
+    await assert.rejects(readFile(captureFile), { code: 'ENOENT' });
+
+    socket = new WebSocket(origin.replace('http:', 'ws:'));
+    socket.on('message', data => packets.push(JSON.parse(data)));
+    await once(socket, 'open');
+    const send = frame => socket.send(JSON.stringify({ sessionId: 'main', ...frame }));
+    send({ type: 'auth', token });
+    await until(() => packets.some(packet => packet.type === 'auth_result' && packet.success));
+    async function chat(id, content, completed) {
+        send({ type: 'chat', messageId: id, content });
+        await until(() => packets.filter(packet => packet.type === 'task_status' && packet.state === 'completed').length === completed);
+    }
+
+    await chat('invoke', expected.map(skill => `/${skill.name}`).join(' ') + ' /model-only /invalid', 1);
+    const [request] = (await readFile(captureFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+    const invoked = request.filter(message => message.source?.kind === 'skill-invocation');
+    assert.deepEqual(invoked.map(message => message.source.name), expected.map(skill => skill.name));
+    assert.match(JSON.stringify(invoked.find(message => message.source.name === 'same-name').content), /项目 DSH 获胜/);
+    const modelCatalog = request.find(message => message.source?.kind === 'skill-catalog').source.entries;
+    assert.ok(modelCatalog.some(skill => skill.name === 'model-only'));
+    assert.ok(!modelCatalog.some(skill => skill.name === 'user-only'));
+    assert.deepEqual(await catalog(), expected);
+
+    const originalBinding = binding();
+    assert.ok(originalBinding);
+    await chat('change-cwd', '进入另一个工作区', 2);
+    const otherCatalog = [
+        { name: 'other-workspace', description: '另一个工作区技能' },
+        expected[0],
+        { name: 'same-name', description: '用户级同名' },
+        expected[3],
+        expected[4],
+    ];
+    assert.deepEqual(await catalog(), otherCatalog);
+    assert.equal(binding(), originalBinding);
+    assert.equal(logs.match(/\[AcpEngine\] 启动引擎/g)?.length, 1);
+
+    await stop();
+    await start();
+    assert.deepEqual(await catalog(), otherCatalog);
+    assert.equal(binding(), originalBinding);
+});
