@@ -18,6 +18,7 @@ import {
     setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
+import { readBackgroundRecovery, type BackgroundRecoveryJob } from './backgroundJobRecovery.js';
 
 /**
  * 引擎模块用户可见消息的错误码：客户端按码本地化渲染（i18n），码值是持久化与流式的稳定契约。
@@ -119,6 +120,7 @@ export interface EngineConnection {
     context: acp.ClientContext;
     listSkills?: (sessionId?: string) => Promise<ChatSkill[]>;
     probeBackgroundDrain?: (timeoutMs: number) => Promise<boolean>;
+    readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryJob[]>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<string | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
@@ -717,6 +719,18 @@ export class AcpEngineManager {
     }
 
     /** Bound the wait for both frontend execution and durable ACP background delivery. */
+    public supportsBackgroundRecovery(): boolean { return this.autonomousJobReplies; }
+
+    public async readBackgroundRecovery(sessionId: string, since: number, before: number): Promise<BackgroundRecoveryJob[]> {
+        if (!this.autonomousJobReplies) throw new Error('background_recovery_unavailable');
+        await this.ensureEngine();
+        const connection = this.connection;
+        if (!connection?.readBackgroundRecovery) throw new Error('background_recovery_unavailable');
+        const jobs = await connection.readBackgroundRecovery(sessionId, since, before);
+        if (connection !== this.connection) throw new Error('background_recovery_connection_changed');
+        return jobs;
+    }
+
     public async waitForSafeReclaim(timeoutMs: number): Promise<boolean> {
         const deadline = performance.now() + timeoutMs;
         while (performance.now() < deadline) {
@@ -1449,6 +1463,7 @@ export class AcpEngineManager {
             closed,
             listSkills: this.autonomousJobReplies ? createChatSkillClient(child) : undefined,
             probeBackgroundDrain,
+            readBackgroundRecovery: this.autonomousJobReplies ? (id, since, before) => readBackgroundRecovery(child, id, since, before) : undefined,
             prepareContextSummary: this.autonomousJobReplies ? createContextSummaryClient(child) : undefined,
             requestWorkRecordTitle: this.autonomousJobReplies && this.workRecordTitles
                 ? createWorkRecordTitleClient(child) : undefined,

@@ -2,7 +2,7 @@ import { existsSync, writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
 
-export const inject = ['llm', 'agents', 'jobs'];
+export const inject = ['llm', 'agents', 'jobs', 'sessions'];
 
 export function apply(ctx) {
     class LocalAdapter extends LlmAdapter {
@@ -32,6 +32,19 @@ export function apply(ctx) {
         }
     }
     ctx.llm.registerAdapter(['local-job-smoke'], new LocalAdapter());
+    const trace = process.env.LVTIAN_TEST_JOB_TRACE;
+    if (trace) {
+        writeFileSync(`${trace}.pid`, String(process.pid));
+        ctx.on('session/event', (session, event) => {
+            const label = event.type === 'job/registered' ? 'registered'
+                : event.type === 'job/settled' ? 'settled'
+                : event.type === 'turn/end' ? `turn-${event.data.turn}` : undefined;
+            if (label) void Promise.resolve().then(() => ctx.sessions.flush(session)).then(
+                () => writeFileSync(`${trace}.${label}`, String(session.id)),
+                error => console.error('job-recovery trace flush failed:', error.message),
+            );
+        });
+    }
     const waiting = new WeakSet();
     ctx.on('agent/inbox/claimed', ({ agent, message }) => {
         if (message.source.kind !== 'user' || waiting.has(agent)) return;

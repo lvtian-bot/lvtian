@@ -1,0 +1,178 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { ChildProcess } from 'node:child_process';
+import type { Context } from '@deepseek-ai/cordis';
+import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
+import type {} from '@deepseek-ai/dsh-session-query';
+import type {} from '@deepseek-ai/dsh-agent';
+import type {} from '@deepseek-ai/dsh-jobs';
+
+export interface BackgroundRecoveryJob {
+    jobId: string;
+    settled: boolean;
+    /** Stable ids of any matching autonomous reports; the parent verifies its own log. */
+    reportTurns: number[];
+}
+
+export function autonomousReplyId(sessionId: string, turn: number): string {
+    return 'job-reply-' + createHash('sha256').update(`${sessionId}:${turn}`).digest('hex');
+}
+
+export function backgroundRecoveryId(sessionId: string, jobId: string): string {
+    return 'job-recovery-' + createHash('sha256').update(JSON.stringify([sessionId, jobId])).digest('hex');
+}
+
+/** Read committed native facts without resuming, replaying, or including tool results in IPC. */
+export function collectBackgroundRecovery(
+    sessionId: string, events: readonly SessionEvent[], since: number, before: number,
+): BackgroundRecoveryJob[] {
+    const jobs = new Map<string, BackgroundRecoveryJob>();
+    const consumed = new Set<string>();
+    const reads = new Map<string, string>();
+    const inbox = { 'next-step': [] as string[], 'next-turn': [] as string[] };
+    let turn: {
+        number: number; mixed: boolean; claimed: Set<string>; notices: Set<string>;
+        foregroundReads: Set<string>; hasFinalText: boolean;
+    } | undefined;
+    const retainReceiptCandidates = () => {
+        // The App receipt proves delivery even if the tail of the native turn was torn by the crash.
+        if (turn && !turn.mixed) for (const id of turn.notices) jobs.get(id)?.reportTurns.push(turn.number);
+    };
+    for (const event of events) {
+        if (event.time >= before) continue;
+        switch (event.type) {
+            case 'job/registered':
+                if (event.data.owner === sessionId && event.time >= since) {
+                    jobs.set(event.data.jobId, { jobId: event.data.jobId, settled: false, reportTurns: [] });
+                }
+                break;
+            case 'job/settled': {
+                if (event.data.owner !== sessionId) break;
+                const job = jobs.get(event.data.jobId);
+                if (job) job.settled = true;
+                break;
+            }
+            case 'turn/start':
+                turn = {
+                    number: event.data.turn, mixed: false, claimed: new Set(), notices: new Set(),
+                    foregroundReads: new Set(), hasFinalText: false,
+                };
+                reads.clear();
+                break;
+            case 'agent/inbox/spliced': {
+                const { target, start, removedCount, inserted, outcome } = event.data;
+                const removed = inbox[target].splice(start, removedCount ?? 0, ...inserted.map(message => message.id));
+                if (!outcome && turn) for (const id of removed) turn.claimed.add(id);
+                break;
+            }
+            case 'user/message': {
+                if (!turn || event.surfaceOp !== 'append') break;
+                const source: { kind: string; form?: string } = event.data.source;
+                if (source.kind === 'tool-jobs' && source.form === 'notice') {
+                    const first = event.data.content[0];
+                    // rc.5's native notice starts with this exact job id; never infer it from a label or timestamp.
+                    const id = first?.type === 'text' ? /^background job ([\w-]+)(?=\s|[.:]|$)/.exec(first.text)?.[1] : undefined;
+                    if (id && turn.claimed.has(event.data.id) && jobs.get(id)?.settled) turn.notices.add(id);
+                } else if (source.kind !== 'runtime-context') turn.mixed = true;
+                break;
+            }
+            case 'tool/call':
+                if (turn?.number === event.data.turn && event.data.name === 'job_output') {
+                    try {
+                        const args: unknown = JSON.parse(event.data.arguments);
+                        if (args && typeof args === 'object' && 'job_id' in args && typeof args.job_id === 'string') {
+                            reads.set(event.data.callId, args.job_id);
+                        }
+                    } catch { /* Not a usable job reference. */ }
+                }
+                break;
+            case 'tool/result': {
+                if (turn?.number !== event.data.turn || event.data.message.isError) break;
+                const id = reads.get(event.data.message.toolCallId);
+                if (id && jobs.get(id)?.settled) turn?.foregroundReads.add(id);
+                break;
+            }
+            case 'step/start':
+                if (turn?.number === event.data.turn) turn.hasFinalText = false;
+                break;
+            case 'assistant/message':
+                if (turn?.number === event.data.turn) {
+                    turn.hasFinalText = !event.data.interrupted && event.data.message.content.some(
+                        block => block.type === 'text' && block.text.trim().length > 0,
+                    );
+                }
+                break;
+            case 'turn/end':
+                if (!turn || turn.number !== event.data.turn) break;
+                // A normal response may already include these results. No independent report was required.
+                if (turn.mixed && event.data.reason.kind === 'completed' && turn.hasFinalText) {
+                    for (const id of [...turn.notices, ...turn.foregroundReads]) consumed.add(id);
+                } else {
+                    retainReceiptCandidates();
+                }
+                turn = undefined;
+                break;
+        }
+    }
+    retainReceiptCandidates();
+    return [...jobs.values()].filter(job => !consumed.has(job.jobId));
+}
+
+const RECOVERY_TIMEOUT = 5000;
+
+/** Query the bound main session over the existing private ACP child channel. */
+export function registerBackgroundRecoveryReader(ctx: Context): () => void {
+    const lifetime = new AbortController();
+    const receive = (value: unknown) => {
+        if (!value || typeof value !== 'object') return;
+        const { type, requestId, sessionId, since, before } = value as Record<string, unknown>;
+        if (type !== 'background_recovery_request' || typeof requestId !== 'string' || typeof sessionId !== 'string'
+            || typeof since !== 'number' || typeof before !== 'number' || !Number.isSafeInteger(since)
+            || !Number.isSafeInteger(before) || since >= before) return;
+        const respond = (jobs?: BackgroundRecoveryJob[]) => {
+            if (process.connected) process.send?.({ type: 'background_recovery_result', requestId, jobs }, () => {});
+        };
+        const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(RECOVERY_TIMEOUT - 500)]);
+        Promise.resolve().then(async () => {
+            const query = ctx.get('sessionQuery');
+            if (!query) throw new Error('query_unavailable');
+            using snapshot = await query.observeSession(sessionId as SessionId, { projectionMode: 'none', signal });
+            if (snapshot.header.id !== sessionId) throw new Error('unexpected_session');
+            return collectBackgroundRecovery(sessionId, snapshot.events.slice(snapshot.inheritedEventCount), since, before);
+        }).then(respond, error => {
+            const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
+                && /^SESSION_QUERY_[A-Z_]+$/.test(error.code) ? error.code : 'query_unavailable';
+            ctx.logger.warn('lvtian background recovery: %s', code);
+            respond();
+        });
+    };
+    process.on('message', receive);
+    return () => { lifetime.abort(); process.off('message', receive); };
+}
+
+export function readBackgroundRecovery(child: ChildProcess, sessionId: string, since: number, before: number): Promise<BackgroundRecoveryJob[]> {
+    const requestId = randomUUID();
+    return new Promise((resolve, reject) => {
+        const finish = (jobs?: BackgroundRecoveryJob[]) => {
+            clearTimeout(timer);
+            child.off('message', receive);
+            child.off('disconnect', disconnected);
+            if (jobs) resolve(jobs);
+            else reject(new Error('background_recovery_unavailable'));
+        };
+        const receive = (value: unknown) => {
+            if (!value || typeof value !== 'object') return;
+            const reply = value as { type?: unknown; requestId?: unknown; jobs?: BackgroundRecoveryJob[] };
+            if (reply.type === 'background_recovery_result' && reply.requestId === requestId) {
+                finish(Array.isArray(reply.jobs) ? reply.jobs : undefined);
+            }
+        };
+        const disconnected = () => finish();
+        const timer = setTimeout(disconnected, RECOVERY_TIMEOUT);
+        child.on('message', receive);
+        child.once('disconnect', disconnected);
+        if (!child.connected) return disconnected();
+        try {
+            child.send({ type: 'background_recovery_request', requestId, sessionId, since, before }, error => { if (error) disconnected(); });
+        } catch { disconnected(); }
+    });
+}

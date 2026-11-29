@@ -3,6 +3,7 @@ import http from 'node:http';
 import { SERVER_VERSION } from './buildVersion.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
+import { autonomousReplyId, backgroundRecoveryId } from './backgroundJobRecovery.js';
 import path from 'node:path';
 import { NativeTaskReporting, TaskReportStore, reportMessageId, taskReportPrompt, type TaskReport } from './nativeTaskReporting.js';
 import fs from 'node:fs';
@@ -87,7 +88,7 @@ export class LvtianServer {
     private config: ServerConfig;
 
     private publishAutonomousJobReply(sessionId: string, reply: AutonomousJobReply): void {
-        const id = 'job-reply-' + createHash('sha256').update(`${reply.engineSessionId}:${reply.turn}`).digest('hex');
+        const id = autonomousReplyId(reply.engineSessionId, reply.turn);
         const session = this.sessionManager.getOrCreateSession(sessionId);
         if (session.messages.some(message => message.id === id)) return;
         this.appendPendingReport(sessionId, `[后台作业回复 ${id}]`, reply.text);
@@ -98,6 +99,62 @@ export class LvtianServer {
         this.sessionManager.persistDurableMessage(sessionId, id);
         this.broadcastRecentMessage(sessionId, id);
         this.pushCompletedChatReply(sessionId, message);
+    }
+
+    private backgroundRecoveryReady = false;
+
+    private get backgroundRecoveryFile(): string { return path.join(this.config.dataDir, 'background-recovery.json'); }
+
+    private writeBackgroundCheckpoint(since: number, clean: boolean): void {
+        const target = this.backgroundRecoveryFile;
+        const temporary = `${target}.${randomUUID()}.tmp`;
+        fs.writeFileSync(temporary, JSON.stringify({ since, clean }), { mode: 0o600, flag: 'wx', flush: true });
+        fs.renameSync(temporary, target);
+        if (process.platform !== 'win32') {
+            const directory = fs.openSync(path.dirname(target), 'r');
+            try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+        }
+    }
+
+    private async reconcileBackgroundReports(before: number): Promise<void> {
+        if (!this.acpEngine.supportsBackgroundRecovery?.()) return;
+        let checkpoint: unknown;
+        try { checkpoint = JSON.parse(fs.readFileSync(this.backgroundRecoveryFile, 'utf8')); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        const session = this.sessionManager.getOrCreateSession('main');
+        const nativeId = this.sessionManager.getDshSessionId('main');
+        if (checkpoint !== undefined) {
+            if (!checkpoint || typeof checkpoint !== 'object' || !('since' in checkpoint) || !('clean' in checkpoint)
+                || typeof checkpoint.since !== 'number' || !Number.isSafeInteger(checkpoint.since)
+                || checkpoint.since > before || typeof checkpoint.clean !== 'boolean') throw new Error('background_recovery_invalid_checkpoint');
+            if (nativeId && !checkpoint.clean && checkpoint.since < before) {
+                const jobs = await this.acpEngine.readBackgroundRecovery(nativeId, checkpoint.since, before);
+                if (this.isDraining || nativeId !== this.sessionManager.getDshSessionId('main')) return;
+                const known = new Set([
+                    ...session.messages.filter(message => message.source === 'autonomous_job_reply' && message.status === 'done').map(message => message.id),
+                    ...(session.deletedMessages ?? []).map(message => message.id),
+                ]);
+                for (const job of jobs) {
+                    const id = backgroundRecoveryId(nativeId, job.jobId);
+                    if (known.has(id) || job.reportTurns.some(turn => known.has(autonomousReplyId(nativeId, turn)))) continue;
+                    const label = /^[\w-]{1,128}$/.test(job.jobId) ? `后台作业 \`${job.jobId}\`` : '后台作业';
+                    const content = job.settled
+                        ? `${label}：作业已结束，未找到汇报。`
+                        : `${label}：服务已重启，作业结果未确认。`;
+                    const timestamp = Date.now();
+                    const message = this.sessionManager.addMessage('main', {
+                        id, role: 'assistant', source: 'autonomous_job_reply', content, status: 'done', timestamp, completedAt: timestamp,
+                    });
+                    this.sessionManager.persistDurableMessage('main', id);
+                    known.add(id);
+                    this.broadcastRecentMessage('main', id);
+                    this.pushCompletedChatReply('main', message);
+                }
+            }
+        }
+        // Never backfill pre-feature history. Advance only after every new status is durable.
+        this.writeBackgroundCheckpoint(before, false);
+        this.backgroundRecoveryReady = true;
     }
 
     private pushCompletedChatReply(sessionId: string, message: AssistantMessage | undefined): void {
@@ -1538,6 +1595,10 @@ export class LvtianServer {
             this.preparingUpgrade = false;
             if (!ready) this.nativeTasks?.releaseUpgradeHold?.();
         }
+        if (this.backgroundRecoveryReady) {
+            try { this.writeBackgroundCheckpoint(Date.now(), true); }
+            catch { console.warn('[Server] Could not mark the background recovery checkpoint as clean'); }
+        }
         this.broadcastAll({
             type: 'service_upgrading',
             estimatedSeconds: options?.estimatedSeconds ?? 5,
@@ -1550,6 +1611,7 @@ export class LvtianServer {
     }
 
     public async start(): Promise<void> {
+        const backgroundRecoveryBefore = Date.now();
         await new Promise<void>((resolve, reject) => {
             this.httpServer.once('error', reject);
             this.httpServer.listen(this.config.port, this.config.host, () => {
@@ -1558,6 +1620,9 @@ export class LvtianServer {
             });
         });
         const main = this.sessionManager.getOrCreateSession('main');
+        this.reconcileBackgroundReports(backgroundRecoveryBefore).catch(() => {
+            console.warn('[Server] Could not reconcile background jobs; saved checkpoint retained');
+        });
         if (main.messages.some(m => m.status === 'queued')) this.scheduleProcessQueue('main');
         if (this.weixin) {
             try {

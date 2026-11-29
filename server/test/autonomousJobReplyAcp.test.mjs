@@ -12,8 +12,8 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 
-async function startRuntime(t, holdReply = false) {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-autonomous-reply-acp-'));
+async function startRuntime(t, holdReply = false, reuseRoot) {
+    const root = reuseRoot ?? await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-autonomous-reply-acp-'));
     const dshHome = path.join(root, '.dsh');
     const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
     const synthetic = path.join(root, 'synthetic.patch.yml');
@@ -35,11 +35,12 @@ async function startRuntime(t, holdReply = false) {
         dshProfileDir, privateEnvironment: {
             DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_JOB_RELEASE: releaseFile,
             ...(holdReply ? { LVTIAN_TEST_REPLY_RELEASE: releaseReply } : {}),
+            ...(reuseRoot ? { LVTIAN_TEST_JOB_TRACE: path.join(root, 'native-trace') } : {}),
         },
         additionalPatches: [synthetic, await prepareAutonomousJobReplyOverlay(dataDir)], autonomousJobReplies: true,
     });
     const server = new LvtianServer(config, sessions, memory, engine);
-    t.after(async () => {
+    if (!reuseRoot) t.after(async () => {
         if (holdReply) await fs.writeFile(releaseReply, 'finish');
         if (server.httpServer.listening) await server.stop();
         await fs.rm(root, { recursive: true, force: true });
@@ -60,6 +61,69 @@ async function startRuntime(t, holdReply = false) {
 
 function persistedReports(dataDir) {
     return new SessionManager(dataDir).getOrCreateSession('main').messages.filter(message => message.source === 'autonomous_job_reply');
+}
+
+async function until(read, description, timeout = 9000) {
+    const deadline = Date.now() + timeout;
+    while (Date.now() < deadline) {
+        const result = await read();
+        if (result) return result;
+        await delay(25);
+    }
+    assert.fail(description);
+}
+
+for (const scenario of ['registered', 'settled', 'delivered']) {
+    test(`abrupt ACP restart reconciles ${scenario} native work without reopening the session`, { timeout: 30_000 }, async t => {
+        const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-job-recovery-'));
+        let current;
+        t.after(async () => {
+            if (current?.server.httpServer.listening) await current.server.stop();
+            await fs.rm(root, { recursive: true, force: true });
+        });
+        const first = current = await startRuntime(t, scenario === 'settled', root);
+        const pathFor = suffix => path.join(root, `native-trace.${suffix}`);
+        const checkpointFile = path.join(first.dataDir, 'background-recovery.json');
+        const firstCheckpoint = await fs.readFile(checkpointFile, 'utf8');
+        const exists = file => fs.stat(file).then(() => true, () => false);
+        await first.expectNormalTurn('recovery-test', '启动测试后台作业');
+        await until(() => exists(pathFor('registered')), 'registration never reached durable DSH history');
+        if (scenario !== 'registered') {
+            await fs.writeFile(first.releaseFile, 'finish the job');
+            await until(() => exists(pathFor('settled')), 'settlement never reached durable DSH history');
+        }
+        if (scenario === 'settled') {
+            await until(() => exists(`${first.releaseReply}.started`), 'synthetic reply did not begin');
+            assert.deepEqual(persistedReports(first.dataDir), []);
+        }
+        if (scenario === 'delivered') {
+            await until(() => exists(pathFor('turn-2')), 'autonomous turn did not finish durably');
+            await until(() => persistedReports(first.dataDir).length === 1, 'normal reply was not delivered');
+        }
+        const pid = Number(await fs.readFile(pathFor('pid'), 'utf8'));
+        assert.ok(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid && first.engine.connection);
+        const connectionClosed = first.engine.connection.closed;
+        process.kill(pid, 'SIGKILL');
+        await connectionClosed;
+        await first.server.stop();
+
+        const openAndCheck = async () => {
+            current = await startRuntime(t, false, root);
+            await until(async () => (await fs.readFile(checkpointFile, 'utf8')) !== firstCheckpoint, 'recovery did not checkpoint');
+            assert.equal(current.engine.engineSessionIndex.size, 0, 'cold inspection must not resume a session');
+            const reports = persistedReports(first.dataDir);
+            assert.equal(reports.length, 1);
+            if (scenario === 'registered') assert.match(reports[0].content, /服务已重启，作业结果未确认/);
+            if (scenario === 'settled') assert.match(reports[0].content, /作业已结束，未找到汇报/);
+            if (scenario === 'delivered') assert.equal(reports[0].content, '后台结果：已完成');
+            return reports[0].id;
+        };
+        const id = await openAndCheck();
+        await current.server.stop();
+        // Crash before advancing the recovery checkpoint: a repeated inspection must not duplicate messages.
+        await fs.writeFile(checkpointFile, firstCheckpoint);
+        assert.equal(await openAndCheck(), id);
+    });
 }
 
 test('real ACP job leaves chat available and publishes one persistent reply after settlement', { timeout: 20_000 }, async t => {
