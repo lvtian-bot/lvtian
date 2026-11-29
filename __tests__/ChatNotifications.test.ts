@@ -208,6 +208,46 @@ it('lets the system own all completed replies while foreground notifications can
     expect(open).toHaveBeenCalledWith({ messageId: regular.id, serverIdentity: identity });
 });
 
+it.each([
+    ['en', 'Background job `job-123`: The job ended, but no report was found.'],
+    ['zh', '后台作业 `job-123`：作业已结束，未找到汇报。'],
+])('formats recovery previews in %s for both local notification paths', async (language, expected) => {
+    const previousLanguage = i18n.language;
+    try {
+        await i18n.changeLanguage(language);
+        stop = startChatNotifications(() => false, jest.fn());
+        const message: AssistantMessage = {
+            ...reply('local-recovery'),
+            content: '后台作业 `job-123`：作业已结束，未找到汇报。',
+            backgroundRecovery: { state: 'settled_without_report', jobId: 'job-123' },
+        };
+        await notifyChatReplies([message]);
+
+        const identity = chatServerIdentity('https://server.test', 'test-' + testAccount);
+        const routeId = 'ef'.repeat(16);
+        await AsyncStorage.setItem('lvtian-task-notification-route:' + routeId, identity);
+        await setSystemNotificationEnrollment(identity, '2');
+        const systemReply = { ...message, id: 'system-recovery' };
+        useAssistantStore.setState({ messages: [systemReply] });
+        const handler = mockSetHandler.mock.calls[0][0];
+        await expect(handler.handleNotification({
+            date: Date.now(),
+            request: {
+                identifier: 'system-recovery',
+                trigger: null,
+                content: {
+                    body: i18n.t('chatNotifications.newMessage'),
+                    data: { type: 'lvtian_system_chat_reply', messageId: systemReply.id, routeId },
+                },
+            },
+        })).resolves.toMatchObject({ shouldShowBanner: false });
+        expect(mockSchedule.mock.calls.map(([request]) => request.content.body)).toEqual([expected, expected]);
+        expect(useAssistantStore.getState().messages).toEqual([systemReply]);
+    } finally {
+        await i18n.changeLanguage(previousLanguage);
+    }
+});
+
 it('dismisses tray notifications only when the app is active on main chat', async () => {
     let viewingChat = true;
     const listeners: Array<(state: string) => void> = [];
