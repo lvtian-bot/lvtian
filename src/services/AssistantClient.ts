@@ -72,6 +72,7 @@ export class AssistantClient {
     private awaitingFullSnapshot = false;
     private backgroundSync?: Promise<boolean>;
     private olderChat?: { key: string; request: Promise<number>; deletedIds: Set<string> };
+    private skillsRequest = 0;
 
     private constructor() {
         this.setupAppStateListener();
@@ -1233,29 +1234,30 @@ export class AssistantClient {
             return [];
         }
 
+        const request = ++this.skillsRequest;
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 6000);
         try {
             const httpUrl = AssistantClient.toHttpUrl(rawUrl);
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 6000);
             const res = await fetch(`${httpUrl}/api/skills`, {
                 headers: {
                     Authorization: `Bearer ${token}`,
                 },
                 signal: controller.signal,
             });
-            clearTimeout(timeoutId);
             if (res.ok) {
                 const data = (await res.json()) as { skills?: AgentSkill[] };
                 const skills = data.skills || [];
-                // 核验当前活跃的配置是否仍与发起请求时一致，丢弃旧服务器的迟到响应
                 const currentStore = useAssistantStore.getState();
-                if (currentStore.serverUrl === rawUrl && currentStore.serverToken === token) {
+                if (request === this.skillsRequest && currentStore.serverUrl === rawUrl && currentStore.serverToken === token) {
                     currentStore.setSkills(skills);
                     return skills;
                 }
             }
         } catch (err) {
             console.warn('[AssistantClient] 获取技能列表失败:', err);
+        } finally {
+            clearTimeout(timeoutId);
         }
         return [];
     }

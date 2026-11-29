@@ -10,7 +10,6 @@ import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { AcpEngineManager } from '../dist/acpEngineManager.js';
 import { FileManager } from '../dist/fileManager.js';
-import { SkillManager } from '../dist/skillManager.js';
 import WebSocket from 'ws';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -67,7 +66,7 @@ test('background chat sync uses the same cursor and authenticated result as WebS
     const token = 'test-chat-sync-token';
     const server = new LvtianServer({
         port: 0, host: '127.0.0.1', token, workspace: dataDir, dataDir, assistantName: 'TestBot',
-    }, sessions, memory, engine, undefined, undefined, undefined, undefined, undefined, push);
+    }, sessions, memory, engine, undefined, undefined, undefined, undefined, push);
     await server.start();
     const address = server.httpServer.address().port;
     const endpoint = `http://127.0.0.1:${address}/api/chat`;
@@ -1718,7 +1717,7 @@ test('SessionManager deleteMessage 超过100条时完整保留删除历史，不
     fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('LvtianServer supports /api/skills, /api/session/reset, and WS reset_session', async () => {
+test('LvtianServer supports /api/session/reset and WS reset_session', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-skills-reset-'));
     const sm = new SessionManager(tmpDir);
     const mm = new MemoryManager(tmpDir);
@@ -1736,14 +1735,6 @@ test('LvtianServer supports /api/skills, /api/session/reset, and WS reset_sessio
         handoverTriggeredReason = reason;
     };
 
-    const skillsDir = path.join(tmpDir, 'skills');
-    fs.mkdirSync(path.join(skillsDir, 'mock-skill'), { recursive: true });
-    fs.writeFileSync(
-        path.join(skillsDir, 'mock-skill', 'SKILL.md'),
-        `---\nname: "mock-skill"\ndescription: "模拟技能说明"\n---\n# Mock`
-    );
-    const skillManager = new SkillManager(tmpDir, [skillsDir]);
-
     const config = {
         port: 0,
         host: '127.0.0.1',
@@ -1753,27 +1744,12 @@ test('LvtianServer supports /api/skills, /api/session/reset, and WS reset_sessio
         assistantName: 'TestBot',
     };
 
-    const server = new LvtianServer(config, sm, mm, engine, undefined, undefined, undefined, skillManager);
+    const server = new LvtianServer(config, sm, mm, engine);
     await server.start();
     const port = server.httpServer.address().port;
 
     try {
-        // 1. GET /api/skills (未授权应返回 401)
-        const unauthRes = await fetch(`http://127.0.0.1:${port}/api/skills`);
-        assert.equal(unauthRes.status, 401);
-
-        // 2. GET /api/skills (授权成功应返回技能列表)
-        const authRes = await fetch(`http://127.0.0.1:${port}/api/skills`, {
-            headers: { Authorization: `Bearer ${config.token}` },
-        });
-        assert.equal(authRes.status, 200);
-        const data = await authRes.json();
-        assert.ok(Array.isArray(data.skills));
-        assert.equal(data.skills.length, 1);
-        assert.equal(data.skills[0].name, 'mock-skill');
-        assert.equal(data.skills[0].description, '模拟技能说明');
-
-        // 3. POST /api/session/reset
+        // POST /api/session/reset
         const resetRes = await fetch(`http://127.0.0.1:${port}/api/session/reset`, {
             method: 'POST',
             headers: {
@@ -1788,7 +1764,7 @@ test('LvtianServer supports /api/skills, /api/session/reset, and WS reset_sessio
         assert.equal(handoverSessionId, 'main');
         assert.equal(handoverTriggeredReason, 'manual_new_session');
 
-        // 3.1 畸形 JSON 请求被拒绝（400），且不触发交接
+        // 畸形 JSON 请求被拒绝（400），且不触发交接
         handoverTriggeredReason = null;
         handoverSessionId = null;
         const badJsonRes = await fetch(`http://127.0.0.1:${port}/api/session/reset`, {
@@ -1802,7 +1778,7 @@ test('LvtianServer supports /api/skills, /api/session/reset, and WS reset_sessio
         assert.equal(badJsonRes.status, 400);
         assert.equal(handoverTriggeredReason, null);
 
-        // 4. WebSocket reset_session
+        // WebSocket reset_session
         handoverTriggeredReason = null;
         handoverSessionId = null;
 

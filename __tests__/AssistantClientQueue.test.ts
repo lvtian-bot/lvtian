@@ -998,6 +998,25 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
         }
     });
 
+    test('斜杠菜单的技能响应不会被同一服务器的旧响应覆盖', async () => {
+        useAssistantStore.setState({ serverUrl: 'https://server.example.com', serverToken: 'token', skills: [] });
+        let resolveEarlier!: (response: Response) => void;
+        const earlier = new Promise<Response>(resolve => { resolveEarlier = resolve; });
+        const currentSkills = [{ name: 'current-skill', description: '当前工作区技能' }];
+        const fetchSpy = jest.spyOn(global, 'fetch')
+            .mockReturnValueOnce(earlier)
+            .mockResolvedValueOnce({ ok: true, json: async () => ({ skills: currentSkills }) } as Response);
+        try {
+            const earlierRequest = client.fetchSkills();
+            await expect(client.fetchSkills()).resolves.toEqual(currentSkills);
+            resolveEarlier({ ok: true, json: async () => ({ skills: [{ name: 'old-skill', description: '旧目录技能' }] }) } as Response);
+            await expect(earlierRequest).resolves.toEqual([]);
+            expect(useAssistantStore.getState().skills).toEqual(currentSkills);
+        } finally {
+            fetchSpy.mockRestore();
+        }
+    });
+
     test('resetSession 在 WS 已连接时仅通过 WS 等待回执，超时不发起二次 HTTP 请求', async () => {
         jest.useFakeTimers();
         const sendRawSpy = jest.spyOn(client as unknown as { sendRaw: (msg: unknown) => boolean }, 'sendRaw').mockReturnValue(true);

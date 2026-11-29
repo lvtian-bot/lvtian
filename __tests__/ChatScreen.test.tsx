@@ -710,10 +710,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
     });
 
     it('点击技能卡片自动补全命令名称及空格', async () => {
+        const fetchSkills = jest.spyOn(AssistantClient.getInstance(), 'fetchSkills').mockImplementation(async () => {
+            const skills = [{ name: 'vps-ops', description: 'VPS 运维规程' }];
+            useAssistantStore.getState().setSkills(skills);
+            return skills;
+        });
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({
-                skills: [{ name: 'vps-ops', description: 'VPS 运维规程' }],
-            });
+            useAssistantStore.setState({ skills: [] });
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
 
@@ -721,8 +724,14 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const input = root.findByType(TextInput);
 
         await ReactTestRenderer.act(async () => {
+            input.props.onChangeText('/');
+        });
+        expect(fetchSkills).toHaveBeenCalledTimes(1);
+
+        await ReactTestRenderer.act(async () => {
             input.props.onChangeText('/vp');
         });
+        expect(fetchSkills).toHaveBeenCalledTimes(1);
 
         const skillMenuItem = root.findAllByType(TouchableOpacity).find((touch) => {
             return touch.findAllByType(Text).some((t) => t.props.children === '/vps-ops');
