@@ -69,8 +69,8 @@ test('real-time boundary events and reconnect snapshots produce identical rows a
     const handle = (client as unknown as { handleServerMessage: (m: ServerMessage) => void }).handleServerMessage.bind(client);
     useAssistantStore.setState({ messages: [user('u', 1)], currentSeq: 1, clearedSeq: 0,
         pendingSendQueue: [], pendingCancelQueue: [], taskState: 'processing' });
-    handle({ type: 'event_chunk', sessionId: 'main', messageId: 'a', seq: 2, timestamp: 2, replyTo: 'u', delta: 'before' });
-    handle({ type: 'message_ack', messageId: 's', seq: 3, role: 'user', content: 's', timestamp: 3, replyTo: 'u', status: 'sent' });
+    handle({ type: 'event_chunk', sessionId: 'main', messageId: 'a', seq: 2, timestamp: 2, replyTo: 'u', channel: 'weixin', delta: 'before' });
+    handle({ type: 'message_ack', messageId: 's', seq: 3, role: 'user', content: 's', timestamp: 3, replyTo: 'u', channel: 'weixin', status: 'sent' });
     handle({ type: 'event_chunk', sessionId: 'main', messageId: 'a', seq: 4, supplementBoundaries: [boundary('s', 3, 6)] });
     handle({ type: 'event_chunk', sessionId: 'main', messageId: 'a', seq: 5, delta: 'after' });
     handle({ type: 'task_status', sessionId: 'main', seq: 6, state: 'completed', completedAt: 10 });
@@ -78,6 +78,7 @@ test('real-time boundary events and reconnect snapshots produce identical rows a
     const live = visible(snapshot);
     expect(live.map(m => m.content)).toEqual(['u', 'before', 's', 'after']);
     expect(live.at(-1)?.completedAt).toBe(10);
+    expect(snapshot.filter(m => m.id !== 'u').map(m => m.channel)).toEqual(['weixin', 'weixin']);
     useAssistantStore.setState({ messages: [], currentSeq: 0 });
     handle({ type: 'sync_result', sessionId: 'main', messages: snapshot, taskState: 'completed', currentSeq: 6, replaceCache: true });
     expect(visible(useAssistantStore.getState().messages)).toEqual(live);

@@ -12,7 +12,8 @@
     "token": "node dist/index.js --show-token",
     "upgrade-notify": "node scripts/upgrade-notify.mjs",
     "test": "tsc && node --test \"test/*.test.mjs\"",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit",
+    "weixin:bind": "node dist/weixinBindCli.js"
   },
   "engines": {
     "node": ">=22.19.0"
@@ -28,6 +29,7 @@
     "@deepseek-ai/dsh-system-prompt": "0.2.2-rc.5",
     "firebase-admin": "^14.5.1",
     "i18next": "^27.2.9",
+    "qrcode-terminal": "0.12.0",
     "ws": "^8.23.0",
     "yaml": "^2.9.1"
   },

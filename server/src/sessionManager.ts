@@ -649,9 +649,12 @@ export class SessionManager {
     }
 
     /** Assign the next accepted input once, before any caller can hand it to the engine. */
-    public takeQueuedMessage(sessionId: string, replyTo?: string): AssistantMessage | undefined {
+    public takeQueuedMessage(
+        sessionId: string, replyTo?: string, canTake?: (message: AssistantMessage) => boolean,
+    ): AssistantMessage | undefined {
         const session = this.getOrCreateSession(sessionId);
-        const index = session.messages.findIndex(m => m.role === 'user' && m.status === 'queued');
+        // A turn takes the earliest eligible supplement. Deferred inputs stay in their original queue order.
+        const index = session.messages.findIndex(m => m.role === 'user' && m.status === 'queued' && (!canTake || canTake(m)));
         if (index < 0) return;
         const previous = session.messages[index];
         const message: AssistantMessage = { ...previous, status: 'sent', seq: ++session.currentSeq, replyTo };

@@ -14,6 +14,7 @@ import {
     readSystemNotification, SYSTEM_NOTIFICATION_HEADER,
 } from './chatSyncPush.js';
 import { SessionManager } from './sessionManager.js';
+import { createWeixinChat, type WeixinChat } from './weixinChat.js';
 import { MemoryManager } from './memoryManager.js';
 import { AcpEngineManager, EngineStatusPayload, type EngineFailure } from './acpEngineManager.js';
 import { FileManager, FileManagerError } from './fileManager.js';
@@ -101,6 +102,10 @@ export class LvtianServer {
 
     private pushCompletedChatReply(sessionId: string, message: AssistantMessage | undefined): void {
         if (sessionId !== 'main' || message?.role !== 'assistant' || message.status !== 'done') return;
+        if (message.channel === 'weixin') {
+            this.queueWeixinReply(message);
+            return;
+        }
         // Only legacy device registrations limit system notifications to task reports.
         const kind = message.source === 'native_task_report' ? 'task' : 'chat';
         this.chatSyncPush?.wakeDevices(message.id, message.content.trim() ? { kind, content: message.content } : undefined);
@@ -140,6 +145,7 @@ export class LvtianServer {
         googleCalendar?: GoogleCalendarConnector,
         private readonly chatSyncPush: ChatSyncPush | undefined = createChatSyncPush(config.dataDir),
         accountUsage?: AccountUsageService,
+        private weixin?: WeixinChat,
     ) {
         this.config = config;
         this.sessionManager = sessionManager;
@@ -152,6 +158,7 @@ export class LvtianServer {
         this.contextConsolidator = contextConsolidator || new ContextConsolidator(sessionManager);
         this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir: resolveDshHomeDir(config.dshProfileDir) });
         const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();
+        this.weixin ??= createWeixinChat(process.env.LVTIAN_WEIXIN_DIR, [allowedRoot, workspaceDir, config.dataDir]);
         this.googleCalendar = googleCalendar ?? new GoogleCalendarConnector(loadGoogleCalendarConfig(
             process.env.LVTIAN_GOOGLE_CALENDAR_DIR, [allowedRoot, workspaceDir, config.workspace],
         ));
@@ -968,141 +975,93 @@ export class LvtianServer {
     }
 
     private handleChat(
-        ws: AuthenticatedSocket,
+        ws: AuthenticatedSocket | undefined,
         sessionId: string,
         userMessageId: string,
         content: string,
-        attachments?: ChatAttachment[]
-    ): void {
-        // 服务端正在优雅停机升级中，拒绝受理新任务并返回可国际化的稳定错误码
-        if (this.isDraining) {
-            this.send(ws, {
-                type: 'message_ack',
-                messageId: userMessageId,
-                seq: 0,
-                status: 'error',
-                error: 'service_upgrading',
-            });
-            return;
-        }
+        attachments?: ChatAttachment[],
+        channel?: AssistantMessage['channel'],
+    ): boolean {
+        const sendReceipt = (receipt: ServerMessage) => { if (ws) this.send(ws, receipt); };
+        const reject = (error: string) => {
+            sendReceipt({ type: 'message_ack', messageId: userMessageId, seq: 0, status: 'error', error });
+            return false;
+        };
+
+        if (this.isDraining) return reject('service_upgrading');
 
         const session = this.sessionManager.getOrCreateSession(sessionId);
-
         if (session.deletedMessages?.some(m => m.id === userMessageId)) {
-            this.send(ws, { type: 'message_deleted', sessionId, messageId: userMessageId });
-            return;
+            sendReceipt({ type: 'message_deleted', sessionId, messageId: userMessageId });
+            return true;
         }
 
-        // 幂等去重保护：如果会话中已存在相同 ID 的消息，直接回执当前已有状态，避免网络重传重复追加排队项引发死循环
-        const existing = session.messages.find((m) => m.id === userMessageId);
+        const existing = session.messages.find(m => m.id === userMessageId);
         if (existing) {
-            this.send(ws, {
-                type: 'message_ack',
-                messageId: userMessageId,
-                seq: existing.seq,
-                role: 'user',
-                content: existing.content,
-                timestamp: existing.timestamp,
-                replyTo: existing.replyTo,
-                attachments: existing.attachments,
+            sendReceipt({
+                type: 'message_ack', messageId: userMessageId, seq: existing.seq, role: 'user',
+                channel: existing.channel, content: existing.content, timestamp: existing.timestamp,
+                replyTo: existing.replyTo, attachments: existing.attachments, error: existing.errorMessage,
                 status: existing.status === 'queued' ? 'queued' : existing.status === 'error' ? 'error' : 'sent',
-                error: existing.errorMessage,
             });
-            return;
-        }
-
-        // 如果当前已有任务在执行或队列中已有等待处理的消息，将该消息存入排队队列（status: 'queued'），并向客户端确认排队
-        const hasQueued = session.messages.some((m) => m.role === 'user' && m.status === 'queued');
-        if (this.acpEngine.isRunning(sessionId) || hasQueued) {
-            let userMsg;
-            try {
-                userMsg = this.sessionManager.addMessage(sessionId, {
-                    id: userMessageId,
-                    role: 'user',
-                    content,
-                    timestamp: Date.now(),
-                    status: 'queued',
-                    attachments,
-                });
-            } catch (addErr) {
-                const errStr = addErr instanceof Error ? addErr.message : String(addErr);
-                console.error(`[Server] 保存排队消息失败:`, addErr);
-                this.send(ws, {
-                    type: 'message_ack',
-                    messageId: userMessageId,
-                    seq: 0,
-                    status: 'error',
-                    error: errStr,
-                });
-                return;
+            // On iLink redelivery the previous attempt may have failed only at the disk barrier.
+            if (channel === 'weixin') {
+                this.sessionManager.persistDurableMessage(sessionId, userMessageId);
+                if (existing.status === 'queued') this.scheduleProcessQueue(sessionId);
             }
-
-            // 广播排队受理确认，多端时间线与视图同步为排队中
-            this.broadcastSession(sessionId, {
-                type: 'message_ack',
-                messageId: userMessageId,
-                seq: userMsg.seq,
-                role: 'user',
-                content,
-                timestamp: userMsg.timestamp,
-                attachments,
-                status: 'queued',
-            });
-            return;
+            return true;
         }
 
-        // 1. 存入用户消息 (包裹磁盘写入异常保护)
-        let userMsg;
+        // iLink acknowledges a batch with its next cursor. Persist recoverable input before it can advance.
+        const queued = channel === 'weixin' || this.acpEngine.isRunning(sessionId)
+            || session.messages.some(m => m.role === 'user' && m.status === 'queued');
+        let userMsg: AssistantMessage;
         try {
             userMsg = this.sessionManager.addMessage(sessionId, {
-                id: userMessageId,
-                role: 'user',
-                content,
-                timestamp: Date.now(),
-                status: 'sent',
-                attachments,
+                id: userMessageId, role: 'user', ...(channel ? { channel } : {}), content, timestamp: Date.now(),
+                status: queued ? 'queued' : 'sent', attachments,
             });
-        } catch (addErr) {
-            const errStr = addErr instanceof Error ? addErr.message : String(addErr);
-            console.error(`[Server] 保存消息失败:`, addErr);
-            this.send(ws, {
-                type: 'message_ack',
-                messageId: userMessageId,
-                seq: 0,
-                status: 'error',
-                error: errStr,
-            });
-            return;
+        } catch (error) {
+            console.error('[Server] 保存消息失败:', error);
+            return reject(error instanceof Error ? error.message : String(error));
         }
 
-        // 2. 向该会话所有活跃连接广播用户消息受理确认
         this.broadcastSession(sessionId, {
-            type: 'message_ack',
-            messageId: userMessageId,
-            seq: userMsg.seq,
-            role: 'user',
-            content,
-            timestamp: userMsg.timestamp,
-            attachments,
-            status: 'sent',
+            type: 'message_ack', messageId: userMsg.id, seq: userMsg.seq, role: 'user',
+            channel, content, timestamp: userMsg.timestamp, attachments, status: queued ? 'queued' : 'sent',
         });
 
-        // 3. 执行助理任务
-        this.executeAssistantPrompt(sessionId, content, attachments, userMsg.id);
+        if (channel === 'weixin') {
+            this.sessionManager.persistDurableMessage(sessionId, userMsg.id);
+            this.scheduleProcessQueue(sessionId);
+        } else if (!queued) {
+            this.executeAssistantPrompt(sessionId, content, attachments, userMsg.id);
+        }
+        return true;
+    }
+
+    private queueWeixinReply(message: AssistantMessage): void {
+        try {
+            this.weixin?.queueReply(message, id => this.sessionManager.persistDurableMessage('main', id));
+        } catch {
+            console.warn('[WeChat] Could not queue reply; reply retained in App');
+        }
     }
 
     private executeAssistantPrompt(
         sessionId: string,
         content: string,
         attachments?: ChatAttachment[],
-        replyTo?: string
+        replyTo?: string,
+        channel?: AssistantMessage['channel'],
     ): void {
-        const assistantMessageId = `asst-${Date.now()}`;
+        const assistantMessageId = `asst-${randomUUID()}`;
         let asstMsg;
         try {
             asstMsg = this.sessionManager.addMessage(sessionId, {
                 id: assistantMessageId,
                 role: 'assistant',
+                ...(channel ? { channel } : {}),
                 replyTo,
                 content: '',
                 timestamp: Date.now(),
@@ -1130,6 +1089,7 @@ export class LvtianServer {
             sessionId,
             messageId: assistantMessageId,
             delta: '',
+            channel,
             replyTo,
             status: 'thinking',
             timestamp: asstMsg.timestamp,
@@ -1158,7 +1118,10 @@ export class LvtianServer {
             onWorkRecordReply: titleInput ? excerpt => { titleInput.reply = excerpt; } : undefined,
             takeSupplement: () => {
                 if (!replyTo || this.isDraining) return;
-                const next = this.sessionManager.takeQueuedMessage(sessionId, replyTo);
+                if (channel === 'weixin' && !this.weixin?.owns(replyTo)) return;
+                const next = this.sessionManager.takeQueuedMessage(sessionId, replyTo, candidate =>
+                    candidate.channel !== 'weixin' || (channel === 'weixin' && this.weixin?.owns(candidate.id) === true),
+                );
                 if (!next) return;
                 if (titleInput && next.content.trim()) {
                     const supplementLimit = WORK_REQUEST_LIMIT / 2 - 2;
@@ -1167,7 +1130,7 @@ export class LvtianServer {
                 }
                 this.broadcastSession(sessionId, { type: 'message_ack', messageId: next.id,
                     seq: next.seq, role: 'user', status: 'sent', content: next.content, timestamp: next.timestamp,
-                    replyTo });
+                    channel: next.channel, replyTo });
                 // Capture exactly the prose already delivered when the engine takes this input.
                 // A tool boundary is not a reliable boundary for the subsequent answer.
                 const updated = this.sessionManager.updateMessage(sessionId, assistantMessageId, message => {
@@ -1343,13 +1306,14 @@ export class LvtianServer {
             messageId: nextQueued.id,
             seq: nextQueued.seq,
             role: 'user',
+            channel: nextQueued.channel,
             content: nextQueued.content,
             attachments: nextQueued.attachments,
             status: 'sent',
         });
 
         // 3. 启动助理执行
-        this.executeAssistantPrompt(sessionId, nextQueued.content, nextQueued.attachments, nextQueued.id);
+        this.executeAssistantPrompt(sessionId, nextQueued.content, nextQueued.attachments, nextQueued.id, nextQueued.channel);
     }
 
     /** Preserve results that arrived after the handoff summary was prepared. */
@@ -1621,7 +1585,20 @@ export class LvtianServer {
                 resolve();
             });
         });
-        if (this.sessionManager.getOrCreateSession('main').messages.some(m => m.status === 'queued')) this.scheduleProcessQueue('main');
+        const main = this.sessionManager.getOrCreateSession('main');
+        if (main.messages.some(m => m.status === 'queued')) this.scheduleProcessQueue('main');
+        if (this.weixin) {
+            try {
+                this.weixin.start(
+                    (id, text) => this.handleChat(undefined, 'main', id, text, undefined, 'weixin'),
+                    main.messages, id => this.sessionManager.persistDurableMessage('main', id),
+                );
+            } catch {
+                console.warn('[WeChat] Disabled: could not read delivery state');
+                await this.weixin.stop();
+                this.weixin = undefined;
+            }
+        }
         // Saved rules must resume even when no App or browser ever connects.
         // Keep main chat available if the optional native host is temporarily unavailable.
         if (this.nativeTasks) {
@@ -1645,9 +1622,10 @@ export class LvtianServer {
         // 优雅关停 ACP 引擎：停止全部受理中任务、关闭引擎连接并回收子进程，防止僵尸进程常驻
         this.isDraining = true;
         const reportingStopped = this.taskReporting?.stop();
+        const weixinStopped = this.weixin?.stop();
         try { await this.acpEngine.stopAll(); }
         finally {
-            await reportingStopped;
+            await Promise.all([reportingStopped, weixinStopped]);
             await this.nativeTasks?.stop();
         }
 
