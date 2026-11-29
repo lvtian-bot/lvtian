@@ -429,6 +429,7 @@ export class AcpEngineManager {
     private engineStarting: Promise<void> | null = null;
     private engineDead = false;
     private executionGeneration = 0;
+    private forcedReclaims = 0;
 
     /** 已受理（含引擎启动、建会话窗口）的会话 → 对应助理消息 ID：execute 入口同步登记，用于并发去重与停止时消息终态化 */
     private activeSessions: Map<string, string> = new Map();
@@ -737,13 +738,13 @@ export class AcpEngineManager {
     public async waitForSafeReclaim(timeoutMs: number): Promise<boolean> {
         const deadline = performance.now() + timeoutMs;
         while (performance.now() < deadline) {
-            if (!this.hasActiveTasks() && !this.engineStarting && this.handoffInProgressSessions.size === 0) {
+            if (!this.hasActiveTasks() && !this.engineStarting && this.forcedReclaims === 0 && this.handoffInProgressSessions.size === 0) {
                 const connection = this.connection;
                 if (!connection || !this.autonomousJobReplies) return true;
                 const generation = this.executionGeneration;
                 const ready = await connection.probeBackgroundDrain?.(Math.min(500, deadline - performance.now()));
                 if (connection !== this.connection) return false;
-                if (ready && generation === this.executionGeneration && !this.hasActiveTasks()
+                if (ready && generation === this.executionGeneration && !this.hasActiveTasks() && this.forcedReclaims === 0
                     && this.handoffInProgressSessions.size === 0 && performance.now() < deadline) return true;
             }
             const remaining = deadline - performance.now();
@@ -913,9 +914,9 @@ export class AcpEngineManager {
         this.taskWatchdogTimers.set(sessionId, timer);
     }
 
-    private retainMainAfterUncleanDisconnect(): void {
+    private recoveryMainBinding(): string | undefined {
         const main = this.sessionManager.getDshSessionId('main');
-        if (main && this.engineSessionIndex.get(main) === 'main') this.onUncleanMainDisconnect?.(main);
+        return main && this.engineSessionIndex.get(main) === 'main' ? main : undefined;
     }
 
     /** 强制回收引擎连接：若有在途启动中的引擎先等待就位，同步置空连接并清理映射再异步关闭，防止下一个请求抢在清理前复用已关闭的死连接 */
@@ -925,15 +926,25 @@ export class AcpEngineManager {
         }
         if (expected && this.activeSessions.get(expected.sessionId) !== expected.assistantMessageId) return;
         const conn = this.connection;
-        // A stop watchdog can reclaim a shared connection without waiting for main's background reports.
-        if (expected && conn) this.retainMainAfterUncleanDisconnect();
+        // The watchdog is not a safe drain. Keep the exact old binding until the close finishes.
+        const forced = Boolean(expected && conn);
+        const main = forced ? this.recoveryMainBinding() : undefined;
+        if (forced) this.forcedReclaims++;
+        if (main) this.onUncleanMainDisconnect?.(main);
         this.connection = null;
         this.mainSessionModel = undefined;
         this.engineSessionIndex.clear();
         if (conn) {
-            await conn.close().catch((err: unknown) => {
+            try { await conn.close(); }
+            catch (err) {
                 console.warn(`[AcpEngine] 强制回收连接失败: ${err instanceof Error ? err.message : String(err)}`);
-            });
+            } finally {
+                if (forced) {
+                    // Native settlement can still be written between transport close and child exit.
+                    if (main) this.onUncleanMainDisconnect?.(main);
+                    this.forcedReclaims--;
+                }
+            }
         }
     }
 
@@ -1314,7 +1325,8 @@ export class AcpEngineManager {
                 this.connection = null;
                 this.mainSessionModel = undefined;
                 this.engineDead = true;
-                this.retainMainAfterUncleanDisconnect();
+                const main = this.recoveryMainBinding();
+                if (main) this.onUncleanMainDisconnect?.(main);
                 this.engineSessionIndex.clear();
                 for (const sessionId of [...this.runtimes.keys()]) {
                     this.rejectPendingPermission(sessionId, '引擎进程已退出');

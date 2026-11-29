@@ -102,10 +102,24 @@ for (const scenario of ['registered', 'settled', 'delivered', 'forced-reclaim'])
         }
         if (scenario === 'forced-reclaim') {
             const assistantMessageId = 'unresponsive-turn';
+            const connection = first.engine.connection;
+            const close = connection.close;
+            const releaseClose = Promise.withResolvers();
+            connection.close = async () => { await releaseClose.promise; await close(); };
             first.engine.activeSessions.set('main', assistantMessageId);
-            await first.engine.reclaimConnection({ sessionId: 'main', assistantMessageId });
-            first.engine.activeSessions.delete('main');
-            assert.equal(first.engine.connection, null);
+            const shuttingDown = first.engine.reclaimConnection({ sessionId: 'main', assistantMessageId });
+            try {
+                first.engine.activeSessions.delete('main');
+                assert.equal(first.engine.connection, null);
+                const preliminary = JSON.parse(await fs.readFile(checkpointFile, 'utf8')).pending[0];
+                await until(() => Date.now() > preliminary.before, 'test clock did not move past the initial snapshot');
+                await fs.writeFile(first.releaseFile, 'finish after the reclaim starts');
+                await until(() => exists(pathFor('settled')), 'late settlement never reached durable DSH history');
+                assert.equal(await first.server.gracefulDrainAndStop({ timeoutMs: 150 }), false);
+            } finally {
+                releaseClose.resolve();
+                await shuttingDown;
+            }
         } else {
             const pid = Number(await fs.readFile(pathFor('pid'), 'utf8'));
             assert.ok(Number.isSafeInteger(pid) && pid > 1 && pid !== process.pid && first.engine.connection);
@@ -133,7 +147,7 @@ for (const scenario of ['registered', 'settled', 'delivered', 'forced-reclaim'])
             if (scenario === 'registered') assert.match(reports[0].content, /服务已重启，作业结果未确认/);
             if (scenario === 'settled') assert.match(reports[0].content, /作业已结束，未找到汇报/);
             if (scenario === 'delivered') assert.equal(reports[0].content, '后台结果：已完成');
-            if (scenario === 'forced-reclaim') assert.ok(reports[0].backgroundRecovery);
+            if (scenario === 'forced-reclaim') assert.equal(reports[0].backgroundRecovery?.state, 'settled_without_report');
             return reports[0].id;
         };
         const id = await openAndCheck();
