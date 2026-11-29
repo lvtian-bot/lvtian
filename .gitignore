@@ -88,3 +88,4 @@ yarn-error.log
 
 .expo/
 *.apk
+/.codex-attachments/
