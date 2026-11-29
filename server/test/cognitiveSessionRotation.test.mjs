@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as acp from '@agentclientprotocol/sdk';
 import { SessionManager } from '../dist/sessionManager.js';
-import { ContextConsolidator, resolveProviderConfig } from '../dist/contextConsolidator.js';
+import { ContextConsolidator } from '../dist/contextConsolidator.js';
 import { AcpEngineManager } from '../dist/acpEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 
@@ -223,10 +223,10 @@ test('SessionManager pending_background.txt 原子读写与重启持久化', () 
 });
 
 // ------------------------------------------------------------------
-// ContextConsolidator 直发模型提炼服务测试
+// ContextConsolidator 提炼服务测试
 // ------------------------------------------------------------------
 
-test('ContextConsolidator 直发模型 API（自发自解、不走 DSH、原子写入提要）', async () => {
+test('ContextConsolidator 将模板和对话交给模型服务并原子写入提要', async () => {
     const tmpDir = createTempDir('lvtian-consolidation-test-');
     try {
         const sm = new SessionManager(tmpDir);
@@ -240,37 +240,19 @@ test('ContextConsolidator 直发模型 API（自发自解、不走 DSH、原子�
         sm.addMessage('main', {
             id: 'a-1',
             role: 'assistant',
-            content: '好的，核心共识已确立，下一步实施服务端直发模型提炼。',
+            content: '好的，核心共识已确立，下一步实施背景提炼。',
             timestamp: Date.now() + 1,
             status: 'done',
         });
 
         let capturedRequest = null;
-        const mockFetch = async (url, init) => {
-            capturedRequest = { url, body: JSON.parse(init.body), headers: init.headers };
-            return {
-                ok: true,
-                status: 200,
-                json: async () => ({
-                    choices: [
-                        {
-                            message: {
-                                content: `### 1. 核心共识与最终盘面
-- 确立 3 小时空闲加 20% 容量双重门禁。
-
-### 2. 悬置事项与下一步
-- 下一步实施服务端直调 API 预生成背景提要。`,
-                            },
-                        },
-                    ],
-                }),
-            };
-        };
-
         const consolidator = new ContextConsolidator(sm, {
-            apiKey: 'test-key-123',
-            baseUrl: 'https://api.deepseek.com',
-            fetchFn: mockFetch,
+            prepareModel: async () => ({
+                summarize: async (system, content) => {
+                    capturedRequest = { system, content };
+                    return '### 1. 核心共识与最终盘面\n- 确立 3 小时空闲加 20% 容量双重门禁。';
+                },
+            }),
         });
 
         const result = await consolidator.consolidate('main');
@@ -279,34 +261,28 @@ test('ContextConsolidator 直发模型 API（自发自解、不走 DSH、原子�
         assert.ok(sm.hasPendingBackground('main'));
         assert.strictEqual(sm.getPendingBackground('main'), result);
 
-        // 验证请求格式符合标准 OpenAI/DeepSeek 兼容接口
-        assert.strictEqual(capturedRequest.url, 'https://api.deepseek.com/v1/chat/completions');
-        assert.strictEqual(capturedRequest.headers.Authorization, 'Bearer test-key-123');
-        assert.strictEqual(capturedRequest.body.model, 'deepseek-flash');
-        assert.ok(capturedRequest.body.messages[1].content.includes('3 小时空闲加 20%'));
+        assert.ok(capturedRequest.system.includes('心智接力备忘录'));
+        assert.ok(capturedRequest.content.includes('3 小时空闲加 20%'));
     } finally {
         cleanupTempDir(tmpDir);
     }
 });
 
-test('ContextConsolidator 容错性：API 错误或无 API Key 时静默记录、不崩溃', async () => {
+test('ContextConsolidator 容错性：模型调用失败或服务不可用时保持容错', async () => {
     const tmpDir = createTempDir('lvtian-consolidation-fail-');
     try {
         const sm = new SessionManager(tmpDir);
         sm.addMessage('main', { id: 'u-1', role: 'user', content: 'test', timestamp: Date.now(), status: 'sent' });
 
-        // 无 API Key 场景
-        const noKeyConsolidator = new ContextConsolidator(sm, { apiKey: '', fetchFn: async () => {} });
-        const resNoKey = await noKeyConsolidator.consolidate('main');
-        assert.strictEqual(resNoKey, null);
+        const unavailableConsolidator = new ContextConsolidator(sm);
+        assert.strictEqual(await unavailableConsolidator.consolidate('main'), null);
         assert.strictEqual(sm.hasPendingBackground('main'), false);
 
         // 网络超时/异常场景
         const failingConsolidator = new ContextConsolidator(sm, {
-            apiKey: 'key',
-            fetchFn: async () => {
-                throw new Error('Network timeout');
-            },
+            prepareModel: async () => ({
+                summarize: async () => { throw new Error('model timeout'); },
+            }),
         });
         const resFail = await failingConsolidator.consolidate('main');
         assert.strictEqual(resFail, null);
@@ -336,19 +312,10 @@ test('ContextConsolidator scanAllSessions 扫描多个会话并仅提炼符合�
         sm.setUsage('s3', 30000, 100000);
         sm.setPendingBackground('s3', '已有提要');
 
-        const mockFetch = async () => ({
-            ok: true,
-            status: 200,
-            json: async () => ({
-                choices: [{ message: { content: '新提要' } }],
-            }),
-        });
-
         const consolidator = new ContextConsolidator(sm, {
-            apiKey: 'key',
             idleTimeoutMs: 100,
             minCapacityRatio: 0.2,
-            fetchFn: mockFetch,
+            prepareModel: async () => ({ summarize: async () => '新提要' }),
         });
 
         const consolidated = await consolidator.scanAllSessions();
@@ -535,41 +502,6 @@ test('AcpEngineManager 消费 usage_update 并按双重门禁在唤醒时切新�
     }
 });
 
-test('resolveProviderConfig 成组绑定提供方：OPENAI 凭据与 DeepSeek 严格隔离', () => {
-    const prevEnv = { ...process.env };
-    try {
-        // 场景 1: 仅配置 OPENAI_API_KEY，严禁向 DeepSeek 地址错位发送
-        delete process.env.DEEPSEEK_API_KEY;
-        delete process.env.DEEPSEEK_BASE_URL;
-        delete process.env.DEEPSEEK_MODEL;
-        process.env.OPENAI_API_KEY = 'sk-openai-secret';
-
-        const openAiConfig = resolveProviderConfig();
-        assert.ok(openAiConfig);
-        assert.strictEqual(openAiConfig.apiKey, 'sk-openai-secret');
-        assert.strictEqual(openAiConfig.baseUrl, 'https://api.openai.com');
-        assert.strictEqual(openAiConfig.model, 'gpt-4o-mini');
-
-        // 场景 2: 配置 DEEPSEEK_API_KEY，成组解析 DeepSeek 地址与模型
-        process.env.DEEPSEEK_API_KEY = 'sk-deepseek-secret';
-        const deepseekConfig = resolveProviderConfig();
-        assert.ok(deepseekConfig);
-        assert.strictEqual(deepseekConfig.apiKey, 'sk-deepseek-secret');
-        assert.strictEqual(deepseekConfig.baseUrl, 'https://api.deepseek.com');
-        assert.strictEqual(deepseekConfig.model, 'deepseek-flash');
-
-        // 场景 3: 显式传入 apiKey 且带有 openai/gpt 特征时正确归属
-        const customOpenAi = resolveProviderConfig({
-            apiKey: 'sk-custom',
-            model: 'gpt-4o',
-        });
-        assert.strictEqual(customOpenAi?.baseUrl, 'https://api.openai.com');
-        assert.strictEqual(customOpenAi?.model, 'gpt-4o');
-    } finally {
-        process.env = prevEnv;
-    }
-});
-
 test('ContextConsolidator 在提炼等待期间发生新交互或轮换时丢弃过时结果，杜绝污染温热期新会话', async () => {
     const tmpDir = createTempDir('lvtian-consolidation-race-');
     try {
@@ -577,35 +509,29 @@ test('ContextConsolidator 在提炼等待期间发生新交互或轮换时丢弃
         sm.addMessage('main', { id: 'u-1', role: 'user', content: '先前的交流记录', timestamp: 1000, status: 'sent' });
         sm.recordActivity('main', 1000);
 
-        let resolveFetch;
-        const fetchGate = new Promise((resolve) => { resolveFetch = resolve; });
-
-        const mockFetch = async () => {
-            await fetchGate;
-            return {
-                ok: true,
-                status: 200,
-                json: async () => ({
-                    choices: [{ message: { content: '过时的旧对话提炼备忘录' } }],
-                }),
-            };
-        };
-
+        let releaseModel;
+        let markStarted;
+        const started = new Promise(resolve => { markStarted = resolve; });
+        const modelGate = new Promise(resolve => { releaseModel = resolve; });
         const consolidator = new ContextConsolidator(sm, {
-            apiKey: 'test-key',
-            fetchFn: mockFetch,
+            prepareModel: async () => ({
+                summarize: async () => {
+                    markStarted();
+                    await modelGate;
+                    return '过时的旧对话提炼备忘录';
+                },
+            }),
         });
 
-        // 启动异步提炼（在 mockFetch 处挂起等待）
         const consolidationPromise = consolidator.consolidate('main');
 
         // 在网络请求等待期间，用户发送了新消息并刷新了真实活跃时间
-        await delay(10);
+        await started;
         sm.addMessage('main', { id: 'u-2', role: 'user', content: '用户回来了并提问', timestamp: 2000, status: 'sent' });
         sm.recordActivity('main', 2000);
 
         // 此时网络请求返回
-        resolveFetch();
+        releaseModel();
         const result = await consolidationPromise;
 
         // 结果应被识别为过时并丢弃，不写入 pending_background.txt
@@ -691,13 +617,12 @@ test('提炼覆盖整段会话：最早的结论不会因为消息条数被丢�
 
         let captured = '';
         const consolidator = new ContextConsolidator(sm, {
-            apiKey: 'sk-test',
-            fetchFn: async (_url, init) => {
-                captured = JSON.parse(init.body).messages[1].content;
-                return new Response(JSON.stringify({
-                    choices: [{ message: { content: '整段会话提要' } }],
-                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-            },
+            prepareModel: async () => ({
+                summarize: async (_system, content) => {
+                    captured = content;
+                    return '整段会话提要';
+                },
+            }),
         });
 
         await consolidator.consolidate('main');
@@ -722,13 +647,12 @@ test('提炼读取服务端全部历史：轮换前的对话不会被排除', as
 
         let captured = '';
         const consolidator = new ContextConsolidator(sm, {
-            apiKey: 'sk-test',
-            fetchFn: async (_url, init) => {
-                captured = JSON.parse(init.body).messages[1].content;
-                return new Response(JSON.stringify({
-                    choices: [{ message: { content: '完整历史提要' } }],
-                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-            },
+            prepareModel: async () => ({
+                summarize: async (_system, content) => {
+                    captured = content;
+                    return '完整历史提要';
+                },
+            }),
         });
 
         await consolidator.consolidate('main');
@@ -755,16 +679,17 @@ test('超长会话分段提炼再合并：不截断、不丢中间内容', async
         sm.recordActivity('main', Date.now() - 4 * 60 * 60 * 1000);
         sm.setUsage('main', 40000, 128000);
 
+        fs.writeFileSync(path.join(tmpDir, 'summary-prompt.md'), 'summary');
         const calls = [];
         const consolidator = new ContextConsolidator(sm, {
-            apiKey: 'sk-test',
-            maxDialogueChars: 200,
-            fetchFn: async (_url, init) => {
-                calls.push(JSON.parse(init.body).messages[1].content);
-                return new Response(JSON.stringify({
-                    choices: [{ message: { content: `局部备忘 ${calls.length}` } }],
-                }), { status: 200, headers: { 'Content-Type': 'application/json' } });
-            },
+            promptPath: path.join(tmpDir, 'summary-prompt.md'),
+            prepareModel: async () => ({
+                contextWindow: 8192 + 7 + 200,
+                summarize: async (_system, content) => {
+                    calls.push(content);
+                    return `局部备忘 ${calls.length}`;
+                },
+            }),
         });
 
         const result = await consolidator.consolidate('main');
@@ -792,12 +717,7 @@ test('ContextConsolidator 排除正在执行 (processing/awaiting_approval) 的�
         sm.setTaskState('main', 'processing');
 
         const consolidator = new ContextConsolidator(sm, {
-            apiKey: 'test-key',
-            fetchFn: async () => ({
-                ok: true,
-                status: 200,
-                json: async () => ({ choices: [{ message: { content: '提要内容' } }] }),
-            }),
+            prepareModel: async () => ({ summarize: async () => '提要内容' }),
         });
 
         // isEligible 与 consolidate 直接拦截排除运行中的会话
@@ -897,10 +817,7 @@ test('ContextConsolidator 预生成提前量：早于「门禁-提前量」不�
         const consolidator = new ContextConsolidator(sm, {
             idleTimeoutMs: 10_000,
             consolidationLeadMs: 2_000,
-            apiKey: 'sk-test',
-            fetchFn: async () => new Response(JSON.stringify({
-                choices: [{ message: { content: '预生成提要内容' } }],
-            }), { status: 200, headers: { 'Content-Type': 'application/json' } }),
+            prepareModel: async () => ({ summarize: async () => '预生成提要内容' }),
         });
 
         sm.recordActivity('main', Date.now() - 7_500);

@@ -1,0 +1,217 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import http from 'node:http';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { zstdDecompressSync } from 'node:zlib';
+import { WebSocket } from 'ws';
+import yaml from 'yaml';
+import { setDshModelSelection } from '../dist/dshConfigManager.js';
+import { SessionManager } from '../dist/sessionManager.js';
+
+const flash = { provider: 'deepseek-official', model: 'deepseek-flash' };
+const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
+const token = 'local-context-summary-test';
+const summary = '接力备忘：定案绿竹，待继续核对';
+const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' } })).toString('base64url');
+const access = `fixture.${claims}.signature`;
+
+function streamResponse(response, isFlash, answer) {
+    const output = { id: 'msg_test', type: 'message', role: 'assistant',
+        content: [{ type: 'output_text', text: answer, annotations: [] }] };
+    const result = { id: 'resp_test', status: 'completed', output: [output] };
+    const events = isFlash ? [
+        { type: 'message_start', message: { usage: { input_tokens: 1 } } },
+        { type: 'content_block_start', index: 0, content_block: { type: 'text', text: answer } },
+        { type: 'content_block_stop', index: 0 },
+        { type: 'message_delta', delta: { stop_reason: 'end_turn' }, usage: { output_tokens: 1 } },
+        { type: 'message_stop' },
+    ] : [
+        { type: 'response.created', response: { id: result.id } },
+        { type: 'response.output_item.added', output_index: 0, item: { ...output, content: [] } },
+        { type: 'response.output_text.delta', output_index: 0, delta: answer },
+        { type: 'response.output_item.done', output_index: 0, item: output },
+        { type: 'response.completed', response: result },
+    ];
+    response.writeHead(200, { 'Content-Type': 'text/event-stream' });
+    response.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
+}
+
+async function until(read, failure) {
+    for (let i = 0; i < 400; i++) {
+        const value = await read();
+        if (value) return value;
+        await delay(25);
+    }
+    assert.fail(failure());
+}
+
+test('生产服务入口在预生成、切模型和手动重置时走 DSH，向下一轮交接摘要', { timeout: 45_000 }, async t => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-context-summary-'));
+    const dshHome = path.join(root, '.dsh');
+    const profile = path.join(dshHome, 'profiles', 'acp');
+    const configDir = path.join(root, '.config', 'lvtian');
+    const dataDir = path.join(root, 'data');
+    const workspace = path.join(root, 'workspace');
+    const calls = [];
+    let failSummary = false;
+    let child;
+    let socket;
+    let logs = '';
+    const models = http.createServer(async (request, response) => {
+        try {
+            const chunks = [];
+            for await (const chunk of request) chunks.push(chunk);
+            const bytes = Buffer.concat(chunks);
+            const json = JSON.parse(request.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(bytes) : bytes);
+            const isFlash = request.url === '/v1/messages';
+            const body = json.messages ?? json.input;
+            const system = JSON.stringify([json.system, json.instructions,
+                ...body.filter(message => message.role === 'system' || message.role === 'developer')]);
+            const kind = system.includes('深谙主人心意') ? 'summary'
+                : system.includes('title for a completed work record') ? 'work-title'
+                    : system.includes('title for an AI coding-assistant session') ? 'session-title' : 'chat';
+            calls.push({ isFlash, model: json.model, kind, body, tools: json.tools,
+                authenticated: isFlash ? request.headers['x-api-key'] === 'fixture-dsh-key'
+                    : request.headers.authorization === `Bearer ${access}` });
+            if (kind === 'summary' && (failSummary || (!isFlash && 'temperature' in json))) {
+                response.writeHead(400, { 'Content-Type': 'application/json' });
+                response.end(JSON.stringify({ error: { message: 'fixture rejected summary', type: 'invalid_request_error' } }));
+                return;
+            }
+            streamResponse(response, isFlash, kind === 'summary' ? summary : kind === 'chat' ? '主聊天正常回复' : '核对绿竹定案');
+        } catch {
+            response.writeHead(400).end();
+        }
+    });
+    t.after(async () => {
+        socket?.terminate();
+        if (child && child.exitCode === null && child.signalCode === null) {
+            const exited = once(child, 'exit');
+            child.kill();
+            await exited;
+        }
+        models.closeAllConnections();
+        await new Promise(resolve => models.close(resolve));
+        await rm(root, { recursive: true, force: true });
+    });
+    models.listen(0, '127.0.0.1');
+    await once(models, 'listening');
+    for (const directory of [profile, configDir, dataDir, workspace]) await mkdir(directory, { recursive: true });
+    const baseURL = `http://127.0.0.1:${models.address().port}`;
+    await writeFile(path.join(profile, 'cordis.patch.yml'), yaml.stringify([
+        { id: 'llm-deepseek', config: { baseURL } },
+        { id: 'llm-pi-ai', config: { providers: {
+            'openai-codex': { baseURL, models: [{ id: codex.model, contextWindow: 500_000, input: ['text', 'image'],
+                reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
+            }] },
+        } } },
+        { id: 'session-log-deepseek', disabled: true },
+        { id: 'session-telemetry-otel', disabled: true },
+    ]));
+    await writeFile(path.join(dshHome, '.credentials.yaml'), yaml.stringify({ version: 1,
+        refs: { DEEPSEEK_API_KEY: 'fixture-dsh-key' },
+        records: { 'llm-pi-ai/openai-codex': { kind: 'grant', payload: {
+            type: 'oauth', access, refresh: 'fixture', expires: Date.now() + 3600_000,
+        } } },
+    }), { mode: 0o600 });
+    setDshModelSelection(flash, profile);
+
+    const seed = new SessionManager(dataDir);
+    seed.addMessage('idle', { id: 'idle-history', role: 'user', content: '隔离的空闲会话', status: 'sent', timestamp: 1 });
+    seed.recordActivity('idle', Date.now() - 4 * 60 * 60 * 1000);
+    seed.setUsage('idle', 40_000, 128_000);
+    const listener = net.createServer().listen(0, '127.0.0.1');
+    await once(listener, 'listening');
+    const { port } = listener.address();
+    await new Promise(resolve => listener.close(resolve));
+    await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
+        host: '127.0.0.1', port, token, dataDir, workspace, dshProfileDir: profile,
+    }));
+
+    child = spawn(process.execPath, [fileURLToPath(new URL('../dist/index.js', import.meta.url))], {
+        cwd: workspace,
+        env: { PATH: process.env.PATH, HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'),
+            DSH_TELEMETRY_DISABLED: '1', LVTIAN_IDLE_SCAN_INTERVAL_MS: '200' },
+        stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    child.stdout.on('data', data => { logs += data; });
+    child.stderr.on('data', data => { logs += data; });
+    await until(() => logs.includes(`服务已成功启动并在端口 ${port} 监听`), () => logs);
+    const origin = `http://127.0.0.1:${port}`;
+    async function api(route, body) {
+        const response = await fetch(origin + route, {
+            ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
+            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+        });
+        assert.equal(response.status, 200, logs);
+        return response.json();
+    }
+
+    const memo = session => readFile(path.join(dataDir, 'sessions', session, 'pending_background.txt'), 'utf8')
+        .catch(error => { if (error.code !== 'ENOENT') throw error; });
+    assert.equal(await until(() => memo('idle'), () => logs), summary);
+    const [idleCall] = calls;
+    assert.equal(idleCall.kind, 'summary');
+    assert.equal(idleCall.isFlash, true);
+    assert.match(JSON.stringify(idleCall.body), /隔离的空闲会话/);
+    assert.equal(await memo('main'), undefined);
+
+    socket = new WebSocket(`ws://127.0.0.1:${port}`);
+    const packets = [];
+    socket.on('message', value => packets.push(JSON.parse(value)));
+    await once(socket, 'open');
+    const send = message => socket.send(JSON.stringify({ sessionId: 'main', ...message }));
+    send({ type: 'auth', token });
+    await until(() => packets.some(packet => packet.type === 'auth_result' && packet.success), () => logs);
+    async function chat(id, text, completed) {
+        send({ type: 'chat', messageId: id, content: text });
+        await until(() => packets.filter(packet => packet.type === 'task_status' && packet.state === 'completed').length === completed,
+            () => logs);
+        await until(() => packets.filter(packet => packet.type === 'work_record_title').length === completed, () => logs);
+    }
+    await chat('first', 'CHAT_MARKER 定案绿竹', 1);
+
+    assert.equal((await api('/api/model', codex)).changed, true);
+    assert.equal((await api('/api/model')).model, codex.model);
+    assert.equal(await memo('main'), summary, logs + JSON.stringify(calls.map(({ body, tools, ...call }) => call)));
+    const callsForSummary = () => calls.filter(call => call.kind === 'summary');
+    const switched = callsForSummary()[1];
+    assert.equal(switched.isFlash, false);
+    assert.equal(switched.model, codex.model);
+    assert.match(JSON.stringify(switched.body), /定案绿竹/);
+    assert.doesNotMatch(JSON.stringify(switched.body), /隔离的空闲会话/);
+    assert.equal(await memo('idle'), summary);
+
+    await chat('second', 'CHAT_MARKER 继续核对', 2);
+    const chats = calls.filter(call => call.kind === 'chat');
+    assert.equal(chats.length, 2);
+    assert.equal(chats[0].isFlash, true);
+    assert.equal(chats[1].model, codex.model);
+    assert.match(JSON.stringify(chats[1].body), new RegExp(summary));
+    assert.equal(await memo('main'), undefined);
+
+    failSummary = true;
+    assert.equal((await api('/api/session/reset', {})).success, true);
+    assert.equal(callsForSummary().length, 3);
+    assert.equal(callsForSummary()[2].model, codex.model);
+    assert.equal(await memo('main'), undefined);
+    await chat('third', 'CHAT_MARKER 重置后继续', 3);
+    const resumed = calls.filter(call => call.kind === 'chat')[2];
+    assert.equal(resumed.model, codex.model);
+    assert.match(JSON.stringify(resumed.body), /继续核对/);
+    assert.equal(callsForSummary().length, 3);
+    assert.ok(callsForSummary().every(call =>
+        call.body.filter(message => message.role === 'user').length === 1 && !call.tools?.length));
+    for (const kind of ['work-title', 'session-title']) {
+        const titles = calls.filter(call => call.kind === kind);
+        assert.ok(titles.length > 0 && titles.every(call => call.isFlash && call.model === flash.model), kind);
+    }
+    assert.ok(calls.every(call => call.authenticated));
+});

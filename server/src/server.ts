@@ -36,6 +36,8 @@ import {
     setDshPermissionMode,
     willDshPermissionChange,
     getDshModelSelection,
+    readDshModelSelection,
+    resolveDshProfilePatchPath,
     setDshModelSelection,
     willDshModelChange,
     DshPermissionMode,
@@ -155,7 +157,13 @@ export class LvtianServer {
         this.fileManager = fileManager || new FileManager(config.workspace);
         this.moments = new MomentsArchive(config.workspace);
         this.skillManager = skillManager || new SkillManager(config.workspace);
-        this.contextConsolidator = contextConsolidator || new ContextConsolidator(sessionManager);
+        this.contextConsolidator = contextConsolidator ?? new ContextConsolidator(sessionManager, {
+            prepareModel: async () => {
+                if (this.isDraining) return;
+                const selection = readDshModelSelection(resolveDshProfilePatchPath(config.dshProfileDir));
+                return this.acpEngine.prepareContextSummary(selection ?? DEFAULT_MODEL_OPTION);
+            },
+        });
         this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir: resolveDshHomeDir(config.dshProfileDir) });
         const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();
         this.weixin ??= createWeixinChat(process.env.LVTIAN_WEIXIN_DIR, [allowedRoot, workspaceDir, config.dataDir]);
