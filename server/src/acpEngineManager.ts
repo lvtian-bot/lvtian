@@ -152,6 +152,8 @@ interface SessionRuntime {
     callbacks: EngineCallbacks;
     /** 进行中的工具（按 toolCallId 追踪）：协议允许工具重叠执行，各自从自己的终态更新收尾 */
     outstandingTools: Map<string, ToolCallState>;
+    /** 已收到开始通知、尚未收到终态的工具；不等待归属确认或工作记录落盘。 */
+    receivedToolStarts: Set<string>;
     toolSeq: number;
     toolProgress: Map<string, Record<string, unknown>>;
     latestAssistantText?: { id?: string; excerpt: string };
@@ -905,6 +907,7 @@ export class AcpEngineManager {
                 engineSessionId,
                 callbacks,
                 outstandingTools: new Map(),
+                receivedToolStarts: new Set(),
                 toolSeq: 0,
                 toolProgress: new Map(),
             };
@@ -1078,7 +1081,7 @@ export class AcpEngineManager {
             'session/update',
             passthroughParser,
             (ctx) => {
-                const params = ctx.params as { sessionId?: string; update?: { sessionUpdate?: string; messageId?: string; toolCallId?: string } };
+                const params = ctx.params as { sessionId?: string; update?: { sessionUpdate?: string; messageId?: string; toolCallId?: string; status?: string } };
                 const { sessionId: engineId, update } = params;
                 if (!engineId || !update) return;
                 const sessionId = this.engineSessionIndex.get(engineId);
@@ -1093,6 +1096,16 @@ export class AcpEngineManager {
                     const hasTool = type === 'tool_call' || type === 'tool_call_update';
                     const id = hasMessage ? update.messageId : hasTool ? update.toolCallId : undefined;
                     if ((hasMessage || hasTool) && typeof id !== 'string') return;
+                    if (hasTool && id !== undefined) {
+                        const terminal = update.status === 'completed' || update.status === 'failed';
+                        if (type === 'tool_call') {
+                            if (!terminal) runtime.receivedToolStarts.add(id);
+                        } else {
+                            // 上下文压缩会重发旧工具结果；它们不是本轮工作，不应等待归属标记。
+                            if (!runtime.receivedToolStarts.has(id)) return;
+                            if (terminal) runtime.receivedToolStarts.delete(id);
+                        }
+                    }
                     this.replyBridge.route(engineId, id, apply, () => Buffer.byteLength(JSON.stringify(update)));
                 } else apply();
             }
