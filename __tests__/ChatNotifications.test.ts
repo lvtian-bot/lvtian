@@ -265,3 +265,18 @@ it('provides notification copy in both supported UI languages', () => {
     expect(en('chatNotifications.title')).toBe('Lvtian');
     expect(en('chatNotifications.newMessage')).toBe('You have a new message');
 });
+
+it('synchronizes a WeChat reply without alerting on live completion or later catch-up', async () => {
+    stop = startChatNotifications(() => false, jest.fn());
+    const live = { ...reply('weixin-live'), channel: 'weixin' as const };
+    useAssistantStore.setState({ messages: [{ ...live, status: 'processing' }] });
+    useAssistantStore.setState({ messages: [live] });
+    const caughtUp = { ...reply('weixin-caught-up'), channel: 'weixin' as const, seq: 5 };
+    useAssistantStore.setState({ chatSyncCursor: { epoch: 'test', seq: 4 }, connectionState: 'reconnecting' });
+    useAssistantStore.setState({
+        chatSyncCursor: { epoch: 'test', seq: 5 }, messages: [live, caughtUp], connectionState: 'connected',
+    });
+    await notifyChatReplies([reply('app-after-weixin')]);
+    expect(useAssistantStore.getState().messages.map(message => message.id)).toEqual([live.id, caughtUp.id]);
+    expect(mockSchedule.mock.calls.map(([request]) => request.content.data.messageId)).toEqual(['app-after-weixin']);
+});

@@ -42,6 +42,8 @@ export interface AssistantMessage {
     id: string;
     seq: number;
     role: 'user' | 'assistant' | 'system';
+    /** Origin of the user message or of the request this reply answers. Omitted for App chat. */
+    channel?: 'weixin';
     /** Background reply shown in chat but not associated with a user request. */
     source?: 'native_task_report' | 'autonomous_job_reply';
     reportDeliveryId?: string;
@@ -143,6 +145,7 @@ export type ServerMessage =
       }
     | {
           type: 'message_ack';
+          channel?: AssistantMessage['channel'];
           replyTo?: string;
           messageId: string;
           seq: number;
@@ -156,6 +159,7 @@ export type ServerMessage =
       }
     | {
           type: 'event_chunk';
+          channel?: AssistantMessage['channel'];
           supplementBoundaries?: AssistantMessage['supplementBoundaries'];
           replyTo?: string;
           seq: number;

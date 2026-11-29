@@ -1112,36 +1112,42 @@ test('任务无进展超时：实时/重连/重启保留原因正文，回收后
     assert.equal(cold.content, 'partial work');
 });
 
-test('审批卡下发与应答：approval_request 转发、允许后任务恢复执行并完成', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 1, enablePermission: true });
-    const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+for (const channel of [undefined, 'weixin']) {
+    test(`审批卡下发与应答：${channel ?? 'App'} 发起的任务由 App 审批后继续`, async t => {
+        const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 1, enablePermission: true });
+        const received = [];
+        const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
 
-    ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '执行操作' }));
+        t.after(async () => {
+            ws.terminate();
+            await server.stop();
+            fs.rmSync(tmp, { recursive: true, force: true });
+        });
+        if (channel === 'weixin') server.handleChat(undefined, 'main', 'u1', '执行操作', undefined, channel);
+        else ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '执行操作' }));
 
-    const approval = await waitForMsg(received, (m) => m.type === 'approval_request', 'approval_request');
-    assert.ok(approval.approvalId, '审批卡应带 ID');
-    assert.equal(approval.toolName, 'shell');
-    assert.ok(approval.prompt.includes('Permission tool'));
+        const approval = await waitForMsg(received, (m) => m.type === 'approval_request', 'approval_request');
+        assert.ok(approval.approvalId, '审批卡应带 ID');
+        assert.equal(approval.toolName, 'shell');
+        assert.ok(approval.prompt.includes('Permission tool'));
 
-    ws.send(JSON.stringify({ type: 'approval_response', approvalId: approval.approvalId, approved: true }));
+        ws.send(JSON.stringify({ type: 'approval_response', approvalId: approval.approvalId, approved: true }));
 
-    const resumed = await waitForMsg(received, (m) => m.type === 'task_status' && m.state === 'processing' && m.seq > approval.seq, '应答后恢复执行中');
-    assert.ok(resumed.seq > approval.seq, '恢复执行中的 seq 应推进');
+        const resumed = await waitForMsg(received, (m) => m.type === 'task_status' && m.state === 'processing' && m.seq > approval.seq, '应答后恢复执行中');
+        assert.ok(resumed.seq > approval.seq, '恢复执行中的 seq 应推进');
 
-    await waitForMsg(received, (m) => m.type === 'task_status' && m.state === 'completed', '完成终态');
+        await waitForMsg(received, (m) => m.type === 'task_status' && m.state === 'completed', '完成终态');
 
-    const allDeltas = received.filter((m) => m.type === 'event_chunk' && m.delta).map((m) => m.delta).join('');
-    assert.ok(allDeltas.includes('permission-selected-allow'), '允许应答应选中 allow 选项');
+        const allDeltas = received.filter((m) => m.type === 'event_chunk' && m.delta).map((m) => m.delta).join('');
+        assert.ok(allDeltas.includes('permission-selected-allow'), '允许应答应选中 allow 选项');
 
-    const session = sessionManager.getOrCreateSession('main');
-    assert.equal(session.taskState, 'completed');
-    assert.equal(session.pendingApproval, undefined, '应答后待审批登记应清空');
+        const session = sessionManager.getOrCreateSession('main');
+        assert.equal(session.taskState, 'completed');
+        assert.equal(session.pendingApproval, undefined, '应答后待审批登记应清空');
 
-    ws.close();
-    await server.stop();
-    fs.rmSync(tmp, { recursive: true, force: true });
-});
+        assert.equal(session.messages.find(m => m.role === 'assistant').channel, channel);
+    });
+}
 
 test('审批拒绝后任务不终止：状态恢复执行中并由引擎正常收尾', async () => {
     const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 1, enablePermission: true });

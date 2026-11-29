@@ -35,7 +35,8 @@ function isReadingChat(): boolean {
 }
 
 function isCompletedReply(message: AssistantMessage): boolean {
-    return message.role === 'assistant' && message.status === 'done' && Boolean(message.content.trim());
+    return message.role === 'assistant' && message.status === 'done'
+        && message.channel !== 'weixin' && Boolean(message.content.trim());
 }
 
 export function pushedReplyIds(value: unknown): string[] {
