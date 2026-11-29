@@ -157,9 +157,11 @@ export class WeixinChat {
                     if (route?.context) {
                         persist(id);
                         const parts = textParts(reply.content);
-                        // The latest consumed input in this turn may have fresher iLink reply context.
-                        const supplement = reply.supplementBoundaries?.at(-1)?.messageId;
-                        const context = (supplement && this.receipt(supplement)?.context) || route.context;
+                        // Only an iLink receipt from this turn can refresh the reply context.
+                        let context = route.context;
+                        for (const supplement of reply.supplementBoundaries ?? []) {
+                            context = this.receipt(supplement.messageId)?.context || context;
+                        }
                         for (let index = route.sent_parts; index < parts.length; index++) {
                             const clientId = 'lvtian-' + createHash('sha256').update(`${root}:${index}`).digest('hex').slice(0, 24);
                             await this.api.sendText(this.binding, context, clientId, parts[index], signal);

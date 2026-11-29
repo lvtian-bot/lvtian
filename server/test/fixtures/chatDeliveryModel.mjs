@@ -9,7 +9,8 @@ export function apply(ctx) {
         async *stream(request) {
             const text = request.messages.filter(m => m.role === 'user' && m.source.kind === 'user')
                 .flatMap(m => m.content.filter(b => b.type === 'text').map(b => b.text)).join('/');
-            const gate = process.env.LVTIAN_TEST_CHAT_GATE;
+            const gateRoot = process.env.LVTIAN_TEST_CHAT_GATE;
+            const gate = gateRoot && (text.endsWith('/App 开轮') ? gateRoot + '.app' : gateRoot);
             if (gate && !existsSync(gate + '.started')) {
                 writeFileSync(gate + '.started', '');
                 while (!existsSync(gate + '.released')) await delay(10);

@@ -653,11 +653,10 @@ export class SessionManager {
         sessionId: string, replyTo?: string, canTake?: (message: AssistantMessage) => boolean,
     ): AssistantMessage | undefined {
         const session = this.getOrCreateSession(sessionId);
-        const index = session.messages.findIndex(m => m.role === 'user' && m.status === 'queued');
+        // A turn takes the earliest eligible supplement. Deferred inputs stay in their original queue order.
+        const index = session.messages.findIndex(m => m.role === 'user' && m.status === 'queued' && (!canTake || canTake(m)));
         if (index < 0) return;
         const previous = session.messages[index];
-        // A supplement may only take the head of the queue, preserving order when channels interleave.
-        if (canTake && !canTake(previous)) return;
         const message: AssistantMessage = { ...previous, status: 'sent', seq: ++session.currentSeq, replyTo };
         session.messages[index] = message;
         if (!this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq: message.seq, m: message })) {

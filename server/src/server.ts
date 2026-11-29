@@ -1118,9 +1118,9 @@ export class LvtianServer {
             onWorkRecordReply: titleInput ? excerpt => { titleInput.reply = excerpt; } : undefined,
             takeSupplement: () => {
                 if (!replyTo || this.isDraining) return;
+                if (channel === 'weixin' && !this.weixin?.owns(replyTo)) return;
                 const next = this.sessionManager.takeQueuedMessage(sessionId, replyTo, candidate =>
-                    candidate.channel === channel && (channel !== 'weixin'
-                        || Boolean(this.weixin?.owns(replyTo) && this.weixin.owns(candidate.id))),
+                    candidate.channel !== 'weixin' || (channel === 'weixin' && this.weixin?.owns(candidate.id) === true),
                 );
                 if (!next) return;
                 if (titleInput && next.content.trim()) {
@@ -1130,7 +1130,7 @@ export class LvtianServer {
                 }
                 this.broadcastSession(sessionId, { type: 'message_ack', messageId: next.id,
                     seq: next.seq, role: 'user', status: 'sent', content: next.content, timestamp: next.timestamp,
-                    channel, replyTo });
+                    channel: next.channel, replyTo });
                 // Capture exactly the prose already delivered when the engine takes this input.
                 // A tool boundary is not a reliable boundary for the subsequent answer.
                 const updated = this.sessionManager.updateMessage(sessionId, assistantMessageId, message => {

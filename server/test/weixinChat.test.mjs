@@ -63,6 +63,7 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     // The official client also uses an item ID when the envelope has no message ID.
     delete later.message_id;
     later.item_list[0].msg_id = 'message-item-103';
+    const afterApp = inbound(104, 'App 开轮期间的微信消息');
     const batches = new Map([['', { get_updates_buf: 'first', msgs: [
         first, first, supplement,
         { ...inbound(201, '陌生人'), from_user_id: 'someone-else' },
@@ -96,8 +97,8 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
         assert.equal(msg.item_list[0].type, 1);
         const text = msg.item_list[0].text_item.text;
         assert.ok(Buffer.byteLength(text) <= 2000);
-        const failed = failPart && msg.context_token === supplement.context_token
-            && attempts.some(a => a.context === supplement.context_token);
+        const failed = failPart && msg.context_token === later.context_token
+            && attempts.some(a => a.context === later.context_token);
         attempts.push({ context: msg.context_token, clientId: msg.client_id, text, failed });
         res.end(JSON.stringify(failed ? { errcode: 500 } : { ret: 0 }));
     });
@@ -149,32 +150,46 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
 
     let app = await start();
     await waitFor(() => fs.stat(gate + '.started').catch(() => false));
-    app.send({ type: 'chat', sessionId: 'main', messageId: 'app-1', content: 'App 请求' });
-    await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.messageId === 'app-1' && p.status === 'queued'));
     batches.set('first', { get_updates_buf: 'second', msgs: [later] });
-    await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.content === '微信再问' && p.status === 'queued'));
+    await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.content === later.item_list[0].text_item.text && p.status === 'queued'));
+    app.send({ type: 'chat', sessionId: 'main', messageId: 'app-cross', content: 'App 插话' });
+    await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.messageId === 'app-cross' && p.status === 'queued'));
     await fs.writeFile(gate + '.released', '');
+    await waitFor(() => app.packets.some(p => p.type === 'task_status' && p.state === 'completed'));
+
+    app.send({ type: 'chat', sessionId: 'main', messageId: 'app-1', content: 'App 开轮' });
+    await waitFor(() => fs.stat(gate + '.app.started').catch(() => false));
+    batches.set('second', { get_updates_buf: 'third', msgs: [afterApp] });
+    await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.content === 'App 开轮期间的微信消息' && p.status === 'queued'));
+    app.send({ type: 'chat', sessionId: 'main', messageId: 'app-2', content: 'App 自己补充' });
+    await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.messageId === 'app-2' && p.status === 'queued'));
+    await fs.writeFile(gate + '.app.released', '');
     await waitFor(() => app.packets.filter(p => p.type === 'task_status' && p.state === 'completed').length === 3);
-    await waitFor(() => attempts.some(a => a.failed) && attempts.some(a => a.context === later.context_token));
+    await waitFor(() => attempts.some(a => a.failed) && attempts.some(a => a.context === afterApp.context_token));
 
     const history = await app.sync();
     const inputs = history.messages.filter(m => m.role === 'user');
     assert.deepEqual(inputs.map(m => [m.content, m.channel, m.replyTo]), [
         [firstText, 'weixin', undefined], ['微信补充', 'weixin', inputs[0].id],
-        ['App 请求', undefined, undefined], ['微信再问', 'weixin', undefined],
+        ['微信再问', 'weixin', inputs[0].id], ['App 插话', undefined, inputs[0].id],
+        ['App 开轮', undefined, undefined], ['App 开轮期间的微信消息', 'weixin', undefined],
+        ['App 自己补充', undefined, 'app-1'],
     ]);
     const replies = history.messages.filter(m => m.role === 'assistant');
     assert.deepEqual(replies.map(m => [m.replyTo, m.channel, m.status]), [
-        [inputs[0].id, 'weixin', 'done'], ['app-1', undefined, 'done'], [inputs[3].id, 'weixin', 'done'],
+        [inputs[0].id, 'weixin', 'done'], ['app-1', undefined, 'done'], [inputs[5].id, 'weixin', 'done'],
     ]);
     assert.deepEqual(pushed, [replies[1].id]);
     assert.ok(app.packets.some(p => p.type === 'event_chunk' && p.replyTo === inputs[0].id && p.channel === 'weixin'));
-    assert.ok(replies[0].content.endsWith('/微信补充'));
+    assert.ok(app.packets.some(p => p.type === 'message_ack' && p.messageId === 'app-cross'
+        && p.replyTo === inputs[0].id && p.channel === undefined));
+    assert.ok(replies[0].content.endsWith('/微信补充/微信再问/App 插话'));
+    assert.ok(replies[1].content.endsWith('/App 自己补充'));
     assert.doesNotMatch(JSON.stringify(history), /mock-(?:bot-token|context)/u);
 
     app.engine.onAutonomousJobReply('main', { engineSessionId: 'isolated', turn: 1, text: '独立后台作业回复' });
     await waitFor(() => pushed.some(id => id.startsWith('job-reply-')));
-    assert.ok(attempts.every(a => [supplement.context_token, later.context_token].includes(a.context)));
+    assert.ok(attempts.every(a => [later.context_token, afterApp.context_token].includes(a.context)));
 
     const failedPart = attempts.find(a => a.failed);
     socket.terminate();
@@ -182,7 +197,7 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     server = undefined;
     failPart = false;
     phase = 2;
-    batches.set('second', { get_updates_buf: 'replayed', msgs: [first, supplement, later] });
+    batches.set('third', { get_updates_buf: 'replayed', msgs: [first, supplement, later, afterApp] });
     app = await start();
     await waitFor(() => cursors.some(([run, cursor]) => run === 2 && cursor === 'replayed'));
     await waitFor(() => attempts.some(a => !a.failed && a.clientId === failedPart.clientId));
@@ -190,7 +205,7 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     assert.deepEqual(restored.messages.filter(m => m.role === 'user'), inputs);
     assert.deepEqual(restored.messages.filter(m => m.role === 'assistant').slice(0, 3), replies);
     assert.match(restored.messages.at(-1).source, /^autonomous_job_reply$/);
-    for (const [input, reply] of [[supplement, replies[0]], [later, replies[2]]]) {
+    for (const [input, reply] of [[later, replies[0]], [afterApp, replies[2]]]) {
         const sent = attempts.filter(a => !a.failed && a.context === input.context_token);
         assert.equal(sent.map(a => a.text).join(''), reply.content);
         assert.equal(new Set(sent.map(a => a.clientId)).size, sent.length);
