@@ -1,5 +1,6 @@
 import { CHAT_PAGE_BYTES, chatHistoryPage, compactChatMessage, compactChatTool } from './chatHistory.js';
 import http from 'node:http';
+import { SERVER_VERSION } from './buildVersion.js';
 import { createHash, randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import path from 'node:path';
@@ -302,7 +303,7 @@ export class LvtianServer {
             res.end(
                 JSON.stringify({
                     status: 'ok',
-                    version: '0.1.0',
+                    version: SERVER_VERSION,
                     assistantName: this.config.assistantName,
                 })
             );
@@ -426,7 +427,7 @@ export class LvtianServer {
                 JSON.stringify({
                     status: 'authenticated',
                     assistantName: this.config.assistantName,
-                    version: '0.1.0',
+                    version: SERVER_VERSION,
                     workspace: this.config.workspace,
                     permissionMode: getDshPermissionMode(this.config.dshProfileDir),
                 })
@@ -440,7 +441,7 @@ export class LvtianServer {
                 ? await this.nativeTasks.status?.() ?? { enabled: true, available: false }
                 : { enabled: false, available: false };
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify({ dshVersion: DSH_RUNTIME_VERSION, nativeTasks }));
+            res.end(JSON.stringify({ version: SERVER_VERSION, dshVersion: DSH_RUNTIME_VERSION, nativeTasks }));
             return;
         }
 
@@ -786,7 +787,7 @@ export class LvtianServer {
                         success: true,
                         connectionTrace: ws.connectionTrace,
                         serverInfo: {
-                            version: '0.1.0',
+                            version: SERVER_VERSION,
                             workspace: this.config.workspace,
                             assistantName: this.config.assistantName,
                         },

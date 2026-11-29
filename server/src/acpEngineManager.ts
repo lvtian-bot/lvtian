@@ -1,4 +1,5 @@
 import { spawn, ChildProcess } from 'node:child_process';
+import { SERVER_VERSION } from './buildVersion.js';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { Writable, Readable } from 'node:stream';
@@ -1386,7 +1387,7 @@ export class AcpEngineManager {
             try {
                 await context.request('initialize', {
                     protocolVersion: acp.PROTOCOL_VERSION,
-                    clientInfo: { name: 'lvtian-server', version: '0.1.0' },
+                    clientInfo: { name: 'lvtian-server', version: SERVER_VERSION },
                 });
                 resolveHandshake();
             } catch (err: unknown) {

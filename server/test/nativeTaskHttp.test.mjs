@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp } from 'node:fs/promises';
+import { mkdtemp, readFile } from 'node:fs/promises';
+import { once } from 'node:events';
+import WebSocket from 'ws';
 import path from 'node:path';
 import os from 'node:os';
 import { LvtianServer } from '../dist/server.js';
@@ -36,17 +38,30 @@ test('existing bearer authorization runs before task API and disabled feature is
   } finally { await server.stop(); }
 });
 
-test('authenticated runtime status reports installed DSH and host availability without changing public health', async () => {
+test('public health, HTTP info, runtime status and WebSocket auth report the product version', async () => {
+  const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
   const { server, request } = await fixture(fakeRuntime({}, async () => ({ enabled: true, available: true })));
   try {
     const health = await fetch(`http://127.0.0.1:${server.httpServer.address().port}/health`);
-    assert.deepEqual(await health.json(), { status: 'ok', version: '0.1.0', assistantName: 'Test' });
+    assert.deepEqual(await health.json(), { status: 'ok', version, assistantName: 'Test' });
+    assert.equal((await (await request('/api/info')).json()).version, version);
     assert.equal((await request('/api/runtime-status', { headers: { Authorization: '' } })).status, 401);
     const response = await request('/api/runtime-status');
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {
-      dshVersion: '0.2.2-rc.5', nativeTasks: { enabled: true, available: true },
+      version, dshVersion: '0.2.2-rc.5', nativeTasks: { enabled: true, available: true },
     });
+    const ws = new WebSocket(`ws://127.0.0.1:${server.httpServer.address().port}`);
+    try {
+      await once(ws, 'open');
+      const reply = once(ws, 'message');
+      ws.send(JSON.stringify({ type: 'auth', token: 'fixture-bearer' }));
+      const [raw] = await reply;
+      const auth = JSON.parse(raw.toString());
+      assert.equal(auth.type, 'auth_result');
+      assert.equal(auth.success, true);
+      assert.equal(auth.serverInfo.version, version);
+    } finally { ws.terminate(); }
   } finally { await server.stop(); }
 });
 

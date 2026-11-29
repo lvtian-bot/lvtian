@@ -31,6 +31,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
+      - name: 校验 App 和服务端版本一致
+        run: node .github/scripts/check-product-version.mjs
       - name: 安装依赖
         run: npm ci
       - name: TypeScript 类型检查
@@ -40,7 +42,7 @@ jobs:
       - name: 测试
         run: npx jest
       - name: 服务端部署门禁测试
-        run: node --test .github/scripts/verify-server-deploy.node.mjs
+        run: node --test .github/scripts/verify-server-deploy.node.mjs .github/scripts/check-product-version.node.mjs
       - name: Expo 版本核对（仅提示，不阻断）
         run: npx expo install --check
         continue-on-error: true
