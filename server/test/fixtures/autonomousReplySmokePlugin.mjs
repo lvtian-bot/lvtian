@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs';
+import { existsSync, writeFileSync } from 'node:fs';
+import { setTimeout as delay } from 'node:timers/promises';
 import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
 
 export const inject = ['llm', 'agents', 'jobs'];
@@ -17,6 +18,11 @@ export function apply(ctx) {
                 }
                 yield { type: 'finish', reason: { kind: 'stop' } };
                 return;
+            }
+            const hold = process.env.LVTIAN_TEST_REPLY_RELEASE;
+            if (hold && latest?.source?.kind === 'tool-jobs') {
+                writeFileSync(`${hold}.started`, 'started');
+                while (!existsSync(hold)) await delay(20);
             }
             const text = latest?.source?.kind === 'tool-jobs' ? '后台结果：已完成' : '普通回复';
             yield { type: 'block-start', index: 0, blockType: 'text' };

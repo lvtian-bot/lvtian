@@ -262,6 +262,7 @@ test('AcpEngineManager: triggerHandover 即时提炼、重置底层绑定并无�
 
         const engine = new AcpEngineManager(workspaceDir, memoryManager, sessionManager, {
             connectEngine: connectMockEngine(mockApp),
+            dshProfileDir: path.join(tmpDir, 'dsh', 'profiles', 'acp'),
             contextConsolidator: mockConsolidator,
         });
 
@@ -497,6 +498,8 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
         let executeCount = 0;
         const mockEngine = {
             isRunning: () => false,
+            hasActiveTasks: () => false,
+            waitForSafeReclaim: async () => true,
             stop: () => false,
             stopAll: async () => {},
             rebuildSystemPrompt: () => false,
