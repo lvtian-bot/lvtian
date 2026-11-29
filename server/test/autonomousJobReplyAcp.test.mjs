@@ -4,6 +4,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
+import { setTimeout as delay } from 'node:timers/promises';
 import yaml from 'yaml';
 import { AcpEngineManager } from '../dist/acpEngineManager.js';
 import { LvtianServer } from '../dist/server.js';
@@ -11,7 +12,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 
-test('real ACP job leaves chat available and publishes one persistent reply after settlement', { timeout: 20_000 }, async t => {
+async function startRuntime(t, holdReply = false) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-autonomous-reply-acp-'));
     const dshHome = path.join(root, '.dsh');
     const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
@@ -19,11 +20,13 @@ test('real ACP job leaves chat available and publishes one persistent reply afte
     await fs.writeFile(synthetic, yaml.stringify([
         { id: 'acp', config: { provider: 'local-job-smoke', model: 'synthetic' } },
         { id: 'agent-default-model', config: { provider: 'local-job-smoke', model: 'synthetic' } },
-        { id: 'session-log-deepseek', disabled: true },
+        ...['llm-deepseek', 'llm-deepseek-account', 'llm-pi-ai', 'session-title-llm', 'session-log-deepseek']
+            .map(id => ({ id, disabled: true })),
         { id: 'session-telemetry-otel', disabled: true },
         { insert: [{ id: 'local-autonomous-smoke', name: fileURLToPath(new URL('./fixtures/autonomousReplySmokePlugin.mjs', import.meta.url)) }] },
     ]));
     const releaseFile = path.join(root, 'release-job');
+    const releaseReply = path.join(root, 'release-reply');
     const dataDir = path.join(root, 'data');
     const config = { workspace: root, dataDir, dshProfileDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
     const sessions = new SessionManager(dataDir);
@@ -31,11 +34,16 @@ test('real ACP job leaves chat available and publishes one persistent reply afte
     const engine = new AcpEngineManager(root, memory, sessions, {
         dshProfileDir, privateEnvironment: {
             DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_JOB_RELEASE: releaseFile,
+            ...(holdReply ? { LVTIAN_TEST_REPLY_RELEASE: releaseReply } : {}),
         },
         additionalPatches: [synthetic, await prepareAutonomousJobReplyOverlay(dataDir)], autonomousJobReplies: true,
     });
     const server = new LvtianServer(config, sessions, memory, engine);
-    t.after(async () => { await server.stop(); await fs.rm(root, { recursive: true, force: true }); });
+    t.after(async () => {
+        if (holdReply) await fs.writeFile(releaseReply, 'finish');
+        if (server.httpServer.listening) await server.stop();
+        await fs.rm(root, { recursive: true, force: true });
+    });
     await server.start();
     async function expectNormalTurn(id, prompt) {
         let text = '';
@@ -47,6 +55,15 @@ test('real ACP job leaves chat available and publishes one persistent reply afte
         assert.equal(terminal?.[0], 'done', JSON.stringify(terminal));
         assert.equal(text, '普通回复');
     }
+    return { root, engine, server, sessions, dataDir, releaseFile, releaseReply, expectNormalTurn };
+}
+
+function persistedReports(dataDir) {
+    return new SessionManager(dataDir).getOrCreateSession('main').messages.filter(message => message.source === 'autonomous_job_reply');
+}
+
+test('real ACP job leaves chat available and publishes one persistent reply after settlement', { timeout: 20_000 }, async t => {
+    const { root, engine, sessions, dataDir, releaseFile, expectNormalTurn } = await startRuntime(t);
     await expectNormalTurn('first-response', '启动一个测试任务');
     await expectNormalTurn('second-response', '后台等待期间继续聊天');
     assert.equal(engine.isRunning('main'), false);
@@ -71,3 +88,67 @@ test('real ACP job leaves chat available and publishes one persistent reply afte
         [['assistant', 'autonomous_job_reply', 'done', '后台结果：已完成']]);
     assert.equal(reloaded.getPendingBackground('main'), `已有摘要：作业仍在运行\n\n[后台作业回复 ${persisted[0].id}]\n后台结果：已完成`);
 });
+
+for (const operation of ['upgrade', 'permission']) {
+    test(`${operation} preserves real ACP jobs through settlement and durable reply`, { timeout: 20_000 }, async t => {
+        const { engine, server, dataDir, releaseFile, releaseReply, expectNormalTurn } = await startRuntime(t, true);
+        await expectNormalTurn('start-background', '启动后台作业');
+        assert.equal(engine.hasActiveTasks(), false);
+        const connection = engine.connection;
+        assert.ok(connection?.probeBackgroundDrain);
+        const oldProbe = connection.probeBackgroundDrain;
+        let nextBusy = Promise.withResolvers();
+        connection.probeBackgroundDrain = async timeout => {
+            const ready = await oldProbe(timeout);
+            if (!ready) nextBusy.resolve();
+            return ready;
+        };
+        const upgrade = timeoutMs => server.gracefulDrainAndStop({ timeoutMs });
+        const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+        const headers = { Authorization: 'Bearer local-test', 'Content-Type': 'application/json' };
+        const getPermission = async () => (await (await fetch(origin + '/api/permission', { headers })).json()).permissionMode;
+        const previousPermission = await getPermission();
+        const permissionMode = previousPermission === 'workspace-write' ? 'danger-full-access' : 'workspace-write';
+        const changePermission = () => fetch(origin + '/api/permission', {
+            method: 'POST', headers, body: JSON.stringify({ permissionMode }),
+        });
+        if (operation === 'upgrade') {
+            assert.equal(await upgrade(150), false);
+            assert.equal(server.isShuttingDownOrDraining(), false);
+        } else {
+            const refused = await changePermission();
+            assert.equal(refused.status, 409);
+            assert.equal((await refused.json()).code, 'TASK_RUNNING');
+            assert.equal(await getPermission(), previousPermission);
+        }
+        assert.equal(engine.connection, connection);
+        assert.equal(persistedReports(dataDir).length, 0);
+
+        nextBusy = Promise.withResolvers();
+        const change = operation === 'upgrade' ? upgrade(5000) : changePermission();
+        change.catch(() => {});
+        await nextBusy.promise;
+        assert.equal(engine.connection, connection);
+        await fs.writeFile(releaseFile, 'settle');
+        const limit = Date.now() + 3000;
+        while (!await fs.stat(`${releaseReply}.started`).then(() => true, () => false)) {
+            assert.ok(Date.now() < limit, 'background reply did not start');
+            await delay(25);
+        }
+        nextBusy = Promise.withResolvers();
+        await nextBusy.promise;
+        assert.equal(engine.connection, connection);
+        assert.equal(persistedReports(dataDir).length, 0);
+        if (operation === 'permission') assert.equal(await getPermission(), previousPermission);
+        await fs.writeFile(releaseReply, 'finish');
+
+        if (operation === 'upgrade') assert.equal(await change, true);
+        else {
+            const response = await change;
+            assert.equal(response.status, 200);
+            assert.equal((await response.json()).changed, true);
+        }
+        assert.equal(engine.connection, null);
+        assert.deepEqual(persistedReports(dataDir).map(message => message.content), ['后台结果：已完成']);
+    });
+}

@@ -24,8 +24,26 @@ export class AutonomousJobReplyBridge {
     private readonly pending = new Map<string, PendingSession>();
     private pendingBytes = 0;
     private broken = false;
+    private deliveryFailed = false;
+    private probeSequence = 0;
+    private readonly probes = new Map<number, (ready: boolean) => void>();
 
     constructor(private readonly publish: (reply: AutonomousJobReply) => void) {}
+
+    probeDrain(send: (id: number, failed: () => void) => void, timeoutMs: number): Promise<boolean> {
+        if (this.broken || this.deliveryFailed) return Promise.resolve(false);
+        return new Promise(resolve => {
+            const id = ++this.probeSequence;
+            const settle = (ready: boolean) => {
+                clearTimeout(timer);
+                this.probes.delete(id);
+                resolve(ready);
+            };
+            const timer = setTimeout(() => settle(false), timeoutMs);
+            this.probes.set(id, settle);
+            try { send(id, () => settle(false)); } catch { settle(false); }
+        });
+    }
 
     attach(stream: Readable): void {
         let line = '';
@@ -49,7 +67,11 @@ export class AutonomousJobReplyBridge {
         let input: unknown;
         try { input = JSON.parse(line); } catch { this.fail(); return; }
         if (!input || typeof input !== 'object') { this.fail(); return; }
-        const { kind, engineSessionId, turn, text, id, autonomous } = input as Record<string, unknown>;
+        const { kind, engineSessionId, turn, text, id, autonomous, requestId, ready } = input as Record<string, unknown>;
+        if (kind === 'drain-status' && typeof requestId === 'number' && typeof ready === 'boolean') {
+            this.probes.get(requestId)?.(ready && !this.deliveryFailed);
+            return;
+        }
         if (!validId(engineSessionId)) { this.fail(); return; }
         if (kind === 'ownership' && validId(id) && typeof autonomous === 'boolean') {
             const key = this.key(engineSessionId, id);
@@ -59,7 +81,10 @@ export class AutonomousJobReplyBridge {
         } else if (kind === 'reply' && typeof turn === 'number' && Number.isSafeInteger(turn) && turn > 0
             && typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= MAX_FRAME_BYTES) {
             try { this.publish({ engineSessionId, turn, text }); }
-            catch { console.error('[AutonomousJobReply] Failed to persist an engine reply'); }
+            catch {
+                this.deliveryFailed = true;
+                console.error('[AutonomousJobReply] Failed to persist an engine reply');
+            }
         } else { this.fail(); }
     }
 
@@ -138,6 +163,7 @@ export class AutonomousJobReplyBridge {
 
     private fail(): void {
         this.broken = true;
+        for (const settle of this.probes.values()) settle(false);
         const error = new Error('ACP reply ownership stream unavailable');
         for (const session of this.pending.values()) this.discard(session, error);
         this.pending.clear();

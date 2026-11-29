@@ -31,6 +31,25 @@ test('ownership frames arriving after ACP updates keep job text out of the user 
     stream.destroy();
 });
 
+test('a drain acknowledgement cannot overtake a reply or hide a persistence failure', async () => {
+    for (const fail of [false, true]) {
+        const stream = new PassThrough();
+        const writes = [];
+        const bridge = new AutonomousJobReplyBridge(reply => {
+            writes.push(reply.text);
+            if (fail) throw new Error('disk write failed');
+        });
+        bridge.attach(stream);
+        const ready = await bridge.probeDrain(requestId => {
+            stream.write(frame({ kind: 'reply', engineSessionId: 'session', turn: 2, text: '后台结果' })
+                + frame({ kind: 'drain-status', requestId, ready: true }));
+        }, 1000);
+        assert.deepEqual(writes, ['后台结果']);
+        assert.equal(ready, !fail);
+        stream.destroy();
+    }
+});
+
 test('a malformed frame fails closed, including queued unclassified text', async () => {
     const stream = new PassThrough();
     const bridge = new AutonomousJobReplyBridge(() => assert.fail('unexpected report'));

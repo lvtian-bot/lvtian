@@ -118,6 +118,7 @@ export interface EngineCallbacks {
 export interface EngineConnection {
     context: acp.ClientContext;
     listSkills?: (sessionId?: string) => Promise<ChatSkill[]>;
+    probeBackgroundDrain?: (timeoutMs: number) => Promise<boolean>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<string | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
@@ -422,6 +423,7 @@ export class AcpEngineManager {
     private connection: EngineConnection | null = null;
     private engineStarting: Promise<void> | null = null;
     private engineDead = false;
+    private executionGeneration = 0;
 
     /** 已受理（含引擎启动、建会话窗口）的会话 → 对应助理消息 ID：execute 入口同步登记，用于并发去重与停止时消息终态化 */
     private activeSessions: Map<string, string> = new Map();
@@ -714,6 +716,27 @@ export class AcpEngineManager {
         });
     }
 
+    /** Bound the wait for both frontend execution and durable ACP background delivery. */
+    public async waitForSafeReclaim(timeoutMs: number): Promise<boolean> {
+        const deadline = performance.now() + timeoutMs;
+        while (performance.now() < deadline) {
+            if (!this.hasActiveTasks() && !this.engineStarting && this.handoffInProgressSessions.size === 0) {
+                const connection = this.connection;
+                if (!connection || !this.autonomousJobReplies) return true;
+                const generation = this.executionGeneration;
+                const ready = await connection.probeBackgroundDrain?.(Math.min(500, deadline - performance.now()));
+                if (connection !== this.connection) return false;
+                if (ready && generation === this.executionGeneration && !this.hasActiveTasks()
+                    && this.handoffInProgressSessions.size === 0 && performance.now() < deadline) return true;
+            }
+            const remaining = deadline - performance.now();
+            if (remaining <= 0) break;
+            if (this.hasActiveTasks()) await this.waitForIdle(remaining);
+            else await new Promise<void>(resolve => setTimeout(resolve, Math.min(100, remaining)));
+        }
+        return false;
+    }
+
     private notifyIdleIfEmpty(): void {
         if (this.activeSessions.size === 0 && this.idleWaiters.length > 0) {
             const waiters = [...this.idleWaiters];
@@ -917,6 +940,7 @@ export class AcpEngineManager {
             resolveDone = resolve;
         });
         this.activeExecutions.set(sessionId, donePromise);
+        this.executionGeneration++;
         this.activeSessions.set(sessionId, assistantMessageId);
         // 门禁判定以「消息到达时刻」为准：建引擎可能耗时数秒，不能让它把 2h59:59 的消息拖成 3h 后
         const arrivalAt = Date.now();
@@ -1300,6 +1324,7 @@ export class AcpEngineManager {
             },
             shell: false,
         });
+        let probeBackgroundDrain: EngineConnection['probeBackgroundDrain'];
         if (this.autonomousJobReplies) {
             const pipe = child.stdio[3];
             if (!(pipe instanceof Readable)) {
@@ -1315,6 +1340,10 @@ export class AcpEngineManager {
             });
             this.replyBridge = bridge;
             bridge.attach(pipe);
+            probeBackgroundDrain = timeoutMs => bridge.probeDrain((requestId, failed) => {
+                if (!child.connected) { failed(); return; }
+                child.send({ type: 'background_drain_probe', requestId }, error => { if (error) failed(); });
+            }, timeoutMs);
             child.on('message', frame => {
                 if (!frame || typeof frame !== 'object' || !('type' in frame) || frame.type !== 'take_supplement'
                     || !('requestId' in frame) || typeof frame.requestId !== 'number'
@@ -1419,6 +1448,7 @@ export class AcpEngineManager {
             context,
             closed,
             listSkills: this.autonomousJobReplies ? createChatSkillClient(child) : undefined,
+            probeBackgroundDrain,
             prepareContextSummary: this.autonomousJobReplies ? createContextSummaryClient(child) : undefined,
             requestWorkRecordTitle: this.autonomousJobReplies && this.workRecordTitles
                 ? createWorkRecordTitleClient(child) : undefined,

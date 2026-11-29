@@ -14,6 +14,7 @@ interface TurnState {
     enteredNotice: boolean;
     mixed: boolean;
     finalText?: string;
+    finalTooLarge?: boolean;
 }
 
 function isRoot(session: Session): boolean {
@@ -35,16 +36,41 @@ export function apply(ctx: Context): void | (() => void) {
 
 function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () => boolean): () => void {
 
+    let replyDropped = false;
     function send(frame: { kind: 'ownership'; engineSessionId: string; id: string; autonomous: boolean }
-        | { kind: 'reply'; engineSessionId: string; turn: number; text: string }): void {
+        | { kind: 'reply'; engineSessionId: string; turn: number; text: string }
+        | { kind: 'drain-status'; requestId: number; ready: boolean }): void {
         const line = `${JSON.stringify(frame)}\n`;
         const bytes = Buffer.byteLength(line, 'utf8');
         if (bytes > MAX_FRAME_BYTES || output.writableLength + bytes > MAX_PENDING_BYTES) {
+            if (frame.kind === 'reply') replyDropped = true;
             ctx.logger.warn('lvtian autonomous job reply exceeded pipe limit');
             return;
         }
         output.write(line, 'utf8');
     }
+
+    // Return the snapshot on the reply pipe, behind every already-finalized reply.
+    const probeDrain = (value: unknown) => {
+        if (isDisabled() || !value || typeof value !== 'object') return;
+        const { type, requestId } = value as { type?: unknown; requestId?: unknown };
+        if (type !== 'background_drain_probe' || typeof requestId !== 'number' || !Number.isSafeInteger(requestId)) return;
+        let ready = false;
+        try {
+            const jobs = ctx.get('jobs');
+            const agents = ctx.get('agents');
+            const isNotice = (message: { source: { kind: string; form?: string } }) =>
+                message.source.kind === 'tool-jobs' && message.source.form === 'notice';
+            const isLive = (job: { status: string }) => job.status === 'running' || job.status === 'stopping';
+            ready = !replyDropped && !!jobs && !!agents && !jobs.list().some(isLive)
+                && agents.list().every(agent => agent.status === 'idle' && !jobs.list(agent.session.id).some(isLive)
+                    && !agent.inbox.nextTurn.some(isNotice) && !agent.inbox.nextStep.some(isNotice));
+        } catch {
+            ctx.logger.warn('lvtian background delivery state unavailable');
+        }
+        send({ kind: 'drain-status', requestId, ready });
+    };
+    process.on('message', probeDrain);
 
     const turns = new WeakMap<Session, TurnState>();
     const stopClaimed = ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
@@ -70,6 +96,7 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
         } else if (event.type === 'step/start' && event.data.turn === state.turn) {
             // If the final step failed to produce a message, never recycle a preliminary one.
             state.finalText = undefined;
+            state.finalTooLarge = false;
         } else if (event.type === 'tool/call' && event.data.turn === state.turn) {
             const autonomous = state.claimedNotice && state.enteredNotice && !state.mixed;
             send({ kind: 'ownership', engineSessionId: session.id, id: event.data.callId, autonomous });
@@ -77,24 +104,30 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
             const autonomous = state.claimedNotice && state.enteredNotice && !state.mixed;
             send({ kind: 'ownership', engineSessionId: session.id, id: event.data.message.id, autonomous });
             state.finalText = undefined;
+            state.finalTooLarge = false;
             if (!autonomous || event.data.interrupted) return;
             const blocks: string[] = [];
             let bytes = 0;
             for (const block of event.data.message.content) {
                 if (block.type !== 'text' || block.text.length === 0) continue;
                 bytes += Buffer.byteLength(block.text, 'utf8');
-                if (bytes > MAX_TEXT_BYTES) return;
+                if (bytes > MAX_TEXT_BYTES) { state.finalTooLarge = true; return; }
                 blocks.push(block.text);
             }
             state.finalText = blocks.join('');
         } else if (event.type === 'turn/end' && event.data.turn === state.turn) {
             turns.delete(session);
-            const { finalText } = state;
-            if (event.data.reason.kind !== 'completed' || state.mixed || !finalText?.trim()) return;
-            send({ kind: 'reply', engineSessionId: session.id, turn: state.turn, text: finalText });
+            if (event.data.reason.kind !== 'completed' || state.mixed) return;
+            if (state.finalTooLarge) {
+                replyDropped = true;
+                ctx.logger.warn('lvtian autonomous job reply exceeded text limit');
+            } else if (state.finalText?.trim()) {
+                send({ kind: 'reply', engineSessionId: session.id, turn: state.turn, text: state.finalText });
+            }
         }
     }, { prepend: true });
     return () => {
+        process.off('message', probeDrain);
         stopClaimed();
         stopSession();
         if (!isDisabled()) output.end();

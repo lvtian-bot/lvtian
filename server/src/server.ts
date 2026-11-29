@@ -469,9 +469,10 @@ export class LvtianServer {
                     return;
                 }
 
-                // 门禁检查：若该次操作将导致任何配置变动或会话交接（含旧配置清理迁移），严格禁止在任务执行中途切换
+                // 真正的权限变更才回收引擎；先等后台回复写入，再修改配置。
                 const willChange = willDshPermissionChange(targetMode as DshPermissionMode, this.config.dshProfileDir);
-                if (willChange && this.acpEngine.isRunning('main')) {
+                if (willChange && (this.isDraining || this.acpEngine.isRunning('main')
+                    || !await this.acpEngine.waitForSafeReclaim(5000) || this.isDraining || this.acpEngine.hasActiveTasks())) {
                     res.writeHead(409, { 'Content-Type': 'application/json' });
                     res.end(
                         JSON.stringify({
@@ -1529,8 +1530,7 @@ export class LvtianServer {
             if (this.nativeTasks && !await this.nativeTasks.holdForUpgrade?.(timeout)) return false;
             const remaining = deadline - performance.now();
             if (remaining <= 0) return false;
-            await this.acpEngine.waitForIdle(remaining);
-            if (this.isDraining || this.acpEngine.hasActiveTasks()) return false;
+            if (!await this.acpEngine.waitForSafeReclaim(remaining) || this.isDraining || this.acpEngine.hasActiveTasks()) return false;
             // Until both sides have drained, chats remain accepted. Otherwise a
             // declined upgrade would leave older mobile clients waiting for reconnect.
             this.isDraining = ready = true;
