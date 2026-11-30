@@ -12,7 +12,7 @@ export function ListRefreshIndicator({ hasSnapshot, label }: { hasSnapshot: bool
 
     if (hasSnapshot && !slow) return null;
     return (
-        <View pointerEvents="none" style={[styles.overlay, hasSnapshot ? styles.top : styles.center]}>
+        <View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.overlay, hasSnapshot ? styles.top : styles.center]}>
             <ActivityIndicator
                 testID="list-refresh-indicator"
                 size="small"
@@ -24,7 +24,7 @@ export function ListRefreshIndicator({ hasSnapshot, label }: { hasSnapshot: bool
 }
 
 const styles = StyleSheet.create({
-    overlay: { ...StyleSheet.absoluteFillObject, alignItems: 'center' },
+    overlay: { alignItems: 'center' },
     top: { paddingTop: theme.spacing.xs },
     center: { justifyContent: 'center' },
 });
