@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import type { JsonValue } from '@deepseek-ai/dsh-util-values';
+import { NO_TASK_CHANGE, REPORT_ON_CHANGE_HEADER } from './nativeTaskQuietPolicy.js';
 
 export const inject = ['tools'];
 
@@ -92,6 +93,7 @@ const timing = {
   ],
 } as const;
 const taskId = { type: 'string', required: true, description: 'Native task id returned by lvtian_task_list.' } as const;
+const prompt = { type: 'string', description: `Task instruction. Only on explicit user request for on-change reporting, start with the exact first line ${REPORT_ON_CHANGE_HEADER}. In the body, instruct the task to respond with exactly ${NO_TASK_CHANGE} only if its check succeeds and there is nothing to report; report any changes, errors or uncertainty normally.` } as const;
 const output = {
   schema: { type: 'json' },
   render: (_args: unknown, value: JsonValue) => [{ type: 'text' as const, text: JSON.stringify(value) }],
@@ -106,11 +108,11 @@ export function createNativeTaskToolDefinitions(options: NativeTaskToolBridgeOpt
   const taskPath = (id: string, suffix: string) => `/api/tasks/${encodeURIComponent(id)}/${suffix}`;
   return [
     defineTool({ name: 'lvtian_task_create', description: 'Create an authorized native scheduled task in an independent session, not execute it now. requestId is required: reuse it for the same intent, never blindly retry with a new id. pending/unknown are NOT arranged; only ready confirms authoritative catalog readback. Poll lvtian_task_operation for confirmation.', parameters: {
-      requestId: { type: 'string', required: true, description: 'Stable idempotency key for this exact creation intent.' }, title: { type: 'string', required: true }, prompt: { type: 'string', required: true }, timing: { ...timing, required: true },
+      requestId: { type: 'string', required: true, description: 'Stable idempotency key for this exact creation intent.' }, title: { type: 'string', required: true }, prompt: { ...prompt, required: true }, timing: { ...timing, required: true },
     }, output, execute: (args, exec) => request({ method: 'POST', path: '/api/tasks', body: args, signal: exec.signal }) }),
     defineTool({ name: 'lvtian_task_list', description: 'Read the authorized native task catalog, including active, paused and ended rules. Rule/delivery status is not execution success.', parameters: {}, output, execute: (_args, exec) => request({ method: 'GET', path: '/api/tasks?view=native', signal: exec.signal }) }),
     defineTool({ name: 'lvtian_task_operation', description: 'Reconcile a creation by its original requestId. pending/unknown do not mean arranged; only ready confirms native catalog readback. Do not recreate on uncertainty.', parameters: { requestId: { type: 'string', required: true } }, output, execute: (args, exec) => request({ method: 'GET', path: `/api/task-operations/${encodeURIComponent(args.requestId)}`, signal: exec.signal }) }),
-    defineTool({ name: 'lvtian_task_update', description: 'Update, pause or resume an authorized task. First read lvtian_task_list and pass its complete record including updatedAt as expected, unchanged. Conflicts/unknown outcomes require readback, not blind retries.', parameters: { taskId, expected: { type: 'object', additionalProperties: true, required: true, description: 'Complete task record from the catalog, including updatedAt, unchanged.' }, title: { type: 'string' }, prompt: { type: 'string' }, timing, active: { type: 'boolean', description: 'False pauses future deliveries without stopping queued or running work. True resumes a paused rule and lets Schedule choose its next occurrence. Omit for an ordinary edit.' } }, output, execute: ({ taskId: id, ...body }, exec) => request({ method: 'POST', path: taskPath(id, 'update'), body, signal: exec.signal }) }),
+    defineTool({ name: 'lvtian_task_update', description: 'Update, pause or resume an authorized task. First read lvtian_task_list and pass its complete record including updatedAt as expected, unchanged. Conflicts/unknown outcomes require readback, not blind retries.', parameters: { taskId, expected: { type: 'object', additionalProperties: true, required: true, description: 'Complete task record from the catalog, including updatedAt, unchanged.' }, title: { type: 'string' }, prompt, timing, active: { type: 'boolean', description: 'False pauses future deliveries without stopping queued or running work. True resumes a paused rule and lets Schedule choose its next occurrence. Omit for an ordinary edit.' } }, output, execute: ({ taskId: id, ...body }, exec) => request({ method: 'POST', path: taskPath(id, 'update'), body, signal: exec.signal }) }),
     defineTool({ name: 'lvtian_task_delete', description: 'Delete an authorized task only after user confirmation. Removes the scheduling rule and native delivery history; does NOT retract already delivered messages or stop queued/running work.', parameters: { taskId }, output, execute: (args, exec) => request({ method: 'POST', path: taskPath(args.taskId, 'delete'), signal: exec.signal }) }),
     defineTool({ name: 'lvtian_task_history', description: 'Read native delivery history. Delivery is not proof that model execution finished or succeeded.', parameters: { taskId, limit: { type: 'integer' }, before: { type: 'string' } }, output, execute: (args, exec) => {
       const query = new URLSearchParams();

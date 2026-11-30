@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
@@ -45,6 +46,8 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const dshHome = path.join(root, 'acp-home');
   const token = 'chat-schedule-test';
   const prompt = 'Return an isolated test result.';
+  const quietPrompt = '[LVTIAN_REPORT_ON_CHANGE]\nRead probe.txt, then return exactly HEARTBEAT_OK for this isolated no-change check.';
+  const quietProbe = path.join(workspace, 'probe.txt');
   const personalMarkers = ['fixture-soul-private', 'fixture-identity-private', 'fixture-user-private', 'fixture-memory-private'];
   const plans = new Map();
   let modelError;
@@ -65,7 +68,18 @@ test('main chat schedules an interval and native Schedule delivers after restart
         scheduleSawPrompt = true;
         assert.ok(personalMarkers.every(marker => !hasPersonalMarker(marker)));
       }
+      if (hasText(last, '"assistantText":["HEARTBEAT_OK"]')) assert.fail('A quiet native result must not reach the main model');
       const result = last.find(block => block.type === 'tool_result');
+      if (result?.tool_use_id === 'quiet-check-read') {
+        assert.ok(hasText(result.content, 'isolated quiet check contents'));
+        stream(response, { type: 'text', text: 'HEARTBEAT_OK' }, 'end_turn');
+        return;
+      }
+      if (hasText(last, 'for this isolated no-change check.')) {
+        assert.ok(tools.some(tool => tool.name === 'read'));
+        stream(response, { type: 'tool_use', name: 'read', id: 'quiet-check-read', input: { file_path: quietProbe } }, 'tool_use');
+        return;
+      }
       if (result && result.tool_use_id.startsWith('schedule-test-')) {
         plans.get(result.tool_use_id).result = JSON.parse(result.content[0].text);
       } else {
@@ -86,6 +100,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
   let socket;
   try {
     await mkdir(workspace);
+    await writeFile(quietProbe, 'isolated quiet check contents\n');
     for (const [index, name] of ['SOUL', 'IDENTITY', 'USER', 'MEMORY'].entries()) {
       await writeFile(path.join(workspace, name + '.md'), `# ${name}\n\n${personalMarkers[index]}\n`);
     }
@@ -103,9 +118,10 @@ test('main chat schedules an interval and native Schedule delivers after restart
     ]));
     let origin;
     let sessions;
+    let runtime;
     async function start() {
       const modelEnvironment = { HOME: root, DEEPSEEK_API_KEY: 'isolated-model-key', DSH_TELEMETRY_DISABLED: '1' };
-      const runtime = new NativeTaskRuntime({ root: nativeRoot, workspace, modelEnvironment });
+      runtime = new NativeTaskRuntime({ root: nativeRoot, workspace, modelEnvironment });
       sessions = new SessionManager(dataDir);
       const memory = new MemoryManager(workspace);
       const privateEnvironment = { ...modelEnvironment, DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, 'agents'), LVTIAN_TASK_API_TOKEN: token };
@@ -206,7 +222,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
     assert.equal(resumed.everySeconds, 10800);
     assert.equal(Date.parse(resumed.scheduledAt) - Date.parse(resumed.updatedAt), 10800 * 1000);
     const { result: shortened } = await chat('请把验证频率改为每分钟一次', 'lvtian_task_update', {
-      taskId, expected: await readTask(), timing: { kind: 'every', everySeconds: 60 },
+      taskId, expected: await readTask(), prompt: quietPrompt, timing: { kind: 'every', everySeconds: 60 },
     });
     assert.equal(shortened.everySeconds, 60);
     assert.equal((await readTask()).scheduledAt, shortened.scheduledAt);
@@ -218,10 +234,34 @@ test('main chat schedules an interval and native Schedule delivers after restart
         return result.status === 'ended' && result;
       }, 78000);
       assert.equal(result.endReason, 'completed');
-      assert.deepEqual(result.assistantText, ['schedule fixture result']);
-      assert.equal(scheduleSawPrompt, true);
+      const quiet = id === taskId;
+      assert.deepEqual(result.assistantText, [quiet ? 'HEARTBEAT_OK' : 'schedule fixture result']);
       const { history } = await request(`/api/tasks/${id}/history`);
       assert.equal(history.records[0].messageId, result.delivery.messageId);
+      const reports = new DatabaseSync(path.join(nativeRoot, 'reports.sqlite'), { readOnly: true });
+      try {
+        const status = reports.prepare('SELECT state FROM reports WHERE id=?');
+        const disposition = await until(() => {
+          if (modelError) throw modelError;
+          const state = status.get(result.delivery.messageId)?.state;
+          return quiet && state !== 'observed' ? state : state === 'delivered' ? state : undefined;
+        });
+        if (quiet && disposition !== 'quiet') {
+          const client = await runtime.getClient();
+          const sid = result.delivery.targetSessionId;
+          const projection = await client.projections({ sessionId: sid });
+          const { records } = await client.page({ address: { kind: 'session', sessionId: sid }, throughSeq: projection.asOfSeq, maxMessages: 100 });
+          const { operations } = JSON.parse(await readFile(path.join(nativeRoot, 'operations.json'), 'utf8'));
+          const grant = operations.find(item => item.taskId === id)?.quietGrant;
+          const events = records.map(({ event: e }) => ({ seq: e.seq, type: e.type, surfaceOp: e.surfaceOp,
+            source: e.data?.source?.kind ?? e.data?.message?.source?.kind, isError: e.data?.message?.isError }));
+          assert.fail(JSON.stringify({ disposition, result, history, grant, events }, null, 2));
+        }
+        assert.equal(disposition, quiet ? 'quiet' : 'delivered');
+      } finally { reports.close(); }
+      const sent = sessions.getOrCreateSession('main').messages.some(message => message.reportDeliveryId === result.delivery.messageId);
+      assert.equal(sent, !quiet);
+      if (!quiet) assert.equal(scheduleSawPrompt, true);
     }
     assert.equal(Date.parse((await readTask()).scheduledAt) - Date.parse(shortened.scheduledAt), 60000);
   } finally {

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
 import os from 'node:os';
 import path from 'node:path';
 import { TaskReportStore, NativeTaskReporting, reportMessageId } from '../dist/nativeTaskReporting.js';
@@ -211,6 +212,63 @@ test('report appends once to pre-generated handoff and repeats do not duplicate 
     assert.equal(sm.getOrCreateSession('main').messages.length, 1);
 });
 
+test('a quiet task has a durable receipt but never reaches main chat, model, or push, even after restart', async t => {
+    let modelCalls = 0;
+    const { sm, server } = fixture(t, async (_s, _id, _p, cb) => {
+        modelCalls++;
+        cb.onDelta('实际警告'); cb.onStatusChange('done', { stopReason: 'end_turn' });
+    });
+    const filename = path.join(server.config.dataDir, 'quiet.sqlite');
+    const store = new TaskReportStore(filename, 0);
+    server.taskReportStore = store;
+    const pushes = [];
+    server.chatSyncPush = { wakeDevices: id => pushes.push(id) };
+    let records = [{ messageId: 'quiet-run' }];
+    let ended = false;
+    let laterQuiet = true;
+    const service = {
+        catalog: async () => [{ id: 'task-1', title: 'ordinary-looking title' }],
+        history: async () => ({ records }),
+        getReportResult: async (_id, messageId) => {
+            if (messageId === 'alert') return { result: { ...result(messageId), endReason: 'error', assistantText: ['错误'] } };
+            return { result: { ...result(messageId, ended ? 'ended' : 'unknown'), assistantText: ['HEARTBEAT_OK'] }, ...(ended && laterQuiet ? { quiet: true } : {}) };
+        },
+    };
+    let reporting = new NativeTaskReporting({ store, service, report: r => server.reportNativeTask(r) });
+    t.after(() => reporting?.stop());
+    reporting.wake(); await reporting.running;
+    assert.deepEqual(store.observing().map(row => row.id), ['quiet-run']);
+    ended = true;
+    reporting.wake(); await reporting.running;
+    assert.equal(store.next(), undefined);
+    assert.deepEqual(store.observing(), []);
+    assert.equal(store.scanFrontier('task-1'), 'quiet-run');
+    assert.equal(modelCalls, 0);
+    assert.deepEqual(sm.getOrCreateSession('main').messages, []);
+    assert.deepEqual(pushes, []);
+
+    const inspection = new DatabaseSync(filename, { readOnly: true });
+    const row = inspection.prepare('SELECT state, attempts FROM reports WHERE id=?').get('quiet-run');
+    inspection.close();
+    assert.equal(row.state, 'quiet');
+    assert.equal(row.attempts, 0);
+
+    // Re-open SQLite through a second reporting instance; force discovery from
+    // the beginning, with policy now off, and confirm that the quiet run is not replayed.
+    await reporting.stop();
+    reporting = null;
+    const reopened = new TaskReportStore(filename);
+    server.taskReportStore = reopened;
+    reporting = new NativeTaskReporting({ store: reopened, service, report: r => server.reportNativeTask(r) });
+    reopened.commitScanFrontier('task-1', 'pruned-frontier');
+    laterQuiet = false;
+    records = [{ messageId: 'alert' }, { messageId: 'quiet-run' }];
+    reporting.wake(); await reporting.running;
+    assert.equal(modelCalls, 1);
+    assert.deepEqual(sm.getOrCreateSession('main').messages.map(message => message.content), ['实际警告']);
+    assert.deepEqual(pushes, [reportMessageId('alert')]);
+});
+
 test('stored outbox drains even when native catalog is offline', async t => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-report-discovery-'));
     const store = new TaskReportStore(path.join(root, 'reports.sqlite'), 0);
@@ -228,7 +286,7 @@ test('broken task history does not block another owned task result', async t => 
     const reporting = new NativeTaskReporting({ store, service: {
         catalog: async () => [{ id: 'broken', title: 'broken' }, { id: 'task-1', title: 'good' }],
         history: async id => { if (id === 'broken') throw new Error('offline task'); return { records: [{ messageId: 'good' }] }; },
-        getResult: async () => result('good'),
+        getReportResult: async () => ({ result: result('good') }),
     }, report: async () => false });
     t.after(async () => { await reporting.stop(); fs.rmSync(root, { recursive: true, force: true }); });
     await reporting.reconcile();
@@ -264,7 +322,7 @@ test('delivery-specific reconciliation tracks earlier unfinished recurring run i
     const reporting = new NativeTaskReporting({ store, service: {
         catalog: async () => [{ id: 'task-1', title: 'daily' }],
         history: async () => ({ records: [{ messageId: 'later' }, { messageId: 'earlier' }] }),
-        getResult: async (_taskId, messageId) => { reads.push(messageId); return result(messageId, messageId === 'earlier' && reads.length < 3 ? 'unknown' : 'ended'); },
+        getReportResult: async (_taskId, messageId) => { reads.push(messageId); return { result: result(messageId, messageId === 'earlier' && reads.length < 3 ? 'unknown' : 'ended') }; },
     }, report: async () => false });
     t.after(async () => { await reporting.stop(); fs.rmSync(root, { recursive: true, force: true }); });
     await reporting.reconcile();
@@ -284,7 +342,7 @@ test('persistent frontier scans only new saved-order receipts including equal ti
     const service = {
         catalog: async () => [{ id: 'task-1', title: 'daily' }],
         history: async () => ({ records }),
-        getResult: async (_taskId, messageId) => { reads.push(messageId); return result(messageId, 'ended', sameTime); },
+        getReportResult: async (_taskId, messageId) => { reads.push(messageId); return { result: result(messageId, 'ended', sameTime) }; },
     };
     let reporting = new NativeTaskReporting({ store, service, report: async () => false });
     await reporting.reconcile();
@@ -318,10 +376,10 @@ test('frontier crosses pages and is not committed before every new receipt is du
                 ? { records: [{ messageId: 'new-1' }, { messageId: 'old' }] }
                 : { records: [{ messageId: 'new-2' }], nextBefore: 'new-2' };
         },
-        getResult: async (_taskId, messageId) => {
+        getReportResult: async (_taskId, messageId) => {
             calls.push(['result', messageId]);
             if (messageId === 'new-1' && fail) throw new Error('temporary disconnect');
-            return result(messageId);
+            return { result: result(messageId) };
         },
     };
     let reporting = new NativeTaskReporting({ store, service, report: async () => false });
@@ -355,7 +413,7 @@ test('a pruned frontier rebuilds from the complete retained history window', asy
         history: async (_id, options) => options.before
             ? { records: [{ messageId: 'retained-1' }] }
             : { records: [{ messageId: 'retained-2' }], nextBefore: 'retained-2' },
-        getResult: async (_taskId, messageId) => { reads.push(messageId); return result(messageId); },
+        getReportResult: async (_taskId, messageId) => { reads.push(messageId); return { result: result(messageId) }; },
     }, report: async () => false });
     t.after(async () => { await reporting.stop(); fs.rmSync(root, { recursive: true, force: true }); });
 
@@ -375,7 +433,7 @@ test('persisted inbox receipt is observed without replay and reports only after 
     const service = {
         catalog: async () => [{ id: 'task-1', title: 'side effect task' }],
         history: async () => ({ records: [{ messageId: 'receipt' }] }),
-        getResult: async () => { resultReads++; return result('receipt', ended ? 'ended' : 'unknown'); },
+        getReportResult: async () => { resultReads++; return { result: result('receipt', ended ? 'ended' : 'unknown') }; },
     };
     let reporting = new NativeTaskReporting({ store, service, report: async () => assert.fail('queued receipt is not completion') });
     await reporting.reconcile();
