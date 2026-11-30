@@ -69,13 +69,16 @@ export class TaskReportStore {
         this.db.prepare(`INSERT INTO report_scan_frontiers(taskId,messageId) VALUES(?,?)
             ON CONFLICT(taskId) DO UPDATE SET messageId=excluded.messageId`).run(taskId, messageId);
     }
-    observe(taskId: string, title: string, result: NativeTaskResult): boolean {
+    observe(taskId: string, title: string, result: NativeTaskResult, quiet = false): boolean {
         const receipt = result.delivery;
         if (!receipt) return false;
         const existing = this.db.prepare('SELECT state FROM reports WHERE id = ?').get(receipt.messageId) as { state: string } | undefined;
         if (existing && existing.state !== 'observed') return true;
         // Only already-ended pre-enable runs are ignored. In-flight old deliveries are still tracked.
-        const state = result.status === 'ended' ? (!existing && Date.parse(receipt.deliveredAt) < this.enabledAt ? 'ignored' : 'pending') : 'observed';
+        // Quiet is a terminal inbox disposition, never a sendable outbox item.
+        const state = result.status !== 'ended' ? 'observed'
+            : !existing && Date.parse(receipt.deliveredAt) < this.enabledAt ? 'ignored'
+                : quiet ? 'quiet' : 'pending';
         this.db.prepare(`INSERT INTO reports(id,taskId,title,result,state) VALUES(?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET result=excluded.result, state=excluded.state, title=excluded.title`).run(receipt.messageId, taskId, title, state === 'ignored' ? '{}' : JSON.stringify(result), state);
         return true;
@@ -172,7 +175,7 @@ export function taskReportPrompt(report: TaskReport): string {
 }
 
 export interface TaskReportingOptions {
-    service: Pick<NativeTaskService, 'catalog' | 'history' | 'getResult'>;
+    service: Pick<NativeTaskService, 'catalog' | 'history' | 'getReportResult'>;
     store: TaskReportStore;
     watchChanges?: (onChange: () => void, signal: AbortSignal) => Promise<void>;
     /** Returns false when main is busy/draining; no prompt has been accepted. */
@@ -243,7 +246,10 @@ export class NativeTaskReporting {
         // Poll all observed deliveries independently: recurring runs can queue behind an earlier turn.
         for (const row of this.options.store.observing()) {
             if (this.closed) return;
-            try { this.options.store.observe(row.taskId, row.title, await this.options.service.getResult(row.taskId, row.id)); }
+            try {
+                const { result, quiet } = await this.options.service.getReportResult(row.taskId, row.id);
+                this.options.store.observe(row.taskId, row.title, result, quiet);
+            }
             catch (error) {
                 if (error instanceof NativeTaskServiceError && error.code === 'not_found') this.options.store.unavailable(row.id);
                 console.warn('[TaskReporting] Observed delivery could not be read; retaining pending evidence');
@@ -279,8 +285,8 @@ export class NativeTaskReporting {
                 for (const receipt of discovered.reverse()) {
                     if (this.closed) return;
                     if (!this.options.store.known(receipt.messageId)) {
-                        const tracked = this.options.store.observe(task.id, task.title,
-                            await this.options.service.getResult(task.id, receipt.messageId));
+                        const { result, quiet } = await this.options.service.getReportResult(task.id, receipt.messageId);
+                        const tracked = this.options.store.observe(task.id, task.title, result, quiet);
                         if (!tracked) throw new Error('task_report_delivery_not_confirmed');
                     }
                 }

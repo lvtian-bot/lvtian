@@ -1,10 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { parseCronInput, ScheduleInputError, type AtInput, type ScheduleCatalogEntry, type ScheduleRecord, type ScheduleTiming, type ScheduleEditResult, type ScheduleDeliveryHistoryResult, type ScheduleDeliveryReceipt } from '@deepseek-ai/dsh-schedule';
+import { parseCronInput, renderRecurringReminderBatchFraming, renderReminderFraming, ScheduleInputError, type AtInput, type ScheduleCatalogEntry, type ScheduleRecord, type ScheduleTiming, type ScheduleEditResult, type ScheduleDeliveryHistoryResult, type ScheduleDeliveryReceipt, type ScheduleDeliveryRecord } from '@deepseek-ai/dsh-schedule';
 import { canonicalClientTimeZone, formatFourDigitYearInstant, parseLocalCalendar, parseOffsetInstant, resolveLocalInstant, RRule } from '@deepseek-ai/dsh-util-time';
 import type { SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller';
 import { NativeTaskClientError, type NativeTaskClient } from './nativeTaskClient.js';
+import { hasOnlyNoChangeOutput, hasReportOnChangeHeader, matchesScheduledInput, NO_TASK_CHANGE } from './nativeTaskQuietPolicy.js';
 
 export type NativeTaskTiming =
   | { kind: 'at'; at: AtInput }
@@ -38,8 +39,10 @@ export class NativeTaskServiceError extends Error {
   }
 }
 type OwnedTask = ScheduleCatalogEntry & { sessionId: string };
-interface Intent extends NativeTaskOperation { fingerprint: string }
+interface QuietGrant { promptHash: string; after: number }
+interface Intent extends NativeTaskOperation { fingerprint: string; createQuiet?: true; quietGrant?: QuietGrant }
 interface Metadata { version: 1; operations: Intent[] }
+export interface NativeTaskReportResult { result: NativeTaskResult; quiet?: true }
 function fail(code: ConstructorParameters<typeof NativeTaskServiceError>[0]): never { throw new NativeTaskServiceError(code); }
 function text(value: string, max: number): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) fail('invalid_input');
@@ -118,7 +121,22 @@ function recordFingerprint(record: ScheduleRecord): string {
   }
 }
 function object(value: unknown): Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
+function promptHash(prompt: string): string { return createHash('sha256').update(prompt).digest('hex'); }
+function grantFor(record: ScheduleCatalogEntry): QuietGrant {
+  // Same-clock and already-delivered occurrences deliberately fall back to normal reporting.
+  return { promptHash: promptHash(record.prompt), after: Math.max(Date.now(), Date.parse(record.lastDelivery?.deliveredAt ?? '') || 0) };
+}
 function publicOperation(intent: Intent): NativeTaskOperation { return { requestId: intent.requestId, status: intent.status, ...(intent.sessionId ? { sessionId: intent.sessionId } : {}), ...(intent.taskId ? { taskId: intent.taskId } : {}) }; }
+/** Caller has found a unique native catalog record for this creation's session. */
+function confirmCreate(intent: Intent, record: ScheduleCatalogEntry): boolean {
+  if (intent.status === 'ready' || record.target.kind !== 'session' || record.target.sessionId !== intent.sessionId
+      || recordFingerprint(record) !== intent.fingerprint) return false;
+  if (intent.createQuiet && hasReportOnChangeHeader(record.prompt)) intent.quietGrant = grantFor(record);
+  delete intent.createQuiet;
+  intent.status = 'ready';
+  intent.taskId = record.id;
+  return true;
+}
 
 /** Single-owner boundary. Metadata is correlation only; native Schedule remains the sole scheduler.
  * One instance must exclusively own metadataPath. No unknown write is replayed, including after restart.
@@ -150,7 +168,11 @@ export class NativeTaskService {
       const operations: Intent[] = data.operations.map((entry: unknown) => {
         const row = object(entry);
         if (typeof row.requestId !== 'string' || !row.requestId || typeof row.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(row.fingerprint) || !['pending', 'unknown', 'ready'].includes(String(row.status)) || (row.sessionId !== undefined && typeof row.sessionId !== 'string') || (row.taskId !== undefined && typeof row.taskId !== 'string') || (row.status === 'ready' && (!row.sessionId || !row.taskId))) fail('metadata_invalid');
-        return { requestId: row.requestId, fingerprint: row.fingerprint, status: row.status as Intent['status'], ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}), ...(typeof row.taskId === 'string' ? { taskId: row.taskId } : {}) };
+        const grant = object(row.quietGrant);
+        const quietGrant = row.status === 'ready' && typeof grant.promptHash === 'string' && /^[a-f0-9]{64}$/.test(grant.promptHash)
+          && typeof grant.after === 'number' && Number.isSafeInteger(grant.after) && grant.after >= 0
+          ? { promptHash: grant.promptHash, after: grant.after } : undefined;
+        return { requestId: row.requestId, fingerprint: row.fingerprint, status: row.status as Intent['status'], ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}), ...(typeof row.taskId === 'string' ? { taskId: row.taskId } : {}), ...(row.status !== 'ready' && row.createQuiet === true ? { createQuiet: true } : {}), ...(quietGrant ? { quietGrant } : {}) };
       });
       if (new Set(operations.map(row => row.requestId)).size !== operations.length) fail('metadata_invalid');
       return { version: 1, operations };
@@ -163,8 +185,15 @@ export class NativeTaskService {
     try { await file.writeFile(JSON.stringify(data)); await file.sync(); } finally { await file.close(); }
     await fs.rename(temp, this.options.metadataPath);
   }
-  private async patch(requestId: string, patch: Partial<Intent>): Promise<Intent> {
-    return this.serial(async () => { const data = await this.load(); const row = data.operations.find(item => item.requestId === requestId); if (!row) return fail('not_found'); Object.assign(row, patch); await this.save(data); return row; });
+  private async patchUnconfirmedCreate(requestId: string, patch: Partial<Intent>): Promise<void> {
+    return this.serial(async () => {
+      const data = await this.load();
+      const row = data.operations.find(item => item.requestId === requestId) ?? fail('not_found');
+      // The catalog may have confirmed the create before the write response arrived.
+      if (row.status === 'ready') return;
+      Object.assign(row, patch);
+      await this.save(data);
+    });
   }
   async catalog(): Promise<OwnedTask[]> {
     this.assertOpen();
@@ -192,26 +221,29 @@ export class NativeTaskService {
       const data = await this.load(); const old = data.operations.find(row => row.requestId === requestId);
       if (old) { if (old.fingerprint !== hash) fail('request_conflict'); return false; }
       if (rule.kind === 'at' && Date.parse(rule.at) <= Date.now()) fail('invalid_input');
-      data.operations.push({ requestId, fingerprint: hash, status: 'unknown' }); await this.save(data); return true;
+      data.operations.push({ requestId, fingerprint: hash, status: 'unknown', ...(hasReportOnChangeHeader(prompt) ? { createQuiet: true } : {}) });
+      await this.save(data); return true;
     });
     if (!fresh) return this.getOperationStatus(requestId);
     let session: Awaited<ReturnType<NativeTaskClient['createSession']>>;
     try { session = await client.createSession({ cwd: this.options.workspace, agentPreset: 'standard' }); }
     catch { return this.getOperationStatus(requestId); }
     // Persist the root binding before admitting a native task creation.
-    await this.patch(requestId, { sessionId: session.sessionId, status: 'unknown' });
+    await this.patchUnconfirmedCreate(requestId, { sessionId: session.sessionId, status: 'unknown' });
     try {
       await client.create({ title, prompt, timing: nativeTiming(rule), target: { kind: 'session', sessionId: session.sessionId } });
-      await this.patch(requestId, { status: 'pending' });
+      await this.patchUnconfirmedCreate(requestId, { status: 'pending' });
     } catch (error) {
       if (error instanceof NativeTaskClientError && error.code === 'invalid_input') {
         // DSH rejected the input before writing. Let the caller correct it using the same request id.
-        await this.serial(async () => {
+        const ready = await this.serial(async () => {
           const data = await this.load();
+          const confirmed = data.operations.find(row => row.requestId === requestId && row.status === 'ready');
+          if (confirmed) return publicOperation(confirmed);
           data.operations = data.operations.filter(row => row.requestId !== requestId);
           await this.save(data);
         });
-        return fail('invalid_input');
+        return ready ?? fail('invalid_input');
       }
     }
     return this.getOperationStatus(requestId);
@@ -227,19 +259,57 @@ export class NativeTaskService {
     const data = await this.serial(() => this.load()); const row = data.operations.find(item => item.requestId === requestId); if (!row) return fail('not_found');
     if (!row.sessionId || row.status === 'ready') return publicOperation(row);
     const matches = (await (await this.options.clientFactory()).catalog()).filter(entry => entry.target.kind === 'session' && entry.target.sessionId === row.sessionId);
-    if (matches.length === 1 && recordFingerprint(matches[0]) === row.fingerprint) return publicOperation(await this.patch(requestId, { status: 'ready', taskId: matches[0].id }));
-    return publicOperation(row);
+    if (matches.length !== 1) return publicOperation(row);
+    return this.serial(async () => {
+      const latest = await this.load();
+      const intent = latest.operations.find(entry => entry.requestId === requestId) ?? fail('not_found');
+      if (confirmCreate(intent, matches[0])) await this.save(latest);
+      return publicOperation(intent);
+    });
   }
   private async owned(taskId: string): Promise<OwnedTask> {
     text(taskId, 200); const row = (await this.catalog()).find(entry => entry.id === taskId); return row ?? fail('not_found');
   }
   async update(taskId: string, input: NativeTaskUpdateInput): Promise<ScheduleEditResult> {
-    const row = await this.owned(taskId);
+    text(taskId, 200);
+    const catalog = await this.catalog();
+    const row = catalog.find(entry => entry.id === taskId) ?? fail('not_found');
     if (!input || typeof input !== 'object' || !input.expected || input.expected.id !== row.id || (input.expected.updatedAt !== undefined && typeof input.expected.updatedAt !== 'string')) fail('invalid_input');
     if (input.active !== undefined && typeof input.active !== 'boolean') fail('invalid_input');
     const patch = { ...(input.title !== undefined ? { title: text(input.title, 120) } : {}), ...(input.prompt !== undefined ? { prompt: text(input.prompt, 16000) } : {}), ...(input.timing !== undefined ? { timing: nativeTiming(timing(input.timing)) } : {}), ...(input.active !== undefined ? { active: input.active } : {}) };
     if (!Object.keys(patch).length) fail('invalid_input');
-    return (await this.options.clientFactory()).edit({ id: row.id, action: 'update', expectedUpdatedAt: input.expected.updatedAt ?? null, patch });
+    const client = await this.options.clientFactory();
+    const edit = () => client.edit({ id: row.id, action: 'update', expectedUpdatedAt: input.expected.updatedAt ?? null, patch });
+    if (patch.prompt === undefined) return edit();
+    this.assertOpen();
+    return this.serial(async () => {
+      const data = await this.load();
+      const intent = data.operations.find(entry => entry.sessionId === row.sessionId
+        && (entry.status !== 'ready' || entry.taskId === row.id));
+      if (!intent) return edit();
+      // A prompt edit can destroy the original fingerprint. Finish any independently
+      // verifiable create first, using only the server's native catalog, never `expected`.
+      const confirmed = intent.status !== 'ready' && catalog.filter(entry => entry.sessionId === row.sessionId).length === 1
+        && confirmCreate(intent, row);
+      const { quietGrant, createQuiet } = intent;
+      // An unknown write or an interruption must not leave stale authority to suppress reports.
+      delete intent.quietGrant;
+      delete intent.createQuiet;
+      if (confirmed || quietGrant || createQuiet) await this.save(data);
+      const edited = await edit();
+      if ('code' in edited && edited.code === 'schedule_conflict' && (quietGrant || createQuiet)) {
+        // The native conflict guarantees no write. Restore the exact prior grant.
+        if (quietGrant) intent.quietGrant = quietGrant;
+        if (createQuiet) intent.createQuiet = createQuiet;
+        await this.save(data);
+      } else if ('prompt' in edited && edited.id === row.id && edited.target.kind === 'session'
+          && edited.target.sessionId === row.sessionId && intent.status === 'ready'
+          && edited.prompt === patch.prompt && hasReportOnChangeHeader(edited.prompt)) {
+        intent.quietGrant = grantFor(edited);
+        await this.save(data);
+      }
+      return edited;
+    });
   }
   async delete(taskId: string): Promise<ScheduleEditResult> {
     const row = await this.owned(taskId); return (await this.options.clientFactory()).edit({ id: row.id, action: 'delete' });
@@ -250,8 +320,8 @@ export class NativeTaskService {
     if (options.before !== undefined) text(options.before, 200);
     return (await this.options.clientFactory()).history({ id: row.id, limit, ...(options.before ? { before: options.before as NonNullable<Parameters<NativeTaskClient['history']>[0]['before']> } : {}) });
   }
-  private async selectedDelivery(row: OwnedTask, messageId: string): Promise<ScheduleDeliveryReceipt> {
-    if (row.lastDelivery?.messageId === messageId) return row.lastDelivery;
+  private async selectedDelivery(row: OwnedTask, messageId: string, historyOnly = false): Promise<ScheduleDeliveryRecord> {
+    if (!historyOnly && row.lastDelivery?.messageId === messageId) return row.lastDelivery;
     const client = await this.options.clientFactory();
     let before: Parameters<NativeTaskClient['history']>[0]['before'];
     const cursors = new Set<string>();
@@ -264,7 +334,7 @@ export class NativeTaskService {
         break; // A disappearing cursor cannot prove the selected receipt absent.
       }
       const receipt = page.records.find(record => record.messageId === messageId);
-      if (receipt) return { messageId: receipt.messageId, scheduledAt: receipt.scheduledAt, deliveredAt: receipt.deliveredAt, targetSessionId: receipt.targetSessionId };
+      if (receipt) return receipt;
       if (!page.nextBefore) return fail('not_found');
       if (cursors.has(page.nextBefore)) break;
       cursors.add(page.nextBefore);
@@ -273,12 +343,21 @@ export class NativeTaskService {
     throw new NativeTaskClientError('remote_failed', 'history');
   }
   async getResult(taskId: string, selectedMessageId?: string): Promise<NativeTaskResult> {
+    return (await this.readResult(taskId, selectedMessageId)).result;
+  }
+  /** Server-only decision. Never forwards the historical prompt or its grant with the result. */
+  getReportResult(taskId: string, messageId: string): Promise<NativeTaskReportResult> {
+    return this.readResult(taskId, messageId, true);
+  }
+  private async readResult(taskId: string, selectedMessageId?: string, reporting = false): Promise<NativeTaskReportResult> {
     const row = await this.owned(taskId);
-    const delivery = selectedMessageId === undefined ? row.lastDelivery : await this.selectedDelivery(row, text(selectedMessageId, 200));
-    const result: NativeTaskResult = { taskId, status: delivery ? 'unknown' : 'not_delivered', assistantText: [], truncated: false, ...(delivery ? { delivery } : {}) };
-    if (!delivery) return result;
-    const client = await this.options.clientFactory(); const projection = await client.projections({ sessionId: delivery.targetSessionId });
-    if (!projection || projection.kind !== 'sequenced') return result;
+    const delivery: ScheduleDeliveryRecord | undefined = selectedMessageId === undefined ? row.lastDelivery : await this.selectedDelivery(row, text(selectedMessageId, 200));
+    const result: NativeTaskResult = { taskId, status: delivery ? 'unknown' : 'not_delivered', assistantText: [], truncated: false };
+    if (!delivery) return { result };
+    const { messageId, scheduledAt, deliveredAt, targetSessionId } = delivery;
+    result.delivery = { messageId, scheduledAt, deliveredAt, targetSessionId };
+    const client = await this.options.clientFactory(); const projection = await client.projections({ sessionId: targetSessionId });
+    if (!projection || projection.kind !== 'sequenced') return { result };
     let beforeSeq: number | undefined; const events: SessionWireEvent[] = [];
     for (let count = 0; count < 20; count++) {
       const page = await client.page({ address: { kind: 'session', sessionId: delivery.targetSessionId }, throughSeq: projection.asOfSeq, maxMessages: 100, ...(beforeSeq !== undefined ? { beforeSeq } : {}) });
@@ -292,10 +371,10 @@ export class NativeTaskService {
     }
     events.sort((a, b) => a.seq - b.seq);
     const delivered = events.find(event => event.type === 'user/message' && object(event.data).id === delivery.messageId);
-    if (!delivered) return result;
+    if (!delivered) return { result };
     const start = events.filter(event => event.type === 'turn/start' && event.seq < delivered.seq).at(-1);
     const turn = object(start?.data).turn;
-    if (typeof turn !== 'number') return result;
+    if (!start || typeof turn !== 'number') return { result };
     result.turn = turn;
     const end = events.find(event => event.type === 'turn/end' && object(event.data).turn === turn && event.seq > delivered.seq);
     for (const event of events) {
@@ -308,6 +387,35 @@ export class NativeTaskService {
     }
     if (end) { result.status = 'ended'; const reason = object(object(end.data).reason).kind; if (typeof reason === 'string') result.endReason = reason; }
     // An open persisted turn is not proof the process is currently running (or awaiting approval).
-    return result;
+    if (reporting && end && result.endReason === 'completed' && !result.truncated
+        && result.assistantText.length === 1 && result.assistantText[0] === NO_TASK_CHANGE
+        && hasOnlyNoChangeOutput(events, start, delivered, end)) {
+      try {
+        const grant = await this.getQuietGrant(row, delivery);
+        if (grant) {
+          // The catalog's latest receipt has no sent-prompt snapshot. Query history
+          // only for a quiet candidate with an authorization, not ordinary results.
+          const historic: ScheduleDeliveryRecord = delivery === row.lastDelivery ? await this.selectedDelivery(row, messageId, true) : delivery;
+          const prompt = historic.prompt;
+          if (historic.targetSessionId === targetSessionId && historic.deliveredAt === deliveredAt && historic.scheduledAt === scheduledAt
+              && typeof prompt === 'string' && hasReportOnChangeHeader(prompt) && promptHash(prompt) === grant.promptHash
+              // Session-target recurring runs may use batch framing for a single reminder.
+              // Exact native framing accepts that envelope but rules out shared receipts.
+              && (matchesScheduledInput(messageId, renderReminderFraming({ id: row.id, prompt, scheduledAt }), delivered)
+                || matchesScheduledInput(messageId, renderRecurringReminderBatchFraming([{ record: { id: row.id, prompt }, occurrenceAt: scheduledAt }]), delivered))
+              && (delivery !== row.lastDelivery || (await this.getQuietGrant(row, delivery))?.promptHash === grant.promptHash)) {
+            return { result, quiet: true };
+          }
+        }
+      } catch { /* Missing quiet evidence must never block the original reporting path. */ }
+    }
+    return { result };
+  }
+  private getQuietGrant(row: OwnedTask, receipt: ScheduleDeliveryReceipt): Promise<QuietGrant | undefined> {
+    return this.serial(async () => {
+      const { operations } = await this.load();
+      const grant = operations.find(entry => entry.status === 'ready' && entry.taskId === row.id && entry.sessionId === row.sessionId)?.quietGrant;
+      return grant && receipt.targetSessionId === row.sessionId && Date.parse(receipt.deliveredAt) > grant.after ? grant : undefined;
+    });
   }
 }

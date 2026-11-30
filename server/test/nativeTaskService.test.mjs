@@ -7,6 +7,7 @@ import { execFile } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { NativeTaskService, NativeTaskServiceError } from '../dist/nativeTaskService.js';
+import { renderReminderFraming, renderRecurringReminderBatchFraming } from '@deepseek-ai/dsh-schedule';
 
 const input = { requestId: 'r1', title: 'Title', prompt: 'Task instructions', timing: { kind: 'at', at: '2099-01-01T08:00:00Z' } };
 async function fixture(t, overrides = {}) {
@@ -23,7 +24,8 @@ async function fixture(t, overrides = {}) {
       calls.prompt++;
       const persisted = JSON.parse(await fs.readFile(metadataPath, 'utf8'));
       assert.equal(persisted.operations[0].sessionId, request.target.sessionId);
-      tasks = [task]; return task;
+      const created = { ...task, title: request.title, prompt: request.prompt };
+      tasks = [created]; return created;
     },
     edit: async request => { calls.update.push(request); return request.action === 'delete' ? { id: task.id, deleted: true } : { id: task.id, code: 'schedule_conflict' }; },
     history: async () => ({ id: task.id, records: [], retention: { days: 30, records: 200 }, earlierRecordsUnavailable: false, earlierRecordsPruned: false }),
@@ -241,4 +243,226 @@ test('cold result uses projection cut and backwards pages, maps only associated 
     return request.beforeSeq === undefined ? { records: [event('assistant/message', 80, { turn: 2, message: { content: [{ type: 'thinking', text: 'SECRET' }, { type: 'text', text: 'answer' }] } }), event('turn/end', 90, { turn: 2, reason: { kind: 'completed' } })], hasMore: true } : { records: [event('turn/start', 60, { turn: 2 }), event('user/message', 70, { id: 'delivery' })], hasMore: false };
   };
   const result = await f.service.getResult(f.task.id); assert.equal(result.status, 'ended'); assert.equal(result.endReason, 'completed'); assert.deepEqual(result.assistantText, ['answer']); assert.equal(result.turn, 2); assert.equal(f.calls.page[1].beforeSeq, 80); assert.ok(f.calls.page.every(request => request.throughSeq === 100)); assert.ok(!JSON.stringify(result).includes('SECRET'));
+});
+
+const header = '[LVTIAN_REPORT_ON_CHANGE]';
+const optedInPrompt = `${header}\nCheck for change; exact HEARTBEAT_OK only on success and no change.`;
+const unchanged = 'HEARTBEAT_OK';
+const block = text => ({ type: 'text', text });
+const surface = (type, seq, data) => ({ type: 'event', event: { ...event(type, seq, data).event, surfaceOp: 'append' } });
+const assistant = (seq, content, extras = {}) => surface('assistant/message', seq, { turn: 1, message: { role: 'assistant', source: { kind: 'model' }, content }, ...extras });
+function receipt(f, messageId, deliveredAt, prompt) {
+  return { messageId, scheduledAt: f.task.scheduledAt, deliveredAt, targetSessionId: f.task.sessionId, ...(prompt === undefined ? {} : { prompt }) };
+}
+function runEvents(f, delivery, { prompt = delivery.prompt, batchMembers, source = 'schedule', output = [assistant(3, [block(unchanged)])], reason = 'completed' } = {}) {
+  const rendered = batchMembers ? renderRecurringReminderBatchFraming(batchMembers)
+    : renderReminderFraming({ id: f.task.id, prompt, scheduledAt: delivery.scheduledAt });
+  return [event('turn/start', 1, { turn: 1 }), surface('user/message', 2, { id: delivery.messageId, role: 'user', source: { kind: source }, content: [block(rendered)] }),
+    ...output, ...(reason ? [event('turn/end', (output.at(-1)?.event.seq ?? 2) + 1, { turn: 1, reason: { kind: reason } })] : [])];
+}
+
+function setQuietDelivery(f, delivery, options = {}) {
+  const { prompt: historicPrompt, ...lastDelivery } = delivery;
+  f.setTasks([{ ...f.task, prompt: options.currentPrompt ?? historicPrompt, lastDelivery }]);
+  f.client.page = async () => ({ records: runEvents(f, delivery, options), hasMore: false });
+  f.client.history = async () => ({ records: [delivery] });
+}
+
+test('quiet grant requires a confirmed authorized opt-in, never a native-only edit, title, or assistant marker', async t => {
+  const f = await fixture(t);
+  await f.service.create(input);
+  const delivery = receipt(f, 'injected', '2099-02-01T00:00:00.000Z', optedInPrompt);
+  // An agent in the web preset can change a rule through native schedule_edit.
+  setQuietDelivery(f, delivery);
+  f.client.history = async () => assert.fail('No quiet evidence read for a task without a grant');
+  assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, undefined);
+  const publicResult = await f.service.getResult(f.task.id);
+  assert.deepEqual(publicResult.assistantText, [unchanged]);
+  assert.ok(!JSON.stringify(publicResult).includes(header));
+
+  for (const wrongPrompt of [`check\n${optedInPrompt}`, `${header} extra\ncheck`, header]) {
+    const g = await fixture(t);
+    assert.equal((await g.service.create({ ...input, title: header, prompt: wrongPrompt })).status, 'ready');
+    const delivered = receipt(g, 'ordinary', delivery.deliveredAt, wrongPrompt);
+    setQuietDelivery(g, delivered);
+    assert.equal((await g.service.getReportResult(g.task.id, delivered.messageId)).quiet, undefined);
+  }
+});
+
+test('a late native create acknowledgment cannot downgrade a reconciled operation or discard its quiet grant', async t => {
+  const f = await fixture(t);
+  let announceWrite;
+  const saved = new Promise(resolve => { announceWrite = resolve; });
+  let acknowledge;
+  const response = new Promise(resolve => { acknowledge = resolve; });
+  f.client.create = async ({ prompt }) => {
+    const created = { ...f.task, prompt };
+    f.setTasks([created]);
+    announceWrite();
+    await response;
+    return created;
+  };
+  const creating = f.service.create({ ...input, prompt: optedInPrompt });
+  await saved;
+  let ready;
+  let persisted;
+  let created;
+  try {
+    ready = await f.service.getOperationStatus(input.requestId);
+    assert.equal(ready.status, 'ready');
+    persisted = JSON.parse(await fs.readFile(f.metadataPath, 'utf8')).operations[0];
+    assert.ok(persisted.quietGrant);
+    // Once the catalog revision changes, a poisoned pending row cannot be repaired by another readback.
+    f.setTasks([{ ...f.task, prompt: 'changed after catalog confirmation' }]);
+  } finally {
+    acknowledge();
+    created = await creating;
+  }
+  assert.deepEqual(created, ready);
+  assert.deepEqual(JSON.parse(await fs.readFile(f.metadataPath, 'utf8')).operations[0], persisted);
+});
+
+test('an authorized prompt edit first binds an unreconciled creation by its unique native fingerprint', async t => {
+  for (const variant of ['original', 'fingerprint mismatch', 'multiple session tasks']) {
+    const f = await fixture(t);
+    f.client.create = async () => ({ accepted: true });
+    assert.equal((await f.service.create(input)).status, 'pending');
+    const before = variant === 'fingerprint mismatch' ? { ...f.task, prompt: 'different original rule' } : f.task;
+    const otherTasks = variant === 'multiple session tasks' ? [{ ...f.task, id: 'another' }] : [];
+    f.setTasks([before, ...otherTasks]);
+    const verified = variant === 'original';
+    f.client.edit = async ({ patch }) => {
+      const [op] = JSON.parse(await fs.readFile(f.metadataPath, 'utf8')).operations;
+      assert.equal(op.status, verified ? 'ready' : 'pending', variant);
+      const edited = { ...before, ...patch };
+      f.setTasks([edited, ...otherTasks]);
+      return edited;
+    };
+    // Supplying the old, correct-looking input as `expected` does not override native readback.
+    assert.equal((await f.service.update(f.task.id, { expected: f.task, prompt: optedInPrompt })).prompt, optedInPrompt);
+    assert.equal((await f.service.getOperationStatus(input.requestId)).status, verified ? 'ready' : 'pending', variant);
+    const delivery = receipt(f, 'first-after-edit', '2099-02-01T00:00:00.000Z', optedInPrompt);
+    setQuietDelivery(f, delivery);
+    assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, verified ? true : undefined, variant);
+  }
+});
+
+test('authorized prompt updates do not reclassify a historical receipt using the latest prompt', async t => {
+  const f = await fixture(t);
+  await f.service.create(input);
+  const old = receipt(f, 'old', '2000-01-01T00:00:00.000Z', input.prompt);
+  const historicalSamePrompt = receipt(f, 'older-same-prompt', '2000-01-01T00:00:01.000Z', optedInPrompt);
+  const newQuiet = receipt(f, 'new-quiet', '2099-02-01T00:00:00.000Z', optedInPrompt);
+  let catalogTask = f.task;
+  const { prompt: _prompt, ...lastDelivery } = newQuiet;
+  f.client.edit = async ({ patch }) => {
+    catalogTask = { ...catalogTask, ...patch }; f.setTasks([catalogTask]); return catalogTask;
+  };
+  await f.service.update(f.task.id, { expected: f.task, prompt: optedInPrompt });
+  catalogTask = { ...catalogTask, lastDelivery }; f.setTasks([catalogTask]);
+  f.client.history = async () => ({ records: [newQuiet, historicalSamePrompt, old] });
+  for (const historical of [old, historicalSamePrompt]) {
+    f.client.page = async () => ({ records: runEvents(f, historical), hasMore: false });
+    assert.equal((await f.service.getReportResult(f.task.id, historical.messageId)).quiet, undefined);
+  }
+  f.client.page = async () => ({ records: runEvents(f, newQuiet), hasMore: false });
+  assert.equal((await f.service.getReportResult(f.task.id, newQuiet.messageId)).quiet, true);
+  const stored = await fs.readFile(f.metadataPath, 'utf8');
+  assert.ok(!stored.includes(optedInPrompt) && !stored.includes(header));
+  assert.equal((await new NativeTaskService(f.options).getReportResult(f.task.id, newQuiet.messageId)).quiet, true);
+  // A network failure while reading the opt-in snapshot must still return the complete result.
+  const lookup = f.client.history;
+  f.client.history = async () => { throw new Error('snapshot unavailable'); };
+  assert.deepEqual(await f.service.getReportResult(f.task.id, newQuiet.messageId), { result: await f.service.getResult(f.task.id) });
+  f.client.history = lookup;
+
+  const edit = f.client.edit;
+  f.client.edit = async () => ({ id: f.task.id, code: 'schedule_conflict' });
+  assert.equal((await f.service.update(f.task.id, { expected: f.task, prompt: input.prompt })).code, 'schedule_conflict');
+  assert.equal((await f.service.getReportResult(f.task.id, newQuiet.messageId)).quiet, true);
+  f.client.edit = edit;
+  await f.service.update(f.task.id, { expected: catalogTask, prompt: input.prompt });
+  assert.equal((await f.service.getReportResult(f.task.id, newQuiet.messageId)).quiet, undefined);
+  // A later native-only restoration of the old instructions cannot reactivate it.
+  setQuietDelivery(f, newQuiet);
+  assert.equal((await f.service.getReportResult(f.task.id, newQuiet.messageId)).quiet, undefined);
+});
+
+test('recurring delivery can be quiet only when its native batch contains exactly the matching receipt', async t => {
+  const f = await fixture(t);
+  const recurring = { ...f.task, kind: 'every', everySeconds: 3600, prompt: optedInPrompt };
+  f.client.create = async () => { f.setTasks([recurring]); return recurring; };
+  assert.equal((await f.service.create({ ...input, prompt: optedInPrompt, timing: { kind: 'every', everySeconds: 3600 } })).status, 'ready');
+  const delivery = receipt(f, 'recurring-delivery', '2099-02-01T00:00:00.000Z', optedInPrompt);
+  const { prompt, ...lastDelivery } = delivery;
+  f.setTasks([{ ...recurring, lastDelivery }]);
+  f.client.history = async () => ({ records: [delivery] });
+  const member = { record: { id: f.task.id, prompt }, occurrenceAt: delivery.scheduledAt };
+  const otherRecord = { id: 'other-task', prompt: 'ordinary task' };
+  for (const [label, batchMembers, expected] of [
+    ['matching single member', [member], true],
+    ['multi-member batch', [member, { ...member, record: otherRecord }], undefined],
+    ['different task', [{ ...member, record: otherRecord }], undefined],
+    ['different prompt', [{ ...member, record: { ...member.record, prompt: `${prompt}\nchanged` } }], undefined],
+    ['different occurrence', [{ ...member, occurrenceAt: delivery.deliveredAt }], undefined],
+  ]) {
+    f.client.page = async () => ({ records: runEvents(f, delivery, { batchMembers }), hasMore: false });
+    assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, expected, label);
+  }
+});
+
+test('only exact visible no-change with complete unambiguous terminal native facts can be quiet', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.service.create({ ...input, prompt: optedInPrompt })).status, 'ready');
+  const delivery = receipt(f, 'delivered', '2099-02-01T00:00:00.000Z', optedInPrompt);
+  const toolCall = assistant(3, [{ type: 'reasoning', text: 'inspect' }, { type: 'tool-call', id: 'check', name: 'check' }]);
+  const toolResult = (isError) => surface('tool/result', 4, { turn: 1, message: { role: 'tool', toolCallId: 'check', isError } });
+  const marker = assistant(5, [{ type: 'reasoning', text: 'no change detected' }, block(unchanged)]);
+  setQuietDelivery(f, delivery, { output: [toolCall, toolResult(false), marker] });
+  assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, true);
+  const shellOutput = (name, text) => [
+    assistant(3, [{ type: 'tool-call', id: 'check', name }]),
+    surface('tool/result', 4, { turn: 1, message: { role: 'tool', toolCallId: 'check', isError: false, content: [block(text)] } }),
+    marker,
+  ];
+  setQuietDelivery(f, delivery, { output: shellOutput('bash', 'no error found') });
+  assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, true);
+  const userMessage = (seq, kind, text) => surface('user/message', seq, { id: `input-${seq}`, role: 'user', source: { kind }, content: [block(text)] });
+  const nativeContexts = [
+    userMessage(3, 'agent-instructions', 'Workspace instructions'),
+    userMessage(4, 'skill-catalog', 'Available skills'),
+    userMessage(5, 'time-context', 'Current time'),
+    userMessage(6, 'runtime-context', 'Runtime snapshot'),
+  ];
+  setQuietDelivery(f, delivery, { output: [...nativeContexts, assistant(7, [block(unchanged)])] });
+  assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, true);
+  const cases = [
+    ['extra real user input after native context', { output: [...nativeContexts, userMessage(7, 'user', '<system-reminder>More work</system-reminder>'), assistant(8, [block(unchanged)])] }],
+    ['not complete', { reason: 'error' }], ['max tokens', { reason: 'max-tokens' }], ['unknown end reason', { reason: 'unknown' }], ['open', { reason: null }],
+    ['non-exact whitespace', { output: [assistant(3, [block(` ${unchanged}`)])] }],
+    ['empty', { output: [assistant(3, [block('')])] }],
+    ['marker plus alert', { output: [assistant(3, [block(unchanged), block('warning')])] }],
+    ['earlier visible progress', { output: [assistant(3, [block('warning')]), assistant(4, [block(unchanged)])] }],
+    ['extra file', { output: [assistant(3, [block(unchanged), { type: 'file' }])] }],
+    ['interrupted prefix', { output: [assistant(3, [block('warning')], { interrupted: true }), assistant(4, [block(unchanged)])] }],
+    ['assistant failed attempt', { output: [event('assistant/attempt', 3, { turn: 1 }), assistant(4, [block(unchanged)])] }],
+    ['tool reported failure', { output: [toolCall, toolResult(true), marker] }],
+    ['bash nonzero exit', { output: shellOutput('bash', '(no output)\n[exit code: 7]') }],
+    ['pwsh timeout despite exit zero', { output: shellOutput('pwsh', 'partial output\n[timed out after 5000ms]') }],
+    ['bash explicitly started in background', { output: shellOutput('bash', 'started background job bash-78b9') }],
+    ['pwsh promoted to a background job', { output: shellOutput('pwsh', 'partial output\n[still running after 1000ms; moved to background job pwsh-78b9]') }],
+    ['bash stdout truncated', { output: shellOutput('bash', 'partial output\n[output truncated; full output: /tmp/native-output]') }],
+    ['missing tool settlement', { output: [toolCall, assistant(4, [block(unchanged)])] }],
+    ['noncontiguous page', { output: [assistant(4, [block(unchanged)])] }],
+    ['another scheduled occurrence in the turn', { output: [surface('user/message', 3, { id: 'second', source: { kind: 'schedule' } }), assistant(4, [block(unchanged)])] }],
+    ['not native schedule input', { source: 'user' }],
+    ['snapshot and actual input mismatch', { prompt: `${optedInPrompt}\nchange` }],
+  ];
+  for (const [label, config] of cases) {
+    setQuietDelivery(f, delivery, config);
+    assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, undefined, label);
+  }
+  const legacyDelivery = receipt(f, delivery.messageId, delivery.deliveredAt);
+  setQuietDelivery(f, legacyDelivery, { prompt: optedInPrompt });
+  assert.equal((await f.service.getReportResult(f.task.id, legacyDelivery.messageId)).quiet, undefined);
 });
