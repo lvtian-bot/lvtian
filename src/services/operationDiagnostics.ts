@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Updates from 'expo-updates';
-import { classifySocketError } from './connectionDiagnostics';
+import { classifyNetworkError } from '../utils/networkErrorCategory';
 
 export type HttpReadOutcome =
     | 'unauthorized'
@@ -103,7 +103,7 @@ type HttpReadDetails = {
     networkAtStart: DiagnosticNetwork;
     networkAtEnd: DiagnosticNetwork;
     headersElapsedMs?: number;
-    errorCategory?: ReturnType<typeof classifySocketError>;
+    errorCategory?: ReturnType<typeof classifyNetworkError>;
 };
 
 const STORAGE_KEY = 'lvtian:operationDiagnostics:v1';
@@ -130,7 +130,7 @@ export function startHttpReadDiagnostic(request: HttpRead) {
 
     const report = (outcome: HttpReadOutcome | 'recovered', error?: unknown) => {
         const errorCategory = outcome === 'network'
-            ? classifySocketError(error instanceof Error ? error.message : error)
+            ? classifyNetworkError(error instanceof Error ? error.message : error)
             : undefined;
         saveOperation(operation, outcome, { httpStatus, elapsedMs: elapsed() }, {
             request, phase, startedAt, networkAtStart, networkAtEnd: diagnosticNetwork, headersElapsedMs, errorCategory,
