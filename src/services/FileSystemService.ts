@@ -32,6 +32,27 @@ export interface FileItem {
     mtime: Date;
 }
 
+export interface LocalRecording {
+    id: string;
+    title: string;
+    startedAt: number;
+    uri: string;
+}
+
+const recordingIdPattern = /^(\d{13})-[0-9a-f]{16}$/;
+const recordingExtension = '.m4a';
+
+function recordingDirectory(id: string): Directory {
+    if (!recordingIdPattern.test(id)) throw new Error('Invalid recording ID');
+    return new Directory(Paths.document, 'meeting-recordings', id);
+}
+
+export function isValidRecordingTitle(title: string): boolean {
+    return title.length > 0 && title.length <= 80 && title !== '.' && title !== '..'
+        && !/[/\\:*?"<>|%#]/.test(title)
+        && !Array.from(title).some(character => character.charCodeAt(0) < 32);
+}
+
 class FileSystemService {
     private rootDir: Directory;
     private rootPath: string;
@@ -425,6 +446,76 @@ class FileSystemService {
             return textExtensions.some((ext) => lowerName.endsWith(ext));
         }
         return false;
+    }
+
+    listRecordings(): LocalRecording[] {
+        const root = new Directory(Paths.document, 'meeting-recordings');
+        if (!root.exists) return [];
+        return root.list()
+            .flatMap(directory => {
+                if (!(directory instanceof Directory)) return [];
+                const match = recordingIdPattern.exec(directory.name);
+                if (!match) return [];
+                const file = directory.list().find(candidate =>
+                    candidate instanceof File && candidate.name.endsWith(recordingExtension) && candidate.size > 0);
+                if (!file) return [];
+                return [{
+                    id: directory.name,
+                    title: file.name.slice(0, -recordingExtension.length),
+                    startedAt: Number(match[1]),
+                    uri: file.uri,
+                }];
+            })
+            .sort((a, b) => b.startedAt - a.startedAt);
+    }
+
+    async saveRecording(id: string, sourceUri: string, title: string): Promise<LocalRecording> {
+        const directory = recordingDirectory(id);
+        directory.create({ idempotent: true, intermediates: true });
+        const destination = new File(directory, title + recordingExtension);
+        if (!destination.exists) {
+            const source = new File(sourceUri);
+            if (!source.exists || source.size === 0) throw new Error('Recording file is empty or missing');
+            await source.move(destination);
+        }
+        return { id, title, startedAt: Number(id.slice(0, 13)), uri: destination.uri };
+    }
+
+    renameRecording(recording: LocalRecording, title: string): void {
+        if (!isValidRecordingTitle(title)) throw new Error('Invalid recording title');
+        if (recording.title !== title) {
+            new File(recording.uri).rename(title + recordingExtension);
+        }
+    }
+
+    deleteRecording(recording: LocalRecording): void {
+        const directory = recordingDirectory(recording.id);
+        if (directory.exists) directory.delete();
+    }
+
+    async exportRecording(recording: LocalRecording): Promise<SaveUserFileResult> {
+        let directory: Directory;
+        try {
+            directory = await Directory.pickDirectoryAsync();
+        } catch (error) {
+            if (isPickerCancelledError(error)) return { status: 'cancelled' };
+            throw error;
+        }
+        if (!directory?.uri) return { status: 'cancelled' };
+
+        const fileName = recording.title + recordingExtension;
+        const destination = directory.createFile(fileName, 'audio/mp4');
+        try {
+            await new File(recording.uri).copy(destination, { overwrite: true });
+            return { status: 'saved', uri: destination.uri, fileName: destination.name };
+        } catch (error) {
+            try {
+                if (destination.exists) destination.delete();
+            } catch (cleanupError) {
+                console.warn('[recording export cleanup]', cleanupError);
+            }
+            throw error;
+        }
     }
 
     // Keep diagnostic files outside the synced notes tree. Callers serialize rotation and export.

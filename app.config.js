@@ -1,4 +1,4 @@
-const { withAppBuildGradle, withAndroidManifest, withGradleProperties, AndroidConfig } = require('@expo/config-plugins');
+const { withAppBuildGradle, withAndroidManifest, withGradleProperties, withInfoPlist, withPlugins, AndroidConfig } = require('@expo/config-plugins');
 const pkg = require('./package.json');
 
 // =====================================================================
@@ -140,6 +140,24 @@ const withCustomGradleProperties = (config) => {
 };
 
 // =====================================================================
+// The first recording release exposes the recorder on Android only.
+const withAndroidMeetingRecording = (config) => {
+    config = withInfoPlist(config, (modConfig) => {
+        const modes = modConfig.modResults.UIBackgroundModes?.filter(mode => mode !== 'audio');
+        if (modes?.length) {
+            modConfig.modResults.UIBackgroundModes = modes;
+        } else {
+            delete modConfig.modResults.UIBackgroundModes;
+        }
+        return modConfig;
+    });
+    return withPlugins(config, [['expo-audio', {
+        enableBackgroundRecording: true,
+        enableBackgroundPlayback: false,
+        microphonePermission: false,
+    }]]);
+};
+
 // Main Configuration Object
 // =====================================================================
 
@@ -163,14 +181,16 @@ module.exports = {
         ios: {
             supportsTablet: true,
             bundleIdentifier: "com.lvtian",
-            buildNumber: "26"
+            buildNumber: "27"
         },
         android: {
             package: "com.lvtian",
             ...(process.env.LVTIAN_GOOGLE_SERVICES_FILE && {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
-            versionCode: 26,
+            versionCode: 27,
+            // Distinguish source-built ExpoAudio from the first acceptance APK at the same app version.
+            runtimeVersion: `${pkg.version}-audio2`,
             enableProGuardInReleaseBuilds: true,
             adaptiveIcon: {
                 foregroundImage: "./assets/adaptive-icon.png",
@@ -200,6 +220,7 @@ module.exports = {
             ...(process.env.LVTIAN_GOOGLE_SERVICES_FILE ? ["expo-notifications"] : []),
             "expo-font",
             "expo-asset",
+            withAndroidMeetingRecording,
             "expo-image",
             "expo-secure-store",
             "expo-sharing",

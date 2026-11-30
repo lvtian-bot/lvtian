@@ -1,4 +1,5 @@
 import React from 'react';
+import { Platform } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { TabNavigator } from './TabNavigator';
 import { PreviewScreen } from '../screens/PreviewScreen';
@@ -26,6 +27,12 @@ export const AppNavigator = () => {
     return (
         <Stack.Navigator>
             <Stack.Screen name="MainTabs" component={TabNavigator} options={{ headerShown: false }} />
+            {Platform.OS === 'android' && (
+                <Stack.Group screenOptions={{ title: t('recordings.title') }}>
+                    <Stack.Screen name="Recordings" getComponent={() => require('../screens/RecordingsScreen').RecordingsScreen} />
+                    <Stack.Screen name="RecordMeeting" getComponent={() => require('../screens/RecordMeetingScreen').RecordMeetingScreen} />
+                </Stack.Group>
+            )}
             <Stack.Screen name="Preview" component={PreviewScreen} options={{ headerShown: false }} />
             <Stack.Screen name="Editor" component={EditorScreen} options={{ headerShown: false }} />
             <Stack.Screen name="FlashNoteEditor" component={EditorScreen} options={{ headerShown: false }} />
