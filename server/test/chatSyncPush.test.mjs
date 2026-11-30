@@ -100,3 +100,17 @@ test('sends formatted 110-char preview on standard channel when enabled and fall
     assert.equal(sent[2].android.notification.channelId, 'chat-messages');
     assert.equal(sent[2].android.notification.visibility, undefined);
 });
+
+test('renders a recovery preview in each device language without changing the stored fallback', async t => {
+    const { sent, push } = setupPush(t);
+    for (const [language, route] of [['zh', '11'], ['en', '22']]) {
+        push.register(`test-fcm:${language}-recovery-token-123456`, readSystemNotification({
+            routeId: route.repeat(16), language, scope: 'chat', preview: true,
+        }));
+    }
+    push.wakeDevices('status', { kind: 'chat', content: 'stored fallback',
+        backgroundRecovery: { state: 'settled_without_report', jobId: 'bash-123' } });
+    await flushMicrotasks();
+    assert.equal(sent[0].notification.body, '后台作业 `bash-123`：作业已结束，未找到汇报。');
+    assert.equal(sent[1].notification.body, 'Background job `bash-123`: The job ended, but no report was found.');
+});

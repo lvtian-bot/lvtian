@@ -6,6 +6,7 @@ import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import type { AssistantMessage } from '../types/assistantProtocol';
 import type { ChatNotificationTarget } from '../types/navigation';
+import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import { AssistantClient } from './AssistantClient';
 import { stableHash } from '../utils/identityHash';
 import { pushModules } from './chatPushModules';
@@ -113,7 +114,8 @@ function waitForSettings(): Promise<void> {
     });
 }
 
-function previewText(content: string): string {
+function previewText(message: AssistantMessage): string {
+    const content = getBackgroundRecoveryText(message, i18n.t) ?? message.content;
     const plainText = content.trim().replace(/^#{1,6}\s+/gm, '').replace(/\s+/g, ' ');
     const characters = Array.from(plainText);
     return characters.length > 110 ? characters.slice(0, 110).join('') + '…' : plainText;
@@ -165,7 +167,7 @@ export function notifyChatReplies(messages: AssistantMessage[]): Promise<void> {
             const settings = useSettingsStore.getState();
             if (!settings.chatNotificationsEnabled || serverIdentity !== currentChatIdentity()) break;
             if (!readingWhenReceived && !isReadingChat()) {
-                const preview = settings.chatNotificationPreview ? previewText(message.content) : undefined;
+                const preview = settings.chatNotificationPreview ? previewText(message) : undefined;
                 try {
                     await scheduleReplyNotification(message.id, serverIdentity, preview);
                 } catch { continue; }
@@ -278,7 +280,7 @@ export function startChatNotifications(isChatVisible: () => boolean, openReply: 
                         message.id === data.messageId && isCompletedReply(message));
                     if (reply) {
                         try {
-                            await scheduleReplyNotification(reply.id, serverIdentity, previewText(reply.content));
+                            await scheduleReplyNotification(reply.id, serverIdentity, previewText(reply));
                             show = false;
                         } catch { /* Keep the original system notice if the preview could not be displayed. */ }
                     }

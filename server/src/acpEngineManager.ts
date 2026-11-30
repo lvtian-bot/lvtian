@@ -18,6 +18,7 @@ import {
     setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
+import { engineMessageReceipt, readBackgroundRecovery, type BackgroundRecoveryJob } from './backgroundJobRecovery.js';
 
 /**
  * 引擎模块用户可见消息的错误码：客户端按码本地化渲染（i18n），码值是持久化与流式的稳定契约。
@@ -37,6 +38,7 @@ export interface EngineStatusPayload {
     stopReason?: string;
     failure?: EngineFailure;
     promptSettled?: boolean;
+    nativeReplyReceipt?: string;
 }
 
 export type EngineFailure = 'authentication' | 'quota' | 'context_overflow' | 'transient' | 'attachment_too_large' | 'unknown';
@@ -119,6 +121,7 @@ export interface EngineConnection {
     context: acp.ClientContext;
     listSkills?: (sessionId?: string) => Promise<ChatSkill[]>;
     probeBackgroundDrain?: (timeoutMs: number) => Promise<boolean>;
+    readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryJob[]>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<string | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
@@ -165,6 +168,7 @@ interface SessionRuntime {
     toolSeq: number;
     toolProgress: Map<string, Record<string, unknown>>;
     latestAssistantText?: { id?: string; excerpt: string };
+    nativeReplyReceipt?: string;
 }
 
 /** 挂起中的审批：等待客户端应答或超时；协议允许同一会话并发多个审批，按 approvalId 独立记账 */
@@ -418,12 +422,14 @@ export class AcpEngineManager {
     private readonly workRecordTitles: boolean;
     private replyBridge?: AutonomousJobReplyBridge;
     onAutonomousJobReply?: (sessionId: string, reply: AutonomousJobReply) => void;
+    onUncleanMainDisconnect?: (engineSessionId: string) => void;
     private privateEnvironment: Readonly<Record<string, string>>;
 
     private connection: EngineConnection | null = null;
     private engineStarting: Promise<void> | null = null;
     private engineDead = false;
     private executionGeneration = 0;
+    private forcedReclaims = 0;
 
     /** 已受理（含引擎启动、建会话窗口）的会话 → 对应助理消息 ID：execute 入口同步登记，用于并发去重与停止时消息终态化 */
     private activeSessions: Map<string, string> = new Map();
@@ -717,16 +723,28 @@ export class AcpEngineManager {
     }
 
     /** Bound the wait for both frontend execution and durable ACP background delivery. */
+    public supportsBackgroundRecovery(): boolean { return this.autonomousJobReplies; }
+
+    public async readBackgroundRecovery(sessionId: string, since: number, before: number): Promise<BackgroundRecoveryJob[]> {
+        if (!this.autonomousJobReplies) throw new Error('background_recovery_unavailable');
+        await this.ensureEngine();
+        const connection = this.connection;
+        if (!connection?.readBackgroundRecovery) throw new Error('background_recovery_unavailable');
+        const jobs = await connection.readBackgroundRecovery(sessionId, since, before);
+        if (connection !== this.connection) throw new Error('background_recovery_connection_changed');
+        return jobs;
+    }
+
     public async waitForSafeReclaim(timeoutMs: number): Promise<boolean> {
         const deadline = performance.now() + timeoutMs;
         while (performance.now() < deadline) {
-            if (!this.hasActiveTasks() && !this.engineStarting && this.handoffInProgressSessions.size === 0) {
+            if (!this.hasActiveTasks() && !this.engineStarting && this.forcedReclaims === 0 && this.handoffInProgressSessions.size === 0) {
                 const connection = this.connection;
                 if (!connection || !this.autonomousJobReplies) return true;
                 const generation = this.executionGeneration;
                 const ready = await connection.probeBackgroundDrain?.(Math.min(500, deadline - performance.now()));
                 if (connection !== this.connection) return false;
-                if (ready && generation === this.executionGeneration && !this.hasActiveTasks()
+                if (ready && generation === this.executionGeneration && !this.hasActiveTasks() && this.forcedReclaims === 0
                     && this.handoffInProgressSessions.size === 0 && performance.now() < deadline) return true;
             }
             const remaining = deadline - performance.now();
@@ -896,6 +914,11 @@ export class AcpEngineManager {
         this.taskWatchdogTimers.set(sessionId, timer);
     }
 
+    private recoveryMainBinding(): string | undefined {
+        const main = this.sessionManager.getDshSessionId('main');
+        return main && this.engineSessionIndex.get(main) === 'main' ? main : undefined;
+    }
+
     /** 强制回收引擎连接：若有在途启动中的引擎先等待就位，同步置空连接并清理映射再异步关闭，防止下一个请求抢在清理前复用已关闭的死连接 */
     private async reclaimConnection(expected?: { sessionId: string; assistantMessageId: string }): Promise<void> {
         if (this.engineStarting) {
@@ -903,13 +926,25 @@ export class AcpEngineManager {
         }
         if (expected && this.activeSessions.get(expected.sessionId) !== expected.assistantMessageId) return;
         const conn = this.connection;
+        // The watchdog is not a safe drain. Keep the exact old binding until the close finishes.
+        const forced = Boolean(expected && conn);
+        const main = forced ? this.recoveryMainBinding() : undefined;
+        if (forced) this.forcedReclaims++;
+        if (main) this.onUncleanMainDisconnect?.(main);
         this.connection = null;
         this.mainSessionModel = undefined;
         this.engineSessionIndex.clear();
         if (conn) {
-            await conn.close().catch((err: unknown) => {
+            try { await conn.close(); }
+            catch (err) {
                 console.warn(`[AcpEngine] 强制回收连接失败: ${err instanceof Error ? err.message : String(err)}`);
-            });
+            } finally {
+                if (forced) {
+                    // Native settlement can still be written between transport close and child exit.
+                    if (main) this.onUncleanMainDisconnect?.(main);
+                    this.forcedReclaims--;
+                }
+            }
         }
     }
 
@@ -1290,6 +1325,8 @@ export class AcpEngineManager {
                 this.connection = null;
                 this.mainSessionModel = undefined;
                 this.engineDead = true;
+                const main = this.recoveryMainBinding();
+                if (main) this.onUncleanMainDisconnect?.(main);
                 this.engineSessionIndex.clear();
                 for (const sessionId of [...this.runtimes.keys()]) {
                     this.rejectPendingPermission(sessionId, '引擎进程已退出');
@@ -1449,6 +1486,7 @@ export class AcpEngineManager {
             closed,
             listSkills: this.autonomousJobReplies ? createChatSkillClient(child) : undefined,
             probeBackgroundDrain,
+            readBackgroundRecovery: this.autonomousJobReplies ? (id, since, before) => readBackgroundRecovery(child, id, since, before) : undefined,
             prepareContextSummary: this.autonomousJobReplies ? createContextSummaryClient(child) : undefined,
             requestWorkRecordTitle: this.autonomousJobReplies && this.workRecordTitles
                 ? createWorkRecordTitleClient(child) : undefined,
@@ -1558,7 +1596,12 @@ export class AcpEngineManager {
                 const { content, messageId } = update as { content?: { type?: string; text?: string }; messageId?: string };
                 const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
                 if (text) {
-                    if (text.trim()) progress();
+                    if (text.trim()) {
+                        progress();
+                        if (sessionId === 'main' && typeof messageId === 'string') {
+                            runtime.nativeReplyReceipt = engineMessageReceipt(engineSessionId, messageId);
+                        }
+                    }
                     // 文本不隐式终结进行中的工具：工具只从自己的终态更新收尾（协议允许重叠），未终结的由任务收尾兜底
                     if (runtime.callbacks.onWorkRecordReply) {
                         const previous = runtime.latestAssistantText;
@@ -1684,7 +1727,10 @@ export class AcpEngineManager {
 
         // 截断提示由客户端按 stopReason 本地化插入，服务端不内嵌展示文案
         runtime.callbacks.onWorkRecordReply?.(runtime.latestAssistantText?.excerpt.trim() ?? '');
-        runtime.callbacks.onStatusChange('done', source === 'task_report' || stopReason === 'max_tokens' ? { stopReason } : undefined);
+        const payload: EngineStatusPayload = {};
+        if (source === 'task_report' || stopReason === 'max_tokens') payload.stopReason = stopReason;
+        if (runtime.nativeReplyReceipt) payload.nativeReplyReceipt = runtime.nativeReplyReceipt;
+        runtime.callbacks.onStatusChange('done', Object.keys(payload).length ? payload : undefined);
         this.sessionManager.setTaskState(sessionId, 'completed');
         // 唯真实交互推进主聊天活跃时间
         if (source === 'user') this.sessionManager.recordActivity(sessionId);

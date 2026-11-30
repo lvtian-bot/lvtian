@@ -3,6 +3,7 @@ import path from 'node:path';
 import { applicationDefault, getApps, initializeApp } from 'firebase-admin/app';
 import { getMessaging, type Messaging, type MulticastMessage } from 'firebase-admin/messaging';
 import { createInstance } from 'i18next';
+import { backgroundRecoveryText, type BackgroundRecoveryNotice } from './backgroundRecoveryLocale.js';
 
 const DEVICE_TTL_MS = 60 * 24 * 60 * 60 * 1000;
 const MAX_DEVICES = 32;
@@ -97,10 +98,10 @@ export class ChatSyncPush {
         this.save(devices);
     }
 
-    wakeDevices(messageId: string, notice?: 'chat' | 'task' | { kind: 'chat' | 'task'; content?: string }): void {
+    wakeDevices(messageId: string, notice?: 'chat' | 'task' | { kind: 'chat' | 'task'; content?: string; backgroundRecovery?: BackgroundRecoveryNotice }): void {
         if (notice) {
             const target = typeof notice === 'string' ? { kind: notice } : notice;
-            this.notifyReply(messageId, target.kind, target.content);
+            this.notifyReply(messageId, target.kind, target.content, target.backgroundRecovery);
         }
         this.pending.add(messageId);
         this.drainPending();
@@ -136,13 +137,14 @@ export class ChatSyncPush {
         return Array.from(this.devices).filter(([, device]) => device.registeredAt > cutoff);
     }
 
-    private notifyReply(messageId: string, kind: 'chat' | 'task', content?: string): void {
+    private notifyReply(messageId: string, kind: 'chat' | 'task', content?: string, recovery?: BackgroundRecoveryNotice): void {
         for (const registration of this.activeDevices()) {
             const notice = registration[1].systemNotification;
             if (!notice || (notice.scope !== 'chat' && kind !== 'task')) continue;
             const { routeId, language, scope, preview, channelId } = notice;
             const translate = i18n.getFixedT(language);
-            const body = (preview === true && content ? previewText(content) : '') || translate('body');
+            const summary = recovery ? backgroundRecoveryText(recovery, language) : content;
+            const body = (preview === true && summary ? previewText(summary) : '') || translate('body');
             void this.send([registration], {
                 notification: { title: translate('title'), body },
                 data: { type: scope === 'chat' ? 'lvtian_system_chat_reply' : 'lvtian_task_report', messageId, routeId },

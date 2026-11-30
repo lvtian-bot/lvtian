@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { registerBackgroundRecoveryReader } from './backgroundJobRecovery.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent';
 import type { Session } from '@deepseek-ai/dsh-session';
@@ -71,6 +72,7 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
         send({ kind: 'drain-status', requestId, ready });
     };
     process.on('message', probeDrain);
+    const stopRecoveryReader = registerBackgroundRecoveryReader(ctx);
 
     const turns = new WeakMap<Session, TurnState>();
     const stopClaimed = ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
@@ -128,6 +130,7 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
     }, { prepend: true });
     return () => {
         process.off('message', probeDrain);
+        stopRecoveryReader();
         stopClaimed();
         stopSession();
         if (!isDisabled()) output.end();

@@ -1,8 +1,12 @@
 import { CHAT_PAGE_BYTES, chatHistoryPage, compactChatMessage, compactChatTool } from './chatHistory.js';
 import http from 'node:http';
 import { SERVER_VERSION } from './buildVersion.js';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
+import {
+    addRecoveryWindow, autonomousReplyId, backgroundRecoveryId, readRecoveryCheckpoint, type BackgroundRecoveryCheckpoint,
+} from './backgroundJobRecovery.js';
+import { backgroundRecoveryText, type BackgroundRecoveryNotice } from './backgroundRecoveryLocale.js';
 import path from 'node:path';
 import { NativeTaskReporting, TaskReportStore, reportMessageId, taskReportPrompt, type TaskReport } from './nativeTaskReporting.js';
 import fs from 'node:fs';
@@ -87,7 +91,7 @@ export class LvtianServer {
     private config: ServerConfig;
 
     private publishAutonomousJobReply(sessionId: string, reply: AutonomousJobReply): void {
-        const id = 'job-reply-' + createHash('sha256').update(`${reply.engineSessionId}:${reply.turn}`).digest('hex');
+        const id = autonomousReplyId(reply.engineSessionId, reply.turn);
         const session = this.sessionManager.getOrCreateSession(sessionId);
         if (session.messages.some(message => message.id === id)) return;
         this.appendPendingReport(sessionId, `[后台作业回复 ${id}]`, reply.text);
@@ -100,6 +104,87 @@ export class LvtianServer {
         this.pushCompletedChatReply(sessionId, message);
     }
 
+    private backgroundRecoveryCheckpoint?: BackgroundRecoveryCheckpoint;
+
+    private get backgroundRecoveryFile(): string { return path.join(this.config.dataDir, 'background-recovery.json'); }
+
+    private writeBackgroundCheckpoint(checkpoint: BackgroundRecoveryCheckpoint): void {
+        const target = this.backgroundRecoveryFile;
+        const temporary = `${target}.${randomUUID()}.tmp`;
+        fs.writeFileSync(temporary, JSON.stringify(checkpoint), { mode: 0o600, flag: 'wx', flush: true });
+        fs.renameSync(temporary, target);
+        if (process.platform !== 'win32') {
+            const directory = fs.openSync(path.dirname(target), 'r');
+            try { fs.fsyncSync(directory); } finally { fs.closeSync(directory); }
+        }
+        this.backgroundRecoveryCheckpoint = checkpoint;
+    }
+
+    private rememberBackgroundDisconnect(sessionId: string): void {
+        const checkpoint = this.backgroundRecoveryCheckpoint;
+        if (!checkpoint || checkpoint.clean) return;
+        const pending = addRecoveryWindow(checkpoint.pending, { sessionId, since: checkpoint.since, before: Date.now() + 1 });
+        if (pending === checkpoint.pending) return;
+        const next = { ...checkpoint, pending };
+        // Retain it in memory as well, so a later checkpoint write can retry persistence.
+        this.backgroundRecoveryCheckpoint = next;
+        try { this.writeBackgroundCheckpoint(next); }
+        catch { console.warn('[Server] Could not save the background disconnect checkpoint'); }
+    }
+
+    private async reconcileBackgroundReports(before: number): Promise<void> {
+        if (!this.acpEngine.supportsBackgroundRecovery?.()) return;
+        let previous: BackgroundRecoveryCheckpoint | undefined;
+        try { previous = readRecoveryCheckpoint(JSON.parse(fs.readFileSync(this.backgroundRecoveryFile, 'utf8'))); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
+        if (previous && previous.since > before) throw new Error('background_recovery_invalid_checkpoint');
+        const nativeId = this.sessionManager.getDshSessionId('main');
+        let pending = previous?.pending ?? [];
+        if (nativeId && previous && !previous.clean) {
+            pending = addRecoveryWindow(pending, { sessionId: nativeId, since: previous.since, before });
+        }
+        // Freeze the prior binding before startup hands work to the live chat queue.
+        this.writeBackgroundCheckpoint({ since: before, clean: false, pending });
+        for (const window of pending) {
+            try {
+                const jobs = await this.acpEngine.readBackgroundRecovery(window.sessionId, window.since, window.before);
+                if (this.isDraining) return;
+                const session = this.sessionManager.getOrCreateSession('main');
+                const known = new Set([
+                    ...session.messages.filter(message => message.source === 'autonomous_job_reply' && message.status === 'done').map(message => message.id),
+                    ...(session.deletedMessages ?? []).map(message => message.id),
+                ]);
+                const foregroundReceipts = new Set(session.messages.filter(message => message.status === 'done')
+                    .map(message => message.nativeReplyReceipt).filter(Boolean));
+                for (const job of jobs) {
+                    const id = backgroundRecoveryId(window.sessionId, job.jobId);
+                    if (known.has(id) || job.reportTurns.some(turn => known.has(autonomousReplyId(window.sessionId, turn)))
+                        || job.foregroundReceipts?.some(receipt => foregroundReceipts.has(receipt))) continue;
+                    const backgroundRecovery: BackgroundRecoveryNotice = {
+                        state: job.settled ? 'settled_without_report' : 'unconfirmed',
+                        ...(/^[\w-]{1,128}$/.test(job.jobId) ? { jobId: job.jobId } : {}),
+                    };
+                    const timestamp = Date.now();
+                    const message = this.sessionManager.addMessage('main', {
+                        id, role: 'assistant', source: 'autonomous_job_reply', backgroundRecovery,
+                        content: backgroundRecoveryText(backgroundRecovery), status: 'done', timestamp, completedAt: timestamp,
+                    });
+                    this.sessionManager.persistDurableMessage('main', id);
+                    known.add(id);
+                    this.broadcastRecentMessage('main', id);
+                    this.pushCompletedChatReply('main', message);
+                }
+                const latest = this.backgroundRecoveryCheckpoint;
+                // A pending range enlarged by a concurrent disconnect must remain pending.
+                if (latest?.pending.includes(window)) {
+                    this.writeBackgroundCheckpoint({ ...latest, pending: latest.pending.filter(entry => entry !== window) });
+                }
+            } catch {
+                console.warn('[Server] Could not reconcile a background window; retained for the next startup');
+            }
+        }
+    }
+
     private pushCompletedChatReply(sessionId: string, message: AssistantMessage | undefined): void {
         if (sessionId !== 'main' || message?.role !== 'assistant' || message.status !== 'done') return;
         if (message.channel === 'weixin') {
@@ -108,7 +193,9 @@ export class LvtianServer {
         }
         // Only legacy device registrations limit system notifications to task reports.
         const kind = message.source === 'native_task_report' ? 'task' : 'chat';
-        this.chatSyncPush?.wakeDevices(message.id, message.content.trim() ? { kind, content: message.content } : undefined);
+        this.chatSyncPush?.wakeDevices(message.id, message.content.trim() ? {
+            kind, content: message.content, ...(message.backgroundRecovery ? { backgroundRecovery: message.backgroundRecovery } : {}),
+        } : undefined);
     }
     private sessionManager: SessionManager;
     private memoryManager: MemoryManager;
@@ -151,6 +238,7 @@ export class LvtianServer {
         this.memoryManager = memoryManager;
         this.acpEngine = acpEngine;
         this.acpEngine.onAutonomousJobReply = (sessionId, reply) => this.publishAutonomousJobReply(sessionId, reply);
+        this.acpEngine.onUncleanMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
         this.fileManager = fileManager || new FileManager(config.workspace);
         this.moments = new MomentsArchive(config.workspace);
         this.contextConsolidator = contextConsolidator ?? new ContextConsolidator(sessionManager, {
@@ -1205,7 +1293,10 @@ export class LvtianServer {
                 }
                 const message = this.sessionManager.updateMessage(sessionId, assistantMessageId, (m) => {
                     m.status = status === 'done' ? 'done' : 'error';
-                    if (completedAt) m.completedAt = completedAt;
+                    if (completedAt) {
+                        m.completedAt = completedAt;
+                        if (payload?.nativeReplyReceipt) m.nativeReplyReceipt = payload.nativeReplyReceipt;
+                    }
                     if (payload?.code) m.errorMessage = payload.code;
                     if (payload?.stopReason) m.stopReason = payload.stopReason;
                 });
@@ -1538,6 +1629,10 @@ export class LvtianServer {
             this.preparingUpgrade = false;
             if (!ready) this.nativeTasks?.releaseUpgradeHold?.();
         }
+        if (this.backgroundRecoveryCheckpoint) {
+            try { this.writeBackgroundCheckpoint({ ...this.backgroundRecoveryCheckpoint, clean: true }); }
+            catch { console.warn('[Server] Could not mark the background recovery checkpoint as clean'); }
+        }
         this.broadcastAll({
             type: 'service_upgrading',
             estimatedSeconds: options?.estimatedSeconds ?? 5,
@@ -1550,6 +1645,7 @@ export class LvtianServer {
     }
 
     public async start(): Promise<void> {
+        const backgroundRecoveryBefore = Date.now();
         await new Promise<void>((resolve, reject) => {
             this.httpServer.once('error', reject);
             this.httpServer.listen(this.config.port, this.config.host, () => {
@@ -1558,6 +1654,9 @@ export class LvtianServer {
             });
         });
         const main = this.sessionManager.getOrCreateSession('main');
+        this.reconcileBackgroundReports(backgroundRecoveryBefore).catch(() => {
+            console.warn('[Server] Could not reconcile background jobs; saved checkpoint retained');
+        });
         if (main.messages.some(m => m.status === 'queued')) this.scheduleProcessQueue('main');
         if (this.weixin) {
             try {

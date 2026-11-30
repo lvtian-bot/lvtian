@@ -39,7 +39,11 @@
     "attachmentReadError": "Failed to read attachment file",
     "retryAttachmentFailed": "Attachment file is no longer available, cannot resend",
     "previewImage": "Preview image",
-    "resend": "Resend"
+    "resend": "Resend",
+    "backgroundRecovery": {
+      "settled_without_report": "Background job{{jobIdSuffix}}: The job ended, but no report was found.",
+      "unconfirmed": "Background job{{jobIdSuffix}}: The service restarted, and the job outcome could not be confirmed."
+    }
   },
   "moments": {
     "rewrite": "Rewrite",
