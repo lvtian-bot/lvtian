@@ -1,6 +1,7 @@
 import { fetch } from 'expo/fetch';
 import type { TFunction } from 'i18next';
 import { AssistantClient } from './AssistantClient';
+import { startHttpReadDiagnostic } from './operationDiagnostics';
 import type {
     AccountUsageScope,
     AccountUsageSnapshot,
@@ -118,17 +119,22 @@ export const accountUsageService = {
         connection: AccountUsageConnection,
         options?: { forceRefresh?: boolean; scope?: AccountUsageScope; signal?: AbortSignal },
     ): Promise<AccountUsageSnapshot> {
+        const diagnostic = startHttpReadDiagnostic(options?.scope === 'active' ? 'account_usage_active' : 'account_usage_all');
         const httpUrl = AssistantClient.toHttpUrl(connection.serverUrl);
         const token = connection.serverToken.trim();
         let parsedUrl: URL;
         try {
             parsedUrl = new URL(httpUrl);
         } catch {
+            diagnostic.fail('invalid_endpoint');
             throw new AccountUsageError('request_failed');
         }
-        if ((parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:')
-            || !token
-            || /[\r\n\0]/.test(token)) {
+        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
+            diagnostic.fail('invalid_endpoint');
+            throw new AccountUsageError('request_failed');
+        }
+        if (!token || /[\r\n\0]/.test(token)) {
+            diagnostic.fail('invalid_token');
             throw new AccountUsageError('request_failed');
         }
         if (options?.signal?.aborted) {
@@ -157,15 +163,17 @@ export const accountUsageService = {
             if (options?.forceRefresh) params.push('refresh=1');
             const query = params.length > 0 ? `?${params.join('&')}` : '';
             const base = parsedUrl.toString().replace(/\/+$/, '');
-            return await Promise.race([
+            const snapshot = await Promise.race([
                 cancelledOrTimedOut,
                 (async () => {
+                    diagnostic.mark('response_headers');
                     const response = await fetch(`${base}/api/account-usage${query}`, {
                         method: 'GET',
                         headers: { Authorization: `Bearer ${token}` },
                         redirect: 'error',
                         signal: controller.signal,
                     });
+                    diagnostic.mark('response_headers', response.status);
                     if (response.redirected) {
                         throw new AccountUsageError('request_failed', response.status);
                     }
@@ -179,21 +187,29 @@ export const accountUsageService = {
                         throw new AccountUsageError('request_failed', response.status);
                     }
                     let data: unknown;
+                    diagnostic.mark('response_body');
                     try {
                         data = await response.json();
                     } catch {
                         throw new AccountUsageError('invalid_response', response.status);
                     }
+                    diagnostic.mark('validate_response');
                     if (!isAccountUsageSnapshot(data)) {
                         throw new AccountUsageError('invalid_response', response.status);
                     }
                     return data;
                 })(),
             ]);
+            diagnostic.succeed();
+            return snapshot;
         } catch (err: unknown) {
             if (err instanceof AccountUsageError) {
+                if (err.code !== 'cancelled') {
+                    diagnostic.fail(err.code === 'request_failed' || err.code === 'unsupported' ? 'http_error' : err.code);
+                }
                 throw err;
             }
+            diagnostic.fail('network', err);
             throw new AccountUsageError('request_failed');
         } finally {
             clearTimeout(timeoutId);
