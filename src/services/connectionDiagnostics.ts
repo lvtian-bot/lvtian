@@ -1,18 +1,10 @@
 import { fsService } from './FileSystemService';
+import { classifyNetworkError } from '../utils/networkErrorCategory';
 
-// Only export fixed categories. Native error messages can contain URLs and credentials.
-export function classifySocketError(message: unknown) {
-    if (typeof message !== 'string') return 'unknown';
-    if (/unknownhost|unable to resolve host|getaddrinfo|name not resolved/i.test(message)) return 'dns';
-    if (/certificate|ssl|tls/i.test(message)) return 'tls';
-    if (/timed? ?out/i.test(message)) return 'timeout';
-    if (/connection refused|econnrefused/i.test(message)) return 'refused';
-    if (/expected http 101|unexpected server response/i.test(message)) return 'upgrade_rejected';
-    return 'unknown';
-}
+export { classifyNetworkError as classifySocketError };
 
 export interface ConnectionEventDetails {
-    errorCategory?: ReturnType<typeof classifySocketError>;
+    errorCategory?: ReturnType<typeof classifyNetworkError>;
     closeCode?: number;
     retryDelayMs?: number;
     backgroundMs?: number;

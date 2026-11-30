@@ -1,5 +1,6 @@
 import { fetch } from 'expo/fetch';
 import { AssistantClient } from './AssistantClient';
+import { startHttpReadDiagnostic, type HttpReadOutcome } from './operationDiagnostics';
 
 export interface Moment {
     id: string;
@@ -35,21 +36,38 @@ export function isMomentsPage(data: unknown): data is MomentsPage {
         && 'canEditSummary' in data && typeof data.canEditSummary === 'boolean';
 }
 
-async function request(connection: MomentsConnection, endpoint: string, signal: AbortSignal, body?: object): Promise<unknown> {
+async function request(connection: MomentsConnection, endpoint: string, signal: AbortSignal, body?: object,
+    diagnostic?: ReturnType<typeof startHttpReadDiagnostic>): Promise<unknown> {
     const controller = new AbortController();
     const abort = () => controller.abort();
     if (signal.aborted) abort();
     signal.addEventListener('abort', abort);
     // 摘要需要等待生成及上传。读取目录使用较短的超时。
-    const timeout = setTimeout(abort, body ? 190_000 : 15_000);
+    let timedOut = false;
+    const timeout = setTimeout(() => {
+        timedOut = !controller.signal.aborted;
+        abort();
+    }, body ? 190_000 : 15_000);
+    let failure: HttpReadOutcome = 'network';
     try {
+        diagnostic?.mark('response_headers');
         const response = await fetch(`${AssistantClient.toHttpUrl(connection.serverUrl)}/api/moments${endpoint}`, {
             method: body ? 'POST' : 'GET', redirect: 'error', signal: controller.signal,
             headers: { Authorization: `Bearer ${connection.serverToken}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
             body: body ? JSON.stringify(body) : undefined,
         });
-        if (!response.ok || response.redirected) throw new Error('moments_request_failed');
+        diagnostic?.mark('response_headers', response.status);
+        if (!response.ok || response.redirected) {
+            failure = response.redirected || (response.status >= 300 && response.status < 400) ? 'redirect_blocked'
+                : response.status === 401 ? 'unauthorized' : 'http_error';
+            throw new Error('moments_request_failed');
+        }
+        diagnostic?.mark('response_body');
+        failure = 'invalid_response';
         return await response.json();
+    } catch (error: unknown) {
+        if (timedOut || !signal.aborted) diagnostic?.fail(timedOut ? 'timeout' : failure, error);
+        throw error;
     } finally {
         signal.removeEventListener('abort', abort);
         clearTimeout(timeout);
@@ -58,8 +76,14 @@ async function request(connection: MomentsConnection, endpoint: string, signal: 
 
 export const momentsService = {
     async list(connection: MomentsConnection, cursor: string | null, signal: AbortSignal): Promise<MomentsPage> {
-        const data = await request(connection, cursor ? `?cursor=${encodeURIComponent(cursor)}` : '', signal);
-        if (!isMomentsPage(data)) throw new Error('moments_invalid_response');
+        const diagnostic = startHttpReadDiagnostic(cursor ? 'moments_next_page' : 'moments_first_page');
+        const data = await request(connection, cursor ? `?cursor=${encodeURIComponent(cursor)}` : '', signal, undefined, diagnostic);
+        diagnostic.mark('validate_response');
+        if (!isMomentsPage(data)) {
+            if (!signal.aborted) diagnostic.fail('invalid_response');
+            throw new Error('moments_invalid_response');
+        }
+        if (!signal.aborted) diagnostic.succeed();
         return data;
     },
 

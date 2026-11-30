@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
+import { fetch } from 'expo/fetch';
 import { fsService, UserStorageError } from '../src/services/FileSystemService';
 import * as connectionDiagnostics from '../src/services/connectionDiagnostics';
 import {
@@ -12,7 +13,11 @@ import {
     readOperationReports,
     recordOperation,
     resetOperationDiagnosticsState,
+    setOperationDiagnosticNetwork,
 } from '../src/services/operationDiagnostics';
+import { accountUsageService } from '../src/services/AccountUsageService';
+import { AutomaticTaskService } from '../src/services/AutomaticTaskService';
+import { momentsService } from '../src/services/MomentsService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useFileMetadataStore } from '../src/store/useFileMetadataStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
@@ -21,6 +26,8 @@ import { downloadToFile, DownloadTimeoutError } from '../src/services/NativeDown
 import { syncService } from '../src/services/SyncService';
 import { cloudService } from '../src/services/CloudService';
 import { AssistantClient } from '../src/services/AssistantClient';
+
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 
 jest.mock('expo-network', () => ({
     getNetworkStateAsync: jest.fn().mockResolvedValue({ isConnected: true }),
@@ -110,6 +117,55 @@ describe('综合诊断日志与关键操作失败记录', () => {
         const capped = await readOperationReports();
         expect(capped).toHaveLength(50);
         expect(JSON.parse(capped[0]).count).toBe(60);
+    });
+
+    it('在导出日志中区分页面请求、超时阶段和切网后的恢复', async () => {
+        const connection = { serverUrl: 'https://secret.example.com', serverToken: 'test-secret-token' };
+        const mockFetch = jest.mocked(fetch);
+        const response = (status: number, data?: unknown) => ({
+            ok: status === 200, status, redirected: false, json: async () => data,
+        } as Awaited<ReturnType<typeof fetch>>);
+        const signal = new AbortController().signal;
+        setOperationDiagnosticNetwork('WIFI');
+        mockFetch.mockRejectedValueOnce(new Error('Unable to resolve host auth.secret.example.com'));
+        await expect(momentsService.list(connection, 'private-pagination-cursor', signal)).rejects.toThrow();
+
+        const task = new AutomaticTaskService({
+            connection: async () => ({ serverUrl: connection.serverUrl, token: connection.serverToken, generation: 0 }),
+            timeoutMs: 20,
+            fetch: async () => ({ ok: true, status: 200, redirected: false, json: () => new Promise<never>(() => {}) }),
+        });
+        await expect(task.catalog()).rejects.toMatchObject({ code: 'timeout' });
+        task.dispose();
+
+        mockFetch.mockResolvedValueOnce(response(503));
+        await expect(accountUsageService.fetchUsage(connection, { scope: 'active' })).rejects.toMatchObject({ status: 503 });
+
+        const cancelled = new AbortController();
+        mockFetch.mockImplementationOnce(async (_input, options) => {
+            cancelled.abort();
+            expect(options?.signal?.aborted).toBe(true);
+            throw new Error('cancelled');
+        });
+        await expect(momentsService.list(connection, null, cancelled.signal)).rejects.toThrow('cancelled');
+
+        setOperationDiagnosticNetwork('CELLULAR');
+        mockFetch.mockResolvedValueOnce(response(200, { items: [], nextCursor: null, canEditSummary: false }));
+        await momentsService.list(connection, 'private-pagination-cursor', signal);
+
+        const log = await collectDiagnosticLogContent();
+        const reports = log.trim().split('\n').map(line => JSON.parse(line)).filter(row => row.type === 'operation');
+        expect(reports).toEqual([
+            expect.objectContaining({ operation: 'moments', request: 'moments_next_page', outcome: 'recovered',
+                phase: 'validate_response', networkAtStart: 'CELLULAR', networkAtEnd: 'CELLULAR', httpStatus: 200 }),
+            expect.objectContaining({ operation: 'account_usage', request: 'account_usage_active', outcome: 'http_error',
+                phase: 'response_headers', httpStatus: 503, headersElapsedMs: expect.any(Number) }),
+            expect.objectContaining({ operation: 'automatic_task', request: 'task_catalog', outcome: 'timeout',
+                phase: 'response_body', networkAtStart: 'WIFI', httpStatus: 200, elapsedMs: expect.any(Number) }),
+            expect.objectContaining({ operation: 'moments', request: 'moments_next_page', outcome: 'network',
+                phase: 'response_headers', networkAtStart: 'WIFI', errorCategory: 'dns' }),
+        ]);
+        expect(log).not.toMatch(/secret\.example\.com|test-secret-token|private-pagination-cursor/);
     });
 
     it('formatDiagnosticFileName 生成本地时间可读文件名', () => {

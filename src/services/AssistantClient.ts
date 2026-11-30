@@ -4,7 +4,7 @@ import i18n from '../i18n';
 import { useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
 import { fsService } from './FileSystemService';
 import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails } from './connectionDiagnostics';
-import { recordOperation, type OperationReasons } from './operationDiagnostics';
+import { recordOperation, setOperationDiagnosticNetwork, type OperationReasons } from './operationDiagnostics';
 import { trackSocketReceive } from './nativeSocketDiagnostics';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
@@ -118,6 +118,7 @@ export class AssistantClient {
             this.networkSubscription = Network.addNetworkStateListener((state) => {
                 const previous = this.networkState;
                 this.networkState = state;
+                setOperationDiagnosticNetwork(state.isConnected === false ? 'NONE' : state.type);
                 useAssistantStore.getState().setIsNetworkOffline(state.isConnected === false);
                 const type = state.type;
                 const knownOnline = state.isConnected === true && type !== undefined && type !== 'UNKNOWN' && type !== 'NONE';
@@ -163,6 +164,7 @@ export class AssistantClient {
                 Network.getNetworkStateAsync().then((state) => {
                     if (!state || this.networkState !== null) return;
                     this.networkState = state;
+                    setOperationDiagnosticNetwork(state.isConnected === false ? 'NONE' : state.type);
                     const type = state.type;
                     const knownOnline = state.isConnected === true && type !== undefined && type !== 'UNKNOWN' && type !== 'NONE';
                     if (knownOnline) this.lastKnownNetworkType = type;

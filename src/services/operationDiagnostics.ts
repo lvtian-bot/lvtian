@@ -1,5 +1,32 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Updates from 'expo-updates';
+import { classifyNetworkError } from '../utils/networkErrorCategory';
+
+export type HttpReadOutcome =
+    | 'unauthorized'
+    | 'timeout'
+    | 'network'
+    | 'redirect_blocked'
+    | 'invalid_response'
+    | 'http_error'
+    | 'connection_not_ready'
+    | 'invalid_endpoint'
+    | 'invalid_token'
+    | 'other';
+
+const httpReadOperations = {
+    task_catalog: 'automatic_task',
+    task_history: 'automatic_task',
+    task_result: 'automatic_task',
+    moments_first_page: 'moments',
+    moments_next_page: 'moments',
+    account_usage_active: 'account_usage',
+    account_usage_all: 'account_usage',
+} as const;
+type HttpRead = keyof typeof httpReadOperations;
+type HttpReadPhase = 'connection' | 'response_headers' | 'response_body' | 'verify_connection' | 'validate_response';
+const networkTypes = ['BLUETOOTH', 'CELLULAR', 'ETHERNET', 'NONE', 'OTHER', 'UNKNOWN', 'VPN', 'WIFI', 'WIMAX'] as const;
+type DiagnosticNetwork = typeof networkTypes[number];
 
 export type OperationReasons = {
     credentials:
@@ -50,17 +77,9 @@ export type OperationReasons = {
         | 'download_timeout'
         | 'download_failed';
     download: 'backup_restore_failed';
-    automatic_task:
-        | 'unauthorized'
-        | 'timeout'
-        | 'network'
-        | 'redirect_blocked'
-        | 'invalid_response'
-        | 'http_error'
-        | 'connection_not_ready'
-        | 'invalid_endpoint'
-        | 'invalid_token'
-        | 'other';
+    automatic_task: HttpReadOutcome | 'recovered';
+    moments: HttpReadOutcome | 'recovered';
+    account_usage: HttpReadOutcome | 'recovered';
     connector:
         | 'invalid_connection'
         | 'redirect_blocked'
@@ -77,12 +96,64 @@ export type OperationDiagnosticDetails = {
     count?: number;
 };
 
+type HttpReadDetails = {
+    request: HttpRead;
+    phase: HttpReadPhase;
+    startedAt: number;
+    networkAtStart: DiagnosticNetwork;
+    networkAtEnd: DiagnosticNetwork;
+    headersElapsedMs?: number;
+    errorCategory?: ReturnType<typeof classifyNetworkError>;
+};
+
 const STORAGE_KEY = 'lvtian:operationDiagnostics:v1';
 const MAX_REPORTS = 50;
 const DEDUP_WINDOW_MS = 60_000;
 
 let writes: Promise<void> = Promise.resolve();
-const lastFailure = new Map<keyof OperationReasons, { outcome: string; timestamp: number; httpStatus?: number }>();
+let diagnosticNetwork: DiagnosticNetwork = 'UNKNOWN';
+const lastReport = new Map<keyof OperationReasons | HttpRead, { outcome: string; timestamp: number; signature: string }>();
+
+export function setOperationDiagnosticNetwork(type: unknown): void {
+    diagnosticNetwork = networkTypes.find(network => network === type) ?? 'UNKNOWN';
+}
+
+/** The caller marks observable JS milestones. No native request is started for diagnostics. */
+export function startHttpReadDiagnostic(request: HttpRead) {
+    const operation = httpReadOperations[request];
+    const startedAt = Date.now();
+    const networkAtStart = diagnosticNetwork;
+    let phase: HttpReadPhase = 'connection';
+    let headersElapsedMs: number | undefined;
+    let httpStatus: number | undefined;
+    const elapsed = () => Math.max(0, Date.now() - startedAt);
+
+    const report = (outcome: HttpReadOutcome | 'recovered', error?: unknown) => {
+        const errorCategory = outcome === 'network'
+            ? classifyNetworkError(error instanceof Error ? error.message : error)
+            : undefined;
+        saveOperation(operation, outcome, { httpStatus, elapsedMs: elapsed() }, {
+            request, phase, startedAt, networkAtStart, networkAtEnd: diagnosticNetwork, headersElapsedMs, errorCategory,
+        });
+    };
+
+    return {
+        mark(nextPhase: HttpReadPhase, status?: number) {
+            phase = nextPhase;
+            if (status !== undefined) {
+                httpStatus = status;
+                headersElapsedMs = elapsed();
+            }
+        },
+        fail(outcome: HttpReadOutcome, error?: unknown) {
+            report(outcome, error);
+        },
+        succeed() {
+            const previous = lastReport.get(request);
+            if (previous && previous.outcome !== 'recovered') report('recovered');
+        },
+    };
+}
 
 async function readRows(): Promise<string[]> {
     const raw = await AsyncStorage.getItem(STORAGE_KEY);
@@ -103,21 +174,34 @@ export function recordOperation<K extends keyof OperationReasons>(
     outcome: OperationReasons[K],
     details: OperationDiagnosticDetails = {},
 ): void {
+    saveOperation(operation, outcome, details);
+}
+
+function saveOperation<K extends keyof OperationReasons>(
+    operation: K,
+    outcome: OperationReasons[K],
+    details: OperationDiagnosticDetails,
+    http?: HttpReadDetails,
+): void {
     const timestamp = Date.now();
     const { httpStatus, elapsedMs, count } = details;
     const normalizedHttpStatus = Number.isInteger(httpStatus) ? httpStatus : undefined;
 
-    const previous = lastFailure.get(operation);
+    const key = http?.request ?? operation;
+    const signature = JSON.stringify([
+        normalizedHttpStatus, http?.phase, http?.networkAtStart, http?.networkAtEnd, http?.errorCategory,
+    ]);
+    const previous = lastReport.get(key);
     const age = previous ? timestamp - previous.timestamp : Infinity;
     if (
         previous?.outcome === outcome &&
-        previous.httpStatus === normalizedHttpStatus &&
+        previous.signature === signature &&
         age >= 0 &&
         age < DEDUP_WINDOW_MS
     ) {
         return;
     }
-    lastFailure.set(operation, { outcome, timestamp, httpStatus: normalizedHttpStatus });
+    lastReport.set(key, { outcome, timestamp, signature });
 
     const report = JSON.stringify({
         type: 'operation',
@@ -129,6 +213,7 @@ export function recordOperation<K extends keyof OperationReasons>(
         httpStatus: normalizedHttpStatus,
         elapsedMs: typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) ? elapsedMs : undefined,
         count: typeof count === 'number' && Number.isInteger(count) ? count : undefined,
+        ...http,
     });
 
     writes = writes
@@ -141,7 +226,7 @@ export function recordOperation<K extends keyof OperationReasons>(
         });
 }
 
-/** 读取持久化的关键操作失败记录 */
+/** 读取持久化的关键操作失败与恢复记录 */
 export async function readOperationReports(): Promise<string[]> {
     await writes;
     try {
@@ -154,6 +239,7 @@ export async function readOperationReports(): Promise<string[]> {
 
 /** 仅供测试清理内存去重缓存与等待中的写入队列 */
 export async function resetOperationDiagnosticsState(): Promise<void> {
-    lastFailure.clear();
+    lastReport.clear();
+    diagnosticNetwork = 'UNKNOWN';
     await writes;
 }

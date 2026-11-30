@@ -1,14 +1,14 @@
 import { fetch as expoFetch } from 'expo/fetch';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { ConnectionConfigError } from './connectionConfig';
-import { recordOperation, type OperationReasons } from './operationDiagnostics';
+import { startHttpReadDiagnostic, type HttpReadOutcome } from './operationDiagnostics';
 import type {
     AutomaticTask, AutomaticTaskConnection, AutomaticTaskDelivery, AutomaticTaskErrorCode,
     AutomaticTaskHistory, AutomaticTaskHistoryOptions, AutomaticTaskRecord,
     AutomaticTaskRequestOptions, AutomaticTaskResponse, AutomaticTaskResult,
 } from '../types/automaticTasks';
 
-function mapTaskFailure(code: AutomaticTaskErrorCode): OperationReasons['automatic_task'] | null {
+function mapTaskFailure(code: AutomaticTaskErrorCode): HttpReadOutcome | null {
     switch (code) {
         case 'aborted':
         case 'connection_changed':
@@ -198,12 +198,13 @@ export class AutomaticTaskService {
         if (!text(connection.token) || /[\r\n\0]/.test(connection.token)) throw new AutomaticTaskError('invalid_token');
         return url.toString().replace(/\/+$/, '');
     }
-    private async request<T>(path: string, parse: (body: unknown) => T,
+    private async request<T>(kind: 'task_catalog' | 'task_history' | 'task_result', path: string, parse: (body: unknown) => T,
         options: AutomaticTaskRequestOptions): Promise<AutomaticTaskResponse<T>> {
         const timeoutMs = options.timeoutMs ?? this.timeoutMs;
         if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000) throw new AutomaticTaskError('invalid_input');
         if (this.disposed) throw new AutomaticTaskError('disposed');
         if (options.signal?.aborted) throw new AutomaticTaskError('aborted');
+        const diagnostic = startHttpReadDiagnostic(kind);
         const controller = new AbortController();
         this.controllers.add(controller);
         let timedOut = false;
@@ -215,24 +216,29 @@ export class AutomaticTaskService {
         controller.signal.addEventListener('abort', abortError);
         const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
         try {
-            return await Promise.race([aborted, (async () => {
+            const result = await Promise.race([aborted, (async () => {
                 const connection = await this.connection();
                 if (controller.signal.aborted) throw new AutomaticTaskError('aborted');
                 const generation = this.observe(connection);
                 const baseUrl = this.endpoint(connection);
+                diagnostic.mark('response_headers');
                 const response = await this.fetcher(`${baseUrl}${path}`, {
                     method: 'GET', redirect: 'error', signal: controller.signal,
                     headers: { Authorization: `Bearer ${connection.token.trim()}` },
                 });
+                diagnostic.mark('response_headers', response.status);
                 // Defense in depth for injected/nonconforming transports. redirect:error prevents
                 // following redirects BEFORE credentials could leave the configured endpoint.
                 if (response.redirected || (response.status >= 300 && response.status < 400)) throw new AutomaticTaskError('redirect_blocked');
                 let data: unknown;
+                diagnostic.mark('response_body');
                 try { data = await response.json(); }
                 catch { throw new AutomaticTaskError('invalid_response', response.status); }
+                diagnostic.mark('verify_connection');
                 const current = await this.connection();
                 this.observe(current);
                 if (generation !== this.currentGeneration || this.disposed) throw new AutomaticTaskError('connection_changed');
+                diagnostic.mark('validate_response');
                 if (!response.ok) {
                     const code = response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
                         : object(data) ? remoteCodes.find(candidate => candidate === data.code) ?? 'http_error' : 'http_error';
@@ -241,6 +247,8 @@ export class AutomaticTaskService {
                 if (response.status !== 200) throw new AutomaticTaskError('invalid_response', response.status);
                 return { ...parse(data), generation };
             })()]);
+            diagnostic.succeed();
+            return result;
         } catch (error: unknown) {
             const taskError = error instanceof AutomaticTaskError
                 ? error
@@ -248,9 +256,7 @@ export class AutomaticTaskService {
                     ? new AutomaticTaskError(error.code)
                     : new AutomaticTaskError('network');
             const outcome = mapTaskFailure(taskError.code);
-            if (outcome) {
-                recordOperation('automatic_task', outcome, { httpStatus: taskError.status });
-            }
+            if (outcome) diagnostic.fail(outcome, error);
             throw taskError;
         } finally {
             clearTimeout(timer);
@@ -265,7 +271,7 @@ export class AutomaticTaskService {
         return encodeURIComponent(value);
     }
     catalog(options: AutomaticTaskRequestOptions = {}): Promise<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>> {
-        return this.request('/api/tasks?view=native', body => {
+        return this.request('task_catalog', '/api/tasks?view=native', body => {
             if (!object(body) || !Array.isArray(body.tasks) || !body.tasks.every(isAutomaticTask)) return this.invalid();
             return { tasks: body.tasks };
         }, options);
@@ -276,14 +282,14 @@ export class AutomaticTaskService {
         if (query.limit !== undefined) params.set('limit', String(query.limit));
         if (query.before !== undefined) { this.id(query.before); params.set('before', query.before); }
         const suffix = params.toString();
-        return this.request(`/api/tasks/${this.id(id)}/history${suffix ? `?${suffix}` : ''}`, body => {
+        return this.request('task_history', `/api/tasks/${this.id(id)}/history${suffix ? `?${suffix}` : ''}`, body => {
             if (!object(body) || !history(body.history) || body.history.id !== id) return this.invalid();
             return { history: body.history };
         }, options);
     }
     getResult(id: string, options: AutomaticTaskRequestOptions & { messageId?: string } = {}): Promise<AutomaticTaskResponse<{ result: AutomaticTaskResult }>> {
         const suffix = options.messageId === undefined ? '' : `?messageId=${this.id(options.messageId)}`;
-        return this.request(`/api/tasks/${this.id(id)}/result${suffix}`, body => {
+        return this.request('task_result', `/api/tasks/${this.id(id)}/result${suffix}`, body => {
             if (!object(body) || !result(body.result) || body.result.taskId !== id) return this.invalid();
             // Older servers may ignore query parameters. Never label the latest result as an older run.
             if (options.messageId !== undefined && body.result.delivery?.messageId !== options.messageId) return this.invalid();
