@@ -18,6 +18,7 @@ import { NoteListContainer, ListFooter, styles as containerStyles } from '../com
 import { StatusBannerContainer } from '../components/StatusBannerContainer';
 import { FabButton } from '../components/FabButton';
 import { HeaderSyncStatus } from '../components/HeaderSyncStatus';
+import { useTabRefreshIndicator } from '../components/TabRefreshIndicator';
 
 type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
@@ -60,11 +61,8 @@ export const FlashScreen = () => {
     // Simple check: do we have any failed uploads in the store?
     const hasFailedUpload = Object.values(fileMetadataStore.metadata).some(m => m.uploadState === 'failed' || m.uploadState === 'conflict-failed');
 
-    const headerRight = useCallback(() => (
-        <View style={styles.headerRightContainer}>
-            <HeaderSyncStatus isSyncing={isSyncing} syncStatus={syncStatus} conflictType={conflictType} />
-        </View>
-    ), [isSyncing, syncStatus, conflictType]);
+    useTabRefreshIndicator(isSyncing && !refreshing);
+    const headerRight = useCallback(() => <HeaderSyncStatus syncStatus={syncStatus} />, [syncStatus]);
 
     useLayoutEffect(() => {
         navigation.setOptions({
@@ -242,10 +240,6 @@ export const FlashScreen = () => {
 };
 
 const styles = StyleSheet.create({
-    headerRightContainer: {
-        flexDirection: 'row',
-        alignItems: 'center',
-    },
     card: {
         backgroundColor: theme.colors.surface,
         borderRadius: theme.radius.sm,

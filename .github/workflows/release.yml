@@ -100,6 +100,14 @@ jobs:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
         run: eas build --platform android --profile production --local --non-interactive --output "${{ github.workspace }}/Lvtian-${PKG_VERSION}.apk"
 
+      - name: 核对 APK 中的安卓录音原生补丁与更新运行时
+        run: |
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?缺少 Android SDK}}"
+          aapt2=$(find "$sdk/build-tools" -type f -name aapt2 | sort -V | tail -n 1)
+          test -x "$aapt2"
+          runtime=$(node -p "require('./app.config.js').expo.android.runtimeVersion")
+          python3 .github/scripts/check-recording-apk.py "Lvtian-${PKG_VERSION}.apk" --aapt2 "$aapt2" --runtime-version "$runtime"
+
       - name: 上传构建产物
         uses: actions/upload-artifact@v7
         with:

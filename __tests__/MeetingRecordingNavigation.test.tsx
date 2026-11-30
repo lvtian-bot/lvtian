@@ -214,4 +214,25 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('录音被系统中断，已保存中断前可用的音频。');
         expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
     });
+
+    it('通知栏结束后即使错过事件，回前台也能读取原生结果并回听', async () => {
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        expect(texts()).toContain('正在录音');
+
+        // Simulate the notification's native Stop action while JS is suspended.
+        AppState.currentState = 'background';
+        isRecording = false;
+        stopResult = { recordingUri: recorderUri, url: recorderUri, isFinished: true };
+        AppState.currentState = 'active';
+        await act(async () => jest.advanceTimersByTime(125));
+        expect(texts()).toContain('录音已保存');
+        expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
+
+        await act(async () => { if (stopResult) onTerminal?.(stopResult); });
+        expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
+        const player = jest.mocked(useAudioPlayer).mock.results.at(-1)?.value;
+        await press('播放录音');
+        expect(player?.play).toHaveBeenCalled();
+    });
 });

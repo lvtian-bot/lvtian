@@ -8,7 +8,7 @@ import { automaticTaskService as service, AutomaticTaskError } from '../services
 import { automaticTaskCache, TASK_CACHE_TTL_MS, type TaskCatalogSnapshot } from '../services/AutomaticTaskCache';
 import type { AutomaticTask } from '../types/automaticTasks';
 import { AutomaticTaskDetail } from '../components/AutomaticTaskDetail';
-import { ListRefreshIndicator } from '../components/ListRefreshIndicator';
+import { useTabRefreshIndicator } from '../components/TabRefreshIndicator';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics } from '../utils/fontSize';
@@ -32,7 +32,7 @@ export const TodoScreen = () => {
     const renderIdentity = useAssistantStore(state => JSON.stringify([state.serverUrl, state.serverToken, state.credentialsStatus]));
     const [tasks, setTasks] = useState<AutomaticTask[]>([]);
     const [viewIdentity, setViewIdentity] = useState(renderIdentity);
-    const [loading, setLoading] = useState(true);
+    const [catalogRefreshing, setCatalogRefreshing] = useState(false);
     const [manualRefreshing, setManualRefreshing] = useState(false);
     const [loaded, setLoaded] = useState(false);
     const [error, setError] = useState<string>();
@@ -48,6 +48,7 @@ export const TodoScreen = () => {
     const hasSnapshot = viewIdentity === renderIdentity && loaded;
     const selected = visibleTasks.find(task => task.id === selectedId);
 
+    useTabRefreshIndicator(viewIdentity === renderIdentity && catalogRefreshing && !manualRefreshing);
     useLayoutEffect(() => { navigation.setOptions({ title: t('tabs.todo') }); }, [navigation, t]);
     const closeDetail = useCallback(() => { setSelectedId(undefined); }, []);
     const refresh = useCallback(async (mode: RefreshMode = 'normal') => {
@@ -65,7 +66,7 @@ export const TodoScreen = () => {
             snapshot.current = undefined;
             setTasks([]); setLoaded(false); setSelectedId(undefined); setViewIdentity(identity);
         }
-        setLoading(true); setManualRefreshing(mode === 'manual'); setError(undefined);
+        setCatalogRefreshing(false); setManualRefreshing(mode === 'manual'); setError(undefined);
         try {
             const state = useAssistantStore.getState();
             if (state.credentialsStatus === 'error' && mode !== 'normal') {
@@ -86,6 +87,7 @@ export const TodoScreen = () => {
             }
             const cachedAt = snapshot.current?.fetchedAt;
             if (!current.force && cachedAt !== undefined && cachedAt > 0 && Date.now() >= cachedAt && Date.now() - cachedAt < TASK_CACHE_TTL_MS) return;
+            setCatalogRefreshing(true);
             const response = await service.catalog({ signal: controller.signal });
             if (!valid()) return;
             if (response.generation !== service.generation) throw new AutomaticTaskError('connection_changed');
@@ -114,7 +116,7 @@ export const TodoScreen = () => {
         } finally {
             if (valid() && request.current === current) {
                 request.current = undefined;
-                setLoading(useAssistantStore.getState().credentialsStatus === 'loading'); setManualRefreshing(false);
+                setCatalogRefreshing(false); setManualRefreshing(false);
             }
         }
     }, []);
@@ -143,7 +145,7 @@ export const TodoScreen = () => {
             focused.current = false;
             request.current?.controller.abort();
             request.current = undefined;
-            setLoading(false); setManualRefreshing(false);
+            setCatalogRefreshing(false); setManualRefreshing(false);
             // Unmount detail readers even if the navigator keeps the list screen mounted off-tab.
             setSelectedId(undefined);
             stop(); app.remove(); network.remove();
@@ -182,7 +184,6 @@ export const TodoScreen = () => {
                 </View>
                 <Icon accessible={false} name="chevron-right" size={20} color={theme.colors.textTertiary} />
             </TouchableOpacity>} />
-        {loading && !manualRefreshing && <ListRefreshIndicator hasSnapshot={hasSnapshot} label={t('automaticTasks.loading')} />}
         <Modal visible={!!selected} animationType="slide" onRequestClose={closeDetail}>
             {selected && <AutomaticTaskDetail key={`${service.generation}:${selected.id}`} task={selected} onClose={closeDetail}
                 catalogRevision={catalogRevision} catalogRefreshing={manualRefreshing} catalogError={error} onRefreshCatalog={() => { refresh('manual'); }} />}

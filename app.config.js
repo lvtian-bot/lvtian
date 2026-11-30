@@ -181,16 +181,16 @@ module.exports = {
         ios: {
             supportsTablet: true,
             bundleIdentifier: "com.lvtian",
-            buildNumber: "26"
+            buildNumber: "27"
         },
         android: {
             package: "com.lvtian",
             ...(process.env.LVTIAN_GOOGLE_SERVICES_FILE && {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
-            versionCode: 26,
-            // Keep bundles that use ExpoAudio away from installed builds of the same app version.
-            runtimeVersion: `${pkg.version}-audio1`,
+            versionCode: 27,
+            // Distinguish source-built ExpoAudio from the first acceptance APK at the same app version.
+            runtimeVersion: `${pkg.version}-audio2`,
             enableProGuardInReleaseBuilds: true,
             adaptiveIcon: {
                 foregroundImage: "./assets/adaptive-icon.png",

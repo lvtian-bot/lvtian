@@ -1,6 +1,7 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { ActivityIndicator, AppState, FlatList, Text, TouchableOpacity } from 'react-native';
+import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import { TodoScreen } from '../src/screens/TodoScreen';
 import { automaticTaskService as service, AutomaticTaskError } from '../src/services/AutomaticTaskService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -8,7 +9,8 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { automaticTaskCache, TASK_CACHE_TTL_MS } from '../src/services/AutomaticTaskCache';
 import type { AutomaticTask, AutomaticTaskResult, AutomaticTaskResponse } from '../src/types/automaticTasks';
 
-const mockNavigation = { setOptions: jest.fn() };
+const mockNavigation = { setOptions: jest.fn<void, [NativeStackNavigationOptions]>() };
+const headerLeft = () => mockNavigation.setOptions.mock.calls.findLast(([options]) => 'headerLeft' in options)?.[0].headerLeft;
 const mockFocus = { current: undefined as (() => (() => void)) | undefined, cleanup: undefined as (() => void) | undefined };
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 const mockNetwork = { listener: (_state: { isConnected: boolean }) => {}, remove: jest.fn() };
@@ -100,9 +102,11 @@ describe('TodoScreen 服务器只读自动任务', () => {
         const pending = deferred<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>>();
         catalog.mockReturnValueOnce(pending.promise);
         await mount();
-        expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(1);
+        expect(headerLeft()).toEqual(expect.any(Function));
+        expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
         expect(texts()).not.toContain('暂无开启的任务');
         await act(async () => { pending.resolve({ tasks: [], generation: 0 }); });
+        expect(headerLeft()).toBeUndefined();
         expect(texts()).toContain('暂无开启的任务');
     });
 
@@ -477,11 +481,13 @@ describe('TodoScreen 服务器只读自动任务', () => {
         const pending = deferred<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>>();
         catalog.mockReturnValueOnce(pending.promise);
         await mount();
-        expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(1);
+        expect(headerLeft()).toEqual(expect.any(Function));
+        expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
         expect(renderer.root.findByType(FlatList).props.refreshing).toBe(false);
         const manual = deferred<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>>();
         catalog.mockReturnValueOnce(manual.promise);
         await act(async () => { renderer.root.findByType(FlatList).props.onRefresh(); });
+        expect(headerLeft()).toBeUndefined();
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
         expect(renderer.root.findByType(FlatList).props.refreshing).toBe(true);
         await act(async () => { manual.resolve({ tasks: [task], generation: 0 }); });

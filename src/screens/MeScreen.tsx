@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { View, Text, StyleSheet, Platform, Pressable, ScrollView, Image, Alert } from 'react-native';
-import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -140,60 +139,58 @@ export const MeScreen = () => {
                 keyboardShouldPersistTaps="handled"
             >
                 {/* 顶部：AI 助理专属形象卡片 */}
-                <SafeAreaView edges={['top']} style={styles.safeArea}>
-                    <View style={styles.userProfileCard}>
-                        <Pressable
-                            onPress={handleAvatarPress}
-                            style={({ pressed }) => [
-                                styles.avatarPressable,
-                                pressed && { opacity: 0.8 },
-                            ]}
-                        >
-                            <View style={styles.avatarContainer}>
-                                {avatarUri && !avatarBroken ? (
-                                    <View style={styles.avatar}>
-                                        <Image
-                                            source={{ uri: avatarUri }}
-                                            style={styles.avatarImage}
-                                            onError={() => setAvatarBroken(true)}
-                                        />
-                                    </View>
-                                ) : (
-                                    <View style={styles.avatar}>
-                                        <Image
-                                            source={require('../../assets/icon.png')}
-                                            style={styles.avatarImage}
-                                        />
-                                    </View>
-                                )}
-                            </View>
-                        </Pressable>
-
-                        <Pressable
-                            style={({ pressed }) => [
-                                styles.userInfoPressable,
-                                pressed && styles.userInfoPressed,
-                            ]}
-                            android_ripple={{ color: theme.colors.border }}
-                            onPress={() => navigation.navigate('AssistantConfig')}
-                        >
-                            <View style={styles.userInfo}>
-                                <Text style={[styles.userName, { fontSize: font.chatHeading2 }]}>{t('app.name', '绿天')}</Text>
-                                <View style={styles.statusRow}>
-                                    <View style={[styles.statusDot, isConnected && styles.connectedDot]} />
-                                    <Text style={styles.userSyncStatus} numberOfLines={1}>
-                                        {statusText}
-                                    </Text>
+                <View style={styles.userProfileCard}>
+                    <Pressable
+                        onPress={handleAvatarPress}
+                        style={({ pressed }) => [
+                            styles.avatarPressable,
+                            pressed && { opacity: 0.8 },
+                        ]}
+                    >
+                        <View style={styles.avatarContainer}>
+                            {avatarUri && !avatarBroken ? (
+                                <View style={styles.avatar}>
+                                    <Image
+                                        source={{ uri: avatarUri }}
+                                        style={styles.avatarImage}
+                                        onError={() => setAvatarBroken(true)}
+                                    />
                                 </View>
+                            ) : (
+                                <View style={styles.avatar}>
+                                    <Image
+                                        source={require('../../assets/icon.png')}
+                                        style={styles.avatarImage}
+                                    />
+                                </View>
+                            )}
+                        </View>
+                    </Pressable>
+
+                    <Pressable
+                        style={({ pressed }) => [
+                            styles.userInfoPressable,
+                            pressed && styles.userInfoPressed,
+                        ]}
+                        android_ripple={{ color: theme.colors.border }}
+                        onPress={() => navigation.navigate('AssistantConfig')}
+                    >
+                        <View style={styles.userInfo}>
+                            <Text style={[styles.userName, { fontSize: font.chatHeading2 }]}>{t('app.name', '绿天')}</Text>
+                            <View style={styles.statusRow}>
+                                <View style={[styles.statusDot, isConnected && styles.connectedDot]} />
+                                <Text style={styles.userSyncStatus} numberOfLines={1}>
+                                    {statusText}
+                                </Text>
                             </View>
-                            <MaterialCommunityIcons
-                                name="chevron-right"
-                                size={20}
-                                color={theme.colors.chevron}
-                            />
-                        </Pressable>
-                    </View>
-                </SafeAreaView>
+                        </View>
+                        <MaterialCommunityIcons
+                            name="chevron-right"
+                            size={20}
+                            color={theme.colors.chevron}
+                        />
+                    </Pressable>
+                </View>
 
                 {/* 卡片一：智能体与文件 */}
                 <View style={styles.cardWrapper}>
@@ -292,9 +289,6 @@ const styles = StyleSheet.create({
     contentContainer: {
         paddingTop: 0,
         paddingBottom: theme.spacing.xl,
-    },
-    safeArea: {
-        backgroundColor: theme.colors.background,
     },
     userProfileCard: {
         backgroundColor: theme.colors.background,
