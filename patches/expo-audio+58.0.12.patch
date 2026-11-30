@@ -1,0 +1,254 @@
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioRecorder.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioRecorder.kt
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioRecorder.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioRecorder.kt
+@@ -5,12 +5,12 @@
+ import android.content.pm.PackageManager
+ import android.media.AudioDeviceInfo
+ import android.media.AudioManager
++import android.media.AudioRecordingConfiguration
+ import android.media.MediaRecorder
+-import android.media.MediaRecorder.MEDIA_ERROR_SERVER_DIED
+-import android.media.MediaRecorder.MEDIA_RECORDER_ERROR_UNKNOWN
+ import android.media.MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED
+ import android.os.Build
+ import android.os.Bundle
++import android.os.SystemClock
+ import androidx.core.content.ContextCompat
+ import androidx.core.net.toUri
+ import expo.modules.audio.service.AudioRecordingServiceConnection
+@@ -42,6 +42,8 @@
+   var isPrepared = false
+ 
+   private var recorder: MediaRecorder? = null
++  private var captureCallback: AudioManager.AudioRecordingCallback? = null
++  private var lastRecordingResult: Bundle? = null
+   val id = UUID.randomUUID().toString()
+   var startTime = 0L
+   var isRecording = false
+@@ -99,6 +101,8 @@
+         serviceConnection.bindWithService()
+       }
+       mediaRecorder.prepare()
++      watchCaptureInterruptions(mediaRecorder)
++      lastRecordingResult = null
+       isPrepared = true
+     } catch (e: Exception) {
+       mediaRecorder.release()
+@@ -109,7 +113,9 @@
+     }
+   }
+ 
++  @Synchronized
+   fun record() {
++    if (!isPrepared) return
+     isPausedBySystem = false
+     if (useForegroundService) {
+       serviceConnection.recordingServiceBinder?.service?.registerRecorder(this) ?: run {
+@@ -127,12 +133,13 @@
+     } else {
+       recorder?.start()
+     }
+-    startTime = System.currentTimeMillis()
++    startTime = SystemClock.elapsedRealtime()
+     isRecording = true
+     isPaused = false
+     scheduleRecordingStop()
+   }
+ 
++  @Synchronized
+   fun recordWithOptions(atTimeSeconds: Double? = null, forDurationSeconds: Double? = null) {
+     recordingTimerJob?.cancel()
+     recordingTimerJob = null
+@@ -158,7 +165,9 @@
+     recordWithOptions(atTimeSeconds = seconds)
+   }
+ 
++  @Synchronized
+   fun pauseRecording() {
++    if (!isRecording) return
+     isPausedBySystem = false
+     recordingTimerJob?.cancel()
+     recordingTimerJob = null
+@@ -168,6 +177,7 @@
+     isPaused = true
+   }
+ 
++  @Synchronized
+   fun pauseForSystem() {
+     if (isRecording) {
+       pauseRecording()
+@@ -175,6 +185,7 @@
+     }
+   }
+ 
++  @Synchronized
+   fun resumeAfterSystemPause() {
+     if (isPausedBySystem && isPaused) {
+       record()
+@@ -193,7 +204,9 @@
+     }
+   }
+ 
+-  fun stopRecording(): Bundle {
++  @Synchronized
++  fun stopRecording(wasInterrupted: Boolean = false): Bundle {
++    if (recorder == null) return lastRecordingResult ?: Bundle()
+     val url = currentFileUrl()
+     var durationMillis: Long
+     var stopFailed = false
+@@ -218,11 +231,15 @@
+       putBoolean("canRecord", false)
+       putBoolean("isRecording", false)
+       putLong("durationMillis", durationMillis)
++      url?.let { putString("recordingUri", it) }
++      putBoolean("wasInterrupted", wasInterrupted)
++      putBoolean("hasError", stopFailed)
+       if (!stopFailed) {
+         url?.let { putString("url", it) }
+       }
+     }
+ 
++    lastRecordingResult = status
+     // Emit completion event on the main thread
+     appContext?.mainQueue?.launch {
+       emit(
+@@ -231,6 +248,9 @@
+           "id" to id,
+           "isFinished" to true,
+           "hasError" to stopFailed,
++          "recordingUri" to url,
++          "wasInterrupted" to wasInterrupted,
++          "durationMillis" to durationMillis,
+           "error" to stopError,
+           "url" to if (stopFailed) {
+             null
+@@ -244,10 +264,34 @@
+     return status
+   }
+ 
++  private fun watchCaptureInterruptions(mediaRecorder: MediaRecorder) {
++    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return
++    // Android can silence an active recording when a call or another client takes the mic.
++    val callback = object : AudioManager.AudioRecordingCallback() {
++      override fun onRecordingConfigChanged(configs: List<AudioRecordingConfiguration>) {
++        if (configs.none { it.isClientSilenced }) return
++        synchronized(this@AudioRecorder) {
++          if (recorder === mediaRecorder && isRecording) {
++            stopRecording(wasInterrupted = true)
++          }
++        }
++      }
++    }
++    mediaRecorder.registerAudioRecordingCallback(context.mainExecutor, callback)
++    captureCallback = callback
++  }
++
++  @Synchronized
+   private fun reset() {
+     recordingTimerJob?.cancel()
+     recordingTimerJob = null
+ 
++    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
++      captureCallback?.let { callback ->
++        runCatching { recorder?.unregisterAudioRecordingCallback(callback) }
++      }
++    }
++    captureCallback = null
+     recorder?.release()
+     recorder = null
+     isRecording = false
+@@ -347,12 +391,14 @@
+     reset()
+   }
+ 
++  @Synchronized
+   fun getAudioRecorderStatus() = if (hasRecordingPermissions()) {
+     Bundle().apply {
+       putBoolean("canRecord", isPrepared)
+       putBoolean("isRecording", isRecording)
+       putLong("durationMillis", getAudioRecorderDurationMillis())
+       putLong("fileSize", fileSize)
++      lastRecordingResult?.let { putBundle("lastRecordingResult", it) }
+       getAudioRecorderLevels()?.let {
+         putDouble("metering", it)
+       }
+@@ -365,13 +411,14 @@
+       putLong("durationMillis", 0)
+       putLong("fileSize", 0)
+       putString("url", null)
++      lastRecordingResult?.let { putBundle("lastRecordingResult", it) }
+     }
+   }
+ 
+   private fun getAudioRecorderDurationMillis(): Long {
+     var duration = durationAlreadyRecorded
+     if (isRecording) {
+-      duration += System.currentTimeMillis() - startTime
++      duration += SystemClock.elapsedRealtime() - startTime
+     }
+     return duration
+   }
+@@ -380,21 +427,9 @@
+     return getAudioRecorderDurationMillis() / 1000.0
+   }
+ 
++  @Synchronized
+   override fun onError(mr: MediaRecorder?, what: Int, extra: Int) {
+-    val error = when (what) {
+-      MEDIA_RECORDER_ERROR_UNKNOWN -> "An unknown recording error occurred"
+-      MEDIA_ERROR_SERVER_DIED -> "The media server has crashed"
+-      else -> "An unknown recording error occurred"
+-    }
+-    emit(
+-      RECORDING_STATUS_UPDATE,
+-      mapOf(
+-        "isFinished" to true,
+-        "hasError" to true,
+-        "error" to error,
+-        "url" to null
+-      )
+-    )
++    if (mr != null && recorder === mr) stopRecording(wasInterrupted = true)
+   }
+ 
+   override fun onInfo(mr: MediaRecorder?, what: Int, extra: Int) {
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/service/AudioRecordingService.kt
+@@ -169,15 +169,16 @@
+   }
+ 
+   private fun stopRecordingAndService() {
+-    synchronized(recorderLock) {
+-      activeRecorders.forEach { weakRef ->
+-        weakRef.get()?.stopRecording()
+-      }
+-      activeRecorders.clear()
+-    }
+-
+-    stopForegroundWithNotification()
+-    stopSelf()
++    val recorders = synchronized(recorderLock) { activeRecorders.mapNotNull { it.get() } }
++    // Recorder stop unregisters from the service. Do not hold the service lock while stopping.
++    recorders.forEach { it.stopRecording() }
++    synchronized(recorderLock) {
++      activeRecorders.removeAll { it.get() == null }
++      if (activeRecorders.isEmpty()) {
++        stopForegroundWithNotification()
++        stopSelf()
++      }
++    }
+   }
+ 
+   override fun onBind(intent: Intent?): IBinder {
+diff --git a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
+--- a/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
++++ b/node_modules/expo-audio/android/src/main/java/expo/modules/audio/AudioModule.kt
+@@ -808,7 +808,6 @@
+       }
+ 
+       AsyncFunction("stop") { recorder: AudioRecorder ->
+-        checkRecordingPermission()
+         recorder.stopRecording()
+       }
+ 

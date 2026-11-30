@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useState } from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView, Image, Alert } from 'react-native';
+import { View, Text, StyleSheet, Platform, Pressable, ScrollView, Image, Alert } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
@@ -198,6 +198,13 @@ export const MeScreen = () => {
                 {/* 卡片一：智能体与文件 */}
                 <View style={styles.cardWrapper}>
                     <SettingsGroup>
+                        {Platform.OS === 'android' && (
+                            <SettingsRow
+                                title={t('recordings.title')}
+                                icon="microphone-outline"
+                                onPress={() => navigation.navigate('Recordings')}
+                            />
+                        )}
                         <SettingsRow
                             title={t('settings.agentConfig', 'AI 智能体')}
                             icon="robot-outline"

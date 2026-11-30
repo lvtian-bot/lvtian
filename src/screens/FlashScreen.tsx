@@ -1,5 +1,5 @@
 import React, { useState, useCallback, useLayoutEffect } from 'react';
-import { View, Text, StyleSheet, FlatList, TouchableOpacity, Alert, Clipboard, BackHandler, Share } from 'react-native';
+import { View, Text, StyleSheet, FlatList, Platform, TouchableOpacity, Alert, Clipboard, BackHandler, Share } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { theme } from '../utils/theme';
 import { formatNoteTimestamp } from '../utils/formatNoteTime';
@@ -213,6 +213,16 @@ export const FlashScreen = () => {
                 onRefresh={handleRefresh}
             />
 
+            {Platform.OS === 'android' && (
+                <FabButton
+                    icon="mic"
+                    color={theme.colors.text}
+                    backgroundColor={theme.colors.surface}
+                    bottomOffset={68}
+                    accessibilityLabel={t('recordings.start')}
+                    onPress={() => navigation.navigate('RecordMeeting')}
+                />
+            )}
             <FabButton
                 icon="flash-on"
                 onPress={() => navigation.navigate('FlashNoteEditor', { flashNoteId: 'new' })}

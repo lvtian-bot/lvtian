@@ -8,17 +8,23 @@ interface FabButtonProps {
     icon?: keyof typeof Icon.glyphMap;
     color?: string;
     backgroundColor?: string;
+    bottomOffset?: number;
+    accessibilityLabel?: string;
 }
 
 export const FabButton: React.FC<FabButtonProps> = ({
     onPress,
     icon = 'add',
     color = theme.colors.white,
-    backgroundColor = theme.colors.primary
+    backgroundColor = theme.colors.primary,
+    bottomOffset = 0,
+    accessibilityLabel,
 }) => {
     return (
         <TouchableOpacity
-            style={[styles.fab, { backgroundColor }]}
+            style={[styles.fab, { backgroundColor, bottom: theme.spacing.lg + bottomOffset }]}
+            accessibilityLabel={accessibilityLabel}
+            accessibilityRole="button"
             onPress={onPress}
         >
             <Icon name={icon} size={24} color={color} />
@@ -30,7 +36,6 @@ const styles = StyleSheet.create({
     fab: {
         position: 'absolute',
         right: theme.spacing.lg,
-        bottom: theme.spacing.lg,
         width: 56,
         height: 56,
         borderRadius: 28,

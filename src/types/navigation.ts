@@ -20,6 +20,8 @@ export type ChatStackParamList = {
 
 export type RootStackParamList = {
     MainTabs: NavigatorScreenParams<MainTabParamList>;
+    Recordings: undefined;
+    RecordMeeting: undefined;
     Preview: { filePath: string; source?: 'server' | 'webdav' | 'local'; title?: string };
     Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number };
     FlashNoteEditor: { flashNoteId: string; noteFilePath?: string; initialContent?: string; fromShare?: boolean };
