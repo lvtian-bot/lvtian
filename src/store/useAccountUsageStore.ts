@@ -22,7 +22,7 @@ interface AccountUsageState {
     serverIdentity: string;
     snapshot: AccountUsageSnapshot | null;
     snapshotReceivedAt: number;
-    loading: boolean;
+    refreshing: 'automatic' | 'manual' | null;
     errorCode: AccountUsageErrorCode | null;
     refresh: (
         connection: AccountUsageConnection,
@@ -41,7 +41,7 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
     serverIdentity: '',
     snapshot: null,
     snapshotReceivedAt: 0,
-    loading: false,
+    refreshing: null,
     errorCode: null,
 
     clear: () => {
@@ -51,7 +51,7 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
         activeController?.abort();
         activeController = null;
         activePromise = null;
-        set({ serverIdentity: '', snapshot: null, snapshotReceivedAt: 0, loading: false, errorCode: null });
+        set({ serverIdentity: '', snapshot: null, snapshotReceivedAt: 0, refreshing: null, errorCode: null });
     },
 
     refresh: async (
@@ -77,7 +77,7 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
                 serverIdentity: nextIdentity,
                 snapshot: null,
                 snapshotReceivedAt: 0,
-                loading: false,
+                refreshing: null,
                 errorCode: null,
             });
         } else if (
@@ -100,7 +100,7 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
         activeScope = targetScope;
         const controller = new AbortController();
         activeController = controller;
-        set({ serverIdentity: nextIdentity, loading: true, errorCode: null });
+        set({ serverIdentity: nextIdentity, refreshing: forceRefresh ? 'manual' : 'automatic', errorCode: null });
 
         const task = (async () => {
             try {
@@ -114,7 +114,7 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
                     serverIdentity: nextIdentity,
                     snapshot,
                     snapshotReceivedAt: nextAccountUsageStamp(),
-                    loading: false,
+                    refreshing: null,
                     errorCode: null,
                 });
             } catch (err: unknown) {
@@ -122,7 +122,7 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
                 if (err instanceof AccountUsageError && err.code === 'cancelled') return;
                 const code: AccountUsageErrorCode =
                     err instanceof AccountUsageError ? err.code : 'request_failed';
-                set({ loading: false, errorCode: code });
+                set({ refreshing: null, errorCode: code });
             } finally {
                 if (activeController === controller) {
                     activeController = null;

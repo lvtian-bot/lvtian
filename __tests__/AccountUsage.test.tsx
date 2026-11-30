@@ -233,6 +233,11 @@ describe('AccountUsageScreen 页面渲染与交互', () => {
             .flat()
             .filter((item): item is string => typeof item === 'string');
 
+    const makeHeader = () => {
+        const { headerRight } = mockSetOptions.mock.lastCall![0] as { headerRight: () => React.ReactElement };
+        return headerRight();
+    };
+
     it('渲染双卡片与更新时间，不使用下拉刷新 RefreshControl，点击顶栏刷新触发 ?refresh=1', async () => {
         const snapshot = makeSnapshot();
         mockFetchResponse(snapshot);
@@ -259,29 +264,34 @@ describe('AccountUsageScreen 页面渲染与交互', () => {
         const scrollView = renderer!.root.findByType(ScrollView);
         expect(scrollView.props.refreshControl).toBeUndefined();
 
-        const lastOptions = mockSetOptions.mock.calls[mockSetOptions.mock.calls.length - 1][0] as {
-            headerRight: () => React.ReactElement;
-        };
         let headerRenderer: ReactTestRenderer.ReactTestRenderer | undefined;
         await act(async () => {
-            headerRenderer = ReactTestRenderer.create(lastOptions.headerRight());
+            headerRenderer = ReactTestRenderer.create(makeHeader());
         });
         const refreshButton = headerRenderer!.root.findByType(TouchableOpacity);
         expect(refreshButton.props.accessibilityLabel).toBe('刷新');
 
         mockFetch.mockClear();
-        mockFetchResponse(snapshot);
+        const refreshResponse = {
+            ok: true, status: 200, redirected: false, json: async () => snapshot,
+        } as Awaited<ReturnType<typeof fetch>>;
+        let finishRefresh!: (value: Awaited<ReturnType<typeof fetch>>) => void;
+        mockFetch.mockReturnValueOnce(new Promise(resolve => { finishRefresh = resolve; }));
         await act(async () => {
             refreshButton.props.onPress();
         });
         await act(async () => {
-            await new Promise(resolve => setTimeout(resolve, 0));
+            headerRenderer!.update(makeHeader());
         });
+        expect(headerRenderer!.root.findAllByType(ActivityIndicator)).toHaveLength(1);
+        expect(renderer!.root.findAllByType(ActivityIndicator)).toHaveLength(0);
+        expect(getTexts()).toContain('¥29.73');
         expect(mockFetch).toHaveBeenCalledWith(
             'https://agent.example.com/api/account-usage?refresh=1',
             expect.objectContaining({ method: 'GET' }),
         );
         await act(async () => {
+            finishRefresh(refreshResponse);
             headerRenderer?.unmount();
         });
     });
@@ -299,8 +309,12 @@ describe('AccountUsageScreen 页面渲染与交互', () => {
         await act(async () => {
             useAssistantStore.setState({ connectionState: 'connected' });
         });
-        expect(renderer!.root.findAllByType(ActivityIndicator).length).toBeGreaterThan(0);
+        expect(renderer!.root.findAllByType(ActivityIndicator)).toHaveLength(1);
         expect(getTexts()).toContain('读取中…');
+        let initialHeader!: ReactTestRenderer.ReactTestRenderer;
+        await act(async () => { initialHeader = ReactTestRenderer.create(makeHeader()); });
+        expect(initialHeader.root.findAllByType(ActivityIndicator)).toHaveLength(0);
+        await act(async () => { initialHeader.unmount(); });
 
         await act(async () => {
             resolveFirst({

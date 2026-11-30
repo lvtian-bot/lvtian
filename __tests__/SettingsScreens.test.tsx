@@ -307,6 +307,19 @@ describe('MeScreen 与 AppSettingsScreen', () => {
         });
         expect(getUsageRow()!.props.value).toBe('周剩余 63%');
 
+        let failRefresh!: (error: Error) => void;
+        mockExpoFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRefresh = reject; }));
+        const refresh = useAccountUsageStore.getState().refresh;
+        await ReactTestRenderer.act(async () => {
+            void refresh({ serverUrl: 'https://agent.example.com', serverToken: 'test-token' }, { scope: 'active' });
+        });
+        expect(currentRenderer!.root.findAllByType(SettingsRow).filter(row => row.props.busy)).toHaveLength(1);
+        expect(getUsageRow()!.props.busy).toBe(true);
+        expect(getUsageRow()!.props.value).toBe('周剩余 63%');
+        await ReactTestRenderer.act(async () => { failRefresh(new Error('offline')); });
+        expect(getUsageRow()!.props.busy).toBe(false);
+        expect(getUsageRow()!.props.value).toBe('周剩余 63%');
+
         // 断连后行尾留空
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ connectionState: 'disconnected' });
