@@ -37,7 +37,7 @@ export const MeScreen = () => {
         serverIdentity: usageIdentity,
         snapshot: usageSnapshot,
         snapshotReceivedAt: usageReceivedAt,
-        errorCode: usageErrorCode,
+        refreshing: usageRefreshing,
     } = useAccountUsageStore();
 
     const isConnected = connectionState === 'connected';
@@ -55,10 +55,8 @@ export const MeScreen = () => {
 
     const expectedUsageIdentity =
         isConnected && serverUrl && serverToken ? accountUsageIdentity({ serverUrl, serverToken }) : '';
-    const matchedUsageSnapshot =
-        expectedUsageIdentity && usageIdentity === expectedUsageIdentity && !usageErrorCode
-            ? usageSnapshot
-            : null;
+    const usageMatches = Boolean(expectedUsageIdentity && usageIdentity === expectedUsageIdentity);
+    const matchedUsageSnapshot = usageMatches ? usageSnapshot : null;
     const activeProviderOverride =
         agentModelSelection && agentModelSelectionUpdatedAt > usageReceivedAt
             ? agentModelSelection.provider
@@ -209,6 +207,7 @@ export const MeScreen = () => {
                             title={t('accountUsage.title')}
                             icon="wallet-outline"
                             value={usageHeadline}
+                            busy={usageMatches && usageRefreshing !== null}
                             onPress={() => navigation.navigate('AccountUsage')}
                         />
                         <SettingsRow

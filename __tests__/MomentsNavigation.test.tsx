@@ -248,13 +248,29 @@ describe('从绿天底栏进入动态', () => {
 
         let failRefresh: (reason: Error) => void = () => undefined;
         mockFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRefresh = reject; }));
-        await changeAppState('active');
-        expect(mockFetch).toHaveBeenCalledTimes(2);
-        expect(texts()).toContain('摘要标题');
-        expect(renderer.root.findAllByProps({ testID: 'moments-refresh' })).not.toHaveLength(0);
-        await act(async () => { failRefresh(new Error('offline')); });
-        expect(texts()).toContain('摘要标题');
-        expect(renderer.root.findAllByProps({ testID: 'moments-refresh' })).toHaveLength(0);
+        const indicators = () => renderer.root.findAllByProps({ testID: 'list-refresh-indicator' });
+        jest.useFakeTimers({ doNotFake: ['Date', 'requestAnimationFrame', 'setImmediate', 'queueMicrotask'] });
+        try {
+            await changeAppState('active');
+            expect(mockFetch).toHaveBeenCalledTimes(2);
+            expect(texts()).toContain('摘要标题');
+            expect(indicators()).toHaveLength(0);
+            await act(async () => { jest.advanceTimersByTime(999); });
+            expect(indicators()).toHaveLength(0);
+            await act(async () => { jest.advanceTimersByTime(1); });
+            expect(indicators().length).toBeGreaterThan(0);
+            expect(feed().props.refreshing).toBe(false);
+
+            await onPull();
+            expect(mockFetch).toHaveBeenCalledTimes(2);
+            expect(feed().props.refreshing).toBe(true);
+            expect(indicators()).toHaveLength(0);
+            await act(async () => { failRefresh(new Error('offline')); });
+            expect(texts()).toContain('摘要标题');
+            expect(feed().props.refreshing).toBe(false);
+        } finally {
+            jest.useRealTimers();
+        }
 
         mockFetch.mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null }));
         await onPull();

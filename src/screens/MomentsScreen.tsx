@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
 import { EmptyState } from '../components/EmptyState';
+import { ListRefreshIndicator } from '../components/ListRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
 import { MOMENTS_REFRESH_INTERVAL, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
 import { momentsService, type Moment, type MomentsConnection, type MomentsPage } from '../services/MomentsService';
@@ -40,6 +41,7 @@ function splitSummary(summary: string) {
 
 const minute = 60_000;
 type ReadRequest = { cursor: string | null; controller: AbortController };
+type RefreshMode = 'automatic' | 'manual';
 
 function Feed({ connection, identity }: { connection: MomentsConnection; identity: string }) {
     const { t } = useTranslation();
@@ -47,7 +49,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const listRef = useRef<FlatList<Moment>>(null);
     useScrollToTop(listRef);
     const [page, setPage] = useState<MomentsPage>();
-    const [loading, setLoading] = useState<'refresh' | 'more'>();
+    const [loading, setLoading] = useState<RefreshMode | 'more'>();
     const [failure, setFailure] = useState<{ cursor: string | null }>();
     const [editing, setEditing] = useState<string>();
     const [now, setNow] = useState(Date.now);
@@ -55,7 +57,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const cacheRead = useRef<Promise<MomentsSnapshot | undefined> | undefined>(undefined);
     const activeRead = useRef<ReadRequest | null>(null);
     const activeEdit = useRef<AbortController | null>(null);
-    const queuedRefresh = useRef(false);
+    const queuedRefresh = useRef<RefreshMode | undefined>(undefined);
     const focused = useRef(false);
     const appState = useRef(AppState.currentState);
 
@@ -73,20 +75,24 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         momentsCache.write(identity, next);
     }, [identity]);
 
-    const load = useCallback(async (cursor: string | null) => {
+    const load = useCallback(async (cursor: string | null, mode: RefreshMode = 'automatic') => {
         if (!isForeground()) return;
         if (activeEdit.current) {
-            if (!cursor) queuedRefresh.current = true;
+            if (!cursor && queuedRefresh.current !== 'manual') queuedRefresh.current = mode;
             return;
         }
         if (activeRead.current) {
-            if (cursor || !activeRead.current.cursor) return;
+            if (cursor) return;
+            if (!activeRead.current.cursor) {
+                if (mode === 'manual') setLoading('manual');
+                return;
+            }
             activeRead.current.controller.abort();
         }
         const controller = new AbortController();
         const request = { cursor, controller };
         activeRead.current = request;
-        setLoading(cursor ? 'more' : 'refresh');
+        setLoading(cursor ? 'more' : mode);
         setFailure(undefined);
         try {
             const next = await momentsService.list(connection, cursor, controller.signal);
@@ -113,7 +119,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         }
     }, [connection, isForeground, saveSnapshot]);
 
-    const enter = useCallback(async (manual = false) => {
+    const enter = useCallback(async () => {
         if (!isForeground()) return;
         if (!snapshot.current) {
             cacheRead.current ??= momentsCache.read(identity);
@@ -125,7 +131,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             }
         }
         const age = snapshot.current ? Date.now() - snapshot.current.refreshedAt : Infinity;
-        if (manual || age < 0 || age >= MOMENTS_REFRESH_INTERVAL) load(null);
+        if (age < 0 || age >= MOMENTS_REFRESH_INTERVAL) load(null);
     }, [identity, isForeground, load]);
 
     useFocusEffect(useCallback(() => {
@@ -134,7 +140,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         const stopReading = () => {
             activeRead.current?.controller.abort();
             activeRead.current = null;
-            queuedRefresh.current = false;
+            queuedRefresh.current = undefined;
             setLoading(undefined);
         };
         const updateTime = () => {
@@ -200,9 +206,10 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             if (activeEdit.current === controller) {
                 activeEdit.current = null;
                 setEditing(undefined);
-                if (queuedRefresh.current) {
-                    queuedRefresh.current = false;
-                    load(null);
+                const mode = queuedRefresh.current;
+                if (mode) {
+                    queuedRefresh.current = undefined;
+                    load(null, mode);
                 }
             }
         }
@@ -253,13 +260,13 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                 data={page?.items ?? []}
                 keyExtractor={item => item.id}
                 renderItem={renderItem}
-                refreshing={false}
-                onRefresh={() => { enter(true); }}
+                refreshing={loading === 'manual'}
+                onRefresh={() => { load(null, 'manual'); }}
                 onEndReached={failure ? undefined : loadMore}
                 onEndReachedThreshold={0.3}
                 ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0
                     ? <Text style={styles.status}>{t('common.actions')} · {t('connectors.status.unsupported')}</Text> : undefined}
-                ListEmptyComponent={page && loading !== 'refresh' && !failure
+                ListEmptyComponent={page && !failure
                     ? <EmptyState text={t('browser.emptyTitle')} /> : undefined}
                 ListFooterComponent={failure
                     ? <View style={styles.listStatus}>
@@ -269,9 +276,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                     : loading === 'more' ? <ActivityIndicator color={colors.primaryDark} />
                         : page?.nextCursor ? <Action label={t('common.loadMore')} metrics={metrics} disabled={!!editing || !!loading} onPress={loadMore} /> : undefined}
             />
-            {loading === 'refresh' && <View pointerEvents="none" style={styles.refresh}>
-                <ActivityIndicator testID="moments-refresh" size="small" color={colors.textSecondary} />
-            </View>}
+            {loading === 'automatic' && <ListRefreshIndicator hasSnapshot={!!page} label={t('assistant.remoteValuePending')} />}
         </View>
     );
 }
@@ -283,14 +288,18 @@ export function MomentsScreen() {
     const credentialsStatus = useAssistantStore(state => state.credentialsStatus);
     const connection = useMemo(() => ({ serverUrl, serverToken }), [serverUrl, serverToken]);
     const identity = useMemo(() => momentsIdentity(connection), [connection]);
-    if (credentialsStatus === 'loading') return <ActivityIndicator style={styles.feed} color={colors.primaryDark} />;
+    if (credentialsStatus === 'loading') {
+        return <View style={styles.feed}>
+            <ListRefreshIndicator hasSnapshot={false} label={t('assistant.remoteValuePending')} />
+        </View>;
+    }
     if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) return <EmptyState text={t('assistant.notConnectedTitle')} />;
     return <Feed key={identity} connection={connection} identity={identity} />;
 }
 
 const styles = StyleSheet.create({
     feed: { flex: 1, backgroundColor: colors.background },
-    list: { padding: spacing.md, gap: spacing.md },
+    list: { flexGrow: 1, padding: spacing.md, gap: spacing.md },
     card: { backgroundColor: colors.surface, borderRadius: radius.md, padding: spacing.md, gap: spacing.sm },
     title: { color: colors.text, fontWeight: '700' },
     titleLink: { color: colors.primaryDark },
@@ -304,5 +313,4 @@ const styles = StyleSheet.create({
     muted: { color: colors.textTertiary },
     listStatus: { alignItems: 'center' },
     status: { color: colors.textSecondary, fontSize: auxFontSizes.caption, textAlign: 'center' },
-    refresh: { position: 'absolute', top: spacing.xs, alignSelf: 'center' },
 });

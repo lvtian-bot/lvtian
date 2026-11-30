@@ -254,12 +254,15 @@ export const AccountUsageScreen = () => {
     const navigation = useNavigation<NavigationProp>();
 
     const { serverUrl, serverToken, connectionState } = useAssistantStore();
-    const { serverIdentity, snapshot, loading, errorCode, refresh } = useAccountUsageStore();
+    const { serverIdentity, snapshot, refreshing, errorCode, refresh } = useAccountUsageStore();
 
     const isConnected = connectionState === 'connected' && Boolean(serverUrl && serverToken);
     const expectedIdentity = serverUrl && serverToken ? accountUsageIdentity({ serverUrl, serverToken }) : '';
-    const currentSnapshot = expectedIdentity && serverIdentity === expectedIdentity ? snapshot : null;
-    const currentErrorCode = expectedIdentity && serverIdentity === expectedIdentity ? errorCode : null;
+    const matches = Boolean(expectedIdentity && serverIdentity === expectedIdentity);
+    const currentSnapshot = matches ? snapshot : null;
+    const currentErrorCode = matches ? errorCode : null;
+    const loading = isConnected && matches && refreshing !== null;
+    const manualRefreshing = loading && refreshing === 'manual';
     const hasCompleteSnapshot = Boolean(
         currentSnapshot && currentSnapshot.chatgpt !== null && currentSnapshot.deepseek !== null,
     );
@@ -274,12 +277,13 @@ export const AccountUsageScreen = () => {
             accessibilityRole="button"
             accessibilityLabel={t('accountUsage.refresh')}
             disabled={!isConnected || loading}
+            accessibilityState={{ disabled: !isConnected || loading, busy: manualRefreshing }}
             onPress={handleManualRefresh}
             hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
             style={styles.headerButton}
             activeOpacity={0.7}
         >
-            {loading ? (
+            {manualRefreshing ? (
                 <ActivityIndicator size="small" color={theme.colors.primaryDark} />
             ) : (
                 <MaterialCommunityIcons
@@ -289,7 +293,7 @@ export const AccountUsageScreen = () => {
                 />
             )}
         </TouchableOpacity>
-    ), [handleManualRefresh, isConnected, loading, t]);
+    ), [handleManualRefresh, isConnected, loading, manualRefreshing, t]);
 
     useLayoutEffect(() => {
         navigation.setOptions({ headerRight });
@@ -316,7 +320,7 @@ export const AccountUsageScreen = () => {
                 />
             ) : !hasCompleteSnapshot && loading ? (
                 <View style={styles.loadingCard}>
-                    <ActivityIndicator size="small" color={theme.colors.primaryDark} />
+                    {!manualRefreshing && <ActivityIndicator size="small" color={theme.colors.primaryDark} />}
                     <Text style={[styles.loadingText, { fontSize: font.chatBody }]}>
                         {t('assistant.remoteValuePending')}
                     </Text>
@@ -384,8 +388,8 @@ const styles = StyleSheet.create({
         gap: 12,
     },
     headerButton: {
-        paddingHorizontal: 6,
-        paddingVertical: 4,
+        width: 34,
+        height: 32,
         alignItems: 'center',
         justifyContent: 'center',
     },

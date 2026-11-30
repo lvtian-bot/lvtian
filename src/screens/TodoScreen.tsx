@@ -1,6 +1,6 @@
 import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { ActivityIndicator, AppState, FlatList, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { AppState, FlatList, Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import * as Network from 'expo-network';
 import { useTranslation } from 'react-i18next';
@@ -8,6 +8,7 @@ import { automaticTaskService as service, AutomaticTaskError } from '../services
 import { automaticTaskCache, TASK_CACHE_TTL_MS, type TaskCatalogSnapshot } from '../services/AutomaticTaskCache';
 import type { AutomaticTask } from '../types/automaticTasks';
 import { AutomaticTaskDetail } from '../components/AutomaticTaskDetail';
+import { ListRefreshIndicator } from '../components/ListRefreshIndicator';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics } from '../utils/fontSize';
@@ -44,6 +45,7 @@ export const TodoScreen = () => {
     selectedRef.current = selectedId;
     // Also hide old data immediately when identity changes while this tab is unfocused.
     const visibleTasks = viewIdentity === renderIdentity ? tasks : [];
+    const hasSnapshot = viewIdentity === renderIdentity && loaded;
     const selected = visibleTasks.find(task => task.id === selectedId);
 
     useLayoutEffect(() => { navigation.setOptions({ title: t('tabs.todo') }); }, [navigation, t]);
@@ -153,7 +155,6 @@ export const TodoScreen = () => {
             refreshing={manualRefreshing} onRefresh={() => { refresh('manual'); }}
             ItemSeparatorComponent={TaskSeparator}
             ListHeaderComponent={<View>
-                {loading && !loaded && !manualRefreshing && <ActivityIndicator accessibilityLabel={t('automaticTasks.loading')} color={theme.colors.primaryDark} />}
                 {error && <View style={styles.notice}>
                     <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(error)}</Text>
                     <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.retry')} style={styles.action} onPress={() => { refresh('force'); }}>
@@ -161,7 +162,7 @@ export const TodoScreen = () => {
                     </TouchableOpacity>
                 </View>}
             </View>}
-            ListEmptyComponent={viewIdentity === renderIdentity && loaded && !error ? <View style={styles.empty}>
+            ListEmptyComponent={hasSnapshot && !error ? <View style={styles.empty}>
                 <Text style={[body, styles.title]}>{t('automaticTasks.empty')}</Text>
                 <Text style={[body, styles.secondary, styles.emptyHint]}>{t('automaticTasks.emptyHint')}</Text>
             </View> : undefined}
@@ -181,6 +182,7 @@ export const TodoScreen = () => {
                 </View>
                 <Icon accessible={false} name="chevron-right" size={20} color={theme.colors.textTertiary} />
             </TouchableOpacity>} />
+        {loading && !manualRefreshing && <ListRefreshIndicator hasSnapshot={hasSnapshot} label={t('automaticTasks.loading')} />}
         <Modal visible={!!selected} animationType="slide" onRequestClose={closeDetail}>
             {selected && <AutomaticTaskDetail key={`${service.generation}:${selected.id}`} task={selected} onClose={closeDetail}
                 catalogRevision={catalogRevision} catalogRefreshing={manualRefreshing} catalogError={error} onRefreshCatalog={() => { refresh('manual'); }} />}
