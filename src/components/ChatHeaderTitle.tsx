@@ -1,5 +1,5 @@
 import React, { useEffect, useRef } from 'react';
-import { ActivityIndicator, Platform, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Platform, StyleSheet, View } from 'react-native';
 import Animated, {
     useAnimatedStyle,
     useReducedMotion,
@@ -10,6 +10,7 @@ import { useTranslation } from 'react-i18next';
 import { useChatConnectionPresentation } from '../hooks/useChatConnectionPresentation';
 import { type ChatHeaderConnectionMode } from '../utils/chatConnectionPresentation';
 import { theme } from '../utils/theme';
+import { TabHomeTitle } from './TabHomeTitle';
 
 const STATUS_TRANSITION_MS = 180;
 
@@ -73,12 +74,11 @@ export const ChatHeaderTitle: React.FC = () => {
 
     return (
         <Animated.View
-            style={[styles.container, animatedStyle]}
-            accessibilityRole="header"
+            style={animatedStyle}
             accessibilityLiveRegion="polite"
             testID="chat-header-title"
         >
-            {isStatus && (
+            <TabHomeTitle label={label} leading={isStatus && (
                 <View style={styles.spinnerSlot} testID="chat-header-spinner">
                     <ActivityIndicator
                         size={Platform.OS === 'android' ? 15 : 'small'}
@@ -86,22 +86,12 @@ export const ChatHeaderTitle: React.FC = () => {
                         style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined}
                     />
                 </View>
-            )}
-            <Text style={styles.titleText} numberOfLines={1} ellipsizeMode="tail">
-                {label}
-            </Text>
+            )} />
         </Animated.View>
     );
 };
 
 const styles = StyleSheet.create({
-    container: {
-        height: 28,
-        maxWidth: 220,
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
     spinnerSlot: {
         width: 16,
         height: 16,
@@ -111,11 +101,5 @@ const styles = StyleSheet.create({
     },
     iosSpinnerScale: {
         transform: [{ scale: 0.78 }],
-    },
-    titleText: {
-        fontSize: 17,
-        fontWeight: '600',
-        color: theme.colors.text,
-        includeFontPadding: false,
     },
 });

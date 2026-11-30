@@ -5,7 +5,7 @@ import { useTranslation } from 'react-i18next';
 
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
 import { EmptyState } from '../components/EmptyState';
-import { ListRefreshIndicator } from '../components/ListRefreshIndicator';
+import { useTabRefreshIndicator } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
 import { MOMENTS_REFRESH_INTERVAL, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
 import { momentsService, type Moment, type MomentsConnection, type MomentsPage } from '../services/MomentsService';
@@ -60,6 +60,8 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const queuedRefresh = useRef<RefreshMode | undefined>(undefined);
     const focused = useRef(false);
     const appState = useRef(AppState.currentState);
+
+    useTabRefreshIndicator(loading === 'automatic');
 
     const isCurrentConnection = useCallback(() => {
         const current = useAssistantStore.getState();
@@ -276,7 +278,6 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                     : loading === 'more' ? <ActivityIndicator color={colors.primaryDark} />
                         : page?.nextCursor ? <Action label={t('common.loadMore')} metrics={metrics} disabled={!!editing || !!loading} onPress={loadMore} /> : undefined}
             />
-            {loading === 'automatic' && <ListRefreshIndicator hasSnapshot={!!page} label={t('assistant.remoteValuePending')} />}
         </View>
     );
 }
@@ -289,9 +290,7 @@ export function MomentsScreen() {
     const connection = useMemo(() => ({ serverUrl, serverToken }), [serverUrl, serverToken]);
     const identity = useMemo(() => momentsIdentity(connection), [connection]);
     if (credentialsStatus === 'loading') {
-        return <View style={styles.feed}>
-            <ListRefreshIndicator hasSnapshot={false} label={t('assistant.remoteValuePending')} />
-        </View>;
+        return <View style={styles.feed} />;
     }
     if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) return <EmptyState text={t('assistant.notConnectedTitle')} />;
     return <Feed key={identity} connection={connection} identity={identity} />;
