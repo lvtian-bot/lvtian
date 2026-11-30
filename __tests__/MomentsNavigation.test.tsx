@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, FlatList, Linking, type AppStateStatus } from 'react-native';
+import { Alert, AppState, DeviceEventEmitter, FlatList, Linking, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -9,15 +9,19 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
 import { TabNavigator } from '../src/navigation/TabNavigator';
+import { TabHomeTitle } from '../src/components/TabHomeTitle';
 import { AssistantClient } from '../src/services/AssistantClient';
+import { automaticTaskService } from '../src/services/AutomaticTaskService';
+import { BATCH_SYNC_STATUS_CHANGED_EVENT, flashNoteService } from '../src/services/FlashNoteService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import type { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+jest.mock('expo-network', () => ({
+    ...jest.requireActual('expo-network'),
+    addNetworkStateListener: jest.fn(() => ({ remove: jest.fn() })),
+}));
 jest.mock('../src/screens/ChatScreen', () => ({ ChatScreen: () => null }));
-jest.mock('../src/screens/FlashScreen', () => ({ FlashScreen: () => null }));
-jest.mock('../src/screens/TodoScreen', () => ({ TodoScreen: () => null }));
-jest.mock('../src/screens/MeScreen', () => ({ MeScreen: () => null }));
 
 // Only the native pager/stack hosts are unavailable in Jest. The material tab
 // navigator, focus effects, summary screen and service use their real code.
@@ -58,15 +62,17 @@ jest.mock('react-native-tab-view', () => ({
 jest.mock('@react-navigation/native-stack', () => {
     const ReactModule = require('react');
     const { createNavigatorFactory, useNavigationBuilder, StackRouter } = jest.requireActual('@react-navigation/native');
-    const { Text: Label } = require('react-native');
+    const { Text: Label, View: Box } = require('react-native');
     function NativeStack(props: object) {
         const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
         const descriptor = descriptors[state.routes[state.index].key];
-        return ReactModule.createElement(NavigationContent, null,
-            ReactModule.createElement(Label, { testID: 'stack-header' }, descriptor.options.title),
-            descriptor.options.headerRight?.({}),
-            descriptor.render(),
-        );
+        const { headerShown, headerTitle, title, headerLeft, headerRight } = descriptor.options;
+        return ReactModule.createElement(NavigationContent, null, headerShown !== false &&
+            ReactModule.createElement(Box, { testID: `header-${state.routes[state.index].name}` },
+                headerLeft?.({}),
+                typeof headerTitle === 'function' ? headerTitle({ children: title }) : ReactModule.createElement(Label, null, title),
+                headerRight?.({}),
+            ), descriptor.render());
     }
     return { createNativeStackNavigator: createNavigatorFactory(NativeStack) };
 });
@@ -95,7 +101,10 @@ describe('从绿天底栏进入动态', () => {
         if (!tab) throw new Error(`缺少标签：${name}`);
         await act(async () => { tab.props.onPress(); });
     };
-    const feed = () => renderer.root.findByType(FlatList);
+    const feed = () => renderer.root.findAllByType(FlatList).find(node => node.props.testID === 'moments-feed')!;
+    const header = (name: string) => renderer.root.findAllByProps({ testID: `header-${name}Screen` })[0]!;
+    const refreshIndicators = (name: string) => header(name).findAll(node =>
+        String(node.type) === 'View' && node.props.testID === 'tab-refresh-indicator');
     const onPull = async () => { await act(async () => { feed().props.onRefresh(); }); };
     const press = async (label: string) => {
         const button = renderer.root.findAllByProps({ accessibilityLabel: label }).find(node => typeof node.props.onPress === 'function');
@@ -113,6 +122,8 @@ describe('从绿天底栏进入动态', () => {
         await AsyncStorage.clear();
         AppState.currentState = 'active';
         jest.spyOn(Date, 'now').mockReturnValue(first.clippedAt);
+        jest.spyOn(flashNoteService, 'getSortedFilePaths').mockResolvedValue([]);
+        jest.spyOn(flashNoteService, 'syncAll').mockResolvedValue(undefined);
         useAssistantStore.setState({ serverUrl: 'https://lvtian.example', serverToken: 'token', credentialsStatus: 'ready' });
     });
     afterEach(async () => {
@@ -127,6 +138,50 @@ describe('从绿天底栏进入动态', () => {
             </SafeAreaProvider></I18nextProvider>);
         });
     };
+
+    it('底栏将普通闪念标签放在中间，五页使用同一标题组件且个人资料在内容区', async () => {
+        await mount();
+        const names = ['Chat', 'Todo', 'Flash', 'Moments', 'Me'];
+        const tabButtons = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
+            ['tab-Chat', 'tab-Todo', 'tab-Flash', 'tab-Moments', 'tab-Me'].includes(node.props.testID));
+        expect([...new Set(tabButtons.map(node => node.props.testID))]).toEqual(names.map(name => `tab-${name}`));
+        expect(names.map(name => header(name).findByType(TabHomeTitle).props.label)).toEqual(['主聊天', '任务', '闪念', '动态', '我']);
+        await tapTab('Me');
+        expect(texts()).toContain('绿天');
+        expect(header('Me').findAll(node => node.props.children === '绿天')).toHaveLength(0);
+    });
+
+    it('从底栏进入任务，左侧进度在切走取消请求时收起', async () => {
+        const catalog = jest.spyOn(automaticTaskService, 'catalog').mockImplementation(() => new Promise(() => {}));
+        await mount();
+        expect(catalog).not.toHaveBeenCalled();
+        await tapTab('Todo');
+        expect(catalog).toHaveBeenCalledTimes(1);
+        expect(refreshIndicators('Todo')).toHaveLength(1);
+        const signal = catalog.mock.calls[0][0]?.signal;
+        await tapTab('Chat');
+        expect(signal?.aborted).toBe(true);
+        expect(refreshIndicators('Todo')).toHaveLength(0);
+    });
+
+    it('从中间标签进入闪念，左侧进度随同步收起并保留冲突警告', async () => {
+        const setStatus = async (status: string, conflicts: string[] = []) => {
+            await act(async () => { DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, { status, conflicts }); });
+        };
+        await mount();
+        await tapTab('Flash');
+        expect(refreshIndicators('Flash')).toHaveLength(0);
+        await setStatus('checking');
+        expect(refreshIndicators('Flash')).toHaveLength(1);
+        await setStatus('synced');
+        expect(refreshIndicators('Flash')).toHaveLength(0);
+        expect(texts()).not.toContain('✅');
+        await setStatus('checking');
+        await setStatus('conflict', ['notes/conflicted.md']);
+        expect(refreshIndicators('Flash')).toHaveLength(0);
+        expect(texts()).toContain('⚠️');
+        expect(texts().some(value => typeof value === 'string' && value.includes('conflicted.md'))).toBe(true);
+    });
 
     it('从主聊天右上角进入工作记录，实时更新列表、详情标题并可从对账恢复', async () => {
         const request: AssistantMessage = { id: 'request', seq: 1, role: 'user', status: 'sent',
@@ -177,7 +232,7 @@ describe('从绿天底栏进入动态', () => {
         await mount();
         expect(mockFetch).not.toHaveBeenCalled();
         await tapTab();
-        expect(renderer.root.findAllByProps({ testID: 'stack-header' }).some(node => node.props.children === '动态')).toBe(true);
+        expect(header('Moments').findByType(TabHomeTitle).props.label).toBe('动态');
         expect(texts().filter(value => value === '摘要标题')).toHaveLength(1);
         expect(texts()).not.toContain('最近剪藏');
         expect(texts()).toEqual(expect.arrayContaining(['发布时间：2025-10-01', '完整摘要末尾', '刚刚']));
@@ -207,7 +262,7 @@ describe('从绿天底栏进入动态', () => {
         expect(texts()).toContain('历史摘要标题');
         expect(alert).toHaveBeenCalledWith('错误', '工作区文件已删除，坚果云文件删除失败。');
         await act(async () => { await i18n.changeLanguage('en'); });
-        expect(renderer.root.findAllByProps({ testID: 'stack-header' }).some(node => node.props.children === 'Moments')).toBe(true);
+        expect(header('Moments').findByType(TabHomeTitle).props.label).toBe('Moments');
         await act(async () => renderer.unmount());
         await mount();
         await tapTab();
@@ -248,29 +303,20 @@ describe('从绿天底栏进入动态', () => {
 
         let failRefresh: (reason: Error) => void = () => undefined;
         mockFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRefresh = reject; }));
-        const indicators = () => renderer.root.findAllByProps({ testID: 'list-refresh-indicator' });
-        jest.useFakeTimers({ doNotFake: ['Date', 'requestAnimationFrame', 'setImmediate', 'queueMicrotask'] });
-        try {
-            await changeAppState('active');
-            expect(mockFetch).toHaveBeenCalledTimes(2);
-            expect(texts()).toContain('摘要标题');
-            expect(indicators()).toHaveLength(0);
-            await act(async () => { jest.advanceTimersByTime(999); });
-            expect(indicators()).toHaveLength(0);
-            await act(async () => { jest.advanceTimersByTime(1); });
-            expect(indicators().length).toBeGreaterThan(0);
-            expect(feed().props.refreshing).toBe(false);
+        await changeAppState('active');
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+        expect(texts()).toContain('摘要标题');
+        expect(refreshIndicators('Moments')).toHaveLength(1);
+        expect(feed().props.refreshing).toBe(false);
 
-            await onPull();
-            expect(mockFetch).toHaveBeenCalledTimes(2);
-            expect(feed().props.refreshing).toBe(true);
-            expect(indicators()).toHaveLength(0);
-            await act(async () => { failRefresh(new Error('offline')); });
-            expect(texts()).toContain('摘要标题');
-            expect(feed().props.refreshing).toBe(false);
-        } finally {
-            jest.useRealTimers();
-        }
+        await onPull();
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+        expect(feed().props.refreshing).toBe(true);
+        expect(refreshIndicators('Moments')).toHaveLength(0);
+        await act(async () => { failRefresh(new Error('offline')); });
+        expect(texts()).toContain('摘要标题');
+        expect(texts()).toContain('加载失败');
+        expect(feed().props.refreshing).toBe(false);
 
         mockFetch.mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null }));
         await onPull();

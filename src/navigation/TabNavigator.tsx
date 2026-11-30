@@ -1,13 +1,14 @@
 import React, { useCallback, useState } from 'react';
 import { Pressable, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
-import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { createNativeStackNavigator, type NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChatScreen } from '../screens/ChatScreen';
 import { ChatHeaderTitle } from '../components/ChatHeaderTitle';
+import { TabHomeTitle } from '../components/TabHomeTitle';
 import { WorkRecordsScreen } from '../screens/WorkRecordsScreen';
 import { FlashScreen } from '../screens/FlashScreen';
 import { TodoScreen } from '../screens/TodoScreen';
@@ -42,6 +43,12 @@ const baseStackScreenOptions = {
     headerShadowVisible: false,
     headerStyle: { backgroundColor: theme.colors.background },
 };
+
+const tabHomeStackOptions = {
+    ...baseStackScreenOptions,
+    headerLeftBackgroundVisible: false,
+    headerTitle: ({ children }) => <TabHomeTitle label={children} />,
+} satisfies NativeStackNavigationOptions;
 
 const getMainChatId = () => 'main-chat';
 
@@ -78,7 +85,7 @@ const ChatStackScreen = () => {
 const FlashStackScreen = () => {
     const { t } = useTranslation();
     return (
-        <FlashStack.Navigator screenOptions={baseStackScreenOptions}>
+        <FlashStack.Navigator screenOptions={tabHomeStackOptions}>
             <FlashStack.Screen
                 name="FlashScreen"
                 component={FlashScreen}
@@ -91,7 +98,7 @@ const FlashStackScreen = () => {
 const TodoStackScreen = () => {
     const { t } = useTranslation();
     return (
-        <TodoStack.Navigator screenOptions={baseStackScreenOptions}>
+        <TodoStack.Navigator screenOptions={tabHomeStackOptions}>
             <TodoStack.Screen
                 name="TodoScreen"
                 component={TodoScreen}
@@ -104,7 +111,7 @@ const TodoStackScreen = () => {
 const MomentsStackScreen = () => {
     const { t } = useTranslation();
     return (
-        <MomentsStack.Navigator screenOptions={baseStackScreenOptions}>
+        <MomentsStack.Navigator screenOptions={tabHomeStackOptions}>
             <MomentsStack.Screen
                 name="MomentsScreen"
                 component={MomentsScreen}
@@ -115,12 +122,13 @@ const MomentsStackScreen = () => {
 };
 
 const MeStackScreen = () => {
+    const { t } = useTranslation();
     return (
-        <MeStack.Navigator screenOptions={baseStackScreenOptions}>
+        <MeStack.Navigator screenOptions={tabHomeStackOptions}>
             <MeStack.Screen
                 name="MeScreen"
                 component={MeScreen}
-                options={{ headerShown: false }}
+                options={{ title: t('tabs.me') }}
             />
         </MeStack.Navigator>
     );
@@ -205,19 +213,19 @@ export const TabNavigator = () => {
                 }}
             />
             <Tab.Screen
-                name="Flash"
-                component={FlashStackScreen}
-                options={{
-                    title: t('tabs.timeline'),
-                    tabBarIcon: FlashIcon,
-                }}
-            />
-            <Tab.Screen
                 name="Todo"
                 component={TodoStackScreen}
                 options={{
                     title: t('tabs.todo'),
                     tabBarIcon: TodoIcon,
+                }}
+            />
+            <Tab.Screen
+                name="Flash"
+                component={FlashStackScreen}
+                options={{
+                    title: t('tabs.timeline'),
+                    tabBarIcon: FlashIcon,
                 }}
             />
             <Tab.Screen
