@@ -55,25 +55,29 @@ function LiveWaveform({ duration, readings }: { duration: number; readings: Mete
 
 type Props = NativeStackScreenProps<RootStackParamList, 'RecordMeeting'>;
 
-export function RecordMeetingScreen({ navigation }: Props) {
+export function RecordMeetingScreen({ navigation, route }: Props) {
     const { t } = useTranslation();
     const { bottom } = useSafeAreaInsets();
     const isFocused = useIsFocused();
     const attempted = useRef(false);
     const { phase, durationMillis, notice, notificationDenied, waveform, lastSaved } = useMeetingRecorder();
+    const previousRecordingId = useRef(lastSaved?.id);
+    const savedRecording = lastSaved?.id !== previousRecordingId.current ? lastSaved : null;
+    const previousNotice = useRef(notice);
+    const showNotice = attempted.current || phase !== 'idle' || notice !== previousNotice.current;
     const start = useCallback(() => {
+        attempted.current = true;
         meetingRecorder.start(() => navigation.isFocused());
     }, [navigation]);
 
     useFocusEffect(useCallback(() => {
-        if (!attempted.current) {
-            attempted.current = true;
+        if (route.params?.autoStart !== false && !attempted.current) {
             start();
         }
-    }, [start]));
+    }, [route.params?.autoStart, start]));
 
     const capturing = phase === 'recording' || phase === 'paused';
-    const status = phase === 'idle' && lastSaved ? 'saved' : phase;
+    const status = phase === 'idle' && savedRecording ? 'saved' : phase;
 
     return (
         <ScrollView
@@ -90,14 +94,14 @@ export function RecordMeetingScreen({ navigation }: Props) {
             </View>
 
             {capturing && <LiveWaveform duration={durationMillis} readings={waveform} />}
-            {notice && <Text accessibilityRole="alert" style={styles.notice}>{t(`recordings.${notice}`)}</Text>}
+            {notice && showNotice && <Text accessibilityRole="alert" style={styles.notice}>{t(`recordings.${notice}`)}</Text>}
             {capturing && notificationDenied && (
                 <Text style={styles.notice}>{t('recordings.notificationDenied')}</Text>
             )}
-            {phase === 'idle' && lastSaved && (
+            {phase === 'idle' && savedRecording && (
                 <View style={styles.saved}>
-                    <Text style={styles.savedTitle}>{lastSaved.title}</Text>
-                    <RecordingPlayback key={lastSaved.id} uri={lastSaved.uri} enabled={isFocused} />
+                    <Text style={styles.savedTitle}>{savedRecording.title}</Text>
+                    <RecordingPlayback key={savedRecording.id} uri={savedRecording.uri} enabled={isFocused} />
                 </View>
             )}
 
@@ -124,13 +128,13 @@ export function RecordMeetingScreen({ navigation }: Props) {
                         </Pressable>
                     </>
                 )}
-                {phase === 'idle' && !lastSaved && (
+                {phase === 'idle' && !savedRecording && (
                     <Pressable accessibilityRole="button" accessibilityLabel={t('recordings.start')} style={styles.button} onPress={start}>
                         <Icon name="mic" size={24} color={theme.colors.text} />
                         <Text style={styles.buttonText}>{t('recordings.start')}</Text>
                     </Pressable>
                 )}
-                {notice === 'microphoneDenied' && (
+                {notice === 'microphoneDenied' && showNotice && (
                     <Pressable accessibilityRole="button" style={styles.button} onPress={() => Linking.openSettings()}>
                         <Text style={styles.buttonText}>{t('recordings.openSettings')}</Text>
                     </Pressable>

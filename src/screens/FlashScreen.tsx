@@ -218,7 +218,8 @@ export const FlashScreen = () => {
                     backgroundColor={theme.colors.surface}
                     bottomOffset={68}
                     accessibilityLabel={t('recordings.start')}
-                    onPress={() => navigation.navigate('RecordMeeting')}
+                    onPress={() => navigation.navigate('RecordMeeting', { autoStart: true })}
+                    onLongPress={() => navigation.navigate('RecordMeeting', { autoStart: false })}
                 />
             )}
             <FabButton
