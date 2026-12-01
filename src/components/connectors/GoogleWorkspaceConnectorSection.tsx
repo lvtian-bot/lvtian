@@ -3,7 +3,7 @@ import { Alert, StyleSheet, Text } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { SettingsGroup, SettingsPrimaryButton, SettingsRow, SettingsSheet, SettingsStatusCard } from '../settings';
 import type { GoogleConnectorView } from '../../hooks/useGoogleConnector';
-import { GOOGLE_WORKSPACE_PRODUCTS, type GoogleWorkspaceSnapshot, type GoogleWorkspaceProduct } from '../../services/GoogleConnectorService';
+import { GOOGLE_WORKSPACE_PRODUCTS, type GoogleWorkspaceProduct } from '../../services/GoogleConnectorService';
 import { auxFontSizes } from '../../utils/fontSize';
 import { theme } from '../../utils/theme';
 
@@ -20,7 +20,7 @@ interface Selection {
 }
 
 interface Props {
-    view: GoogleConnectorView<GoogleWorkspaceSnapshot, readonly GoogleWorkspaceProduct[]>;
+    view: GoogleConnectorView;
 }
 
 export function GoogleWorkspaceConnectorSection({ view }: Props) {
@@ -56,6 +56,7 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
         <>
             <SettingsStatusCard icon="google" tone={verified ? 'success' : 'muted'} title={title}
                 subtitle={snapshot?.account} badge={badge} />
+            {availability === 'offline' ? <Text style={styles.note}>{t('settings.agentOfflineDesc')}</Text> : null}
             {status === 'authorizing' ? <Text style={styles.note}>{t('connectors.notes.authorizing')}</Text> : null}
             {status === 'unavailable' || status === 'unsupported' ? (
                 <Text style={styles.note}>{t(`connectors.workspace.notes.${status}`)}</Text>

@@ -1,7 +1,7 @@
 import { useCallback, useState } from 'react';
 import { AppState, Linking } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import type { ConnectorConnection, ConnectorSnapshot, GoogleConnector, GoogleConnectorStatus } from '../services/GoogleConnectorService';
+import { googleWorkspaceConnector, type ConnectorConnection, type GoogleConnectorStatus, type GoogleWorkspaceProduct } from '../services/GoogleConnectorService';
 import { useAssistantStore } from '../store/useAssistantStore';
 
 type Operation = 'refresh' | 'connect' | 'disconnect';
@@ -9,21 +9,21 @@ type Failure = 'statusFailed' | 'connectFailed' | 'browserFailed' | 'disconnectF
 type Availability = 'loading' | 'offline' | 'ready';
 const AUTHORIZATION_REFRESH_MS = 3000;
 
-export interface GoogleConnectorView<Snapshot extends ConnectorSnapshot, Options> {
+export interface GoogleConnectorView {
     availability: Availability;
     scopeId?: symbol;
-    snapshot?: GoogleConnectorStatus<Snapshot>;
+    snapshot?: GoogleConnectorStatus;
     busy?: Operation;
     failure?: Failure;
     refresh?: () => void;
-    connect?: (options: Options) => void;
+    connect?: (products: readonly GoogleWorkspaceProduct[]) => void;
     disconnect?: () => void;
 }
 
-interface Scope<Snapshot extends ConnectorSnapshot> {
+interface Scope {
     connection: ConnectorConnection;
     id: symbol;
-    snapshot?: GoogleConnectorStatus<Snapshot>;
+    snapshot?: GoogleConnectorStatus;
     pending?: { operation: Operation; controller: AbortController };
     failure?: Failure;
     timer?: ReturnType<typeof setTimeout>;
@@ -31,16 +31,14 @@ interface Scope<Snapshot extends ConnectorSnapshot> {
 
 const loading = { availability: 'loading' } as const;
 
-export function useGoogleConnector<Snapshot extends ConnectorSnapshot, Options>(
-    connector: GoogleConnector<Snapshot, Options>,
-): GoogleConnectorView<Snapshot, Options> {
-    const [view, setView] = useState<GoogleConnectorView<Snapshot, Options>>(loading);
+export function useGoogleConnector(): GoogleConnectorView {
+    const [view, setView] = useState<GoogleConnectorView>(loading);
 
     useFocusEffect(useCallback(() => {
         let active = AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
-        let current: Scope<Snapshot> | undefined;
+        let current: Scope | undefined;
 
-        const clearTimer = (scope: Scope<Snapshot>) => {
+        const clearTimer = (scope: Scope) => {
             if (scope.timer !== undefined) clearTimeout(scope.timer);
             scope.timer = undefined;
         };
@@ -52,22 +50,22 @@ export function useGoogleConnector<Snapshot extends ConnectorSnapshot, Options>(
             current = undefined;
         };
 
-        const publish = (scope: Scope<Snapshot>) => {
+        const publish = (scope: Scope) => {
             const snapshot = scope.snapshot;
             setView({
                 availability: 'ready', scopeId: scope.id, snapshot, busy: scope.pending?.operation, failure: scope.failure,
                 refresh: () => { run(scope, { operation: 'refresh', manual: true }); },
                 // These callbacks capture the verified account and scope. A confirmation
                 // opened before a server/account change cannot affect the new account.
-                connect: snapshot && (options => { run(scope, { operation: 'connect', options, snapshot }); }),
+                connect: snapshot && (products => { run(scope, { operation: 'connect', products, snapshot }); }),
                 disconnect: snapshot && (() => { run(scope, { operation: 'disconnect', snapshot }); }),
             });
         };
 
-        async function run(scope: Scope<Snapshot>, action:
+        async function run(scope: Scope, action:
             | { operation: 'refresh'; manual?: boolean }
-            | { operation: 'connect'; snapshot: GoogleConnectorStatus<Snapshot>; options: Options }
-            | { operation: 'disconnect'; snapshot: GoogleConnectorStatus<Snapshot> }) {
+            | { operation: 'connect'; snapshot: GoogleConnectorStatus; products: readonly GoogleWorkspaceProduct[] }
+            | { operation: 'disconnect'; snapshot: GoogleConnectorStatus }) {
             const { operation } = action;
             if (scope !== current || !active) return;
             const expected = action.operation === 'refresh' ? undefined : action.snapshot;
@@ -87,7 +85,7 @@ export function useGoogleConnector<Snapshot extends ConnectorSnapshot, Options>(
             let reconcile = operation === 'connect';
             try {
                 if (action.operation === 'connect') {
-                    const url = await connector.connect(scope.connection, signal, action.options);
+                    const url = await googleWorkspaceConnector.connect(scope.connection, signal, action.products);
                     if (!isCurrent()) return;
                     if (!active) {
                         scope.failure = 'browserFailed';
@@ -97,8 +95,8 @@ export function useGoogleConnector<Snapshot extends ConnectorSnapshot, Options>(
                     }
                 } else {
                     const snapshot = await (operation === 'refresh'
-                        ? connector.getStatus(scope.connection, signal)
-                        : connector.disconnect(scope.connection, signal));
+                        ? googleWorkspaceConnector.getStatus(scope.connection, signal)
+                        : googleWorkspaceConnector.disconnect(scope.connection, signal));
                     if (!isCurrent()) return;
                     scope.snapshot = snapshot;
                     if (scope.failure === 'statusFailed') scope.failure = undefined;
@@ -171,7 +169,7 @@ export function useGoogleConnector<Snapshot extends ConnectorSnapshot, Options>(
             invalidate();
             setView(loading);
         };
-    }, [connector]));
+    }, []));
 
     return view;
 }

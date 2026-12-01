@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetch } from 'expo/fetch';
-import { googleCalendarConnector, googleWorkspaceConnector } from './GoogleConnectorService';
+import { googleWorkspaceConnector } from './GoogleConnectorService';
 import { readOperationReports, resetOperationDiagnosticsState } from './operationDiagnostics';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
@@ -21,23 +21,23 @@ function reply(payload: unknown) {
 }
 
 test('reads authoritative connector status with the server bearer and no redirects', async () => {
-    reply({ status: 'connected', account: 'calendar@example.com' });
-    await expect(googleCalendarConnector.getStatus(connection, signal())).resolves.toEqual({ status: 'connected', account: 'calendar@example.com' });
-    expect(mockFetch).toHaveBeenCalledWith('https://example.com/api/connectors/google-calendar', expect.objectContaining({
+    reply({ status: 'connected', account: 'workspace@example.com', products: ['calendar'] });
+    await expect(googleWorkspaceConnector.getStatus(connection, signal())).resolves.toEqual({ status: 'connected', account: 'workspace@example.com', products: ['calendar'] });
+    expect(mockFetch).toHaveBeenCalledWith('https://example.com/api/connectors/google-workspace', expect.objectContaining({
         method: 'GET', redirect: 'error', headers: { Authorization: 'Bearer test-only' },
     }));
 });
 
 test('allows only the expected Google authorization URL', async () => {
-    const good = 'https://accounts.google.com/o/oauth2/auth?state=test';
+    const good = 'https://accounts.google.com/o/oauth2/v2/auth?state=test';
     reply({ authorizationUrl: good });
-    await expect(googleCalendarConnector.connect(connection, signal())).resolves.toBe(good);
-    reply({ authorizationUrl: 'https://accounts.google.com.invalid/o/oauth2/auth?state=test' });
-    await expect(googleCalendarConnector.connect(connection, signal())).rejects.toThrow('invalid_authorization_url');
+    await expect(googleWorkspaceConnector.connect(connection, signal(), ['calendar'])).resolves.toBe(good);
+    reply({ authorizationUrl: 'https://accounts.google.com.invalid/o/oauth2/v2/auth?state=test' });
+    await expect(googleWorkspaceConnector.connect(connection, signal(), ['calendar'])).rejects.toThrow('invalid_authorization_url');
 });
 
 test('never sends the server bearer via plain HTTP', async () => {
-    await expect(googleCalendarConnector.getStatus({ ...connection, serverUrl: 'http://example.com' }, signal())).rejects.toThrow('invalid_connection');
+    await expect(googleWorkspaceConnector.getStatus({ ...connection, serverUrl: 'http://example.com' }, signal())).rejects.toThrow('invalid_connection');
     expect(mockFetch).not.toHaveBeenCalled();
 });
 
@@ -45,7 +45,7 @@ test('records timeout diagnostics when request exceeds 10s but ignores caller ab
     jest.useFakeTimers();
     try {
         mockFetch.mockReturnValueOnce(new Promise(() => undefined));
-        const timeoutPromise = googleCalendarConnector.getStatus(connection, signal()).catch((error: unknown) => error);
+        const timeoutPromise = googleWorkspaceConnector.getStatus(connection, signal()).catch((error: unknown) => error);
         await jest.advanceTimersByTimeAsync(10000);
         const timeoutError = await timeoutPromise;
         expect(timeoutError).toBeInstanceOf(Error);
@@ -61,7 +61,7 @@ test('records timeout diagnostics when request exceeds 10s but ignores caller ab
 
         const controller = new AbortController();
         mockFetch.mockReturnValueOnce(new Promise(() => undefined));
-        const abortedPromise = googleCalendarConnector.getStatus(connection, controller.signal).catch((error: unknown) => error);
+        const abortedPromise = googleWorkspaceConnector.getStatus(connection, controller.signal).catch((error: unknown) => error);
         controller.abort();
         const abortError = await abortedPromise;
         expect(abortError).toBeInstanceOf(Error);
