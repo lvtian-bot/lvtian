@@ -499,8 +499,9 @@ describe('从闪念开录并从「我」管理录音', () => {
                 await act(async () => field!.props.onChangeText(value));
             };
             await press('验证并保存配置');
-            const oldFlashPath = `legacy-${runId}.md`;
-            const oldFlashUrl = `${server}/${oldFlashPath}`;
+            const oldFlashPath = `legacy-${runId}#100%.md`;
+            const encodedFlashPath = encodeURIComponent(oldFlashPath);
+            const oldFlashUrl = `${server}/${encodedFlashPath}`;
             useSettingsStore.getState().setFlashNoteConfig({ filename: oldFlashPath });
             await flashNoteService.addNote('留空时使用服务器原地址');
             expect((await waitForStatus(oldFlashUrl, 200)).toString()).toContain('留空时使用服务器原地址');
@@ -508,7 +509,8 @@ describe('从闪念开录并从「我」管理录音', () => {
             await setField('录音文件夹', recordingFolder);
             await press('验证并保存配置');
             expect(useSettingsStore.getState().webDavConfig).toMatchObject({ flashNoteFolder: flashFolder, recordingFolder });
-            const flashUrl = `${server}/${encodeURIComponent(flashFolder)}/${oldFlashPath}`;
+            const flashUrl = `${server}/${encodeURIComponent(flashFolder)}/${encodedFlashPath}`;
+            expect(await flashNoteService.getSortedFilePaths()).toEqual([`${flashFolder}/${oldFlashPath}`]);
             await flashNoteService.addNote('测试闪念和录音分别存放');
             const newNote = (await waitForStatus(flashUrl, 200)).toString();
             expect(newNote).toContain('测试闪念和录音分别存放');

@@ -4,7 +4,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { DeviceEventEmitter } from 'react-native';
 import { normalizePath } from '../utils/pathUtils';
-import { parseWebDavFolder } from '../utils/webDavPaths';
+import { isSafeWebDavPath, parseWebDavFolder } from '../utils/webDavPaths';
 import { syncService } from './SyncService';
 import * as Network from 'expo-network';
 import { recordOperation } from './operationDiagnostics';
@@ -43,7 +43,7 @@ export function getFlashNoteFolder(state: ReturnType<typeof useSettingsStore.get
 function inFlashNoteFolder(folder: string, path: string): string {
     const key = normalizePath(path);
     if (!folder) return key;
-    if (parseWebDavFolder(key) === undefined) throw new Error('Invalid path inside the flash notes folder');
+    if (!isSafeWebDavPath(key)) throw new Error('Invalid path inside the flash notes folder');
     return `${folder}/${key}`;
 }
 
