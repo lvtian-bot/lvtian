@@ -31,7 +31,6 @@ jobs:
           cd "$RUNNER_TEMP/expo-probe"
           npm install --ignore-scripts --no-audit --no-fund
           sed -i 's/10.0.2.2:18884/127.0.0.1:18884/' index.js
-          ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=523.25:duration=3 -c:a aac tone.m4a
           curl -fsSL --retry 3 https://github.com/expo/expo-go-releases/releases/download/Expo-Go-58.0.6/Expo-Go-58.0.6.apk -o "$RUNNER_TEMP/expo-go.apk"
       - name: Test published audio and real rename on Android
         run: |

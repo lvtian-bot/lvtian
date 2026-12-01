@@ -37,6 +37,10 @@ def assert_no_read():
     print('Broad audio/storage read permissions are ungranted', flush=True)
 
 
+run('ffmpeg', '-hide_banner', '-loglevel', 'error', '-f', 'lavfi', '-i',
+    'sine=frequency=523.25:duration=3', '-c:a', 'aac',
+    str(Path(os.environ['RUNNER_TEMP']) / 'expo-probe/tone.m4a'))
+
 for port in (18883, 18884):
     run('adb', 'reverse', f'tcp:{port}', f'tcp:{port}')
 shell('cmd connectivity airplane-mode disable; svc wifi enable')
