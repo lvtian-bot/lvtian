@@ -41,12 +41,21 @@ def shell(command, *, check=True, timeout=18):
     return run('adb', 'shell', command, check=check, timeout=timeout)
 
 
-def nodes():
-    snapshot = shell('CLASSPATH=/data/local/tmp/lvtian-ui.dex app_process /system/bin NativeUiProbe', check=False)
+def live_nodes(timeout=8):
+    try:
+        snapshot = shell('CLASSPATH=/data/local/tmp/lvtian-ui.dex app_process /system/bin NativeUiProbe',
+                         check=False, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return []
     if snapshot.startswith('['):
-        values = json.loads(snapshot)
-        if values:
-            return values
+        return json.loads(snapshot)
+    return []
+
+
+def nodes():
+    snapshot = live_nodes()
+    if snapshot:
+        return snapshot
     xml = '/data/local/tmp/lvtian-ui.xml'
     shell(f'rm -f {xml}; uiautomator dump {xml}', check=False)
     try:
@@ -116,18 +125,35 @@ def inject_tone(rpc, metadata):
     rpc.injectAudio(packets(), timeout=30, metadata=metadata)
 
 
+def recording_end(rpc, metadata):
+    for _ in range(7):
+        for node in live_nodes(timeout=3):
+            if node.get('content-desc') in ('End recording', '结束录音'):
+                return node
+        # The waveform can keep UiAutomation busy. The broad red End button remains visible.
+        frame = rpc.getScreenshot(emulator.ImageFormat(format=emulator.ImageFormat.RGB888),
+                                  timeout=8, metadata=metadata)
+        for y in range(frame.height // 2, frame.height - 20, 6):
+            red = [x for x in range(18, frame.width // 2)
+                   if frame.image[(y * frame.width + x) * 3:(y * frame.width + x) * 3 + 3] == b'\xd3\x2f\x2f']
+            if len(red) > frame.width // 4:
+                return {'bounds': f'[{red[0]},{y}][{red[-1]},{y + 16}]'}
+        time.sleep(0.5)
+    raise AssertionError('Could not find the visible End recording button')
+
+
 def record(rpc, metadata, fail_copy=False):
     find('Flash', '闪念', click=True)
     find('Start recording', '开始录音', click=True)
     try:
-        end = find('End recording', '结束录音', field='content-desc', seconds=12)
+        end = recording_end(rpc, metadata)
     except AssertionError:
         # A cold emulator can hit Expo Audio's foreground-service binding timeout.
         find('Could not start recording. Check whether another app is using the microphone.',
              '无法开始录音。请检查麦克风是否被其他应用占用。', seconds=3)
         print('First recording start failed. Retrying from the recording page.', flush=True)
         find('Start recording', '开始录音', click=True)
-        end = find('End recording', '结束录音', field='content-desc')
+        end = recording_end(rpc, metadata)
     inject_tone(rpc, metadata)
     if fail_copy:
         # MediaRecorder still has its output descriptor. The later copy must reopen the file.
@@ -188,9 +214,15 @@ def history():
 def play(title):
     find(title, click=True)
     find('Play recording', '播放录音', click=True, field='content-desc')
-    find('Pause playback', '暂停播放', field='content-desc', seconds=10)
-    find('00:01', '00:02', '00:03', '00:04', seconds=10)
-    print(f'In-app playback advanced for {title}', flush=True)
+    time.sleep(3)
+    sessions = shell('dumpsys media_session')
+    candidates = re.findall(r'[^\n]*com\.lvtian[^\n]*\n(?:.*\n){0,16}', sessions)
+    for session in candidates:
+        progress = re.search(r'state=(?:PLAYING\(3\)|3), position=(\d+)', session)
+        if progress and int(progress[1]) > 0:
+            print(f'In-app playback advanced for {title} to {progress[1]} ms', flush=True)
+            return
+    raise AssertionError(f'Android playback did not advance for {title}: {candidates}')
 
 
 def rename(title):
