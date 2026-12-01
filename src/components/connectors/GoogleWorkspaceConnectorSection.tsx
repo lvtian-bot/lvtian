@@ -41,7 +41,14 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
             {GOOGLE_WORKSPACE_PRODUCTS.map(product => {
                 const status = snapshot?.services[product];
                 const connected = status === 'connected';
-                const reauthorize = status === 'needs_reauth' || status === 'authorizing' || status === 'verification_unavailable';
+                const unverified = status === 'needs_reauth' || status === 'verification_unavailable';
+                const reauthorize = unverified || status === 'authorizing';
+                const disconnectAction = {
+                    label: t('connectors.workspace.disconnect'),
+                    onPress: isChanging || !disconnect ? undefined : () => confirmDisconnect(product),
+                    busy: busy === 'disconnect' && busyProduct === product,
+                    variant: 'secondary' as const,
+                };
                 const badge = connected ? t('connectors.workspace.authorized')
                     : status && status !== 'verification_unavailable' ? t(`connectors.status.${status}`)
                         : status || failure ? t('connectors.status.unknown') : undefined;
@@ -54,16 +61,12 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
                         title={t(`connectors.workspace.products.${product}`)}
                         subtitle={connected ? snapshot?.account : undefined}
                         badge={badge}
-                        action={connected ? {
-                            label: t('connectors.workspace.disconnect'),
-                            onPress: isChanging || !disconnect ? undefined : () => confirmDisconnect(product),
-                            busy: busy === 'disconnect' && busyProduct === product,
-                            variant: 'secondary',
-                        } : {
+                        action={connected ? disconnectAction : {
                             label: t(reauthorize ? 'connectors.reauthorize' : 'connectors.connect'),
                             onPress: isChanging || !connect ? undefined : () => connect(product),
                             busy: busy === 'connect' && busyProduct === product,
                         }}
+                        secondaryAction={unverified ? disconnectAction : undefined}
                     />
                 );
             })}

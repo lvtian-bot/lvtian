@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Text } from 'react-native';
+import { Alert, Text } from 'react-native';
 import i18n from '../src/i18n';
 import { SettingsSheet, SettingsStatusCard } from '../src/components/settings';
 import type { GoogleConnectorView } from '../src/hooks/useGoogleConnector';
@@ -62,6 +62,40 @@ test('an unavailable connection shows the short failure message without a retry 
         const notices = renderer!.root.findAllByType(Text).filter(node => node.props.accessibilityLiveRegion === 'polite');
         expect(notices.map(node => node.props.children)).toEqual(['暂不可用']);
     } finally {
+        await ReactTestRenderer.act(async () => { renderer?.unmount(); });
+    }
+});
+
+test('an expired or temporarily unverified service can still be disconnected directly', async () => {
+    await i18n.changeLanguage('zh');
+    const disconnect = jest.fn();
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    mockWorkspaceView = {
+        availability: 'ready',
+        snapshot: {
+            status: 'needs_reauth',
+            account: 'workspace@example.com',
+            services: { gmail: 'needs_reauth', drive: 'verification_unavailable', calendar: 'disconnected', tasks: 'disconnected' },
+        },
+        connect: jest.fn(),
+        disconnect,
+    };
+    let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
+    try {
+        await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(<ConnectorsScreen />); });
+        const [gmail, drive, calendar] = renderer!.root.findAllByType(SettingsStatusCard);
+        for (const card of [gmail, drive]) {
+            expect(card.props.action.label).toBe('重新授权');
+            expect(card.props.secondaryAction.label).toBe('断开连接');
+        }
+        expect(calendar.props.secondaryAction).toBeUndefined();
+        await ReactTestRenderer.act(async () => { gmail.props.secondaryAction.onPress(); });
+        const confirm = alert.mock.calls[0]?.[2]?.find(button => button.style === 'destructive');
+        expect(confirm?.text).toBe('断开连接');
+        await ReactTestRenderer.act(async () => { confirm?.onPress?.(); });
+        expect(disconnect).toHaveBeenCalledWith('gmail');
+    } finally {
+        alert.mockRestore();
         await ReactTestRenderer.act(async () => { renderer?.unmount(); });
     }
 });

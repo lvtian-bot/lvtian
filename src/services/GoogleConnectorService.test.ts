@@ -101,3 +101,17 @@ test('a service that cannot start authorization reports unavailable on the conne
     await expect(googleWorkspaceConnector.connect(connection, signal(), 'gmail')).rejects
         .toMatchObject({ message: 'connector_unavailable', httpStatus: 503 });
 });
+
+test('an older server leaves existing connections intact when it rejects a targeted operation', async () => {
+    reply({ status: 'connected', account: 'workspace@example.com', products: ['gmail'] });
+    const before = await googleWorkspaceConnector.getStatus(connection, signal());
+    expect(before.services.gmail).toBe('connected');
+
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 400 } as Awaited<ReturnType<typeof fetch>>);
+    await expect(googleWorkspaceConnector.disconnect(connection, signal(), 'gmail')).rejects
+        .toMatchObject({ message: 'connector_unavailable', httpStatus: 400 });
+
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch).toHaveBeenLastCalledWith('https://example.com/api/connectors/google-workspace/disconnect?product=gmail',
+        expect.objectContaining({ method: 'POST' }));
+});

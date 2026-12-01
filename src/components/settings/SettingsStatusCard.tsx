@@ -5,6 +5,13 @@ import { theme } from '../../utils/theme';
 import { useSettingsFont } from './useSettingsFont';
 import { auxFontSizes } from '../../utils/fontSize';
 
+interface SettingsStatusAction {
+    label: string;
+    onPress?: () => void;
+    busy?: boolean;
+    variant?: 'secondary';
+}
+
 interface SettingsStatusCardProps {
     /** 传入则显示页面图标，否则显示状态圆点 */
     icon?: ComponentProps<typeof MaterialCommunityIcons>['name'];
@@ -13,12 +20,8 @@ interface SettingsStatusCardProps {
     subtitle?: string;
     badge?: string;
     onPress?: () => void;
-    action?: {
-        label: string;
-        onPress?: () => void;
-        busy?: boolean;
-        variant?: 'secondary';
-    };
+    action?: SettingsStatusAction;
+    secondaryAction?: SettingsStatusAction;
 }
 
 export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
@@ -29,11 +32,13 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
     badge,
     onPress,
     action,
+    secondaryAction,
 }) => {
     const font = useSettingsFont();
-    const actionDisabled = !action?.onPress || Boolean(action.busy);
+    const actions = [action, secondaryAction].filter(item => item !== undefined);
+    const hasActions = actions.length > 0;
     const status = badge ? (
-        <View style={[styles.badge, tone === 'muted' ? styles.badgeMuted : styles.badgeOk, action && styles.inlineBadge]}>
+        <View style={[styles.badge, tone === 'muted' ? styles.badgeMuted : styles.badgeOk, hasActions && styles.inlineBadge]}>
             <Text style={[styles.badgeText, tone === 'muted' ? styles.badgeTextMuted : styles.badgeTextOk]}>
                 {badge}
             </Text>
@@ -49,25 +54,36 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
             <View style={styles.main}>
                 <Text style={[styles.title, { fontSize: font.chatBody }]}>{title}</Text>
                 {subtitle ? <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text> : null}
-                {action ? status : null}
+                {hasActions ? status : null}
             </View>
-            {action ? (
-                <Pressable
-                    accessibilityRole="button"
-                    accessibilityState={{ disabled: actionDisabled, busy: action.busy }}
-                    disabled={actionDisabled}
-                    onPress={action.onPress}
-                    style={({ pressed }) => [styles.action, action.variant && styles.actionSecondary, (actionDisabled || pressed) && styles.actionMuted]}
-                >
-                    {action.busy ? <ActivityIndicator size="small"
-                        color={action.variant ? theme.colors.primaryDark : theme.colors.white} /> : null}
-                    <Text style={[styles.actionLabel, action.variant && styles.actionSecondaryLabel]}>{action.label}</Text>
-                </Pressable>
+            {hasActions ? (
+                <View style={styles.actions}>
+                    {actions.map(item => {
+                        const disabled = !item.onPress || Boolean(item.busy);
+                        return (
+                            <Pressable
+                                key={item.label}
+                                accessibilityRole="button"
+                                accessibilityState={{ disabled, busy: item.busy }}
+                                disabled={disabled}
+                                onPress={item.onPress}
+                                style={({ pressed }) => [
+                                    styles.action, item.variant && styles.actionSecondary,
+                                    (disabled || pressed) && styles.actionMuted,
+                                ]}
+                            >
+                                {item.busy ? <ActivityIndicator size="small"
+                                    color={item.variant ? theme.colors.primaryDark : theme.colors.white} /> : null}
+                                <Text style={[styles.actionLabel, item.variant && styles.actionSecondaryLabel]}>{item.label}</Text>
+                            </Pressable>
+                        );
+                    })}
+                </View>
             ) : status}
         </>
     );
 
-    if (!onPress || action) {
+    if (!onPress || hasActions) {
         return <View style={styles.card}>{body}</View>;
     }
 
@@ -132,9 +148,12 @@ const styles = StyleSheet.create({
         alignSelf: 'flex-start',
         marginTop: 2,
     },
+    actions: {
+        maxWidth: '48%',
+        gap: 6,
+    },
     action: {
         minHeight: 44,
-        maxWidth: '48%',
         paddingHorizontal: 14,
         paddingVertical: 8,
         borderRadius: 12,
