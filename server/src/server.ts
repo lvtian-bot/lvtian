@@ -35,6 +35,10 @@ import type { NativeTaskRuntime } from './nativeTaskRuntime.js';
 import { GOOGLE_CALENDAR_CALLBACK, loadGoogleCalendarConfig } from './googleCalendarConfig.js';
 import { GoogleCalendarConnector } from './googleCalendarConnector.js';
 import { handleGoogleCalendarApi, handleGoogleCalendarCallback, isGoogleCalendarApiPath } from './googleCalendarHttp.js';
+import { handleGoogleOAuthCallback } from './googleOAuthCallback.js';
+import { GOOGLE_WORKSPACE_CALLBACK, loadGoogleWorkspaceConfig } from './googleWorkspaceConfig.js';
+import { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
+import { handleGoogleWorkspaceApi, isGoogleWorkspaceApiPath } from './googleWorkspaceHttp.js';
 import {
     getDshPermissionMode,
     setDshPermissionMode,
@@ -213,6 +217,7 @@ export class LvtianServer {
     private taskReporting?: NativeTaskReporting;
     private taskReportStore?: TaskReportStore;
     private readonly googleCalendar: GoogleCalendarConnector;
+    private readonly googleWorkspace: GoogleWorkspaceConnector;
     private readonly moments: MomentsArchive;
     private readonly clipperMoments = new ClipperMomentsClient(
         process.env.LVTIAN_WEB_CLIPPER_API_URL, process.env.LVTIAN_WEB_CLIPPER_API_TOKEN,
@@ -232,6 +237,7 @@ export class LvtianServer {
         private readonly chatSyncPush: ChatSyncPush | undefined = createChatSyncPush(config.dataDir),
         accountUsage?: AccountUsageService,
         private weixin?: WeixinChat,
+        googleWorkspace?: GoogleWorkspaceConnector,
     ) {
         this.config = config;
         this.sessionManager = sessionManager;
@@ -253,6 +259,9 @@ export class LvtianServer {
         this.weixin ??= createWeixinChat(process.env.LVTIAN_WEIXIN_DIR, [allowedRoot, workspaceDir, config.dataDir]);
         this.googleCalendar = googleCalendar ?? new GoogleCalendarConnector(loadGoogleCalendarConfig(
             process.env.LVTIAN_GOOGLE_CALENDAR_DIR, [allowedRoot, workspaceDir, config.workspace],
+        ));
+        this.googleWorkspace = googleWorkspace ?? new GoogleWorkspaceConnector(loadGoogleWorkspaceConfig(
+            process.env.LVTIAN_GOOGLE_WORKSPACE_DIR, [allowedRoot, workspaceDir, config.workspace, config.dataDir],
         ));
 
         const scanMs = Number.parseInt(process.env.LVTIAN_IDLE_SCAN_INTERVAL_MS ?? '', 10);
@@ -372,6 +381,11 @@ export class LvtianServer {
             return;
         }
 
+        if (pathname === GOOGLE_WORKSPACE_CALLBACK) {
+            await handleGoogleOAuthCallback(req, res, GOOGLE_WORKSPACE_CALLBACK, this.googleWorkspace, this.isDraining);
+            return;
+        }
+
         // 设置 CORS
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
@@ -409,6 +423,12 @@ export class LvtianServer {
 
         if (isGoogleCalendarApiPath(pathname)) {
             await handleGoogleCalendarApi(req, res, urlObj, this.googleCalendar, this.isDraining);
+            return;
+        }
+
+        if (isGoogleWorkspaceApiPath(pathname)) {
+            await handleGoogleWorkspaceApi(req, res, urlObj, this.googleWorkspace,
+                () => this.readJsonBody<unknown>(req, 1024), this.isDraining);
             return;
         }
 
