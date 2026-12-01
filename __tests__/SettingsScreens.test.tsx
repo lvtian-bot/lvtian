@@ -273,14 +273,7 @@ describe('MeScreen 与 AppSettingsScreen', () => {
             });
             currentRenderer = ReactTestRenderer.create(<MeScreen />);
         });
-        await ReactTestRenderer.act(async () => {
-            await new Promise(resolve => setTimeout(resolve, 0));
-        });
-
-        expect(mockExpoFetch).toHaveBeenCalledWith(
-            'https://agent.example.com/api/account-usage?scope=active',
-            expect.objectContaining({ method: 'GET' }),
-        );
+        expect(mockExpoFetch).not.toHaveBeenCalled();
 
         const getUsageRow = () =>
             currentRenderer!.root
@@ -289,14 +282,19 @@ describe('MeScreen 与 AppSettingsScreen', () => {
 
         const usageRow = getUsageRow();
         expect(usageRow).toBeDefined();
-        // 新获取的快照显示 DeepSeek，不被早先的本地缓存遮蔽
-        expect(usageRow!.props.value).toBe('¥29.73');
+        expect(usageRow!.props.value).toBeUndefined();
         expect(usageRow!.props.last).toBeUndefined();
 
         await ReactTestRenderer.act(async () => {
             usageRow!.props.onPress();
         });
         expect(mockNavigate).toHaveBeenCalledWith('AccountUsage');
+
+        await ReactTestRenderer.act(async () => {
+            await useAccountUsageStore.getState().refresh({ serverUrl: 'https://agent.example.com', serverToken: 'test-token' }, { scope: 'all' });
+        });
+        // 详情页获得的快照显示 DeepSeek，不被早先的本地缓存遮蔽
+        expect(getUsageRow()!.props.value).toBe('¥29.73');
 
         // 快照之后在本机主动切换至 ChatGPT 模型，立即显示周剩余额度
         await ReactTestRenderer.act(async () => {
@@ -309,14 +307,17 @@ describe('MeScreen 与 AppSettingsScreen', () => {
 
         let failRefresh!: (error: Error) => void;
         mockExpoFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRefresh = reject; }));
-        const refresh = useAccountUsageStore.getState().refresh;
+        let pendingRefresh: Promise<void>;
         await ReactTestRenderer.act(async () => {
-            void refresh({ serverUrl: 'https://agent.example.com', serverToken: 'test-token' }, { scope: 'active' });
+            pendingRefresh = useAccountUsageStore.getState().refresh({ serverUrl: 'https://agent.example.com', serverToken: 'test-token' }, { scope: 'all' });
         });
         expect(currentRenderer!.root.findAllByType(SettingsRow).filter(row => row.props.busy)).toHaveLength(1);
         expect(getUsageRow()!.props.busy).toBe(true);
         expect(getUsageRow()!.props.value).toBe('周剩余 63%');
-        await ReactTestRenderer.act(async () => { failRefresh(new Error('offline')); });
+        await ReactTestRenderer.act(async () => {
+            failRefresh(new Error('offline'));
+            await pendingRefresh;
+        });
         expect(getUsageRow()!.props.busy).toBe(false);
         expect(getUsageRow()!.props.value).toBe('周剩余 63%');
 

@@ -5,13 +5,14 @@ import { useTranslation } from 'react-i18next';
 
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
 import { EmptyState } from '../components/EmptyState';
+import { feedCardStyles } from '../components/feedCardStyles';
 import { useTabRefreshIndicator } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
 import { MOMENTS_REFRESH_INTERVAL, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
 import { momentsService, type Moment, type MomentsConnection, type MomentsPage } from '../services/MomentsService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
-import { colors, radius, spacing } from '../utils/theme';
+import { colors, spacing } from '../utils/theme';
 
 function Action({ label, onPress, metrics, disabled, destructive }: {
     label: string; onPress: () => void; metrics: FontSizeMetrics; disabled?: boolean; destructive?: boolean;
@@ -234,7 +235,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             { text: t('common.delete'), style: 'destructive', onPress: () => { edit(item, 'delete'); } },
         ]);
         return (
-            <View style={styles.card} testID="moments-card">
+            <View style={[feedCardStyles.card, styles.cardContent]} testID="moments-card">
                 {!!title && <Text accessibilityRole={source ? 'link' : 'header'}
                     onPress={source ? () => { Linking.openURL(source).catch(() => Alert.alert(t('common.error'))); } : undefined}
                     style={[styles.title, source && styles.titleLink, { fontSize: metrics.chatHeading2 }]}>{title}</Text>}
@@ -254,11 +255,11 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
 
     const loadMore = () => { if (page?.nextCursor) load(page.nextCursor); };
     return (
-        <View style={styles.feed}>
+        <View style={feedCardStyles.page}>
             <FlatList
                 ref={listRef}
                 testID="moments-feed"
-                contentContainerStyle={styles.list}
+                contentContainerStyle={[feedCardStyles.list, styles.list]}
                 data={page?.items ?? []}
                 keyExtractor={item => item.id}
                 renderItem={renderItem}
@@ -267,7 +268,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                 onEndReached={failure ? undefined : loadMore}
                 onEndReachedThreshold={0.3}
                 ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0
-                    ? <Text style={styles.status}>{t('common.actions')} · {t('connectors.status.unsupported')}</Text> : undefined}
+                    ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('connectors.status.unsupported')}</Text> : undefined}
                 ListEmptyComponent={page && !failure
                     ? <EmptyState text={t('browser.emptyTitle')} /> : undefined}
                 ListFooterComponent={failure
@@ -290,16 +291,18 @@ export function MomentsScreen() {
     const connection = useMemo(() => ({ serverUrl, serverToken }), [serverUrl, serverToken]);
     const identity = useMemo(() => momentsIdentity(connection), [connection]);
     if (credentialsStatus === 'loading') {
-        return <View style={styles.feed} />;
+        return <View style={feedCardStyles.page} />;
     }
-    if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) return <EmptyState text={t('assistant.notConnectedTitle')} />;
+    if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) {
+        return <View style={feedCardStyles.page}><EmptyState text={t('assistant.notConnectedTitle')} /></View>;
+    }
     return <Feed key={identity} connection={connection} identity={identity} />;
 }
 
 const styles = StyleSheet.create({
-    feed: { flex: 1, backgroundColor: colors.background },
-    list: { flexGrow: 1, padding: spacing.md, gap: spacing.md },
-    card: { backgroundColor: colors.surface, borderRadius: radius.md, padding: spacing.md, gap: spacing.sm },
+    list: { flexGrow: 1, paddingBottom: spacing.md },
+    cardContent: { gap: spacing.sm },
+    notice: { marginBottom: spacing.sm },
     title: { color: colors.text, fontWeight: '700' },
     titleLink: { color: colors.primaryDark },
     time: { color: colors.textSecondary, fontSize: auxFontSizes.caption, flexShrink: 1 },

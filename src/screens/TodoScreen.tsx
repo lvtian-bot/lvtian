@@ -8,6 +8,7 @@ import { automaticTaskService as service, AutomaticTaskError } from '../services
 import { automaticTaskCache, TASK_CACHE_TTL_MS, type TaskCatalogSnapshot } from '../services/AutomaticTaskCache';
 import type { AutomaticTask } from '../types/automaticTasks';
 import { AutomaticTaskDetail } from '../components/AutomaticTaskDetail';
+import { feedCardStyles } from '../components/feedCardStyles';
 import { useTabRefreshIndicator } from '../components/TabRefreshIndicator';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -16,7 +17,6 @@ import { taskDateTime, taskFrequency, taskTimeZone, taskZoneLabel } from '../uti
 import { theme } from '../utils/theme';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 
-const TaskSeparator = () => <View style={styles.separator} />;
 const connectionIdentity = () => {
     const state = useAssistantStore.getState();
     return JSON.stringify([state.serverUrl, state.serverToken, state.credentialsStatus]);
@@ -152,24 +152,23 @@ export const TodoScreen = () => {
         };
     }, [refresh]));
 
-    return <View style={styles.container}>
-        <FlatList data={visibleTasks} keyExtractor={task => task.id} contentContainerStyle={styles.content}
+    return <View style={feedCardStyles.page}>
+        <FlatList data={visibleTasks} keyExtractor={task => task.id} contentContainerStyle={[feedCardStyles.list, styles.content]}
             refreshing={manualRefreshing} onRefresh={() => { refresh('manual'); }}
-            ItemSeparatorComponent={TaskSeparator}
-            ListHeaderComponent={<View>
-                {error && <View style={styles.notice}>
+            ListHeaderComponent={error ? (
+                <View style={styles.notice}>
                     <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(error)}</Text>
                     <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.retry')} style={styles.action} onPress={() => { refresh('force'); }}>
                         <Text style={[body, styles.link]}>{t('automaticTasks.retry')}</Text>
                     </TouchableOpacity>
-                </View>}
-            </View>}
+                </View>
+            ) : undefined}
             ListEmptyComponent={hasSnapshot && !error ? <View style={styles.empty}>
                 <Text style={[body, styles.title]}>{t('automaticTasks.empty')}</Text>
                 <Text style={[body, styles.secondary, styles.emptyHint]}>{t('automaticTasks.emptyHint')}</Text>
             </View> : undefined}
             renderItem={({ item }) => <TouchableOpacity accessibilityRole="button" accessibilityLabel={item.title}
-                accessibilityHint={t('automaticTasks.openDetail')} style={styles.row} onPress={() => { setSelectedId(item.id); }}>
+                accessibilityHint={t('automaticTasks.openDetail')} style={[feedCardStyles.card, styles.row]} onPress={() => { setSelectedId(item.id); }}>
                 <View style={styles.rowContent}>
                     <Text numberOfLines={2} style={[body, styles.title]}>{item.title}</Text>
                     <Text style={[metadata, styles.secondary]}>
@@ -192,16 +191,14 @@ export const TodoScreen = () => {
 };
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: theme.colors.surface },
-    content: { paddingHorizontal: theme.spacing.lg, paddingTop: theme.spacing.xs, paddingBottom: theme.spacing.xl, flexGrow: 1 },
-    row: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm, paddingVertical: theme.spacing.md },
+    content: { paddingBottom: theme.spacing.xl, flexGrow: 1 },
+    row: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm },
     rowContent: { flex: 1, minWidth: 0, gap: theme.spacing.xs },
     title: { color: theme.colors.text, fontWeight: '600' },
     secondary: { color: theme.colors.textSecondary },
     nextRunRow: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs },
     nextRun: { flexShrink: 1, color: theme.colors.text, fontWeight: '500' },
-    separator: { height: StyleSheet.hairlineWidth, backgroundColor: theme.colors.hairline },
-    notice: { paddingTop: theme.spacing.md },
+    notice: { marginBottom: theme.spacing.sm },
     action: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingVertical: theme.spacing.sm },
     link: { color: theme.colors.primaryDark },
     empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: theme.spacing.xxl },

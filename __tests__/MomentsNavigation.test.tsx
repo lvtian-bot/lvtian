@@ -2,19 +2,22 @@ import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { Alert, AppState, DeviceEventEmitter, FlatList, Linking, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { fetch } from 'expo/fetch';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
-import { TabNavigator } from '../src/navigation/TabNavigator';
+import { AppNavigator } from '../src/navigation/AppNavigator';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
+import { SettingsRow } from '../src/components/settings';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { automaticTaskService } from '../src/services/AutomaticTaskService';
 import { BATCH_SYNC_STATUS_CHANGED_EVENT, flashNoteService } from '../src/services/FlashNoteService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import { useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import type { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
+import type { RootStackParamList } from '../src/types/navigation';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-network', () => ({
@@ -90,6 +93,7 @@ const page = { items: [first], nextCursor: 'next-page', canEditSummary: true };
 const response = (data: object) => ({ ok: true, redirected: false, json: async () => data }) as Awaited<ReturnType<typeof fetch>>;
 const i18n = createInstance();
 const mockFetch = jest.mocked(fetch);
+const navigation = createNavigationContainerRef<RootStackParamList>();
 
 const metrics = { frame: { x: 0, y: 0, width: 400, height: 800 }, insets: { top: 0, bottom: 0, left: 0, right: 0 } };
 
@@ -119,12 +123,13 @@ describe('从绿天底栏进入动态', () => {
     beforeEach(async () => {
         await i18n.changeLanguage('zh');
         mockFetch.mockReset();
+        useAccountUsageStore.getState().clear();
         await AsyncStorage.clear();
         AppState.currentState = 'active';
         jest.spyOn(Date, 'now').mockReturnValue(first.clippedAt);
         jest.spyOn(flashNoteService, 'getSortedFilePaths').mockResolvedValue([]);
         jest.spyOn(flashNoteService, 'syncAll').mockResolvedValue(undefined);
-        useAssistantStore.setState({ serverUrl: 'https://lvtian.example', serverToken: 'token', credentialsStatus: 'ready' });
+        useAssistantStore.setState({ serverUrl: 'https://lvtian.example', serverToken: 'token', credentialsStatus: 'ready', connectionState: 'disconnected' });
     });
     afterEach(async () => {
         if (renderer) await act(async () => renderer.unmount());
@@ -134,21 +139,38 @@ describe('从绿天底栏进入动态', () => {
     const mount = async () => {
         await act(async () => {
             renderer = Renderer.create(<I18nextProvider i18n={i18n}><SafeAreaProvider initialMetrics={metrics}>
-                <NavigationContainer><TabNavigator /></NavigationContainer>
+                <NavigationContainer ref={navigation}><AppNavigator /></NavigationContainer>
             </SafeAreaProvider></I18nextProvider>);
         });
     };
 
-    it('底栏将普通闪念标签放在中间，五页使用同一标题组件且个人资料在内容区', async () => {
+    it('底栏将闪念标签放在中间，前四页共用标题样式，「我」直接展示个人资料', async () => {
         await mount();
         const names = ['Chat', 'Todo', 'Flash', 'Moments', 'Me'];
         const tabButtons = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
             ['tab-Chat', 'tab-Todo', 'tab-Flash', 'tab-Moments', 'tab-Me'].includes(node.props.testID));
         expect([...new Set(tabButtons.map(node => node.props.testID))]).toEqual(names.map(name => `tab-${name}`));
-        expect(names.map(name => header(name).findByType(TabHomeTitle).props.label)).toEqual(['主聊天', '任务', '闪念', '动态', '我']);
+        expect(names.slice(0, 4).map(name => header(name).findByType(TabHomeTitle).props.label)).toEqual(['主聊天', '任务', '闪念', '动态']);
         await tapTab('Me');
         expect(texts()).toContain('绿天');
-        expect(header('Me').findAll(node => node.props.children === '绿天')).toHaveLength(0);
+        expect(renderer.root.findAllByProps({ testID: 'header-MeScreen' })).toHaveLength(0);
+    });
+
+    it('从底栏进入「我」不请求余额，点进「订阅与余额」后才请求', async () => {
+        useAssistantStore.setState({ connectionState: 'connected' });
+        mockFetch.mockResolvedValue(response({ activeProvider: 'openai-codex', activeModel: 'gpt-6.2-sol',
+            fetchedAt: first.clippedAt, chatgpt: null, deepseek: null }));
+        await mount();
+        await tapTab('Me');
+        expect(mockFetch).not.toHaveBeenCalled();
+
+        const usageRow = renderer.root.findAllByType(SettingsRow).find(row => row.props.title === '订阅与余额')!;
+        await act(async () => { usageRow.props.onPress(); });
+        expect(renderer.root.findAllByProps({ testID: 'header-AccountUsage' }).length).toBeGreaterThan(0);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(mockFetch).toHaveBeenCalledWith('https://lvtian.example/api/account-usage', expect.objectContaining({ method: 'GET' }));
+        await act(async () => { navigation.goBack(); });
+        expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
     it('从底栏进入任务，左侧进度在切走取消请求时收起', async () => {

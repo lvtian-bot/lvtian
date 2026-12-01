@@ -14,7 +14,8 @@ import { ActionSheetModal, ActionItem } from '../components/ActionSheetModal';
 
 // Shared Components & Hooks
 import { useFlashNoteList } from '../hooks/useFlashNoteList';
-import { NoteListContainer, ListFooter, styles as containerStyles } from '../components/NoteListContainer';
+import { NoteListContainer, ListFooter } from '../components/NoteListContainer';
+import { feedCardStyles } from '../components/feedCardStyles';
 import { StatusBannerContainer } from '../components/StatusBannerContainer';
 import { FabButton } from '../components/FabButton';
 import { HeaderSyncStatus } from '../components/HeaderSyncStatus';
@@ -162,7 +163,7 @@ export const FlashScreen = () => {
     // -- Render --
 
     const renderItem = ({ item }: { item: FlashNote }) => (
-        <View style={styles.card}>
+        <View style={feedCardStyles.card}>
             <TouchableOpacity
                 onPress={() => handleEditNote(item)}
                 onLongPress={() => handleNoteLongPress(item)}
@@ -203,7 +204,7 @@ export const FlashScreen = () => {
                 data={notes}
                 renderItem={renderItem}
                 keyExtractor={(item, index) => `${item.id}-${index}`}
-                contentContainerStyle={containerStyles.listContent}
+                contentContainerStyle={[feedCardStyles.list, styles.list]}
                 onEndReached={handleLoadMore}
                 onEndReachedThreshold={0.5}
                 ListFooterComponent={<ListFooter loading={loading} hasMore={hasMore} textEnd="-- End of Timeline --" />}
@@ -240,16 +241,8 @@ export const FlashScreen = () => {
 };
 
 const styles = StyleSheet.create({
-    card: {
-        backgroundColor: theme.colors.surface,
-        borderRadius: theme.radius.sm,
-        padding: theme.spacing.md,
-        marginBottom: theme.spacing.sm,
-        shadowColor: theme.colors.black,
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.03,
-        shadowRadius: 4,
-        elevation: 0.5,
+    list: {
+        paddingBottom: 80, // Space for FAB
     },
     timestamp: {
         fontSize: 14,
