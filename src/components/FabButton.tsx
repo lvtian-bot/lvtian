@@ -5,6 +5,7 @@ import { theme } from '../utils/theme';
 
 interface FabButtonProps {
     onPress: () => void;
+    onLongPress?: () => void;
     icon?: keyof typeof Icon.glyphMap;
     color?: string;
     backgroundColor?: string;
@@ -14,6 +15,7 @@ interface FabButtonProps {
 
 export const FabButton: React.FC<FabButtonProps> = ({
     onPress,
+    onLongPress,
     icon = 'add',
     color = theme.colors.white,
     backgroundColor = theme.colors.primary,
@@ -26,6 +28,7 @@ export const FabButton: React.FC<FabButtonProps> = ({
             accessibilityLabel={accessibilityLabel}
             accessibilityRole="button"
             onPress={onPress}
+            onLongPress={onLongPress}
         >
             <Icon name={icon} size={24} color={color} />
         </TouchableOpacity>

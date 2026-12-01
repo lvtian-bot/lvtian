@@ -47,6 +47,20 @@ function recordingDirectory(id: string): Directory {
     return new Directory(Paths.document, 'meeting-recordings', id);
 }
 
+function readRecording(directory: Directory): LocalRecording | undefined {
+    const match = recordingIdPattern.exec(directory.name);
+    if (!match || !directory.exists) return;
+    const file = directory.list().find(candidate =>
+        candidate instanceof File && candidate.name.endsWith(recordingExtension) && candidate.size > 0);
+    if (!file) return;
+    return {
+        id: directory.name,
+        title: file.name.slice(0, -recordingExtension.length),
+        startedAt: Number(match[1]),
+        uri: file.uri,
+    };
+}
+
 export function isValidRecordingTitle(title: string): boolean {
     return title.length > 0 && title.length <= 80 && title !== '.' && title !== '..'
         && !/[/\\:*?"<>|%#]/.test(title)
@@ -454,19 +468,21 @@ class FileSystemService {
         return root.list()
             .flatMap(directory => {
                 if (!(directory instanceof Directory)) return [];
-                const match = recordingIdPattern.exec(directory.name);
-                if (!match) return [];
-                const file = directory.list().find(candidate =>
-                    candidate instanceof File && candidate.name.endsWith(recordingExtension) && candidate.size > 0);
-                if (!file) return [];
-                return [{
-                    id: directory.name,
-                    title: file.name.slice(0, -recordingExtension.length),
-                    startedAt: Number(match[1]),
-                    uri: file.uri,
-                }];
+                const recording = readRecording(directory);
+                return recording ? [recording] : [];
             })
             .sort((a, b) => b.startedAt - a.startedAt);
+    }
+
+    getRecording(id: string): LocalRecording | undefined {
+        return readRecording(recordingDirectory(id));
+    }
+
+    getRecordingPlaybackUri(uri: string): string {
+        const file = new File(uri);
+        if (!file.exists) throw new Error('Recording file is missing');
+        if (file.size <= 0) throw new Error('Recording file is empty');
+        return file.uri;
     }
 
     async saveRecording(id: string, sourceUri: string, title: string): Promise<LocalRecording> {
