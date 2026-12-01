@@ -101,8 +101,14 @@ def volume(path):
 
 
 def launch():
-    shell(f'am start -W -n {PACKAGE}/.MainActivity', timeout=60)
-    wait_node('Flash', '闪念', deadline_seconds=75)
+    shell('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
+    print(f'Activity launch: {shell(f"am start -W -n {PACKAGE}/.MainActivity", timeout=60)}', flush=True)
+    try:
+        wait_node('Flash', '闪念', deadline_seconds=16)
+    except RuntimeError:
+        print('Launcher state after first activity launch:', shell('dumpsys activity activities | grep topResumedActivity', check=False), flush=True)
+        wait_node('Lvtian', '绿天', press=True, deadline_seconds=12)
+        wait_node('Flash', '闪念', deadline_seconds=35)
 
 
 def record(rpc, metadata, label):

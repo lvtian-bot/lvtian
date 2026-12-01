@@ -56,6 +56,8 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           adb install -g "$RUNNER_TEMP/Lvtian-0.3.9.apk"
+          adb logcat -b all -G 16M
+          adb logcat -b all -c
           mkdir -p "$RUNNER_TEMP/lvtian-java" "$RUNNER_TEMP/lvtian-dex"
           android_jar="$ANDROID_HOME/platforms/android-36/android.jar"
           javac --release 8 -cp "$android_jar" -d "$RUNNER_TEMP/lvtian-java" .github/diagnostics/recording/NativeSoundProbe.java
@@ -71,4 +73,5 @@ jobs:
         shell: bash
         run: |
           tail -55 "$RUNNER_TEMP/lvtian-emulator.log" || true
-          adb logcat -d -t 2000 | grep -Ei 'ReactNativeJS|ExpoUpdates|ExpoAudio|ExoPlayer|AudioManager|MediaRecorder|MPEG4Writer|PlaybackException|FATAL EXCEPTION' | tail -140 || true
+          adb logcat -b crash -d | tail -140 || true
+          adb logcat -b all -d | grep -Ei 'com\.lvtian|ReactNativeJS|ExpoUpdates|ExpoAudio|ExoPlayer|AudioManager|MediaRecorder|MPEG4Writer|PlaybackException|FATAL EXCEPTION' | tail -210 || true
