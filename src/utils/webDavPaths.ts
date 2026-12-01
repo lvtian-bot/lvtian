@@ -1,10 +1,17 @@
 import { normalizePath } from './pathUtils';
 
 export function isSafeWebDavPath(path: string): boolean {
-    return !path.includes('\\') && !Array.from(path).some(character => {
+    let localPath = path;
+    try {
+        // Local storage decodes URI escapes before joining the path.
+        localPath = decodeURI(path);
+    } catch {
+        // A literal percent sign is valid in an existing file name.
+    }
+    return !localPath.includes('\\') && !Array.from(localPath).some(character => {
         const code = character.charCodeAt(0);
         return code < 32 || code === 127;
-    }) && !path.split('/').some(segment => segment === '.' || segment === '..');
+    }) && !localPath.split('/').some(segment => segment === '.' || segment === '..');
 }
 
 export function parseWebDavFolder(value: string): string | undefined {

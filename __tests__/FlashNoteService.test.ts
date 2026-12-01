@@ -25,6 +25,9 @@ it('闪念文件夹保留已有文件名并拒绝上级路径', async () => {
     await expect(flashNoteService.getSortedFilePaths({
         ...settings, flashNoteConfig: { ...settings.flashNoteConfig, filename: '../outside.md' },
     })).rejects.toThrow('Invalid path inside the flash notes folder');
+    await expect(flashNoteService.getSortedFilePaths({
+        ...settings, flashNoteConfig: { ...settings.flashNoteConfig, filename: '%2e%2e/outside.md' },
+    })).rejects.toThrow('Invalid path inside the flash notes folder');
 });
 
 it('编辑归档闪念时保留笔记之间的边界、Markdown 缩进和其余条目', async () => {

@@ -249,8 +249,8 @@ class FileSystemService {
             fullPath = 'file://' + fullPath;
         }
 
-        // Final encoding to ensure special characters (spaces, chinese, etc.) are valid in URI
-        return encodeURI(fullPath);
+        // Expo parses the URI before opening the file, so escape literal query and fragment delimiters.
+        return encodeURI(fullPath).replace(/\?/g, '%3F').replace(/#/g, '%23');
     }
 
     /**
