@@ -57,10 +57,7 @@ export function useFlashNoteList<T extends { id: string }>({
     // const syncPaths = useMemo(() => { ... });
     // const { syncStatus ... } = useCloudSync(syncPaths);
 
-    const checkSync = useCallback(async () => {
-        // Trigger manual batch sync
-        await flashNoteService.syncAll();
-    }, []);
+    const checkSync = useCallback(() => flashNoteService.syncAll().catch(() => undefined), []);
 
     const resolveConflict = useCallback(async (strategy: 'useCloud' | 'useLocal' | 'saveCopy', filePath?: string) => {
         if (filePath) {
@@ -228,10 +225,7 @@ export function useFlashNoteList<T extends { id: string }>({
             }
         });
 
-        const initSub = DeviceEventEmitter.addListener(CLOUD_INIT_COMPLETED_EVENT, () => {
-            // performAutoSync(); -> Replace with syncAll
-            flashNoteService.syncAll();
-        });
+        const initSub = DeviceEventEmitter.addListener(CLOUD_INIT_COMPLETED_EVENT, checkSync);
 
         const uploadSub = DeviceEventEmitter.addListener(UPLOAD_COMPLETED_EVENT, (eventData: { filePath: string; success?: boolean }) => {
             if (eventData.success && loadedFilePaths.includes(eventData.filePath)) {
@@ -245,7 +239,7 @@ export function useFlashNoteList<T extends { id: string }>({
             uploadSub.remove();
             statusSub.remove();
         };
-    }, [refreshLoadedData, loadedFilePaths]);
+    }, [checkSync, refreshLoadedData, loadedFilePaths]);
 
     // Initial load on mount
     useEffect(() => {
@@ -253,7 +247,7 @@ export function useFlashNoteList<T extends { id: string }>({
         fetchLocalData();
 
         // Keep local rendering independent of the background sync.
-        flashNoteService.syncAll();
+        checkSync();
 
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);

@@ -238,7 +238,10 @@ describe('从绿天底栏进入动态', () => {
 
         jest.mocked(Date.now).mockReturnValue(first.clippedAt + 10_001);
         online.mockRejectedValueOnce(new Error('network state unavailable'));
-        await onPull('Flash');
+        await act(async () => { await expect(flashNoteService.syncAll()).rejects.toThrow('network state unavailable'); });
+        online.mockRejectedValueOnce(new Error('network state unavailable'));
+        await tapTab('Chat');
+        await tapTab('Flash');
         expect(batch).toHaveBeenCalledTimes(1);
         expect(refreshIndicators('Flash')).toHaveLength(0);
 

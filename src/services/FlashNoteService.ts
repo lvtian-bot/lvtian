@@ -349,8 +349,11 @@ class FlashNoteService {
         } catch (e) {
             console.error('[FlashNoteService] Batch Sync Failed:', e);
             recordOperation('cloud_sync', 'flash_batch_sync_failed');
-            if (this.refreshing) this.lastSyncTime = Date.now();
+            const batchStarted = this.refreshing;
+            if (batchStarted) this.lastSyncTime = Date.now();
             emitStatus({ status: 'error', conflicts: [], uploadErrors: [] });
+            // Settings callers handle failures that occur before the batch starts.
+            if (!batchStarted) throw e;
         }
     }
 

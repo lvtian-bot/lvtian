@@ -61,8 +61,8 @@ export function useTabRefreshControl(visible: boolean, onRefresh: () => void) {
             tintColor="transparent"
             colors={['transparent']}
             progressBackgroundColor="transparent"
-            // Android's native circle and its shadow stay above the viewport even at full pull.
-            progressViewOffset={Platform.OS === 'android' ? -128 : undefined}
+            // Android can move its native indicator by 128dp at full pull. Leave room for its shadow.
+            progressViewOffset={Platform.OS === 'android' ? -160 : undefined}
         />
     );
 }
