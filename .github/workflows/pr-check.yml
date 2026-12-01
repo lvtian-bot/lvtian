@@ -47,8 +47,14 @@ jobs:
           timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
           echo "Emulator ABI: $(adb shell getprop ro.product.cpu.abilist)"
           adb shell getprop ro.product.cpu.abilist | grep 'arm64-v8a'
-          adb root
-          adb wait-for-device
+          for attempt in 1 2 3 4 5; do
+            timeout 30 adb wait-for-device
+            if [ "$(adb shell id -u 2>/dev/null | tr -d '\r' || true)" = 0 ]; then break; fi
+            adb root || true
+            sleep 3
+          done
+          timeout 30 adb wait-for-device
+          test "$(adb shell id -u | tr -d '\r')" = 0
           adb shell wm size 540x960
           adb shell wm density 220
           adb shell input keyevent 82
@@ -56,8 +62,8 @@ jobs:
           adb shell svc wifi disable
           adb shell svc data disable
           adb install -g "$RUNNER_TEMP/Lvtian-0.3.9.apk"
-          adb logcat -b all -G 16M
-          adb logcat -b all -c
+          adb logcat -b all -G 16M || true
+          adb logcat -b all -c || true
           mkdir -p "$RUNNER_TEMP/lvtian-java" "$RUNNER_TEMP/lvtian-dex"
           android_jar="$ANDROID_HOME/platforms/android-36/android.jar"
           javac --release 8 -cp "$android_jar" -d "$RUNNER_TEMP/lvtian-java" .github/diagnostics/recording/NativeSoundProbe.java
