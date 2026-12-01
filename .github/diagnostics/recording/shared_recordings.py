@@ -70,7 +70,8 @@ def find(*labels, click=False, seconds=38, field=None):
         snapshot = nodes()
         for node in snapshot:
             value = node.get(field) if field else label(node)
-            if value and any(value == text or value.startswith(text + ',') for text in labels):
+            if value and any(value.casefold() == text.casefold() or value.casefold().startswith(text.casefold() + ',')
+                             for text in labels):
                 if click:
                     print(f'Tapping {value}', flush=True)
                     tap(node)
@@ -79,9 +80,13 @@ def find(*labels, click=False, seconds=38, field=None):
     raise AssertionError(f'Missing {labels!r}, visible labels {[label(node) for node in snapshot if label(node)]}')
 
 
+def activate_app():
+    print(shell(f'am start -W -n {PACKAGE}/.MainActivity', timeout=60), flush=True)
+
+
 def launch():
     shell('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
-    print(shell(f'am start -W -n {PACKAGE}/.MainActivity', timeout=60), flush=True)
+    activate_app()
     find('Flash', '闪念')
 
 
@@ -167,6 +172,8 @@ def browse_public(relative, title):
     find(title + '.m4a')
     print(f'System file picker shows {relative}/{title}.m4a', flush=True)
     shell('input keyevent 4')
+    activate_app()
+    find('Recording saved', '录音已保存')
 
 
 def history():
@@ -207,7 +214,7 @@ def export_original():
         find(model, 'Internal storage', '内部存储空间', click=True)
         find('Documents', '文档', click=True)
     find(PurePosixPath(EXPORT).name, click=True)
-    find('Use this folder', '使用此文件夹', click=True)
+    find('Use this folder', '使用此文件夹', 'Allow access to "Lvtian-export-test"', click=True)
     find('Allow', '允许', click=True)
     find('M4A file exported', '已导出 M4A 文件')
     find('OK', '确定', click=True)
