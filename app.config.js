@@ -217,7 +217,8 @@ module.exports = {
                 "expo-build-properties",
                 {
                     "android": {
-                        "usesCleartextTraffic": true
+                        "usesCleartextTraffic": true,
+                        extraProguardRules: "-keep class com.rnfs2.** { *; }\n-keep class com.margelo.nitro.fs2.** { *; }"
                     }
                 }
             ],
