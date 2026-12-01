@@ -87,14 +87,16 @@ saved = wait_result('saved')
 assert saved['uri'].startswith('content://media/'), saved
 print(f'Published one sample to Music/Lvtian: {saved}', flush=True)
 directory = '/sdcard/Music/Lvtian'
-assert shell(f'find {directory} -type f -name "*.m4a"').splitlines() == [f"{directory}/{saved['filename']}"]
+disk = wait_result('diskRename')
+current_disk_uri = disk['newDiskUri'] or saved['diskUri']
+current_disk_name = Path(unquote(urlsplit(current_disk_uri).path)).name
+assert shell(f'find {directory} -type f -name "*.m4a"').splitlines() == [f'{directory}/{current_disk_name}']
 exported = wait_result('exported')
-assert digest(saved['sourceUri']) == digest(saved['diskUri']) == digest(exported['uri']), (saved, exported)
+assert digest(saved['sourceUri']) == digest(current_disk_uri) == digest(exported['uri']), (saved, exported)
 print('Original, public recording and local export are byte-identical', flush=True)
 old = wait_result('rename')
 assert old['renameError'] and old['realNameAfterTitle'] == old['originalName'], old
 print(f'Raw MediaStore URI rename and app title: {old}', flush=True)
-disk = wait_result('diskRename')
 print(f'Actual disk URI rename test: {disk}', flush=True)
 if disk['newDiskUri']:
     assert 'disk-renamed-' in shell(f'find {directory} -type f -name "*.m4a"')
