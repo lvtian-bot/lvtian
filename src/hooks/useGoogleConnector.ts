@@ -11,6 +11,7 @@ const AUTHORIZATION_REFRESH_MS = 3000;
 
 export interface GoogleConnectorView<Snapshot extends ConnectorSnapshot, Options> {
     availability: Availability;
+    scopeId?: symbol;
     snapshot?: GoogleConnectorStatus<Snapshot>;
     busy?: Operation;
     failure?: Failure;
@@ -21,6 +22,7 @@ export interface GoogleConnectorView<Snapshot extends ConnectorSnapshot, Options
 
 interface Scope<Snapshot extends ConnectorSnapshot> {
     connection: ConnectorConnection;
+    id: symbol;
     snapshot?: GoogleConnectorStatus<Snapshot>;
     pending?: { operation: Operation; controller: AbortController };
     failure?: Failure;
@@ -53,7 +55,7 @@ export function useGoogleConnector<Snapshot extends ConnectorSnapshot, Options>(
         const publish = (scope: Scope<Snapshot>) => {
             const snapshot = scope.snapshot;
             setView({
-                availability: 'ready', snapshot, busy: scope.pending?.operation, failure: scope.failure,
+                availability: 'ready', scopeId: scope.id, snapshot, busy: scope.pending?.operation, failure: scope.failure,
                 refresh: () => { run(scope, { operation: 'refresh', manual: true }); },
                 // These callbacks capture the verified account and scope. A confirmation
                 // opened before a server/account change cannot affect the new account.
@@ -133,7 +135,7 @@ export function useGoogleConnector<Snapshot extends ConnectorSnapshot, Options>(
                 setView(state.credentialsStatus === 'loading' ? loading : { availability: 'offline' });
                 return;
             }
-            current = { connection: { serverUrl: state.serverUrl, serverToken: state.serverToken } };
+            current = { id: Symbol(), connection: { serverUrl: state.serverUrl, serverToken: state.serverToken } };
             setView(loading);
             run(current, { operation: 'refresh' });
         };

@@ -330,6 +330,28 @@
     "disconnect": "Disconnect",
     "disconnectTitle": "Disconnect Google Calendar?",
     "disconnectDescription": "Lvtian will no longer have access to this Google Calendar. Your calendars and events won't be deleted.",
+    "workspace": {
+      "title": "Google Workspace",
+      "authorized": "Authorized",
+      "selectServices": "Choose Google services to authorize",
+      "disconnect": "Disconnect",
+      "disconnectTitle": "Disconnect Google Workspace?",
+      "disconnectDescription": "Lvtian will remove the authorization stored on this server. You can also revoke access in your Google Account.",
+      "products": {
+        "gmail": "Gmail",
+        "calendar": "Google Calendar",
+        "drive": "Google Drive",
+        "tasks": "Google Tasks"
+      },
+      "notes": {
+        "unavailable": "Google Workspace authorization has not been configured on the server.",
+        "unsupported": "This server does not support the Google Workspace connection."
+      },
+      "errors": {
+        "statusFailed": "Could not check Google Workspace authorization. Please try again.",
+        "connectFailed": "Could not start Google Workspace authorization. Please try again."
+      }
+    },
     "status": {
       "unavailable": "Not configured",
       "unsupported": "Unavailable",

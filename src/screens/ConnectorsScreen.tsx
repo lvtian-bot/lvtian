@@ -1,15 +1,21 @@
 import React from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Text } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { GoogleWorkspaceConnectorSection } from '../components/connectors/GoogleWorkspaceConnectorSection';
 import { SettingsGroup, SettingsRow, SettingsStatusCard } from '../components/settings';
 import { useGoogleConnector } from '../hooks/useGoogleConnector';
-import { googleCalendarConnector } from '../services/GoogleConnectorService';
+import { googleCalendarConnector, googleWorkspaceConnector } from '../services/GoogleConnectorService';
 import { auxFontSizes } from '../utils/fontSize';
 import { theme } from '../utils/theme';
 
 export function ConnectorsScreen() {
     const { t } = useTranslation();
     const { availability, snapshot, busy, failure, refresh, connect, disconnect } = useGoogleConnector(googleCalendarConnector);
+    const workspace = useGoogleConnector(googleWorkspaceConnector);
+    const refreshConnectors = () => {
+        refresh?.();
+        workspace.refresh?.();
+    };
     const status = snapshot?.status;
     const showConnect = status === 'disconnected' || status === 'connected' || status === 'needs_reauth' || status === 'authorizing';
     const verificationUnavailable = status === 'verification_unavailable';
@@ -40,8 +46,11 @@ export function ConnectorsScreen() {
         <ScrollView
             style={styles.container}
             contentContainerStyle={styles.content}
-            refreshControl={refresh ? <RefreshControl refreshing={busy === 'refresh'} onRefresh={refresh} /> : undefined}
+            refreshControl={refresh || workspace.refresh
+                ? <RefreshControl refreshing={busy === 'refresh' || workspace.busy === 'refresh'} onRefresh={refreshConnectors} />
+                : undefined}
         >
+            <GoogleWorkspaceConnectorSection view={workspace} />
             <SettingsStatusCard
                 icon="calendar-month-outline"
                 tone={status === 'connected' ? 'success' : 'muted'}
