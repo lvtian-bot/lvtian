@@ -1,30 +1,29 @@
 import { useCallback, useState } from 'react';
 import { AppState, Linking } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import { googleWorkspaceConnector, type ConnectorConnection, type GoogleConnectorStatus, type GoogleWorkspaceProduct } from '../services/GoogleConnectorService';
+import { ConnectorRequestError, googleWorkspaceConnector, type ConnectorConnection, type GoogleWorkspaceSnapshot, type GoogleWorkspaceProduct } from '../services/GoogleConnectorService';
 import { useAssistantStore } from '../store/useAssistantStore';
 
 type Operation = 'refresh' | 'connect' | 'disconnect';
-type Failure = 'statusFailed' | 'connectFailed' | 'browserFailed' | 'disconnectFailed';
+type Failure = 'statusFailed' | 'connectFailed' | 'browserFailed' | 'disconnectFailed' | 'unavailable';
 type Availability = 'loading' | 'offline' | 'ready';
 const AUTHORIZATION_REFRESH_MS = 3000;
 
 export interface GoogleConnectorView {
     availability: Availability;
-    scopeId?: symbol;
-    snapshot?: GoogleConnectorStatus;
+    snapshot?: GoogleWorkspaceSnapshot;
     busy?: Operation;
+    busyProduct?: GoogleWorkspaceProduct;
     failure?: Failure;
     refresh?: () => void;
-    connect?: (products: readonly GoogleWorkspaceProduct[]) => void;
-    disconnect?: () => void;
+    connect?: (product: GoogleWorkspaceProduct) => void;
+    disconnect?: (product: GoogleWorkspaceProduct) => void;
 }
 
 interface Scope {
     connection: ConnectorConnection;
-    id: symbol;
-    snapshot?: GoogleConnectorStatus;
-    pending?: { operation: Operation; controller: AbortController };
+    snapshot?: GoogleWorkspaceSnapshot;
+    pending?: { operation: Operation; product?: GoogleWorkspaceProduct; controller: AbortController };
     failure?: Failure;
     timer?: ReturnType<typeof setTimeout>;
 }
@@ -53,29 +52,30 @@ export function useGoogleConnector(): GoogleConnectorView {
         const publish = (scope: Scope) => {
             const snapshot = scope.snapshot;
             setView({
-                availability: 'ready', scopeId: scope.id, snapshot, busy: scope.pending?.operation, failure: scope.failure,
+                availability: 'ready', snapshot, busy: scope.pending?.operation, busyProduct: scope.pending?.product, failure: scope.failure,
                 refresh: () => { run(scope, { operation: 'refresh', manual: true }); },
                 // These callbacks capture the verified account and scope. A confirmation
                 // opened before a server/account change cannot affect the new account.
-                connect: snapshot && (products => { run(scope, { operation: 'connect', products, snapshot }); }),
-                disconnect: snapshot && (() => { run(scope, { operation: 'disconnect', snapshot }); }),
+                connect: product => { run(scope, { operation: 'connect', product, snapshot }); },
+                disconnect: snapshot && (product => { run(scope, { operation: 'disconnect', product, snapshot }); }),
             });
         };
 
         async function run(scope: Scope, action:
             | { operation: 'refresh'; manual?: boolean }
-            | { operation: 'connect'; snapshot: GoogleConnectorStatus; products: readonly GoogleWorkspaceProduct[] }
-            | { operation: 'disconnect'; snapshot: GoogleConnectorStatus }) {
+            | { operation: 'connect'; snapshot?: GoogleWorkspaceSnapshot; product: GoogleWorkspaceProduct }
+            | { operation: 'disconnect'; snapshot: GoogleWorkspaceSnapshot; product: GoogleWorkspaceProduct }) {
             const { operation } = action;
             if (scope !== current || !active) return;
-            const expected = action.operation === 'refresh' ? undefined : action.snapshot;
-            if (expected && (scope.snapshot?.status !== expected.status || scope.snapshot?.account !== expected.account)) return;
+            if (action.operation !== 'refresh' && action.snapshot
+                && (scope.snapshot?.services[action.product] !== action.snapshot.services[action.product]
+                    || scope.snapshot?.account !== action.snapshot.account)) return;
             if (scope.pending) {
                 if (operation === 'refresh' || scope.pending.operation !== 'refresh') return;
                 scope.pending.controller.abort();
             }
             clearTimer(scope);
-            const pending = { operation, controller: new AbortController() };
+            const pending = { operation, product: action.operation === 'refresh' ? undefined : action.product, controller: new AbortController() };
             scope.pending = pending;
             const signal = pending.controller.signal;
             const isCurrent = () => scope === current && scope.pending === pending;
@@ -85,7 +85,7 @@ export function useGoogleConnector(): GoogleConnectorView {
             let reconcile = operation === 'connect';
             try {
                 if (action.operation === 'connect') {
-                    const url = await googleWorkspaceConnector.connect(scope.connection, signal, action.products);
+                    const url = await googleWorkspaceConnector.connect(scope.connection, signal, action.product);
                     if (!isCurrent()) return;
                     if (!active) {
                         scope.failure = 'browserFailed';
@@ -94,15 +94,20 @@ export function useGoogleConnector(): GoogleConnectorView {
                         catch { if (isCurrent()) scope.failure = 'browserFailed'; }
                     }
                 } else {
-                    const snapshot = await (operation === 'refresh'
+                    const snapshot = await (action.operation === 'refresh'
                         ? googleWorkspaceConnector.getStatus(scope.connection, signal)
-                        : googleWorkspaceConnector.disconnect(scope.connection, signal));
+                        : googleWorkspaceConnector.disconnect(scope.connection, signal, action.product));
                     if (!isCurrent()) return;
                     scope.snapshot = snapshot;
                     if (scope.failure === 'statusFailed') scope.failure = undefined;
                 }
-            } catch {
+            } catch (error: unknown) {
                 if (!isCurrent()) return;
+                if (error instanceof ConnectorRequestError && error.message === 'connector_unavailable') {
+                    scope.failure = 'unavailable';
+                    reconcile = false;
+                    return;
+                }
                 scope.snapshot = undefined;
                 if (operation === 'refresh') scope.failure ??= 'statusFailed';
                 else {
@@ -133,7 +138,7 @@ export function useGoogleConnector(): GoogleConnectorView {
                 setView(state.credentialsStatus === 'loading' ? loading : { availability: 'offline' });
                 return;
             }
-            current = { id: Symbol(), connection: { serverUrl: state.serverUrl, serverToken: state.serverToken } };
+            current = { connection: { serverUrl: state.serverUrl, serverToken: state.serverToken } };
             setView(loading);
             run(current, { operation: 'refresh' });
         };
