@@ -11,6 +11,7 @@ import { StyleSheet, StatusBar, DeviceEventEmitter } from 'react-native';
 // Imports for cloud service initialization
 import { useSettingsStore } from './src/store/useSettingsStore';
 import { cloudService } from './src/services/CloudService';
+import { startRecordingWebDav } from './src/services/recordingWebDav';
 
 import { ChatNotificationTarget, RootStackParamList } from './src/types/navigation';
 import { clearVisibleChatNotifications, startChatNotifications } from './src/services/chatNotifications';
@@ -22,6 +23,7 @@ const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 function App(props: { sharedText?: string }): React.JSX.Element | null {
   useEffect(startChatBackgroundPush, []);
+  useEffect(startRecordingWebDav, []);
   const pendingReply = useRef<ChatNotificationTarget>(undefined);
   const openPendingReply = useCallback(() => {
     if (!navigationRef.isReady() || !pendingReply.current) return;

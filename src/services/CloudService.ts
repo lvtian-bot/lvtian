@@ -20,7 +20,8 @@ export interface CloudFileItem {
 }
 
 import { WebDavProvider } from './WebDavProvider';
-import * as SecureStore from 'expo-secure-store';
+import { parseWebDavFolder } from '../utils/webDavPaths';
+import { readWebDavConnection } from './webDavCredentials';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { UPLOAD_COMPLETED_EVENT, CLOUD_INIT_COMPLETED_EVENT } from '../constants/events';
 
@@ -49,11 +50,13 @@ class CloudService {
             console.log('[CloudService] Initializing provider:', type);
 
             if (type === 'webdav') {
-                const password = await SecureStore.getItemAsync('WEBDAV_PASSWORD');
-                const { server, username } = store.webDavConfig;
+                const config = await readWebDavConnection();
 
-                if (server && username && password) {
-                    this.setProvider(new WebDavProvider({ server, username, password }));
+                if (config?.server && config.username) {
+                    const { server, username, password, flashNoteFolder } = config;
+                    this.setProvider(new WebDavProvider({
+                        server, username, password, flashNoteFolder: parseWebDavFolder(flashNoteFolder ?? ''),
+                    }));
                 } else {
                     console.warn('[CloudService] WebDAV config missing');
                     this.setProvider(null);

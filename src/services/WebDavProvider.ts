@@ -1,4 +1,6 @@
-import { ICloudProvider, CloudFileItem } from './CloudService';
+import type { ICloudProvider, CloudFileItem } from './CloudService';
+import { File } from 'expo-file-system';
+import { fetch as expoFetch } from 'expo/fetch';
 import { fsService } from './FileSystemService';
 import { downloadToFile, DownloadTimeoutError } from './NativeDownloadService';
 import CryptoJS from 'crypto-js';
@@ -7,14 +9,43 @@ export interface WebDavConfig {
     server: string; // e.g., https://dav.jianguoyun.com/dav/
     username: string;
     password: string; // Application password
+    flashNoteFolder?: string;
+}
+
+export function strongWebDavEtag(value: string | undefined): string | undefined {
+    return value && /^"[^"\r\n]*"$/.test(value) ? value : undefined;
+}
+
+function propertyEtag(raw: string | undefined): string | undefined {
+    const value = raw?.replace(/&quot;|&#34;/g, '"').replace(/&amp;/g, '&').trim();
+    // Some servers return an unquoted token in DAV:getetag but quote it in HTTP headers.
+    if (value && /^[a-z\d._:-]+$/i.test(value)) return `"${value}"`;
+    return strongWebDavEtag(value);
+}
+
+function decodeDavPath(path: string): string {
+    return path.split('/').map(segment => {
+        try {
+            const decoded = decodeURIComponent(segment);
+            return decoded.includes('/') ? segment : decoded;
+        } catch {
+            return segment;
+        }
+    }).join('/');
+}
+
+function hrefPath(href: string): string {
+    return decodeDavPath(href.replace(/&amp;/g, '&').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/, 1)[0]);
 }
 
 export class WebDavProvider implements ICloudProvider {
     private server: string;
     private authHeader: string;
+    private flashNoteFolder?: string;
 
     constructor(config: WebDavConfig) {
         this.server = config.server.replace(/\/+$/, ''); // Remove trailing slash
+        this.flashNoteFolder = config.flashNoteFolder;
         const encodedAuth = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(`${config.username}:${config.password}`));
         this.authHeader = `Basic ${encodedAuth}`;
     }
@@ -230,7 +261,12 @@ export class WebDavProvider implements ICloudProvider {
             headers['If-Match'] = expectedEtag;
         }
 
-        const response = await this.request('PUT', key, headers, content);
+        let response = await this.request('PUT', key, headers, content);
+        if ((response.status === 404 || response.status === 409)
+            && this.flashNoteFolder && key.startsWith(`${this.flashNoteFolder}/`)) {
+            await this.createDirectory(key.slice(0, key.lastIndexOf('/')));
+            response = await this.request('PUT', key, headers, content);
+        }
 
         if (!response.ok) {
             if (response.status === 412) {
@@ -290,24 +326,89 @@ export class WebDavProvider implements ICloudProvider {
     }
 
     async createDirectory(key: string): Promise<void> {
-        const response = await this.request('MKCOL', key);
-        if (!response.ok && response.status !== 405) {
-            if (response.status === 409) {
-                const parent = key.substring(0, key.lastIndexOf('/'));
-                if (parent) {
-                    await this.createDirectory(parent);
-                    await this.request('MKCOL', key);
-                    return;
-                }
-            }
-            if (response.status !== 405) {
-                throw new Error(`WebDav Create Directory Failed: ${response.status}`);
-            }
+        await this.ensureCollection(key, async path => (await this.request('MKCOL', path)).status);
+    }
+
+    private async ensureCollection(key: string, mkcol: (path: string) => Promise<number>): Promise<void> {
+        let status = await mkcol(key);
+        const boundary = key.lastIndexOf('/');
+        if (status === 409 && boundary > 0) {
+            const parent = key.slice(0, boundary);
+            await this.ensureCollection(parent, mkcol);
+            status = await mkcol(key);
+        }
+        if (status !== 405 && (status < 200 || status >= 300)) {
+            throw new Error(`WebDAV MKCOL failed (${status})`);
         }
     }
 
+    // Recording metadata and deletes must never follow a redirect to another path.
+    private async recordingRequest<T>(method: string, key: string, headers: Record<string, string>,
+        read: (response: Response) => Promise<T>): Promise<T> {
+        const controller = new AbortController();
+        const timer = setTimeout(() => controller.abort(), 15000);
+        try {
+            const response = await expoFetch(this.getUrl(key), {
+                method,
+                headers: { Authorization: this.authHeader, 'Cache-Control': 'no-cache', ...headers },
+                redirect: 'error',
+                signal: controller.signal,
+            });
+            return await read(response);
+        } finally {
+            clearTimeout(timer);
+        }
+    }
 
+    async createRecordingFolder(folder: string): Promise<void> {
+        await this.ensureCollection(folder, key => this.recordingRequest('MKCOL', key, {}, async result => result.status));
+    }
 
+    async putRecording(key: string, file: File) {
+        return file.upload(this.getUrl(key), {
+            httpMethod: 'PUT',
+            headers: {
+                Authorization: this.authHeader,
+                'Content-Type': 'audio/mp4',
+                'If-None-Match': '*',
+            },
+            sessionType: 'foreground',
+        });
+    }
+
+    async getRecordingResource(key: string): Promise<{ size: number; etag?: string; isFile: boolean } | null> {
+        return this.recordingRequest('PROPFIND', key, { Depth: '0' }, async response => {
+            if (response.status === 404) return null;
+            if (response.status !== 207) throw new Error(`WebDAV PROPFIND failed (${response.status})`);
+            const xml = await response.text();
+            const expected = hrefPath(this.getUrl(key));
+            const resource = xml.split(/<(?:[\w.-]+:)?response\b[^>]*>/i).slice(1).find(block => {
+                const href = block.match(/<(?:[\w.-]+:)?href\b[^>]*>([^<]+)</i)?.[1];
+                return href && hrefPath(href).replace(/\/$/, '') === expected;
+            });
+            if (resource && !/<(?:[\w.-]+:)?propstat\b/i.test(resource)
+                && /<(?:[\w.-]+:)?status\b[^>]*>HTTP\/\S+ 404\b/i.test(resource)) return null;
+            const properties = resource?.split(/<(?:[\w.-]+:)?propstat\b[^>]*>/i).slice(1)
+                .filter(block => /<(?:[\w.-]+:)?status\b[^>]*>HTTP\/\S+ 200\b/i.test(block)).join(' ') ?? '';
+            const resourceType = properties.match(/<(?:[\w.-]+:)?resourcetype\b(?:\s*\/\s*>|[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?resourcetype\s*>)/i);
+            const etag = properties.match(/<(?:[\w.-]+:)?getetag\b[^>]*>([^<]+)</i)?.[1];
+            const size = properties.match(/<(?:[\w.-]+:)?getcontentlength\b[^>]*>(\d+)</i)?.[1];
+            if (!resourceType) throw new Error('WebDAV did not report the recording resource type');
+            return {
+                isFile: !resourceType[1]?.trim(),
+                etag: propertyEtag(etag),
+                size: size ? Number(size) : NaN,
+            };
+        });
+    }
+
+    async deleteRecordingResource(key: string, etag: string): Promise<void> {
+        await this.recordingRequest('DELETE', key, { 'If-Match': etag }, async response => {
+            if (![200, 204, 404, 412].includes(response.status)) {
+                throw new Error(`WebDAV DELETE failed (${response.status})`);
+            }
+        });
+    }
 
     async deleteFile(key: string): Promise<void> {
         const response = await this.request('DELETE', key);
@@ -367,18 +468,18 @@ export class WebDavProvider implements ICloudProvider {
         // Note: XML namespaces can vary (d:response, D:response), regex should be flexible.
 
         // Split into response blocks
-        const responseBlocks = xml.split(/<\D+:response/i).slice(1); // Skip preamble
+        const responseBlocks = xml.split(/<(?:[\w.-]+:)?response\b/i).slice(1); // Skip preamble
 
         for (const block of responseBlocks) {
             // Extract href
-            const hrefMatch = block.match(/<\D+:href>([^<]+)<\/\D+:href>/i);
+            const hrefMatch = block.match(/<(?:[\w.-]+:)?href>([^<]+)</i);
             const href = hrefMatch ? decodeURI(hrefMatch[1]) : '';
 
             // Extract properties
-            const gettagMatch = block.match(/<\D+:getetag>([^<]+)<\/\D+:getetag>/i);
-            const getlastmodifiedMatch = block.match(/<\D+:getlastmodified>([^<]+)<\/\D+:getlastmodified>/i);
-            const getcontentlengthMatch = block.match(/<\D+:getcontentlength>([^<]+)<\/\D+:getcontentlength>/i);
-            const resourcetypeMatch = block.match(/<\D+:resourcetype>([\s\S]*?)<\/\D+:resourcetype>/i); // Can contain self-closing tags
+            const gettagMatch = block.match(/<(?:[\w.-]+:)?getetag>([^<]+)</i);
+            const getlastmodifiedMatch = block.match(/<(?:[\w.-]+:)?getlastmodified>([^<]+)</i);
+            const getcontentlengthMatch = block.match(/<(?:[\w.-]+:)?getcontentlength>([^<]+)</i);
+            const resourcetypeMatch = block.match(/<(?:[\w.-]+:)?resourcetype>([\s\S]*?)<\/(?:[\w.-]+:)?resourcetype>/i);
 
             if (!href) continue;
 
@@ -411,7 +512,7 @@ export class WebDavProvider implements ICloudProvider {
                 // Simple parser for server path
                 const match = this.server.match(new RegExp('^https?://[^/]+(/.*)?$'));
                 if (match && match[1]) {
-                    serverPath = match[1];
+                    serverPath = decodeURI(match[1]);
                 }
                 if (serverPath.endsWith('/')) serverPath = serverPath.slice(0, -1);
             } catch {

@@ -1,12 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView, Alert } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
 import { useTranslation } from 'react-i18next';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
+import { parseWebDavFolder, webDavOrigin } from '../utils/webDavPaths';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { WebDavProvider } from '../services/WebDavProvider';
+import { readWebDavPassword, saveWebDavConnection } from '../services/webDavCredentials';
 import { cloudService } from '../services/CloudService';
 import { syncService } from '../services/SyncService';
 import {
@@ -25,12 +26,14 @@ interface FormError {
 
 export const CloudRepoConfigScreen = () => {
     const { t } = useTranslation();
-    const { webDavConfig, setWebDavConfig, setCloudProvider, cloudProvider } = useSettingsStore();
+    const { webDavConfig, cloudProvider } = useSettingsStore();
     const { toast, showToast } = useSettingsToast();
 
     const [server, setServer] = useState(webDavConfig.server);
     const [username, setUsername] = useState(webDavConfig.username);
     const [password, setPassword] = useState('');
+    const [flashNoteFolder, setFlashNoteFolder] = useState(webDavConfig.flashNoteFolder ?? '');
+    const [recordingFolder, setRecordingFolder] = useState(webDavConfig.recordingFolder ?? '');
     const [saving, setSaving] = useState(false);
     const [formError, setFormError] = useState<FormError | null>(null);
 
@@ -39,7 +42,7 @@ export const CloudRepoConfigScreen = () => {
     useEffect(() => {
         const loadCredentials = async () => {
             try {
-                const storedPassword = await SecureStore.getItemAsync('WEBDAV_PASSWORD');
+                const storedPassword = await readWebDavPassword();
                 if (storedPassword) {
                     setPassword(storedPassword);
                 }
@@ -50,10 +53,8 @@ export const CloudRepoConfigScreen = () => {
         loadCredentials();
     }, []);
 
-    const performSave = async () => {
-        await SecureStore.setItemAsync('WEBDAV_PASSWORD', password);
-        setWebDavConfig({ server, username });
-        setCloudProvider('webdav');
+    const performSave = async (folders: { flashNoteFolder: string; recordingFolder: string }) => {
+        await saveWebDavConnection({ server, username, ...folders }, password);
         await cloudService.initProvider();
         showToast(t('settings.cloudSaveSuccess', '已验证连接并保存，云端同步正常'));
     };
@@ -66,6 +67,14 @@ export const CloudRepoConfigScreen = () => {
                 setFormError({ message: t('settings.error.notEmpty') });
                 return;
             }
+
+            const flashFolder = parseWebDavFolder(flashNoteFolder);
+            const audioFolder = parseWebDavFolder(recordingFolder);
+            if (flashFolder === undefined || audioFolder === undefined || (audioFolder && !webDavOrigin(server))) {
+                setFormError({ message: t('settings.error.validation') });
+                return;
+            }
+            const folders = { flashNoteFolder: flashFolder, recordingFolder: audioFolder };
 
             // 验证 WebDAV 连接
             const testProvider = new WebDavProvider({ server, username, password });
@@ -87,7 +96,7 @@ export const CloudRepoConfigScreen = () => {
                             setSaving(true);
                             try {
                                 await syncService.clearCache({ includeUnsynced: true });
-                                await performSave();
+                                await performSave(folders);
                             } catch (e) {
                                 console.error('Failed during destructive save:', e);
                                 setFormError({ message: t('settings.switchFailed', '切换云服务失败') });
@@ -100,7 +109,7 @@ export const CloudRepoConfigScreen = () => {
                 return;
             }
 
-            await performSave();
+            await performSave(folders);
         } catch (error: unknown) {
             console.error('Failed to save settings:', error);
             const err = error as { message?: string; code?: string };
@@ -165,6 +174,16 @@ export const CloudRepoConfigScreen = () => {
                             onChangeText={setPassword}
                             placeholder="App Password"
                             secure
+                        />
+                        <SettingsFieldInput
+                            label={t('settings.cloudProvider.webdav.flashNoteFolder')}
+                            value={flashNoteFolder}
+                            onChangeText={setFlashNoteFolder}
+                        />
+                        <SettingsFieldInput
+                            label={t('settings.cloudProvider.webdav.recordingFolder')}
+                            value={recordingFolder}
+                            onChangeText={setRecordingFolder}
                         />
                         {formError ? (
                             <View style={styles.errorBox}>

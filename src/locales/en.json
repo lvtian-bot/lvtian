@@ -373,6 +373,8 @@
         "serverAddress": "Server Address",
         "username": "Username",
         "password": "Password",
+        "flashNoteFolder": "Flash notes folder",
+        "recordingFolder": "Recordings folder",
         "helpText": "WebDAV lets you sync your flash notes to any cloud storage supporting this protocol, such as Nutstore, Nextcloud, etc."
       }
     },
