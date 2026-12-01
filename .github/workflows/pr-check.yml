@@ -13,6 +13,10 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
       - name: Set isolated emulator paths
         run: |
           echo "ANDROID_HOME=$RUNNER_TEMP/lvtian-sdk" >> "$GITHUB_ENV"
@@ -34,12 +38,27 @@ jobs:
           "$RUNNER_TEMP/lvtian-python/bin/pip" install grpcio==1.76.0 grpcio-tools==1.76.0
           mkdir -p "$RUNNER_TEMP/lvtian-grpc"
           "$RUNNER_TEMP/lvtian-python/bin/python" -m grpc_tools.protoc -I"$ANDROID_HOME/emulator/lib" --python_out="$RUNNER_TEMP/lvtian-grpc" --grpc_python_out="$RUNNER_TEMP/lvtian-grpc" "$ANDROID_HOME/emulator/lib/emulator_controller.proto"
+      - name: Build the exact PR candidate bundle without publishing
+        shell: bash
+        run: |
+          candidate=8cffab2a8d3c9c2d63baa1b809e2e9c6cf746ba7
+          git fetch --no-tags origin "$candidate"
+          git show "$candidate:src/services/meetingRecorder.ts" > src/services/meetingRecorder.ts
+          npm ci
+          CI=1 EXPO_OFFLINE=1 EXPO_NO_TELEMETRY=1 npx expo export --platform android --output-dir "$RUNNER_TEMP/lvtian-candidate"
+          bundle="$(find "$RUNNER_TEMP/lvtian-candidate/_expo/static/js/android" -type f -name '*.hbc' -print -quit)"
+          test -n "$bundle"
+          sha256sum "$bundle"
+          printf 'LVTIAN_CANDIDATE_BUNDLE=%s\n' "$bundle" >> "$GITHUB_ENV"
       - name: Launch emulator and verify the public v0.3.9 APK
         shell: bash
         run: |
+          export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
           pulseaudio --start --exit-idle-time=-1
           pactl load-module module-null-sink sink_name=lvtian
           pactl set-default-sink lvtian
+          export PULSE_SERVER="$(pactl info | sed -n 's/^Server String: //p')"
+          printf 'PULSE_SERVER=%s\n' "$PULSE_SERVER" >> "$GITHUB_ENV"
           "$ANDROID_HOME/emulator/emulator" -avd lvtian36 -accel on -no-window -no-boot-anim -gpu swiftshader -feature -Vulkan -no-snapshot -no-metrics -grpc 18554 -grpc-use-token > "$RUNNER_TEMP/lvtian-emulator.log" 2>&1 &
           curl --fail --silent --show-error --location 'https://github.com/lvtian-bot/lvtian/releases/download/v0.3.9/Lvtian-0.3.9.apk' --output "$RUNNER_TEMP/Lvtian-0.3.9.apk"
           echo "43678f9e7d42b624eb2eb672e5ca83f3d19b22ba4a99c5d727edf0b09777d4ab  $RUNNER_TEMP/Lvtian-0.3.9.apk" | sha256sum --check

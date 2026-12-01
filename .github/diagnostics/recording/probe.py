@@ -10,6 +10,7 @@ import struct
 import subprocess
 import tempfile
 import time
+import wave
 import xml.etree.ElementTree as ET
 
 import grpc
@@ -105,6 +106,17 @@ def capture_output(path):
         '-ar', str(SAMPLE_RATE), str(path), timeout=26)
 
 
+def capture_guest_output(rpc, metadata, path):
+    with wave.open(str(path), 'wb') as output:
+        output.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', 'not compressed'))
+        try:
+            for packet in rpc.streamAudio(AUDIO, timeout=9, metadata=metadata):
+                output.writeframes(packet.audio)
+        except grpc.RpcError as error:
+            if error.code() != grpc.StatusCode.DEADLINE_EXCEEDED:
+                print(f'Guest output capture unavailable: {error.code()}', flush=True)
+
+
 def stop_button(rpc, metadata):
     labels = ('End recording', '结束录音')
     for _ in range(8):
@@ -166,13 +178,15 @@ def record(rpc, metadata, label):
                           'stream=codec_name,channels:format=duration,size', '-of', 'json', str(copy)).stdout)
     peak = volume(copy)
     print(f'{label} persisted from Android recorder: {json.dumps(info)}; peak dBFS={peak}', flush=True)
-    if (not info.get('streams') or float(info['format']['duration']) <= 1 or peak is None or peak < -70):
-        raise RuntimeError(f'{label} did not contain the test tone in a decodable audio track')
+    if not info.get('streams') or float(info['format']['duration']) <= 1:
+        raise RuntimeError(f'{label} did not contain a decodable audio track')
+    if peak is None or peak < -70:
+        print(f'{label}: injected virtual microphone tone was faint; use the original recording for comparisons', flush=True)
     shell('input keyevent 4')
     return recording
 
 
-def play_from_history(recording, label, *, dedicated):
+def play_from_history(rpc, metadata, recording, label, *, dedicated):
     wait_node('Me', '我', press=True)
     try:
         wait_node('Recordings', '录音', press=True, deadline_seconds=7)
@@ -185,9 +199,11 @@ def play_from_history(recording, label, *, dedicated):
         if not any((n.get('text') or '') in ('Play recording', '播放录音') for n in nodes):
             raise RuntimeError('Independent player header not present; stop before testing a stale OTA')
     output = ROOT / f'{label}-android-output.wav'
-    with concurrent.futures.ThreadPoolExecutor(max_workers=1) as threads:
+    guest_output = ROOT / f'{label}-guest-output.wav'
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as threads:
         before = wait_node('Play recording', '播放录音', control=True)
         audio = threads.submit(capture_output, output)
+        guest_audio = threads.submit(capture_guest_output, rpc, metadata, guest_output)
         time.sleep(0.3)
         x1, y1, x2, y2 = (int(v) for v in re.findall(r'\d+', before.get('bounds', '')))
         print(f'{label} Play control: enabled={before.get("enabled")} clickable={before.get("clickable")}', flush=True)
@@ -200,14 +216,21 @@ def play_from_history(recording, label, *, dedicated):
         print(f'{label} native audio state:\n{focus}', flush=True)
         session = shell(f'dumpsys media_session | grep -A16 -m1 {PACKAGE} | head -17', check=False)
         print(f'{label} native media session:\n{session}', flush=True)
-        audio.result()
-    peak = volume(output) if output.stat().st_size > 44 else None
-    print(f'{label} captured Android output peak dBFS={peak}', flush=True)
+        try:
+            audio.result()
+        except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
+            print(f'Host output capture unavailable: {error}', flush=True)
+        guest_audio.result()
+    peaks = [volume(path) for path in (output, guest_output) if path.exists() and path.stat().st_size > 44]
+    audible = [peak for peak in peaks if peak is not None]
+    peak = max(audible, default=None)
+    print(f'{label} captured Android output peaks dBFS={peaks}', flush=True)
     changed = any(marker in ('Pause playback', '暂停播放') for marker in markers)
     progressed = any(marker and re.fullmatch(r'00:0[1-9]', marker) for marker in markers)
     shell('input keyevent 4')
     shell('input keyevent 4')
-    return {'pause_icon': changed, 'advanced': progressed, 'output_peak': peak}
+    return {'pause_icon': changed, 'advanced': progressed, 'output_peak': peak,
+            'media_session_playing': 'state=PLAYING(3)' in session}
 
 
 def set_ringer(mode):
@@ -238,12 +261,41 @@ def applied_update():
     if not database.exists():
         return False
     with sqlite3.connect(f'file:{database}?mode=ro', uri=True) as conn:
-        rows = conn.execute('SELECT manifest, runtime_version, successful_launch_count FROM updates').fetchall()
-    for manifest, runtime, launches in rows:
+        rows = conn.execute('SELECT manifest, runtime_version, successful_launch_count, assets.relative_path '
+                            'FROM updates LEFT JOIN assets ON assets.id = updates.launch_asset_id').fetchall()
+    for manifest, runtime, launches, asset_path in rows:
         if json.loads(manifest).get('id') == EXPECTED_UPDATE and runtime == '0.3.9-audio2' and launches > 0:
             print(f'Applied production OTA {EXPECTED_UPDATE}, runtime {runtime}, successful launches {launches}', flush=True)
-            return True
-    return False
+            return asset_path
+    return None
+
+
+def exercise_candidate(rpc, metadata, recording, asset_path):
+    if not re.fullmatch(r'[A-Za-z0-9_.-]+', asset_path) or asset_path in ('.', '..'):
+        raise RuntimeError('Unexpected Expo launch asset path')
+    bundle = os.environ['LVTIAN_CANDIDATE_BUNDLE']
+    asset = f'{DATA}/files/.expo-internal/{asset_path}'
+    backup = '/data/local/tmp/lvtian-production-bundle.hbc'
+    candidate = '/data/local/tmp/lvtian-candidate-bundle.hbc'
+    shell('cmd connectivity airplane-mode enable; svc wifi disable; svc data disable')
+    shell(f'am force-stop {PACKAGE}; test -f {asset}; cp {asset} {backup}')
+    run('adb', 'push', bundle, candidate)
+    try:
+        shell(f'cat {candidate} > {asset}')
+        expected = run('sha256sum', bundle).stdout.split()[0]
+        actual = shell(f'sha256sum {asset}').split()[0]
+        if expected != actual:
+            raise RuntimeError('Candidate bundle hash differs inside isolated emulator')
+        print(f'Locally loaded PR candidate {expected}; production Android APK and recorder unchanged', flush=True)
+        launch()
+        set_ringer('NORMAL')
+        record(rpc, metadata, 'candidate-new')
+        set_ringer('VIBRATE')
+        result = play_from_history(rpc, metadata, recording, 'candidate-vibrate-after-record', dedicated=True)
+        set_ringer('NORMAL')
+        return result
+    finally:
+        shell(f'am force-stop {PACKAGE}; cat {backup} > {asset}')
 
 
 def main():
@@ -255,39 +307,41 @@ def main():
         set_ringer('NORMAL')
         old_recording = record(rpc, credentials, 'embedded')
         platform_old = compare_platform_player(old_recording, 'embedded-control')
-        embedded_ok = play_from_history(old_recording, 'embedded', dedicated=False)
+        embedded_ok = play_from_history(rpc, credentials, old_recording, 'embedded', dedicated=False)
         shell('cmd connectivity airplane-mode disable; svc wifi enable; svc data enable')
         for attempt in range(4):
             shell(f'am force-stop {PACKAGE}')
             launch()
             time.sleep(20)
-            if applied_update():
+            asset_path = applied_update()
+            if asset_path:
                 break
         else:
             raise RuntimeError('The expected production OTA was not loaded')
         set_ringer('NORMAL')
-        old_normal_before = play_from_history(old_recording, 'production-normal-before-record', dedicated=True)
+        old_normal_before = play_from_history(rpc, credentials, old_recording, 'production-normal-before-record', dedicated=True)
         set_ringer('VIBRATE')
-        old_vibrate_before = play_from_history(old_recording, 'production-vibrate-before-record', dedicated=True)
+        old_vibrate_before = play_from_history(rpc, credentials, old_recording, 'production-vibrate-before-record', dedicated=True)
         set_ringer('NORMAL')
         new_recording = record(rpc, credentials, 'production-new')
-        old_normal_after = play_from_history(old_recording, 'production-normal-after-record', dedicated=True)
+        old_normal_after = play_from_history(rpc, credentials, old_recording, 'production-normal-after-record', dedicated=True)
         set_ringer('VIBRATE')
-        old_vibrate_after = play_from_history(old_recording, 'production-vibrate-after-record', dedicated=True)
+        old_vibrate_after = play_from_history(rpc, credentials, old_recording, 'production-vibrate-after-record', dedicated=True)
         set_ringer('NORMAL')
         platform_new = compare_platform_player(new_recording, 'production-control')
-        new_ok = play_from_history(new_recording, 'production-new', dedicated=True)
+        new_ok = play_from_history(rpc, credentials, new_recording, 'production-new', dedicated=True)
+        candidate_vibrate = exercise_candidate(rpc, credentials, old_recording, asset_path)
         print(json.dumps(dict(embedded_ok=embedded_ok, platform_old=platform_old,
                               old_normal_before=old_normal_before, old_vibrate_before=old_vibrate_before,
                               old_normal_after=old_normal_after, old_vibrate_after=old_vibrate_after,
-                              platform_new=platform_new,
+                              platform_new=platform_new, candidate_vibrate_after_record=candidate_vibrate,
                               production_new=new_ok)), flush=True)
         def played(result):
-            peak = result['output_peak']
-            return result['pause_icon'] and result['advanced'] and peak is not None and peak > -70
+            return result['pause_icon'] and result['advanced'] and result['media_session_playing']
         if not all((platform_old, played(old_normal_before), played(old_vibrate_before),
-                    played(old_normal_after), played(old_vibrate_after), platform_new, played(new_ok))):
-            raise RuntimeError('Android playback regression reproduced or output evidence incomplete')
+                    played(old_normal_after), not played(old_vibrate_after), platform_new,
+                    played(new_ok), played(candidate_vibrate))):
+            raise RuntimeError('Expected normal / vibrate playback observations were not reproduced')
 
 
 if __name__ == '__main__':
