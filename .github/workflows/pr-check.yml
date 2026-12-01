@@ -18,8 +18,8 @@ jobs:
         run: |
           test -c /dev/kvm
           sudo chown "$(id -u):$(id -g)" /dev/kvm
+          sdkmanager 'emulator' 'system-images;android-36;google_apis;x86_64' 'platforms;android-36' 'build-tools;36.0.0'
           "$ANDROID_HOME/emulator/emulator" -accel-check
-          sdkmanager 'system-images;android-36;google_apis;x86_64' 'platforms;android-36' 'build-tools;36.0.0'
           mkdir -p "$ANDROID_AVD_HOME"
           avdmanager create avd --name lvtian36 --package 'system-images;android-36;google_apis;x86_64' --device pixel_6 <<< no
           python3 -m venv "$RUNNER_TEMP/lvtian-python"
