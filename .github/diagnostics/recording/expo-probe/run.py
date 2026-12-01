@@ -66,6 +66,10 @@ for _ in range(3):
 else:
     raise AssertionError(f'Expo Go did not load the test app: {nodes()}')
 find('Start sample recording', click=True)
+try:
+    find('Allow', click=True, seconds=8)
+except AssertionError:
+    pass
 find('Recording', seconds=30)
 wait_result('recording')
 token = emulator_token()
