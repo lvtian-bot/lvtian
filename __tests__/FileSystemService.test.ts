@@ -21,6 +21,19 @@ jest.mock('expo-file-system', () => {
 const mockFile = jest.mocked(File);
 const mockDirectory = jest.mocked(Directory);
 
+describe('准备录音回放文件', () => {
+  it('区分文件缺失和空文件，并把非空文件的原始 URI 交给播放器', () => {
+    const uri = 'file:///documents/meeting-recordings/%E4%BC%9A%E8%AE%AE%20test.m4a';
+    mockFile.mockImplementationOnce(() => ({ exists: false }) as File);
+    expect(() => fsService.getRecordingPlaybackUri(uri)).toThrow('Recording file is missing');
+    mockFile.mockImplementationOnce(() => ({ exists: true, size: 0 }) as File);
+    expect(() => fsService.getRecordingPlaybackUri(uri)).toThrow('Recording file is empty');
+    mockFile.mockImplementationOnce(() => ({ exists: true, size: 40134, uri }) as File);
+    expect(fsService.getRecordingPlaybackUri(uri)).toBe(uri);
+    expect(mockFile).toHaveBeenLastCalledWith(uri);
+  });
+});
+
 describe('本地文件异步写入', () => {
   afterEach(() => jest.restoreAllMocks());
 
