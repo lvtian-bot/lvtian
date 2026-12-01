@@ -36,6 +36,10 @@ def shell(command, *, check=True, timeout=25):
 
 
 def ui():
+    live_tree = shell('CLASSPATH=/data/local/tmp/lvtian-native-sound-probe.dex '
+                      'app_process /system/bin NativeUiProbe', check=False)
+    if live_tree.startswith('['):
+        return json.loads(live_tree)
     shell(f'rm -f {UI_XML}; uiautomator dump {UI_XML}', check=False)
     xml = shell(f'cat {UI_XML}', check=False)
     try:
@@ -157,11 +161,14 @@ def play_from_history(recording, label, *, dedicated):
         x1, y1, x2, y2 = (int(v) for v in re.findall(r'\d+', before.get('bounds', '')))
         print(f'{label} Play control: enabled={before.get("enabled")} clickable={before.get("clickable")}', flush=True)
         shell(f'input tap {(x1 + x2) // 2} {(y1 + y2) // 2}')
+        time.sleep(2.0)
         view = ui()
         markers = [n.get('text') or n.get('content-desc') for n in view]
         print(f'{label} UI during playback: {list(filter(None, markers))}', flush=True)
         focus = shell(f'dumpsys audio | grep -Ei "{PACKAGE}|focus stack" | tail -22', check=False)
         print(f'{label} native audio state:\n{focus}', flush=True)
+        session = shell(f'dumpsys media_session | grep -A16 -m1 {PACKAGE} | head -17', check=False)
+        print(f'{label} native media session:\n{session}', flush=True)
         audio.result()
     peak = volume(output) if output.stat().st_size > 44 else None
     print(f'{label} captured Android output peak dBFS={peak}', flush=True)
@@ -169,7 +176,13 @@ def play_from_history(recording, label, *, dedicated):
     progressed = any(marker and re.fullmatch(r'00:0[1-9]', marker) for marker in markers)
     shell('input keyevent 4')
     shell('input keyevent 4')
-    return changed and progressed and peak is not None and peak > -70
+    return {'pause_icon': changed, 'advanced': progressed, 'output_peak': peak}
+
+
+def set_ringer(mode):
+    shell(f'cmd audio set-ringer-mode {mode}')
+    actual = shell('dumpsys audio | grep -i "Ringer mode" | head -6', check=False)
+    print(f'Ringer requested {mode}: {actual}', flush=True)
 
 
 def compare_platform_player(recording, label):
@@ -208,6 +221,7 @@ def main():
     with grpc.insecure_channel('127.0.0.1:18554') as channel:
         rpc = service.EmulatorControllerStub(channel)
         launch()
+        set_ringer('NORMAL')
         old_recording = record(rpc, credentials, 'embedded')
         platform_old = compare_platform_player(old_recording, 'embedded-control')
         embedded_ok = play_from_history(old_recording, 'embedded', dedicated=False)
@@ -220,14 +234,28 @@ def main():
                 break
         else:
             raise RuntimeError('The expected production OTA was not loaded')
-        old_ok = play_from_history(old_recording, 'production-existing', dedicated=True)
+        set_ringer('NORMAL')
+        old_normal_before = play_from_history(old_recording, 'production-normal-before-record', dedicated=True)
+        set_ringer('VIBRATE')
+        old_vibrate_before = play_from_history(old_recording, 'production-vibrate-before-record', dedicated=True)
+        set_ringer('NORMAL')
         new_recording = record(rpc, credentials, 'production-new')
+        old_normal_after = play_from_history(old_recording, 'production-normal-after-record', dedicated=True)
+        set_ringer('VIBRATE')
+        old_vibrate_after = play_from_history(old_recording, 'production-vibrate-after-record', dedicated=True)
+        set_ringer('NORMAL')
         platform_new = compare_platform_player(new_recording, 'production-control')
         new_ok = play_from_history(new_recording, 'production-new', dedicated=True)
         print(json.dumps(dict(embedded_ok=embedded_ok, platform_old=platform_old,
-                              production_existing=old_ok, platform_new=platform_new,
+                              old_normal_before=old_normal_before, old_vibrate_before=old_vibrate_before,
+                              old_normal_after=old_normal_after, old_vibrate_after=old_vibrate_after,
+                              platform_new=platform_new,
                               production_new=new_ok)), flush=True)
-        if not all((platform_old, old_ok, platform_new, new_ok)):
+        def played(result):
+            peak = result['output_peak']
+            return result['pause_icon'] and result['advanced'] and peak is not None and peak > -70
+        if not all((platform_old, played(old_normal_before), played(old_vibrate_before),
+                    played(old_normal_after), played(old_vibrate_after), platform_new, played(new_ok))):
             raise RuntimeError('Android playback regression reproduced or output evidence incomplete')
 
 

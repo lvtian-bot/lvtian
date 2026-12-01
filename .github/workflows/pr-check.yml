@@ -80,9 +80,9 @@ jobs:
           adb logcat -b all -c || true
           mkdir -p "$RUNNER_TEMP/lvtian-java" "$RUNNER_TEMP/lvtian-dex"
           android_jar="$ANDROID_HOME/platforms/android-36/android.jar"
-          javac --release 8 -cp "$android_jar" -d "$RUNNER_TEMP/lvtian-java" .github/diagnostics/recording/NativeSoundProbe.java
+          javac --release 8 -cp "$android_jar" -d "$RUNNER_TEMP/lvtian-java" .github/diagnostics/recording/NativeSoundProbe.java .github/diagnostics/recording/NativeUiProbe.java
           d8_path="$(find "$ANDROID_HOME/build-tools" -type f -name d8 -print -quit)"
-          "$d8_path" --lib "$android_jar" --output "$RUNNER_TEMP/lvtian-dex" "$RUNNER_TEMP/lvtian-java"/NativeSoundProbe*.class
+          "$d8_path" --lib "$android_jar" --output "$RUNNER_TEMP/lvtian-dex" "$RUNNER_TEMP/lvtian-java"/Native*Probe*.class
           adb push "$RUNNER_TEMP/lvtian-dex/classes.dex" /data/local/tmp/lvtian-native-sound-probe.dex
       - name: Compare embedded and production OTA recording and playback
         shell: bash
