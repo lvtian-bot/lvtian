@@ -125,18 +125,20 @@ def inject_tone(rpc, metadata):
     rpc.injectAudio(packets(), timeout=30, metadata=metadata)
 
 
-def recording_end(rpc, metadata):
+def recording_end():
     for _ in range(7):
         for node in live_nodes(timeout=3):
             if node.get('content-desc') in ('End recording', '结束录音'):
                 return node
         # The waveform can keep UiAutomation busy. The broad red End button remains visible.
-        frame = rpc.getScreenshot(emulator.ImageFormat(format=emulator.ImageFormat.RGB888),
-                                  timeout=8, metadata=metadata)
-        for y in range(frame.height // 2, frame.height - 20, 6):
-            red = [x for x in range(18, frame.width // 2)
-                   if frame.image[(y * frame.width + x) * 3:(y * frame.width + x) * 3 + 3] == b'\xd3\x2f\x2f']
-            if len(red) > frame.width // 4:
+        png = subprocess.check_output(('adb', 'exec-out', 'screencap', '-p'), timeout=8)
+        width, height = struct.unpack_from('>II', png, 16)
+        pixels = subprocess.run(('ffmpeg', '-v', 'error', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt',
+                                 'rgb24', 'pipe:1'), input=png, capture_output=True, check=True, timeout=8).stdout
+        for y in range(height // 2, height - 20, 6):
+            red = [x for x in range(18, width // 2)
+                   if pixels[(y * width + x) * 3:(y * width + x) * 3 + 3] == b'\xd3\x2f\x2f']
+            if len(red) > width // 4:
                 return {'bounds': f'[{red[0]},{y}][{red[-1]},{y + 16}]'}
         time.sleep(0.5)
     raise AssertionError('Could not find the visible End recording button')
@@ -146,14 +148,14 @@ def record(rpc, metadata, fail_copy=False):
     find('Flash', '闪念', click=True)
     find('Start recording', '开始录音', click=True)
     try:
-        end = recording_end(rpc, metadata)
+        end = recording_end()
     except AssertionError:
         # A cold emulator can hit Expo Audio's foreground-service binding timeout.
         find('Could not start recording. Check whether another app is using the microphone.',
              '无法开始录音。请检查麦克风是否被其他应用占用。', seconds=3)
         print('First recording start failed. Retrying from the recording page.', flush=True)
         find('Start recording', '开始录音', click=True)
-        end = recording_end(rpc, metadata)
+        end = recording_end()
     inject_tone(rpc, metadata)
     if fail_copy:
         # MediaRecorder still has its output descriptor. The later copy must reopen the file.
@@ -243,7 +245,14 @@ def export_original():
     except AssertionError:
         find('Show roots', 'Open navigation drawer', '显示根目录', click=True)
         model = shell('getprop ro.product.model')
-        find(model, 'Internal storage', '内部存储空间', click=True)
+        try:
+            find(model, 'Internal storage', '内部存储空间', click=True, seconds=3)
+        except AssertionError:
+            shell('input keyevent 4')
+            find('More options', '更多选项', click=True)
+            find('Show internal storage', '显示内部存储空间', click=True)
+            find('Show roots', 'Open navigation drawer', '显示根目录', click=True)
+            find(model, 'Internal storage', '内部存储空间', click=True)
         find('Documents', '文档', click=True)
     find(PurePosixPath(EXPORT).name, click=True)
     find('Use this folder', '使用此文件夹', 'Allow access to "Lvtian-export-test"', click=True)

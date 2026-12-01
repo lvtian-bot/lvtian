@@ -40,7 +40,7 @@ public final class NativeUiProbe {
         entry.put("class", node.getClassName() == null ? "" : node.getClassName().toString());
         entry.put("clickable", node.isClickable());
         entry.put("enabled", node.isEnabled());
-        nodes.put(entry);
+        if (node.isVisibleToUser() && !bounds.isEmpty()) nodes.put(entry);
         for (int index = 0; index < node.getChildCount(); index++) {
             AccessibilityNodeInfo child = node.getChild(index);
             if (child != null) collect(nodes, child);

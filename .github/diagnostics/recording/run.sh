@@ -28,6 +28,7 @@ install_archive "$repository/platform-36_r02.zip" 2c1a80dd4d9f7d0e6dd336ec603d9b
 install_archive "$repository/build-tools_r36_linux.zip" b0b6376977657e8ad9b969bacf4093601da2c6fb "$sdk/build-tools"
 case "$api" in
     29) image=x86_64-29_r13.zip; digest=50c2953ab13f312ed797a961577ee74a911d087d ;;
+    31) image=x86_64-31_r14.zip; digest=9aedd3e85cad7a479146f6858f4a94840c2a3f29 ;;
     36) image=x86_64-36_r07.zip; digest=c6bf44bdcd885bb902b4ba752d111a073ad7a817 ;;
     *) printf 'Unsupported API %s\n' "$api" >&2; exit 2 ;;
 esac
@@ -92,6 +93,9 @@ timeout 60 adb wait-for-device
 test "$(adb shell id -u | tr -d '\r')" = 0
 adb shell wm size 540x960
 adb shell wm density 220
+for scale in window_animation_scale transition_animation_scale animator_duration_scale; do
+    adb shell settings put global "$scale" 0
+done
 adb shell cmd connectivity airplane-mode enable || true
 adb shell svc wifi disable
 adb shell svc data disable

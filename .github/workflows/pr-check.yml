@@ -139,7 +139,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 36]
+        api: [29, 31, 36]
     steps:
       - uses: actions/checkout@v7
       - name: 核对复用 APK 的应用代码
@@ -168,3 +168,9 @@ jobs:
           tail -60 "$RUNNER_TEMP/lvtian-emulator.log" || true
           adb logcat -b crash -d | tail -100 || true
           adb logcat -b all -d | grep -Ei 'ReactNativeJS|ExpoAudio|ExoPlayer|MediaRecorder|AudioRecordingService|RecordingStorage|com\.lvtian|FATAL EXCEPTION' | tail -160 || true
+          adb exec-out screencap -p > "$RUNNER_TEMP/recording-screen.png" || true
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: lvtian-recording-screen-${{ matrix.api }}
+          path: ${{ runner.temp }}/recording-screen.png
