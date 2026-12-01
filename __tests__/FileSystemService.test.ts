@@ -13,6 +13,7 @@ jest.mock('expo-file-system', () => {
   MockDirectory.pickDirectoryAsync = jest.fn();
   return {
     Paths: { document: { uri: 'file:///documents' }, cache: { uri: 'file:///cache' } },
+    FileMode: { ReadOnly: 'r', WriteOnly: 'w' },
     Directory: MockDirectory,
     File: jest.fn(),
   };
@@ -31,6 +32,47 @@ describe('准备录音回放文件', () => {
     mockFile.mockImplementationOnce(() => ({ exists: true, size: 40134, uri }) as File);
     expect(fsService.getRecordingPlaybackUri(uri)).toBe(uri);
     expect(mockFile).toHaveBeenLastCalledWith(uri);
+  });
+});
+
+describe('导出录音到系统文件夹', () => {
+  const recording = { id: '1733020000000-0123456789abcdef', startedAt: 1733020000000, title: '会议', uri: 'content://media/external_primary/audio/media/42' };
+  const document = 'content://com.android.externalstorage.documents/document/primary%3ADocuments%2F会议.m4a';
+
+  function mockExport(writeBytes = jest.fn().mockResolvedValue(undefined)) {
+    const first = new Uint8Array([1, 2, 3]);
+    const second = new Uint8Array([4, 5]);
+    const source = {
+      readBytes: jest.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(second).mockResolvedValueOnce(new Uint8Array()),
+      close: jest.fn(),
+    };
+    const output = { writeBytes, close: jest.fn() };
+    const destination = { uri: document, name: '会议.m4a', open: jest.fn(() => output), exists: true, delete: jest.fn() };
+    mockFile.mockImplementationOnce(() => ({ open: jest.fn(() => source) }) as unknown as File);
+    jest.mocked(Directory.pickDirectoryAsync).mockResolvedValueOnce({
+      uri: 'content://com.android.externalstorage.documents/tree/primary%3ADocuments',
+      createFile: jest.fn(() => destination),
+    } as unknown as Directory);
+    return { first, second, source, output, destination };
+  }
+
+  it('直接写入系统创建的导出文件并保留原始字节', async () => {
+    const { first, second, source, output, destination } = mockExport();
+    await expect(fsService.exportRecording(recording)).resolves.toEqual({ status: 'saved', uri: document, fileName: '会议.m4a' });
+    expect(output.writeBytes.mock.calls).toEqual([[first], [second]]);
+    expect(output.close).toHaveBeenCalledTimes(1);
+    expect(source.close).toHaveBeenCalledTimes(1);
+    expect(destination.delete).not.toHaveBeenCalled();
+    expect(mockFile).toHaveBeenLastCalledWith(recording.uri);
+  });
+
+  it('写入失败时关闭文件，只清理导出目标', async () => {
+    const error = new Error('Folder no longer writable');
+    const { source, output, destination } = mockExport(jest.fn().mockRejectedValueOnce(error));
+    await expect(fsService.exportRecording(recording)).rejects.toBe(error);
+    expect(output.close).toHaveBeenCalledTimes(1);
+    expect(source.close).toHaveBeenCalledTimes(1);
+    expect(destination.delete).toHaveBeenCalledTimes(1);
   });
 });
 

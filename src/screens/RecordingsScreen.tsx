@@ -1,6 +1,6 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { FlatList, StyleSheet, Text, View } from 'react-native';
-import { useFocusEffect } from '@react-navigation/native';
+import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -14,24 +14,32 @@ import { theme } from '../utils/theme';
 export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStackParamList, 'Recordings'>) {
     const { t, i18n } = useTranslation();
     const { bottom } = useSafeAreaInsets();
+    const isFocused = useIsFocused();
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
     const [recordings, setRecordings] = useState<LocalRecording[]>([]);
     const [listError, setListError] = useState(false);
-    const reload = useCallback(() => {
+    const request = useRef(0);
+    const reload = useCallback(async () => {
+        const current = ++request.current;
         try {
-            setRecordings(fsService.listRecordings());
+            const list = await fsService.listRecordings();
+            if (request.current !== current) return;
+            setRecordings(list);
             setListError(false);
         } catch (error) {
             console.warn('[recordings history]', error);
-            setListError(true);
+            if (request.current === current) setListError(true);
         }
     }, []);
 
-    useFocusEffect(reload);
+    useFocusEffect(useCallback(() => {
+        reload();
+        return () => { request.current += 1; };
+    }, [reload]));
 
     useEffect(() => {
-        if (lastSaved) reload();
-    }, [lastSaved, reload]);
+        if (lastSaved && isFocused) reload();
+    }, [lastSaved, isFocused, reload]);
 
     const resolvedLanguage = i18n.resolvedLanguage ?? i18n.language;
     const dateText = (recording: LocalRecording) => new Date(recording.startedAt).toLocaleString(

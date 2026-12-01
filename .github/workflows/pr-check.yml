@@ -16,6 +16,15 @@ on:
       - "**.md"
       - "docs/**"
   workflow_dispatch:
+    inputs:
+      recording_emulator:
+        description: 在 Android 模拟器上验收录音保存、回放和文件操作
+        type: boolean
+        default: false
+      recording_apk_run:
+        description: 复用应用代码相同的验收包运行 ID（0 表示重新编译）
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -71,8 +80,8 @@ jobs:
         run: npm test
 
   native-build:
-    name: Android 原生编译（手动触发，调试变体，零凭据）
-    if: github.event_name == 'workflow_dispatch'
+    name: Android 原生编译（手动触发，零凭据）
+    if: github.event_name == 'workflow_dispatch' && inputs.recording_apk_run == 0
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -95,9 +104,73 @@ jobs:
       - name: 安装依赖
         run: npm ci
       - name: 生成原生工程
+        env:
+          LVTIAN_ANDROID_EMULATOR_TEST: ${{ inputs.recording_emulator && '1' || '0' }}
         run: npx expo prebuild -p android --no-install
       - name: 适配 CI 内存（构建机内存有限，压缩 Gradle 与 Kotlin 守护进程占用）
         run: |
           printf '\norg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g\nkotlin.daemon.jvmargs=-Xmx1536m\norg.gradle.workers.max=2\n' >> android/gradle.properties
       - name: 编译 Android 调试变体（验证原生编译通过，产物仅作门禁）
+        if: ${{ !inputs.recording_emulator }}
         run: cd android && ./gradlew assembleDebug --no-daemon
+
+      - name: 编译带有离线 JS 的模拟器验收包
+        if: inputs.recording_emulator
+        run: |
+          cd android
+          ./gradlew assembleRelease --no-daemon
+          python3 ../.github/scripts/check-recording-apk.py app/build/outputs/apk/release/app-release.apk
+      - uses: actions/upload-artifact@v7
+        if: inputs.recording_emulator
+        with:
+          name: lvtian-recording-emulator-apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          if-no-files-found: error
+
+  recording-emulator:
+    name: Android ${{ matrix.api }} 录音验收
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.recording_emulator && (needs.native-build.result == 'success' || (needs.native-build.result == 'skipped' && inputs.recording_apk_run != 0)) }}
+    needs: native-build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 22
+    permissions:
+      contents: read
+      actions: read
+    strategy:
+      fail-fast: false
+      matrix:
+        api: [29, 31, 36]
+    steps:
+      - uses: actions/checkout@v7
+      - name: 核对复用 APK 的应用代码
+        if: inputs.recording_apk_run != 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_RUN: ${{ inputs.recording_apk_run }}
+        run: |
+          built=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APK_RUN" --jq .head_sha)
+          git fetch --no-tags origin "$built"
+          git diff --exit-code "$built" HEAD -- . ':(exclude).github/diagnostics/recording' ':(exclude).github/workflows/pr-check.yml'
+      - uses: actions/download-artifact@v8
+        with:
+          name: lvtian-recording-emulator-apk
+          run-id: ${{ inputs.recording_apk_run != 0 && inputs.recording_apk_run || github.run_id }}
+          github-token: ${{ inputs.recording_apk_run != 0 && github.token || '' }}
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: 在系统模拟器运行录音验收
+        run: bash .github/diagnostics/recording/run.sh '${{ matrix.api }}' app-release.apk
+      - name: 输出模拟器和应用日志
+        if: failure()
+        run: |
+          tail -60 "$RUNNER_TEMP/lvtian-emulator.log" || true
+          adb logcat -b crash -d | tail -100 || true
+          adb logcat -b all -d | grep -Ei 'ReactNativeJS|ExpoAudio|ExoPlayer|MediaRecorder|AudioRecordingService|RecordingStorage|com\.lvtian|FATAL EXCEPTION' | tail -160 || true
+          adb exec-out screencap -p > "$RUNNER_TEMP/recording-screen.png" || true
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: lvtian-recording-screen-${{ matrix.api }}
+          path: ${{ runner.temp }}/recording-screen.png
