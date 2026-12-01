@@ -194,7 +194,7 @@ module.exports = {
             }),
             versionCode: 27,
             // The public recording store requires a native bridge absent from audio2 APKs.
-            runtimeVersion: `${pkg.version}-audio3`,
+            runtimeVersion: pkg.version,
             enableProGuardInReleaseBuilds: true,
             adaptiveIcon: {
                 foregroundImage: "./assets/adaptive-icon.png",
@@ -225,7 +225,6 @@ module.exports = {
             "expo-font",
             "expo-asset",
             withAndroidMeetingRecording,
-            require("./plugins/withAndroidRecordingStorage"),
             "expo-image",
             "expo-secure-store",
             "expo-sharing",

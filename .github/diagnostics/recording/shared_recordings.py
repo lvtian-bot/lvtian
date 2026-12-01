@@ -21,7 +21,6 @@ PACKAGE = 'com.lvtian'
 DATA = f'/data/user/0/{PACKAGE}/files'
 PRIVATE = f'{DATA}/meeting-recordings'
 TEMP = f'{DATA}/Audio'
-INDEX = f'/data/user/0/{PACKAGE}/no_backup/lvtian-recordings.json'
 LEGACY_TITLE = 'Legacy recording E2E'
 RENAMED = 'Public recording E2E'
 EXPORT = '/sdcard/Documents/Lvtian-export-test'
@@ -273,9 +272,12 @@ def export_original():
 
 
 def main(api, apk, work, rpc, metadata):
-    relative = ('Recordings' if api >= 31 else 'Music') + '/Lvtian'
+    relative = 'Music/Lvtian'
     folder = f'/sdcard/{relative}'
     install(apk, api)
+    permissions = shell(f'dumpsys package {PACKAGE}')
+    assert not re.search(r'android\.permission\.(READ_MEDIA_AUDIO|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE): granted=true',
+                         permissions), permissions
     launch()
     legacy = work / f'{LEGACY_TITLE}.m4a'
     run('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=523.25:duration=10', '-c:a', 'aac', str(legacy))
@@ -333,8 +335,6 @@ def main(api, apk, work, rpc, metadata):
     assert not any(label(node) in ('Recording saved', '录音已保存') for node in nodes())
     staged = files(TEMP)
     assert len(staged) == 1 and 'Row:' not in public_rows(relative), staged
-    journal = json.loads(shell(f'cat {INDEX}'))
-    pending_uri = journal['recordings'][journal['pending']['id']]
     staged_digest = inspect_file(staged[0], work, 'staged')
 
     shell(f'am force-stop {PACKAGE}')
@@ -347,7 +347,7 @@ def main(api, apk, work, rpc, metadata):
     find('Recording saved', '录音已保存')
     recovered = files(folder)
     assert len(recovered) == 1 and not files(TEMP), recovered
-    assert assert_public(relative, PurePosixPath(recovered[0]).stem) == PurePosixPath(pending_uri).name
+    assert_public(relative, PurePosixPath(recovered[0]).stem)
     assert inspect_file(recovered[0], work, 'retried') == staged_digest
 
     run('adb', 'uninstall', PACKAGE)
@@ -359,12 +359,13 @@ def main(api, apk, work, rpc, metadata):
     find('No recordings yet', '暂无录音')
     assert files(folder) == recovered
 
-    # A stale journal with no usable source must not block the next recording.
-    lost_id = '1733020000000-0123456789abcdef'
-    lost = {'id': lost_id, 'title': 'Missing source E2E', 'sourceUri': f'file://{TEMP}/meeting-{lost_id}.m4a'}
-    journal = shlex.quote(json.dumps({'recordings': {}, 'pending': lost}))
-    shell(f'am force-stop {PACKAGE}; printf %s {journal} > {INDEX}; '
-          f'chown "$(stat -c %u:%g {DATA})" {INDEX}; restorecon {INDEX}')
+    # Lose the source of a failed save, then verify the next recording can still start.
+    shell('input keyevent 4')
+    record(rpc, metadata, fail_copy=True)
+    find('Retry saving', '重试保存')
+    lost = files(TEMP)
+    assert len(lost) == 1 and files(folder) == recovered, lost
+    shell(f'am force-stop {PACKAGE}; rm {shlex.quote(lost[0])}')
     launch()
     record(rpc, metadata)
     find('Recording saved', '录音已保存')
