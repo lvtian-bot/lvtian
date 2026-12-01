@@ -8,7 +8,6 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as ImagePicker from 'expo-image-picker';
 
 import { selectMeRowHeadline } from '../services/AccountUsageService';
-import { chatNotificationsAvailable } from '../services/chatNotifications';
 import { fsService } from '../services/FileSystemService';
 import { accountUsageIdentity, useAccountUsageStore } from '../store/useAccountUsageStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -238,18 +237,18 @@ export const MeScreen = () => {
                             icon="lightning-bolt-outline"
                             onPress={() => navigation.navigate('FlashNoteConfig')}
                         />
+                        {Platform.OS === 'android' && (
+                            <SettingsRow
+                                title={t('recordings.title')}
+                                icon="microphone-outline"
+                                onPress={() => navigation.navigate('Recordings')}
+                            />
+                        )}
                         <SettingsRow
                             title={t('settings.appSettings', 'App 设置')}
                             icon="tune"
                             onPress={() => navigation.navigate('AppSettings')}
                         />
-                        {chatNotificationsAvailable && (
-                            <SettingsRow
-                                title={t('chatNotifications.settings')}
-                                icon="bell-outline"
-                                onPress={() => navigation.navigate('NotificationSettings')}
-                            />
-                        )}
                         <SettingsRow
                             title={t('about.title', '关于')}
                             icon="information-outline"
@@ -258,19 +257,6 @@ export const MeScreen = () => {
                         />
                     </SettingsGroup>
                 </View>
-
-                {Platform.OS === 'android' && (
-                    <View style={styles.cardWrapper}>
-                        <SettingsGroup>
-                            <SettingsRow
-                                title={t('recordings.title')}
-                                icon="microphone-outline"
-                                onPress={() => navigation.navigate('Recordings')}
-                                last
-                            />
-                        </SettingsGroup>
-                    </View>
-                )}
             </ScrollView>
         </View>
     );

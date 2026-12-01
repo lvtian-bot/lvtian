@@ -29,6 +29,10 @@ jest.mock('expo-network', () => ({
     addNetworkStateListener: jest.fn(() => ({ remove: jest.fn() })),
 }));
 jest.mock('../src/screens/ChatScreen', () => ({ ChatScreen: () => null }));
+jest.mock('../src/services/chatNotifications', () => ({
+    ...jest.requireActual('../src/services/chatNotifications'),
+    chatNotificationsAvailable: true,
+}));
 
 // Only the native pager/stack hosts are unavailable in Jest. The material tab
 // navigator, focus effects, summary screen and service use their real code.
@@ -180,6 +184,22 @@ describe('从绿天底栏进入动态', () => {
         expect(mockFetch).toHaveBeenCalledWith('https://lvtian.example/api/account-usage', expect.objectContaining({ method: 'GET' }));
         await act(async () => { navigation.goBack(); });
         expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('从「我」打开 App 设置里的通知页，返回时回到 App 设置', async () => {
+        const row = (title: string) => renderer.root.findAllByType(SettingsRow).find(item => item.props.title === title);
+        await mount();
+        await tapTab('Me');
+        expect(row('通知')).toBeUndefined();
+        await act(async () => { row('App 设置')!.props.onPress(); });
+        expect(navigation.getCurrentRoute()?.name).toBe('AppSettings');
+        await act(async () => { row('通知')!.props.onPress(); });
+        expect(navigation.getCurrentRoute()?.name).toBe('NotificationSettings');
+        expect(row('消息通知')).toBeDefined();
+        expect(row('显示消息预览')).toBeDefined();
+        await act(async () => { navigation.goBack(); });
+        expect(navigation.getCurrentRoute()?.name).toBe('AppSettings');
+        expect(row('通知')).toBeDefined();
     });
 
     it('从底栏进入任务，左侧进度在切走取消请求时收起', async () => {
