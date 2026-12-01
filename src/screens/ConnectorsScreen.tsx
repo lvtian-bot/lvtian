@@ -2,13 +2,14 @@ import React from 'react';
 import { Alert, RefreshControl, ScrollView, StyleSheet, Text } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { SettingsGroup, SettingsRow, SettingsStatusCard } from '../components/settings';
-import { useGoogleCalendarConnector } from '../hooks/useGoogleCalendarConnector';
+import { useGoogleConnector } from '../hooks/useGoogleConnector';
+import { googleCalendarConnector } from '../services/GoogleConnectorService';
 import { auxFontSizes } from '../utils/fontSize';
 import { theme } from '../utils/theme';
 
 export function ConnectorsScreen() {
     const { t } = useTranslation();
-    const { availability, snapshot, busy, failure, refresh, connect, disconnect } = useGoogleCalendarConnector();
+    const { availability, snapshot, busy, failure, refresh, connect, disconnect } = useGoogleConnector(googleCalendarConnector);
     const status = snapshot?.status;
     const showConnect = status === 'disconnected' || status === 'connected' || status === 'needs_reauth' || status === 'authorizing';
     const verificationUnavailable = status === 'verification_unavailable';

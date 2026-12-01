@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetch } from 'expo/fetch';
-import { googleCalendarConnector } from './GoogleCalendarConnectorService';
+import { googleCalendarConnector, googleWorkspaceConnector } from './GoogleConnectorService';
 import { readOperationReports, resetOperationDiagnosticsState } from './operationDiagnostics';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
@@ -72,4 +72,23 @@ test('records timeout diagnostics when request exceeds 10s but ignores caller ab
     } finally {
         jest.useRealTimers();
     }
+});
+
+test('Workspace uses its own routes and sends only selected services for authorization', async () => {
+    const good = 'https://accounts.google.com/o/oauth2/v2/auth?state=test';
+    reply({ authorizationUrl: good });
+    await expect(googleWorkspaceConnector.connect(connection, signal(), ['gmail', 'tasks'])).resolves.toBe(good);
+    expect(mockFetch).toHaveBeenCalledWith('https://example.com/api/connectors/google-workspace/connect', expect.objectContaining({
+        method: 'POST',
+        headers: { Authorization: 'Bearer test-only', 'Content-Type': 'application/json' },
+        body: JSON.stringify({ products: ['gmail', 'tasks'] }),
+    }));
+
+    reply({ status: 'connected', account: 'workspace@example.com', products: ['tasks'] });
+    await expect(googleWorkspaceConnector.getStatus(connection, signal())).resolves.toEqual({
+        status: 'connected', account: 'workspace@example.com', products: ['tasks'],
+    });
+
+    reply({ status: 'connected', account: 'workspace@example.com', products: [] });
+    await expect(googleWorkspaceConnector.getStatus(connection, signal())).rejects.toThrow('invalid_status');
 });
