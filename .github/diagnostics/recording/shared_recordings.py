@@ -216,14 +216,16 @@ def history():
 def play(title):
     find(title, click=True)
     find('Play recording', '播放录音', click=True, field='content-desc')
-    time.sleep(3)
-    sessions = shell('dumpsys media_session')
-    candidates = re.findall(r'[^\n]*com\.lvtian[^\n]*\n(?:.*\n){0,16}', sessions)
-    for session in candidates:
-        progress = re.search(r'state=(?:PLAYING\(3\)|3), position=(\d+)', session)
-        if progress and int(progress[1]) > 0:
-            print(f'In-app playback advanced for {title} to {progress[1]} ms', flush=True)
-            return
+    deadline = time.monotonic() + 8
+    while time.monotonic() < deadline:
+        sessions = shell('dumpsys media_session')
+        candidates = re.findall(r'[^\n]*com\.lvtian[^\n]*\n(?:.*\n){0,16}', sessions)
+        for session in candidates:
+            progress = re.search(r'state=(?:PLAYING\(3\)|3), position=(\d+)', session)
+            if progress and int(progress[1]) > 0:
+                print(f'In-app playback advanced for {title} to {progress[1]} ms', flush=True)
+                return
+        time.sleep(0.5)
     raise AssertionError(f'Android playback did not advance for {title}: {candidates}')
 
 
