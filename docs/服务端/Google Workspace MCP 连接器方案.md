@@ -1,6 +1,6 @@
 # Google Workspace MCP 连接器方案
 
-**状态：App 和服务端已实现只读授权流程，待试点联调。** App 连接器页面统一使用 Google Workspace。[GOG 日历服务端接口](Google日历连接器.md) 保留给旧版 App 使用，两者使用独立的 OAuth 客户端、回调和凭据目录。四项 MCP 实际调用和主聊天接入待实施。
+**状态：App 和服务端已实现只读授权流程，待试点联调。** App 连接器页面统一使用 Google Workspace。四项 MCP 实际调用和主聊天接入待实施。
 
 ## 一、交付范围：四项同一版
 
@@ -13,13 +13,13 @@
 | Drive | 搜索、读取支持的文件内容；确认后在测试目录创建支持的文件 | 核对格式、大小、实际上传能力、文件权限及 `drive.file` 可见范围；不承诺完整网盘/备份替代。 |
 | Tasks | 查看清单和待办；确认后新增及完成待办 | 实查官方工具及 schema，重点核对清单归属、完成状态和日期；未给日期的任务不自动补截止日。 |
 
-这是同版验证范围，不保证官方 MCP 覆盖 GOG 的所有命令。若某项核心动作不被支持，标清结果和替代用户流程，提请确认是否调整这一版的交付条件，不静默降级或再走 GOG/REST。独立的企业微信同步、自动排程和日历浏览页不纳入本次。
+四项服务的交付范围以官方 MCP 实际支持的操作为准。若某项核心动作不被支持，标清结果和替代用户流程，提请确认是否调整这一版的交付条件。独立的企业微信同步、自动排程和日历浏览页不纳入本次。
 
 ## 二、政策与当前仓库
 
-- [Google AI 工具附录](https://workspace.google.com/terms/ai-tools/) 要求由 AI Agent、AI Harness 或模型驱动的 Workspace 数据访问使用 Google MCP；[官方公告](https://workspaceupdates.googleblog.com/2026/11/mcp-servers-cli-standardized-usage-tiers-now-available.html) 的执行节点是 **2027-02-01**。不能把 GOG/REST 包一层供 Agent 访问来规避。非 AI 驱动的独立确定性集成不因此自动迁移。已登录的 `gcloud` 是项目管理入口，不是 Workspace CLI，也不是用户授权。
+- [Google AI 工具附录](https://workspace.google.com/terms/ai-tools/) 要求由 AI Agent、AI Harness 或模型驱动的 Workspace 数据访问使用 Google MCP；[官方公告](https://workspaceupdates.googleblog.com/2026/11/mcp-servers-cli-standardized-usage-tiers-now-available.html) 的执行节点是 **2027-02-01**。非 AI 驱动的独立确定性集成不因此自动迁移。已登录的 `gcloud` 是项目管理入口，不是 Workspace CLI，也不是用户授权。
 - `gcloud` 只读核实 `lvtian-366f9`（显示名 `lvtian`）处于 ACTIVE，旧凭据关联项目编号 `971506484727` 对应 `simplejournal`。当时只查了日历，绿天项目未列出已启用的 Calendar API/MCP；其余服务和写权限待确认。使用绿天自己的 Cloud 项目，不改 SimpleJournal。
-- 官方授权沿用 [App 连接页](../../src/screens/ConnectorsScreen.tsx) 和服务端鉴权接口，使用 [Workspace 连接客户端](../../src/services/GoogleConnectorService.ts) 与 [Workspace HTTP 路由](../../server/src/googleWorkspaceHttp.ts)。旧版 [GOG 服务端实现](../../server/src/googleCalendarConnector.ts) 承接旧版 App 的授权和后台验证；[主聊天 ACP](../../server/src/acpEngineManager.ts) 当前新会话传空 MCP 配置，不能把现有连接状态当作四项工具已接入。
+- 官方授权沿用 [App 连接页](../../src/screens/ConnectorsScreen.tsx) 和服务端鉴权接口，使用 [Workspace 连接客户端](../../src/services/GoogleConnectorService.ts) 与 [Workspace HTTP 路由](../../server/src/googleWorkspaceHttp.ts)。[主聊天 ACP](../../server/src/acpEngineManager.ts) 当前新会话传空 MCP 配置，不能把现有连接状态当作四项工具已接入。
 - Google 已在 [官方工具目录](https://developers.google.com/workspace/guides/mcp-server-tools) 列出四项正式发布的服务及工具。以实际目标项目和试点账号成功调用为准，不以公告、`tools/list` 或 OAuth 回跳替代验收。
 
 ## 三、共用设计
@@ -51,4 +51,4 @@
 | 联调前置检查 | 同轮用受控账号发现四套官方工具并验证最小权限。记录四项的权限、官方能力及实测差异；从任何一个服务取得的握手结果只用于验证共用传输，不作为其他三项开工门槛。 |
 | 共用连接能力 | 手机能授权所选服务并看到各自状态；授权拒绝、错账号、回调重放、部分授权、服务端重启与刷新、重新授权、单项停用以及整体断开均经过测试。断开后不再调用；凭据和工具正文不进入日志、工作区、导出或未经允许的留存。 |
 | 四项产品验收 | 同一版在真实主聊天中完成上表场景；写入只用隔离测试数据，有确认、有结果读回。验证权限不足、限流和内容注入，单项故障不影响其他已连接项。任何核心场景失败列为交付缺口，不把日历通过视为四项通过。 |
-| 切换 | App 连接器页面的日历授权归入 Google Workspace。按四项验收结果切换 Agent 入口，独立 GOG 令牌不迁移、现有个人 GOG 授权不撤销；出问题关闭受影响的能力或回滚功能开关，不回退至 GOG/REST 为 Agent 访问。SimpleJournal、企业微信同步和定时任务不改。 |
+| 切换 | App 连接器页面的日历授权归入 Google Workspace。按四项验收结果切换 Agent 入口。出问题关闭受影响的能力或回滚功能开关。SimpleJournal、企业微信同步和定时任务不改。 |

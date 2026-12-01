@@ -1,12 +1,13 @@
 import type http from 'node:http';
-import { calendarCallbackLocale } from './googleCalendarLocale.js';
+import { oauthCallbackLocale } from './googleOAuthLocale.js';
+import { GOOGLE_WORKSPACE_CALLBACK } from './googleWorkspaceConfig.js';
 
 const LOOPBACK = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 const GOOGLE_RESPONSE_PARAMS = new Set(['state', 'code', 'scope', 'authuser', 'prompt', 'hd', 'iss', 'error', 'error_description', 'error_uri']);
 
 /** Only a loopback HTTPS ingress may assert the configured public origin. It must overwrite forwarded proto. */
 export async function handleGoogleOAuthCallback(req: http.IncomingMessage, res: http.ServerResponse,
-    callbackPath: string, connector: {
+    connector: {
         readonly redirectUri?: string;
         callback(state: string, code?: string): Promise<boolean>;
     }, draining: boolean): Promise<void> {
@@ -22,18 +23,18 @@ export async function handleGoogleOAuthCallback(req: http.IncomingMessage, res: 
             || req.headers.host !== expected.host) return end(404);
         if (req.method !== 'GET') { res.setHeader('Allow', 'GET'); return end(405); }
         const target = req.url ?? '';
-        if (target === callbackPath) {
+        if (target === GOOGLE_WORKSPACE_CALLBACK) {
             // The browser has left the Google callback URL; no code, account or result is rendered.
             res.setHeader('Content-Type', 'text/plain; charset=utf-8');
-            const { language, text } = calendarCallbackLocale(req.headers['accept-language']);
+            const { language, text } = oauthCallbackLocale(req.headers['accept-language']);
             res.setHeader('Content-Language', language);
             res.setHeader('Vary', 'Accept-Language');
             res.writeHead(200);
             res.end(text);
             return;
         }
-        if (!target.startsWith(`${callbackPath}?`) || target.length > 8_192 || target.includes('#')) return end(400);
-        const params = new URLSearchParams(target.slice(callbackPath.length + 1));
+        if (!target.startsWith(`${GOOGLE_WORKSPACE_CALLBACK}?`) || target.length > 8_192 || target.includes('#')) return end(400);
+        const params = new URLSearchParams(target.slice(GOOGLE_WORKSPACE_CALLBACK.length + 1));
         for (const key of params.keys()) {
             if (!GOOGLE_RESPONSE_PARAMS.has(key) || params.getAll(key).length !== 1) return end(400);
         }
