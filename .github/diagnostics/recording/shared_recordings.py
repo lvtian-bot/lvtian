@@ -114,7 +114,15 @@ def inject_tone(rpc, metadata):
 def record(rpc, metadata, fail_copy=False):
     find('Flash', '闪念', click=True)
     find('Start recording', '开始录音', click=True)
-    end = find('End recording', '结束录音', field='content-desc')
+    try:
+        end = find('End recording', '结束录音', field='content-desc', seconds=12)
+    except AssertionError:
+        # A cold emulator can hit Expo Audio's foreground-service binding timeout.
+        find('Could not start recording. Check whether another app is using the microphone.',
+             '无法开始录音。请检查麦克风是否被其他应用占用。', seconds=3)
+        print('First recording start failed. Retrying from the recording page.', flush=True)
+        find('Start recording', '开始录音', click=True)
+        end = find('End recording', '结束录音', field='content-desc')
     inject_tone(rpc, metadata)
     if fail_copy:
         # MediaRecorder still has its output descriptor. The later copy must reopen the file.
@@ -219,6 +227,7 @@ def main(api, apk, work, rpc, metadata):
     shell(f'chown -R "$(stat -c %u:%g {DATA})" {PRIVATE}; restorecon -RF {PRIVATE}')
     recording = files(PRIVATE)
     assert recording == [legacy_path], recording
+    time.sleep(15)
 
     if api >= 31:
         shell('cmd audio set-ringer-mode VIBRATE')
