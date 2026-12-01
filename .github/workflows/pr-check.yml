@@ -61,7 +61,21 @@ jobs:
           adb shell cmd connectivity airplane-mode enable
           adb shell svc wifi disable
           adb shell svc data disable
-          adb install -g "$RUNNER_TEMP/Lvtian-0.3.9.apk"
+          adb install -g --abi arm64-v8a "$RUNNER_TEMP/Lvtian-0.3.9.apk"
+          # SoLoader picks the x86_64 APK path on this ARM-translating emulator.
+          # Populate the emulator's extracted-library directory with the original APK bytes.
+          apk_path="$(adb shell pm path com.lvtian | tr -d '\r' | sed -n 's/^package://p')"
+          test "${apk_path##*/}" = base.apk
+          native_dir="${apk_path%/base.apk}/lib/arm64"
+          unzip -qo "$RUNNER_TEMP/Lvtian-0.3.9.apk" 'lib/arm64-v8a/*.so' -d "$RUNNER_TEMP/lvtian-unpacked"
+          arm_libs="$RUNNER_TEMP/lvtian-unpacked/lib/arm64-v8a"
+          adb shell "mkdir -p '$native_dir' && chmod 755 '$native_dir'"
+          adb push "$arm_libs/." "$native_dir/"
+          adb shell "chmod 644 '$native_dir'/*.so && restorecon -RF '$native_dir'"
+          expected="$(sha256sum "$arm_libs/libreactnative.so" | cut -d ' ' -f 1)"
+          actual="$(adb shell "sha256sum '$native_dir/libreactnative.so'" | tr -d '\r' | cut -d ' ' -f 1)"
+          test "$expected" = "$actual"
+          echo "Installed the APK's original ARM64 shared libraries in this emulator's native directory"
           adb logcat -b all -G 16M || true
           adb logcat -b all -c || true
           mkdir -p "$RUNNER_TEMP/lvtian-java" "$RUNNER_TEMP/lvtian-dex"
