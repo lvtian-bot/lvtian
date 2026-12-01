@@ -1,5 +1,6 @@
 const { withAppBuildGradle, withAndroidManifest, withGradleProperties, withInfoPlist, withPlugins, AndroidConfig } = require('@expo/config-plugins');
 const pkg = require('./package.json');
+const androidArchitecture = process.env.LVTIAN_ANDROID_EMULATOR_TEST === '1' ? 'x86_64' : 'arm64-v8a';
 
 // =====================================================================
 // Custom Config Plugins
@@ -82,11 +83,14 @@ if (keystorePropertiesFile.exists()) {
             content = content.replace(/signingConfig\s+signingConfigs\.debug/g, 'signingConfig signingConfigs.release');
         }
 
-        // --- D. Inject NDK ABI Filters (arm64-v8a only) ---
-        if (!content.includes("abiFilters 'arm64-v8a'")) {
+        // --- D. Inject the target ABI (arm64-v8a for device builds) ---
+        const recordingAbis = /abiFilters '(arm64-v8a|x86_64)'/;
+        if (recordingAbis.test(content)) {
+            content = content.replace(recordingAbis, `abiFilters '${androidArchitecture}'`);
+        } else {
             const ndkBlock = `
         ndk {
-            abiFilters 'arm64-v8a'
+            abiFilters '${androidArchitecture}'
         }
 `;
             // Insert at start of defaultConfig {
@@ -117,7 +121,7 @@ if (keystorePropertiesFile.exists()) {
 const withCustomGradleProperties = (config) => {
     return withGradleProperties(config, (modConfig) => {
         const properties = [
-            { key: 'reactNativeArchitectures', value: 'arm64-v8a' },
+            { key: 'reactNativeArchitectures', value: androidArchitecture },
 
             { key: 'org.gradle.jvmargs', value: '-Xmx6g -XX:MaxMetaspaceSize=512m' }
         ];
@@ -189,8 +193,8 @@ module.exports = {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
             versionCode: 27,
-            // Distinguish source-built ExpoAudio from the first acceptance APK at the same app version.
-            runtimeVersion: `${pkg.version}-audio2`,
+            // The public recording store requires a native bridge absent from audio2 APKs.
+            runtimeVersion: `${pkg.version}-audio3`,
             enableProGuardInReleaseBuilds: true,
             adaptiveIcon: {
                 foregroundImage: "./assets/adaptive-icon.png",
@@ -221,6 +225,7 @@ module.exports = {
             "expo-font",
             "expo-asset",
             withAndroidMeetingRecording,
+            require("./plugins/withAndroidRecordingStorage"),
             "expo-image",
             "expo-secure-store",
             "expo-sharing",

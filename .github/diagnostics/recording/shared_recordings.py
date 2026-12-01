@@ -1,0 +1,276 @@
+import hashlib
+import json
+import math
+import os
+import re
+import shlex
+import struct
+import subprocess
+import sys
+import tempfile
+import time
+import xml.etree.ElementTree as ET
+from pathlib import Path, PurePosixPath
+
+import grpc
+import emulator_controller_pb2 as emulator
+import emulator_controller_pb2_grpc as service
+
+PACKAGE = 'com.lvtian'
+DATA = f'/data/user/0/{PACKAGE}/files'
+PRIVATE = f'{DATA}/meeting-recordings'
+TEMP = f'{DATA}/Audio'
+LEGACY_TITLE = 'Legacy recording E2E'
+RENAMED = 'Public recording E2E'
+EXPORT = '/sdcard/Documents/Lvtian-export-test'
+RATE = 44100
+AUDIO = emulator.AudioFormat(samplingRate=RATE, channels=emulator.AudioFormat.Mono,
+                            format=emulator.AudioFormat.AUD_FMT_S16)
+
+
+def run(*args, check=True, timeout=30):
+    result = subprocess.run(args, capture_output=True, text=True, timeout=timeout)
+    if check and result.returncode:
+        raise RuntimeError(f'{args!r}: {result.stdout}\n{result.stderr}')
+    return result.stdout.strip()
+
+
+def shell(command, *, check=True, timeout=18):
+    return run('adb', 'shell', command, check=check, timeout=timeout)
+
+
+def nodes():
+    snapshot = shell('CLASSPATH=/data/local/tmp/lvtian-ui.dex app_process /system/bin NativeUiProbe', check=False)
+    if snapshot.startswith('['):
+        values = json.loads(snapshot)
+        if values:
+            return values
+    xml = '/data/local/tmp/lvtian-ui.xml'
+    shell(f'rm -f {xml}; uiautomator dump {xml}', check=False)
+    try:
+        return [item.attrib for item in ET.fromstring(shell(f'cat {xml}', check=False)).iter('node')]
+    except ET.ParseError:
+        return []
+
+
+def label(node):
+    return node.get('text') or node.get('content-desc') or ''
+
+
+def tap(node):
+    left, top, right, bottom = map(int, re.findall(r'-?\d+', node['bounds']))
+    shell(f'input tap {(left + right) // 2} {(top + bottom) // 2}')
+
+
+def find(*labels, click=False, seconds=38, field=None):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        snapshot = nodes()
+        for node in snapshot:
+            value = node.get(field) if field else label(node)
+            if value and any(value == text or value.startswith(text + ',') for text in labels):
+                if click:
+                    print(f'Tapping {value}', flush=True)
+                    tap(node)
+                return node
+        time.sleep(0.4)
+    raise AssertionError(f'Missing {labels!r}, visible labels {[label(node) for node in snapshot if label(node)]}')
+
+
+def launch():
+    shell('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
+    print(shell(f'am start -W -n {PACKAGE}/.MainActivity', timeout=60), flush=True)
+    find('Flash', '闪念')
+
+
+def install(apk, api):
+    run('adb', 'install', str(apk), timeout=90)
+    shell(f'pm grant {PACKAGE} android.permission.RECORD_AUDIO')
+    if api >= 33:
+        shell(f'pm grant {PACKAGE} android.permission.POST_NOTIFICATIONS')
+
+
+def emulator_token():
+    for home in (Path(os.environ['XDG_RUNTIME_DIR']), Path(os.environ['ANDROID_EMULATOR_HOME']), Path.home() / '.android'):
+        for path in (home / 'avd' / 'running').glob('pid_*.ini'):
+            config = dict(line.split('=', 1) for line in path.read_text().splitlines() if '=' in line)
+            if config.get('grpc.port') == '18554' and config.get('grpc.token'):
+                return config['grpc.token']
+    raise RuntimeError('Could not get the local emulator gRPC token')
+
+
+def inject_tone(rpc, metadata):
+    def packets():
+        frames = RATE // 50
+        for index in range(500):
+            samples = [int(15000 * math.sin(2 * math.pi * 523.25 * (index * frames + n) / RATE))
+                       for n in range(frames)]
+            yield emulator.AudioPacket(format=AUDIO, audio=struct.pack(f'<{frames}h', *samples))
+    rpc.injectAudio(packets(), timeout=30, metadata=metadata)
+
+
+def record(rpc, metadata):
+    find('Flash', '闪念', click=True)
+    find('Start recording', '开始录音', click=True)
+    end = find('End recording', '结束录音', field='content-desc')
+    inject_tone(rpc, metadata)
+    tap(end)
+
+
+def files(folder):
+    return shell(f'find {shlex.quote(folder)} -type f -name "*.m4a"', check=False).splitlines()
+
+
+def inspect_file(path, work, name):
+    destination = work / f'{name}.m4a'
+    run('adb', 'pull', path, str(destination))
+    result = json.loads(run('ffprobe', '-v', 'error', '-select_streams', 'a:0', '-show_entries',
+                            'stream=codec_name:format=duration,size', '-of', 'json', str(destination)))
+    print(f'{name}: {result}', flush=True)
+    assert result['streams'] == [{'codec_name': 'aac'}] and float(result['format']['duration']) > 2, result
+    run('ffmpeg', '-v', 'error', '-i', str(destination), '-f', 'null', '-')
+    return hashlib.sha256(destination.read_bytes()).hexdigest()
+
+
+def assert_public(relative, title):
+    query = f"relative_path='{relative}/' AND is_pending=0"
+    rows = shell('content query --uri content://media/external_primary/audio/media '
+                 f'--projection _id:_display_name:relative_path --where {shlex.quote(query)}')
+    assert rows.count('Row:') == 1 and f'_display_name={title}.m4a' in rows, rows
+    print(f'Published MediaStore audio: {rows}', flush=True)
+
+
+def history():
+    find('Me', '我', click=True)
+    try:
+        find('Recordings', '录音', click=True, seconds=5)
+    except AssertionError:
+        shell('input swipe 260 834 260 290 350')
+        find('Recordings', '录音', click=True)
+
+
+def play(title):
+    find(title, click=True)
+    find('Play recording', '播放录音', click=True, field='content-desc')
+    find('Pause playback', '暂停播放', field='content-desc', seconds=10)
+    find('00:01', '00:02', '00:03', '00:04', seconds=10)
+    print(f'In-app playback advanced for {title}', flush=True)
+
+
+def rename(title):
+    find('Rename', '重命名', click=True)
+    find('android.widget.EditText', click=True, field='class')
+    shell('input keyevent 123; input keyevent ' + ' '.join(['67'] * len(title)))
+    shell('input text ' + shlex.quote(RENAMED.replace(' ', '%s')))
+    find('Save', '保存', click=True)
+    find('Export original file', '导出原文件')
+    find(RENAMED)
+
+
+def export_original():
+    shell(f'mkdir -p {EXPORT}')
+    find('Export original file', '导出原文件', click=True)
+    try:
+        find('Documents', '文档', click=True, seconds=4)
+    except AssertionError:
+        find('Show roots', 'Open navigation drawer', '显示根目录', click=True)
+        model = shell('getprop ro.product.model')
+        find(model, 'Internal storage', '内部存储空间', click=True)
+        find('Documents', '文档', click=True)
+    find(PurePosixPath(EXPORT).name, click=True)
+    find('Use this folder', '使用此文件夹', click=True)
+    find('Allow', '允许', click=True)
+    find('M4A file exported', '已导出 M4A 文件')
+    find('OK', '确定', click=True)
+
+
+def main(api, apk, work, rpc, metadata):
+    relative = ('Recordings' if api >= 31 else 'Music') + '/Lvtian'
+    folder = f'/sdcard/{relative}'
+    install(apk, api)
+    launch()
+    legacy = work / f'{LEGACY_TITLE}.m4a'
+    run('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=523.25:duration=10', '-c:a', 'aac', str(legacy))
+    legacy_folder = f'{PRIVATE}/1733020000000-0123456789abcdef'
+    legacy_path = f'{legacy_folder}/{legacy.name}'
+    shell(f'mkdir -p {legacy_folder}')
+    run('adb', 'push', str(legacy), legacy_path)
+    shell(f'chown -R "$(stat -c %u:%g {DATA})" {PRIVATE}; restorecon -RF {PRIVATE}')
+    recording = files(PRIVATE)
+    assert recording == [legacy_path], recording
+
+    if api >= 31:
+        shell('cmd audio set-ringer-mode VIBRATE')
+        ringer = shell('dumpsys audio | grep -i -A3 "Ringer mode" | head -8')
+        print(ringer, flush=True)
+        assert 'VIBRATE' in ringer.upper(), ringer
+    record(rpc, metadata)
+    find('Recording saved', '录音已保存')
+    created = files(folder)
+    assert len(created) == 1 and not files(TEMP), created
+    original = created[0]
+    title = PurePosixPath(original).stem
+    digest = inspect_file(original, work, 'shared')
+    assert_public(relative, title)
+    assert files(PRIVATE) == [legacy_path]
+    shell('input keyevent 4')
+    history()
+    play(LEGACY_TITLE)
+    shell('input keyevent 4')
+    play(title)
+
+    rename(title)
+    renamed = f'{folder}/{RENAMED}.m4a'
+    assert files(folder) == [renamed]
+    assert_public(relative, RENAMED)
+    assert inspect_file(renamed, work, 'renamed') == digest
+    export_original()
+    exported = files(EXPORT)
+    assert len(exported) == 1 and inspect_file(exported[0], work, 'exported') == digest, exported
+    find('Delete', '删除', click=True)
+    find('Delete recording?', '删除录音？')
+    find('Delete', '删除', click=True)
+    find(LEGACY_TITLE)
+    assert not files(folder) and files(PRIVATE) == [legacy_path]
+    assert inspect_file(legacy_path, work, 'legacy') == hashlib.sha256(legacy.read_bytes()).hexdigest()
+
+    # Block just the intended directory so the recorder itself can still finish normally.
+    shell(f'if [ -d {folder} ]; then rmdir {folder}; fi; touch {folder}; test -f {folder}')
+    shell('input keyevent 4')
+    record(rpc, metadata)
+    find('Retry saving', '重试保存')
+    assert not any(label(node) in ('Recording saved', '录音已保存') for node in nodes())
+    staged = files(TEMP)
+    assert len(staged) == 1 and not files(folder), staged
+    staged_digest = inspect_file(staged[0], work, 'staged')
+
+    shell(f'am force-stop {PACKAGE}')
+    launch()
+    find('Flash', '闪念', click=True)
+    find('Start recording', '开始录音', click=True)
+    find('Retry saving', '重试保存')
+    shell(f'rm {folder}')
+    find('Retry saving', '重试保存', click=True)
+    find('Recording saved', '录音已保存')
+    recovered = files(folder)
+    assert len(recovered) == 1 and not files(TEMP), recovered
+    assert_public(relative, PurePosixPath(recovered[0]).stem)
+    assert inspect_file(recovered[0], work, 'retried') == staged_digest
+
+    run('adb', 'uninstall', PACKAGE)
+    assert files(folder) == recovered
+    assert inspect_file(recovered[0], work, 'after-uninstall') == staged_digest
+    install(apk, api)
+    launch()
+    history()
+    find('No recordings yet', '暂无录音')
+    assert files(folder) == recovered
+    print(f'Android API {api} shared recording checks passed', flush=True)
+
+
+if __name__ == '__main__':
+    token = emulator_token()
+    with tempfile.TemporaryDirectory(prefix='lvtian-recording-') as work:
+        with grpc.insecure_channel('127.0.0.1:18554') as channel:
+            main(int(sys.argv[1]), Path(sys.argv[2]), Path(work), service.EmulatorControllerStub(channel),
+                 (('authorization', f'Bearer {token}'),))

@@ -158,11 +158,12 @@ describe('从闪念开录并从「我」管理录音', () => {
         mockPermission.mockReset();
         AppState.currentState = 'active';
         saved = [];
-        jest.spyOn(fsService, 'listRecordings').mockImplementation(() => saved);
-        jest.spyOn(fsService, 'getRecording').mockImplementation(id => saved.find(recording => recording.id === id));
+        jest.spyOn(fsService, 'listRecordings').mockImplementation(async () => saved);
+        jest.spyOn(fsService, 'getRecording').mockImplementation(async id => saved.find(recording => recording.id === id));
+        jest.spyOn(fsService, 'getPendingRecording').mockResolvedValue(null);
         jest.spyOn(fsService, 'getRecordingPlaybackUri').mockImplementation(uri => uri);
         jest.spyOn(fsService, 'saveRecording').mockImplementation(async (id, _source, title) => {
-            const recording = { id, title, startedAt: Number(id.slice(0, 13)), uri: 'file:///documents/meeting-recordings/1733020000000-0123456789abcdef/%E4%BC%9A%E8%AE%AE%20audio.m4a' };
+            const recording = { id, title, startedAt: Number(id.slice(0, 13)), uri: 'content://media/external_primary/audio/media/42' };
             saved = [recording, ...saved];
             return recording;
         });
@@ -239,7 +240,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(detailPlayer.pause).toHaveBeenCalled();
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
         const original = saved[0];
-        const rename = jest.spyOn(fsService, 'renameRecording').mockImplementation((recording, title) => {
+        const rename = jest.spyOn(fsService, 'renameRecording').mockImplementation(async (recording, title) => {
             saved = [{ ...recording, title }];
         });
         const exportFile = jest.spyOn(fsService, 'exportRecording').mockResolvedValue({
@@ -254,7 +255,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(exportFile).toHaveBeenCalledWith(saved[0]);
         expect(alert).toHaveBeenCalledWith('已导出 M4A 文件');
 
-        const remove = jest.spyOn(fsService, 'deleteRecording').mockImplementation(() => { saved = []; });
+        const remove = jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
         await press('删除');
         expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
         expect(remove).not.toHaveBeenCalled();
@@ -262,6 +263,37 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(remove).toHaveBeenCalledTimes(1);
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
         expect(texts()).toContain('暂无录音');
+    });
+
+    it('保存失败时显示重试，重试沿用同一录音和原始文件', async () => {
+        mockPermission.mockResolvedValueOnce(permission(true));
+        jest.spyOn(console, 'warn').mockImplementation(() => {});
+        const save = jest.mocked(fsService.saveRecording).mockRejectedValueOnce(new Error('MediaStore unavailable'));
+
+        await press('开始录音');
+        await press('结束录音');
+        expect(texts()).toContain('保存失败，原录音仍保存在本机。');
+        expect(texts()).not.toContain('录音已保存');
+        expect(saved).toHaveLength(0);
+        const original = save.mock.calls[0];
+        expect(original[1]).toBe(recorderUri);
+        await press('重试保存');
+        expect(save.mock.calls).toEqual([original, original]);
+        expect(texts()).toContain('录音已保存');
+        expect(saved).toHaveLength(1);
+    });
+
+    it('重开录音页可恢复上次未完成的保存', async () => {
+        const id = '1733020000000-0123456789abcdef';
+        const sourceUri = `file:///documents/Audio/meeting-${id}.m4a`;
+        jest.mocked(fsService.getPendingRecording).mockResolvedValueOnce({ id, sourceUri, title: '待保存' });
+
+        await press('开始录音');
+        expect(mockPermission).not.toHaveBeenCalled();
+        expect(useMeetingRecorder.getState().phase).toBe('saveFailed');
+        await press('重试保存');
+        expect(fsService.saveRecording).toHaveBeenCalledWith(id, sourceUri, '待保存');
+        expect(texts()).toContain('录音已保存');
     });
 
     it('长按麦克风只进入待机，放开或直接返回时不申请权限、不开始或保存', async () => {
@@ -292,7 +324,7 @@ describe('从闪念开录并从「我」管理录音', () => {
     it('非空文件的解码错误在后续空闲事件到达后仍可见', async () => {
         const recording = { id: '1733020000000-0123456789abcdef', startedAt: 1733020000000, title: '测试', uri: 'file:///documents/corrupt.m4a' };
         saved = [recording];
-        const remove = jest.spyOn(fsService, 'deleteRecording').mockImplementation(() => {});
+        const remove = jest.spyOn(fsService, 'deleteRecording').mockResolvedValue(undefined);
         jest.spyOn(console, 'warn').mockImplementation(() => {});
         await selectTab('Me');
         await press('录音');

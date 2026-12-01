@@ -149,6 +149,12 @@ async function start(isScreenActive: () => boolean) {
         phase: 'starting', durationMillis: 0, notice: null, waveform: [], lastSaved: null,
     });
     try {
+        const pending = await fsService.getPendingRecording();
+        if (pending) {
+            session = { id: pending.id, title: pending.title, result: { url: pending.sourceUri } };
+            useMeetingRecorder.setState({ phase: 'saveFailed' });
+            return;
+        }
         if (!(await requestRecordingPermissionsAsync()).granted) {
             reset('microphoneDenied');
             return;
