@@ -26,9 +26,9 @@ jobs:
           sudo chown "$(id -u):$(id -g)" /dev/kvm
           bash .github/diagnostics/recording/setup-sdk.sh
           "$ANDROID_HOME/emulator/emulator" -accel-check
-          if ! command -v ffprobe >/dev/null; then
+          if ! command -v ffprobe >/dev/null || ! command -v pactl >/dev/null || ! command -v pulseaudio >/dev/null; then
             sudo apt-get update
-            sudo apt-get install -y ffmpeg
+            sudo apt-get install -y ffmpeg pulseaudio pulseaudio-utils
           fi
           python3 -m venv "$RUNNER_TEMP/lvtian-python"
           "$RUNNER_TEMP/lvtian-python/bin/pip" install grpcio==1.76.0 grpcio-tools==1.76.0
@@ -37,6 +37,9 @@ jobs:
       - name: Launch emulator and verify the public v0.3.9 APK
         shell: bash
         run: |
+          pulseaudio --start --exit-idle-time=-1
+          pactl load-module module-null-sink sink_name=lvtian
+          pactl set-default-sink lvtian
           "$ANDROID_HOME/emulator/emulator" -avd lvtian36 -accel on -no-window -no-boot-anim -gpu swiftshader -feature -Vulkan -no-snapshot -no-metrics -grpc 18554 -grpc-use-token > "$RUNNER_TEMP/lvtian-emulator.log" 2>&1 &
           curl --fail --silent --show-error --location 'https://github.com/lvtian-bot/lvtian/releases/download/v0.3.9/Lvtian-0.3.9.apk' --output "$RUNNER_TEMP/Lvtian-0.3.9.apk"
           echo "43678f9e7d42b624eb2eb672e5ca83f3d19b22ba4a99c5d727edf0b09777d4ab  $RUNNER_TEMP/Lvtian-0.3.9.apk" | sha256sum --check

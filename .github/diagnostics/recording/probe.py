@@ -10,7 +10,6 @@ import struct
 import subprocess
 import tempfile
 import time
-import wave
 import xml.etree.ElementTree as ET
 
 import grpc
@@ -70,7 +69,8 @@ def files():
 
 
 def read_emulator_connection():
-    homes = [Path(os.environ['ANDROID_EMULATOR_HOME']), Path.home() / '.android']
+    runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
+    homes = [runtime, Path(os.environ['ANDROID_EMULATOR_HOME']), Path.home() / '.android']
     for home in homes:
         for path in (home / 'avd' / 'running').glob('pid_*.ini'):
             config = dict(line.partition('=')[::2] for line in path.read_text().splitlines() if '=' in line)
@@ -89,15 +89,9 @@ def inject_tone(rpc, metadata, seconds):
     rpc.injectAudio(packets(), timeout=seconds + 20, metadata=metadata)
 
 
-def capture_output(rpc, metadata, path):
-    with wave.open(str(path), 'wb') as output:
-        output.setparams((1, 2, SAMPLE_RATE, 0, 'NONE', 'not compressed'))
-        try:
-            for frame in rpc.streamAudio(AUDIO, timeout=7, metadata=metadata):
-                output.writeframes(frame.audio)
-        except grpc.RpcError as err:
-            if err.code() != grpc.StatusCode.DEADLINE_EXCEEDED:
-                raise
+def capture_output(path):
+    run('ffmpeg', '-hide_banner', '-f', 'pulse', '-i', 'lvtian.monitor', '-t', '9', '-ac', '1',
+        '-ar', str(SAMPLE_RATE), str(path), timeout=26)
 
 
 def volume(path):
@@ -137,7 +131,7 @@ def record(rpc, metadata, label):
     return recording
 
 
-def play_from_history(rpc, metadata, recording, label, *, dedicated):
+def play_from_history(recording, label, *, dedicated):
     wait_node('Me', '我', press=True)
     try:
         wait_node('Recordings', '录音', press=True, deadline_seconds=7)
@@ -152,7 +146,7 @@ def play_from_history(rpc, metadata, recording, label, *, dedicated):
     output = ROOT / f'{label}-android-output.wav'
     with concurrent.futures.ThreadPoolExecutor(max_workers=1) as threads:
         before = wait_node('Play recording', '播放录音', control=True)
-        audio = threads.submit(capture_output, rpc, metadata, output)
+        audio = threads.submit(capture_output, output)
         time.sleep(0.3)
         x1, y1, x2, y2 = (int(v) for v in re.findall(r'\d+', before.get('bounds', '')))
         print(f'{label} Play control: enabled={before.get("enabled")} clickable={before.get("clickable")}', flush=True)
@@ -210,7 +204,7 @@ def main():
         launch()
         old_recording = record(rpc, credentials, 'embedded')
         platform_old = compare_platform_player(old_recording, 'embedded-control')
-        embedded_ok = play_from_history(rpc, credentials, old_recording, 'embedded', dedicated=False)
+        embedded_ok = play_from_history(old_recording, 'embedded', dedicated=False)
         shell('cmd connectivity airplane-mode disable; svc wifi enable; svc data enable')
         for attempt in range(4):
             shell(f'am force-stop {PACKAGE}')
@@ -220,10 +214,10 @@ def main():
                 break
         else:
             raise RuntimeError('The expected production OTA was not loaded')
-        old_ok = play_from_history(rpc, credentials, old_recording, 'production-existing', dedicated=True)
+        old_ok = play_from_history(old_recording, 'production-existing', dedicated=True)
         new_recording = record(rpc, credentials, 'production-new')
         platform_new = compare_platform_player(new_recording, 'production-control')
-        new_ok = play_from_history(rpc, credentials, new_recording, 'production-new', dedicated=True)
+        new_ok = play_from_history(new_recording, 'production-new', dedicated=True)
         print(json.dumps(dict(embedded_ok=embedded_ok, platform_old=platform_old,
                               production_existing=old_ok, platform_new=platform_new,
                               production_new=new_ok)), flush=True)
