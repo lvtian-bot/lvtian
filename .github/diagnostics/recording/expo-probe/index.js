@@ -16,7 +16,9 @@ const check = (value, message) => {
 
 async function log(event, data = {}) {
   console.log('EXPO_AUDIO_PROBE', event, JSON.stringify(data));
-  await fetch(host + '/log', { method: 'POST', body: JSON.stringify({ event, data }) }).catch(() => {});
+  const file = new File(Paths.document, 'sdk58-audio-proof.jsonl');
+  if (!file.exists) file.create({ intermediates: true });
+  await file.write(JSON.stringify({ event, data }) + '\n', { append: true });
 }
 
 async function upload(file, name) {
@@ -31,7 +33,6 @@ async function saveOne(source, name) {
   const filename = 'lvtian-expo-' + runId + '-' + name + '.m4a';
   const staged = new File(Paths.document, filename);
   await source.copy(staged);
-  await upload(staged, name + '-original');
   let album = await Album.get('Lvtian');
   const firstWrite = !album;
   if (!album) {
@@ -50,9 +51,8 @@ async function saveOne(source, name) {
   const diskUri = await asset.getUri();
   const file = new File(uri);
   check(file.exists && file.size === staged.size && file.size > 0, 'Published file size mismatch');
-  await upload(file, name + '-media');
   staged.delete();
-  await log('saved', { name, uri, diskUri, filename, size: file.size, firstWrite });
+  await log('saved', { name, uri, diskUri, filename, sourceUri: source.uri, size: file.size, firstWrite });
   return asset;
 }
 
@@ -80,7 +80,15 @@ function Probe() {
     if (exported.exists) exported.delete();
     await file.copy(exported);
     check(exported.size === file.size, 'Export byte length differs');
-    await upload(exported, name + '-export');
+    await log('exported', { uri: exported.uri, size: exported.size });
+    try {
+      for (const [label, copy] of [['original', source], ['media', file], ['export', exported]]) {
+        await upload(copy, name + '-' + label);
+      }
+      await log('uploaded');
+    } catch (error) {
+      await log('uploadError', { error: String(error) });
+    }
     await setAudioModeAsync({ allowsRecording: false, playsInSilentMode: true });
     const player = createAudioPlayer({ uri }, { updateInterval: 100 });
     try {
@@ -127,9 +135,7 @@ function Probe() {
         await verify(new File(recorder.uri), 'recording');
       })} />
       <Button title="Test synthetic M4A" onPress={() => run(async () => {
-        const source = new File(Paths.cache, 'tone.m4a');
-        if (source.exists) source.delete();
-        await File.downloadFileAsync(host + '/tone.m4a', source);
+        const source = new File('file:///data/local/tmp/lvtian-expo-synthetic.m4a');
         await verify(source, 'fixture');
       })} />
       <Button title="Delete tested asset" onPress={() => run(async () => {

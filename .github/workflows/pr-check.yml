@@ -44,4 +44,5 @@ jobs:
         run: |
           tail -60 "$RUNNER_TEMP/expo-fixture.log" || true
           tail -40 "$RUNNER_TEMP/expo-metro.log" || true
-          adb logcat -d -s ReactNativeJS:E AndroidRuntime:E | tail -45 || true
+          adb logcat -d -s ReactNativeJS:V AndroidRuntime:E | tail -75 || true
+          adb shell 'find /data/user/0/host.exp.exponent/files -name sdk58-audio-proof.jsonl -exec cat {} \;' || true

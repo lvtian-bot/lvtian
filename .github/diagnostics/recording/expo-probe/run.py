@@ -1,9 +1,11 @@
 import json
 import os
 import re
+import shlex
 import sys
 import time
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import grpc
 import emulator_controller_pb2_grpc as service
@@ -15,20 +17,26 @@ apk = sys.argv[2]
 fixture_output = Path(os.environ['RUNNER_TEMP']) / 'expo-fixture.log'
 
 
-def results(event):
-    return [json.loads(line[6:])['data'] for line in fixture_output.read_text().splitlines()
-            if line.startswith('PROBE ') and json.loads(line[6:])['event'] == event]
+def events():
+    outcome = shell(f'find /data/user/0/{package}/files -name sdk58-audio-proof.jsonl', check=False).splitlines()
+    return [json.loads(line) for line in shell('cat ' + shlex.quote(outcome[0])).splitlines()] if outcome else []
 
 
 def wait_result(event, seconds=65):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
-        if result := results(event):
-            return result[-1]
-        if event != 'error' and (errors := results('error')):
-            raise AssertionError(errors[-1])
+        observed = events()
+        for result in observed:
+            if result['event'] == event:
+                return result['data']
+            if event != 'error' and result['event'] == 'error':
+                raise AssertionError(result['data'])
         time.sleep(0.75)
-    raise AssertionError(f'Missing {event}: {fixture_output.read_text()}')
+    raise AssertionError(f'Missing {event}: {events()} labels={nodes()}')
+
+
+def digest(file_uri):
+    return shell(f"sha256sum {shlex.quote(unquote(urlsplit(file_uri).path))}").split()[0]
 
 
 def assert_no_read():
@@ -58,6 +66,7 @@ for _ in range(3):
 else:
     raise AssertionError(f'Expo Go did not load the test app: {nodes()}')
 find('Start sample recording', click=True)
+find('Recording', seconds=30)
 wait_result('recording')
 token = emulator_token()
 with grpc.insecure_channel('127.0.0.1:18554') as channel:
@@ -72,8 +81,12 @@ if api == 29:
 
 saved = wait_result('saved')
 assert saved['uri'].startswith('content://media/'), saved
+print(f'Published one sample to Music/Lvtian: {saved}', flush=True)
 directory = '/sdcard/Music/Lvtian'
 assert shell(f'find {directory} -type f -name "*.m4a"').splitlines() == [f"{directory}/{saved['filename']}"]
+exported = wait_result('exported')
+assert digest(saved['sourceUri']) == digest(saved['diskUri']) == digest(exported['uri']), (saved, exported)
+print('Original, public recording and local export are byte-identical', flush=True)
 old = wait_result('rename')
 assert old['renameError'] and old['realNameAfterTitle'] == old['originalName'], old
 print(f'Raw MediaStore URI rename and app title: {old}', flush=True)
@@ -85,8 +98,12 @@ else:
     assert disk['diskError']
 wait_result('played')
 put_results = [json.loads(line[4:]) for line in fixture_output.read_text().splitlines() if line.startswith('PUT ')]
-assert len(put_results) == 3 and len({r['sha256'] for r in put_results}) == 1, put_results
-print(f'Original, MediaStore upload and export digest agree: {put_results}', flush=True)
+if len(put_results) == 3:
+    assert len({r['sha256'] for r in put_results}) == 1, put_results
+    print(f'Original, MediaStore upload and export digest agree: {put_results}', flush=True)
+else:
+    upload_errors = [item['data'] for item in events() if item['event'] == 'uploadError']
+    print(f'Expo Go localhost upload was unable to complete: {upload_errors}', flush=True)
 find('Delete tested asset', click=True)
 try:
     find('Allow', 'Delete', 'OK', click=True, seconds=12)
