@@ -8,10 +8,15 @@ const FLOW_TTL_MS = 10 * 60_000;
 const VERIFICATION_INTERVAL_MS = 5 * 60_000;
 const RETRY_VERIFICATION_MS = 30_000;
 
+type GrantStatus = 'connected' | 'needs_reauth' | 'verification_unavailable';
+type WorkspaceServiceStatus = 'disconnected' | 'authorizing' | GrantStatus;
+const PRODUCTS = Object.keys(GOOGLE_WORKSPACE_SCOPES) as GoogleWorkspaceProduct[];
+
 export interface GoogleWorkspaceStatus {
-    status: 'unavailable' | 'disconnected' | 'authorizing' | 'connected' | 'needs_reauth' | 'verification_unavailable';
+    status: WorkspaceServiceStatus;
     account?: string;
     products: GoogleWorkspaceProduct[];
+    services: Record<GoogleWorkspaceProduct, WorkspaceServiceStatus>;
 }
 
 interface AuthorizationFlow {
@@ -22,8 +27,6 @@ interface AuthorizationFlow {
     expiresAt: number;
     consumed: boolean;
 }
-
-type GrantStatus = 'connected' | 'needs_reauth' | 'verification_unavailable';
 
 function grantedProducts(scope: string, selected: GoogleWorkspaceProduct[]): GoogleWorkspaceProduct[] {
     const scopes = new Set(scope.split(/\s+/));
@@ -81,6 +84,7 @@ export class GoogleWorkspaceConnector {
             redirect_uri: this.config.redirectUri,
             scope: ['openid', 'email', ...products.flatMap(product => GOOGLE_WORKSPACE_SCOPES[product])].join(' '),
             access_type: 'offline',
+            include_granted_scopes: 'true',
             prompt: 'consent',
             login_hint: this.config.account,
             state: flow.state,
@@ -103,15 +107,34 @@ export class GoogleWorkspaceConnector {
             const tokens = await this.exchange({
                 grant_type: 'authorization_code', code, redirect_uri: config.redirectUri, code_verifier: flow.verifier,
             });
-            if (!isGoogleToken(tokens.id_token) || !isGoogleToken(tokens.refresh_token) || typeof tokens.scope !== 'string') return true;
+            if (!isGoogleToken(tokens.id_token) || typeof tokens.scope !== 'string') return true;
             const identity = await this.oauth!.verifyIdentity(tokens.id_token, config.clientId);
             if (!identity?.sub || identity.nonce !== flow.nonce || identity.email_verified !== true
                 || identity.email?.toLowerCase() !== config.account
                 || (identity.azp !== undefined && identity.azp !== config.clientId)
                 || (this.grant && identity.sub !== this.grant.subject)) return true;
-            const products = grantedProducts(tokens.scope, flow.products);
-            if (!products.length || this.flow !== flow || flow.expiresAt <= Date.now()) return true;
-            const grant = { account: config.account, subject: identity.sub, refreshToken: tokens.refresh_token, products };
+            if (this.flow !== flow || flow.expiresAt <= Date.now()) return true;
+            const previous = this.grant;
+            const previouslyEnabled = previous?.products ?? [];
+            const selected = [...new Set([...previouslyEnabled, ...flow.products])];
+            let products = grantedProducts(tokens.scope, selected);
+            if (!flow.products.some(product => products.includes(product))) return true;
+
+            let refreshToken = tokens.refresh_token;
+            if (!isGoogleToken(refreshToken) && previous) {
+                const refreshed = await this.exchange({ grant_type: 'refresh_token', refresh_token: previous.refreshToken });
+                if (this.grant !== previous || typeof refreshed.scope !== 'string') return true;
+                products = grantedProducts(refreshed.scope, products);
+                refreshToken = refreshed.refresh_token ?? previous.refreshToken;
+            }
+            if (!isGoogleToken(refreshToken) || !flow.products.some(product => products.includes(product))
+                || this.flow !== flow || flow.expiresAt <= Date.now()) return true;
+
+            // Keep a working grant when Google doesn't return its previously authorized scopes.
+            const previousRevoked = this.grantStatus === 'needs_reauth' && this.verifyAfter === Infinity;
+            if (!previousRevoked && !previouslyEnabled.every(product => products.includes(product))) return true;
+
+            const grant = { account: config.account, subject: identity.sub, refreshToken, products };
             this.store!.write(grant);
             this.grant = grant;
             this.unreadableGrant = false;
@@ -125,21 +148,45 @@ export class GoogleWorkspaceConnector {
         return true;
     }
 
-    disconnect(): GoogleWorkspaceStatus {
-        this.flow = undefined;
+    disconnect(product?: GoogleWorkspaceProduct): GoogleWorkspaceStatus {
+        if (!product) {
+            this.clearGrant();
+            this.flow = undefined;
+            return this.snapshot();
+        }
+
+        const grant = this.grant;
+        if (grant?.products.includes(product)) {
+            const products = grant.products.filter(enabled => enabled !== product);
+            if (products.length) {
+                const updated = { ...grant, products };
+                this.store!.write(updated);
+                this.grant = updated;
+            } else {
+                this.clearGrant();
+            }
+        }
+        if (this.flow?.products.includes(product)) this.flow = undefined;
+        return this.snapshot();
+    }
+
+    private clearGrant(): void {
         this.store?.clear();
         this.grant = undefined;
         this.unreadableGrant = false;
         this.verifyAfter = 0;
-        return this.snapshot();
     }
 
     private snapshot(): GoogleWorkspaceStatus {
-        const state = { account: this.grant?.account, products: this.grant?.products ?? [] };
-        if (!this.config) return { status: 'unavailable', products: [] };
-        if (this.flow) return { status: 'authorizing', ...state };
-        if (this.grant) return { status: this.grantStatus, ...state };
-        return { status: this.unreadableGrant ? 'needs_reauth' : 'disconnected', products: [] };
+        const products = this.grant?.products ?? [];
+        const services = Object.fromEntries(PRODUCTS.map(product => {
+            const status: WorkspaceServiceStatus = this.flow?.products.includes(product) ? 'authorizing'
+                : products.includes(product) ? this.grantStatus : 'disconnected';
+            return [product, status];
+        })) as GoogleWorkspaceStatus['services'];
+        const status = this.flow ? 'authorizing' : this.grant ? this.grantStatus
+            : this.unreadableGrant ? 'needs_reauth' : 'disconnected';
+        return { status, account: this.grant?.account, products, services };
     }
 
     private async exchange(fields: Record<string, string>) {

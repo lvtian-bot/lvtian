@@ -17,6 +17,7 @@ interface SettingsStatusCardProps {
         label: string;
         onPress?: () => void;
         busy?: boolean;
+        variant?: 'secondary';
     };
 }
 
@@ -56,10 +57,11 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
                     accessibilityState={{ disabled: actionDisabled, busy: action.busy }}
                     disabled={actionDisabled}
                     onPress={action.onPress}
-                    style={({ pressed }) => [styles.action, (actionDisabled || pressed) && styles.actionMuted]}
+                    style={({ pressed }) => [styles.action, action.variant && styles.actionSecondary, (actionDisabled || pressed) && styles.actionMuted]}
                 >
-                    {action.busy ? <ActivityIndicator size="small" color={theme.colors.white} /> : null}
-                    <Text style={styles.actionLabel}>{action.label}</Text>
+                    {action.busy ? <ActivityIndicator size="small"
+                        color={action.variant ? theme.colors.primaryDark : theme.colors.white} /> : null}
+                    <Text style={[styles.actionLabel, action.variant && styles.actionSecondaryLabel]}>{action.label}</Text>
                 </Pressable>
             ) : status}
         </>
@@ -141,6 +143,12 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
         gap: 6,
+    },
+    actionSecondary: {
+        backgroundColor: theme.colors.primaryLight,
+    },
+    actionSecondaryLabel: {
+        color: theme.colors.primaryDark,
     },
     actionMuted: {
         opacity: 0.6,

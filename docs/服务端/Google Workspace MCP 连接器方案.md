@@ -1,10 +1,10 @@
 # Google Workspace MCP 连接器方案
 
-**状态：App 和服务端已实现只读授权流程，待试点联调。** App 连接器页面统一使用 Google Workspace。四项 MCP 实际调用和主聊天接入待实施。
+**状态：App 和服务端已实现只读授权流程，待试点联调。** App 连接器页面逐项显示 Gmail、Google Drive、Google 日历与 Google Tasks。四项 MCP 实际调用和主聊天接入待实施。
 
 ## 一、交付范围：四项同一版
 
-一次开发、一轮联调、同一版交付 **Gmail、Google 日历、Drive、Tasks**，不以日历先上线、再为其余服务另立开发任务。手机从「我 → 连接器」选择要授权的 Google 服务，跳到系统浏览器授权，返回 App 查看各项状态；随后在主聊天使用已授权能力。共用 OAuth、凭据刷新、MCP 传输、工具权限、审批和故障处理；仅按产品分别配置范围、端点和工具。四项并行验证；局部故障可隔离，但不能把只有日历可用称作完成四项交付。
+一次开发、一轮联调、同一版交付 **Gmail、Google 日历、Drive、Tasks**，不以日历先上线、再为其余服务另立开发任务。手机从「我 → 连接器」找到要使用的 Google 服务，点「连接」进入系统浏览器授权，返回 App 查看该项状态；随后在主聊天使用已授权能力。共用 OAuth、凭据刷新、MCP 传输、工具权限、审批和故障处理；仅按产品分别配置范围、端点和工具。四项并行验证；局部故障可隔离，但不能把只有日历可用称作完成四项交付。
 
 | 服务 | 同版验收的使用场景 | 一开始就核对的限制 |
 | --- | --- | --- |
@@ -25,24 +25,24 @@
 ## 三、共用设计
 
 1. **Cloud 与 OAuth**：经确认后在 `lvtian-366f9` 一次核对并启用四项 MCP 服务，以及 Gmail、日历和 Drive 对应的产品 API。Google Tasks MCP 不要求单独启用 Tasks API。配置独立 OAuth Web 客户端并选择 **Use this client for an AI-powered agent**；登记绿天服务端精确 HTTPS 回调。首版一个部署实例中的一个绑定账号，受众、项目权限和审批按实际 OAuth 范围核查；Gmail/Drive 的高权限范围可能触发额外验证。比较个人模式和自定义方案；外部 Testing 模式下非基本身份范围的刷新令牌一般七天过期，不能作为长期部署方案。部署方一次配置，手机用户不填项目 ID、密钥或授权码。[官方配置指南](https://developers.google.com/workspace/guides/configure-mcp-servers)
-2. **授权与连接状态**：共用 [OAuth Web 授权码流程](https://developers.google.com/identity/protocols/oauth2/web-server)，一次性短时 `state` 与 PKCE S256、校验 OIDC 声明签名/发行者/受众/有效期/nonce，以 `sub` 绑定账号；请求离线访问，核对实际授予范围。允许同次授权覆盖用户所选服务；少授某个范围只影响对应能力。采用按产品记账的工具权限和状态，升级写范围需用户同意，不默认把四项所有读写权限一起索要。共用 OAuth 时 Google 端撤销可能影响同一授权下其他产品；必须向用户区分单项停用和整个 Google 账号授权撤销，不假设 Google 支持仅撤销某一项。刷新单飞且原子更新；区分撤销、权限不足、暂时不可用和限流。凭据仅在服务端私有加密存储，隔离 App、模型、工具进程、工作区、备份和文件接口，代理与应用日志不存授权查询字符串。
+2. **授权与连接状态**：共用 [OAuth Web 授权码流程](https://developers.google.com/identity/protocols/oauth2/web-server)，一次性短时 `state` 与 PKCE S256、校验 OIDC 声明签名/发行者/受众/有效期/nonce，以 `sub` 绑定账号；请求离线访问，核对实际授予范围。使用 Google 增量授权请求所选服务的读取范围，在回调核对实际权限并保留此前已连接的服务。采用按产品记账的工具权限和状态，升级写范围需用户同意，不默认把四项所有读写权限一起索要。共用 OAuth 时 Google 端撤销可能影响同一授权下其他产品；必须向用户区分单项停用和整个 Google 账号授权撤销，不假设 Google 支持仅撤销某一项。刷新单飞且原子更新；区分撤销、权限不足、暂时不可用和限流。凭据仅在服务端私有加密存储，隔离 App、模型、工具进程、工作区、备份和文件接口，代理与应用日志不存授权查询字符串。
 3. **产品适配与 ACP**：服务端以 Streamable HTTP 调用固定 Google 端点 `gmailmcp.googleapis.com`、`calendarmcp.googleapis.com`、`drivemcp.googleapis.com`、`tasksmcp.googleapis.com` 的 `/mcp/v1`，优先选成熟 MCP SDK。用 `tools/list` 核对工具/schema，再做真实 `tools/call`。为主聊天注册受限工具桥，可参考 [现有工具桥挂载机制](../../server/src/nativeTaskRuntime.ts)，不接入调度器；每次调用校验授权归属、端点、工具及参数白名单。写操作由绿天绑定确认内容与执行参数；Google 端如要求确认但客户端不能呈现，则停止，不跳过。写入超时不盲目重试，先读回核实。参考 [Gmail](https://developers.google.com/workspace/gmail/api/guides/configure-mcp-server)、[日历](https://developers.google.com/workspace/calendar/api/v3/reference/mcp)、[Drive](https://developers.google.com/workspace/drive/api/guides/configure-mcp-server) 官方说明；Tasks 以配置指南及真实工具发现为准。
 4. **内容保护与生命周期**：按 [官方安全指南](https://developers.google.com/workspace/guides/configure-mcp-security) 筛查提示和工具返回，外部邮件、事件、附件、文件等当不可信数据；回传模型只给任务所需字段。不记录完整请求响应，不把 Workspace 数据写入长期记忆、索引、调试附件等。使用真实数据前验证模型供应商数据用途、禁训练和留存边界，并排查 ACP 会话、聊天记录、结果、导出和备份是否自动落盘工具原文或含 Workspace 数据的回复。断开或撤销后停止访问、废弃在途结果、清除应清数据与令牌；不能证明留存控制时不上真实数据。附录的 30 天上限指其定义的 Google Technical Information，不是用户数据通用保留期。保留最小脱敏诊断；标准层级每项目每产品每天最多 5,000 个请求，另有速率限制，按服务做节流与探测缓存，不默认升级付费层级。[配额说明](https://developers.google.com/workspace/guides/quota-usage-tiers)
 
 ## 四、授权接口与部署
 
-授权接口先支持一台服务实例绑定一个 Google 账号。从「我 → 连接器」在 Google Workspace 卡片查看状态和发起连接，选中服务后打开系统浏览器授权，随后返回绿天查看结果。发起时仅申请选中服务的读取权限。服务端验证 Google 签发的身份令牌和账号，使用实际返回的权限按服务对账；App 授权状态反映此时的授权结果。写权限和向主聊天开放工具随四项联调验证。
+授权接口先支持一台服务实例绑定一个 Google 账号。从「我 → 连接器」查看各项状态，点对应服务的「连接」直接打开系统浏览器，授权后返回绿天查看结果。发起时申请该服务的读取权限，将此前已连接服务保留在同一份授权中。缺少服务端配置时，用户点击连接后看到「暂不可用」。服务端验证 Google 签发的身份令牌和账号，使用实际返回的权限按服务对账；App 授权状态反映此时的授权结果。写权限和向主聊天开放工具随四项联调验证。
 
 | 请求 | 用途 |
 | --- | --- |
-| `GET /api/connectors/google-workspace` | 读取授权状态、账号和已授予读取权限的服务。 |
-| `POST /api/connectors/google-workspace/connect` | 按 `products` 数组（`gmail`、`calendar`、`drive`、`tasks`）创建十分钟内一次有效的授权请求。 |
-| `POST /api/connectors/google-workspace/disconnect` | 取消正在进行的授权，并移除绿天持有的整套授权。 |
+| `GET /api/connectors/google-workspace` | 读取账号和各项服务的授权状态。 |
+| `POST /api/connectors/google-workspace/connect?product=gmail` | 为指定服务创建十分钟内一次有效的授权请求。 |
+| `POST /api/connectors/google-workspace/disconnect?product=gmail` | 停用指定服务。最后一项停用后删除绿天存储的共享授权凭据。 |
 | `GET /oauth/google-workspace/callback` | 由同机 HTTPS 反代接收 Google 回调，处理后跳到无授权参数的返回提示页。 |
 
 前三个请求沿用绿天 HTTP Bearer 鉴权，App 使用 HTTPS。连接器默认关闭。测试部署需要针对绿天配置一个启用 AI 智能体属性的 OAuth Web 客户端，登记回调 `https://<域名>/oauth/google-workspace/callback`。反代保持配置中的原始 Host，覆盖 `X-Forwarded-Proto: https`，且访问日志和链路跟踪不保留回调查询字符串。
 
-在 Linux 上通过 `LVTIAN_GOOGLE_WORKSPACE_DIR` 指定服务进程拥有的独立目录，权限为 `0700`。目录内的 `runtime.json` 仅服务进程可读，权限为 `0600`，字段为 `account`、`clientId`、`clientSecret` 和 `redirectUri`。该目录需位于网盘可访问根目录、代理工作区及服务数据目录之外，运维备份排除该目录。刷新令牌存入同目录的加密文件，数据不进入 App 或聊天；重启后首次取状态时验证刷新令牌。断开会删除本机授权。要撤销 Google 账号端的同意，可在 Google 账号的第三方连接管理页面操作。
+在 Linux 上通过 `LVTIAN_GOOGLE_WORKSPACE_DIR` 指定服务进程拥有的独立目录，权限为 `0700`。目录内的 `runtime.json` 仅服务进程可读，权限为 `0600`，字段为 `account`、`clientId`、`clientSecret` 和 `redirectUri`。该目录需位于网盘可访问根目录、代理工作区及服务数据目录之外，运维备份排除该目录。刷新令牌存入同目录的加密文件，数据不进入 App 或聊天；重启后首次取状态时验证刷新令牌。单项断开会停用绿天对此服务的访问。要撤销 Google 账号端的同意，可在 Google 账号的第三方连接管理页面操作。
 
 ## 五、同一轮实施和验收
 

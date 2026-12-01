@@ -9,6 +9,7 @@ jest.mock('./AssistantClient', () => ({ AssistantClient: { toHttpUrl: (url: stri
 const mockFetch = jest.mocked(fetch);
 const connection = { serverUrl: 'wss://example.com', serverToken: 'test-only' };
 const signal = () => new AbortController().signal;
+const disconnected = { gmail: 'disconnected', calendar: 'disconnected', drive: 'disconnected', tasks: 'disconnected' };
 
 beforeEach(async () => {
     mockFetch.mockReset();
@@ -21,8 +22,8 @@ function reply(payload: unknown) {
 }
 
 test('reads authoritative connector status with the server bearer and no redirects', async () => {
-    reply({ status: 'connected', account: 'workspace@example.com', products: ['calendar'] });
-    await expect(googleWorkspaceConnector.getStatus(connection, signal())).resolves.toEqual({ status: 'connected', account: 'workspace@example.com', products: ['calendar'] });
+    reply({ status: 'connected', account: 'workspace@example.com', services: { ...disconnected, calendar: 'connected' } });
+    await expect(googleWorkspaceConnector.getStatus(connection, signal())).resolves.toEqual({ status: 'connected', account: 'workspace@example.com', services: { ...disconnected, calendar: 'connected' } });
     expect(mockFetch).toHaveBeenCalledWith('https://example.com/api/connectors/google-workspace', expect.objectContaining({
         method: 'GET', redirect: 'error', headers: { Authorization: 'Bearer test-only' },
     }));
@@ -31,9 +32,9 @@ test('reads authoritative connector status with the server bearer and no redirec
 test('allows only the expected Google authorization URL', async () => {
     const good = 'https://accounts.google.com/o/oauth2/v2/auth?state=test';
     reply({ authorizationUrl: good });
-    await expect(googleWorkspaceConnector.connect(connection, signal(), ['calendar'])).resolves.toBe(good);
+    await expect(googleWorkspaceConnector.connect(connection, signal(), 'calendar')).resolves.toBe(good);
     reply({ authorizationUrl: 'https://accounts.google.com.invalid/o/oauth2/v2/auth?state=test' });
-    await expect(googleWorkspaceConnector.connect(connection, signal(), ['calendar'])).rejects.toThrow('invalid_authorization_url');
+    await expect(googleWorkspaceConnector.connect(connection, signal(), 'calendar')).rejects.toThrow('invalid_authorization_url');
 });
 
 test('never sends the server bearer via plain HTTP', async () => {
@@ -74,21 +75,29 @@ test('records timeout diagnostics when request exceeds 10s but ignores caller ab
     }
 });
 
-test('Workspace uses its own routes and sends only selected services for authorization', async () => {
+test('connect and disconnect target one service', async () => {
     const good = 'https://accounts.google.com/o/oauth2/v2/auth?state=test';
     reply({ authorizationUrl: good });
-    await expect(googleWorkspaceConnector.connect(connection, signal(), ['gmail', 'tasks'])).resolves.toBe(good);
-    expect(mockFetch).toHaveBeenCalledWith('https://example.com/api/connectors/google-workspace/connect', expect.objectContaining({
-        method: 'POST',
-        headers: { Authorization: 'Bearer test-only', 'Content-Type': 'application/json' },
-        body: JSON.stringify({ products: ['gmail', 'tasks'] }),
+    await expect(googleWorkspaceConnector.connect(connection, signal(), 'gmail')).resolves.toBe(good);
+    expect(mockFetch).toHaveBeenCalledWith('https://example.com/api/connectors/google-workspace/connect?product=gmail', expect.objectContaining({
+        method: 'POST', headers: { Authorization: 'Bearer test-only' },
     }));
 
-    reply({ status: 'connected', account: 'workspace@example.com', products: ['tasks'] });
-    await expect(googleWorkspaceConnector.getStatus(connection, signal())).resolves.toEqual({
-        status: 'connected', account: 'workspace@example.com', products: ['tasks'],
+    reply({ status: 'connected', account: 'workspace@example.com', services: { ...disconnected, tasks: 'connected' } });
+    await expect(googleWorkspaceConnector.disconnect(connection, signal(), 'gmail')).resolves.toEqual({
+        status: 'connected', account: 'workspace@example.com', services: { ...disconnected, tasks: 'connected' },
     });
+    expect(mockFetch).toHaveBeenCalledWith('https://example.com/api/connectors/google-workspace/disconnect?product=gmail',
+        expect.objectContaining({ method: 'POST' }));
 
-    reply({ status: 'connected', account: 'workspace@example.com', products: [] });
+    reply({ status: 'connected', account: 'workspace@example.com', services: { ...disconnected, gmail: 'invalid' } });
     await expect(googleWorkspaceConnector.getStatus(connection, signal())).rejects.toThrow('invalid_status');
+});
+
+test('a service that cannot start authorization reports unavailable on the connect request', async () => {
+    reply({ status: 'disconnected', services: disconnected });
+    await expect(googleWorkspaceConnector.getStatus(connection, signal())).resolves.toMatchObject({ services: disconnected });
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 503 } as Awaited<ReturnType<typeof fetch>>);
+    await expect(googleWorkspaceConnector.connect(connection, signal(), 'gmail')).rejects
+        .toMatchObject({ message: 'connector_unavailable', httpStatus: 503 });
 });
