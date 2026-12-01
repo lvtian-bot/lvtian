@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { File } from 'expo-file-system';
+import { File, type UploadResult } from 'expo-file-system';
 import * as Network from 'expo-network';
 import { AppState } from 'react-native';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -55,9 +55,8 @@ function activeTarget(): RecordingTarget | undefined {
     }
 }
 
-function isActiveTarget(entry: RecordingTarget) {
-    const current = activeTarget();
-    return current?.server === entry.server && current.username === entry.username && current.folder === entry.folder;
+function canStartUpload(entry: RecordingTarget): boolean {
+    return Boolean(activeTarget() && canUseCredentials(entry));
 }
 
 function canUseCredentials(entry: RecordingTarget): boolean {
@@ -103,6 +102,18 @@ function completeLocalDeletion(id: string, entry: RecordingTransfer) {
         : writeEntry(id, { ...entry, deletion: 'remote' });
 }
 
+function retryRejectedUpload(id: string): Promise<boolean> {
+    return withJournal(async () => {
+        const entry = await readEntry(id);
+        if (!entry || entry.deletion) {
+            await AsyncStorage.removeItem(journalKey(id));
+            return false;
+        }
+        await writeEntry(id, { ...entry, phase: 'queued' });
+        return true;
+    });
+}
+
 async function processTransfer(id: string): Promise<boolean> {
     const entry = await withJournal(async () => {
         const current = await readEntry(id);
@@ -114,7 +125,7 @@ async function processTransfer(id: string): Promise<boolean> {
         return readEntry(id);
     });
     if (!entry || (entry.phase === 'uploaded' && !entry.deletion) || !canUseCredentials(entry)
-        || (entry.phase === 'queued' && !isActiveTarget(entry))) return false;
+        || (entry.phase === 'queued' && !canStartUpload(entry))) return false;
     const connection = await readWebDavConnection();
     if (!connection || connection.username !== entry.username || webDavOrigin(connection.server) !== webDavOrigin(entry.server)
         || !canUseCredentials(entry)) return false;
@@ -122,30 +133,43 @@ async function processTransfer(id: string): Promise<boolean> {
     const key = `${entry.folder}/meeting-${id}.m4a`;
 
     if (entry.phase === 'queued') {
-        // A queued recording may have been renamed. Read its current URI by ID without discovering other files.
-        const recording = await fsService.getRecording(id);
-        if (!recording) {
+        if (!(await fsService.getRecording(id))) {
             await withJournal(() => AsyncStorage.removeItem(journalKey(id)));
             return false;
         }
-        const file = new File(recording.uri);
-        const size = file.size;
-        if (!size) return true;
-
+        if (!canStartUpload(entry)) return false;
         await provider.createRecordingFolder(entry.folder);
         // Pre-existing files and directories at the chosen path never become part of this transfer.
         if (await provider.getRecordingResource(key)) {
             await withJournal(() => AsyncStorage.removeItem(journalKey(id)));
             return false;
         }
-        const shouldSend = await withJournal(async () => {
-            if (!isActiveTarget(entry) || !(await readEntry(id))) return false;
+        const source = await withJournal(async () => {
+            if (!canStartUpload(entry) || !(await readEntry(id))) return;
+            // Cloud preparation may take time. Resolve the URI again after any local rename.
+            const recording = await fsService.getRecording(id);
+            if (!recording) {
+                await AsyncStorage.removeItem(journalKey(id));
+                return;
+            }
+            const file = new File(recording.uri);
+            const size = file.size;
+            if (!size) return;
             await writeEntry(id, { ...entry, size, phase: 'sending' });
-            return true;
+            return { file, size };
         });
-        if (!shouldSend) return false;
+        if (!source) return false;
+        const { file, size } = source;
+        if (!file.size) return retryRejectedUpload(id);
 
-        const result = await provider.putRecording(key, file);
+        let result: UploadResult;
+        try {
+            result = await provider.putRecording(key, file);
+        } catch (error) {
+            // Expo's native upload reports this during request construction, before any data is sent.
+            if (error instanceof Error && /\bFile does not exist\b/.test(error.message)) return retryRejectedUpload(id);
+            throw error;
+        }
         const { status } = result;
         const uploaded = status === 200 || status === 201 || status === 204;
         let etag = strongWebDavEtag(Object.entries(result.headers).find(([name]) => name.toLowerCase() === 'etag')?.[1]);
@@ -153,22 +177,15 @@ async function processTransfer(id: string): Promise<boolean> {
             const remote = await provider.getRecordingResource(key).catch(() => null);
             if (remote?.isFile && remote.size === size) etag = remote.etag;
         }
+        if ([401, 403, 404, 409, 423, 429].includes(status)) return retryRejectedUpload(id);
+        if (!uploaded) {
+            // A transport retry after a lost response can produce 412 after the first PUT committed.
+            return true;
+        }
         return withJournal(async () => {
             const current = (await readEntry(id))!;
-            if (uploaded) {
-                await writeEntry(id, { ...current, etag, phase: 'uploaded' });
-                return Boolean(current.deletion);
-            }
-            // A transport retry after a lost response can produce 412 after the first PUT committed.
-            // Keep that outcome uncertain, alongside a lost or ambiguous response.
-            if ([401, 403, 404, 409, 423, 429].includes(status)) {
-                if (current.deletion) {
-                    await AsyncStorage.removeItem(journalKey(id));
-                    return false;
-                }
-                await writeEntry(id, { ...current, phase: 'queued' });
-            }
-            return true;
+            await writeEntry(id, { ...current, etag, phase: 'uploaded' });
+            return Boolean(current.deletion);
         });
     }
 

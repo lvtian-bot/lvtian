@@ -150,6 +150,44 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         expect(transport).not.toHaveBeenCalled();
     });
 
+    it('切换到另一非空目录后仍把已登记的录音传到原目标', async () => {
+        online = false;
+        await queueRecordingUpload(recording);
+        useSettingsStore.getState().setWebDavConfig({ recordingFolder: '' });
+        await reconnect();
+        expect(File.prototype.upload).not.toHaveBeenCalled();
+        useSettingsStore.getState().setWebDavConfig({ recordingFolder: '之后的录音' });
+        await drain();
+        expect(File.prototype.upload).toHaveBeenCalledWith(url, expect.any(Object));
+        expect(await entry()).toMatchObject({ phase: 'uploaded', folder });
+    });
+
+    it('云端准备期间改名后，用同一录音的新 URI 上传', async () => {
+        let finishCollection!: (response: FetchResponse) => void;
+        transport.mockReturnValueOnce(new Promise(resolve => { finishCollection = resolve; }));
+        await queueRecordingUpload(recording);
+        await drain();
+        expect(await entry()).toMatchObject({ phase: 'queued' });
+        local = { ...recording, uri: otherUri };
+        finishCollection(noBody(405));
+        await drain();
+        expect(jest.mocked(File.prototype.upload).mock.contexts[0]).toMatchObject({ uri: otherUri });
+        expect(await entry()).toMatchObject({ phase: 'uploaded', folder });
+    });
+
+    it('原生上传在发包前确认旧路径不存在时重新排队', async () => {
+        jest.mocked(File.prototype.upload).mockImplementationOnce(async () => {
+            local = { ...recording, uri: otherUri };
+            throw new Error('File does not exist');
+        });
+        await queueRecordingUpload(recording);
+        await drain();
+        expect(await entry()).toMatchObject({ phase: 'queued' });
+        await jest.advanceTimersByTimeAsync(60_000);
+        expect(jest.mocked(File.prototype.upload).mock.contexts[1]).toMatchObject({ uri: otherUri });
+        expect(await entry()).toMatchObject({ phase: 'uploaded', folder });
+    });
+
     it('从未上传过的路径已有同名文件时，不会覆盖或联动删除该文件', async () => {
         transport.mockResolvedValueOnce(noBody(405)).mockResolvedValueOnce(found());
         await queueRecordingUpload(recording);
