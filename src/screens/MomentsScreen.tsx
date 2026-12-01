@@ -5,13 +5,14 @@ import { useTranslation } from 'react-i18next';
 
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
 import { EmptyState } from '../components/EmptyState';
-import { useTabRefreshIndicator } from '../components/TabRefreshIndicator';
+import { feedCardStyles } from '../components/feedCardStyles';
+import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
 import { MOMENTS_REFRESH_INTERVAL, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
 import { momentsService, type Moment, type MomentsConnection, type MomentsPage } from '../services/MomentsService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
-import { colors, radius, spacing } from '../utils/theme';
+import { colors, spacing } from '../utils/theme';
 
 function Action({ label, onPress, metrics, disabled, destructive }: {
     label: string; onPress: () => void; metrics: FontSizeMetrics; disabled?: boolean; destructive?: boolean;
@@ -41,7 +42,6 @@ function splitSummary(summary: string) {
 
 const minute = 60_000;
 type ReadRequest = { cursor: string | null; controller: AbortController };
-type RefreshMode = 'automatic' | 'manual';
 
 function Feed({ connection, identity }: { connection: MomentsConnection; identity: string }) {
     const { t } = useTranslation();
@@ -49,7 +49,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const listRef = useRef<FlatList<Moment>>(null);
     useScrollToTop(listRef);
     const [page, setPage] = useState<MomentsPage>();
-    const [loading, setLoading] = useState<RefreshMode | 'more'>();
+    const [loading, setLoading] = useState<'refresh' | 'more'>();
     const [failure, setFailure] = useState<{ cursor: string | null }>();
     const [editing, setEditing] = useState<string>();
     const [now, setNow] = useState(Date.now);
@@ -57,11 +57,9 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const cacheRead = useRef<Promise<MomentsSnapshot | undefined> | undefined>(undefined);
     const activeRead = useRef<ReadRequest | null>(null);
     const activeEdit = useRef<AbortController | null>(null);
-    const queuedRefresh = useRef<RefreshMode | undefined>(undefined);
+    const queuedRefresh = useRef(false);
     const focused = useRef(false);
     const appState = useRef(AppState.currentState);
-
-    useTabRefreshIndicator(loading === 'automatic');
 
     const isCurrentConnection = useCallback(() => {
         const current = useAssistantStore.getState();
@@ -77,24 +75,20 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         momentsCache.write(identity, next);
     }, [identity]);
 
-    const load = useCallback(async (cursor: string | null, mode: RefreshMode = 'automatic') => {
+    const load = useCallback(async (cursor: string | null) => {
         if (!isForeground()) return;
         if (activeEdit.current) {
-            if (!cursor && queuedRefresh.current !== 'manual') queuedRefresh.current = mode;
+            if (!cursor) queuedRefresh.current = true;
             return;
         }
         if (activeRead.current) {
-            if (cursor) return;
-            if (!activeRead.current.cursor) {
-                if (mode === 'manual') setLoading('manual');
-                return;
-            }
+            if (cursor || !activeRead.current.cursor) return;
             activeRead.current.controller.abort();
         }
         const controller = new AbortController();
         const request = { cursor, controller };
         activeRead.current = request;
-        setLoading(cursor ? 'more' : mode);
+        setLoading(cursor ? 'more' : 'refresh');
         setFailure(undefined);
         try {
             const next = await momentsService.list(connection, cursor, controller.signal);
@@ -121,6 +115,8 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         }
     }, [connection, isForeground, saveSnapshot]);
 
+    const refreshControl = useTabRefreshControl(loading === 'refresh', () => { load(null); });
+
     const enter = useCallback(async () => {
         if (!isForeground()) return;
         if (!snapshot.current) {
@@ -142,7 +138,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         const stopReading = () => {
             activeRead.current?.controller.abort();
             activeRead.current = null;
-            queuedRefresh.current = undefined;
+            queuedRefresh.current = false;
             setLoading(undefined);
         };
         const updateTime = () => {
@@ -208,10 +204,9 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             if (activeEdit.current === controller) {
                 activeEdit.current = null;
                 setEditing(undefined);
-                const mode = queuedRefresh.current;
-                if (mode) {
-                    queuedRefresh.current = undefined;
-                    load(null, mode);
+                if (queuedRefresh.current) {
+                    queuedRefresh.current = false;
+                    load(null);
                 }
             }
         }
@@ -234,7 +229,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             { text: t('common.delete'), style: 'destructive', onPress: () => { edit(item, 'delete'); } },
         ]);
         return (
-            <View style={styles.card} testID="moments-card">
+            <View style={[feedCardStyles.card, styles.cardContent]} testID="moments-card">
                 {!!title && <Text accessibilityRole={source ? 'link' : 'header'}
                     onPress={source ? () => { Linking.openURL(source).catch(() => Alert.alert(t('common.error'))); } : undefined}
                     style={[styles.title, source && styles.titleLink, { fontSize: metrics.chatHeading2 }]}>{title}</Text>}
@@ -254,20 +249,19 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
 
     const loadMore = () => { if (page?.nextCursor) load(page.nextCursor); };
     return (
-        <View style={styles.feed}>
+        <View style={feedCardStyles.page}>
             <FlatList
                 ref={listRef}
                 testID="moments-feed"
-                contentContainerStyle={styles.list}
+                contentContainerStyle={[feedCardStyles.list, styles.list]}
                 data={page?.items ?? []}
                 keyExtractor={item => item.id}
                 renderItem={renderItem}
-                refreshing={loading === 'manual'}
-                onRefresh={() => { load(null, 'manual'); }}
+                refreshControl={refreshControl}
                 onEndReached={failure ? undefined : loadMore}
                 onEndReachedThreshold={0.3}
                 ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0
-                    ? <Text style={styles.status}>{t('common.actions')} · {t('connectors.status.unsupported')}</Text> : undefined}
+                    ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('connectors.status.unsupported')}</Text> : undefined}
                 ListEmptyComponent={page && !failure
                     ? <EmptyState text={t('browser.emptyTitle')} /> : undefined}
                 ListFooterComponent={failure
@@ -290,16 +284,18 @@ export function MomentsScreen() {
     const connection = useMemo(() => ({ serverUrl, serverToken }), [serverUrl, serverToken]);
     const identity = useMemo(() => momentsIdentity(connection), [connection]);
     if (credentialsStatus === 'loading') {
-        return <View style={styles.feed} />;
+        return <View style={feedCardStyles.page} />;
     }
-    if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) return <EmptyState text={t('assistant.notConnectedTitle')} />;
+    if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) {
+        return <View style={feedCardStyles.page}><EmptyState text={t('assistant.notConnectedTitle')} /></View>;
+    }
     return <Feed key={identity} connection={connection} identity={identity} />;
 }
 
 const styles = StyleSheet.create({
-    feed: { flex: 1, backgroundColor: colors.background },
-    list: { flexGrow: 1, padding: spacing.md, gap: spacing.md },
-    card: { backgroundColor: colors.surface, borderRadius: radius.md, padding: spacing.md, gap: spacing.sm },
+    list: { flexGrow: 1, paddingBottom: spacing.md },
+    cardContent: { gap: spacing.sm },
+    notice: { marginBottom: spacing.sm },
     title: { color: colors.text, fontWeight: '700' },
     titleLink: { color: colors.primaryDark },
     time: { color: colors.textSecondary, fontSize: auxFontSizes.caption, flexShrink: 1 },

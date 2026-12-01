@@ -8,6 +8,7 @@ import { AudioModule, requestRecordingPermissionsAsync, useAudioPlayer } from 'e
 import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { TabNavigator } from '../src/navigation/TabNavigator';
+import { SettingsGroup, SettingsRow } from '../src/components/settings';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { meetingRecorder, useMeetingRecorder } from '../src/services/meetingRecorder';
 import type { RootStackParamList } from '../src/types/navigation';
@@ -168,6 +169,9 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(player?.play).toHaveBeenCalled();
 
         await selectTab('Me');
+        const groups = renderer.root.findAllByType(SettingsGroup);
+        expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toContain('闪念设置');
+        expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual(['录音']);
         await press('录音');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
         await press(saved[0].title);

@@ -1,6 +1,6 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { DeviceEventEmitter } from 'react-native';
-import { flashNoteService, FLASH_NOTES_UPDATED_EVENT, BATCH_SYNC_STATUS_CHANGED_EVENT } from '../services/FlashNoteService';
+import { flashNoteService, FLASH_NOTES_UPDATED_EVENT, BATCH_SYNC_STATUS_CHANGED_EVENT, type BatchSyncStatusPayload } from '../services/FlashNoteService';
 import { fsService } from '../services/FileSystemService';
 import { CLOUD_INIT_COMPLETED_EVENT, UPLOAD_COMPLETED_EVENT } from '../services/CloudService';
 import { SyncStatus, ConflictType } from '../services/SyncService';
@@ -25,6 +25,11 @@ interface UseFlashNoteListOptions<T extends { id: string }> {
     sorter?: (a: T, b: T) => number;
 }
 
+function subscribeToBatchSync(onStoreChange: () => void) {
+    const sub = DeviceEventEmitter.addListener(BATCH_SYNC_STATUS_CHANGED_EVENT, onStoreChange);
+    return () => sub.remove();
+}
+
 export function useFlashNoteList<T extends { id: string }>({
     parser,
     // enableAutoCheck = true, // Not used anymore
@@ -33,12 +38,12 @@ export function useFlashNoteList<T extends { id: string }>({
 }: UseFlashNoteListOptions<T>) {
     const [data, setData] = useState<T[]>([]);
     const [loading, setLoading] = useState(false);
-    const [refreshing, setRefreshing] = useState(false);
+    const manualRefreshPending = useRef(false);
 
     // Sync State
     const [syncStatus, setSyncStatus] = useState<SyncStatus>('checking');
     const [conflictType] = useState<ConflictType>(null);
-    const [isSyncing, setIsSyncing] = useState(false);
+    const isSyncing = useSyncExternalStore(subscribeToBatchSync, flashNoteService.isRefreshing);
     const [conflictedFiles, setConflictedFiles] = useState<string[]>([]);
     const [uploadErrorFiles, setUploadErrorFiles] = useState<string[]>([]);
 
@@ -52,10 +57,7 @@ export function useFlashNoteList<T extends { id: string }>({
     // const syncPaths = useMemo(() => { ... });
     // const { syncStatus ... } = useCloudSync(syncPaths);
 
-    const checkSync = useCallback(async () => {
-        // Trigger manual batch sync
-        await flashNoteService.syncAll();
-    }, []);
+    const checkSync = useCallback(() => flashNoteService.syncAll().catch(() => undefined), []);
 
     const resolveConflict = useCallback(async (strategy: 'useCloud' | 'useLocal' | 'saveCopy', filePath?: string) => {
         if (filePath) {
@@ -90,10 +92,6 @@ export function useFlashNoteList<T extends { id: string }>({
 
     // 1. Load Paths & Initial Data (Local Only)
     const fetchLocalData = useCallback(async () => {
-        // Only set refreshing if it was manually triggered (handled via state outside/param?)
-        // Actually, for local fetch we might not want to show spinner if it's fast.
-        // But if called from handleRefresh, we want spinner.
-
         try {
             const paths = await flashNoteService.getSortedFilePaths();
             setAllFilePaths(paths);
@@ -130,16 +128,17 @@ export function useFlashNoteList<T extends { id: string }>({
 
     // 2. Manual Refresh (UI Triggered)
     const handleRefresh = useCallback(async () => {
-        setRefreshing(true);
+        if (manualRefreshPending.current) return;
+        manualRefreshPending.current = true;
         try {
             // For manual refresh, we DO wait for sync to complete
-            await flashNoteService.syncAll();
+            await flashNoteService.syncAll({ waitForInFlight: true });
             // Then re-fetch data
             await fetchLocalData();
         } catch (error) {
             console.error('Manual refresh failed:', error);
         } finally {
-            setRefreshing(false);
+            manualRefreshPending.current = false;
         }
     }, [fetchLocalData]);
 
@@ -214,24 +213,19 @@ export function useFlashNoteList<T extends { id: string }>({
         const updateSub = DeviceEventEmitter.addListener(FLASH_NOTES_UPDATED_EVENT, refreshLoadedData);
 
         // Listen for Batch Sync Status
-        const statusSub = DeviceEventEmitter.addListener(BATCH_SYNC_STATUS_CHANGED_EVENT, (payload: any) => {
+        const statusSub = DeviceEventEmitter.addListener(BATCH_SYNC_STATUS_CHANGED_EVENT, (payload: SyncStatus | BatchSyncStatusPayload) => {
             // Payload might be string (old) or object (new) - handle both during transition
             if (typeof payload === 'string') {
-                setSyncStatus(payload as SyncStatus);
-                setIsSyncing(payload === 'checking');
+                setSyncStatus(payload);
             } else {
                 const { status, conflicts, uploadErrors } = payload;
                 setSyncStatus(status);
-                setIsSyncing(status === 'checking');
                 setConflictedFiles(conflicts || []);
                 setUploadErrorFiles(uploadErrors || []);
             }
         });
 
-        const initSub = DeviceEventEmitter.addListener(CLOUD_INIT_COMPLETED_EVENT, () => {
-            // performAutoSync(); -> Replace with syncAll
-            flashNoteService.syncAll();
-        });
+        const initSub = DeviceEventEmitter.addListener(CLOUD_INIT_COMPLETED_EVENT, checkSync);
 
         const uploadSub = DeviceEventEmitter.addListener(UPLOAD_COMPLETED_EVENT, (eventData: { filePath: string; success?: boolean }) => {
             if (eventData.success && loadedFilePaths.includes(eventData.filePath)) {
@@ -245,18 +239,15 @@ export function useFlashNoteList<T extends { id: string }>({
             uploadSub.remove();
             statusSub.remove();
         };
-    }, [refreshLoadedData, loadedFilePaths]);
+    }, [checkSync, refreshLoadedData, loadedFilePaths]);
 
     // Initial load on mount
     useEffect(() => {
         // 1. Show local data immediately
         fetchLocalData();
 
-        // 2. Trigger background sync (silent)
-        // We don't await this, so UI doesn't block or show refreshing state
-        // 2. Trigger background sync (silent)
-        // We don't await this, so UI doesn't block or show refreshing state
-        flashNoteService.syncAll();
+        // Keep local rendering independent of the background sync.
+        checkSync();
 
         // eslint-disable-next-line react-hooks/exhaustive-deps
     }, []);
@@ -264,7 +255,6 @@ export function useFlashNoteList<T extends { id: string }>({
     return {
         data,
         loading,
-        refreshing,
         hasMore,
         handleLoadMore,
         handleRefresh, // Now uses the new manual refresh logic

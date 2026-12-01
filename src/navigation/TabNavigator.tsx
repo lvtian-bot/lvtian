@@ -46,6 +46,7 @@ const baseStackScreenOptions = {
 
 const tabHomeStackOptions = {
     ...baseStackScreenOptions,
+    headerTransparent: false,
     headerLeftBackgroundVisible: false,
     headerTitle: ({ children }) => <TabHomeTitle label={children} />,
 } satisfies NativeStackNavigationOptions;
@@ -61,6 +62,7 @@ const ChatStackScreen = () => {
                 getId={getMainChatId}
                 component={ChatScreen}
                 options={({ navigation }) => ({
+                    ...tabHomeStackOptions,
                     title: t('tabs.chat'),
                     // eslint-disable-next-line react/no-unstable-nested-components -- headerTitle 是导航渲染回调，不是组件定义
                     headerTitle: () => <ChatHeaderTitle />,
@@ -122,13 +124,12 @@ const MomentsStackScreen = () => {
 };
 
 const MeStackScreen = () => {
-    const { t } = useTranslation();
     return (
-        <MeStack.Navigator screenOptions={tabHomeStackOptions}>
+        <MeStack.Navigator screenOptions={baseStackScreenOptions}>
             <MeStack.Screen
                 name="MeScreen"
                 component={MeScreen}
-                options={{ title: t('tabs.me') }}
+                options={{ headerShown: false }}
             />
         </MeStack.Navigator>
     );
