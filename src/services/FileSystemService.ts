@@ -1,5 +1,5 @@
 import { NativeModules, Platform } from 'react-native';
-import { Paths, File, Directory } from 'expo-file-system';
+import { Paths, File, Directory, FileMode } from 'expo-file-system';
 
 export type UserStorageErrorCode = 'DOWNLOADS_FOLDER_RESTRICTED' | 'WRITE_FAILED';
 
@@ -562,7 +562,22 @@ class FileSystemService {
         const fileName = recording.title + recordingExtension;
         const destination = directory.createFile(fileName, 'audio/mp4');
         try {
-            await new File(recording.uri).copy(destination, { overwrite: true });
+            // Overwriting with File.copy deletes the document before opening its URI.
+            const source = new File(recording.uri).open(FileMode.ReadOnly);
+            try {
+                const output = destination.open(FileMode.WriteOnly);
+                try {
+                    let chunk = await source.readBytes(64 * 1024);
+                    while (chunk.length > 0) {
+                        await output.writeBytes(chunk);
+                        chunk = await source.readBytes(64 * 1024);
+                    }
+                } finally {
+                    output.close();
+                }
+            } finally {
+                source.close();
+            }
             return { status: 'saved', uri: destination.uri, fileName: destination.name };
         } catch (error) {
             try {

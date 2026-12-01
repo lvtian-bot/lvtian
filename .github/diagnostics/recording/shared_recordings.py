@@ -11,6 +11,7 @@ import tempfile
 import time
 import xml.etree.ElementTree as ET
 from pathlib import Path, PurePosixPath
+from urllib.parse import quote
 
 import grpc
 import emulator_controller_pb2 as emulator
@@ -20,6 +21,7 @@ PACKAGE = 'com.lvtian'
 DATA = f'/data/user/0/{PACKAGE}/files'
 PRIVATE = f'{DATA}/meeting-recordings'
 TEMP = f'{DATA}/Audio'
+INDEX = f'/data/user/0/{PACKAGE}/no_backup/lvtian-recordings.json'
 LEGACY_TITLE = 'Legacy recording E2E'
 RENAMED = 'Public recording E2E'
 EXPORT = '/sdcard/Documents/Lvtian-export-test'
@@ -109,11 +111,16 @@ def inject_tone(rpc, metadata):
     rpc.injectAudio(packets(), timeout=30, metadata=metadata)
 
 
-def record(rpc, metadata):
+def record(rpc, metadata, fail_copy=False):
     find('Flash', '闪念', click=True)
     find('Start recording', '开始录音', click=True)
     end = find('End recording', '结束录音', field='content-desc')
     inject_tone(rpc, metadata)
+    if fail_copy:
+        # MediaRecorder still has its output descriptor. The later copy must reopen the file.
+        staged = files(TEMP)
+        assert len(staged) == 1, staged
+        shell(f'chmod 000 {shlex.quote(staged[0])}')
     tap(end)
 
 
@@ -132,12 +139,26 @@ def inspect_file(path, work, name):
     return hashlib.sha256(destination.read_bytes()).hexdigest()
 
 
-def assert_public(relative, title):
+def public_rows(relative):
     query = f"relative_path='{relative}/' AND is_pending=0"
-    rows = shell('content query --uri content://media/external_primary/audio/media '
+    return shell('content query --uri content://media/external_primary/audio/media '
                  f'--projection _id:_display_name:relative_path --where {shlex.quote(query)}')
+
+
+def assert_public(relative, title):
+    rows = public_rows(relative)
     assert rows.count('Row:') == 1 and f'_display_name={title}.m4a' in rows, rows
     print(f'Published MediaStore audio: {rows}', flush=True)
+    return re.search(r'_id=(\d+)', rows)[1]
+
+
+def browse_public(relative, title):
+    directory = 'content://com.android.externalstorage.documents/document/' + quote(f'primary:{relative}', safe='')
+    shell('am start -W -a android.intent.action.OPEN_DOCUMENT -c android.intent.category.OPENABLE '
+          f'-t audio/mp4 --eu android.provider.extra.INITIAL_URI {shlex.quote(directory)}')
+    find(title + '.m4a')
+    print(f'System file picker shows {relative}/{title}.m4a', flush=True)
+    shell('input keyevent 4')
 
 
 def history():
@@ -212,6 +233,7 @@ def main(api, apk, work, rpc, metadata):
     title = PurePosixPath(original).stem
     digest = inspect_file(original, work, 'shared')
     assert_public(relative, title)
+    browse_public(relative, title)
     assert files(PRIVATE) == [legacy_path]
     shell('input keyevent 4')
     history()
@@ -234,14 +256,14 @@ def main(api, apk, work, rpc, metadata):
     assert not files(folder) and files(PRIVATE) == [legacy_path]
     assert inspect_file(legacy_path, work, 'legacy') == hashlib.sha256(legacy.read_bytes()).hexdigest()
 
-    # Block just the intended directory so the recorder itself can still finish normally.
-    shell(f'if [ -d {folder} ]; then rmdir {folder}; fi; touch {folder}; test -f {folder}')
     shell('input keyevent 4')
-    record(rpc, metadata)
+    record(rpc, metadata, fail_copy=True)
     find('Retry saving', '重试保存')
     assert not any(label(node) in ('Recording saved', '录音已保存') for node in nodes())
     staged = files(TEMP)
-    assert len(staged) == 1 and not files(folder), staged
+    assert len(staged) == 1 and 'Row:' not in public_rows(relative), staged
+    journal = json.loads(shell(f'cat {INDEX}'))
+    pending_uri = journal['recordings'][journal['pending']['id']]
     staged_digest = inspect_file(staged[0], work, 'staged')
 
     shell(f'am force-stop {PACKAGE}')
@@ -249,12 +271,12 @@ def main(api, apk, work, rpc, metadata):
     find('Flash', '闪念', click=True)
     find('Start recording', '开始录音', click=True)
     find('Retry saving', '重试保存')
-    shell(f'rm {folder}')
+    shell(f'chmod 600 {shlex.quote(staged[0])}')
     find('Retry saving', '重试保存', click=True)
     find('Recording saved', '录音已保存')
     recovered = files(folder)
     assert len(recovered) == 1 and not files(TEMP), recovered
-    assert_public(relative, PurePosixPath(recovered[0]).stem)
+    assert assert_public(relative, PurePosixPath(recovered[0]).stem) == PurePosixPath(pending_uri).name
     assert inspect_file(recovered[0], work, 'retried') == staged_digest
 
     run('adb', 'uninstall', PACKAGE)

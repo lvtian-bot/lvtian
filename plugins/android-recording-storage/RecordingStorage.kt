@@ -18,6 +18,7 @@ import org.json.JSONObject
 import java.io.File
 import java.io.FileNotFoundException
 import java.io.IOException
+import java.util.concurrent.Executors
 
 class RecordingStorage(private val context: ReactApplicationContext) : ReactContextBaseJavaModule(context) {
     companion object {
@@ -26,6 +27,7 @@ class RecordingStorage(private val context: ReactApplicationContext) : ReactCont
         private const val PENDING = "pending"
         private const val RECORDINGS = "recordings"
         private val recordingId = Regex("[0-9]{13}-[0-9a-f]{16}")
+        private val storageQueue = Executors.newSingleThreadExecutor()
     }
 
     private data class Media(val uri: Uri, val displayName: String, val pending: Boolean, val size: Long)
@@ -116,7 +118,7 @@ class RecordingStorage(private val context: ReactApplicationContext) : ReactCont
         check(resolver.update(uri, values, null, null) == 1) { "Could not publish shared audio" }
     }
 
-    private fun respond(promise: Promise, operation: () -> Any?) {
+    private fun respond(promise: Promise, operation: () -> Any?) = storageQueue.execute {
         try {
             promise.resolve(operation())
         } catch (error: Exception) {
