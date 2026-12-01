@@ -88,6 +88,10 @@ async function save(active: Session) {
     useMeetingRecorder.setState({ phase: 'saving' });
     try {
         const recording = await fsService.saveRecording(active.id, result.url, active.title);
+        if (!recording) {
+            reset(result.wasInterrupted ? 'interruptedWithoutFile' : 'recordingFailed');
+            return;
+        }
         await queueRecordingUpload(recording).catch(() => console.warn('[recording WebDAV] Could not queue upload'));
         useMeetingRecorder.setState({ lastSaved: recording });
     } catch (error) {
@@ -151,6 +155,12 @@ async function start(isScreenActive: () => boolean) {
         phase: 'starting', durationMillis: 0, notice: null, waveform: [], lastSaved: null,
     });
     try {
+        const pending = await fsService.getPendingRecording();
+        if (pending) {
+            session = { id: pending.id, title: pending.title, result: { url: pending.sourceUri } };
+            useMeetingRecorder.setState({ phase: 'saveFailed' });
+            return;
+        }
         if (!(await requestRecordingPermissionsAsync()).granted) {
             reset('microphoneDenied');
             return;

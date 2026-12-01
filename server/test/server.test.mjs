@@ -66,7 +66,7 @@ test('background chat sync uses the same cursor and authenticated result as WebS
     const token = 'test-chat-sync-token';
     const server = new LvtianServer({
         port: 0, host: '127.0.0.1', token, workspace: dataDir, dataDir, assistantName: 'TestBot',
-    }, sessions, memory, engine, undefined, undefined, undefined, undefined, push);
+    }, sessions, memory, engine, undefined, undefined, undefined, push);
     await server.start();
     const address = server.httpServer.address().port;
     const endpoint = `http://127.0.0.1:${address}/api/chat`;

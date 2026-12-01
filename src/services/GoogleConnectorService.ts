@@ -8,40 +8,47 @@ class ConnectorRequestError extends Error {
     }
 }
 
-const CONNECTOR_PATH = '/api/connectors/google-calendar';
+const CONNECTOR_PATH = '/api/connectors/google-workspace';
 const REQUEST_TIMEOUT_MS = 10000;
 
 type ConnectorStatus = 'unavailable' | 'disconnected' | 'authorizing' | 'connected' | 'needs_reauth' | 'verification_unavailable';
-export interface GoogleCalendarStatus {
+export const GOOGLE_WORKSPACE_PRODUCTS = ['gmail', 'calendar', 'drive', 'tasks'] as const;
+export type GoogleWorkspaceProduct = typeof GOOGLE_WORKSPACE_PRODUCTS[number];
+
+export interface GoogleWorkspaceSnapshot {
     status: ConnectorStatus;
     account?: string;
+    products: GoogleWorkspaceProduct[];
 }
+
+export type GoogleConnectorStatus = GoogleWorkspaceSnapshot | { status: 'unsupported'; account?: never };
 
 export interface ConnectorConnection {
     serverUrl: string;
     serverToken: string;
 }
 
-function parseStatus(data: unknown): GoogleCalendarStatus {
-    if (!data || typeof data !== 'object' || !('status' in data)) {
-        recordOperation('connector', 'invalid_status');
-        throw new Error('invalid_status');
-    }
-    const status = data.status;
-    if (status !== 'unavailable' && status !== 'disconnected' && status !== 'authorizing'
-        && status !== 'connected' && status !== 'needs_reauth' && status !== 'verification_unavailable') {
-        recordOperation('connector', 'invalid_status');
-        throw new Error('invalid_status');
-    }
-    const account = 'account' in data ? data.account : undefined;
-    if (account !== undefined && typeof account !== 'string') {
-        recordOperation('connector', 'invalid_status');
-        throw new Error('invalid_status');
-    }
-    return { status, account };
+function isWorkspaceProduct(value: unknown): value is GoogleWorkspaceProduct {
+    return GOOGLE_WORKSPACE_PRODUCTS.some(product => value === product);
 }
 
-async function request(connection: ConnectorConnection, action: '' | '/connect' | '/disconnect', signal: AbortSignal): Promise<unknown> {
+function parseWorkspaceStatus(data: unknown): GoogleWorkspaceSnapshot {
+    const { status, account, products } = data && typeof data === 'object' ? data as Record<string, unknown> : {};
+    if ((status !== 'unavailable' && status !== 'disconnected' && status !== 'authorizing'
+            && status !== 'connected' && status !== 'needs_reauth' && status !== 'verification_unavailable')
+        || (account !== undefined && typeof account !== 'string')
+        || !Array.isArray(products) || !products.every(isWorkspaceProduct) || new Set(products).size !== products.length
+        || (status === 'connected' && (!account || products.length === 0))) {
+        recordOperation('connector', 'invalid_status');
+        throw new Error('invalid_status');
+    }
+    return { status, account, products };
+}
+
+type ConnectorAction = '' | '/connect' | '/disconnect';
+
+async function request(connection: ConnectorConnection, action: ConnectorAction,
+    signal: AbortSignal, body?: { products: readonly GoogleWorkspaceProduct[] }): Promise<unknown> {
     const server = new URL(AssistantClient.toHttpUrl(connection.serverUrl));
     const token = connection.serverToken.trim();
     if (server.protocol !== 'https:' || server.username || server.password || server.search || server.hash
@@ -72,7 +79,8 @@ async function request(connection: ConnectorConnection, action: '' | '/connect' 
         return await Promise.race([cancelled, (async () => {
             const response = await fetch(`${server.toString().replace(/\/+$/, '')}${CONNECTOR_PATH}${action}`, {
                 method: action ? 'POST' : 'GET',
-                headers: { Authorization: `Bearer ${token}` },
+                headers: { Authorization: `Bearer ${token}`, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
+                body: body === undefined ? undefined : JSON.stringify(body),
                 redirect: 'error',
                 signal: controller.signal,
             });
@@ -103,24 +111,24 @@ async function request(connection: ConnectorConnection, action: '' | '/connect' 
     }
 }
 
-export const googleCalendarConnector = {
-    async getStatus(connection: ConnectorConnection, signal: AbortSignal): Promise<GoogleCalendarStatus | { status: 'unsupported'; account?: never }> {
+export const googleWorkspaceConnector = {
+    async getStatus(connection: ConnectorConnection, signal: AbortSignal): Promise<GoogleConnectorStatus> {
         const data = await request(connection, '', signal);
         if (data && typeof data === 'object' && 'status' in data && data.status === 'unsupported') return { status: 'unsupported' };
-        return parseStatus(data);
+        return parseWorkspaceStatus(data);
     },
-    async connect(connection: ConnectorConnection, signal: AbortSignal): Promise<string> {
-        const data = await request(connection, '/connect', signal);
+    async connect(connection: ConnectorConnection, signal: AbortSignal, products: readonly GoogleWorkspaceProduct[]): Promise<string> {
+        const data = await request(connection, '/connect', signal, { products });
         if (!data || typeof data !== 'object' || !('authorizationUrl' in data)
             || typeof data.authorizationUrl !== 'string'
-            || !/^https:\/\/accounts\.google\.com\/o\/oauth2\/auth\?[^\s#\\]+$/.test(data.authorizationUrl)
+            || !/^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?[^\s#\\]+$/.test(data.authorizationUrl)
             || !/^[!-~]+$/.test(data.authorizationUrl)) {
             recordOperation('connector', 'invalid_authorization_url');
             throw new Error('invalid_authorization_url');
         }
         return data.authorizationUrl;
     },
-    async disconnect(connection: ConnectorConnection, signal: AbortSignal): Promise<GoogleCalendarStatus> {
-        return parseStatus(await request(connection, '/disconnect', signal));
+    async disconnect(connection: ConnectorConnection, signal: AbortSignal): Promise<GoogleWorkspaceSnapshot> {
+        return parseWorkspaceStatus(await request(connection, '/disconnect', signal));
     },
 };

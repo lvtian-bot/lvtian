@@ -23,31 +23,41 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
     const [title, setTitle] = useState<string>();
     const [busy, setBusy] = useState(false);
     const busyRef = useRef(false);
+    const request = useRef(0);
 
-    const reload = useCallback(() => {
+    const reload = useCallback(async () => {
+        const current = ++request.current;
         try {
-            setRecording(fsService.getRecording(recordingId) ?? null);
+            const result = await fsService.getRecording(recordingId);
+            if (request.current === current) setRecording(result ?? null);
         } catch (error) {
             console.warn('[recording detail]', error);
-            setRecording(null);
+            if (request.current === current) setRecording(null);
         }
     }, [recordingId]);
 
-    useFocusEffect(reload);
+    useFocusEffect(useCallback(() => {
+        reload();
+        return () => { request.current += 1; };
+    }, [reload]));
 
-    const rename = (current: LocalRecording) => {
+    const rename = async (current: LocalRecording) => {
+        if (busyRef.current) return;
         const name = title?.trim() ?? '';
         if (!isValidRecordingTitle(name)) {
             Alert.alert(t('recordings.invalidTitle'));
             return;
         }
+        busyRef.current = true;
         try {
-            fsService.renameRecording(current, name);
+            await fsService.renameRecording(current, name);
+            await reload();
             setTitle(undefined);
-            reload();
         } catch (error) {
             console.warn('[recording rename]', error);
             Alert.alert(t('recordings.renameFailed'));
+        } finally {
+            busyRef.current = false;
         }
     };
 

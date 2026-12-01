@@ -1,5 +1,5 @@
-import { Platform } from 'react-native';
-import { Paths, File, Directory } from 'expo-file-system';
+import { NativeModules, Platform } from 'react-native';
+import { Paths, File, Directory, FileMode } from 'expo-file-system';
 
 export type UserStorageErrorCode = 'DOWNLOADS_FOLDER_RESTRICTED' | 'WRITE_FAILED';
 
@@ -37,6 +37,29 @@ export interface LocalRecording {
     title: string;
     startedAt: number;
     uri: string;
+}
+
+interface PendingRecording {
+    id: string;
+    title: string;
+    sourceUri: string;
+}
+
+interface SharedRecordingStorage {
+    pendingRecording(): Promise<PendingRecording | null>;
+    save(id: string, sourceUri: string, title: string): Promise<LocalRecording | null>;
+    list(): Promise<LocalRecording[]>;
+    get(id: string): Promise<LocalRecording | null>;
+    rename(id: string, title: string): Promise<void>;
+    delete(id: string): Promise<void>;
+}
+
+function sharedRecordingStorage(): SharedRecordingStorage | undefined {
+    // Android 7–9 require a broad storage permission for public audio writes.
+    if (Platform.OS !== 'android' || Number(Platform.Version) < 29) return;
+    const storage = NativeModules.LvtianRecordingStorage as SharedRecordingStorage | undefined;
+    if (!storage) throw new Error('Shared recording storage is unavailable in this Android build');
+    return storage;
 }
 
 const recordingIdPattern = /^(\d{13})-[0-9a-f]{16}$/;
@@ -462,20 +485,23 @@ class FileSystemService {
         return false;
     }
 
-    listRecordings(): LocalRecording[] {
+    async listRecordings(): Promise<LocalRecording[]> {
         const root = new Directory(Paths.document, 'meeting-recordings');
-        if (!root.exists) return [];
-        return root.list()
-            .flatMap(directory => {
-                if (!(directory instanceof Directory)) return [];
-                const recording = readRecording(directory);
-                return recording ? [recording] : [];
-            })
-            .sort((a, b) => b.startedAt - a.startedAt);
+        const privateRecordings = root.exists ? root.list().flatMap(directory => {
+            if (!(directory instanceof Directory)) return [];
+            const recording = readRecording(directory);
+            return recording ? [recording] : [];
+        }) : [];
+        const sharedRecordings = await sharedRecordingStorage()?.list() ?? [];
+        return [...sharedRecordings, ...privateRecordings].sort((a, b) => b.startedAt - a.startedAt);
     }
 
-    getRecording(id: string): LocalRecording | undefined {
-        return readRecording(recordingDirectory(id));
+    async getRecording(id: string): Promise<LocalRecording | undefined> {
+        return readRecording(recordingDirectory(id)) ?? await sharedRecordingStorage()?.get(id) ?? undefined;
+    }
+
+    async getPendingRecording(): Promise<PendingRecording | null> {
+        return await sharedRecordingStorage()?.pendingRecording() ?? null;
     }
 
     getRecordingPlaybackUri(uri: string): string {
@@ -485,7 +511,10 @@ class FileSystemService {
         return file.uri;
     }
 
-    async saveRecording(id: string, sourceUri: string, title: string): Promise<LocalRecording> {
+    async saveRecording(id: string, sourceUri: string, title: string): Promise<LocalRecording | null> {
+        const sharedStorage = sharedRecordingStorage();
+        if (sharedStorage) return sharedStorage.save(id, sourceUri, title);
+
         const directory = recordingDirectory(id);
         directory.create({ idempotent: true, intermediates: true });
         const destination = new File(directory, title + recordingExtension);
@@ -497,14 +526,25 @@ class FileSystemService {
         return { id, title, startedAt: Number(id.slice(0, 13)), uri: destination.uri };
     }
 
-    renameRecording(recording: LocalRecording, title: string): void {
+    async renameRecording(recording: LocalRecording, title: string): Promise<void> {
         if (!isValidRecordingTitle(title)) throw new Error('Invalid recording title');
-        if (recording.title !== title) {
-            new File(recording.uri).rename(title + recordingExtension);
+        if (recording.title === title) return;
+        if (recording.uri.startsWith('content://')) {
+            const storage = sharedRecordingStorage();
+            if (!storage) throw new Error('Shared recording storage is unavailable');
+            await storage.rename(recording.id, title);
+            return;
         }
+        new File(recording.uri).rename(title + recordingExtension);
     }
 
-    deleteRecording(recording: LocalRecording): void {
+    async deleteRecording(recording: LocalRecording): Promise<void> {
+        if (recording.uri.startsWith('content://')) {
+            const storage = sharedRecordingStorage();
+            if (!storage) throw new Error('Shared recording storage is unavailable');
+            await storage.delete(recording.id);
+            return;
+        }
         const directory = recordingDirectory(recording.id);
         if (directory.exists) directory.delete();
     }
@@ -522,7 +562,22 @@ class FileSystemService {
         const fileName = recording.title + recordingExtension;
         const destination = directory.createFile(fileName, 'audio/mp4');
         try {
-            await new File(recording.uri).copy(destination, { overwrite: true });
+            // Overwriting with File.copy deletes the document before opening its URI.
+            const source = new File(recording.uri).open(FileMode.ReadOnly);
+            try {
+                const output = destination.open(FileMode.WriteOnly);
+                try {
+                    let chunk = await source.readBytes(64 * 1024);
+                    while (chunk.length > 0) {
+                        await output.writeBytes(chunk);
+                        chunk = await source.readBytes(64 * 1024);
+                    }
+                } finally {
+                    output.close();
+                }
+            } finally {
+                source.close();
+            }
             return { status: 'saved', uri: destination.uri, fileName: destination.name };
         } catch (error) {
             try {

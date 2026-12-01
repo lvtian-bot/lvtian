@@ -324,29 +324,42 @@
   },
   "connectors": {
     "title": "Connectors",
-    "googleCalendar": "Google Calendar",
     "connect": "Connect",
     "reauthorize": "Reauthorize",
-    "disconnect": "Disconnect",
-    "disconnectTitle": "Disconnect Google Calendar?",
-    "disconnectDescription": "Lvtian will no longer have access to this Google Calendar. Your calendars and events won't be deleted.",
+    "workspace": {
+      "title": "Google Workspace",
+      "authorized": "Authorized",
+      "selectServices": "Choose Google services to authorize",
+      "disconnect": "Disconnect",
+      "disconnectTitle": "Disconnect Google Workspace?",
+      "disconnectDescription": "Lvtian will remove the authorization stored on this server. You can also revoke access in your Google Account.",
+      "products": {
+        "gmail": "Gmail",
+        "calendar": "Google Calendar",
+        "drive": "Google Drive",
+        "tasks": "Google Tasks"
+      },
+      "notes": {
+        "unavailable": "Google Workspace authorization has not been configured on the server.",
+        "unsupported": "This server does not support the Google Workspace connection."
+      },
+      "errors": {
+        "statusFailed": "Could not check Google Workspace authorization. Please try again.",
+        "connectFailed": "Could not start Google Workspace authorization. Please try again."
+      }
+    },
     "status": {
       "unavailable": "Not configured",
       "unsupported": "Unavailable",
       "disconnected": "Not connected",
       "authorizing": "Authorizing",
-      "connected": "Connected",
       "needs_reauth": "Reauthorization needed",
       "unknown": "Unverified"
     },
     "notes": {
-      "unavailable": "The Google Calendar connection hasn't been configured.",
-      "unsupported": "This server doesn't provide a Google Calendar connection.",
       "authorizing": "Finish Google authorization in your browser, then return to Lvtian."
     },
     "errors": {
-      "statusFailed": "Couldn't check the Google Calendar connection. Please try again.",
-      "connectFailed": "Couldn't start Google Calendar authorization. Please try again.",
       "browserFailed": "Couldn't open the Google authorization page. Please start authorization again.",
       "disconnectFailed": "Couldn't confirm the disconnect request. Check the current connection status."
     }
