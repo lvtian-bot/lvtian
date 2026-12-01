@@ -229,11 +229,20 @@ def play(title):
     raise AssertionError(f'Android playback did not advance for {title}: {candidates}')
 
 
-def rename(title):
+def rename():
     find('Rename', '重命名', click=True)
-    find('android.widget.EditText', click=True, field='class')
-    shell('input keyevent 123; input keyevent ' + ' '.join(['67'] * len(title)))
-    shell('input text ' + shlex.quote(RENAMED.replace(' ', '%s')))
+    for _ in range(3):
+        editor = find('android.widget.EditText', click=True, field='class')
+        current = editor.get('text') or ''
+        if current:
+            shell('input keyevent 123; input keyevent ' + ' '.join(['67'] * len(current)))
+        time.sleep(0.5)
+        shell('input text ' + shlex.quote(RENAMED.replace(' ', '%s')))
+        editor = find('android.widget.EditText', field='class')
+        if editor.get('text') == RENAMED:
+            break
+    else:
+        raise AssertionError(f'The rename field did not receive the full title: {editor.get("text")}')
     find('Save', '保存', click=True)
     find('Export original file', '导出原文件')
     find(RENAMED)
@@ -303,7 +312,7 @@ def main(api, apk, work, rpc, metadata):
     shell('input keyevent 4')
     play(title)
 
-    rename(title)
+    rename()
     renamed = f'{folder}/{RENAMED}.m4a'
     assert files(folder) == [renamed]
     assert_public(relative, RENAMED)

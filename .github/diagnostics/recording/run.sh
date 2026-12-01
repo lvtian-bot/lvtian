@@ -88,8 +88,13 @@ d8_path=$(find "$sdk/build-tools" -type f -name d8 -print -quit)
 
 timeout 300 adb wait-for-device
 timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
-adb root
-timeout 60 adb wait-for-device
+for attempt in 1 2 3 4 5; do
+    timeout 30 adb wait-for-device
+    if [ "$(adb shell id -u 2>/dev/null | tr -d '\r' || true)" = 0 ]; then break; fi
+    adb root || true
+    sleep 3
+done
+timeout 30 adb wait-for-device
 test "$(adb shell id -u | tr -d '\r')" = 0
 adb shell wm size 540x960
 adb shell wm density 220
