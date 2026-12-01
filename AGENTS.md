@@ -257,7 +257,7 @@ lvtian/
 *   **云服务校验**：`CloudService` 操作前必须校验 `isConfigured()`。
 *   **Hydration 顺序**：`CloudService` 依赖 `useSettingsStore` 的配置（Provider 类型），调用 `initProvider()` 前需确保 Store 已 Hydrate（`hasHydrated` 标志为 true）。
 *   **闪念时间格式**：`FlashNoteService` 追加写入 `flash_notes.md`，格式严守 `## YYYY-MM-DD HH:mm:ss`。
-*   **文件沙盒权限**：Android 端利用 Scoped Storage，文件操作严格依赖 `FileSystemService` 封装的方法（文件读写唯一入口），严禁直接使用第三方 RNFS，严禁硬编码路径。
+*   **文件沙盒权限**：Android 端利用 Scoped Storage。文件操作经 `FileSystemService` 封装，通用文件读写使用 `expo-file-system`，严禁硬编码路径和直接使用第三方 RNFS。Android 公共录音的 MediaStore 写入、查询、改名和删除可以在 `FileSystemService` 的录音存储实现内使用 `react-native-fs2` 的 MediaStore API。
 *   **文件系统 API 演进**：项目目前混用 `expo-file-system` 的新老 API。新功能开发优先考虑新版 API，但必须注意兼容性。改动文件系统相关代码前先读 `docs/Expo_FileSystem迁移备忘录.md`，禁止在未确认替代方案的情况下移除稳定引用。
 
 ### 3.4 国际化强制约束
