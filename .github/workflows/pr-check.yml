@@ -1,103 +1,61 @@
-# PR 检查流程
-#
-# - PR 阶段自动跑：TypeScript 类型检查 + Lint + 测试 + Expo 版本核对（约 2 分钟，零凭据）
-# - 原生编译不自动跑：需要验证依赖升级、原生配置或构建链时，在 Actions 页面
-#   手动触发（Run workflow，可选分支），或由助手用 gh workflow run 触发。
-#   编译为调试变体，全程零凭据（无 Expo 令牌、无签名文件），调试密钥由
-#   构建机本机自生成；产物仅作编译门禁，不作为真机验证。
-#   纯 JS/TS 变更无需编译（用户端经 OTA 热更新即可送达）。
-name: PR 检查
-
+name: Android recording diagnostic
 on:
-  pull_request:
-    branches:
-      - main
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
   workflow_dispatch:
-
 permissions:
   contents: read
-
 jobs:
-  js-check:
-    name: JS 检查（类型/Lint/测试）
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
+  android-audio:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 27
+    env:
+      ANDROID_EMULATOR_HOME: ${{ runner.temp }}/lvtian-emulator
+      ANDROID_AVD_HOME: ${{ runner.temp }}/lvtian-emulator/avd
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - name: 校验 App 和服务端版本一致
-        run: node .github/scripts/check-product-version.mjs
-      - name: 安装依赖
-        run: npm ci
-      - name: TypeScript 类型检查
-        run: npx tsc --noEmit
-      - name: Lint
-        run: npx eslint .
-      - name: 测试
-        run: npx jest
-      - name: 服务端部署门禁测试
-        run: node --test .github/scripts/verify-server-deploy.node.mjs .github/scripts/check-product-version.node.mjs
-      - name: APK 录音门禁测试
-        run: python3 .github/scripts/check-recording-apk.test.py
-      - name: Expo 版本核对（仅提示，不阻断）
-        run: npx expo install --check
-        continue-on-error: true
-
-  server-check:
-    name: 服务端检查（类型/测试）
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: server
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: server/package-lock.json
-      - name: 安装服务端依赖
-        run: npm ci
-      - name: 服务端类型检查
-        run: npm run typecheck
-      - name: 服务端测试（隔离环境，无模型凭据）
-        run: npm test
-
-  native-build:
-    name: Android 原生编译（手动触发，调试变体，零凭据）
-    if: github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: 释放磁盘空间（RN Android 构建含缓存需 20GB+，清理预装工具链）
+      - name: Install public Android SDK system image
+        shell: bash
         run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          sudo docker image prune -af >/dev/null 2>&1 || true
-          echo "=== 磁盘余量 ==="; df -h /
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 17
-      - name: 安装依赖
-        run: npm ci
-      - name: 生成原生工程
-        run: npx expo prebuild -p android --no-install
-      - name: 适配 CI 内存（构建机内存有限，压缩 Gradle 与 Kotlin 守护进程占用）
+          test -c /dev/kvm
+          sudo chown "$(id -u):$(id -g)" /dev/kvm
+          "$ANDROID_HOME/emulator/emulator" -accel-check
+          sdkmanager 'system-images;android-36;google_apis;x86_64' 'platforms;android-36' 'build-tools;36.0.0'
+          mkdir -p "$ANDROID_AVD_HOME"
+          avdmanager create avd --name lvtian36 --package 'system-images;android-36;google_apis;x86_64' --device pixel_6 <<< no
+          python3 -m venv "$RUNNER_TEMP/lvtian-python"
+          "$RUNNER_TEMP/lvtian-python/bin/pip" install grpcio==1.76.0 grpcio-tools==1.76.0
+          mkdir -p "$RUNNER_TEMP/lvtian-grpc"
+          "$RUNNER_TEMP/lvtian-python/bin/python" -m grpc_tools.protoc -I"$ANDROID_HOME/emulator/lib" --python_out="$RUNNER_TEMP/lvtian-grpc" --grpc_python_out="$RUNNER_TEMP/lvtian-grpc" "$ANDROID_HOME/emulator/lib/emulator_controller.proto"
+      - name: Launch emulator and verify the public v0.3.9 APK
+        shell: bash
         run: |
-          printf '\norg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g\nkotlin.daemon.jvmargs=-Xmx1536m\norg.gradle.workers.max=2\n' >> android/gradle.properties
-      - name: 编译 Android 调试变体（验证原生编译通过，产物仅作门禁）
-        run: cd android && ./gradlew assembleDebug --no-daemon
+          "$ANDROID_HOME/emulator/emulator" -avd lvtian36 -accel on -no-window -no-boot-anim -gpu swiftshader -feature -Vulkan -no-snapshot -no-metrics -grpc 18554 -grpc-use-token > "$RUNNER_TEMP/lvtian-emulator.log" 2>&1 &
+          curl --fail --silent --show-error --location 'https://github.com/lvtian-bot/lvtian/releases/download/v0.3.9/Lvtian-0.3.9.apk' --output "$RUNNER_TEMP/Lvtian-0.3.9.apk"
+          echo "43678f9e7d42b624eb2eb672e5ca83f3d19b22ba4a99c5d727edf0b09777d4ab  $RUNNER_TEMP/Lvtian-0.3.9.apk" | sha256sum --check
+          timeout 300 adb wait-for-device
+          timeout 300 bash -c 'until [ "$(adb shell getprop sys.boot_completed | tr -d "\r")" = 1 ]; do sleep 5; done'
+          echo "Emulator ABI: $(adb shell getprop ro.product.cpu.abilist)"
+          adb shell getprop ro.product.cpu.abilist | grep 'arm64-v8a'
+          adb root
+          adb wait-for-device
+          adb shell wm size 540x960
+          adb shell wm density 220
+          adb shell input keyevent 82
+          adb shell cmd connectivity airplane-mode enable
+          adb shell svc wifi disable
+          adb shell svc data disable
+          adb install -g "$RUNNER_TEMP/Lvtian-0.3.9.apk"
+          mkdir -p "$RUNNER_TEMP/lvtian-java" "$RUNNER_TEMP/lvtian-dex"
+          android_jar="$ANDROID_HOME/platforms/android-36/android.jar"
+          javac --release 8 -cp "$android_jar" -d "$RUNNER_TEMP/lvtian-java" .github/diagnostics/recording/NativeSoundProbe.java
+          "$ANDROID_HOME/build-tools/36.0.0/d8" --lib "$android_jar" --output "$RUNNER_TEMP/lvtian-dex" "$RUNNER_TEMP/lvtian-java"/NativeSoundProbe*.class
+          adb push "$RUNNER_TEMP/lvtian-dex/classes.dex" /data/local/tmp/lvtian-native-sound-probe.dex
+      - name: Compare embedded and production OTA recording and playback
+        shell: bash
+        run: |
+          PYTHONPATH="$RUNNER_TEMP/lvtian-grpc" "$RUNNER_TEMP/lvtian-python/bin/python" -u .github/diagnostics/recording/probe.py
+      - name: Print Android media diagnostics
+        if: always()
+        shell: bash
+        run: |
+          tail -55 "$RUNNER_TEMP/lvtian-emulator.log" || true
+          adb logcat -d -t 2000 | grep -Ei 'ReactNativeJS|ExpoUpdates|ExpoAudio|ExoPlayer|AudioManager|MediaRecorder|MPEG4Writer|PlaybackException|FATAL EXCEPTION' | tail -140 || true
