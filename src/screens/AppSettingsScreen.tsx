@@ -1,6 +1,10 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
+import { chatNotificationsAvailable } from '../services/chatNotifications';
+import type { RootStackParamList } from '../types/navigation';
 import { theme } from '../utils/theme';
 import { useSettingsStore, type FontSizePreference } from '../store/useSettingsStore';
 import { markdownThemes, type MarkdownThemeKey } from '../utils/markdownThemes';
@@ -15,6 +19,7 @@ import {
 
 export const AppSettingsScreen = () => {
     const { t } = useTranslation();
+    const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList, 'AppSettings'>>();
     const { fontSize, setFontSize, markdownTheme, setMarkdownTheme } = useSettingsStore();
 
     const [openSheet, setOpenSheet] = useState<'font' | 'theme' | null>(null);
@@ -62,6 +67,19 @@ export const AppSettingsScreen = () => {
                 </SettingsGroup>
 
                 <Text style={styles.note}>{t('settings.instantEffectNote', '以上设置即时生效，无需保存。')}</Text>
+
+                {chatNotificationsAvailable && (
+                    <View style={styles.notificationGroup}>
+                        <SettingsGroup>
+                            <SettingsRow
+                                title={t('chatNotifications.settings')}
+                                icon="bell-outline"
+                                onPress={() => navigation.navigate('NotificationSettings')}
+                                last
+                            />
+                        </SettingsGroup>
+                    </View>
+                )}
             </ScrollView>
 
             <SettingsSheet
@@ -127,6 +145,9 @@ const styles = StyleSheet.create({
     },
     content: {
         padding: 16,
+    },
+    notificationGroup: {
+        marginTop: theme.spacing.md,
     },
     choices: {
         paddingHorizontal: 12,
