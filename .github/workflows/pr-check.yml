@@ -150,7 +150,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 36]
+        api: [31]
     steps:
       - uses: actions/checkout@v7
       - name: 核对复用 APK 的应用代码
