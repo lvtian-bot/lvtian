@@ -121,7 +121,7 @@ test('refresh is shared by concurrent status requests and distinguishes revoked 
     assert.equal((await f.newConnector().status()).status, 'needs_reauth');
 });
 
-test('runtime config refuses file roots, loose modes and a GOG callback', { skip: !process.getuid }, async t => {
+test('runtime config refuses file roots, loose modes and a different callback path', { skip: !process.getuid }, async t => {
     const { config, dir } = await fixture(t);
     const { dir: _, ...stored } = config;
     const file = path.join(dir, 'runtime.json');
@@ -152,7 +152,7 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     const engine = new AcpEngineManager(dataDir, memory, sessions);
     const token = 'fixture-lvtian-bearer';
     server = new LvtianServer({ port: 0, host: '127.0.0.1', token, workspace: dataDir, dataDir, assistantName: 'Test' },
-        sessions, memory, engine, undefined, undefined, undefined, undefined, undefined, undefined, undefined, f.connector);
+        sessions, memory, engine, undefined, undefined, undefined, undefined, undefined, undefined, f.connector);
     await server.start();
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
     const api = `${origin}/api/connectors/google-workspace`;
@@ -186,7 +186,10 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     const disconnected = await fetch(`${api}/disconnect`, { method: 'POST', headers });
     assert.deepEqual(await disconnected.json(), { status: 'disconnected', products: [] });
 
-    const gog = await fetch(`${origin}/api/connectors/google-calendar`, { headers });
-    assert.equal(gog.status, 200);
-    assert.deepEqual(await gog.json(), { status: 'unavailable' });
+    const oldConnector = `${origin}/api/connectors/google-calendar`;
+    assert.equal((await fetch(oldConnector, { headers })).status, 404);
+    for (const action of ['connect', 'disconnect']) {
+        assert.equal((await fetch(`${oldConnector}/${action}`, { method: 'POST', headers })).status, 404);
+    }
+    assert.equal((await fetch(`${origin}/oauth/google-calendar/callback`)).status, 404);
 });

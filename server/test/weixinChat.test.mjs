@@ -131,7 +131,7 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
             additionalPatches: [model, await prepareAutonomousJobReplyOverlay(dataDir)], autonomousJobReplies: true,
         });
         server = new LvtianServer(config, sessions, memory, engine, undefined, undefined, undefined,
-            undefined, { wakeDevices: id => pushed.push(id) }, undefined, new WeixinChat(privateDir, binding, api));
+            { wakeDevices: id => pushed.push(id) }, undefined, new WeixinChat(privateDir, binding, api));
         await server.start();
         const address = '127.0.0.1:' + server.httpServer.address().port;
         const packets = [];

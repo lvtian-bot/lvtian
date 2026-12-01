@@ -110,7 +110,6 @@ async function createTestServer(t, {
         undefined,
         undefined,
         undefined,
-        undefined,
         accountUsage,
     );
     await server.start();

@@ -32,9 +32,6 @@ import { AccountUsageService, resolveDshHomeDir } from './accountUsage.js';
 import { handleAccountUsageHttp } from './accountUsageHttp.js';
 import { handleNativeTaskHttp, isNativeTaskPath } from './nativeTaskHttp.js';
 import type { NativeTaskRuntime } from './nativeTaskRuntime.js';
-import { GOOGLE_CALENDAR_CALLBACK, loadGoogleCalendarConfig } from './googleCalendarConfig.js';
-import { GoogleCalendarConnector } from './googleCalendarConnector.js';
-import { handleGoogleCalendarApi, handleGoogleCalendarCallback, isGoogleCalendarApiPath } from './googleCalendarHttp.js';
 import { handleGoogleOAuthCallback } from './googleOAuthCallback.js';
 import { GOOGLE_WORKSPACE_CALLBACK, loadGoogleWorkspaceConfig } from './googleWorkspaceConfig.js';
 import { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
@@ -216,7 +213,6 @@ export class LvtianServer {
     private preparingUpgrade = false;
     private taskReporting?: NativeTaskReporting;
     private taskReportStore?: TaskReportStore;
-    private readonly googleCalendar: GoogleCalendarConnector;
     private readonly googleWorkspace: GoogleWorkspaceConnector;
     private readonly moments: MomentsArchive;
     private readonly clipperMoments = new ClipperMomentsClient(
@@ -233,7 +229,6 @@ export class LvtianServer {
         contextConsolidator?: ContextConsolidator,
         private readonly nativeTasks?: Pick<NativeTaskRuntime, 'service' | 'start' | 'stop'>
             & Partial<Pick<NativeTaskRuntime, 'watchChanges' | 'status' | 'holdForUpgrade' | 'releaseUpgradeHold'>>,
-        googleCalendar?: GoogleCalendarConnector,
         private readonly chatSyncPush: ChatSyncPush | undefined = createChatSyncPush(config.dataDir),
         accountUsage?: AccountUsageService,
         private weixin?: WeixinChat,
@@ -257,9 +252,6 @@ export class LvtianServer {
         this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir: resolveDshHomeDir(config.dshProfileDir) });
         const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();
         this.weixin ??= createWeixinChat(process.env.LVTIAN_WEIXIN_DIR, [allowedRoot, workspaceDir, config.dataDir]);
-        this.googleCalendar = googleCalendar ?? new GoogleCalendarConnector(loadGoogleCalendarConfig(
-            process.env.LVTIAN_GOOGLE_CALENDAR_DIR, [allowedRoot, workspaceDir, config.workspace],
-        ));
         this.googleWorkspace = googleWorkspace ?? new GoogleWorkspaceConnector(loadGoogleWorkspaceConfig(
             process.env.LVTIAN_GOOGLE_WORKSPACE_DIR, [allowedRoot, workspaceDir, config.workspace, config.dataDir],
         ));
@@ -376,13 +368,8 @@ export class LvtianServer {
 
         const pathname = urlObj.pathname;
 
-        if (pathname === GOOGLE_CALENDAR_CALLBACK) {
-            await handleGoogleCalendarCallback(req, res, this.googleCalendar, this.isDraining);
-            return;
-        }
-
         if (pathname === GOOGLE_WORKSPACE_CALLBACK) {
-            await handleGoogleOAuthCallback(req, res, GOOGLE_WORKSPACE_CALLBACK, this.googleWorkspace, this.isDraining);
+            await handleGoogleOAuthCallback(req, res, this.googleWorkspace, this.isDraining);
             return;
         }
 
@@ -419,11 +406,6 @@ export class LvtianServer {
                 res.end(JSON.stringify({ error: '无效的访问令牌（Unauthorized）' }));
                 return;
             }
-        }
-
-        if (isGoogleCalendarApiPath(pathname)) {
-            await handleGoogleCalendarApi(req, res, urlObj, this.googleCalendar, this.isDraining);
-            return;
         }
 
         if (isGoogleWorkspaceApiPath(pathname)) {
