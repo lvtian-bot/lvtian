@@ -1,5 +1,5 @@
 import React, { type ComponentProps } from 'react';
-import { View, Text, StyleSheet, Pressable } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { theme } from '../../utils/theme';
 import { useSettingsFont } from './useSettingsFont';
@@ -13,6 +13,11 @@ interface SettingsStatusCardProps {
     subtitle?: string;
     badge?: string;
     onPress?: () => void;
+    action?: {
+        label: string;
+        onPress?: () => void;
+        busy?: boolean;
+    };
 }
 
 export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
@@ -22,8 +27,17 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
     subtitle,
     badge,
     onPress,
+    action,
 }) => {
     const font = useSettingsFont();
+    const actionDisabled = !action?.onPress || Boolean(action.busy);
+    const status = badge ? (
+        <View style={[styles.badge, tone === 'muted' ? styles.badgeMuted : styles.badgeOk, action && styles.inlineBadge]}>
+            <Text style={[styles.badgeText, tone === 'muted' ? styles.badgeTextMuted : styles.badgeTextOk]}>
+                {badge}
+            </Text>
+        </View>
+    ) : null;
     const body = (
         <>
             {icon ? (
@@ -34,23 +48,24 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
             <View style={styles.main}>
                 <Text style={[styles.title, { fontSize: font.chatBody }]}>{title}</Text>
                 {subtitle ? <Text style={styles.subtitle} numberOfLines={1}>{subtitle}</Text> : null}
+                {action ? status : null}
             </View>
-            {badge ? (
-                <View style={[styles.badge, tone === 'muted' ? styles.badgeMuted : styles.badgeOk]}>
-                    <Text
-                        style={[
-                            styles.badgeText,
-                            tone === 'muted' ? styles.badgeTextMuted : styles.badgeTextOk,
-                        ]}
-                    >
-                        {badge}
-                    </Text>
-                </View>
-            ) : null}
+            {action ? (
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityState={{ disabled: actionDisabled, busy: action.busy }}
+                    disabled={actionDisabled}
+                    onPress={action.onPress}
+                    style={({ pressed }) => [styles.action, (actionDisabled || pressed) && styles.actionMuted]}
+                >
+                    {action.busy ? <ActivityIndicator size="small" color={theme.colors.white} /> : null}
+                    <Text style={styles.actionLabel}>{action.label}</Text>
+                </Pressable>
+            ) : status}
         </>
     );
 
-    if (!onPress) {
+    if (!onPress || action) {
         return <View style={styles.card}>{body}</View>;
     }
 
@@ -110,6 +125,32 @@ const styles = StyleSheet.create({
     },
     badgeOk: {
         backgroundColor: theme.colors.successBg,
+    },
+    inlineBadge: {
+        alignSelf: 'flex-start',
+        marginTop: 2,
+    },
+    action: {
+        minHeight: 44,
+        maxWidth: '48%',
+        paddingHorizontal: 14,
+        paddingVertical: 8,
+        borderRadius: 12,
+        backgroundColor: theme.colors.primaryDark,
+        flexDirection: 'row',
+        justifyContent: 'center',
+        alignItems: 'center',
+        gap: 6,
+    },
+    actionMuted: {
+        opacity: 0.6,
+    },
+    actionLabel: {
+        color: theme.colors.white,
+        fontSize: auxFontSizes.secondary,
+        fontWeight: '600',
+        textAlign: 'center',
+        flexShrink: 1,
     },
     badgeMuted: {
         backgroundColor: theme.colors.hairline,

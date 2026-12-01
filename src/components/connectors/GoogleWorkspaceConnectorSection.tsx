@@ -55,7 +55,13 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
     return (
         <>
             <SettingsStatusCard icon="google" tone={verified ? 'success' : 'muted'} title={title}
-                subtitle={snapshot?.account} badge={badge} />
+                subtitle={snapshot?.account} badge={badge}
+                action={canAuthorize ? {
+                    label: authorizeLabel,
+                    onPress: isChanging ? undefined : openSelection,
+                    busy: busy === 'connect',
+                } : undefined}
+            />
             {availability === 'offline' ? <Text style={styles.note}>{t('settings.agentOfflineDesc')}</Text> : null}
             {status === 'authorizing' ? <Text style={styles.note}>{t('connectors.notes.authorizing')}</Text> : null}
             {status === 'unavailable' || status === 'unsupported' ? (
@@ -77,12 +83,8 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
                     ))}
                 </SettingsGroup>
             ) : null}
-            {canAuthorize || canRefresh ? (
+            {canDisconnect || canRefresh ? (
                 <SettingsGroup>
-                    {canAuthorize ? (
-                        <SettingsRow icon="open-in-new" title={authorizeLabel} busy={busy === 'connect'}
-                            onPress={isChanging ? undefined : openSelection} last={!canDisconnect && !canRefresh} />
-                    ) : null}
                     {canDisconnect ? (
                         <SettingsRow icon="link-variant-off" title={t('connectors.workspace.disconnect')} busy={busy === 'disconnect'}
                             onPress={isChanging ? undefined : confirmDisconnect} last={!canRefresh} />
