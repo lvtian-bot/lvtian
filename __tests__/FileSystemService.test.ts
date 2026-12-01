@@ -22,6 +22,11 @@ jest.mock('expo-file-system', () => {
 const mockFile = jest.mocked(File);
 const mockDirectory = jest.mocked(Directory);
 
+it('本地闪念文件名内的特殊字符保留在 URI 路径中', () => {
+  expect(fsService.getAbsolutePath('notes/闪念#100%?.md'))
+    .toBe('file:///documents/lvtian_docs/notes/%E9%97%AA%E5%BF%B5%23100%25%3F.md');
+});
+
 describe('准备录音回放文件', () => {
   it('区分文件缺失和空文件，并把非空文件的原始 URI 交给播放器', () => {
     const uri = 'file:///documents/meeting-recordings/%E4%BC%9A%E8%AE%AE%20test.m4a';

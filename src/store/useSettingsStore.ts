@@ -29,6 +29,8 @@ interface SettingsState {
     webDavConfig: {
         server: string;
         username: string;
+        flashNoteFolder?: string;
+        recordingFolder?: string;
         // Password is securely stored in expo-secure-store
     };
     setWebDavConfig: (config: Partial<SettingsState['webDavConfig']>) => void;

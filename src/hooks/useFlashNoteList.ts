@@ -1,9 +1,10 @@
 import { useState, useCallback, useEffect, useRef, useSyncExternalStore } from 'react';
 import { DeviceEventEmitter } from 'react-native';
-import { flashNoteService, FLASH_NOTES_UPDATED_EVENT, BATCH_SYNC_STATUS_CHANGED_EVENT, type BatchSyncStatusPayload } from '../services/FlashNoteService';
+import { flashNoteService, getFlashNoteFolder, FLASH_NOTES_UPDATED_EVENT, BATCH_SYNC_STATUS_CHANGED_EVENT, type BatchSyncStatusPayload } from '../services/FlashNoteService';
 import { fsService } from '../services/FileSystemService';
 import { CLOUD_INIT_COMPLETED_EVENT, UPLOAD_COMPLETED_EVENT } from '../services/CloudService';
 import { SyncStatus, ConflictType } from '../services/SyncService';
+import { useSettingsStore } from '../store/useSettingsStore';
 
 
 interface UseFlashNoteListOptions<T extends { id: string }> {
@@ -36,9 +37,11 @@ export function useFlashNoteList<T extends { id: string }>({
     initialLoadCount = 4,
     sorter
 }: UseFlashNoteListOptions<T>) {
+    const flashFolder = useSettingsStore(getFlashNoteFolder);
     const [data, setData] = useState<T[]>([]);
     const [loading, setLoading] = useState(false);
     const manualRefreshPending = useRef(false);
+    const loadedFolder = useRef(flashFolder);
 
     // Sync State
     const [syncStatus, setSyncStatus] = useState<SyncStatus>('checking');
@@ -92,33 +95,21 @@ export function useFlashNoteList<T extends { id: string }>({
 
     // 1. Load Paths & Initial Data (Local Only)
     const fetchLocalData = useCallback(async () => {
+        const folder = getFlashNoteFolder(useSettingsStore.getState());
         try {
             const paths = await flashNoteService.getSortedFilePaths();
+            const initialPaths = paths.slice(0, initialLoadCount);
+            const combinedData: T[] = [];
+            for (const path of initialPaths) combinedData.push(...await loadFileContent(path));
+            if (sorter) combinedData.sort(sorter);
+
+            if (folder !== getFlashNoteFolder(useSettingsStore.getState())) return;
+            loadedFolder.current = folder;
             setAllFilePaths(paths);
-
-            const countToLoad = Math.min(paths.length, initialLoadCount);
-            if (countToLoad > 0) {
-                const initialPaths = paths.slice(0, countToLoad);
-
-                let combinedData: T[] = [];
-                for (const path of initialPaths) {
-                    const items = await loadFileContent(path);
-                    combinedData = [...combinedData, ...items];
-                }
-
-                if (sorter) {
-                    combinedData.sort(sorter);
-                }
-
-                setData(combinedData);
-                setLoadedFilePaths(initialPaths);
-                setNextFileIndex(countToLoad);
-                setHasMore(countToLoad < paths.length);
-            } else {
-                setData([]);
-                setLoadedFilePaths([]);
-                setHasMore(false);
-            }
+            setData(combinedData);
+            setLoadedFilePaths(initialPaths);
+            setNextFileIndex(initialPaths.length);
+            setHasMore(initialPaths.length < paths.length);
         } catch (error) {
             console.error('Failed to fetch local data:', error);
         } finally {
@@ -144,12 +135,13 @@ export function useFlashNoteList<T extends { id: string }>({
 
     // 3. Load More
     const handleLoadMore = async () => {
-        if (loading || !hasMore || nextFileIndex >= allFilePaths.length) return;
+        if (loading || !hasMore || nextFileIndex >= allFilePaths.length || loadedFolder.current !== flashFolder) return;
 
         setLoading(true);
         try {
             const nextPath = allFilePaths[nextFileIndex];
             const newItems = await loadFileContent(nextPath);
+            if (flashFolder !== getFlashNoteFolder(useSettingsStore.getState())) return;
 
             setData(prev => {
                 const combined = [...prev, ...newItems];
@@ -190,7 +182,8 @@ export function useFlashNoteList<T extends { id: string }>({
 
     // 3. Refresh loaded data (without changing pagination depth)
     const refreshLoadedData = useCallback(async () => {
-        if (loadedFilePaths.length === 0) {
+        const folder = getFlashNoteFolder(useSettingsStore.getState());
+        if (loadedFilePaths.length === 0 || loadedFolder.current !== folder) {
             await fetchLocalData();
             return;
         }
@@ -202,7 +195,7 @@ export function useFlashNoteList<T extends { id: string }>({
                 combinedData = [...combinedData, ...items];
             }
             if (sorter) combinedData.sort(sorter);
-            setData(combinedData);
+            if (folder === getFlashNoteFolder(useSettingsStore.getState())) setData(combinedData);
         } catch (error) {
             console.error('Failed to refresh data:', error);
         }
@@ -241,16 +234,13 @@ export function useFlashNoteList<T extends { id: string }>({
         };
     }, [checkSync, refreshLoadedData, loadedFilePaths]);
 
-    // Initial load on mount
+    // Reload local paths as soon as the selected folder changes. The provider event starts the cloud pass.
     useEffect(() => {
-        // 1. Show local data immediately
         fetchLocalData();
-
-        // Keep local rendering independent of the background sync.
-        checkSync();
-
         // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+    }, [flashFolder]);
+
+    useEffect(() => { checkSync(); }, [checkSync]);
 
     return {
         data,

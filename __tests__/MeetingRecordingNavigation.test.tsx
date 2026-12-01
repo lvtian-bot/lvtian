@@ -4,13 +4,23 @@ import { Alert, AppState, PermissionsAndroid, Platform, Text, TextInput } from '
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AudioModule, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, type AudioPlayer, type AudioStatus } from 'expo-audio';
+import { File } from 'expo-file-system';
+import { fetch as expoFetch } from 'expo/fetch';
+import * as Network from 'expo-network';
+import * as SecureStore from 'expo-secure-store';
+import { readFileSync } from 'node:fs';
+import { request } from 'node:http';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { TabNavigator } from '../src/navigation/TabNavigator';
-import { SettingsGroup, SettingsRow } from '../src/components/settings';
+import { SettingsFieldInput, SettingsGroup, SettingsRow } from '../src/components/settings';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
+import { flashNoteService } from '../src/services/FlashNoteService';
 import { meetingRecorder, useMeetingRecorder } from '../src/services/meetingRecorder';
+import { startRecordingWebDav } from '../src/services/recordingWebDav';
+import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { RootStackParamList } from '../src/types/navigation';
 
 jest.mock('expo-audio', () => ({
@@ -20,6 +30,33 @@ jest.mock('expo-audio', () => ({
     setAudioModeAsync: jest.fn(),
     useAudioPlayer: jest.fn(),
 }));
+
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+jest.mock('expo-network', () => ({ getNetworkStateAsync: jest.fn(), addNetworkStateListener: jest.fn() }));
+jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn() }));
+
+function davRequest(url: string, method: string, headers: Record<string, string>, body?: string | Buffer) {
+    return new Promise<{ status: number; headers: Record<string, string>; body: Buffer }>((resolve, reject) => {
+        const req = request(url, {
+            method, headers: { ...headers, ...(body === undefined ? {} : { 'Content-Length': Buffer.byteLength(body) }) },
+        }, response => {
+            const chunks: Buffer[] = [];
+            response.on('data', (chunk: Buffer) => chunks.push(chunk));
+            response.on('error', reject);
+            response.on('end', () => resolve({
+                status: response.statusCode ?? 0,
+                headers: Object.fromEntries(Object.entries(response.headers).filter((pair): pair is [string, string] =>
+                    typeof pair[1] === 'string')),
+                body: Buffer.concat(chunks),
+            }));
+        });
+        req.on('error', reject);
+        req.end(body);
+    });
+}
+
+const testDav = process.env.LVTIAN_TEST_WEBDAV_URL;
+const testM4a = process.env.LVTIAN_TEST_M4A;
 
 function useMockAudioPlayer(): AudioPlayer {
     const [player] = React.useState(() => {
@@ -392,5 +429,121 @@ describe('从闪念开录并从「我」管理录音', () => {
         const player = jest.mocked(useAudioPlayer).mock.results.at(-1)?.value;
         await press('播放录音');
         expect(player?.play).toHaveBeenCalled();
+    });
+
+    // Run against the isolated WsgiDAV fixture when native Android is unavailable.
+    (testDav && testM4a ? it : it.skip)('从「云端同步」保存配置，闪念开录后上传原文件并从详情确认删除', async () => {
+        jest.useRealTimers();
+        const fixture = readFileSync(testM4a!);
+        const username = 'testuser';
+        const password = 'testpassword';
+        const verificationHeaders = { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` };
+        const runId = Date.now();
+        const server = `${testDav}/entry-${runId}`;
+        expect((await davRequest(server, 'MKCOL', verificationHeaders)).status).toBe(201);
+        const flashFolder = `闪念 ${runId}`;
+        const recordingFolder = `录音 ${runId}`;
+        const requests: Array<{ method: string; url: string }> = [];
+        const send: typeof fetch = async (input, options) => {
+            const method = options?.method ?? 'GET';
+            const url = String(input);
+            const headers: Record<string, string> = {};
+            new Headers(options?.headers).forEach((value, key) => { headers[key] = value; });
+            requests.push({ method, url });
+            const result = await davRequest(url, method, headers, typeof options?.body === 'string' ? options.body : undefined);
+            return {
+                ok: result.status >= 200 && result.status < 300, status: result.status,
+                headers: new Headers(result.headers), text: async () => result.body.toString(),
+            } as Response;
+        };
+        jest.spyOn(global, 'fetch').mockImplementation(send);
+        jest.mocked(expoFetch).mockImplementation(send as unknown as typeof expoFetch);
+        jest.mocked(Network.getNetworkStateAsync).mockResolvedValue({ isConnected: true });
+        jest.mocked(Network.addNetworkStateListener).mockReturnValue({ remove: jest.fn() });
+        jest.mocked(SecureStore.getItemAsync).mockResolvedValue(password);
+        jest.mocked(SecureStore.setItemAsync).mockResolvedValue(undefined);
+        useSettingsStore.setState({
+            hasHydrated: true, cloudProvider: 'none', webDavConfig: { server, username },
+        });
+        const uri = `file:///documents/recording-test-${runId}.m4a`;
+        const file = new File(uri);
+        file.create({ intermediates: true });
+        await file.write(new Uint8Array(fixture));
+        jest.mocked(fsService.saveRecording).mockImplementation(async (id, _source, title) => {
+            const recording = { id, title, startedAt: Number(id.slice(0, 13)), uri };
+            saved = [recording];
+            return recording;
+        });
+        jest.spyOn(File.prototype, 'upload').mockImplementation(async function (this: File, url, options) {
+            requests.push({ method: 'PUT', url });
+            const result = await davRequest(url, 'PUT', options?.headers ?? {}, Buffer.from(await this.bytes()));
+            return { ...result, body: result.body.toString() };
+        });
+        const waitForStatus = async (url: string, expected: number) => {
+            for (let attempt = 0; attempt < 100; attempt++) {
+                const response = await davRequest(url, 'GET', verificationHeaders);
+                if (response.status === expected) return response.body;
+                await delay(25);
+            }
+            throw new Error(`No HTTP ${expected} for ${url}`);
+        };
+
+        const stop = startRecordingWebDav();
+        try {
+            await selectTab('Me');
+            await press('云端同步');
+            expect(navigation.getCurrentRoute()?.name).toBe('CloudRepoConfig');
+            const setField = async (label: string, value: string) => {
+                const field = renderer.root.findAllByType(SettingsFieldInput).find(input => input.props.label === label);
+                expect(field).toBeDefined();
+                await act(async () => field!.props.onChangeText(value));
+            };
+            await press('验证并保存配置');
+            const oldFlashPath = `legacy-${runId}#100%.md`;
+            const encodedFlashPath = encodeURIComponent(oldFlashPath);
+            const oldFlashUrl = `${server}/${encodedFlashPath}`;
+            useSettingsStore.getState().setFlashNoteConfig({ filename: oldFlashPath });
+            await flashNoteService.addNote('留空时使用服务器原地址');
+            expect((await waitForStatus(oldFlashUrl, 200)).toString()).toContain('留空时使用服务器原地址');
+            await setField('闪念笔记文件夹', flashFolder);
+            await setField('录音文件夹', recordingFolder);
+            await press('验证并保存配置');
+            expect(useSettingsStore.getState().webDavConfig).toMatchObject({ flashNoteFolder: flashFolder, recordingFolder });
+            const flashUrl = `${server}/${encodeURIComponent(flashFolder)}/${encodedFlashPath}`;
+            expect(await flashNoteService.getSortedFilePaths()).toEqual([`${flashFolder}/${oldFlashPath}`]);
+            await flashNoteService.addNote('测试闪念和录音分别存放');
+            const newNote = (await waitForStatus(flashUrl, 200)).toString();
+            expect(newNote).toContain('测试闪念和录音分别存放');
+            expect(newNote).not.toContain('留空时使用服务器原地址');
+            expect((await davRequest(oldFlashUrl, 'GET', verificationHeaders)).body.toString())
+                .not.toContain('测试闪念和录音分别存放');
+
+            await selectTab('Flash');
+            mockPermission.mockResolvedValueOnce(permission(true));
+            await press('开始录音');
+            await press('结束录音');
+            const recording = saved[0];
+            const recordingUrl = `${server}/${encodeURIComponent(recordingFolder)}/meeting-${recording.id}.m4a`;
+            expect(await waitForStatus(recordingUrl, 200)).toEqual(fixture);
+            expect((await davRequest(`${server}/meeting-${recording.id}.m4a`, 'GET', verificationHeaders)).status).toBe(404);
+
+            await selectTab('Me');
+            await press('录音');
+            await press(recording.title);
+            const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+            jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
+            await press('删除');
+            expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
+            expect(requests.filter(item => item.method === 'DELETE')).toHaveLength(0);
+            await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
+            expect(saved).toEqual([]);
+            await waitForStatus(recordingUrl, 404);
+            expect(requests.filter(item => item.method === 'DELETE')).toEqual([{ method: 'DELETE', url: recordingUrl }]);
+            expect(requests.filter(item => item.url.includes(encodeURIComponent(recordingFolder))).map(item => item.method))
+                .toEqual(['MKCOL', 'PROPFIND', 'PUT', 'PROPFIND', 'DELETE']);
+            expect((await davRequest(flashUrl, 'GET', verificationHeaders)).status).toBe(200);
+        } finally {
+            stop();
+        }
     });
 });

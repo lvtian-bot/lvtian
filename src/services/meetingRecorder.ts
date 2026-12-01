@@ -4,6 +4,7 @@ import type { AudioRecorder, RecorderState, RecordingStatus } from 'expo-audio';
 import { create } from 'zustand';
 
 import { fsService, type LocalRecording } from './FileSystemService';
+import { queueRecordingUpload } from './recordingWebDav';
 
 type Phase = 'idle' | 'starting' | 'recording' | 'paused' | 'saving' | 'saveFailed';
 type Notice = 'microphoneDenied' | 'startFailed' | 'recordingFailed' | 'interrupted' | 'interruptedWithoutFile';
@@ -91,6 +92,7 @@ async function save(active: Session) {
             reset(result.wasInterrupted ? 'interruptedWithoutFile' : 'recordingFailed');
             return;
         }
+        await queueRecordingUpload(recording).catch(() => console.warn('[recording WebDAV] Could not queue upload'));
         useMeetingRecorder.setState({ lastSaved: recording });
     } catch (error) {
         console.warn('[recording save]', error);

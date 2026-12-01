@@ -271,6 +271,114 @@ def export_original():
     find('OK', '确定', click=True)
 
 
+def enter_setting(value, *labels):
+    try:
+        caption = find(*labels, seconds=3)
+    except AssertionError:
+        shell('input swipe 265 800 265 470 280')
+        caption = find(*labels)
+    caption_bottom = int(re.findall(r'-?\d+', caption['bounds'])[-1])
+    editors = [node for node in nodes() if node.get('class') == 'android.widget.EditText']
+    editor = next((node for node in editors if int(re.findall(r'-?\d+', node['bounds'])[1]) >= caption_bottom), None)
+    if editor is None:
+        shell('input swipe 265 800 265 600 280')
+        caption = find(*labels)
+        caption_bottom = int(re.findall(r'-?\d+', caption['bounds'])[-1])
+        editor = next(node for node in nodes() if node.get('class') == 'android.widget.EditText'
+                      and int(re.findall(r'-?\d+', node['bounds'])[1]) >= caption_bottom)
+    tap(editor)
+    time.sleep(0.5)
+    current = editor.get('text') or ''
+    if current:
+        shell('input keyevent 123; input keyevent ' + ' '.join(['67'] * len(current)))
+    shell('input text ' + shlex.quote(value))
+    if shell('dumpsys input_method | grep -m1 "mInputShown=true"', check=False):
+        shell('input keyevent 4')
+
+
+def wait_for(predicate, description, seconds=70):
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        if value := predicate():
+            return value
+        time.sleep(0.5)
+    raise AssertionError(description)
+
+
+def configure_webdav(port):
+    run('adb', 'reverse', f'tcp:{port}', f'tcp:{port}')
+    shell('cmd connectivity airplane-mode disable; svc wifi enable')
+    wait_for(lambda: 'COMPLETED' in shell('cmd wifi status'), 'The emulator Wi-Fi did not reconnect')
+    find('Me', '我', click=True)
+    try:
+        find('Cloud Sync', '云端同步', click=True, seconds=5)
+    except AssertionError:
+        shell('input swipe 260 834 260 310 350')
+        find('Cloud Sync', '云端同步', click=True)
+    enter_setting(f'http://127.0.0.1:{port}/repo', 'Server Address', '服务器地址 (Server)')
+    enter_setting('testuser', 'Username', '账户 (Username)')
+    enter_setting('testpassword', 'Password', '密码 (Password)')
+    enter_setting('notes', 'Flash notes folder', '闪念笔记文件夹')
+    enter_setting('calls/audio', 'Recordings folder', '录音文件夹')
+    try:
+        find('Validate and Save', '验证并保存配置', click=True, seconds=5)
+    except AssertionError:
+        shell('input swipe 265 830 265 510 280')
+        find('Validate and Save', '验证并保存配置', click=True)
+    shell('input swipe 265 420 265 830 300')
+    find('WebDAV · Connected', 'WebDAV · 已连接', seconds=45)
+    shell('input keyevent 4')
+
+
+def verify_webdav(work, legacy, rpc, metadata, folder, relative):
+    from webdav_fixture import test_server
+
+    root = work / 'dav'
+    repo = root / 'repo'
+    notes = repo / 'notes'
+    remote_folder = repo / 'calls/audio'
+    notes.mkdir(parents=True)
+    retained_note = notes / 'existing.md'
+    retained_note.write_text('Existing flash note', encoding='utf-8')
+    remote_folder.mkdir(parents=True)
+    retained_audio = remote_folder / 'existing.m4a'
+    retained_audio.write_bytes(legacy.read_bytes())
+    with test_server(root, 0) as port:
+        try:
+            configure_webdav(port)
+            record(rpc, metadata)
+            find('Recording saved', '录音已保存')
+            created = files(folder)
+            assert len(created) == 1, created
+            title = PurePosixPath(created[0]).stem
+            digest = inspect_file(created[0], work, 'webdav-local')
+            assert_public(relative, title)
+            remote = wait_for(lambda: next((item for item in remote_folder.glob('meeting-*.m4a')
+                                           if hashlib.sha256(item.read_bytes()).hexdigest() == digest), None),
+                              'WebDAV did not receive the original M4A bytes')
+            assert sorted(remote_folder.glob('*.m4a')) == sorted([retained_audio, remote])
+            print('WebDAV upload matches the original public M4A bytes', flush=True)
+            shell('input keyevent 4')
+            history()
+            play(title)
+            find('Delete', '删除', click=True)
+            find('Delete recording?', '删除录音？')
+            find('Cancel', '取消', click=True)
+            assert remote.exists() and files(folder) == created
+            find('Delete', '删除', click=True)
+            find('Delete recording?', '删除录音？')
+            find('Delete', '删除', click=True)
+            find(LEGACY_TITLE)
+            wait_for(lambda: not remote.exists(), 'The confirmed app delete did not remove its WebDAV file')
+            assert not files(folder)
+            assert retained_audio.read_bytes() == legacy.read_bytes()
+            assert retained_note.read_text(encoding='utf-8') == 'Existing flash note'
+            print('Confirmed delete removed only the selected local and WebDAV recording', flush=True)
+            shell('input keyevent 4')
+        finally:
+            run('adb', 'reverse', '--remove', f'tcp:{port}', check=False)
+
+
 def main(api, apk, work, rpc, metadata):
     relative = 'Music/Lvtian'
     folder = f'/sdcard/{relative}'
@@ -330,6 +438,8 @@ def main(api, apk, work, rpc, metadata):
     assert inspect_file(legacy_path, work, 'legacy') == hashlib.sha256(legacy.read_bytes()).hexdigest()
 
     shell('input keyevent 4')
+    if api == 36:
+        verify_webdav(work, legacy, rpc, metadata, folder, relative)
     record(rpc, metadata, fail_copy=True)
     find('Retry saving', '重试保存')
     assert not any(label(node) in ('Recording saved', '录音已保存') for node in nodes())

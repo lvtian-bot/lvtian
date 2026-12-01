@@ -375,6 +375,8 @@
         "serverAddress": "服务器地址 (Server)",
         "username": "账户 (Username)",
         "password": "密码 (Password)",
+        "flashNoteFolder": "闪念笔记文件夹",
+        "recordingFolder": "录音文件夹",
         "helpText": "WebDAV 用于将闪念笔记同步到支持该协议的云存储服务（如坚果云、Nextcloud 等）。"
       }
     },
