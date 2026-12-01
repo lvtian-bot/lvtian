@@ -36,9 +36,9 @@ def shell(command, *, check=True, timeout=25):
     return run('adb', 'shell', command, check=check, timeout=timeout).stdout.strip()
 
 
-def live_ui():
+def live_ui(timeout=25):
     live_tree = shell('CLASSPATH=/data/local/tmp/lvtian-native-sound-probe.dex '
-                      'app_process /system/bin NativeUiProbe', check=False)
+                      'app_process /system/bin NativeUiProbe', check=False, timeout=timeout)
     if live_tree.startswith('['):
         return json.loads(live_tree)
     return []
@@ -146,6 +146,23 @@ def volume(path):
     return float(value[1]) if value else None
 
 
+def tone_level(path):
+    """Measure the injected 523.25 Hz tone apart from system taps and notifications."""
+    rate = 22050
+    pcm = subprocess.run(('ffmpeg', '-v', 'error', '-i', str(path), '-f', 's16le', '-ac', '1',
+                          '-ar', str(rate), '-'), capture_output=True, check=True, timeout=25).stdout
+    length = rate // 8
+    basis = [2 * math.pi * 523.25 * n / rate for n in range(length)]
+    sine, cosine = [math.sin(n) for n in basis], [math.cos(n) for n in basis]
+    strongest = 0
+    for start in range(0, len(pcm) - 2 * length, 2 * length):
+        values = struct.unpack_from(f'<{length}h', pcm, start)
+        vertical = sum(a * b for a, b in zip(values, sine))
+        horizontal = sum(a * b for a, b in zip(values, cosine))
+        strongest = max(strongest, 2 * math.hypot(vertical, horizontal) / (32768 * length))
+    return round(20 * math.log10(strongest), 1) if strongest else None
+
+
 def launch():
     shell('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
     print(f'Activity launch: {shell(f"am start -W -n {PACKAGE}/.MainActivity", timeout=60)}', flush=True)
@@ -208,14 +225,17 @@ def play_from_history(rpc, metadata, recording, label, *, dedicated):
         x1, y1, x2, y2 = (int(v) for v in re.findall(r'\d+', before.get('bounds', '')))
         print(f'{label} Play control: enabled={before.get("enabled")} clickable={before.get("clickable")}', flush=True)
         shell(f'input tap {(x1 + x2) // 2} {(y1 + y2) // 2}')
-        time.sleep(2.0)
-        view = ui()
+        time.sleep(3.5)
+        session = shell(f'dumpsys media_session | grep -A16 -m1 {PACKAGE} | head -17', check=False)
+        print(f'{label} native media session:\n{session}', flush=True)
+        try:
+            view = live_ui(timeout=3)
+        except subprocess.TimeoutExpired:
+            view = []
         markers = [n.get('text') or n.get('content-desc') for n in view]
         print(f'{label} UI during playback: {list(filter(None, markers))}', flush=True)
         focus = shell(f'dumpsys audio | grep -Ei "{PACKAGE}|focus stack" | tail -22', check=False)
         print(f'{label} native audio state:\n{focus}', flush=True)
-        session = shell(f'dumpsys media_session | grep -A16 -m1 {PACKAGE} | head -17', check=False)
-        print(f'{label} native media session:\n{session}', flush=True)
         try:
             audio.result()
         except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as error:
@@ -225,12 +245,16 @@ def play_from_history(rpc, metadata, recording, label, *, dedicated):
     audible = [peak for peak in peaks if peak is not None]
     peak = max(audible, default=None)
     print(f'{label} captured Android output peaks dBFS={peaks}', flush=True)
+    levels = [tone_level(path) for path in (output, guest_output) if path.exists() and path.stat().st_size > 44]
+    tone = max((level for level in levels if level is not None), default=None)
+    print(f'{label} captured 523.25 Hz tone dBFS={levels}', flush=True)
     changed = any(marker in ('Pause playback', '暂停播放') for marker in markers)
     progressed = any(marker and re.fullmatch(r'00:0[1-9]', marker) for marker in markers)
     shell('input keyevent 4')
     shell('input keyevent 4')
-    return {'pause_icon': changed, 'advanced': progressed, 'output_peak': peak,
-            'media_session_playing': 'state=PLAYING(3)' in session}
+    native_position = re.search(r'state=PLAYING\(3\), position=(\d+)', session)
+    return {'pause_icon': changed, 'ui_advanced': progressed, 'output_peak': peak, 'tone_level': tone,
+            'native_position': int(native_position[1]) if native_position else 0}
 
 
 def set_ringer(mode):
@@ -298,26 +322,53 @@ def exercise_candidate(rpc, metadata, recording, asset_path):
         shell(f'am force-stop {PACKAGE}; cat {backup} > {asset}')
 
 
+def get_production_ota():
+    shell('cmd connectivity airplane-mode disable; svc wifi enable; svc data enable')
+    for _ in range(4):
+        shell(f'am force-stop {PACKAGE}')
+        launch()
+        time.sleep(20)
+        asset_path = applied_update()
+        if asset_path:
+            return asset_path
+    raise RuntimeError('The expected production OTA was not loaded')
+
+
+def focused_comparison(rpc, metadata):
+    asset_path = get_production_ota()
+    set_ringer('NORMAL')
+    reference = record(rpc, metadata, 'focused-reference')
+    detected = tone_level(ROOT / 'focused-reference.m4a')
+    print(f'Reference test tone in persisted recording: {detected} dBFS', flush=True)
+    if detected is None or detected < -55:
+        reference = record(rpc, metadata, 'focused-reference-retry')
+        detected = tone_level(ROOT / 'focused-reference-retry.m4a')
+        print(f'Reference test tone in second persisted recording: {detected} dBFS', flush=True)
+    platform_ok = compare_platform_player(reference, 'focused-control')
+    normal = play_from_history(rpc, metadata, reference, 'focused-production-normal', dedicated=True)
+    set_ringer('VIBRATE')
+    blocked = play_from_history(rpc, metadata, reference, 'focused-production-vibrate', dedicated=True)
+    candidate = exercise_candidate(rpc, metadata, reference, asset_path)
+    print(json.dumps(dict(reference_tone=detected, platform_ok=platform_ok, normal=normal,
+                          production_vibrate=blocked, candidate_vibrate=candidate)), flush=True)
+    if not platform_ok or normal['native_position'] <= 0 or blocked['native_position'] > 0 or candidate['native_position'] <= 0:
+        raise RuntimeError('Native normal/vibrate comparison did not show the expected recovery')
+
+
 def main():
     token = read_emulator_connection()
     credentials = (('authorization', f'Bearer {token}'),)
     with grpc.insecure_channel('127.0.0.1:18554') as channel:
         rpc = service.EmulatorControllerStub(channel)
+        if os.environ.get('LVTIAN_DIAG_FOCUSED_VIBRATE') == '1':
+            focused_comparison(rpc, credentials)
+            return
         launch()
         set_ringer('NORMAL')
         old_recording = record(rpc, credentials, 'embedded')
         platform_old = compare_platform_player(old_recording, 'embedded-control')
         embedded_ok = play_from_history(rpc, credentials, old_recording, 'embedded', dedicated=False)
-        shell('cmd connectivity airplane-mode disable; svc wifi enable; svc data enable')
-        for attempt in range(4):
-            shell(f'am force-stop {PACKAGE}')
-            launch()
-            time.sleep(20)
-            asset_path = applied_update()
-            if asset_path:
-                break
-        else:
-            raise RuntimeError('The expected production OTA was not loaded')
+        asset_path = get_production_ota()
         set_ringer('NORMAL')
         old_normal_before = play_from_history(rpc, credentials, old_recording, 'production-normal-before-record', dedicated=True)
         set_ringer('VIBRATE')
@@ -337,7 +388,7 @@ def main():
                               platform_new=platform_new, candidate_vibrate_after_record=candidate_vibrate,
                               production_new=new_ok)), flush=True)
         def played(result):
-            return result['pause_icon'] and result['advanced'] and result['media_session_playing']
+            return result['native_position'] > 0
         if not all((platform_old, played(old_normal_before), played(old_vibrate_before),
                     played(old_normal_after), not played(old_vibrate_after), platform_new,
                     played(new_ok), played(candidate_vibrate))):

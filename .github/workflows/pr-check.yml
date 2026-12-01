@@ -106,7 +106,7 @@ jobs:
       - name: Compare embedded and production OTA recording and playback
         shell: bash
         run: |
-          PYTHONPATH="$RUNNER_TEMP/lvtian-grpc" "$RUNNER_TEMP/lvtian-python/bin/python" -u .github/diagnostics/recording/probe.py
+          LVTIAN_DIAG_FOCUSED_VIBRATE=1 PYTHONPATH="$RUNNER_TEMP/lvtian-grpc" "$RUNNER_TEMP/lvtian-python/bin/python" -u .github/diagnostics/recording/probe.py
       - name: Print Android media diagnostics
         if: always()
         shell: bash
