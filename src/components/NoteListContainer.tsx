@@ -2,6 +2,7 @@ import React from 'react';
 import { auxFontSizes } from '../utils/fontSize';
 import { View, StyleSheet, ActivityIndicator } from 'react-native';
 import { theme } from '../utils/theme';
+import { feedCardStyles } from './feedCardStyles';
 
 interface NoteListContainerProps {
     children: React.ReactNode;
@@ -9,7 +10,7 @@ interface NoteListContainerProps {
 
 export const NoteListContainer: React.FC<NoteListContainerProps> = ({ children }) => {
     return (
-        <View style={styles.container}>
+        <View style={feedCardStyles.page}>
             {children}
         </View>
     );
@@ -42,16 +43,7 @@ export const ListFooter: React.FC<ListFooterProps> = ({ loading, hasMore, textEn
 
 import { Text } from 'react-native';
 
-export const styles = StyleSheet.create({
-    container: {
-        flex: 1,
-        backgroundColor: theme.colors.background,
-    },
-    listContent: {
-        paddingHorizontal: theme.spacing.sm, // Standardized as 8
-        paddingTop: theme.spacing.md,
-        paddingBottom: 80, // Space for FAB
-    },
+const styles = StyleSheet.create({
     footer: {
         paddingVertical: 20,
         alignItems: 'center',

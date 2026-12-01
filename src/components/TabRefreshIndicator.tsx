@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useState } from 'react';
-import { Animated, Easing, StyleSheet, View } from 'react-native';
+import { Animated, Easing, Platform, RefreshControl, StyleSheet, View } from 'react-native';
 import { useNavigation, type ParamListBase } from '@react-navigation/native';
 import { type NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useReducedMotion } from 'react-native-reanimated';
@@ -43,7 +43,7 @@ function TabRefreshIndicator({ label }: { label: string }) {
     );
 }
 
-export function useTabRefreshIndicator(visible: boolean) {
+export function useTabRefreshControl(visible: boolean, onRefresh: () => void) {
     const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
     const { t } = useTranslation();
     const label = t('assistant.remoteValuePending');
@@ -53,6 +53,18 @@ export function useTabRefreshIndicator(visible: boolean) {
         navigation.setOptions({ headerLeft: () => <TabRefreshIndicator label={label} /> });
         return () => navigation.setOptions({ headerLeft: undefined });
     }, [label, navigation, visible]);
+
+    return (
+        <RefreshControl
+            refreshing={false}
+            onRefresh={onRefresh}
+            tintColor="transparent"
+            colors={['transparent']}
+            progressBackgroundColor="transparent"
+            // Android can move its native indicator by 128dp at full pull. Leave room for its shadow.
+            progressViewOffset={Platform.OS === 'android' ? -160 : undefined}
+        />
+    );
 }
 
 const styles = StyleSheet.create({

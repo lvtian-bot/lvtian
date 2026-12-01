@@ -14,11 +14,12 @@ import { ActionSheetModal, ActionItem } from '../components/ActionSheetModal';
 
 // Shared Components & Hooks
 import { useFlashNoteList } from '../hooks/useFlashNoteList';
-import { NoteListContainer, ListFooter, styles as containerStyles } from '../components/NoteListContainer';
+import { NoteListContainer, ListFooter } from '../components/NoteListContainer';
+import { feedCardStyles } from '../components/feedCardStyles';
 import { StatusBannerContainer } from '../components/StatusBannerContainer';
 import { FabButton } from '../components/FabButton';
 import { HeaderSyncStatus } from '../components/HeaderSyncStatus';
-import { useTabRefreshIndicator } from '../components/TabRefreshIndicator';
+import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 
 type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
@@ -32,7 +33,6 @@ export const FlashScreen = () => {
     const {
         data: notes,
         loading,
-        refreshing,
         hasMore,
         handleLoadMore,
         handleRefresh,
@@ -61,7 +61,7 @@ export const FlashScreen = () => {
     // Simple check: do we have any failed uploads in the store?
     const hasFailedUpload = Object.values(fileMetadataStore.metadata).some(m => m.uploadState === 'failed' || m.uploadState === 'conflict-failed');
 
-    useTabRefreshIndicator(isSyncing && !refreshing);
+    const refreshControl = useTabRefreshControl(isSyncing, handleRefresh);
     const headerRight = useCallback(() => <HeaderSyncStatus syncStatus={syncStatus} />, [syncStatus]);
 
     useLayoutEffect(() => {
@@ -162,7 +162,7 @@ export const FlashScreen = () => {
     // -- Render --
 
     const renderItem = ({ item }: { item: FlashNote }) => (
-        <View style={styles.card}>
+        <View style={feedCardStyles.card}>
             <TouchableOpacity
                 onPress={() => handleEditNote(item)}
                 onLongPress={() => handleNoteLongPress(item)}
@@ -203,12 +203,11 @@ export const FlashScreen = () => {
                 data={notes}
                 renderItem={renderItem}
                 keyExtractor={(item, index) => `${item.id}-${index}`}
-                contentContainerStyle={containerStyles.listContent}
+                contentContainerStyle={[feedCardStyles.list, styles.list]}
                 onEndReached={handleLoadMore}
                 onEndReachedThreshold={0.5}
                 ListFooterComponent={<ListFooter loading={loading} hasMore={hasMore} textEnd="-- End of Timeline --" />}
-                refreshing={refreshing}
-                onRefresh={handleRefresh}
+                refreshControl={refreshControl}
             />
 
             {Platform.OS === 'android' && (
@@ -241,16 +240,8 @@ export const FlashScreen = () => {
 };
 
 const styles = StyleSheet.create({
-    card: {
-        backgroundColor: theme.colors.surface,
-        borderRadius: theme.radius.sm,
-        padding: theme.spacing.md,
-        marginBottom: theme.spacing.sm,
-        shadowColor: theme.colors.black,
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.03,
-        shadowRadius: 4,
-        elevation: 0.5,
+    list: {
+        paddingBottom: 80, // Space for FAB
     },
     timestamp: {
         fontSize: 14,

@@ -1,20 +1,27 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, DeviceEventEmitter, FlatList, Linking, type AppStateStatus } from 'react-native';
+import { Alert, AppState, FlatList, Linking, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { NavigationContainer } from '@react-navigation/native';
+import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { fetch } from 'expo/fetch';
+import * as Network from 'expo-network';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
-import { TabNavigator } from '../src/navigation/TabNavigator';
+import { AppNavigator } from '../src/navigation/AppNavigator';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
+import { SettingsRow } from '../src/components/settings';
+import { FlashScreen } from '../src/screens/FlashScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { automaticTaskService } from '../src/services/AutomaticTaskService';
-import { BATCH_SYNC_STATUS_CHANGED_EVENT, flashNoteService } from '../src/services/FlashNoteService';
+import { cloudService } from '../src/services/CloudService';
+import { flashNoteService } from '../src/services/FlashNoteService';
+import { syncService } from '../src/services/SyncService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import { useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import type { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
+import type { RootStackParamList } from '../src/types/navigation';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-network', () => ({
@@ -90,6 +97,7 @@ const page = { items: [first], nextCursor: 'next-page', canEditSummary: true };
 const response = (data: object) => ({ ok: true, redirected: false, json: async () => data }) as Awaited<ReturnType<typeof fetch>>;
 const i18n = createInstance();
 const mockFetch = jest.mocked(fetch);
+const navigation = createNavigationContainerRef<RootStackParamList>();
 
 const metrics = { frame: { x: 0, y: 0, width: 400, height: 800 }, insets: { top: 0, bottom: 0, left: 0, right: 0 } };
 
@@ -105,7 +113,12 @@ describe('从绿天底栏进入动态', () => {
     const header = (name: string) => renderer.root.findAllByProps({ testID: `header-${name}Screen` })[0]!;
     const refreshIndicators = (name: string) => header(name).findAll(node =>
         String(node.type) === 'View' && node.props.testID === 'tab-refresh-indicator');
-    const onPull = async () => { await act(async () => { feed().props.onRefresh(); }); };
+    const onPull = async (tab: 'Moments' | 'Flash' = 'Moments') => {
+        const list = tab === 'Moments' ? feed() : renderer.root.findByType(FlashScreen).findByType(FlatList);
+        const control = list.props.refreshControl;
+        expect(control.props.refreshing).toBe(false);
+        await act(async () => { control.props.onRefresh(); });
+    };
     const press = async (label: string) => {
         const button = renderer.root.findAllByProps({ accessibilityLabel: label }).find(node => typeof node.props.onPress === 'function');
         if (!button || button.props.disabled) throw new Error(`按钮不可点击：${label}`);
@@ -119,12 +132,13 @@ describe('从绿天底栏进入动态', () => {
     beforeEach(async () => {
         await i18n.changeLanguage('zh');
         mockFetch.mockReset();
+        useAccountUsageStore.getState().clear();
         await AsyncStorage.clear();
         AppState.currentState = 'active';
         jest.spyOn(Date, 'now').mockReturnValue(first.clippedAt);
         jest.spyOn(flashNoteService, 'getSortedFilePaths').mockResolvedValue([]);
         jest.spyOn(flashNoteService, 'syncAll').mockResolvedValue(undefined);
-        useAssistantStore.setState({ serverUrl: 'https://lvtian.example', serverToken: 'token', credentialsStatus: 'ready' });
+        useAssistantStore.setState({ serverUrl: 'https://lvtian.example', serverToken: 'token', credentialsStatus: 'ready', connectionState: 'disconnected' });
     });
     afterEach(async () => {
         if (renderer) await act(async () => renderer.unmount());
@@ -134,21 +148,38 @@ describe('从绿天底栏进入动态', () => {
     const mount = async () => {
         await act(async () => {
             renderer = Renderer.create(<I18nextProvider i18n={i18n}><SafeAreaProvider initialMetrics={metrics}>
-                <NavigationContainer><TabNavigator /></NavigationContainer>
+                <NavigationContainer ref={navigation}><AppNavigator /></NavigationContainer>
             </SafeAreaProvider></I18nextProvider>);
         });
     };
 
-    it('底栏将普通闪念标签放在中间，五页使用同一标题组件且个人资料在内容区', async () => {
+    it('底栏将闪念标签放在中间，前四页共用标题样式，「我」直接展示个人资料', async () => {
         await mount();
         const names = ['Chat', 'Todo', 'Flash', 'Moments', 'Me'];
         const tabButtons = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
             ['tab-Chat', 'tab-Todo', 'tab-Flash', 'tab-Moments', 'tab-Me'].includes(node.props.testID));
         expect([...new Set(tabButtons.map(node => node.props.testID))]).toEqual(names.map(name => `tab-${name}`));
-        expect(names.map(name => header(name).findByType(TabHomeTitle).props.label)).toEqual(['主聊天', '任务', '闪念', '动态', '我']);
+        expect(names.slice(0, 4).map(name => header(name).findByType(TabHomeTitle).props.label)).toEqual(['主聊天', '任务', '闪念', '动态']);
         await tapTab('Me');
         expect(texts()).toContain('绿天');
-        expect(header('Me').findAll(node => node.props.children === '绿天')).toHaveLength(0);
+        expect(renderer.root.findAllByProps({ testID: 'header-MeScreen' })).toHaveLength(0);
+    });
+
+    it('从底栏进入「我」不请求余额，点进「订阅与余额」后才请求', async () => {
+        useAssistantStore.setState({ connectionState: 'connected' });
+        mockFetch.mockResolvedValue(response({ activeProvider: 'openai-codex', activeModel: 'gpt-6.2-sol',
+            fetchedAt: first.clippedAt, chatgpt: null, deepseek: null }));
+        await mount();
+        await tapTab('Me');
+        expect(mockFetch).not.toHaveBeenCalled();
+
+        const usageRow = renderer.root.findAllByType(SettingsRow).find(row => row.props.title === '订阅与余额')!;
+        await act(async () => { usageRow.props.onPress(); });
+        expect(renderer.root.findAllByProps({ testID: 'header-AccountUsage' }).length).toBeGreaterThan(0);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(mockFetch).toHaveBeenCalledWith('https://lvtian.example/api/account-usage', expect.objectContaining({ method: 'GET' }));
+        await act(async () => { navigation.goBack(); });
+        expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 
     it('从底栏进入任务，左侧进度在切走取消请求时收起', async () => {
@@ -164,20 +195,62 @@ describe('从绿天底栏进入动态', () => {
         expect(refreshIndicators('Todo')).toHaveLength(0);
     });
 
-    it('从中间标签进入闪念，左侧进度随同步收起并保留冲突警告', async () => {
-        const setStatus = async (status: string, conflicts: string[] = []) => {
-            await act(async () => { DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, { status, conflicts }); });
+    it('闪念跟踪真实批量同步，复用进行中的请求并保留冷却和冲突提示', async () => {
+        const online = jest.spyOn(Network, 'getNetworkStateAsync').mockResolvedValue({ isConnected: true });
+        jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
+        jest.spyOn(cloudService, 'headFile').mockResolvedValue(null);
+        jest.spyOn(cloudService, 'uploadFile').mockResolvedValue({ etag: 'uploaded', lastModified: '2026-11-28T09:00:00Z' });
+        jest.mocked(flashNoteService.getSortedFilePaths).mockResolvedValue(['flash_notes.md']);
+        const batch = jest.spyOn(syncService, 'syncBatchFiles');
+        const successful: Awaited<ReturnType<typeof syncService.syncBatchFiles>> = {
+            synced: 1, errors: 0, conflicts: 0, conflictedFiles: [], errorFiles: [],
         };
+        let finishAuto!: (value: typeof successful) => void;
+        batch.mockImplementationOnce(() => new Promise(resolve => { finishAuto = resolve; }));
+        await mount();
+        jest.mocked(flashNoteService.syncAll).mockRestore();
+        await tapTab('Flash');
+        expect(batch).toHaveBeenCalledTimes(1);
+        expect(refreshIndicators('Flash')).toHaveLength(1);
+
+        await act(async () => { expect(await syncService.uploadFile('unrelated.md')).toBe(true); });
+        expect(refreshIndicators('Flash')).toHaveLength(1);
+
+        await act(async () => renderer.unmount());
         await mount();
         await tapTab('Flash');
-        expect(refreshIndicators('Flash')).toHaveLength(0);
-        await setStatus('checking');
+        expect(batch).toHaveBeenCalledTimes(1);
         expect(refreshIndicators('Flash')).toHaveLength(1);
-        await setStatus('synced');
+
+        await onPull('Flash');
+        await onPull('Flash');
+        expect(batch).toHaveBeenCalledTimes(1);
+        expect(refreshIndicators('Flash')).toHaveLength(1);
+        await act(async () => { finishAuto(successful); });
         expect(refreshIndicators('Flash')).toHaveLength(0);
         expect(texts()).not.toContain('✅');
-        await setStatus('checking');
-        await setStatus('conflict', ['notes/conflicted.md']);
+
+        await tapTab('Chat');
+        await tapTab('Flash');
+        await onPull('Flash');
+        expect(batch).toHaveBeenCalledTimes(1);
+        expect(refreshIndicators('Flash')).toHaveLength(0);
+
+        jest.mocked(Date.now).mockReturnValue(first.clippedAt + 10_001);
+        online.mockRejectedValueOnce(new Error('network state unavailable'));
+        await act(async () => { await expect(flashNoteService.syncAll()).rejects.toThrow('network state unavailable'); });
+        online.mockRejectedValueOnce(new Error('network state unavailable'));
+        await tapTab('Chat');
+        await tapTab('Flash');
+        expect(batch).toHaveBeenCalledTimes(1);
+        expect(refreshIndicators('Flash')).toHaveLength(0);
+
+        let finishManual!: (value: typeof successful) => void;
+        batch.mockImplementationOnce(() => new Promise(resolve => { finishManual = resolve; }));
+        await onPull('Flash');
+        expect(batch).toHaveBeenCalledTimes(2);
+        expect(refreshIndicators('Flash')).toHaveLength(1);
+        await act(async () => { finishManual({ ...successful, conflicts: 1, conflictedFiles: ['notes/conflicted.md'] }); });
         expect(refreshIndicators('Flash')).toHaveLength(0);
         expect(texts()).toContain('⚠️');
         expect(texts().some(value => typeof value === 'string' && value.includes('conflicted.md'))).toBe(true);
@@ -294,6 +367,7 @@ describe('从绿天底栏进入动态', () => {
         await tapTab();
         expect(texts()).toContain('摘要标题');
         expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(refreshIndicators('Moments')).toHaveLength(0);
 
         await tapTab('Chat');
         await changeAppState('background');
@@ -307,20 +381,24 @@ describe('从绿天底栏进入动态', () => {
         expect(mockFetch).toHaveBeenCalledTimes(2);
         expect(texts()).toContain('摘要标题');
         expect(refreshIndicators('Moments')).toHaveLength(1);
-        expect(feed().props.refreshing).toBe(false);
+        expect(feed().props.refreshControl.props.refreshing).toBe(false);
 
         await onPull();
         expect(mockFetch).toHaveBeenCalledTimes(2);
-        expect(feed().props.refreshing).toBe(true);
-        expect(refreshIndicators('Moments')).toHaveLength(0);
+        expect(refreshIndicators('Moments')).toHaveLength(1);
         await act(async () => { failRefresh(new Error('offline')); });
         expect(texts()).toContain('摘要标题');
         expect(texts()).toContain('加载失败');
-        expect(feed().props.refreshing).toBe(false);
+        expect(refreshIndicators('Moments')).toHaveLength(0);
 
-        mockFetch.mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null }));
+        let finishPull!: (value: Awaited<ReturnType<typeof fetch>>) => void;
+        mockFetch.mockImplementationOnce(() => new Promise(resolve => { finishPull = resolve; }));
+        await onPull();
         await onPull();
         expect(mockFetch).toHaveBeenCalledTimes(3);
+        expect(refreshIndicators('Moments')).toHaveLength(1);
+        await act(async () => { finishPull(response({ ...page, items: [second], nextCursor: null })); });
+        expect(refreshIndicators('Moments')).toHaveLength(0);
         expect(texts()).toContain('历史摘要标题');
         mockFetch.mockResolvedValueOnce(response({ ...page, nextCursor: null }));
         await onPull();
