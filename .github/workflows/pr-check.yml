@@ -7,11 +7,12 @@ jobs:
   android-audio:
     runs-on: ubuntu-24.04
     timeout-minutes: 27
-    env:
-      ANDROID_EMULATOR_HOME: ${{ runner.temp }}/lvtian-emulator
-      ANDROID_AVD_HOME: ${{ runner.temp }}/lvtian-emulator/avd
     steps:
       - uses: actions/checkout@v7
+      - name: Set isolated emulator paths
+        run: |
+          echo "ANDROID_EMULATOR_HOME=$RUNNER_TEMP/lvtian-emulator" >> "$GITHUB_ENV"
+          echo "ANDROID_AVD_HOME=$RUNNER_TEMP/lvtian-emulator/avd" >> "$GITHUB_ENV"
       - name: Install public Android SDK system image
         shell: bash
         run: |
