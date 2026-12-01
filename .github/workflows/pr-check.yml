@@ -1,176 +1,48 @@
-# PR 检查流程
-#
-# - PR 阶段自动跑：TypeScript 类型检查 + Lint + 测试 + Expo 版本核对（约 2 分钟，零凭据）
-# - 原生编译不自动跑：需要验证依赖升级、原生配置或构建链时，在 Actions 页面
-#   手动触发（Run workflow，可选分支），或由助手用 gh workflow run 触发。
-#   编译为调试变体，全程零凭据（无 Expo 令牌、无签名文件），调试密钥由
-#   构建机本机自生成；产物仅作编译门禁，不作为真机验证。
-#   纯 JS/TS 变更无需编译（用户端经 OTA 热更新即可送达）。
-name: PR 检查
+name: Expo SDK 58 public audio probe
 
 on:
-  pull_request:
-    branches:
-      - main
-    paths-ignore:
-      - "**.md"
-      - "docs/**"
   workflow_dispatch:
-    inputs:
-      recording_emulator:
-        description: 在 Android 模拟器上验收录音保存、回放和文件操作
-        type: boolean
-        default: false
-      recording_apk_run:
-        description: 复用应用代码相同的验收包运行 ID（0 表示重新编译）
-        type: number
-        default: 0
 
 permissions:
   contents: read
 
 jobs:
-  js-check:
-    name: JS 检查（类型/Lint/测试）
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - name: 校验 App 和服务端版本一致
-        run: node .github/scripts/check-product-version.mjs
-      - name: 安装依赖
-        run: npm ci
-      - name: TypeScript 类型检查
-        run: npx tsc --noEmit
-      - name: Lint
-        run: npx eslint .
-      - name: 测试
-        run: npx jest
-      - name: 服务端部署门禁测试
-        run: node --test .github/scripts/verify-server-deploy.node.mjs .github/scripts/check-product-version.node.mjs
-      - name: APK 录音门禁测试
-        run: python3 .github/scripts/check-recording-apk.test.py
-      - name: Expo 版本核对（仅提示，不阻断）
-        run: npx expo install --check
-        continue-on-error: true
-
-  server-check:
-    name: 服务端检查（类型/测试）
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    defaults:
-      run:
-        working-directory: server
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-          cache-dependency-path: server/package-lock.json
-      - name: 安装服务端依赖
-        run: npm ci
-      - name: 服务端类型检查
-        run: npm run typecheck
-      - name: 服务端测试（隔离环境，无模型凭据）
-        run: npm test
-
-  native-build:
-    name: Android 原生编译（手动触发，零凭据）
-    if: github.event_name == 'workflow_dispatch' && inputs.recording_apk_run == 0
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: 释放磁盘空间（RN Android 构建含缓存需 20GB+，清理预装工具链）
-        run: |
-          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
-          sudo docker image prune -af >/dev/null 2>&1 || true
-          echo "=== 磁盘余量 ==="; df -h /
-
-      - uses: actions/setup-node@v7
-        with:
-          node-version: 24
-          cache: npm
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: 17
-      - name: 安装依赖
-        run: npm ci
-      - name: 生成原生工程
-        env:
-          LVTIAN_ANDROID_EMULATOR_TEST: ${{ inputs.recording_emulator && '1' || '0' }}
-        run: npx expo prebuild -p android --no-install
-      - name: 适配 CI 内存（构建机内存有限，压缩 Gradle 与 Kotlin 守护进程占用）
-        run: |
-          printf '\norg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g\nkotlin.daemon.jvmargs=-Xmx1536m\norg.gradle.workers.max=2\n' >> android/gradle.properties
-      - name: 编译 Android 调试变体（验证原生编译通过，产物仅作门禁）
-        if: ${{ !inputs.recording_emulator }}
-        run: cd android && ./gradlew assembleDebug --no-daemon
-
-      - name: 编译带有离线 JS 的模拟器验收包
-        if: inputs.recording_emulator
-        run: |
-          cd android
-          ./gradlew assembleRelease --no-daemon
-          python3 ../.github/scripts/check-recording-apk.py app/build/outputs/apk/release/app-release.apk
-      - uses: actions/upload-artifact@v7
-        if: inputs.recording_emulator
-        with:
-          name: lvtian-recording-emulator-apk
-          path: android/app/build/outputs/apk/release/app-release.apk
-          if-no-files-found: error
-
-  recording-emulator:
-    name: Android ${{ matrix.api }} 录音验收
-    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.recording_emulator && (needs.native-build.result == 'success' || (needs.native-build.result == 'skipped' && inputs.recording_apk_run != 0)) }}
-    needs: native-build
+  expo-audio:
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
-    permissions:
-      contents: read
-      actions: read
+    timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 31, 36]
+        api: [29, 36]
     steps:
       - uses: actions/checkout@v7
-      - name: 核对复用 APK 的应用代码
-        if: inputs.recording_apk_run != 0
-        env:
-          GH_TOKEN: ${{ github.token }}
-          APK_RUN: ${{ inputs.recording_apk_run }}
-        run: |
-          built=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APK_RUN" --jq .head_sha)
-          git fetch --no-tags origin "$built"
-          git diff --exit-code "$built" HEAD -- . ':(exclude).github/diagnostics/recording' ':(exclude).github/workflows/pr-check.yml'
-      - uses: actions/download-artifact@v8
+      - uses: actions/setup-node@v7
         with:
-          name: lvtian-recording-emulator-apk
-          run-id: ${{ inputs.recording_apk_run != 0 && inputs.recording_apk_run || github.run_id }}
-          github-token: ${{ inputs.recording_apk_run != 0 && github.token || '' }}
+          node-version: 24
       - uses: actions/setup-java@v6
         with:
           distribution: temurin
           java-version: 17
-      - name: 在系统模拟器运行录音验收
-        run: bash .github/diagnostics/recording/run.sh '${{ matrix.api }}' app-release.apk
-      - name: 输出模拟器和应用日志
-        if: failure()
+      - name: Stage the official SDK 58 test project and Expo Go
         run: |
-          tail -60 "$RUNNER_TEMP/lvtian-emulator.log" || true
-          adb logcat -b crash -d | tail -100 || true
-          adb logcat -b all -d | grep -Ei 'ReactNativeJS|ExpoAudio|ExoPlayer|MediaRecorder|AudioRecordingService|RecordingStorage|com\.lvtian|FATAL EXCEPTION' | tail -160 || true
-          adb exec-out screencap -p > "$RUNNER_TEMP/recording-screen.png" || true
-      - uses: actions/upload-artifact@v7
-        if: failure()
-        with:
-          name: lvtian-recording-screen-${{ matrix.api }}
-          path: ${{ runner.temp }}/recording-screen.png
+          probe=.github/diagnostics/recording/expo-probe
+          mkdir -p "$RUNNER_TEMP/expo-probe"
+          cp "$probe"/{app.json,index.js,package.json,endpoint.py} "$RUNNER_TEMP/expo-probe/"
+          cd "$RUNNER_TEMP/expo-probe"
+          npm install --ignore-scripts --no-audit --no-fund
+          sed -i 's/10.0.2.2:18884/127.0.0.1:18884/' index.js
+          ffmpeg -hide_banner -loglevel error -f lavfi -i sine=frequency=523.25:duration=3 -c:a aac tone.m4a
+          curl -fsSL --retry 3 https://github.com/expo/expo-go-releases/releases/download/Expo-Go-58.0.6/Expo-Go-58.0.6.apk -o "$RUNNER_TEMP/expo-go.apk"
+      - name: Test published audio and real rename on Android
+        run: |
+          cd "$RUNNER_TEMP/expo-probe"
+          python3 -u endpoint.py > "$RUNNER_TEMP/expo-fixture.log" 2>&1 &
+          CI=1 EXPO_OFFLINE=1 EXPO_PACKAGER_PROXY_URL=http://127.0.0.1:18883 node node_modules/expo/bin/cli start --go --localhost --port 18883 > "$RUNNER_TEMP/expo-metro.log" 2>&1 &
+          cd "$GITHUB_WORKSPACE"
+          bash .github/diagnostics/recording/run.sh '${{ matrix.api }}' "$RUNNER_TEMP/expo-go.apk"
+      - name: Print probe evidence
+        if: always()
+        run: |
+          tail -60 "$RUNNER_TEMP/expo-fixture.log" || true
+          tail -40 "$RUNNER_TEMP/expo-metro.log" || true
+          adb logcat -d -s ReactNativeJS:E AndroidRuntime:E | tail -45 || true

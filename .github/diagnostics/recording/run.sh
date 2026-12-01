@@ -105,4 +105,4 @@ adb shell cmd connectivity airplane-mode enable || true
 adb shell svc wifi disable
 adb shell svc data disable
 adb push "$RUNNER_TEMP/lvtian-dex/classes.dex" /data/local/tmp/lvtian-ui.dex
-PYTHONPATH="$RUNNER_TEMP/lvtian-grpc" "$python" -u .github/diagnostics/recording/shared_recordings.py "$api" "$apk"
+PYTHONPATH="$RUNNER_TEMP/lvtian-grpc:.github/diagnostics/recording" "$python" -u .github/diagnostics/recording/expo-probe/run.py "$api" "$apk"
