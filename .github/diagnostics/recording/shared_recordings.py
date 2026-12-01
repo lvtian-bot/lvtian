@@ -180,14 +180,18 @@ def inspect_file(path, work, name):
 
 
 def public_rows(relative):
-    query = f"relative_path='{relative}/' AND is_pending=0"
-    return shell('content query --uri content://media/external_primary/audio/media '
-                 f'--projection _id:_display_name:relative_path --where {shlex.quote(query)}')
+    selection = shlex.quote(f"relative_path IN ('{relative}/', '{relative}')")
+    for volume in ('external_primary', 'external'):
+        rows = shell(f'content query --uri content://media/{volume}/audio/media '
+                     f'--projection _id:_display_name:relative_path:is_pending --where {selection}', check=False)
+        if 'Row:' in rows:
+            return rows
+    return rows
 
 
 def assert_public(relative, title):
     rows = public_rows(relative)
-    assert rows.count('Row:') == 1 and f'_display_name={title}.m4a' in rows, rows
+    assert rows.count('Row:') == 1 and f'_display_name={title}.m4a' in rows and 'is_pending=1' not in rows, rows
     print(f'Published MediaStore audio: {rows}', flush=True)
     return re.search(r'_id=(\d+)', rows)[1]
 
