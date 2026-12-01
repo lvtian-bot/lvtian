@@ -88,6 +88,19 @@ class RecordingStorage(private val context: ReactApplicationContext) : ReactCont
     }
 
     @RequiresApi(Build.VERSION_CODES.Q)
+    private fun indexedMedia(index: JSONObject, id: String): Media? {
+        val uri = index.getJSONObject(RECORDINGS).optString(id)
+        return uri.takeIf { it.isNotEmpty() }?.let { findMedia(Uri.parse(it)) }
+    }
+
+    private fun discardPendingIndex(index: JSONObject, id: String) {
+        // The unpublished MediaStore row expires on its own. It may still contain audio.
+        index.getJSONObject(RECORDINGS).remove(id)
+        index.remove(PENDING)
+        writeIndex(index)
+    }
+
+    @RequiresApi(Build.VERSION_CODES.Q)
     private fun createPendingMedia(title: String): Uri {
         val folder = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) Environment.DIRECTORY_RECORDINGS
             else Environment.DIRECTORY_MUSIC
@@ -128,12 +141,22 @@ class RecordingStorage(private val context: ReactApplicationContext) : ReactCont
 
     @ReactMethod
     fun pendingRecording(promise: Promise) = respond(promise) {
-        readIndex().optJSONObject(PENDING)?.let { pending ->
-            Arguments.createMap().apply {
-                putString("id", pending.getString("id"))
-                putString("title", pending.getString("title"))
-                putString("sourceUri", pending.getString("sourceUri"))
+        check(Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q)
+        val index = readIndex()
+        val pending = index.optJSONObject(PENDING) ?: return@respond null
+        val id = pending.getString("id")
+        val sourceUri = pending.getString("sourceUri")
+        if (pendingSource(id, sourceUri).length() <= 0L) {
+            val media = indexedMedia(index, id)
+            if (media == null || media.pending || media.size <= 0L) {
+                discardPendingIndex(index, id)
+                return@respond null
             }
+        }
+        Arguments.createMap().apply {
+            putString("id", id)
+            putString("title", pending.getString("title"))
+            putString("sourceUri", sourceUri)
         }
     }
 
@@ -145,15 +168,19 @@ class RecordingStorage(private val context: ReactApplicationContext) : ReactCont
         val pending = index.optJSONObject(PENDING)
         check(pending == null || pending.getString("id") == id) { "Another recording is waiting to be saved" }
         val recordings = index.getJSONObject(RECORDINGS)
-        var media = recordings.optString(id).takeIf { it.isNotEmpty() }?.let { findMedia(Uri.parse(it)) }
-        if (pending == null && media != null && !media.pending) return@respond media.toRecord(id)
+        var media = indexedMedia(index, id)
+        val published = media?.takeUnless { it.pending || it.size <= 0L }
+        if (pending == null && published != null) return@respond published.toRecord(id)
+        if (published == null && source.length() <= 0L) {
+            if (pending != null) discardPendingIndex(index, id)
+            return@respond null
+        }
 
         if (pending == null) {
             index.put(PENDING, JSONObject().put("id", id).put("title", title).put("sourceUri", sourceUri))
             writeIndex(index)
         }
         if (media == null) {
-            check(source.length() > 0L) { "Recording file is missing or empty" }
             val uri = createPendingMedia(title)
             try {
                 recordings.put(id, uri.toString())
@@ -178,9 +205,7 @@ class RecordingStorage(private val context: ReactApplicationContext) : ReactCont
     @RequiresApi(Build.VERSION_CODES.Q)
     private fun getRecord(index: JSONObject, id: String): Media? {
         if (index.optJSONObject(PENDING)?.optString("id") == id) return null
-        val uri = index.getJSONObject(RECORDINGS).optString(id)
-        if (uri.isEmpty()) return null
-        return findMedia(Uri.parse(uri))?.takeUnless { it.pending || it.size <= 0L }
+        return indexedMedia(index, id)?.takeUnless { it.pending || it.size <= 0L }
     }
 
     @ReactMethod

@@ -47,7 +47,7 @@ interface PendingRecording {
 
 interface SharedRecordingStorage {
     pendingRecording(): Promise<PendingRecording | null>;
-    save(id: string, sourceUri: string, title: string): Promise<LocalRecording>;
+    save(id: string, sourceUri: string, title: string): Promise<LocalRecording | null>;
     list(): Promise<LocalRecording[]>;
     get(id: string): Promise<LocalRecording | null>;
     rename(id: string, title: string): Promise<void>;
@@ -511,7 +511,7 @@ class FileSystemService {
         return file.uri;
     }
 
-    async saveRecording(id: string, sourceUri: string, title: string): Promise<LocalRecording> {
+    async saveRecording(id: string, sourceUri: string, title: string): Promise<LocalRecording | null> {
         const sharedStorage = sharedRecordingStorage();
         if (sharedStorage) return sharedStorage.save(id, sourceUri, title);
 

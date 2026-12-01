@@ -87,6 +87,10 @@ async function save(active: Session) {
     useMeetingRecorder.setState({ phase: 'saving' });
     try {
         const recording = await fsService.saveRecording(active.id, result.url, active.title);
+        if (!recording) {
+            reset(result.wasInterrupted ? 'interruptedWithoutFile' : 'recordingFailed');
+            return;
+        }
         useMeetingRecorder.setState({ lastSaved: recording });
     } catch (error) {
         console.warn('[recording save]', error);

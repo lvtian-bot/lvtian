@@ -358,6 +358,17 @@ def main(api, apk, work, rpc, metadata):
     history()
     find('No recordings yet', '暂无录音')
     assert files(folder) == recovered
+
+    # A stale journal with no usable source must not block the next recording.
+    lost_id = '1733020000000-0123456789abcdef'
+    lost = {'id': lost_id, 'title': 'Missing source E2E', 'sourceUri': f'file://{TEMP}/meeting-{lost_id}.m4a'}
+    journal = shlex.quote(json.dumps({'recordings': {}, 'pending': lost}))
+    shell(f'am force-stop {PACKAGE}; printf %s {journal} > {INDEX}; '
+          f'chown "$(stat -c %u:%g {DATA})" {INDEX}; restorecon {INDEX}')
+    launch()
+    record(rpc, metadata)
+    find('Recording saved', '录音已保存')
+    assert len(files(folder)) == 2 and not files(TEMP)
     print(f'Android API {api} shared recording checks passed', flush=True)
 
 

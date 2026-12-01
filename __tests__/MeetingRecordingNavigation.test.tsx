@@ -283,6 +283,22 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(saved).toHaveLength(1);
     });
 
+    it('原件不可用时显示录音失败并允许立即再录一条', async () => {
+        mockPermission.mockResolvedValue(permission(true));
+        const save = jest.mocked(fsService.saveRecording).mockResolvedValueOnce(null);
+
+        await press('开始录音');
+        await press('结束录音');
+        expect(texts()).toContain(i18n.t('recordings.recordingFailed'));
+        expect(texts()).not.toContain('重试保存');
+        expect(saved).toHaveLength(0);
+
+        await press('开始录音');
+        await press('结束录音');
+        expect(save).toHaveBeenCalledTimes(2);
+        expect(texts()).toContain('录音已保存');
+    });
+
     it('重开录音页可恢复上次未完成的保存', async () => {
         const id = '1733020000000-0123456789abcdef';
         const sourceUri = `file:///documents/Audio/meeting-${id}.m4a`;
