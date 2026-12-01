@@ -35,11 +35,18 @@ def shell(command, *, check=True, timeout=25):
     return run('adb', 'shell', command, check=check, timeout=timeout).stdout.strip()
 
 
-def ui():
+def live_ui():
     live_tree = shell('CLASSPATH=/data/local/tmp/lvtian-native-sound-probe.dex '
                       'app_process /system/bin NativeUiProbe', check=False)
     if live_tree.startswith('['):
         return json.loads(live_tree)
+    return []
+
+
+def ui():
+    live_tree = live_ui()
+    if live_tree:
+        return live_tree
     shell(f'rm -f {UI_XML}; uiautomator dump {UI_XML}', check=False)
     xml = shell(f'cat {UI_XML}', check=False)
     try:
@@ -98,6 +105,29 @@ def capture_output(path):
         '-ar', str(SAMPLE_RATE), str(path), timeout=26)
 
 
+def stop_button(rpc, metadata):
+    labels = ('End recording', '结束录音')
+    for _ in range(8):
+        for node in live_ui():
+            if node.get('content-desc') in labels and node.get('enabled'):
+                x1, y1, x2, y2 = (int(v) for v in re.findall(r'\d+', node.get('bounds', '')))
+                return ((x1 + x2) // 2, (y1 + y2) // 2)
+        frame = rpc.getScreenshot(emulator.ImageFormat(format=emulator.ImageFormat.RGB888),
+                                  timeout=10, metadata=metadata)
+        width, height = frame.width, frame.height
+        rgb = frame.image
+        # The recording page uses the dangerStrong red for the broad End recording button.
+        if width > 0 and height > 0 and len(rgb) == width * height * 3:
+            for y in range(height // 2, height - 20, 6):
+                red = [x for x in range(18, width // 2)
+                       if tuple(rgb[(y * width + x) * 3:(y * width + x) * 3 + 3]) == (211, 47, 47)]
+                if len(red) > width // 4:
+                    print('End recording button located from its visible red fill', flush=True)
+                    return ((red[0] + red[-1]) // 2, y + 8)
+        time.sleep(0.5)
+    raise RuntimeError('Could not locate the visible End recording button')
+
+
 def volume(path):
     log = run('ffmpeg', '-hide_banner', '-i', str(path), '-af', 'volumedetect', '-f', 'null', '-').stderr
     value = re.search(r'max_volume: ([-.0-9]+) dB', log)
@@ -119,11 +149,12 @@ def record(rpc, metadata, label):
     previous = files()
     wait_node('Flash', '闪念', press=True)
     wait_node('Start recording', '开始录音', press=True)
-    wait_node('End recording', '结束录音')
+    x, y = stop_button(rpc, metadata)
     try:
         inject_tone(rpc, metadata, 12)
     finally:
-        wait_node('End recording', '结束录音', press=True)
+        print('Tap End recording', flush=True)
+        shell(f'input tap {x} {y}')
     wait_node('Recording saved', '录音已保存')
     created = files() - previous
     if len(created) != 1:
@@ -181,7 +212,7 @@ def play_from_history(recording, label, *, dedicated):
 
 def set_ringer(mode):
     shell(f'cmd audio set-ringer-mode {mode}')
-    actual = shell('dumpsys audio | grep -i "Ringer mode" | head -6', check=False)
+    actual = shell('dumpsys audio | grep -i -A3 "Ringer mode" | head -8', check=False)
     print(f'Ringer requested {mode}: {actual}', flush=True)
 
 

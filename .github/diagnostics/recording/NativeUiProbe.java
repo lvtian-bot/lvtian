@@ -9,6 +9,8 @@ import org.json.JSONObject;
 /** Snapshots the foreground window without waiting for an animated UI to become idle. */
 public final class NativeUiProbe {
     public static void main(String[] args) throws Exception {
+        // The Android accessibility client also uses the process main looper.
+        Looper.prepareMainLooper();
         HandlerThread callbacks = new HandlerThread("lvtian-ui-callbacks");
         callbacks.start();
         Class<?> connectionType = Class.forName("android.app.IUiAutomationConnection");
