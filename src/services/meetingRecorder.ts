@@ -163,7 +163,8 @@ async function start(isScreenActive: () => boolean) {
             return;
         }
         useMeetingRecorder.setState({ notificationDenied: !allowed });
-        await setAudioModeAsync({ allowsBackgroundRecording: true });
+        // Expo Audio 58.0.12 can reset an omitted Android audio mode flag to false.
+        await setAudioModeAsync({ allowsBackgroundRecording: true, playsInSilentMode: true });
         if (!recorder) {
             recorder = new AudioModule.AudioRecorder({ extension: '.m4a', isMeteringEnabled: true });
             recorder.addListener('recordingStatusUpdate', (status: RecordingStatus & StopResult) => {

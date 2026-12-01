@@ -3,7 +3,7 @@ import Renderer, { act } from 'react-test-renderer';
 import { Alert, AppState, PermissionsAndroid, Platform, Text, TextInput } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { AudioModule, requestRecordingPermissionsAsync, useAudioPlayer, type AudioPlayer, type AudioStatus } from 'expo-audio';
+import { AudioModule, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, type AudioPlayer, type AudioStatus } from 'expo-audio';
 
 import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
@@ -191,6 +191,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         await press('开始录音');
         expect(navigation.getCurrentRoute()?.name).toBe('RecordMeeting');
         expect(texts()).toContain('正在录音');
+        expect(setAudioModeAsync).toHaveBeenLastCalledWith({ allowsBackgroundRecording: true, playsInSilentMode: true });
 
         durationMillis = 2_100;
         await act(async () => jest.advanceTimersByTime(125));
