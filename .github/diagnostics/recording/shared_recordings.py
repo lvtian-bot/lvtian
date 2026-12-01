@@ -432,10 +432,9 @@ def main(api, apk, work, rpc, metadata):
     assert not files(folder) and files(PRIVATE) == [legacy_path]
     assert inspect_file(legacy_path, work, 'legacy') == hashlib.sha256(legacy.read_bytes()).hexdigest()
 
+    shell('input keyevent 4')
     if api == 36:
         verify_webdav(work, legacy, rpc, metadata, folder, relative)
-    else:
-        shell('input keyevent 4')
     record(rpc, metadata, fail_copy=True)
     find('Retry saving', '重试保存')
     assert not any(label(node) in ('Recording saved', '录音已保存') for node in nodes())
