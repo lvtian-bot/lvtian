@@ -1,14 +1,22 @@
 import android.app.UiAutomation;
 import android.graphics.Rect;
+import android.media.AudioManager;
 import android.os.HandlerThread;
+import android.os.IBinder;
 import android.os.Looper;
+import android.os.Parcel;
 import android.view.accessibility.AccessibilityNodeInfo;
+import java.lang.reflect.Field;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
 /** Snapshots the foreground window without waiting for an animated UI to become idle. */
 public final class NativeUiProbe {
     public static void main(String[] args) throws Exception {
+        if (args.length == 1 && args[0].equals("vibrate")) {
+            setVibrate();
+            return;
+        }
         // The Android accessibility client also uses the process main looper.
         Looper.prepareMainLooper();
         HandlerThread callbacks = new HandlerThread("lvtian-ui-callbacks");
@@ -27,6 +35,27 @@ public final class NativeUiProbe {
         } finally {
             UiAutomation.class.getMethod("disconnect").invoke(automation);
             callbacks.quitSafely();
+        }
+    }
+
+    /** Sets the emulator's ringer mode on images predating the audio shell command. */
+    private static void setVibrate() throws Exception {
+        IBinder audio = (IBinder) Class.forName("android.os.ServiceManager")
+                .getMethod("getService", String.class).invoke(null, "audio");
+        Field method = Class.forName("android.media.IAudioService$Stub")
+                .getDeclaredField("TRANSACTION_setRingerModeExternal");
+        method.setAccessible(true);
+        Parcel data = Parcel.obtain();
+        Parcel reply = Parcel.obtain();
+        try {
+            data.writeInterfaceToken("android.media.IAudioService");
+            data.writeInt(AudioManager.RINGER_MODE_VIBRATE);
+            data.writeString("com.android.shell");
+            audio.transact(method.getInt(null), data, reply, 0);
+            reply.readException();
+        } finally {
+            reply.recycle();
+            data.recycle();
         }
     }
 

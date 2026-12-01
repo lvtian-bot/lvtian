@@ -278,7 +278,10 @@ def main(api, apk, work, rpc, metadata):
     time.sleep(15)
 
     if api >= 31:
-        shell('cmd audio set-ringer-mode VIBRATE')
+        if api == 31:
+            shell('CLASSPATH=/data/local/tmp/lvtian-ui.dex app_process /system/bin NativeUiProbe vibrate')
+        else:
+            shell('cmd audio set-ringer-mode VIBRATE')
         ringer = shell('dumpsys audio | grep -i -A3 "Ringer mode" | head -8')
         print(ringer, flush=True)
         assert 'VIBRATE' in ringer.upper(), ringer
