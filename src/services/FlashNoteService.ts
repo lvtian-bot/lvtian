@@ -246,21 +246,14 @@ class FlashNoteService {
         return { uploadErrors, conflicts };
     }
 
-    private _isSyncing: boolean = false;
+    private activeSync: Promise<void> | undefined;
+    private refreshing = false;
     private lastSyncTime: number = 0;
 
-    async syncAll(): Promise<void> {
-        const { flashNoteConfig } = useSettingsStore.getState();
-        const scanDirPath = flashNoteConfig.historyFolderPath || '';
+    isRefreshing = () => this.refreshing;
 
-        const emitStatus = (payload: BatchSyncStatusPayload) => {
-            DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, payload);
-        };
-
-        if (this._isSyncing) {
-            console.log('[FlashNoteService] syncAll skipped: Sync already in progress');
-            return;
-        }
+    async syncAll({ waitForInFlight = false } = {}): Promise<void> {
+        if (this.activeSync) return waitForInFlight ? this.activeSync : undefined;
 
         // 10s cooldown to prevent rapid tab switching triggers
         if (Date.now() - this.lastSyncTime < 10000) {
@@ -268,31 +261,33 @@ class FlashNoteService {
             return;
         }
 
-        this._isSyncing = true;
+        this.activeSync = this.runSync().finally(() => { this.activeSync = undefined; });
+        return this.activeSync;
+    }
 
-        // Broadcast checking status
-        emitStatus({ status: 'checking', conflicts: [], uploadErrors: [] });
-
-        // 1. Stage 1: Environment Checks
-        const netState = await Network.getNetworkStateAsync();
-        if (!netState.isConnected) {
-            console.log('[FlashNoteService] Offline, skipping sync.');
-            emitStatus({ status: 'offline', conflicts: [], uploadErrors: [] });
-            this._isSyncing = false;
-            return;
-        }
-
-        if (!cloudService.isConfigured()) {
-            emitStatus({ status: 'not-configured', conflicts: [], uploadErrors: [] });
-            this._isSyncing = false;
-            return;
-        }
-
-        // 2. Prepare Local File List (Main + all .md files in historyFolderPath)
-        const localFiles = await this.getSortedFilePaths();
-        const mainPath = localFiles[0];
-
+    private async runSync(): Promise<void> {
+        const { flashNoteConfig } = useSettingsStore.getState();
+        const scanDirPath = flashNoteConfig.historyFolderPath || '';
+        const emitStatus = (payload: BatchSyncStatusPayload) => {
+            this.refreshing = payload.status === 'checking';
+            DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, payload);
+        };
         try {
+            const netState = await Network.getNetworkStateAsync();
+            if (!netState.isConnected) {
+                console.log('[FlashNoteService] Offline, skipping sync.');
+                emitStatus({ status: 'offline', conflicts: [], uploadErrors: [] });
+                return;
+            }
+            if (!cloudService.isConfigured()) {
+                emitStatus({ status: 'not-configured', conflicts: [], uploadErrors: [] });
+                return;
+            }
+
+            const localFiles = await this.getSortedFilePaths();
+            const mainPath = localFiles[0];
+            emitStatus({ status: 'checking', conflicts: [], uploadErrors: [] });
+
             // 3. Stage 2: Retry Local Failures
             const { uploadErrors: retryErrors, conflicts: retryConflicts } = await this.retryLocalFailures(localFiles);
 
@@ -347,21 +342,15 @@ class FlashNoteService {
 
             console.log(`[FlashNoteService] Sync Complete. Conflicts: ${conflicts.length}, Errors: ${uploadErrors.length}`);
 
-            if (conflicts.length > 0 || uploadErrors.length > 0) {
-                DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT);
-                emitStatus({ status: 'conflict', conflicts, uploadErrors });
-            } else {
-                DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT);
-                emitStatus({ status: 'synced', conflicts: [], uploadErrors: [] });
-            }
+            DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT);
+            this.lastSyncTime = Date.now();
+            emitStatus({ status: conflicts.length || uploadErrors.length ? 'conflict' : 'synced', conflicts, uploadErrors });
 
         } catch (e) {
             console.error('[FlashNoteService] Batch Sync Failed:', e);
             recordOperation('cloud_sync', 'flash_batch_sync_failed');
+            if (this.refreshing) this.lastSyncTime = Date.now();
             emitStatus({ status: 'error', conflicts: [], uploadErrors: [] });
-        } finally {
-            this._isSyncing = false;
-            this.lastSyncTime = Date.now();
         }
     }
 

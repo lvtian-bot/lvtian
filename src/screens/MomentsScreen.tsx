@@ -6,7 +6,7 @@ import { useTranslation } from 'react-i18next';
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
 import { EmptyState } from '../components/EmptyState';
 import { feedCardStyles } from '../components/feedCardStyles';
-import { useTabRefreshIndicator } from '../components/TabRefreshIndicator';
+import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
 import { MOMENTS_REFRESH_INTERVAL, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
 import { momentsService, type Moment, type MomentsConnection, type MomentsPage } from '../services/MomentsService';
@@ -42,7 +42,6 @@ function splitSummary(summary: string) {
 
 const minute = 60_000;
 type ReadRequest = { cursor: string | null; controller: AbortController };
-type RefreshMode = 'automatic' | 'manual';
 
 function Feed({ connection, identity }: { connection: MomentsConnection; identity: string }) {
     const { t } = useTranslation();
@@ -50,7 +49,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const listRef = useRef<FlatList<Moment>>(null);
     useScrollToTop(listRef);
     const [page, setPage] = useState<MomentsPage>();
-    const [loading, setLoading] = useState<RefreshMode | 'more'>();
+    const [loading, setLoading] = useState<'refresh' | 'more'>();
     const [failure, setFailure] = useState<{ cursor: string | null }>();
     const [editing, setEditing] = useState<string>();
     const [now, setNow] = useState(Date.now);
@@ -58,11 +57,9 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const cacheRead = useRef<Promise<MomentsSnapshot | undefined> | undefined>(undefined);
     const activeRead = useRef<ReadRequest | null>(null);
     const activeEdit = useRef<AbortController | null>(null);
-    const queuedRefresh = useRef<RefreshMode | undefined>(undefined);
+    const queuedRefresh = useRef(false);
     const focused = useRef(false);
     const appState = useRef(AppState.currentState);
-
-    useTabRefreshIndicator(loading === 'automatic');
 
     const isCurrentConnection = useCallback(() => {
         const current = useAssistantStore.getState();
@@ -78,24 +75,20 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         momentsCache.write(identity, next);
     }, [identity]);
 
-    const load = useCallback(async (cursor: string | null, mode: RefreshMode = 'automatic') => {
+    const load = useCallback(async (cursor: string | null) => {
         if (!isForeground()) return;
         if (activeEdit.current) {
-            if (!cursor && queuedRefresh.current !== 'manual') queuedRefresh.current = mode;
+            if (!cursor) queuedRefresh.current = true;
             return;
         }
         if (activeRead.current) {
-            if (cursor) return;
-            if (!activeRead.current.cursor) {
-                if (mode === 'manual') setLoading('manual');
-                return;
-            }
+            if (cursor || !activeRead.current.cursor) return;
             activeRead.current.controller.abort();
         }
         const controller = new AbortController();
         const request = { cursor, controller };
         activeRead.current = request;
-        setLoading(cursor ? 'more' : mode);
+        setLoading(cursor ? 'more' : 'refresh');
         setFailure(undefined);
         try {
             const next = await momentsService.list(connection, cursor, controller.signal);
@@ -122,6 +115,8 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         }
     }, [connection, isForeground, saveSnapshot]);
 
+    const refreshControl = useTabRefreshControl(loading === 'refresh', () => { load(null); });
+
     const enter = useCallback(async () => {
         if (!isForeground()) return;
         if (!snapshot.current) {
@@ -143,7 +138,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         const stopReading = () => {
             activeRead.current?.controller.abort();
             activeRead.current = null;
-            queuedRefresh.current = undefined;
+            queuedRefresh.current = false;
             setLoading(undefined);
         };
         const updateTime = () => {
@@ -209,10 +204,9 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             if (activeEdit.current === controller) {
                 activeEdit.current = null;
                 setEditing(undefined);
-                const mode = queuedRefresh.current;
-                if (mode) {
-                    queuedRefresh.current = undefined;
-                    load(null, mode);
+                if (queuedRefresh.current) {
+                    queuedRefresh.current = false;
+                    load(null);
                 }
             }
         }
@@ -263,8 +257,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                 data={page?.items ?? []}
                 keyExtractor={item => item.id}
                 renderItem={renderItem}
-                refreshing={loading === 'manual'}
-                onRefresh={() => { load(null, 'manual'); }}
+                refreshControl={refreshControl}
                 onEndReached={failure ? undefined : loadMore}
                 onEndReachedThreshold={0.3}
                 ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0

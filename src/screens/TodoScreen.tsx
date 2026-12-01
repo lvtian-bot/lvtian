@@ -9,7 +9,7 @@ import { automaticTaskCache, TASK_CACHE_TTL_MS, type TaskCatalogSnapshot } from 
 import type { AutomaticTask } from '../types/automaticTasks';
 import { AutomaticTaskDetail } from '../components/AutomaticTaskDetail';
 import { feedCardStyles } from '../components/feedCardStyles';
-import { useTabRefreshIndicator } from '../components/TabRefreshIndicator';
+import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics } from '../utils/fontSize';
@@ -21,7 +21,14 @@ const connectionIdentity = () => {
     const state = useAssistantStore.getState();
     return JSON.stringify([state.serverUrl, state.serverToken, state.credentialsStatus]);
 };
-type RefreshMode = 'normal' | 'force' | 'manual';
+type RefreshMode = 'normal' | 'force' | 'pull' | 'detail';
+type CatalogRequest = {
+    controller: AbortController;
+    identity: string;
+    force: boolean;
+    mode: RefreshMode;
+    catalogStarted: boolean;
+};
 
 export const TodoScreen = () => {
     const { t, i18n } = useTranslation();
@@ -38,7 +45,7 @@ export const TodoScreen = () => {
     const [error, setError] = useState<string>();
     const [selectedId, setSelectedId] = useState<string>();
     const [catalogRevision, setCatalogRevision] = useState(0);
-    const request = useRef<{ controller: AbortController; identity: string; force: boolean } | undefined>(undefined);
+    const request = useRef<CatalogRequest | undefined>(undefined);
     const snapshot = useRef<(TaskCatalogSnapshot & { identity: string }) | undefined>(undefined);
     const focused = useRef(false);
     const selectedRef = useRef(selectedId);
@@ -48,25 +55,29 @@ export const TodoScreen = () => {
     const hasSnapshot = viewIdentity === renderIdentity && loaded;
     const selected = visibleTasks.find(task => task.id === selectedId);
 
-    useTabRefreshIndicator(viewIdentity === renderIdentity && catalogRefreshing && !manualRefreshing);
     useLayoutEffect(() => { navigation.setOptions({ title: t('tabs.todo') }); }, [navigation, t]);
     const closeDetail = useCallback(() => { setSelectedId(undefined); }, []);
     const refresh = useCallback(async (mode: RefreshMode = 'normal') => {
         const identity = connectionIdentity();
-        if (request.current?.identity === identity && mode !== 'manual') {
-            if (mode === 'force') request.current.force = true;
-            return;
+        const inFlight = request.current;
+        if (inFlight?.identity === identity && mode !== 'detail') {
+            // A home pull can replace a slow automatic cache read. Once the catalog
+            // request has started, or another pull is pending, reuse that refresh.
+            if (mode !== 'pull' || inFlight.catalogStarted || inFlight.mode === 'pull' || inFlight.mode === 'detail') {
+                if (mode !== 'normal') inFlight.force = true;
+                return;
+            }
         }
         request.current?.controller.abort();
         const controller = new AbortController();
-        const current = { controller, identity, force: mode !== 'normal' };
+        const current = { controller, identity, force: mode !== 'normal', mode, catalogStarted: false };
         request.current = current;
         const valid = () => !controller.signal.aborted && focused.current && connectionIdentity() === identity;
         if (snapshot.current?.identity !== identity) {
             snapshot.current = undefined;
             setTasks([]); setLoaded(false); setSelectedId(undefined); setViewIdentity(identity);
         }
-        setCatalogRefreshing(false); setManualRefreshing(mode === 'manual'); setError(undefined);
+        setCatalogRefreshing(false); setManualRefreshing(mode === 'detail'); setError(undefined);
         try {
             const state = useAssistantStore.getState();
             if (state.credentialsStatus === 'error' && mode !== 'normal') {
@@ -87,6 +98,7 @@ export const TodoScreen = () => {
             }
             const cachedAt = snapshot.current?.fetchedAt;
             if (!current.force && cachedAt !== undefined && cachedAt > 0 && Date.now() >= cachedAt && Date.now() - cachedAt < TASK_CACHE_TTL_MS) return;
+            current.catalogStarted = true;
             setCatalogRefreshing(true);
             const response = await service.catalog({ signal: controller.signal });
             if (!valid()) return;
@@ -121,6 +133,9 @@ export const TodoScreen = () => {
         }
     }, []);
 
+    const refreshControl = useTabRefreshControl(viewIdentity === renderIdentity && catalogRefreshing && !manualRefreshing,
+        () => { refresh('pull'); });
+
     useFocusEffect(useCallback(() => {
         focused.current = true;
         refresh();
@@ -154,7 +169,7 @@ export const TodoScreen = () => {
 
     return <View style={feedCardStyles.page}>
         <FlatList data={visibleTasks} keyExtractor={task => task.id} contentContainerStyle={[feedCardStyles.list, styles.content]}
-            refreshing={manualRefreshing} onRefresh={() => { refresh('manual'); }}
+            refreshControl={refreshControl}
             ListHeaderComponent={error ? (
                 <View style={styles.notice}>
                     <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(error)}</Text>
@@ -185,7 +200,7 @@ export const TodoScreen = () => {
             </TouchableOpacity>} />
         <Modal visible={!!selected} animationType="slide" onRequestClose={closeDetail}>
             {selected && <AutomaticTaskDetail key={`${service.generation}:${selected.id}`} task={selected} onClose={closeDetail}
-                catalogRevision={catalogRevision} catalogRefreshing={manualRefreshing} catalogError={error} onRefreshCatalog={() => { refresh('manual'); }} />}
+                catalogRevision={catalogRevision} catalogRefreshing={manualRefreshing} catalogError={error} onRefreshCatalog={() => { refresh('detail'); }} />}
         </Modal>
     </View>;
 };
