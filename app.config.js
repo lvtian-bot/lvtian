@@ -193,7 +193,7 @@ module.exports = {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
             versionCode: 27,
-            // The public recording store requires a native bridge absent from audio2 APKs.
+            // New Android APKs use the app version as their OTA runtime.
             runtimeVersion: pkg.version,
             enableProGuardInReleaseBuilds: true,
             adaptiveIcon: {
@@ -217,7 +217,9 @@ module.exports = {
                 "expo-build-properties",
                 {
                     "android": {
-                        "usesCleartextTraffic": true
+                        "usesCleartextTraffic": true,
+                        // Preserve fs2's Kotlin and JNI integration in minified Android builds.
+                        extraProguardRules: "-keep class com.rnfs2.** { *; }\n-keep class com.margelo.nitro.fs2.** { *; }"
                     }
                 }
             ],
