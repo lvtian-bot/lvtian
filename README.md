@@ -59,7 +59,12 @@ npx expo run:android    # 构建并部署到真机或模拟器（调试运行零
 
 ## 服务端生产部署与公网安全
 
-后台常驻守护支持脚本或 systemd：使用 `server/scripts/start.sh` 启停，或按 `server/scripts/lvtian-server@.service` 模板注册服务。
+### 生产部署
+
+- 生产环境经 GitHub Actions「服务端优雅自动部署」发布：合并进 `main` 且 `server/` 有变更时，CI 构建精简发布包并上传，服务器不编译、不留源码。
+- VPS 侧使用 `~/.local/opt/lvtian-server/{current,releases,deps}`：`current` 原子切换，健康检查失败自动回滚。
+- 修改 `.github/` 下 CI 或部署定义的 PR 不自动部署，需人工核对后手动触发。
+- 完整门禁、切换与回滚流程见 [服务端优雅升级与自动部署设计](docs/运维与排障/服务端优雅升级与自动部署设计.md)。
 
 ### 公网安全与 HTTPS / WSS 加密配置
 
