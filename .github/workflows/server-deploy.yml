@@ -143,8 +143,6 @@ jobs:
             echo "=== 校验上传发布包完整性 ==="
             echo "${TARBALL_SHA256}  ${INCOMING_TAR}" | sha256sum -c -
 
-            PORT_DETECTED=$(grep -o '"port": *[0-9]*' "/home/${SERVER_USER}/.config/lvtian/config.json" 2>/dev/null | grep -o '[0-9]*' || echo "1999")
-            HEALTH_URL="http://127.0.0.1:${PORT_DETECTED:-1999}/health"
             UNIT=lvtian-server.service
             SYSTEMCTL=(systemctl --user)
             if [[ $("${SYSTEMCTL[@]}" show "$UNIT" -p LoadState --value) != loaded ]]; then
@@ -158,6 +156,31 @@ jobs:
               echo "::error::systemd 单元 ${UNIT} 的 WorkingDirectory 为 '${UNIT_WORKDIR}'，尚未迁移至 '${CURRENT_LINK}'；请先完成服务单元迁移后再执行部署。"
               exit 1
             fi
+
+            EXEC_START_RAW=$("${SYSTEMCTL[@]}" show "$UNIT" -p ExecStart --value)
+            SERVICE_NODE="$(printf '%s\n' "${EXEC_START_RAW}" | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)"
+            if [ -z "${SERVICE_NODE}" ] || [ ! -x "${SERVICE_NODE}" ]; then
+              SERVICE_NODE="/usr/bin/node"
+            fi
+            if [ ! -x "${SERVICE_NODE}" ]; then
+              echo "::error::无法找到服务运行所需的 Node 可执行文件: ${SERVICE_NODE}"
+              exit 1
+            fi
+            SERVICE_NODE_DIR="$(dirname "${SERVICE_NODE}")"
+
+            PORT_DETECTED=$("${SERVICE_NODE}" -e '
+              const fs = require("node:fs");
+              try {
+                const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                const port = Number(cfg?.port);
+                if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+                  console.log(port);
+                  process.exit(0);
+                }
+              } catch {}
+              console.log(1999);
+            ' "/home/${SERVER_USER}/.config/lvtian/config.json")
+            HEALTH_URL="http://127.0.0.1:${PORT_DETECTED}/health"
 
             OLD_PID=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
             ACTIVE_STATE=$("${SYSTEMCTL[@]}" show "$UNIT" -p ActiveState --value)
@@ -193,7 +216,7 @@ jobs:
               echo "::error::发布包缺少必需目录: prompts"
               exit 1
             fi
-            node -e '
+            "${SERVICE_NODE}" -e '
               const fs = require("node:fs");
               const meta = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
               if (meta.sha !== process.argv[2]) {
@@ -202,8 +225,8 @@ jobs:
             ' "${STAGE_RELEASE}/release-meta.json" "${DEPLOY_SHA}"
 
             echo "=== 准备按锁文件与运行平台隔离的生产依赖 ==="
-            NODE_TAG="$(node -p '`${process.versions.node.split(".")[0]}-${process.platform}-${process.arch}`')"
-            DEPS_HASH="$(node -e '
+            NODE_TAG="$("${SERVICE_NODE}" -p '`${process.versions.node.split(".")[0]}-${process.platform}-${process.arch}`')"
+            DEPS_HASH="$("${SERVICE_NODE}" -e '
               const crypto = require("node:crypto");
               const fs = require("node:fs");
               const h = crypto.createHash("sha256");
@@ -214,12 +237,12 @@ jobs:
             TARGET_DEPS_DIR="${DEPS_DIR}/${DEPS_HASH}"
 
             if [ ! -d "${TARGET_DEPS_DIR}/node_modules" ]; then
-              echo "安装生产依赖 (${DEPS_HASH}, ${NODE_TAG})..."
+              echo "安装生产依赖 (${DEPS_HASH}, ${NODE_TAG}, ${SERVICE_NODE})..."
               STAGE_DEPS="${DEPS_DIR}/.staging-${DEPS_HASH}-$$"
               mkdir -p "${STAGE_DEPS}"
               cp "${STAGE_RELEASE}/package.json" "${STAGE_DEPS}/package.json"
               cp "${STAGE_RELEASE}/package-lock.json" "${STAGE_DEPS}/package-lock.json"
-              (cd "${STAGE_DEPS}" && npm ci --omit=dev --prefer-offline --no-audit --no-fund)
+              (cd "${STAGE_DEPS}" && PATH="${SERVICE_NODE_DIR}:${PATH}" npm ci --omit=dev --prefer-offline --no-audit --no-fund)
               if [ -d "${TARGET_DEPS_DIR}/node_modules" ]; then
                 rm -rf "${STAGE_DEPS}"
               else
@@ -244,6 +267,15 @@ jobs:
               echo "::error::${CURRENT_LINK} 已存在且不是软链接，拒绝覆盖"
               exit 1
             fi
+
+            LEGACY_OLD_DIR=""
+            if [ -z "${PREVIOUS_REAL}" ] && [[ "${OLD_PID}" =~ ^[1-9][0-9]*$ ]]; then
+              LEGACY_CANDIDATE="$(readlink -f "/proc/${OLD_PID}/cwd" 2>/dev/null || true)"
+              if [ -n "${LEGACY_CANDIDATE}" ] && [ -f "${LEGACY_CANDIDATE}/dist/index.js" ]; then
+                LEGACY_OLD_DIR="${LEGACY_CANDIDATE}"
+              fi
+            fi
+            DRAIN_PREVIOUS_DIR="${PREVIOUS_REAL:-${LEGACY_OLD_DIR}}"
 
             switch_current_link() {
               local target="$1"
@@ -270,19 +302,29 @@ jobs:
               fi
             }
 
+            dump_service_logs() {
+              echo "输出最近系统日志:"
+              if [[ "${SYSTEMCTL[*]}" == 'systemctl --user' ]]; then
+                journalctl --user -u "$UNIT" -n 50 --no-pager 2>/dev/null || true
+              else
+                journalctl -u "$UNIT" -n 50 --no-pager 2>/dev/null || sudo -n journalctl -u "$UNIT" -n 50 --no-pager 2>/dev/null || true
+              fi
+            }
+
             wait_for_health() {
               local expected_dir="$1"
               local avoid_pid="$2"
               local max_attempts="$3"
-              local i pid cwd_real
+              local expected_real i pid cwd_real
+              expected_real="$(readlink -f "${expected_dir}" 2>/dev/null || printf '%s' "${expected_dir}")"
               for i in $(seq 1 "${max_attempts}"); do
                 pid=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
                 if [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "$avoid_pid" ]] &&
                   curl --noproxy '*' -fsS --max-time 3 -D - -o /dev/null "$HEALTH_URL" \
                     | tr -d '\r' | grep -Fxi "X-Lvtian-Upgrade-Drain: 1; pid=$pid" >/dev/null; then
                   if cwd_real="$(readlink -f "/proc/${pid}/cwd" 2>/dev/null)" && [ -n "${cwd_real}" ]; then
-                    if [ "${cwd_real}" != "${expected_dir}" ]; then
-                      echo "进程工作目录尚不匹配预期版本 (${cwd_real} != ${expected_dir})... (${i}/${max_attempts})"
+                    if [ "${cwd_real}" != "${expected_real}" ]; then
+                      echo "进程工作目录尚不匹配预期版本 (${cwd_real} != ${expected_real})... (${i}/${max_attempts})"
                       sleep 2
                       continue
                     fi
@@ -296,40 +338,65 @@ jobs:
               return 1
             }
 
+            rollback_to_previous() {
+              dump_service_logs
+              if [ -n "${PREVIOUS_TARGET}" ] && [ -n "${PREVIOUS_REAL}" ] && [ -d "${PREVIOUS_REAL}" ]; then
+                echo "=== 尝试自动回滚至上一版本 (${PREVIOUS_TARGET}) ==="
+                restore_previous_link
+                if systemctl_cmd restart "$UNIT"; then
+                  if wait_for_health "${PREVIOUS_REAL}" "0" 15; then
+                    echo "⚠️ 已成功回滚并恢复上一版本运行，但本次发布仍判定失败。"
+                  else
+                    echo "❌ 回滚版本在 30 秒内仍未通过健康检查，请人工介入！"
+                  fi
+                else
+                  echo "❌ 回滚重启服务 (${UNIT}) 失败，请人工介入！"
+                fi
+              fi
+            }
+
+            if [[ "$OLD_PID" != 0 ]]; then
+              CURRENT_MAIN_PID=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
+              if [[ "$CURRENT_MAIN_PID" != "$OLD_PID" ]]; then
+                echo "::error::部署准备期间旧进程已变动 (原 PID=${OLD_PID}, 当前 PID=${CURRENT_MAIN_PID})，未修改 current，本次部署取消。"
+                rm -rf "${RELEASE_DIR}"
+                exit 1
+              fi
+            fi
+
             echo "=== 原子切换 current -> releases/${RELEASE_ID} ==="
             switch_current_link "releases/${RELEASE_ID}"
 
             if [[ "$OLD_PID" != 0 ]]; then
               echo "=== 等待已核验的旧进程安全退出 ==="
               if ! LVTIAN_UPGRADE_PID="$OLD_PID" \
-                LVTIAN_UPGRADE_PORT="${PORT_DETECTED:-1999}" \
+                LVTIAN_UPGRADE_PORT="${PORT_DETECTED}" \
                 LVTIAN_UPGRADE_SERVER_DIR="${CURRENT_LINK}" \
-                LVTIAN_UPGRADE_PREVIOUS_DIR="${PREVIOUS_REAL}" \
-                node "${RELEASE_DIR}/scripts/upgrade-notify.mjs"; then
-                echo "::warning::旧进程未在窗口内安全退出，已恢复 current 指向原版本并保留旧进程。"
+                LVTIAN_UPGRADE_PREVIOUS_DIR="${DRAIN_PREVIOUS_DIR}" \
+                "${SERVICE_NODE}" "${RELEASE_DIR}/scripts/upgrade-notify.mjs"; then
+                echo "::warning::旧进程未在窗口内安全退出，已恢复 current 指向原版本。"
                 restore_previous_link
-                rm -rf "${RELEASE_DIR}"
+                AFTER_PID=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
+                if [[ "${AFTER_PID}" == "${OLD_PID}" ]]; then
+                  rm -rf "${RELEASE_DIR}"
+                else
+                  echo "::warning::服务进程已发生变更 (当前 PID=${AFTER_PID})，保留 ${RELEASE_DIR} 交由后续 GC 清理。"
+                fi
                 exit 1
               fi
             fi
 
             # start 对已由 systemd 拉起的实例是幂等的，绝不再发送停止或重启信号。
-            systemctl_cmd start "$UNIT"
+            if ! systemctl_cmd start "$UNIT"; then
+              echo "❌ 启动新版本服务 (${UNIT}) 失败！"
+              rollback_to_previous || true
+              exit 1
+            fi
 
             echo "=== 健康检查（等待新进程） ==="
             if ! wait_for_health "${RELEASE_DIR}" "${OLD_PID}" 30; then
-              echo "❌ 60 秒内服务健康检查失败！输出最近系统日志:"
-              journalctl -u "lvtian-server@${SERVER_USER}.service" -n 50 --no-pager 2>/dev/null || journalctl --user -u lvtian-server.service -n 50 --no-pager 2>/dev/null || true
-              if [ -n "${PREVIOUS_TARGET}" ] && [ -n "${PREVIOUS_REAL}" ] && [ -d "${PREVIOUS_REAL}" ]; then
-                echo "=== 尝试自动回滚至上一版本 (${PREVIOUS_TARGET}) ==="
-                restore_previous_link
-                systemctl_cmd restart "$UNIT"
-                if wait_for_health "${PREVIOUS_REAL}" "0" 15; then
-                  echo "⚠️ 已成功回滚并恢复上一版本运行，但本次发布仍判定失败。"
-                else
-                  echo "❌ 回滚版本在 30 秒内仍未通过健康检查，请人工介入！"
-                fi
-              fi
+              echo "❌ 60 秒内服务健康检查失败！"
+              rollback_to_previous || true
               exit 1
             fi
 

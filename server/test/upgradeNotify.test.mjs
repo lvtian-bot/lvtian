@@ -149,3 +149,47 @@ test('目录不匹配时拒绝向非目标目录的进程发送升级信号', { 
         await rm(root, { recursive: true });
     }
 });
+
+test('以 systemd ExecStart 绝对路径启动的旧进程在 current 切换后无需 LVTIAN_UPGRADE_PREVIOUS_DIR 仍可被安全通知', { skip: process.platform !== 'linux' }, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-upgrade-execstart-'));
+    const v1Dir = path.join(root, 'releases', 'v1');
+    const v2Dir = path.join(root, 'releases', 'v2');
+    const currentLink = path.join(root, 'current');
+    await mkdir(path.join(v1Dir, 'dist'), { recursive: true });
+    await mkdir(path.join(v2Dir, 'dist'), { recursive: true });
+    await mkdir(path.join(v2Dir, 'scripts'), { recursive: true });
+    await writeFile(path.join(v1Dir, 'dist', 'index.js'), DUMMY_SERVER_SOURCE);
+    await writeFile(path.join(v2Dir, 'dist', 'index.js'), DUMMY_SERVER_SOURCE);
+    await copyFile(new URL('../scripts/upgrade-notify.mjs', import.meta.url), path.join(v2Dir, 'scripts', 'upgrade-notify.mjs'));
+    await symlink('releases/v1', currentLink);
+
+    try {
+        const child = spawn(process.execPath, [path.join(currentLink, 'dist', 'index.js'), '--protected'], {
+            cwd: currentLink,
+            stdio: ['ignore', 'pipe', 'ignore'],
+        });
+        const exited = once(child, 'exit');
+        try {
+            const [port] = await once(child.stdout, 'data');
+            await switchSymlink(currentLink, 'releases/v2');
+
+            await exec(process.execPath, [path.join(v2Dir, 'scripts', 'upgrade-notify.mjs')], {
+                cwd: root,
+                env: {
+                    ...process.env,
+                    LVTIAN_UPGRADE_PID: String(child.pid),
+                    LVTIAN_UPGRADE_PORT: String(port).trim(),
+                    LVTIAN_UPGRADE_SERVER_DIR: currentLink,
+                },
+                timeout: 8_000,
+            });
+            assert.deepEqual(await exited, [42, null]);
+        } finally {
+            if (child.exitCode === null && child.signalCode === null) child.kill();
+            await exited;
+        }
+    } finally {
+        assert.equal(await realpath(root), path.join(await realpath(os.tmpdir()), path.basename(root)));
+        await rm(root, { recursive: true });
+    }
+});

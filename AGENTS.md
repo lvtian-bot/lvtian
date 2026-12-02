@@ -40,17 +40,16 @@
    ├─ 编辑器/
    │  ├─ 编辑器架构与选型.md
    │  └─ 编辑器问题记录.md
-   ├─ 同步/
-   │  ├─ 同步算法设计.md
-   │  └─ 同步业务流程.md
-   └─ outdated/
+   └─ 同步/
+      ├─ 同步算法设计.md
+      └─ 同步业务流程.md
 ```
 
 - **`AGENTS.md`**：保存跨项目工作规范、本项目信息与要求。技术概况简述主要技术、关键组件关系及核心数据流，保留进入项目就应知道的架构约束，并链接至 `docs/技术架构.md`。完整模块索引、跨模块流程和设计决策统一在技术架构文档中维护，模块内部细节放入模块文档。
 - **`docs/技术架构.md`**：详细说明整体技术架构和跨模块设计，列出全部模块及其文档入口。
 - **`docs/<模块>/`**：各模块直接在 docs/ 下建立独立目录，保存入口文档、技术设计及问题记录。不增设 modules/ 等中间层，不在 docs/ 根目录散放问题文档或临时文件。
 - **`docs/TODO.md` 与 `docs/TODO-ARCHIVE.md`**：分别保存当前待办和按版本归档的已完成事项。
-- **`docs/outdated/`**：保存退役文档，仅供追溯。
+- **退役文档**：直接删除，历史记录通过 Git 追溯，不另建 `outdated/` 目录。
 - **项目信息更新**：产品方向、支持平台或功能边界变化时，更新 `AGENTS.md` 中的项目信息及其指向的详细产品说明。
 - **文档核对**：提交前核对本次变更涉及的文档链接、代码入口和状态摘要，确保与实际文件及已验证结果一致。
 
@@ -117,9 +116,9 @@
 *   **任务交互控制台（Agent Console）**：以指令交互作为随身入口，随时下发任务、实时查看代理工具调用与执行进展、进行关键操作人工审批（Tool Approval）；支持离线乐观排队与网络恢复后的增量对账静默补发。
 *   **闪念与时间线 (Flash Note)**：快速捕捉随手灵感与指令碎屑，通过 `FlashNoteService` 流式时间线追加写入并与云端对账。
 *   **Android 本地录音**：闪念首页一键开录，从「我 → 录音」回听和管理本机 M4A。详见 [本地录音](docs/录音/本地录音.md)。
-*   **服务端驱动待办 (Todo)**：待办体系与 AI 代理紧密结合，由服务端中枢统一调度流转。
+*   **服务端驱动任务与待办**：App 底部「任务」标签只读展示服务端原生自动任务与执行结果，任务创建及管理通过主聊天工具桥交由服务端调度。
 *   **云协同与在线云盘**：支持 WebDAV 协议与宿主机文件系统在线浏览，云端为唯一真相来源。
-*   **嵌入式编辑器**：基于 WebView 托管 CodeMirror 6 单文件打包，彻底根治跨线程输入时的光标闪烁与长文排版跳动。
+*   **双模编辑器**：闪念默认使用原生富文本输入（`FlashNoteRichInput`），普通文件及需保留 Markdown 源码的闪念使用 WebView 托管 CodeMirror 6 单文件打包。
 
 ## 2. 技术概况
 
@@ -127,14 +126,14 @@
 
 | 类别 | 技术 | 版本/说明 |
 |-----|------|----------|
-| **运行时** | Node.js, JDK | Node.js 22 LTS >=22.13.0 (移动端构建), Node.js 22 LTS >=22.19.0 (服务端守护), JDK 17 |
-| **核心框架** | React Native<br>Expo<br>React | 0.88.1<br>SDK 58 (托管工作流 + 预构建插件)<br>19.3.0 |
+| **运行时** | Node.js, JDK | Node.js >=22.13.0 / 24 LTS (移动端构建与 CI), Node.js >=22.19.0 (服务端守护), JDK 17 |
+| **核心框架** | React Native<br>Expo<br>React | 0.88.1<br>SDK 58 (~58.1.0 托管工作流 + 预构建插件)<br>19.3.0 |
 | **语言** | TypeScript | 6.0.3 (严格模式，严禁使用 any) |
 | **状态管理** | Zustand | 轻量级，模块化 Store (支持持久化) |
-| **导航** | React Navigation | 7 (Native Stack + Bottom Tabs) |
+| **导航** | React Navigation | 7 (Native Stack + Material Top Tabs，底栏定位) |
 | **国际化** | i18next | + react-i18next (启动首位加载) |
-| **编辑器** | CodeMirror 6 | + Vite (WebView 托管单文件打包) |
-| **同步核心** | 自研三阶段同步 + diff-match-patch | 支持 ETag 乐观锁、三路合并与影子文件系统 |
+| **编辑器** | 原生富文本 + CodeMirror 6 | `react-native-enriched-markdown` + CodeMirror 6 / Vite (WebView 单文件打包) |
+| **同步核心** | 自研三阶段同步 + `diff` (jsdiff) | 支持 ETag 乐观锁、补丁/条目合并与影子文件系统 |
 | **核心库** | reanimated, gesture-handler<br>expo-file-system<br>expo-secure-store, crypto-js | 动画/手势<br>文件系统沙盒<br>加密凭据与哈希签名 |
 
 ### 2.2 技术骨架
@@ -142,26 +141,30 @@
 - **分层协作**：`App.tsx` 为应用主入口（Provider 初始化与状态挂载）；`navigation/` 与 `screens/` 构成 UI 层；核心业务逻辑下沉 `services/`（业务中枢）；全局状态由 `store/`（Zustand）管理。
 - **连接配置、聊天缓存与待发送队列**：`connectionConfig.ts` 管理服务地址和 SecureStore 令牌；聊天缓存只作可丢弃的首屏快显，服务端为聊天记录来源；待发送与待撤销队列独立持久化，按服务身份隔离。缓存与队列读取均不阻断连接，旧混存数据不读取或迁移，启动时直接清理。详见 `docs/服务端/服务端架构与协议.md`。
 - **微信 ClawBot**：可选 iLink 入口支持本人绑定的个人微信私聊文字，复用固定 `main` 和 App 审批。微信轮次按原始消息归属投递，App 同步完整聊天，按来源抑制该轮通知。详见 [微信 ClawBot 接入](docs/服务端/微信ClawBot接入.md)。
-- **云同步链路**：`CloudService` 作为云策略入口调度 `WebDavProvider`（原腾讯云 COS 已退出）；`SyncService` 实现三阶段同步引擎（ETag 乐观锁、diff-match-patch 三路合并、`ShadowFileService` 维护的 `.shadows/` 影子基准）；`useFileMetadataStore` 保存 ETag/LastModified 作为冲突检测核心依据；`useSyncStore` 以 Write-Through 机制（写入即入队）管理上传队列。
+- **云同步链路**：`CloudService` 作为云策略入口调度 `WebDavProvider`；`SyncService` 实现三阶段同步引擎（ETag 乐观锁、`diff` 三路合并、`ShadowFileService` 维护的 `.shadows/` 影子基准）；`useFileMetadataStore` 保存同步哈希、`lastModified` 与 `uploadState`。
 - **录音云端副本**：`recordingWebDav` 使用同一套 WebDAV 凭据，将新录音单向上传到录音文件夹。录音以本机文件为准，通过应用内确认删除联动处理原云端副本。详见 [闪念与录音目录](docs/多云端/多云端架构与实现.md#4-闪念与录音目录)。
-- **云优先数据流**：“列表即菜单，点击即下单”——本地缓存仅作首屏加速，云端为唯一真相来源；`useFileListStore` 保存云端列表快照。
-- **闪念与待办**：`FlashNoteService` 向 `flash_notes.md` 时间线流式追加写入；待办系统后续由服务端驱动，原 Markdown `TodoParser` 已清理；`FlashNoteInputModal` 为全局快速录入模态框。
-- **原生自动任务**：ACP 主聊天不迁移；独立 Harness web profile 承接 Schedule。`nativeTaskRuntime` 负责进程连接、`nativeTaskService` 负责归属及幂等关联、`nativeTaskToolBridge` 通过额外 ACP overlay 注册真实交办工具。规则位于 `<dataDir>/native-tasks/home/storages/schedule.json`，会话/结果在同根 `sessions/`；原生为唯一调度与执行事实源。默认关闭，App 仅通过 GET 展示服务器任务、触发记录和结果，无新建/编辑/删除/完成停止或本地调度。`nativeTaskReporting` 通过官方投影流及只读恢复对账发现结果，持久化收件箱/发件箱后交固定 main ACP 主代理向主聊天报告，完整必要明细不强制摘要；主聊天忙时避让，稳定消息 ID 去重，不旁路代理、不另建任务调度器。详见 `docs/自动任务/自动任务架构与接口.md`。
+- **在线网盘与系统文件**：`CloudNoteScreen` 纯在线按需浏览与编辑 WebDAV 文件，`ServerFileScreen` 直连服务端文件系统浏览与下载（`useFileListStore` 仅在清理缓存时复位）。
+- **闪念与任务**：`FlashNoteService` 向 `flash_notes.md` 时间线流式追加写入并直接触发异步同步；全屏闪念编辑通过 `EditorScreen` 进入（默认原生富文本输入），原 `TodoParser` 与 `FlashNoteInputModal` 已移除，底部「任务」标签展示服务端原生自动任务。
+- **原生自动任务**：ACP 主聊天不迁移；独立 Harness web profile 承接 Schedule。`nativeTaskRuntime` 负责进程连接、`nativeTaskService` 负责归属及幂等关联、`nativeTaskToolBridge` 通过额外 ACP overlay 注册真实交办工具。权威规则位于 `<workspace>/.lvtian/native-tasks/storages/schedule.json`，会话/结果在同级 `sessions/`，`operations.json`、`reports.sqlite` 与宿主私有数据位于 `<dataDir>/native-tasks/`；原生为唯一调度与执行事实源。默认关闭，App 仅通过 GET 展示服务器任务、触发记录和结果，无新建/编辑/删除/完成停止或本地调度。`nativeTaskReporting` 通过官方投影流及只读恢复对账发现结果，持久化收件箱/发件箱后交固定 main ACP 主代理向主聊天报告，完整必要明细不强制摘要；主聊天忙时避让，稳定消息 ID 去重，不旁路代理、不另建任务调度器。详见 `docs/自动任务/自动任务架构与接口.md`。
 - **编辑器与预览**：`src/editor-web/` 为独立的 CodeMirror 6 工程（Vite 单文件打包），产物经 `editorHtml.ts` 注入 RN WebView，通过 Bridge 协议与 RN 侧通信；Markdown 预览渲染为同构的 `src/preview-web/` 工程（产物 `previewHtml.ts`）。
-- **国际化与事件**：`i18n.ts` 为国际化入口，App 启动首位加载；组件与非 React 上下文（如后台服务）通过 `DeviceEventEmitter` 通信（如 `SHARE_RECEIVED_EVENT`）。
+- **国际化与事件**：`i18n.ts` 为国际化入口，App 启动首位加载；组件与非 React 上下文（如原生分享或服务事件）通过 `DeviceEventEmitter` 通信（如 `'onShareReceived'`）。
 
 ### 2.3 目录结构
 
 ```text
 lvtian/
 ├── App.tsx                          # 应用主入口 (Provider 初始化与状态挂载)
-├── app.config.js                    # Expo 动态配置与自定义插件
-├── plugins/                         # Expo Config Plugins (原生行为定制)
-│   ├── withKeystore.js              # Keystore 生产签名注入插件
-│   └── withDisablePredictiveBack.js # 禁用 Android 预测性返回手势
+├── app.config.js                    # Expo 动态配置与内联自定义插件
+├── server/                          # 独立常驻服务端 (DSH / ACP / MCP / 微信 / 文件 / 动态)
+├── plugins/                         # 外部 Expo Config Plugin
+│   └── withAndroidShare.js          # Android 跨进程文本分享接收插件
+├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-waveform, lvtian-socket-diagnostics)
+├── patches/                         # patch-package 补丁 (expo-audio+58.0.12.patch)
+├── scripts/                         # Web 编辑器与预览构建脚本 (build-editor.js, build-preview.js)
+├── .github/                         # CI 检查、Android 正式包/OTA 及服务端自动部署流水线
 ├── assets/                          # 静态图标与打包资源
-├── src/                             # 核心源码
-│   ├── components/                  # 可复用 UI 组件 (StatusBanner, FlashNoteInputModal...)
+├── src/                             # 移动端核心源码
+│   ├── components/                  # 可复用 UI 组件 (StatusBanner, FlashNoteRichInput...)
 │   ├── constants/                   # 事件常量 (events.ts)
 │   ├── editor-web/                  # CodeMirror 6 嵌入式编辑器工程 (Vite)
 │   │   ├── index.ts / index.html    # 编辑器核心源码
@@ -173,40 +176,48 @@ lvtian/
 │   │   ├── vite.config.ts           # 单文件打包配置
 │   │   ├── generate-html.js         # 生成包装器脚本
 │   │   └── previewHtml.ts           # 注入 RN WebView 的产物
-│   ├── hooks/                       # 自定义 Hooks (useCloudSync, useFlashNoteList...)
+│   ├── hooks/                       # 自定义 Hooks (useCloudSync, useFlashNoteList, useTabRefreshControl...)
 │   ├── locales/                     # 国际化语言包 (zh.json, en.json)
 │   ├── navigation/                  # 底部标签：主聊天、任务、闪念、动态、我；文件页由「我」进入
-│   ├── screens/                     # 页面级组件 (FlashScreen, TodoScreen, ChatScreen, ServerFileScreen, CloudNoteScreen, PreviewScreen, EditorScreen...)
-│   ├── services/                    # ⭐ 业务逻辑服务层 (业务中枢)
+│   ├── screens/                     # 页面级组件 (ChatScreen, TodoScreen, FlashScreen, MomentsScreen, MeScreen, ServerFileScreen, CloudNoteScreen, ConnectorsScreen, PreviewScreen, EditorScreen...)
+│   ├── services/                    # 业务逻辑服务层 (业务中枢)
+│   │   ├── AssistantClient.ts       # 主聊天 WebSocket 客户端与离线补发
+│   │   ├── ServerFileService.ts     # 服务端文件浏览与保存接口
+│   │   ├── NativeDownloadService.ts # 原生文件下载任务与备份恢复
+│   │   ├── AutomaticTaskService.ts  # 服务端原生任务只读接口
+│   │   ├── MomentsService.ts        # 动态剪藏与摘要接口
+│   │   ├── GoogleConnectorService.ts # Google Workspace 连接器接口
 │   │   ├── CloudService.ts          # 云服务策略入口 (ICloudProvider)
-│   │   ├── WebDavProvider.ts        # WebDAV 协议实现
+│   │   ├── WebDavProvider.ts        # WebDAV 协议实现 (密码由 webDavCredentials.ts 存 SecureStore)
 │   │   ├── FileSystemService.ts     # 文件读写唯一入口 (Scoped Storage 封装)
 │   │   ├── FlashNoteService.ts      # 闪念追加写入与时间格式处理
 │   │   ├── SyncService.ts           # 同步核心引擎 (上传/下载/冲突调度)
-│   │   └── ShadowFileService.ts     # 影子文件系统 (.shadows/ 基准副本)
-│   ├── store/                       # ⭐ 状态管理层 (Zustand)
-│   │   ├── useSettingsStore.ts      # 基础配置与云服务选择 (SecretKey 存 SecureStore)
-│   │   ├── useFileMetadataStore.ts  # ETag 与本地文件元数据 (冲突检测核心依据)
-│   │   ├── useSyncStore.ts          # 上传队列与同步流转 (Write-Through 机制)
-│   │   ├── useFileListStore.ts      # 云端列表快照缓存
-│   │   └── useShareStore.ts         # 跨进程系统分享处理
+│   │   ├── ShadowFileService.ts     # 影子文件系统 (.shadows/ 基准副本)
+│   │   └── meetingRecorder.ts / sharedRecordingStorage.ts / recordingWebDav.ts # 本地录音与云端副本
+│   ├── store/                       # 状态管理层 (Zustand)
+│   │   ├── useAssistantStore.ts     # 主聊天状态、会话消息、审批与排队
+│   │   ├── useAccountUsageStore.ts  # 订阅与余额快照
+│   │   ├── useSettingsStore.ts      # 基础配置与 WebDAV 服务配置
+│   │   ├── useFileMetadataStore.ts  # 同步哈希、LastModified 与上传状态
+│   │   ├── useSyncStore.ts          # 上传队列定义（当前闪念主链路未引用）
+│   │   └── useFileListStore.ts      # 列表快照清理入口（当前云盘已纯在线）
 │   ├── types/                       # TypeScript 类型定义
-│   └── utils/                       # 工具函数 (mergeUtils 等)
-├── android/                         # Expo Prebuild 生成物 (严禁直接修改，定制经 plugins/ 插件)
-└── docs/                            # ⭐ 模块化设计与运维文档体系
+│   └── utils/                       # 工具函数 (mergeUtils, chatTurns, assistantMessageParts...)
+├── android/                         # Expo Prebuild 生成物 (严禁直接修改，定制经 app.config.js 与 plugins/ 实现)
+└── docs/                            # 模块化设计与运维文档体系
 ```
 
 ### 2.4 核心文件快速索引
 
 | 文件路径 | 关键职责 | 必读场景 |
 |---------|---------|---------|
+| `src/services/AssistantClient.ts` | 主聊天长连接、增量对账与离线排队 | 聊天协议、连接恢复、消息补发 |
 | `src/services/SyncService.ts` | 同步引擎核心 (三阶段对账/冲突调度) | 同步逻辑、全量对账、冲突排查 |
 | `src/services/CloudService.ts` | 云策略入口 (WebDAV 调度) | 上传、下载、云协议扩展 |
 | `src/services/FlashNoteService.ts` | 闪念时间线流式追加写入逻辑 | 闪念功能、时间格式规范 |
 | `src/services/FileSystemService.ts` | 文件系统操作唯一入口 | 文件读写、沙盒路径、Scoped Storage |
 | `src/services/ShadowFileService.ts` | 影子文件副本管理 (`.shadows/`) | 三路合并基准、冲突恢复 |
-| `src/store/useFileMetadataStore.ts` | ETag/LastModified 持久化存储 | 冲突检测核心依据、HEAD 比对 |
-| `src/store/useSyncStore.ts` | 上传队列管理 (Write-Through 机制) | 异步重试、队列流转 |
+| `src/store/useFileMetadataStore.ts` | 同步哈希/LastModified/uploadState 存储 | 冲突检测核心依据、状态追踪 |
 | `src/components/StatusBannerContainer.tsx` | 统一状态横幅容器 | UI 状态提示、逐一击破解决冲突 |
 | `src/editor-web/` | CodeMirror 6 嵌入式编辑器源码 | 编辑器排版、Bridge 协议、Vite 构建 |
 
@@ -217,19 +228,23 @@ lvtian/
 | 文档 / 目录 | 核心定位与阅读时机 |
 |------------|-------------------|
 | `docs/技术架构.md` | **技术架构总貌（先读，用于定位模块）**：系统蓝图、模块与目录对照表、核心数据链路、跨模块约定 |
-| `docs/编译与真机测试规范.md` | **编译与真机测试规范**：Windows 四层工具链、JDK/SDK 版本依据、本地 EAS 发版命令、环境踩坑备忘 |
-| `docs/Expo_FileSystem迁移备忘录.md` | `expo-file-system` 新老 API 混用规则、Scoped Storage 封装底线与迁移备忘 |
-| `docs/编码规范与示例.md` | 编码规范详解、DRY 原则、扩展新云端/页面/Hook/Store 代码范式、手势与拖拽排序参考 |
-| `docs/同步/` | `同步算法与流转设计.md`（Stage 1-3、状态矩阵、决策树、Banner 优先级）＋ `三路合并与乐观锁.md`（diff-match-patch、ETag、影子系统）＋ `同步问题记录.md` |
-| `docs/多云端/` | `多云端架构与实现.md`（ICloudProvider 策略模式、WebDAV 映射、COS 退役清理）＋ `多云端问题记录.md` |
-| `docs/编辑器/` | `编辑器架构与选型.md`（CodeMirror 6 嵌入、Vite 单文件打包注入、Bridge 协议）＋ `编辑器问题记录.md` |
-| `docs/闪念与待办/` | `闪念与待办业务逻辑.md`（时间线格式规范、待办演进说明）＋ `闪念与待办问题记录.md` |
-| `docs/系统文件/` | `系统文件与在线网盘.md`（直连服务端真实目录、纯在线云盘轻度浏览与编辑统一入口） |
-| `docs/分享与原生插件/` | `分享扩展与原生插件配置.md`（跨进程分享广播、Config Plugins）＋ `分享与原生插件问题记录.md`（新架构生命周期修复） |
-| `docs/运维与排障/` | `故障排查与速查手册.md`（全链路排查步骤、错误代码速查表、日志收集）＋ `运维与排障问题记录.md` |
+| `docs/编译与真机测试规范.md` | **编译与真机测试规范**：Windows 工具链、JDK/SDK 版本依据、构建命令与环境约束 |
+| `docs/Expo_FileSystem迁移备忘录.md` | `expo-file-system`（`File`/`Directory`/`Paths`）封装边界、原生下载临时文件/备份/超时与图片缓存约束 |
+| `docs/编码规范与示例.md` | 编码规范详解、DRY 原则、扩展新云端 Provider / 同步 Hook / Store 代码范式 |
+| `docs/服务端/` | `服务端架构与协议.md`（ACP 常驻引擎、WebSocket/HTTP 协议、会话日志与接力）、`上下文与记忆.md`、`微信ClawBot接入.md`、`Google Workspace MCP 连接器方案.md`、`设计/`（对标研究与会话轮换设计）＋ `问题记录/` |
+| `docs/自动任务/` | `自动任务架构与接口.md`（原生 Schedule 宿主、HTTP/工具桥、主代理可靠汇报与按需静默）、`界面交互稿.md`、`原生定时任务验证记录.md` ＋ 问题记录 |
+| `docs/动态/` | `动态剪藏与摘要.md`（Web Clipper 归档浏览、摘要重写与整篇删除契约） |
+| `docs/录音/` | `本地录音.md`（闪念开录、MediaStore 公共存储、波形解码与云端副本）＋ `Android录音回放问题记录.md` |
+| `docs/同步/` | `同步算法与流转设计.md`（Stage 1-3、状态矩阵、决策树、Banner 优先级）＋ `三路合并与乐观锁.md`（jsdiff/条目合并、ETag、影子系统）＋ `同步问题记录.md` |
+| `docs/多云端/` | `多云端架构与实现.md`（ICloudProvider 策略模式、WebDAV 映射、闪念与录音目录）＋ `多云端问题记录.md` |
+| `docs/编辑器/` | `编辑器架构与选型.md`（原生闪念编辑、CodeMirror 6 嵌入、Vite 打包与 Bridge 协议）＋ `编辑器问题记录.md` |
+| `docs/闪念与待办/` | `闪念与待办业务逻辑.md`（时间线格式规范、向服务端「任务」演进说明）＋ `闪念与待办问题记录.md`、`闪念键盘避让问题记录.md` |
+| `docs/系统文件/` | `系统文件与在线网盘.md`（直连服务端真实目录、纯在线云盘轻度浏览与编辑统一入口）＋ `系统文件页加载状态问题记录.md` |
+| `docs/分享与原生插件/` | `分享扩展与原生插件配置.md`（跨进程分享广播、`app.config.js`/`plugins/`/`modules/`/`patches/` 定制）＋ `分享与原生插件问题记录.md` |
+| `docs/运维与排障/` | `故障排查与速查手册.md`（排查步骤、错误码速查、诊断日志导出）＋ `服务端优雅升级与自动部署设计.md` ＋ `运维与排障问题记录.md` |
+| `docs/产品/` | `PRD.md` 与各模块产品任务清单 |
 | `docs/TODO.md` | **任务待办登记**：新功能 / Bug 修复 / 暂不考虑；发版时归档至 `docs/TODO-ARCHIVE.md` |
 | `docs/TODO-ARCHIVE.md` | 历史版本已完成待办事项归档 |
-| `docs/outdated/` | 历史归档文档（早期 PRD、过渡方案探索等，仅供追溯历史，不作为现行依据） |
 
 ## 3. 项目开发约束
 
@@ -242,14 +257,14 @@ lvtian/
     *   **Hooks 封装**：跨组件的状态逻辑（如监听同步状态）提取为 Custom Hooks（如 `useCloudSync`）。
 *   **状态管理**：全局状态优先使用 Zustand；服务层 (Services) 读取状态时使用 `store.getState()`，规避 Hooks 规则限制。
 *   **异步处理**：统一使用 `async/await`；关键业务逻辑（如同步、文件读写）必须包含 `try-catch` 错误处理与超时熔断控制。
-*   **事件通信**：组件与非 React 上下文（如后台服务）通信时使用 `DeviceEventEmitter`（例如 `SHARE_RECEIVED_EVENT`）。
+*   **事件通信**：组件与非 React 上下文（如后台服务或原生分享）通信时使用 `DeviceEventEmitter`（例如 `'onShareReceived'`）。
 *   **类型安全**：严禁使用 `any`，所有 Props 和接口必须定义明确的 TypeScript Interface。
-*   **新页面开发**：需在 `types/navigation.ts` 定义路由，并使用 `useTranslation`。
+*   **新页面开发**：需在 `src/types/navigation.ts` 定义路由，并使用 `useTranslation`。
 
 ### 3.2 原生与构建约束
 
-*   **Android 构建配置 (Expo Prebuild)**：项目使用了高度定制的 `app.config.js`，包含“禁用预测性返回手势”、“Keystore 注入”等插件。**严禁直接修改 `android/` 目录下的代码！** 任何原生层面的修改必须通过编写 Config Plugin (`plugins/`) 实现，否则每次运行 `npx expo prebuild` 都会导致修改丢失。
-*   **编辑器调试与构建**：WebView 编辑器运行在独立环境中，修改 `src/editor-web/` 源码后必须执行 `npm run build:editor` 重新打包注入；调试时需通过 Bridge 的 `LOG` 消息关注 WebView 控制台输出。
+*   **Android 构建配置 (Expo Prebuild)**：项目使用了高度定制的 `app.config.js`，包含“禁用预测性返回手势”、“Keystore 注入”等内联插件以及 `plugins/withAndroidShare.js`、`modules/`、`patches/`。**严禁直接修改 `android/` 目录下的代码！** 任何原生层面的修改必须通过 Config Plugin、本地原生模块或补丁实现，否则每次运行 `npx expo prebuild` 都会导致修改丢失。
+*   **编辑器与预览调试构建**：WebView 编辑器与预览运行在独立环境中，修改 `src/editor-web/` 或 `src/preview-web/` 源码后必须执行 `npm run build:editor` / `npm run build:preview`（或 `npm run build:web`）重新打包注入；调试时需通过 Bridge 的小写 `log` 消息关注 WebView 控制台输出。
 *   **本地编译前版本同步门禁**：执行本地构建或真机部署（`npx expo run:android`、`eas build --local`、Gradle 直接打包）前，必须先核对 `app.config.js` 的 `version`/`android.versionCode` 与 `android/app/build.gradle` 的 `versionName`/`versionCode` 是否一致；不一致时必须先执行 `npx expo prebuild --clean` 再编译，否则会打出旧版本号安装包导致无法覆盖安装。发版递增版本号后、下次本地编译前同样适用。
 
 ### 3.3 服务与数据约束
@@ -259,7 +274,7 @@ lvtian/
 *   **Hydration 顺序**：`CloudService` 依赖 `useSettingsStore` 的配置（Provider 类型），调用 `initProvider()` 前需确保 Store 已 Hydrate（`hasHydrated` 标志为 true）。
 *   **闪念时间格式**：`FlashNoteService` 追加写入 `flash_notes.md`，格式严守 `## YYYY-MM-DD HH:mm:ss`。
 *   **文件沙盒权限**：Android 端利用 Scoped Storage。文件操作经 `FileSystemService` 封装，通用文件读写使用 `expo-file-system`，严禁硬编码路径和直接使用第三方 RNFS。Android 公共录音的 MediaStore 写入、查询、改名和删除可以在 `FileSystemService` 的录音存储实现内使用 `react-native-fs2` 的 MediaStore API。
-*   **文件系统 API 演进**：项目目前混用 `expo-file-system` 的新老 API。新功能开发优先考虑新版 API，但必须注意兼容性。改动文件系统相关代码前先读 `docs/Expo_FileSystem迁移备忘录.md`，禁止在未确认替代方案的情况下移除稳定引用。
+*   **文件系统 API**：项目已统一使用 `expo-file-system` 的 `File`、`Directory` 与 `Paths` API；改动文件系统相关代码前先读 `docs/Expo_FileSystem迁移备忘录.md`。
 
 ### 3.4 国际化强制约束
 
@@ -278,7 +293,7 @@ lvtian/
 | **运行 iOS（开发）** | `npx expo run:ios` | Debug 构建，仅用于本地调试 |
 | **正式整包发版（云端 CI）** | 打 tag `v*` 推送 | **发版首选**：GitHub Actions 自动构建 APK 并发布 Release（操作见用户级技能 `expo-app-release`） |
 | **构建 Android APK（本地备用）** | prebuild ＋ gradle 直构 | Windows 上 `eas build --local` 不可用（仅 Linux/macOS），操作与坑位见用户级技能 `expo-app-release` |
-| **构建 Android AAB（云端发版）** | `eas build --platform android --profile production` | Play Store 用，输出 AAB，在 EAS 云端构建 |
+| **构建 Android 正式包（云端 EAS）** | `eas build --platform android --profile production` | 对应 `eas.json` 当前为 `internal` 分发配置，默认输出 APK（用于内测/直装，若需 Play Store AAB 须另设 `app-bundle`） |
 | **构建 iOS（云端）** | `eas build --platform ios --profile production` | App Store 用，须在 EAS 云端构建 |
 | **编辑器构建** | `npm run build:editor` | 修改 `src/editor-web/` 后必须执行（Vite 打包 + HTML 注入） |
 | **预览构建** | `npm run build:preview` | 修改 `src/preview-web/` 后必须执行（Vite 打包 + HTML 注入） |

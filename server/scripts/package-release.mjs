@@ -147,7 +147,7 @@ function parseCliArgs(argv) {
     return parsed;
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+if (process.argv[1] && import.meta.url === pathToFileURL(path.resolve(process.argv[1])).href) {
     try {
         const args = parseCliArgs(process.argv.slice(2));
         const result = packageServerRelease({

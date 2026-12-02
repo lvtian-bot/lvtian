@@ -83,7 +83,9 @@ test('parent metadata ownership persists while native child is absent and until 
 
 test('ACP overlay contains only the local plugin path and protects modified files', async () => {
   const runtime = await runtimeFixture();
+  await writeFile(path.join(runtime.options.root, 'acp-task-bridge.patch.yml'), 'legacy-install-path');
   const overlay = await runtime.prepareAcpOverlay();
+  assert.match(path.basename(overlay), /^acp-task-bridge-[0-9a-f]{16}\.patch\.yml$/);
   const content = await readFile(overlay, 'utf8');
   assert.match(content, /nativeTaskToolBridge\.js/);
   assert.doesNotMatch(content, /Bearer|TOKEN|Cookie|fixture-token/);

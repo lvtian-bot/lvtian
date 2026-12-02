@@ -232,5 +232,7 @@ test('the production workflow runs the verifier and build before secrets and dep
     assert.match(workflow, /\.local\/opt\/lvtian-server/);
     assert.match(workflow, /releases\//);
     assert.match(workflow, /current/);
+    assert.match(workflow, /if ! systemctl_cmd start "\$UNIT"; then[\s\S]*?rollback_to_previous/);
+    assert.match(workflow, /SERVICE_NODE=.*\n[\s\S]*?PATH="\$\{SERVICE_NODE_DIR\}:\$\{PATH\}" npm ci --omit=dev/);
     assert.doesNotMatch(workflow, /git reset --hard/);
 });
