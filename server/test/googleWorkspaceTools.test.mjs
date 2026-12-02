@@ -108,7 +108,7 @@ test('write transport errors produce an unknown result without replaying the ope
     assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call']);
 });
 
-test('main chat mounts the native ACP tool and executes its approved call over private IPC', { timeout: 25_000 }, async t => {
+test('configured Workspace tools mount without the background reply plugin and route approved writes through private IPC', { timeout: 25_000 }, async t => {
     const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
     const { default: path } = await import('node:path');
     const { default: os } = await import('node:os');
@@ -117,8 +117,6 @@ test('main chat mounts the native ACP tool and executes its approved call over p
     const { AcpEngineManager } = await import('../dist/acpEngineManager.js');
     const { MemoryManager } = await import('../dist/memoryManager.js');
     const { SessionManager } = await import('../dist/sessionManager.js');
-    const { prepareAutonomousJobReplyOverlay } = await import('../dist/autonomousJobReplyOverlay.js');
-    const { prepareGoogleWorkspaceToolOverlay } = await import('../dist/googleWorkspaceToolOverlay.js');
 
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-workspace-acp-'));
     const dataDir = path.join(root, 'data');
@@ -136,8 +134,7 @@ test('main chat mounts the native ACP tool and executes its approved call over p
     const engine = new AcpEngineManager(root, new MemoryManager(root), new SessionManager(dataDir), {
         dshProfileDir,
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
-        additionalPatches: [synthetic, await prepareAutonomousJobReplyOverlay(dataDir), await prepareGoogleWorkspaceToolOverlay(dataDir)],
-        autonomousJobReplies: true,
+        additionalPatches: [synthetic],
     });
     t.after(async () => {
         await engine.stopAll();
@@ -153,7 +150,7 @@ test('main chat mounts the native ACP tool and executes its approved call over p
             ? { supportedVersions: ['2026-07-28'], serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {} } } : completed;
         return Response.json({ jsonrpc: '2.0', id: req.id, result });
     });
-    engine.googleWorkspaceTools = testTools;
+    engine.configureGoogleWorkspaceTools(testTools, dataDir);
 
     let approval;
     let status;

@@ -256,8 +256,8 @@ export class LvtianServer {
         this.googleWorkspace = googleWorkspace ?? new GoogleWorkspaceConnector(loadGoogleWorkspaceConfig(
             process.env.LVTIAN_GOOGLE_WORKSPACE_DIR, [allowedRoot, workspaceDir, config.workspace, config.dataDir],
         ));
-        if (process.env.LVTIAN_GOOGLE_WORKSPACE_TOOLS === '1') {
-            this.acpEngine.googleWorkspaceTools = new GoogleWorkspaceTools(this.googleWorkspace);
+        if (this.googleWorkspace.redirectUri) {
+            this.acpEngine.configureGoogleWorkspaceTools(new GoogleWorkspaceTools(this.googleWorkspace), config.dataDir);
         }
 
         const scanMs = Number.parseInt(process.env.LVTIAN_IDLE_SCAN_INTERVAL_MS ?? '', 10);

@@ -1,4 +1,4 @@
-import { spawn, ChildProcess } from 'node:child_process';
+import { spawn, ChildProcess, type StdioOptions } from 'node:child_process';
 import { SERVER_VERSION } from './buildVersion.js';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +17,7 @@ import {
     getDshPermissionMode, readDshModelSelection, readDshProfilePatches, resolveDshProfilePatchPath,
     setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
+import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
@@ -425,7 +426,8 @@ export class AcpEngineManager {
     private readonly autonomousJobReplies: boolean;
     private readonly workRecordTitles: boolean;
     private replyBridge?: AutonomousJobReplyBridge;
-    googleWorkspaceTools?: GoogleWorkspaceTools;
+    private googleWorkspace?: { tools: GoogleWorkspaceTools; dataDir: string };
+    private workspaceToolProcess?: ChildProcess;
     onAutonomousJobReply?: (sessionId: string, reply: AutonomousJobReply) => void;
     onUncleanMainDisconnect?: (engineSessionId: string) => void;
     private privateEnvironment: Readonly<Record<string, string>>;
@@ -1347,6 +1349,11 @@ export class AcpEngineManager {
         });
     }
 
+    /** Called during server construction, using the same connector as the OAuth routes. */
+    configureGoogleWorkspaceTools(tools: GoogleWorkspaceTools, dataDir: string): void {
+        this.googleWorkspace = { tools, dataDir };
+    }
+
     private async spawnDshEngine(app: acp.ClientApp): Promise<EngineConnection> {
         const { command, argsPrefix } = resolveDshInvocation();
         const envExtra: Record<string, string> = {};
@@ -1360,9 +1367,15 @@ export class AcpEngineManager {
         }
         envExtra.DSH_PERMISSION_MODE = getDshPermissionMode(this.dshProfileDir);
 
+        const googleWorkspace = this.googleWorkspace;
+        const patches = googleWorkspace
+            ? [await prepareGoogleWorkspaceToolOverlay(googleWorkspace.dataDir), ...this.additionalPatches]
+            : this.additionalPatches;
         if (this.autonomousJobReplies) envExtra.LVTIAN_AUTONOMOUS_JOB_REPLY_FD = '3';
-        const child: ChildProcess = spawn(command, [...argsPrefix, '--profile', 'acp', ...this.additionalPatches.flatMap(patch => ['--patch', patch])], {
-            ...(this.autonomousJobReplies ? { stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'ipc'] as const } : {}),
+        const stdio: StdioOptions | undefined = this.autonomousJobReplies ? ['pipe', 'pipe', 'pipe', 'pipe', 'ipc']
+            : googleWorkspace ? ['pipe', 'pipe', 'pipe', 'ipc'] : undefined;
+        const child: ChildProcess = spawn(command, [...argsPrefix, '--profile', 'acp', ...patches.flatMap(patch => ['--patch', patch])], {
+            stdio,
             cwd: this.workspace,
             env: {
                 ...process.env,
@@ -1388,19 +1401,6 @@ export class AcpEngineManager {
             });
             this.replyBridge = bridge;
             bridge.attach(pipe);
-            const tools = this.googleWorkspaceTools;
-            if (tools) attachGoogleWorkspaceToolIpc(child, async (engineSessionId, call, signal) => {
-                const runtime = this.runtimes.get('main');
-                if (this.replyBridge !== bridge || runtime?.source !== 'user' || runtime.engineSessionId !== engineSessionId
-                    || this.stoppedSessions.has('main') || this.timedOutSessions.has('main')) {
-                    return JSON.stringify({ error: 'workspace_unavailable' });
-                }
-                return tools.call(call, async (prompt, operationSignal) => {
-                    if (this.runtimes.get('main') !== runtime || this.stoppedSessions.has('main')
-                        || this.timedOutSessions.has('main')) return false;
-                    return true === await this.waitForApproval('main', runtime, { prompt }, operationSignal);
-                }, AbortSignal.any([signal, runtime.workspaceLifetime.signal]));
-            });
             probeBackgroundDrain = timeoutMs => bridge.probeDrain((requestId, failed) => {
                 if (!child.connected) { failed(); return; }
                 child.send({ type: 'background_drain_probe', requestId }, error => { if (error) failed(); });
@@ -1421,6 +1421,24 @@ export class AcpEngineManager {
                 } catch {
                     child.send({ ...response, failed: true }, () => {});
                 }
+            });
+        }
+        if (googleWorkspace) {
+            this.workspaceToolProcess = child;
+            child.once('disconnect', () => {
+                if (this.workspaceToolProcess === child) this.workspaceToolProcess = undefined;
+            });
+            attachGoogleWorkspaceToolIpc(child, async (engineSessionId, call, signal) => {
+                const runtime = this.runtimes.get('main');
+                if (this.workspaceToolProcess !== child || runtime?.source !== 'user' || runtime.engineSessionId !== engineSessionId
+                    || this.stoppedSessions.has('main') || this.timedOutSessions.has('main')) {
+                    return JSON.stringify({ error: 'workspace_unavailable' });
+                }
+                return googleWorkspace.tools.call(call, async (prompt, operationSignal) => {
+                    if (this.workspaceToolProcess !== child || this.runtimes.get('main') !== runtime || this.stoppedSessions.has('main')
+                        || this.timedOutSessions.has('main')) return false;
+                    return true === await this.waitForApproval('main', runtime, { prompt }, operationSignal);
+                }, AbortSignal.any([signal, runtime.workspaceLifetime.signal]));
             });
         }
         child.stdin?.on('error', (err: Error) => {

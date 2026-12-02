@@ -1,6 +1,6 @@
 # Google Workspace MCP 连接器方案
 
-**状态：Gmail、日历和 Tasks 已实现授权升级及主聊天工具的试点接入，待 Google 测试账号联调。** App 连接器页面逐项显示 Gmail、Google Drive、Google 日历与 Google Tasks。Drive 目前提供只读授权，主聊天工具待接入。
+**状态：Gmail、日历和 Tasks 已实现授权升级及主聊天工具接入，待 Google 测试账号联调。** App 连接器页面逐项显示 Gmail、Google Drive、Google 日历与 Google Tasks。Drive 目前提供只读授权，主聊天工具待接入。
 
 ## 一、交付范围：四项同一版
 
@@ -19,7 +19,7 @@
 
 - [Google AI 工具附录](https://workspace.google.com/terms/ai-tools/) 要求由 AI Agent、AI Harness 或模型驱动的 Workspace 数据访问使用 Google MCP；[官方公告](https://workspaceupdates.googleblog.com/2026/11/mcp-servers-cli-standardized-usage-tiers-now-available.html) 的执行节点是 **2027-02-01**。非 AI 驱动的独立确定性集成不因此自动迁移。已登录的 `gcloud` 是项目管理入口，不是 Workspace CLI，也不是用户授权。
 - `gcloud` 只读核实 `lvtian-366f9`（显示名 `lvtian`）处于 ACTIVE，旧凭据关联项目编号 `971506484727` 对应 `simplejournal`。当时只查了日历，绿天项目未列出已启用的 Calendar API/MCP；其余服务和写权限待确认。使用绿天自己的 Cloud 项目，不改 SimpleJournal。
-- 官方授权沿用 [App 连接页](../../src/screens/ConnectorsScreen.tsx) 和服务端鉴权接口，使用 [Workspace 连接客户端](../../src/services/GoogleConnectorService.ts) 与 [Workspace HTTP 路由](../../server/src/googleWorkspaceHttp.ts)。[主聊天 ACP](../../server/src/acpEngineManager.ts) 在启用试点时加载三个服务的本地工具。Google 凭据和远程调用由绿天服务端持有。
+- 官方授权沿用 [App 连接页](../../src/screens/ConnectorsScreen.tsx) 和服务端鉴权接口，使用 [Workspace 连接客户端](../../src/services/GoogleConnectorService.ts) 与 [Workspace HTTP 路由](../../server/src/googleWorkspaceHttp.ts)。[主聊天 ACP](../../server/src/acpEngineManager.ts) 使用授权接口所用的同一连接器实例。在服务器完成 Google Workspace 配置后，ACP 启动时自动加载三个服务的工具。Google 凭据和远程调用由绿天服务端持有。
 - Google 已在 [官方工具目录](https://developers.google.com/workspace/guides/mcp-server-tools) 列出四项正式发布的服务及工具。以实际目标项目和试点账号成功调用为准，不以公告、`tools/list` 或 OAuth 回跳替代验收。
 
 ## 三、共用设计
@@ -31,7 +31,7 @@
 
 ## 四、授权接口与部署
 
-授权接口先支持一台服务实例绑定一个 Google 账号。从「我 → 连接器」查看各项状态，点对应服务的「连接」直接打开系统浏览器，授权后返回绿天查看结果。发起时按交付范围申请该服务的权限，将此前选择连接的服务保留在同一份授权中。旧的只读授权在对应服务显示「重新授权」，逐项升级时保留其他服务状态。已有授权失效或暂时无法验证时，该服务同时提供「重新授权」和「断开连接」。服务端无法处理逐项授权请求时，用户点击连接后看到「暂不可用」。服务端验证 Google 签发的身份令牌和账号，使用实际返回的权限按服务对账；App 授权状态反映此时的授权结果。真实 Google 授权和工具执行以测试账号联调为准。
+授权接口先支持一台服务实例绑定一个 Google 账号。从「我 → 连接器」查看各项状态，点对应服务的「连接」直接打开系统浏览器，授权后返回绿天查看结果。发起时按交付范围申请该服务的权限，将此前选择连接的服务保留在同一份授权中。旧的只读授权在对应服务显示「重新授权」，逐项升级时保留其他服务状态。已有授权失效或暂时无法验证时，该服务同时提供「重新授权」和「断开连接」。服务端无法处理逐项授权请求时，用户点击连接后看到「暂不可用」。服务端验证 Google 签发的身份令牌和账号，使用实际返回的权限按服务对账；App 授权状态反映各项服务的授权结果。Gmail、日历和 Tasks 授权成功后即可从主聊天调用。真实 Google 授权和工具执行以测试账号联调为准。
 
 | 请求 | 用途 |
 | --- | --- |
@@ -42,11 +42,11 @@
 
 逐项连接和断开需要使用同版服务端。滚动更新期间，旧服务端仍可返回既有授权状态，逐项操作暂不可用。
 
-前三个请求沿用绿天 HTTP Bearer 鉴权，App 使用 HTTPS。连接器默认关闭。测试部署需要针对绿天配置一个启用 AI 智能体属性的 OAuth Web 客户端，登记回调 `https://<域名>/oauth/google-workspace/callback`。反代保持配置中的原始 Host，覆盖 `X-Forwarded-Proto: https`，且访问日志和链路跟踪不保留回调查询字符串。
+前三个请求沿用绿天 HTTP Bearer 鉴权，App 使用 HTTPS。测试部署需要针对绿天配置一个启用 AI 智能体属性的 OAuth Web 客户端，登记回调 `https://<域名>/oauth/google-workspace/callback`。反代保持配置中的原始 Host，覆盖 `X-Forwarded-Proto: https`，且访问日志和链路跟踪不保留回调查询字符串。
 
 在 Linux 上通过 `LVTIAN_GOOGLE_WORKSPACE_DIR` 指定服务进程拥有的独立目录，权限为 `0700`。目录内的 `runtime.json` 仅服务进程可读，权限为 `0600`，字段为 `account`、`clientId`、`clientSecret` 和 `redirectUri`。该目录需位于网盘可访问根目录、代理工作区及服务数据目录之外，运维备份排除该目录。刷新令牌存入同目录的加密文件，数据不进入 App 或聊天；重启后首次取状态时验证刷新令牌。单项断开会停用绿天对此服务的访问。要撤销 Google 账号端的同意，可在 Google 账号的第三方连接管理页面操作。
 
-主聊天工具默认关闭。隔离测试环境可设置 `LVTIAN_GOOGLE_WORKSPACE_TOOLS=1` 并使用测试账号联调。当前 ACP 会话会保留工具交互，测试环境只使用测试数据。启用真实账号前仍需验证模型路由的数据用途和留存、会话存储及备份范围、断开后相关数据清理。Google MCP 尚无独立的 Gmail 附件读取工具，邮件工具可以请求原始 MIME，必要附件能否在结果大小限制内读取还需实测。
+隔离测试环境沿用同一套连接器配置，使用测试账号和测试数据联调。当前 ACP 会话会保留工具交互。启用真实账号前仍需验证模型路由的数据用途和留存、会话存储及备份范围、断开后相关数据清理。Google MCP 尚无独立的 Gmail 附件读取工具，邮件工具可以请求原始 MIME，必要附件能否在结果大小限制内读取还需实测。
 
 ## 五、同一轮实施和验收
 
@@ -55,4 +55,4 @@
 | 联调前置检查 | 同轮用受控账号发现四套官方工具并验证最小权限。记录四项的权限、官方能力及实测差异；从任何一个服务取得的握手结果只用于验证共用传输，不作为其他三项开工门槛。 |
 | 共用连接能力 | 手机能授权所选服务并看到各自状态；授权拒绝、错账号、回调重放、部分授权、服务端重启与刷新、重新授权、单项停用以及整体断开均经过测试。断开后不再调用；凭据和工具正文不进入日志、工作区、导出或未经允许的留存。 |
 | 四项产品验收 | 同一版在真实主聊天中完成上表场景；写入只用隔离测试数据，有确认、有结果读回。验证权限不足、限流和内容注入，单项故障不影响其他已连接项。任何核心场景失败列为交付缺口，不把日历通过视为四项通过。 |
-| 切换 | App 连接器页面的日历授权归入 Google Workspace。按四项验收结果切换 Agent 入口。出问题关闭受影响的能力或回滚功能开关。SimpleJournal、企业微信同步和定时任务不改。 |
+| 切换 | App 连接器页面的日历授权归入 Google Workspace。按四项验收结果切换 Agent 入口。出问题时回滚部署。SimpleJournal、企业微信同步和定时任务不改。 |

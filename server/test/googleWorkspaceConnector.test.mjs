@@ -217,9 +217,12 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(dataDir);
     const engine = new AcpEngineManager(dataDir, memory, sessions);
+    const configure = t.mock.method(engine, 'configureGoogleWorkspaceTools');
     const token = 'fixture-lvtian-bearer';
     server = new LvtianServer({ port: 0, host: '127.0.0.1', token, workspace: dataDir, dataDir, assistantName: 'Test' },
         sessions, memory, engine, undefined, undefined, undefined, undefined, undefined, undefined, f.connector);
+    assert.equal(configure.mock.callCount(), 1);
+    assert.equal(configure.mock.calls[0].arguments[1], dataDir);
     await server.start();
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
     const api = `${origin}/api/connectors/google-workspace`;
