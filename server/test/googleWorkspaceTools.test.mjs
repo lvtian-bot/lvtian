@@ -108,7 +108,7 @@ test('write transport errors produce an unknown result without replaying the ope
     assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call']);
 });
 
-test('configured Workspace tools mount without the background reply plugin and route approved writes through private IPC', { timeout: 25_000 }, async t => {
+async function createWorkspaceEngine(t, approvalTimeoutMs) {
     const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
     const { default: path } = await import('node:path');
     const { default: os } = await import('node:os');
@@ -131,8 +131,10 @@ test('configured Workspace tools mount without the background reply plugin and r
             'session-telemetry-otel'].map(id => ({ id, disabled: true })),
         { insert: [{ id: 'local-workspace-smoke', name: fileURLToPath(new URL('./fixtures/googleWorkspaceSmokePlugin.mjs', import.meta.url)) }] },
     ]));
-    const engine = new AcpEngineManager(root, new MemoryManager(root), new SessionManager(dataDir), {
+    const sessions = new SessionManager(dataDir);
+    const engine = new AcpEngineManager(root, new MemoryManager(root), sessions, {
         dshProfileDir,
+        approvalTimeoutMs,
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
         additionalPatches: [synthetic],
     });
@@ -151,7 +153,11 @@ test('configured Workspace tools mount without the background reply plugin and r
         return Response.json({ jsonrpc: '2.0', id: req.id, result });
     });
     engine.configureGoogleWorkspaceTools(testTools, dataDir);
+    return { engine, sessions, remoteWrites };
+}
 
+test('configured Workspace tools mount without the background reply plugin and route approved writes through private IPC', { timeout: 25_000 }, async t => {
+    const { engine, remoteWrites } = await createWorkspaceEngine(t);
     let approval;
     let status;
     let text = '';
@@ -171,4 +177,33 @@ test('configured Workspace tools mount without the background reply plugin and r
     assert.equal(remoteWrites.length, 1);
     assert.equal(remoteWrites[0].name, 'delete_task');
     assert.deepEqual(remoteWrites[0].arguments, { taskId: 'fixture-task' });
+});
+
+test('Workspace 审批超时立即结束本轮并从重连数据清除审批卡', { timeout: 25_000 }, async t => {
+    const { engine, sessions, remoteWrites } = await createWorkspaceEngine(t, 100);
+    const id = 'fixture-timeout';
+    sessions.addMessage('main', { id, role: 'assistant', content: '', timestamp: Date.now(), status: 'processing' });
+    let approval;
+    const terminal = [];
+    await engine.execute('main', id, '删除测试待办', {
+        onDelta() {},
+        onToolCall() {},
+        onApprovalRequest(request) {
+            approval = request;
+            sessions.setTaskState('main', 'awaiting_approval', request);
+        },
+        onStatusChange(status, payload) {
+            if (['stopped', 'done', 'error'].includes(status)) {
+                terminal.push({ status, code: payload?.code, pending: sessions.getReconcileData('main', 0).pendingApprovals });
+            }
+        },
+    });
+    assert.match(approval.prompt, /fixture-task/);
+    assert.deepEqual(terminal, [{ status: 'stopped', code: 'approval_timeout', pending: [] }]);
+    const snapshot = sessions.getReconcileData('main', 0);
+    assert.equal(snapshot.taskState, 'stopped');
+    assert.equal(snapshot.messages.find(message => message.id === id)?.errorMessage, 'approval_timeout');
+    assert.deepEqual(snapshot.pendingApprovals, []);
+    assert.equal(engine.handleApproval('main', approval.approvalId, true), false);
+    assert.equal(remoteWrites.length, 0);
 });
