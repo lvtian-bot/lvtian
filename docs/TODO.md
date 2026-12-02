@@ -122,7 +122,7 @@
 - [x] 恢复「我」页原顶部及安全区，录音移至最末一组，订阅与余额进入详情才刷新。统一前四个标签的顶栏配置。任务、闪念和动态共用卡片外观，自动刷新和下拉刷新共用左上角转圈。顶栏坐标、首卡位置和下拉动效待 Android 真机核对。✅ 2026-12-01
 - [x] 将「我」页「录音」移到最下面设置组内，紧接「闪念设置」，将「通知」入口移入「App 设置」。已覆盖入口顺序和导航返回，待 Android 真机核对。✅ 2026-12-01
 - [ ] 排查小米 17 点击录音播放无反应。核对生效的 OTA、原生播放器状态和真实录音文件，见 [Android 录音回放问题记录](录音/Android录音回放问题记录.md)。
-- [ ] 修复 Google Workspace 连接器调用 Gmail、Tasks 报 `workspace_unavailable`：客户端把 MCP 协议版本固定为 `2026-07-28`，而实测 Gmail、日历、Tasks、Drive 四个 Google MCP 端点均不支持 `2026-07-28`（返回 `-32601 Method not supported`）及 `server/discover`（返回 `-32602 Invalid params`），均接受 `2025-06-18`（Gmail 同时支持 `2025-11-25`、`2025-03-26`）。注意当前 MCP SDK 禁止把 `pin` 设为 2025 版本（直接改 `pin: '2025-06-18'` 会抛出 `TypeError`），需改为 `legacy` 或 `auto` 协商模式（或省略 `versionNegotiation`），同步核对测试桩与 2025 协议下的写入审批交互，再重建服务端验证。见 [问题记录](<服务端/问题记录/Google Workspace MCP 协议版本问题记录.md>)。
+- [x] 修复 Google Workspace 连接器因固定 MCP 协议版本报 `workspace_unavailable`：已将 `GoogleWorkspaceTools` 改为 `versionNegotiation: { mode: 'auto' }` 并将超时与取消信号传入 `client.connect`，保留 `2026-07-28` 兼容同时回退协商 Google 端点支持的 `2025-11-25` / `2025-06-18`（规避 SDK 禁止对 2025 版本使用 `pin` 的限制），并补齐回退与 `401` 边界测试；已完成定向严格检查、`googleWorkspaceTools` / `googleWorkspaceConnector` 共 21 项测试及基于编译产物的无鉴权真实端点 `describe` 实测，全量检查交 CI `server-check`，部署后在生产环境核对真实 OAuth 邮件读取与写入审批。✅ 2026-12-03（见 [问题记录](<服务端/问题记录/Google Workspace MCP 协议版本问题记录.md>)）。
 - [ ] 修复闪念/预览状态横幅点击「未配置云同步」跳转失效：状态横幅仍尝试跳转到已移除的旧 `Settings` 标签页（`MainTabs -> Settings`），点击后无法进入云仓库配置，需改为指向当前实际配置入口（[闪念与待办业务逻辑](闪念与待办/闪念与待办业务逻辑.md)）。
 - [ ] 修复闪念同时存在「上传失败」和「文件冲突」时点击重试误覆盖冲突文件：状态横幅在有上传失败文件时显示重试按钮，但触发 `onResolveUseLocal` 时未传入具体失败文件路径，而处理函数优先读取冲突列表，导致重试上传失败文件时实际误把冲突列表第一项按「以本地为准」直接覆盖了云端。
 - [ ] 修复闪念批量同步失败恢复与全量比对两阶段重复累计冲突数：`retryLocalFailures` 对乐观锁失败文件执行智能合并失败后将其记入冲突列表，随后的全量批量同步未去重又扫了一遍同一批文件，导致同一冲突文件被重复计入冲突列表和横幅数量。

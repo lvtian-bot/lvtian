@@ -2,16 +2,18 @@
 
 ## 结论与验证范围
 
-主聊天调用内置 Google Workspace 连接器的 Gmail、Tasks 工具时，固定返回 `workspace_unavailable`。已查明直接原因：`server/src/googleWorkspaceTools.ts` 创建 MCP 客户端时把 `versionNegotiation` 固定为 `pin: '2026-07-28'`，而 Google Workspace 四个 MCP 端点（`gmailmcp`、`calendarmcp`、`tasksmcp`、`drivemcp`）均拒绝 `2026-07-28`，在 `initialize` 阶段即返回 JSON-RPC 错误 `-32601 Method not supported`，连接失败后被上层 `catch` 统一归为 `workspace_unavailable`。
+主聊天调用内置 Google Workspace 连接器的 Gmail、Tasks 工具时，固定返回 `workspace_unavailable`。已查明直接原因：`server/src/googleWorkspaceTools.ts` 创建 MCP 客户端时把 `versionNegotiation` 固定为 `pin: '2026-07-28'`，而 Google Workspace 四个 MCP 端点（`gmailmcp`、`calendarmcp`、`tasksmcp`、`drivemcp`）均拒绝 `2026-07-28`（返回 `-32601 Method not supported`），`server/discover` 探测返回 `-32602 Invalid params`，均接受 `2025-11-25` 与 `2025-06-18`（Gmail 也接受 `2025-03-26`）。
 
-**重要约束（已通过 SDK 源码核对）**：当前 `@modelcontextprotocol/client`（2.4.0）明确禁止把 `pin` 设为 2025 协议版本（直接改 `pin: '2025-06-18'` 会抛出 `TypeError`）。正确修法是改为 `mode: 'legacy'`、省略 `versionNegotiation`（默认即 `'legacy'`），或使用 `mode: 'auto'`。
+**关键技术约束（已通过 SDK 源码核对）**：`@modelcontextprotocol/client`（2.4.0）明确禁止把 `pin` 设为 2025 协议版本（直接改 `pin: '2025-06-18'` 会抛出 `TypeError`）。必须改为 `mode: 'auto'`（探针收到 `-32602` 后自动回退 legacy 握手，同时兼容未来服务端升级至 `2026-07-28`）或 `mode: 'legacy'`。
 
-2026-12-02 用未鉴权请求逐个验证：
-- `gmailmcp`、`calendarmcp`、`tasksmcp`、`drivemcp` 四个端点对 `protocolVersion: "2026-07-28"` 全部返回 `-32601 Method not supported`，对 `"2025-06-18"` 全部正常返回 `protocolVersion: "2025-06-18"`（`serverInfo` 为 `StatelessServer` / `ESF`）。
-- 进一步用 `gmailmcp` 探测：`2025-11-25` 与 `2025-03-26` 也均可正常建连并协商为对应版本；`server/discover` 探测返回 `-32602 Invalid params`（符合 `'auto'` 模式自动回退 legacy 握手的条件）。
-- 协议协商先于鉴权，带无效 Bearer 令牌结果一致。
+**当前已验证结果**：
+- **2026-12-02**：无鉴权请求探测四个端点均确认拒绝 `2026-07-28`、接受 `2025-11-25` / `2025-06-18`；带无效 Bearer 令牌结果一致。
+- **2026-12-03**：已在 `server/src/googleWorkspaceTools.ts` 改为 `versionNegotiation: { mode: 'auto', probe: { timeoutMs: REQUEST_TIMEOUT_MS } }` 并把 `options` 传入 `client.connect(transport, options)`；在 `server/test/googleWorkspaceTools.test.mjs` 补充 `-32602`/`-32601` 回退及 HTTP `401` 不误回退测试用例。受本机 3.6 GiB 内存及生产依赖目录缺少 `@types/ws` 限制（按 `AGENTS.md` 规范不重装全量依赖），已完成：
+  1. Google Workspace 与 `acpEngineManager.ts` 定向严格 TypeScript 检查（`--types node --strict --noEmit`）0 报错；
+  2. `node --test test/googleWorkspaceTools.test.mjs test/googleWorkspaceConnector.test.mjs` 全部 **21/21 通过**（含 `2026-07-28` 原测试、2025 回退测试与真实 ACP 引擎 IPC 审批/超时测试）；
+  3. 基于新编译 `dist/googleWorkspaceTools.js` 对真实端点执行无鉴权 `describe`（仅去掉占位 `authorization` 头），`gmail`（6 项）、`calendar`（8 项）、`tasks`（9 项）均成功返回白名单工具清单。
 
-**尚未验证**：修改 `versionNegotiation` 并同步调整 `server/test/googleWorkspaceTools.test.mjs` 后的端到端调用、真实邮件读取，以及 2025 协议下写入审批（`elicitation/create` 与 `inputRequired` 交互）的实际行为。
+**待合并与部署后验证**：全量 `npm run typecheck` / `npm test` 交由 GitHub Actions `server-check` 门禁执行；真实 Google OAuth 令牌下的邮件读取、写入类工具实机审批交互（`elicitation/create` 与 `inputRequired` 实态）以及跨服务授权验证需在合入部署后完成。
 
 ## 现象
 
@@ -76,4 +78,8 @@ const client = new Client(
 ## 遗留
 
 - 日历、Drive、Tasks 尚未通过该连接器授权，需分别走一次 OAuth。
-- 尚未验证切换至 `legacy`/`auto` 模式后 Google MCP 真实返回写入审批的协议形态（`elicitation/create` 等），需在修复时一并验证。
+- PR 合入部署后，需使用真实 OAuth 令牌验证 Gmail 读邮件，并回归一次写入类工具审批流程，确认 2025 协议下写入审批形态（`elicitation/create` 与审批卡/超时行为）与预期一致。
+
+## 过程记录
+
+- **2026-12-03**：在分支 `fix/google-workspace-mcp-protocol` 将 `server/src/googleWorkspaceTools.ts` 改为 `versionNegotiation: { mode: 'auto', probe: { timeoutMs: REQUEST_TIMEOUT_MS } }` 并传入 `client.connect(transport, options)`；在 `server/test/googleWorkspaceTools.test.mjs` 新增 `-32602` / `-32601` 回退及 HTTP `401` 不误回退测试用例。本地定向编译与 `googleWorkspaceTools.test.mjs` + `googleWorkspaceConnector.test.mjs` 共 21 项全通，基于编译产物的无鉴权真实端点 `describe` 对 `gmail`、`calendar`、`tasks` 均返回对应白名单工具。

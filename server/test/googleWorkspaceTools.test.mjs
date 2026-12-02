@@ -101,6 +101,103 @@ test('disconnect during approval prevents a new remote request', async () => {
     assert.ok(result.error);
 });
 
+function legacyFixture({ discoverError = { code: -32602, message: 'Invalid params' }, discoverStatus, protocolVersion = '2025-11-25', handlers = {} } = {}) {
+    const calls = [];
+    const controller = new AbortController();
+    const tools = new GoogleWorkspaceTools({
+        async accessProduct() { return { token: 'fixture-access', signal: controller.signal }; },
+    }, async (url, init) => {
+        const headers = new Headers(init.headers);
+        assert.equal(init.redirect, 'error');
+        assert.equal(headers.get('authorization'), 'Bearer fixture-access');
+        const request = JSON.parse(init.body);
+        calls.push({
+            method: request.method,
+            params: request.params,
+            url: String(url),
+            protocolHeader: headers.get('mcp-protocol-version'),
+        });
+        if (request.method === 'server/discover') {
+            if (discoverStatus) {
+                return new Response(JSON.stringify({ error: 'unauthorized' }), { status: discoverStatus });
+            }
+            return Response.json({ jsonrpc: '2.0', id: request.id, error: discoverError });
+        }
+        if (request.method === 'initialize') {
+            return Response.json({
+                jsonrpc: '2.0',
+                id: request.id,
+                result: {
+                    protocolVersion,
+                    capabilities: { tools: { listChanged: false } },
+                    serverInfo: { name: 'StatelessServer', version: 'ESF' },
+                },
+            });
+        }
+        if (request.method === 'notifications/initialized') {
+            return new Response(null, { status: 202 });
+        }
+        const result = await handlers[request.method]?.(request.params, init.signal);
+        assert.ok(result);
+        return Response.json({ jsonrpc: '2.0', id: request.id, result });
+    });
+    return {
+        calls,
+        call: (product, name, args, approve = async () => true) => tools.call(
+            { product, name, arguments: args }, approve, new AbortController().signal,
+        ).then(JSON.parse),
+    };
+}
+
+test('Google MCP fallback handles -32602 server/discover and 2025-11-25 read/write flows', async () => {
+    const inputSchema = { type: 'object', properties: {} };
+    const f = legacyFixture({
+        handlers: {
+            'tools/list': () => ({ tools: ['search_threads', 'send_message'].map(name => ({ name, inputSchema })) }),
+            'tools/call': ({ name }) => ({ content: [{ type: 'text', text: `${name}:ok` }] }),
+        },
+    });
+    const described = await f.call('gmail', 'describe', {});
+    assert.deepEqual(described.data.tools.map(tool => tool.name), ['search_threads']);
+    const read = await f.call('gmail', 'search_threads', { query: 'is:unread' });
+    assert.deepEqual(read.data, [{ type: 'text', text: 'search_threads:ok' }]);
+    const written = await f.call('tasks', 'create_task', { title: 'Follow up' });
+    assert.deepEqual(written.data, [{ type: 'text', text: 'create_task:ok' }]);
+    assert.deepEqual(f.calls.map(c => c.method), [
+        'server/discover', 'initialize', 'notifications/initialized', 'tools/list',
+        'server/discover', 'initialize', 'notifications/initialized', 'tools/call',
+        'server/discover', 'initialize', 'notifications/initialized', 'tools/call',
+    ]);
+    assert.equal(f.calls[1].protocolHeader, null);
+    assert.equal(f.calls[2].protocolHeader, '2025-11-25');
+    assert.equal(f.calls[3].protocolHeader, '2025-11-25');
+    assert.equal(f.calls[7].protocolHeader, '2025-11-25');
+    assert.equal(f.calls[11].protocolHeader, '2025-11-25');
+});
+
+test('Google MCP fallback negotiates 2025-06-18 when server/discover returns -32601', async () => {
+    const inputSchema = { type: 'object', properties: {} };
+    const f = legacyFixture({
+        discoverError: { code: -32601, message: 'Method not supported' },
+        protocolVersion: '2025-06-18',
+        handlers: {
+            'tools/list': () => ({ tools: [{ name: 'list_events', inputSchema }] }),
+        },
+    });
+    const described = await f.call('calendar', 'describe', {});
+    assert.deepEqual(described.data.tools.map(tool => tool.name), ['list_events']);
+    assert.deepEqual(f.calls.map(c => c.method), ['server/discover', 'initialize', 'notifications/initialized', 'tools/list']);
+    assert.equal(f.calls[2].protocolHeader, '2025-06-18');
+    assert.equal(f.calls[3].protocolHeader, '2025-06-18');
+});
+
+test('server/discover HTTP 401 does not fall back to initialize', async () => {
+    const f = legacyFixture({ discoverStatus: 401 });
+    const result = await f.call('gmail', 'describe', {});
+    assert.deepEqual(result, { error: 'workspace_unavailable' });
+    assert.deepEqual(f.calls.map(c => c.method), ['server/discover']);
+});
+
 test('write transport errors produce an unknown result without replaying the operation', async () => {
     const f = fixture({ 'tools/call': () => { throw new Error('fixture network failure'); } });
     const result = await f.call('gmail', 'trash_message', { messageId: 'fixture-message' });

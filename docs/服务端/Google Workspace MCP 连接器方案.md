@@ -60,7 +60,8 @@
 
 - **双层写操作确认**：白名单写工具在执行前先经绿天主聊天审批确认工具名与参数；若 Google MCP 服务端通过 `elicitation/create` 另行下发确认表单（仅支持单字段 `approval_choice` 且含 `ALLOW_ONCE`），则转发给绿天审批卡由用户二次确认。
 - **超时与取消**：审批窗口上限 6 分钟；任一步审批超时或被拒绝后，停止当前主聊天轮次并清除本轮待审批卡。在连接器断开对应服务或主聊天停止本轮时，通过 `AbortController` 与 IPC `workspace_cancel` 取消在途请求。
-- **已知实现边界**：
+- **已知实现边界与技术约束**：
+  - [googleWorkspaceTools.ts](../../server/src/googleWorkspaceTools.ts) 创建 MCP `Client` 时统一使用 `versionNegotiation: { mode: 'auto', probe: { timeoutMs: REQUEST_TIMEOUT_MS } }` 并把请求超时与取消信号传入 `client.connect`：不得使用 `{ pin: '2026-07-28' }`（Google 当前 MCP 端点不支持 `2026-07-28`，会触发 `-32601` 导致全部工具返回 `workspace_unavailable`），也不得将 `pin` 设为 2025 版本（`@modelcontextprotocol/client` 校验禁止）。
   - 当前 `GoogleWorkspaceTools` 的 `catch` 块将 MCP 调用期异常（含 `onInsufficientScope`、HTTP 429 限流、5xx 与超时）统一返回 `workspace_unavailable`（已发出写调用后异常则返回 `workspace_write_outcome_unknown`），尚未按错误子类型细分返回码；
   - 每次工具调用新建 MCP `Client` 并关闭，尚未做 `tools/list` 探测缓存或按服务限流；
   - 主聊天 ACP 会话与 `events.jsonl` 会记录工具调用入参与输出摘要（截断至 1000 字符），断开连接仅清除本机令牌与中止在途操作，不回溯擦除历史聊天记录。

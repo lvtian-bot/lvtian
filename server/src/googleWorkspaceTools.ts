@@ -53,7 +53,7 @@ export class GoogleWorkspaceTools {
         if (!access || callerSignal.aborted || access.signal.aborted) return failure('workspace_not_authorized');
         const signal = AbortSignal.any([callerSignal, access.signal, AbortSignal.timeout(APPROVAL_WINDOW_MS)]);
         const client = new Client({ name: '绿天', version: '1.0.0' }, {
-            versionNegotiation: { mode: { pin: '2026-07-28' }, probe: { timeoutMs: REQUEST_TIMEOUT_MS } },
+            versionNegotiation: { mode: 'auto', probe: { timeoutMs: REQUEST_TIMEOUT_MS } },
             capabilities: { elicitation: { form: {} } },
             inputRequired: { maxRounds: 1 },
         });
@@ -95,8 +95,8 @@ export class GoogleWorkspaceTools {
                 return failure('workspace_action_declined');
             }
             signal.throwIfAborted();
-            await client.connect(transport);
             const options = { signal, timeout: REQUEST_TIMEOUT_MS };
+            await client.connect(transport, options);
             if (name === 'describe') {
                 const result = await client.listTools({}, options);
                 return this.render({ tools: result.tools.filter(tool => allowed.includes(tool.name)).map(tool => ({
