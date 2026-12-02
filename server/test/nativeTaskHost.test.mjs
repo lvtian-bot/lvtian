@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, mkdir, access } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, mkdir, access, readdir } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NativeTaskHost } from '../dist/nativeTaskHost.js';
@@ -180,5 +180,20 @@ test('restarts through the host after cleaning an interrupted committed migratio
     assert.equal(await readFile(path.join(target, 'session.jsonl'), 'utf8'), 'complete');
     await assert.rejects(access(staging));
     await assert.rejects(access(state));
+  } finally { await host.stop(); }
+});
+
+test('content-addresses upgrade drain overlay so legacy install paths do not block startup', async () => {
+  const options = await fixture();
+  await mkdir(options.root, { recursive: true });
+  await writeFile(path.join(options.root, 'managed-upgrade-drain.patch.yml'), 'legacy-install-path');
+  const host = new NativeTaskHost(options);
+  try {
+    await host.start();
+    const files = await readdir(options.root);
+    const drainOverlay = files.find(name => /^managed-upgrade-drain-[0-9a-f]{16}\.patch\.yml$/.test(name));
+    assert.ok(drainOverlay, '应生成按内容寻址的 managed-upgrade-drain 补丁文件');
+    const content = await readFile(path.join(options.root, drainOverlay), 'utf8');
+    assert.match(content, /nativeTaskUpgradeDrain\.js/);
   } finally { await host.stop(); }
 });

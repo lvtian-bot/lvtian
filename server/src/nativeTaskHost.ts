@@ -135,12 +135,14 @@ export class NativeTaskHost {
                 sessionsTarget: sessionsRoot,
                 sessionsState: path.join(root, 'sessions-workspace-migration.json'),
             });
-            const drainOverlay = path.join(root, 'managed-upgrade-drain.patch.yml');
             const drainContent = yaml.stringify([{ insert: [{ id: 'lvtian-native-task-upgrade-drain',
                 name: fileURLToPath(new URL('./nativeTaskUpgradeDrain.js', import.meta.url)) }] }]);
+            const drainDigest = createHash('sha256').update(drainContent).digest('hex').slice(0, 16);
+            const drainOverlay = path.join(root, `managed-upgrade-drain-${drainDigest}.patch.yml`);
             try { await fs.writeFile(drainOverlay, drainContent, { flag: 'wx', mode: 0o600 }); }
             catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || await fs.readFile(drainOverlay, 'utf8') !== drainContent) throw error;
+                if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+                if (await fs.readFile(drainOverlay, 'utf8') !== drainContent) throw new Error('native_host_drain_overlay_conflict');
             }
             const child = spawn(process.execPath, [
                 runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay,

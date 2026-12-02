@@ -36,6 +36,8 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
 
       - name: 生产环境部署安全门禁（核验合并与检查）
         id: verify
@@ -43,6 +45,26 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
           DEPLOY_SHA: ${{ inputs.deploy_sha }}
         run: node .github/scripts/verify-server-deploy.mjs
+
+      - name: 检出已核验提交并构建服务端发布包
+        id: build
+        env:
+          DEPLOY_SHA: ${{ steps.verify.outputs.deploy_sha }}
+        run: |
+          set -euo pipefail
+          if [ "$(git rev-parse HEAD)" != "${DEPLOY_SHA}" ]; then
+            git fetch --depth=1 origin "${DEPLOY_SHA}" || git fetch --no-tags origin main
+            git checkout --detach "${DEPLOY_SHA}"
+          fi
+          test "$(git rev-parse HEAD)" = "${DEPLOY_SHA}"
+
+          cd server
+          npm ci
+          npm run build
+          OUT_TAR="${RUNNER_TEMP}/lvtian-server-${DEPLOY_SHA}.tar.gz"
+          node scripts/package-release.mjs --sha "${DEPLOY_SHA}" --out "${OUT_TAR}"
+          TARBALL_SHA256="$(sha256sum "${OUT_TAR}" | awk '{print $1}')"
+          echo "tarball_sha256=${TARBALL_SHA256}" >> "${GITHUB_OUTPUT}"
 
       - name: 配置 SSH 专用通道
         env:
@@ -56,33 +78,110 @@ jobs:
           ssh-keyscan -p "$SERVER_PORT" "$SERVER_HOST" >> ~/.ssh/known_hosts 2>/dev/null || true
           chmod 644 ~/.ssh/known_hosts
 
-      - name: 远程拉取、构建并优雅重启
+      - name: 上传发布包并原子发布与优雅切换
         env:
           DEPLOY_SHA: ${{ steps.verify.outputs.deploy_sha }}
+          TARBALL_SHA256: ${{ steps.build.outputs.tarball_sha256 }}
           SERVER_HOST: ${{ secrets.SERVER_HOST }}
           SERVER_PORT: ${{ secrets.SERVER_PORT || '22' }}
           SERVER_USER: ${{ secrets.SERVER_USER || 'ubuntu' }}
         run: |
-          ssh -i ~/.ssh/id_rsa -p "$SERVER_PORT" -o StrictHostKeyChecking=accept-new "$SERVER_USER@$SERVER_HOST" 'bash -s' -- "$SERVER_USER" "$DEPLOY_SHA" << 'EOF'
-            set -euo pipefail
-            SERVER_USER="${1:-ubuntu}"
-            DEPLOY_SHA="${2:?缺少已核验的部署提交 SHA}"
-            if [ -d "/home/${SERVER_USER}/lvtian-server" ]; then
-              DEPLOY_DIR="/home/${SERVER_USER}/lvtian-server"
-            else
-              DEPLOY_DIR="/home/${SERVER_USER}/code/lvtian"
-            fi
-            echo "=== 进入部署目录: ${DEPLOY_DIR} ==="
-            cd "${DEPLOY_DIR}"
+          set -euo pipefail
+          if [[ ! "$SERVER_USER" =~ ^[a-zA-Z0-9._-]+$ ]]; then
+            echo "::error::SERVER_USER 格式无效: ${SERVER_USER}"
+            exit 1
+          fi
+          if [[ ! "$DEPLOY_SHA" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::DEPLOY_SHA 格式无效: ${DEPLOY_SHA}"
+            exit 1
+          fi
+          if [[ ! "$TARBALL_SHA256" =~ ^[0-9a-f]{64}$ ]]; then
+            echo "::error::TARBALL_SHA256 格式无效: ${TARBALL_SHA256}"
+            exit 1
+          fi
 
-            PORT_DETECTED=$(grep -o '"port": *[0-9]*' /home/${SERVER_USER}/.config/lvtian/config.json 2>/dev/null | grep -o '[0-9]*' || echo "1999")
-            HEALTH_URL="http://127.0.0.1:${PORT_DETECTED:-1999}/health"
+          OUT_TAR="${RUNNER_TEMP}/lvtian-server-${DEPLOY_SHA}.tar.gz"
+          REMOTE_ROOT="/home/${SERVER_USER}/.local/opt/lvtian-server"
+          REMOTE_TAR="${REMOTE_ROOT}/.incoming/release-${DEPLOY_SHA}.tar.gz"
+
+          ssh -i ~/.ssh/id_rsa -p "$SERVER_PORT" -o StrictHostKeyChecking=accept-new "$SERVER_USER@$SERVER_HOST" \
+            "mkdir -p '${REMOTE_ROOT}/.incoming' '${REMOTE_ROOT}/releases' '${REMOTE_ROOT}/deps' && chmod 700 '${REMOTE_ROOT}/.incoming'"
+
+          scp -i ~/.ssh/id_rsa -P "$SERVER_PORT" -o StrictHostKeyChecking=accept-new \
+            "$OUT_TAR" "$SERVER_USER@$SERVER_HOST:${REMOTE_TAR}"
+
+          ssh -i ~/.ssh/id_rsa -p "$SERVER_PORT" -o StrictHostKeyChecking=accept-new "$SERVER_USER@$SERVER_HOST" \
+            'bash -s' -- "$SERVER_USER" "$DEPLOY_SHA" "$TARBALL_SHA256" << 'EOF'
+            set -euo pipefail
+            SERVER_USER="${1:?缺少 SERVER_USER}"
+            DEPLOY_SHA="${2:?缺少已核验的部署提交 SHA}"
+            TARBALL_SHA256="${3:?缺少发布包 SHA256}"
+
+            DEPLOY_ROOT="/home/${SERVER_USER}/.local/opt/lvtian-server"
+            RELEASES_DIR="${DEPLOY_ROOT}/releases"
+            DEPS_DIR="${DEPLOY_ROOT}/deps"
+            CURRENT_LINK="${DEPLOY_ROOT}/current"
+            INCOMING_TAR="${DEPLOY_ROOT}/.incoming/release-${DEPLOY_SHA}.tar.gz"
+            STAGE_RELEASE=""
+            STAGE_DEPS=""
+            TMP_LINK=""
+
+            cleanup() {
+              rm -f "${INCOMING_TAR}" 2>/dev/null || true
+              if [ -n "${TMP_LINK}" ]; then
+                rm -f "${TMP_LINK}" 2>/dev/null || true
+              fi
+              if [ -n "${STAGE_RELEASE}" ] && [ -d "${STAGE_RELEASE}" ]; then
+                rm -rf "${STAGE_RELEASE}" 2>/dev/null || true
+              fi
+              if [ -n "${STAGE_DEPS}" ] && [ -d "${STAGE_DEPS}" ]; then
+                rm -rf "${STAGE_DEPS}" 2>/dev/null || true
+              fi
+            }
+            trap cleanup EXIT
+
+            echo "=== 校验上传发布包完整性 ==="
+            echo "${TARBALL_SHA256}  ${INCOMING_TAR}" | sha256sum -c -
+
             UNIT=lvtian-server.service
             SYSTEMCTL=(systemctl --user)
             if [[ $("${SYSTEMCTL[@]}" show "$UNIT" -p LoadState --value) != loaded ]]; then
               UNIT="lvtian-server@${SERVER_USER}.service"
               SYSTEMCTL=(systemctl)
             fi
+
+            UNIT_WORKDIR=$("${SYSTEMCTL[@]}" show "$UNIT" -p WorkingDirectory --value)
+            UNIT_WORKDIR="${UNIT_WORKDIR%/}"
+            if [[ "${UNIT_WORKDIR}" != "${CURRENT_LINK}" ]]; then
+              echo "::error::systemd 单元 ${UNIT} 的 WorkingDirectory 为 '${UNIT_WORKDIR}'，尚未迁移至 '${CURRENT_LINK}'；请先完成服务单元迁移后再执行部署。"
+              exit 1
+            fi
+
+            EXEC_START_RAW=$("${SYSTEMCTL[@]}" show "$UNIT" -p ExecStart --value)
+            SERVICE_NODE="$(printf '%s\n' "${EXEC_START_RAW}" | sed -n 's/.*path=\([^ ;]*\).*/\1/p' | head -n 1)"
+            if [ -z "${SERVICE_NODE}" ] || [ ! -x "${SERVICE_NODE}" ]; then
+              SERVICE_NODE="/usr/bin/node"
+            fi
+            if [ ! -x "${SERVICE_NODE}" ]; then
+              echo "::error::无法找到服务运行所需的 Node 可执行文件: ${SERVICE_NODE}"
+              exit 1
+            fi
+            SERVICE_NODE_DIR="$(dirname "${SERVICE_NODE}")"
+
+            PORT_DETECTED=$("${SERVICE_NODE}" -e '
+              const fs = require("node:fs");
+              try {
+                const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+                const port = Number(cfg?.port);
+                if (Number.isInteger(port) && port >= 1 && port <= 65535) {
+                  console.log(port);
+                  process.exit(0);
+                }
+              } catch {}
+              console.log(1999);
+            ' "/home/${SERVER_USER}/.config/lvtian/config.json")
+            HEALTH_URL="http://127.0.0.1:${PORT_DETECTED}/health"
+
             OLD_PID=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
             ACTIVE_STATE=$("${SYSTEMCTL[@]}" show "$UNIT" -p ActiveState --value)
             if [[ "$OLD_PID" =~ ^[1-9][0-9]*$ ]]; then
@@ -96,56 +195,263 @@ jobs:
               exit 1
             fi
 
-            echo "=== 获取主分支并检出已核验提交 ${DEPLOY_SHA} ==="
-            PREVIOUS_SHA=$(git rev-parse HEAD)
-            git fetch origin main
-            git cat-file -e "${DEPLOY_SHA}^{commit}"
-            git merge-base --is-ancestor "${DEPLOY_SHA}" origin/main
-            git reset --hard "${DEPLOY_SHA}"
-            test "$(git rev-parse HEAD)" = "${DEPLOY_SHA}"
-
-            echo "=== 构建服务端产物 ==="
-            cd "${DEPLOY_DIR}/server"
-            # 避免使用会整体清空已运行 node_modules 的 npm ci；优先判断依赖变动，必要时执行安全的增量安装
-            if [ -d "node_modules" ] && git diff --quiet "${PREVIOUS_SHA}" "${DEPLOY_SHA}" -- package.json package-lock.json 2>/dev/null; then
-              echo "依赖未变动，复用现有依赖加速构建"
-            else
-              echo "检测到依赖变动或首次构建，执行安全增量安装"
-              npm install --prefer-offline --no-audit
+            echo "=== 解压并校验版本发布包 ==="
+            BASE_RELEASE_ID="$(date -u +%Y%m%d-%H%M%S)-${DEPLOY_SHA:0:7}"
+            RELEASE_ID="${BASE_RELEASE_ID}"
+            if [ -e "${RELEASES_DIR}/${RELEASE_ID}" ]; then
+              RELEASE_ID="${BASE_RELEASE_ID}-$(head -c 3 /dev/urandom | od -An -tx1 | tr -d ' \n')"
             fi
-            npm run build
+            STAGE_RELEASE="${RELEASES_DIR}/.staging-${RELEASE_ID}-$$"
+            RELEASE_DIR="${RELEASES_DIR}/${RELEASE_ID}"
+            mkdir -p "${STAGE_RELEASE}"
+            tar -xzf "${INCOMING_TAR}" -C "${STAGE_RELEASE}"
 
-            echo "=== 等待已核验的旧进程安全退出 ==="
+            for req_file in dist/index.js dist/build-version.json scripts/upgrade-notify.mjs package.json package-lock.json release-meta.json; do
+              if [ ! -f "${STAGE_RELEASE}/${req_file}" ]; then
+                echo "::error::发布包缺少必需文件: ${req_file}"
+                exit 1
+              fi
+            done
+            if [ ! -d "${STAGE_RELEASE}/prompts" ]; then
+              echo "::error::发布包缺少必需目录: prompts"
+              exit 1
+            fi
+            "${SERVICE_NODE}" -e '
+              const fs = require("node:fs");
+              const meta = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+              if (meta.sha !== process.argv[2]) {
+                throw new Error(`release-meta.json sha 不匹配: expected=${process.argv[2]}, actual=${meta.sha}`);
+              }
+            ' "${STAGE_RELEASE}/release-meta.json" "${DEPLOY_SHA}"
+
+            echo "=== 准备按锁文件与运行平台隔离的生产依赖 ==="
+            NODE_TAG="$("${SERVICE_NODE}" -p '`${process.versions.node.split(".")[0]}-${process.platform}-${process.arch}`')"
+            DEPS_HASH="$("${SERVICE_NODE}" -e '
+              const crypto = require("node:crypto");
+              const fs = require("node:fs");
+              const h = crypto.createHash("sha256");
+              h.update(fs.readFileSync(process.argv[1]));
+              h.update("\n" + process.argv[2]);
+              console.log(h.digest("hex").slice(0, 16));
+            ' "${STAGE_RELEASE}/package-lock.json" "${NODE_TAG}")"
+            TARGET_DEPS_DIR="${DEPS_DIR}/${DEPS_HASH}"
+
+            if [ ! -d "${TARGET_DEPS_DIR}/node_modules" ]; then
+              echo "安装生产依赖 (${DEPS_HASH}, ${NODE_TAG}, ${SERVICE_NODE})..."
+              STAGE_DEPS="${DEPS_DIR}/.staging-${DEPS_HASH}-$$"
+              mkdir -p "${STAGE_DEPS}"
+              cp "${STAGE_RELEASE}/package.json" "${STAGE_DEPS}/package.json"
+              cp "${STAGE_RELEASE}/package-lock.json" "${STAGE_DEPS}/package-lock.json"
+              (cd "${STAGE_DEPS}" && PATH="${SERVICE_NODE_DIR}:${PATH}" npm ci --omit=dev --prefer-offline --no-audit --no-fund)
+              if [ -d "${TARGET_DEPS_DIR}/node_modules" ]; then
+                rm -rf "${STAGE_DEPS}"
+              else
+                rm -rf "${TARGET_DEPS_DIR}"
+                mv "${STAGE_DEPS}" "${TARGET_DEPS_DIR}"
+              fi
+              STAGE_DEPS=""
+            else
+              echo "复用已有生产依赖 (${DEPS_HASH}, ${NODE_TAG})"
+            fi
+
+            ln -s "../../deps/${DEPS_HASH}/node_modules" "${STAGE_RELEASE}/node_modules"
+            mv "${STAGE_RELEASE}" "${RELEASE_DIR}"
+            STAGE_RELEASE=""
+
+            PREVIOUS_TARGET=""
+            PREVIOUS_REAL=""
+            if [ -L "${CURRENT_LINK}" ]; then
+              PREVIOUS_TARGET="$(readlink "${CURRENT_LINK}")"
+              PREVIOUS_REAL="$(readlink -f "${CURRENT_LINK}" || true)"
+            elif [ -e "${CURRENT_LINK}" ]; then
+              echo "::error::${CURRENT_LINK} 已存在且不是软链接，拒绝覆盖"
+              exit 1
+            fi
+
+            LEGACY_OLD_DIR=""
+            if [ -z "${PREVIOUS_REAL}" ] && [[ "${OLD_PID}" =~ ^[1-9][0-9]*$ ]]; then
+              LEGACY_CANDIDATE="$(readlink -f "/proc/${OLD_PID}/cwd" 2>/dev/null || true)"
+              if [ -n "${LEGACY_CANDIDATE}" ] && [ -f "${LEGACY_CANDIDATE}/dist/index.js" ]; then
+                LEGACY_OLD_DIR="${LEGACY_CANDIDATE}"
+              fi
+            fi
+            DRAIN_PREVIOUS_DIR="${PREVIOUS_REAL:-${LEGACY_OLD_DIR}}"
+
+            switch_current_link() {
+              local target="$1"
+              TMP_LINK="${DEPLOY_ROOT}/.current.tmp.$$"
+              rm -f "${TMP_LINK}"
+              ln -s "${target}" "${TMP_LINK}"
+              mv -Tf "${TMP_LINK}" "${CURRENT_LINK}"
+              TMP_LINK=""
+            }
+
+            restore_previous_link() {
+              if [ -n "${PREVIOUS_TARGET}" ]; then
+                switch_current_link "${PREVIOUS_TARGET}"
+              else
+                rm -f "${CURRENT_LINK}"
+              fi
+            }
+
+            systemctl_cmd() {
+              if [[ "${SYSTEMCTL[*]}" == 'systemctl --user' ]]; then
+                "${SYSTEMCTL[@]}" "$@"
+              else
+                sudo -n systemctl "$@"
+              fi
+            }
+
+            dump_service_logs() {
+              echo "输出最近系统日志:"
+              if [[ "${SYSTEMCTL[*]}" == 'systemctl --user' ]]; then
+                journalctl --user -u "$UNIT" -n 50 --no-pager 2>/dev/null || true
+              else
+                journalctl -u "$UNIT" -n 50 --no-pager 2>/dev/null || sudo -n journalctl -u "$UNIT" -n 50 --no-pager 2>/dev/null || true
+              fi
+            }
+
+            wait_for_health() {
+              local expected_dir="$1"
+              local avoid_pid="$2"
+              local max_attempts="$3"
+              local expected_real i pid cwd_real
+              expected_real="$(readlink -f "${expected_dir}" 2>/dev/null || printf '%s' "${expected_dir}")"
+              for i in $(seq 1 "${max_attempts}"); do
+                pid=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
+                if [[ "$pid" =~ ^[1-9][0-9]*$ && "$pid" != "$avoid_pid" ]] &&
+                  curl --noproxy '*' -fsS --max-time 3 -D - -o /dev/null "$HEALTH_URL" \
+                    | tr -d '\r' | grep -Fxi "X-Lvtian-Upgrade-Drain: 1; pid=$pid" >/dev/null; then
+                  if cwd_real="$(readlink -f "/proc/${pid}/cwd" 2>/dev/null)" && [ -n "${cwd_real}" ]; then
+                    if [ "${cwd_real}" != "${expected_real}" ]; then
+                      echo "进程工作目录尚不匹配预期版本 (${cwd_real} != ${expected_real})... (${i}/${max_attempts})"
+                      sleep 2
+                      continue
+                    fi
+                  fi
+                  echo "✅ 健康检查通过 (HTTP 200, PID=${pid})！耗时约 $((i * 2)) 秒。"
+                  return 0
+                fi
+                echo "等待服务进程通过健康检查... (${i}/${max_attempts})"
+                sleep 2
+              done
+              return 1
+            }
+
+            rollback_to_previous() {
+              dump_service_logs
+              if [ -n "${PREVIOUS_TARGET}" ] && [ -n "${PREVIOUS_REAL}" ] && [ -d "${PREVIOUS_REAL}" ]; then
+                echo "=== 尝试自动回滚至上一版本 (${PREVIOUS_TARGET}) ==="
+                restore_previous_link
+                if systemctl_cmd restart "$UNIT"; then
+                  if wait_for_health "${PREVIOUS_REAL}" "0" 15; then
+                    echo "⚠️ 已成功回滚并恢复上一版本运行，但本次发布仍判定失败。"
+                  else
+                    echo "❌ 回滚版本在 30 秒内仍未通过健康检查，请人工介入！"
+                  fi
+                else
+                  echo "❌ 回滚重启服务 (${UNIT}) 失败，请人工介入！"
+                fi
+              fi
+            }
+
             if [[ "$OLD_PID" != 0 ]]; then
-              LVTIAN_UPGRADE_PID="$OLD_PID" LVTIAN_UPGRADE_PORT="${PORT_DETECTED:-1999}" npm run upgrade-notify
+              CURRENT_MAIN_PID=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
+              if [[ "$CURRENT_MAIN_PID" != "$OLD_PID" ]]; then
+                echo "::error::部署准备期间旧进程已变动 (原 PID=${OLD_PID}, 当前 PID=${CURRENT_MAIN_PID})，未修改 current，本次部署取消。"
+                rm -rf "${RELEASE_DIR}"
+                exit 1
+              fi
+            fi
+
+            echo "=== 原子切换 current -> releases/${RELEASE_ID} ==="
+            switch_current_link "releases/${RELEASE_ID}"
+
+            if [[ "$OLD_PID" != 0 ]]; then
+              echo "=== 等待已核验的旧进程安全退出 ==="
+              if ! LVTIAN_UPGRADE_PID="$OLD_PID" \
+                LVTIAN_UPGRADE_PORT="${PORT_DETECTED}" \
+                LVTIAN_UPGRADE_SERVER_DIR="${CURRENT_LINK}" \
+                LVTIAN_UPGRADE_PREVIOUS_DIR="${DRAIN_PREVIOUS_DIR}" \
+                "${SERVICE_NODE}" "${RELEASE_DIR}/scripts/upgrade-notify.mjs"; then
+                echo "::warning::旧进程未在窗口内安全退出，已恢复 current 指向原版本。"
+                restore_previous_link
+                AFTER_PID=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
+                if [[ "${AFTER_PID}" == "${OLD_PID}" ]]; then
+                  rm -rf "${RELEASE_DIR}"
+                else
+                  echo "::warning::服务进程已发生变更 (当前 PID=${AFTER_PID})，保留 ${RELEASE_DIR} 交由后续 GC 清理。"
+                fi
+                exit 1
+              fi
             fi
 
             # start 对已由 systemd 拉起的实例是幂等的，绝不再发送停止或重启信号。
-            if [[ "${SYSTEMCTL[*]}" == 'systemctl --user' ]]; then
-              "${SYSTEMCTL[@]}" start "$UNIT"
-            else
-              sudo -n systemctl start "$UNIT"
+            if ! systemctl_cmd start "$UNIT"; then
+              echo "❌ 启动新版本服务 (${UNIT}) 失败！"
+              rollback_to_previous || true
+              exit 1
             fi
 
             echo "=== 健康检查（等待新进程） ==="
-            SUCCESS=0
-            for i in $(seq 1 30); do
-              NEW_PID=$("${SYSTEMCTL[@]}" show "$UNIT" -p MainPID --value)
-              if [[ "$NEW_PID" =~ ^[1-9][0-9]*$ && "$NEW_PID" != "$OLD_PID" ]] &&
-                curl --noproxy '*' -fsS --max-time 3 -D - -o /dev/null "$HEALTH_URL" \
-                  | tr -d '\r' | grep -Fxi "X-Lvtian-Upgrade-Drain: 1; pid=$NEW_PID" >/dev/null; then
-                echo "✅ 健康检查通过 (HTTP 200)！耗时约 $((i * 2)) 秒。"
-                SUCCESS=1
-                break
-              fi
-              echo "等待新服务进程通过健康检查... (${i}/30)"
-              sleep 2
-            done
-
-            if [ "$SUCCESS" -ne 1 ]; then
-              echo "❌ 60 秒内服务健康检查失败！输出最近系统日志:"
-              journalctl -u "lvtian-server@${SERVER_USER}.service" -n 50 --no-pager 2>/dev/null || journalctl --user -u lvtian-server.service -n 50 --no-pager 2>/dev/null || true
+            if ! wait_for_health "${RELEASE_DIR}" "${OLD_PID}" 30; then
+              echo "❌ 60 秒内服务健康检查失败！"
+              rollback_to_previous || true
               exit 1
             fi
-            echo "🎉 绿天独立服务端优雅升级部署成功！"
+
+            echo "=== 清理旧版本与未引用的依赖目录 ==="
+            in_array() {
+              local needle="$1"; shift
+              local item
+              for item in "$@"; do
+                [ "$item" = "$needle" ] && return 0
+              done
+              return 1
+            }
+
+            CURRENT_REAL="$(readlink -f "${CURRENT_LINK}")"
+            mapfile -t ALL_RELEASES < <(find "${RELEASES_DIR}" -mindepth 1 -maxdepth 1 -type d ! -name '.*' -printf '%T@ %p\n' 2>/dev/null | sort -rn | cut -d' ' -f2- || true)
+            KEEP_RELEASES=()
+            if [ -n "${CURRENT_REAL}" ] && [ -d "${CURRENT_REAL}" ]; then
+              KEEP_RELEASES+=("${CURRENT_REAL}")
+            fi
+            COUNT=0
+            for rel in "${ALL_RELEASES[@]}"; do
+              rel_real="$(readlink -f "${rel}")"
+              if [ "${COUNT}" -lt 3 ]; then
+                COUNT=$((COUNT + 1))
+                if ! in_array "${rel_real}" "${KEEP_RELEASES[@]}"; then
+                  KEEP_RELEASES+=("${rel_real}")
+                fi
+                continue
+              fi
+              if in_array "${rel_real}" "${KEEP_RELEASES[@]}"; then
+                continue
+              fi
+              echo "清理旧版本: ${rel}"
+              rm -rf "${rel}"
+            done
+
+            KEEP_DEPS=()
+            for rel in "${KEEP_RELEASES[@]}"; do
+              if [ -L "${rel}/node_modules" ]; then
+                dep_nm="$(readlink -f "${rel}/node_modules" 2>/dev/null || true)"
+                if [ -n "${dep_nm}" ]; then
+                  KEEP_DEPS+=("$(dirname "${dep_nm}")")
+                fi
+              fi
+            done
+            shopt -s nullglob
+            for dep_dir in "${DEPS_DIR}"/*; do
+              [ -d "${dep_dir}" ] || continue
+              dep_real="$(readlink -f "${dep_dir}")"
+              if ! in_array "${dep_real}" "${KEEP_DEPS[@]}"; then
+                echo "清理未引用的依赖目录: ${dep_dir}"
+                rm -rf "${dep_dir}"
+              fi
+            done
+            shopt -u nullglob
+
+            echo "🎉 绿天独立服务端已原子发布至 ${RELEASE_ID}！"
           EOF

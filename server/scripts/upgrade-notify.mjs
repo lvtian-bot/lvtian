@@ -2,12 +2,29 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { execSync } from 'node:child_process';
+import { execFileSync } from 'node:child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const serverDir = path.resolve(__dirname, '..');
+const serverDirInput = process.env.LVTIAN_UPGRADE_SERVER_DIR?.trim();
+const previousDirInput = process.env.LVTIAN_UPGRADE_PREVIOUS_DIR?.trim();
+const serverDir = serverDirInput ? path.resolve(serverDirInput) : path.resolve(__dirname, '..');
+const previousServerDir = previousDirInput ? path.resolve(previousDirInput) : undefined;
 const pidFile = path.join(serverDir, '.server.pid');
+
+function addCandidateDir(dirs, dirPath) {
+    if (!dirPath) return;
+    const resolved = path.resolve(dirPath);
+    dirs.add(resolved);
+    try {
+        dirs.add(fs.realpathSync(resolved));
+    } catch {}
+}
+
+const candidateDirs = new Set();
+addCandidateDir(candidateDirs, serverDir);
+addCandidateDir(candidateDirs, previousServerDir);
+const candidateTargets = new Set(Array.from(candidateDirs, (dir) => path.join(dir, 'dist', 'index.js')));
 
 function isPidAlive(pid) {
     try {
@@ -24,36 +41,40 @@ function isCurrentServerProcess(pid) {
         return false;
     }
 
-    const target = path.join(serverDir, 'dist', 'index.js');
     const cmdlinePath = `/proc/${pid}/cmdline`;
     const cwdPath = `/proc/${pid}/cwd`;
 
-    try {
-        if (fs.existsSync(cmdlinePath)) {
+    if (process.platform === 'linux' || fs.existsSync('/proc')) {
+        try {
+            if (!fs.existsSync(cmdlinePath)) {
+                return false;
+            }
             const raw = fs.readFileSync(cmdlinePath);
-            const args = raw.toString('utf8').split('\0');
-            // 完整路径直接匹配
-            if (args.includes(target)) {
+            const args = raw.toString('utf8').split('\0').filter(Boolean);
+            // 完整路径直接匹配（覆盖 current 软链接切换前以 current/dist/index.js 启动的旧进程）
+            if (args.some((arg) => candidateTargets.has(arg))) {
                 return true;
             }
-            // 相对路径且 cwd 匹配当前 serverDir
-            if (fs.existsSync(cwdPath)) {
-                const resolvedCwd = fs.realpathSync(cwdPath);
-                if (resolvedCwd === serverDir) {
-                    if (args.includes('dist/index.js') || args.includes('./dist/index.js')) {
-                        return true;
+            // 相对路径且 cwd 匹配候选 serverDir
+            try {
+                if (fs.existsSync(cwdPath)) {
+                    const resolvedCwd = fs.realpathSync(cwdPath);
+                    if (candidateDirs.has(resolvedCwd)) {
+                        if (args.some((arg) => arg === 'dist/index.js' || arg === './dist/index.js' || candidateTargets.has(path.resolve(resolvedCwd, arg)))) {
+                            return true;
+                        }
                     }
                 }
-            }
-            return false;
-        }
-    } catch {}
+            } catch {}
+        } catch {}
+        return false;
+    }
 
     // 非 Linux /proc 兜底使用 ps 逐项比对
     try {
-        const psArgs = execSync(`ps -p ${pid} -o args=`, { encoding: 'utf8' }).trim();
+        const psArgs = execFileSync('ps', ['-p', String(pid), '-o', 'args='], { encoding: 'utf8' }).trim();
         const args = psArgs.split(/\s+/);
-        if (args.includes(target) || args.includes('dist/index.js') || args.includes('./dist/index.js')) {
+        if (args.some((arg) => candidateTargets.has(arg)) || args.includes('dist/index.js') || args.includes('./dist/index.js')) {
             return true;
         }
     } catch {}
@@ -74,7 +95,7 @@ function findServerPid() {
 
     // 通过 pgrep 兜底查找运行中的服务端进程，并同样通过 isCurrentServerProcess 严格校验实例归属
     try {
-        const output = execSync('pgrep -f "dist/index.js"', { encoding: 'utf8' }).trim();
+        const output = execFileSync('pgrep', ['-f', 'dist/index.js'], { encoding: 'utf8' }).trim();
         const pids = output.split(/\s+/).map((p) => parseInt(p, 10)).filter((p) => Number.isFinite(p) && p !== process.pid);
         for (const candidatePid of pids) {
             if (isCurrentServerProcess(candidatePid)) {
