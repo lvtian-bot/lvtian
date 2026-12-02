@@ -1,0 +1,177 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { GoogleWorkspaceTools } from '../dist/googleWorkspaceTools.js';
+
+const completed = { resultType: 'complete', content: [{ type: 'text', text: 'fixture result' }] };
+const challenge = {
+    resultType: 'input_required',
+    requestState: 'fixture-binding',
+    inputRequests: {
+        approval_choice: {
+            method: 'elicitation/create',
+            params: {
+                mode: 'form', message: 'Fixture Google preview',
+                requestedSchema: {
+                    type: 'object', required: ['approval_choice'],
+                    properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } },
+                },
+            },
+        },
+    },
+};
+
+function fixture(handlers = {}) {
+    const calls = [];
+    const controller = new AbortController();
+    const connector = {
+        async accessProduct() { return { token: 'fixture-access', signal: controller.signal }; },
+    };
+    const tools = new GoogleWorkspaceTools(connector, async (url, init) => {
+        const request = JSON.parse(init.body);
+        const { method, params } = request;
+        assert.equal(init.redirect, 'error');
+        assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-access');
+        calls.push({ method, params, url: String(url) });
+        const result = method === 'server/discover'
+            ? { supportedVersions: ['2026-07-28'], serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {} } }
+            : await handlers[method]?.(params, init.signal);
+        assert.ok(result);
+        return Response.json({ jsonrpc: '2.0', id: request.id, result });
+    });
+    return {
+        calls,
+        cancel: () => controller.abort(),
+        call: (product, name, args, approve = async () => true) => tools.call(
+            { product, name, arguments: args }, approve, new AbortController().signal,
+        ).then(JSON.parse),
+    };
+}
+
+test('Gmail tool descriptions and dispatch exclude sending even when Google advertises it', async () => {
+    const inputSchema = { type: 'object', properties: {} };
+    const f = fixture({ 'tools/list': () => ({ resultType: 'complete', ttlMs: 0, cacheScope: 'private', tools: ['get_message', 'send_message', 'reply', 'forward'].map(name => ({ name, inputSchema })) }) });
+    assert.deepEqual((await f.call('gmail', 'describe', {})).data.tools.map(tool => tool.name), ['get_message']);
+    for (const name of ['send_message', 'reply', 'forward']) {
+        assert.deepEqual(await f.call('gmail', name, {}), { error: 'workspace_tool_unavailable' });
+    }
+    assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/list']);
+});
+
+test('calendar writes require approval and suppress invitations', async () => {
+    const f = fixture({ 'tools/call': () => completed });
+    const args = { calendarId: 'primary', summary: 'Fixture', startTime: '2026-12-05T16:00:00', endTime: '2026-12-05T17:00:00' };
+    assert.deepEqual(await f.call('calendar', 'create_event', { ...args, attendees: [{}] }), { error: 'workspace_invalid_arguments' });
+    assert.deepEqual(await f.call('calendar', 'create_event', args, async () => false), { error: 'workspace_action_declined' });
+    assert.equal(f.calls.length, 0);
+    const result = await f.call('calendar', 'create_event', { ...args, notificationLevel: 'ALL' }, async prompt => {
+        assert.match(prompt, /Fixture/);
+        assert.match(prompt, /NONE/);
+        return true;
+    });
+    assert.deepEqual(result.data, completed.content);
+    assert.equal(f.calls[1].url, 'https://calendarmcp.googleapis.com/mcp/v1');
+    assert.deepEqual(f.calls[1].params.arguments, { ...args, notificationLevel: 'NONE' });
+});
+
+test('Google approval uses a one-time choice bound to the same task ID', async () => {
+    const f = fixture({ 'tools/call': params => params.requestState ? completed : challenge });
+    const prompts = [];
+    const result = await f.call('tasks', 'delete_task', { taskId: 'fixture-task' }, async prompt => {
+        prompts.push(prompt);
+        return true;
+    });
+    assert.deepEqual(result.data, completed.content);
+    assert.equal(prompts.length, 2);
+    assert.match(prompts[1], /Fixture Google preview/);
+    assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call', 'tools/call']);
+    assert.deepEqual(f.calls[2].params.arguments, f.calls[1].params.arguments);
+    assert.equal(f.calls[2].params.requestState, 'fixture-binding');
+    assert.deepEqual(f.calls[2].params.inputResponses.approval_choice, {
+        action: 'accept', content: { approval_choice: 'ALLOW_ONCE' },
+    });
+});
+
+test('disconnect during approval prevents a new remote request', async () => {
+    const f = fixture();
+    const result = await f.call('tasks', 'create_task', { title: 'Fixture' }, async () => {
+        f.cancel();
+        return true;
+    });
+    assert.equal(f.calls.length, 0);
+    assert.ok(result.error);
+});
+
+test('write transport errors produce an unknown result without replaying the operation', async () => {
+    const f = fixture({ 'tools/call': () => { throw new Error('fixture network failure'); } });
+    const result = await f.call('gmail', 'trash_message', { messageId: 'fixture-message' });
+    assert.deepEqual(result, { error: 'workspace_write_outcome_unknown' });
+    assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call']);
+});
+
+test('main chat mounts the native ACP tool and executes its approved call over private IPC', { timeout: 25_000 }, async t => {
+    const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
+    const { default: path } = await import('node:path');
+    const { default: os } = await import('node:os');
+    const { fileURLToPath } = await import('node:url');
+    const { default: yaml } = await import('yaml');
+    const { AcpEngineManager } = await import('../dist/acpEngineManager.js');
+    const { MemoryManager } = await import('../dist/memoryManager.js');
+    const { SessionManager } = await import('../dist/sessionManager.js');
+    const { prepareAutonomousJobReplyOverlay } = await import('../dist/autonomousJobReplyOverlay.js');
+    const { prepareGoogleWorkspaceToolOverlay } = await import('../dist/googleWorkspaceToolOverlay.js');
+
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-workspace-acp-'));
+    const dataDir = path.join(root, 'data');
+    const dshHome = path.join(root, '.dsh');
+    const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
+    const synthetic = path.join(root, 'synthetic.patch.yml');
+    const model = { provider: 'local-workspace-smoke', model: 'synthetic' };
+    await writeFile(synthetic, yaml.stringify([
+        { id: 'acp', config: model },
+        { id: 'agent-default-model', config: model },
+        ...['llm-deepseek', 'llm-deepseek-account', 'llm-pi-ai', 'session-title-llm', 'session-log-deepseek',
+            'session-telemetry-otel'].map(id => ({ id, disabled: true })),
+        { insert: [{ id: 'local-workspace-smoke', name: fileURLToPath(new URL('./fixtures/googleWorkspaceSmokePlugin.mjs', import.meta.url)) }] },
+    ]));
+    const engine = new AcpEngineManager(root, new MemoryManager(root), new SessionManager(dataDir), {
+        dshProfileDir,
+        privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
+        additionalPatches: [synthetic, await prepareAutonomousJobReplyOverlay(dataDir), await prepareGoogleWorkspaceToolOverlay(dataDir)],
+        autonomousJobReplies: true,
+    });
+    t.after(async () => {
+        await engine.stopAll();
+        await rm(root, { recursive: true, force: true });
+    });
+    const remoteWrites = [];
+    const testTools = new GoogleWorkspaceTools({
+        async accessProduct() { return { token: 'fixture-access', signal: new AbortController().signal }; },
+    }, async (_url, init) => {
+        const req = JSON.parse(init.body);
+        if (req.method === 'tools/call') remoteWrites.push(req.params);
+        const result = req.method === 'server/discover'
+            ? { supportedVersions: ['2026-07-28'], serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {} } } : completed;
+        return Response.json({ jsonrpc: '2.0', id: req.id, result });
+    });
+    engine.googleWorkspaceTools = testTools;
+
+    let approval;
+    let status;
+    let text = '';
+    await engine.execute('main', 'fixture-answer', '删除测试待办', {
+        onDelta: delta => { text += delta; },
+        onToolCall() {},
+        onApprovalRequest(request) {
+            assert.equal(remoteWrites.length, 0);
+            approval = request;
+            assert.equal(engine.handleApproval('main', request.approvalId, true), true);
+        },
+        onStatusChange(next) { status = next; },
+    });
+    assert.equal(status, 'done');
+    assert.equal(text, 'Fixture turn finished');
+    assert.match(approval.prompt, /fixture-task/);
+    assert.equal(remoteWrites.length, 1);
+    assert.equal(remoteWrites[0].name, 'delete_task');
+    assert.deepEqual(remoteWrites[0].arguments, { taskId: 'fixture-task' });
+});

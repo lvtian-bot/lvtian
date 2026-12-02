@@ -10,6 +10,7 @@ import { getDshPermissionMode, resolveDshProfilePatchPath, resolveMainDshHome } 
 import { LvtianServer } from './server.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
 import { prepareSessionTitleOverlay } from './sessionTitleConfig.js';
+import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
 import { prepareAutonomousJobReplyOverlay } from './autonomousJobReplyOverlay.js';
 
 function parseArgs(): Partial<ServerConfig> {
@@ -93,9 +94,11 @@ async function main() {
     const contextOverlay = await prepareWorkspaceContextOverlay(config.dataDir);
     const titleOverlay = await prepareSessionTitleOverlay(config.dataDir);
     const replyOverlay = await prepareAutonomousJobReplyOverlay(config.dataDir);
+    const workspaceOverlay = process.env.LVTIAN_GOOGLE_WORKSPACE_TOOLS === '1'
+        ? await prepareGoogleWorkspaceToolOverlay(config.dataDir) : undefined;
     const acpEngine = new AcpEngineManager(config.workspace, memoryManager, sessionManager, {
         dshProfileDir: config.dshProfileDir,
-        additionalPatches: [contextOverlay, ...(taskOverlay ? [taskOverlay] : []), replyOverlay, titleOverlay],
+        additionalPatches: [contextOverlay, ...(taskOverlay ? [taskOverlay] : []), replyOverlay, titleOverlay, ...(workspaceOverlay ? [workspaceOverlay] : [])],
         autonomousJobReplies: true,
         workRecordTitles: true,
         ...(taskOverlay ? {

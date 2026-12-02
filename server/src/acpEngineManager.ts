@@ -17,6 +17,8 @@ import {
     getDshPermissionMode, readDshModelSelection, readDshProfilePatches, resolveDshProfilePatchPath,
     setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
+import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
+import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import { engineMessageReceipt, readBackgroundRecovery, type BackgroundRecoveryJob } from './backgroundJobRecovery.js';
 
@@ -158,6 +160,8 @@ export interface AcpEngineManagerOptions {
 
 /** 会话任务运行时状态：一次 prompt 执行期间的聚合上下文 */
 interface SessionRuntime {
+    source: 'user' | 'task_report';
+    workspaceLifetime: AbortController;
     assistantMessageId: string;
     engineSessionId: string;
     callbacks: EngineCallbacks;
@@ -421,6 +425,7 @@ export class AcpEngineManager {
     private readonly autonomousJobReplies: boolean;
     private readonly workRecordTitles: boolean;
     private replyBridge?: AutonomousJobReplyBridge;
+    googleWorkspaceTools?: GoogleWorkspaceTools;
     onAutonomousJobReply?: (sessionId: string, reply: AutonomousJobReply) => void;
     onUncleanMainDisconnect?: (engineSessionId: string) => void;
     private privateEnvironment: Readonly<Record<string, string>>;
@@ -788,6 +793,7 @@ export class AcpEngineManager {
         const runtime = this.runtimes.get(sessionId);
         if (runtime) {
             this.stoppedSessions.add(sessionId);
+            runtime.workspaceLifetime.abort();
             this.rejectPendingPermission(sessionId, 'task_stopped');
             this.sessionManager.setTaskState(sessionId, 'stopped');
             this.sessionManager.updateMessage(sessionId, runtime.assistantMessageId, (m) => {
@@ -896,6 +902,7 @@ export class AcpEngineManager {
             if (this.stoppedSessions.has(sessionId)) return;
             console.warn(`[AcpEngine] 会话 ${sessionId} 连续 ${this.taskTimeoutMs}ms 无实质进展，取消当前轮`);
             this.timedOutSessions.add(sessionId);
+            this.runtimes.get(sessionId)?.workspaceLifetime.abort();
             this.sessionManager.updateMessage(sessionId, assistantMessageId, (m) => {
                 m.status = 'error';
                 m.errorMessage = 'task_timeout';
@@ -984,6 +991,7 @@ export class AcpEngineManager {
         let pendingBackground: string | null = null;
         let shouldRotate = false;
         let promptedEngineSession: string | undefined;
+        const workspaceLifetime = new AbortController();
         let replyScope: { bridge: AutonomousJobReplyBridge; engineSessionId: string } | undefined;
 
         try {
@@ -1090,6 +1098,8 @@ export class AcpEngineManager {
             }
 
             const runtime: SessionRuntime = {
+                source,
+                workspaceLifetime,
                 assistantMessageId,
                 engineSessionId,
                 callbacks,
@@ -1216,6 +1226,7 @@ export class AcpEngineManager {
             }
             replyScope?.bridge.release(replyScope.engineSessionId);
             const timedOut = this.timedOutSessions.delete(sessionId);
+            workspaceLifetime.abort();
             this.runtimes.delete(sessionId);
             this.activeSessions.delete(sessionId);
             this.activeExecutions.delete(sessionId);
@@ -1377,6 +1388,19 @@ export class AcpEngineManager {
             });
             this.replyBridge = bridge;
             bridge.attach(pipe);
+            const tools = this.googleWorkspaceTools;
+            if (tools) attachGoogleWorkspaceToolIpc(child, async (engineSessionId, call, signal) => {
+                const runtime = this.runtimes.get('main');
+                if (this.replyBridge !== bridge || runtime?.source !== 'user' || runtime.engineSessionId !== engineSessionId
+                    || this.stoppedSessions.has('main') || this.timedOutSessions.has('main')) {
+                    return JSON.stringify({ error: 'workspace_unavailable' });
+                }
+                return tools.call(call, async (prompt, operationSignal) => {
+                    if (this.runtimes.get('main') !== runtime || this.stoppedSessions.has('main')
+                        || this.timedOutSessions.has('main')) return false;
+                    return true === await this.waitForApproval('main', runtime, { prompt }, operationSignal);
+                }, AbortSignal.any([signal, runtime.workspaceLifetime.signal]));
+            });
             probeBackgroundDrain = timeoutMs => bridge.probeDrain((requestId, failed) => {
                 if (!child.connected) { failed(); return; }
                 child.send({ type: 'background_drain_probe', requestId }, error => { if (error) failed(); });
@@ -1752,26 +1776,14 @@ export class AcpEngineManager {
             return { outcome: { outcome: 'cancelled' } };
         }
 
-        // 毫秒时间戳对并发审批不唯一，附加序列号保证各审批可独立应答
-        const approvalId = `apr-${Date.now()}-${++this.approvalSeq}`;
-        const request: ApprovalRequest = {
-            approvalId,
+        const approved = await this.waitForApproval(sessionId, runtime, {
             prompt: params.toolCall?.title ?? '助理请求执行操作',
             toolName: params.toolCall?.kind,
             params: { options: params.options?.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })) ?? [] },
-            status: 'pending',
-        };
-
-        const approved = await new Promise<boolean | 'timeout'>((resolve) => {
-            const timer = setTimeout(() => resolve('timeout'), this.approvalTimeoutMs);
-            this.pendingPermissions.set(approvalId, { approvalId, sessionId, settle: resolve, timer });
-            runtime.callbacks.onApprovalRequest!(request);
         });
-        // 只清理本审批的登记，同会话其他并发审批不受影响
-        this.pendingPermissions.delete(approvalId);
 
         if (approved === 'timeout') {
-            console.warn(`[AcpEngine] 审批 ${approvalId} 超时未应答，自动拒绝`);
+            console.warn(`[AcpEngine] 会话 ${sessionId} 的审批超时未应答，自动拒绝`);
             // 引擎收到拒绝后会走完当前轮（end_turn），标记停止以防终态被覆盖为 completed
             this.stoppedSessions.add(sessionId);
             // 任务已因超时终止：同会话其余挂起审批一并取消，不得再向引擎传递任何授权
@@ -1802,6 +1814,27 @@ export class AcpEngineManager {
             return { outcome: { outcome: 'cancelled' } };
         }
         return { outcome: { outcome: 'selected', optionId: option.optionId } };
+    }
+
+    private async waitForApproval(sessionId: string, runtime: SessionRuntime,
+        details: Omit<ApprovalRequest, 'approvalId' | 'status'>, signal?: AbortSignal): Promise<boolean | 'timeout'> {
+        if (!runtime.callbacks.onApprovalRequest || signal?.aborted) return false;
+        const approvalId = `apr-${Date.now()}-${++this.approvalSeq}`;
+        let cancel: (() => void) | undefined;
+        try {
+            return await new Promise<boolean | 'timeout'>(resolve => {
+                cancel = () => resolve(false);
+                signal?.addEventListener('abort', cancel, { once: true });
+                const timer = setTimeout(() => resolve('timeout'), this.approvalTimeoutMs);
+                this.pendingPermissions.set(approvalId, { approvalId, sessionId, settle: resolve, timer });
+                runtime.callbacks.onApprovalRequest!({ ...details, approvalId, status: 'pending' });
+            });
+        } finally {
+            if (cancel) signal?.removeEventListener('abort', cancel);
+            const pending = this.pendingPermissions.get(approvalId);
+            if (pending) clearTimeout(pending.timer);
+            this.pendingPermissions.delete(approvalId);
+        }
     }
 
     /** 引擎取消或异常退出时，拒绝该会话挂起中的全部审批（引擎侧随后以 cancelled 终止当前轮） */

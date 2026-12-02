@@ -13,10 +13,10 @@ export interface GoogleWorkspaceConfig {
 
 const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/';
 export const GOOGLE_WORKSPACE_SCOPES = {
-    gmail: [`${GOOGLE_SCOPE}gmail.readonly`],
-    calendar: [`${GOOGLE_SCOPE}calendar.calendarlist.readonly`, `${GOOGLE_SCOPE}calendar.events.readonly`],
+    gmail: [`${GOOGLE_SCOPE}gmail.messages`],
+    calendar: [`${GOOGLE_SCOPE}calendar.calendarlist.readonly`, `${GOOGLE_SCOPE}calendar.events`],
     drive: [`${GOOGLE_SCOPE}drive.readonly`],
-    tasks: [`${GOOGLE_SCOPE}tasks.readonly`],
+    tasks: [`${GOOGLE_SCOPE}tasks`],
 } as const;
 
 export type GoogleWorkspaceProduct = keyof typeof GOOGLE_WORKSPACE_SCOPES;
