@@ -41,7 +41,7 @@ export class WeixinChat {
     private readonly pending = new Map<string, AssistantMessage>();
     private poll?: Promise<void>;
     private sending?: Promise<void>;
-    private readonly typingTickets = new Map<string, string>();
+    private readonly typingTickets = new Map<string, { ticket: string; timer: NodeJS.Timeout }>();
 
     constructor(dir: string, private readonly binding: WeixinBinding, private readonly api = new WeixinIlink()) {
         const filename = path.join(dir, `state-${binding.id}.sqlite`);
@@ -95,6 +95,9 @@ export class WeixinChat {
                 const clientId = 'lvtian-' + createHash('sha256').update(`${message.id}:${index}`).digest('hex').slice(0, 24);
                 await this.api.sendText(this.binding, context, clientId, parts[index], this.lifetime.signal);
             }
+            if (message.replyTo) {
+                this.db.prepare('UPDATE receipts SET context = NULL WHERE id = ?').run(message.replyTo);
+            }
             persist(message.id);
         } catch {
             // 微信窗口很短；发送失败直接丢弃，App 保留完整正文。
@@ -108,7 +111,9 @@ export class WeixinChat {
         try {
             const config = await this.api.getConfig(this.binding, context, this.lifetime.signal) as { typing_ticket?: unknown };
             if (typeof config?.typing_ticket !== 'string' || !config.typing_ticket) return;
-            this.typingTickets.set(context, config.typing_ticket);
+            const timer = setTimeout(() => void this.stopTyping(context), 120_000);
+            timer.unref?.();
+            this.typingTickets.set(context, { ticket: config.typing_ticket, timer });
             await this.api.sendTyping(this.binding, config.typing_ticket, true, this.lifetime.signal);
         } catch {
             // 输入状态只是提醒，失败不影响消息。
@@ -116,14 +121,18 @@ export class WeixinChat {
     }
 
     private async stopTyping(context: string): Promise<void> {
-        const ticket = this.typingTickets.get(context);
-        if (!ticket) return;
+        const entry = this.typingTickets.get(context);
+        if (!entry) return;
+        clearTimeout(entry.timer);
         this.typingTickets.delete(context);
-        try { await this.api.sendTyping(this.binding, ticket, false, this.lifetime.signal); } catch { /* ignore */ }
+        try { await this.api.sendTyping(this.binding, entry.ticket, false, this.lifetime.signal); } catch { /* ignore */ }
     }
 
     start(accept: (id: string, text: string) => boolean, messages: AssistantMessage[], persist: (id: string) => void): void {
-        for (const message of messages) this.queueDelivery(message, persist);
+        for (const message of messages) {
+            // 只恢复尚未发出的微信提问回复；历史消息和后台通知不重放。
+            if (message.replyTo && this.receipt(message.replyTo)?.context) this.queueDelivery(message, persist);
+        }
         const saved = this.db.prepare('SELECT value FROM cursor WHERE id = 1').get();
         this.poll = this.pollUpdates(accept, typeof saved?.value === 'string' ? saved.value : '');
     }
