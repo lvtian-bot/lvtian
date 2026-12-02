@@ -292,6 +292,9 @@ def enter_setting(value, *labels):
                       and int(re.findall(r'-?\d+', node['bounds'])[1]) >= caption_bottom)
     tap(editor)
     time.sleep(0.5)
+    current = editor.get('text') or ''
+    if current:
+        shell('input keyevent 123; input keyevent ' + ' '.join(['67'] * len(current)))
     shell('input text ' + shlex.quote(value))
     if shell('dumpsys input_method | grep -m1 "mInputShown=true"', check=False):
         shell('input keyevent 4')
