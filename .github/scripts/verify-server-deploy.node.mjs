@@ -220,12 +220,17 @@ test('only lvtian-bot can manually deploy an explicit current main SHA', async (
     await assert.rejects(verifyServerDeploy({ ...input, githubRef: 'refs/heads/feature' }, fetchImpl), /必须从 main/);
 });
 
-test('the production workflow runs the verifier before secrets and deploys its exact output SHA', () => {
+test('the production workflow runs the verifier and build before secrets and deploys the exact release SHA', () => {
     const workflow = fs.readFileSync(new URL('../workflows/server-deploy.yml', import.meta.url), 'utf8');
     const verify = workflow.indexOf('node .github/scripts/verify-server-deploy.mjs');
+    const packageRelease = workflow.indexOf('package-release.mjs');
     const sshKey = workflow.indexOf('SSH_KEY: ${{ secrets.SERVER_SSH_KEY }}');
-    assert.ok(verify >= 0 && sshKey > verify);
-    assert.match(workflow, /DEPLOY_SHA: \$\{\{ steps\.verify\.outputs\.deploy_sha \}\}/);
-    assert.match(workflow, /git reset --hard "\$\{DEPLOY_SHA\}"/);
-    assert.doesNotMatch(workflow, /git reset --hard origin\/main/);
+    assert.ok(verify >= 0 && packageRelease > verify && sshKey > packageRelease);
+    const deployShaRefs = workflow.match(/DEPLOY_SHA: \$\{\{ steps\.verify\.outputs\.deploy_sha \}\}/g) ?? [];
+    assert.ok(deployShaRefs.length >= 2);
+    assert.match(workflow, /test "\$\(git rev-parse HEAD\)" = "\$\{DEPLOY_SHA\}"/);
+    assert.match(workflow, /\.local\/opt\/lvtian-server/);
+    assert.match(workflow, /releases\//);
+    assert.match(workflow, /current/);
+    assert.doesNotMatch(workflow, /git reset --hard/);
 });

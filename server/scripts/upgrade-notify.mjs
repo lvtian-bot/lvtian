@@ -6,8 +6,25 @@ import { execSync } from 'node:child_process';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
-const serverDir = path.resolve(__dirname, '..');
+const serverDirInput = process.env.LVTIAN_UPGRADE_SERVER_DIR?.trim();
+const previousDirInput = process.env.LVTIAN_UPGRADE_PREVIOUS_DIR?.trim();
+const serverDir = serverDirInput ? path.resolve(serverDirInput) : path.resolve(__dirname, '..');
+const previousServerDir = previousDirInput ? path.resolve(previousDirInput) : undefined;
 const pidFile = path.join(serverDir, '.server.pid');
+
+function addCandidateDir(dirs, dirPath) {
+    if (!dirPath) return;
+    const resolved = path.resolve(dirPath);
+    dirs.add(resolved);
+    try {
+        dirs.add(fs.realpathSync(resolved));
+    } catch {}
+}
+
+const candidateDirs = new Set();
+addCandidateDir(candidateDirs, serverDir);
+addCandidateDir(candidateDirs, previousServerDir);
+const candidateTargets = new Set(Array.from(candidateDirs, (dir) => path.join(dir, 'dist', 'index.js')));
 
 function isPidAlive(pid) {
     try {
@@ -24,23 +41,22 @@ function isCurrentServerProcess(pid) {
         return false;
     }
 
-    const target = path.join(serverDir, 'dist', 'index.js');
     const cmdlinePath = `/proc/${pid}/cmdline`;
     const cwdPath = `/proc/${pid}/cwd`;
 
     try {
         if (fs.existsSync(cmdlinePath)) {
             const raw = fs.readFileSync(cmdlinePath);
-            const args = raw.toString('utf8').split('\0');
-            // 完整路径直接匹配
-            if (args.includes(target)) {
+            const args = raw.toString('utf8').split('\0').filter(Boolean);
+            // 完整路径直接匹配（覆盖 current 软链接切换前以 current/dist/index.js 启动的旧进程）
+            if (args.some((arg) => candidateTargets.has(arg))) {
                 return true;
             }
-            // 相对路径且 cwd 匹配当前 serverDir
+            // 相对路径且 cwd 匹配候选 serverDir
             if (fs.existsSync(cwdPath)) {
                 const resolvedCwd = fs.realpathSync(cwdPath);
-                if (resolvedCwd === serverDir) {
-                    if (args.includes('dist/index.js') || args.includes('./dist/index.js')) {
+                if (candidateDirs.has(resolvedCwd)) {
+                    if (args.some((arg) => arg === 'dist/index.js' || arg === './dist/index.js' || candidateTargets.has(path.resolve(resolvedCwd, arg)))) {
                         return true;
                     }
                 }
@@ -53,7 +69,7 @@ function isCurrentServerProcess(pid) {
     try {
         const psArgs = execSync(`ps -p ${pid} -o args=`, { encoding: 'utf8' }).trim();
         const args = psArgs.split(/\s+/);
-        if (args.includes(target) || args.includes('dist/index.js') || args.includes('./dist/index.js')) {
+        if (args.some((arg) => candidateTargets.has(arg)) || args.includes('dist/index.js') || args.includes('./dist/index.js')) {
             return true;
         }
     } catch {}

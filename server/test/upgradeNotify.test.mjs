@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { copyFile, mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, realpath, rename, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -42,6 +42,107 @@ test('升级请求只发给回环探针确认的服务进程，不向旧版本�
                 if (child.exitCode === null && child.signalCode === null) child.kill();
                 await exited;
             }
+        }
+    } finally {
+        assert.equal(await realpath(root), path.join(await realpath(os.tmpdir()), path.basename(root)));
+        await rm(root, { recursive: true });
+    }
+});
+
+const DUMMY_SERVER_SOURCE = `
+    const server = require('node:http').createServer((req, res) => {
+        if (process.argv.includes('--protected')) res.setHeader('X-Lvtian-Upgrade-Drain', '1; pid=' + process.pid);
+        res.end('ok');
+    });
+    process.on('SIGUSR1', () => process.exit(42));
+    server.listen(0, '127.0.0.1', () => process.stdout.write(String(server.address().port) + '\\n'));
+`;
+
+async function switchSymlink(linkPath, target) {
+    const tmpLink = `${linkPath}.tmp.${process.pid}.${Date.now()}`;
+    await symlink(target, tmpLink);
+    await rename(tmpLink, linkPath);
+}
+
+test('current 软链接切换后可通过 LVTIAN_UPGRADE_SERVER_DIR 与 LVTIAN_UPGRADE_PREVIOUS_DIR 通知旧版本进程', { skip: process.platform !== 'linux' }, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-upgrade-symlink-'));
+    const v1Dir = path.join(root, 'releases', 'v1');
+    const v2Dir = path.join(root, 'releases', 'v2');
+    const currentLink = path.join(root, 'current');
+    await mkdir(path.join(v1Dir, 'dist'), { recursive: true });
+    await mkdir(path.join(v2Dir, 'dist'), { recursive: true });
+    await mkdir(path.join(v2Dir, 'scripts'), { recursive: true });
+    await writeFile(path.join(v1Dir, 'dist', 'index.js'), DUMMY_SERVER_SOURCE);
+    await writeFile(path.join(v2Dir, 'dist', 'index.js'), DUMMY_SERVER_SOURCE);
+    await copyFile(new URL('../scripts/upgrade-notify.mjs', import.meta.url), path.join(v2Dir, 'scripts', 'upgrade-notify.mjs'));
+    await symlink('releases/v1', currentLink);
+
+    try {
+        const child = spawn(process.execPath, ['dist/index.js', '--protected'], { cwd: currentLink, stdio: ['ignore', 'pipe', 'ignore'] });
+        const exited = once(child, 'exit');
+        try {
+            const [port] = await once(child.stdout, 'data');
+            await switchSymlink(currentLink, 'releases/v2');
+
+            await exec(process.execPath, [path.join(v2Dir, 'scripts', 'upgrade-notify.mjs')], {
+                cwd: root,
+                env: {
+                    ...process.env,
+                    LVTIAN_UPGRADE_PID: String(child.pid),
+                    LVTIAN_UPGRADE_PORT: String(port).trim(),
+                    LVTIAN_UPGRADE_SERVER_DIR: currentLink,
+                    LVTIAN_UPGRADE_PREVIOUS_DIR: v1Dir,
+                },
+                timeout: 8_000,
+            });
+            assert.deepEqual(await exited, [42, null]);
+        } finally {
+            if (child.exitCode === null && child.signalCode === null) child.kill();
+            await exited;
+        }
+    } finally {
+        assert.equal(await realpath(root), path.join(await realpath(os.tmpdir()), path.basename(root)));
+        await rm(root, { recursive: true });
+    }
+});
+
+test('目录不匹配时拒绝向非目标目录的进程发送升级信号', { skip: process.platform !== 'linux' }, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-upgrade-mismatch-'));
+    const v1Dir = path.join(root, 'releases', 'v1');
+    const v2Dir = path.join(root, 'releases', 'v2');
+    const v3Dir = path.join(root, 'releases', 'v3');
+    const currentLink = path.join(root, 'current');
+    await mkdir(path.join(v1Dir, 'dist'), { recursive: true });
+    await mkdir(path.join(v2Dir, 'dist'), { recursive: true });
+    await mkdir(path.join(v2Dir, 'scripts'), { recursive: true });
+    await mkdir(path.join(v3Dir, 'dist'), { recursive: true });
+    await writeFile(path.join(v1Dir, 'dist', 'index.js'), DUMMY_SERVER_SOURCE);
+    await copyFile(new URL('../scripts/upgrade-notify.mjs', import.meta.url), path.join(v2Dir, 'scripts', 'upgrade-notify.mjs'));
+    await symlink('releases/v1', currentLink);
+
+    try {
+        const child = spawn(process.execPath, ['dist/index.js', '--protected'], { cwd: currentLink, stdio: ['ignore', 'pipe', 'ignore'] });
+        const exited = once(child, 'exit');
+        try {
+            const [port] = await once(child.stdout, 'data');
+            await switchSymlink(currentLink, 'releases/v2');
+
+            const upgrade = exec(process.execPath, [path.join(v2Dir, 'scripts', 'upgrade-notify.mjs')], {
+                cwd: root,
+                env: {
+                    ...process.env,
+                    LVTIAN_UPGRADE_PID: String(child.pid),
+                    LVTIAN_UPGRADE_PORT: String(port).trim(),
+                    LVTIAN_UPGRADE_SERVER_DIR: currentLink,
+                    LVTIAN_UPGRADE_PREVIOUS_DIR: v3Dir,
+                },
+                timeout: 8_000,
+            });
+            await assert.rejects(upgrade, error => error.code === 1 && error.stderr.includes('无法确认运行中的服务端进程'));
+            assert.equal(child.exitCode, null);
+        } finally {
+            if (child.exitCode === null && child.signalCode === null) child.kill();
+            await exited;
         }
     } finally {
         assert.equal(await realpath(root), path.join(await realpath(os.tmpdir()), path.basename(root)));

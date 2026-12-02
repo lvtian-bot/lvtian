@@ -1,16 +1,19 @@
 [Unit]
 Description=Lvtian Personal Assistant Independent Server
 After=network.target
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User=%I
-WorkingDirectory=/home/%I/code/lvtian/server
-ExecStartPre=/usr/bin/env npm run build
-ExecStart=/usr/bin/node /home/%I/code/lvtian/server/dist/index.js
-Restart=always
-RestartSec=5
+WorkingDirectory=/home/%I/.local/opt/lvtian-server/current
 Environment=NODE_ENV=production
+EnvironmentFile=-/home/%I/.config/lvtian/env
+ExecStart=/usr/bin/node /home/%I/.local/opt/lvtian-server/current/dist/index.js
+Restart=always
+RestartSec=5s
+StandardOutput=journal
+StandardError=journal
 
 [Install]
 WantedBy=multi-user.target
