@@ -47,9 +47,9 @@ jobs:
           # 用 here-string 而非管道：GitHub Actions 的 bash 开了 pipefail，
           # grep -q 提前退出会导致 printf 收 SIGPIPE、整个管道返回 141，
           # 把"有原生变更"误判成没有。here-string 无此问题。
-          # assets/ 也视为原生变更：icon / splash / adaptiveIcon 在 prebuild
+          # modules/ 是本地原生模块。assets/ 也视为原生变更：icon / splash / adaptiveIcon 在 prebuild
           # 时写进原生工程，OTA 换不掉，改了必须重编 APK。
-          if grep -qE '^(package(-lock)?\.json|app\.config\.js|eas\.json|plugins/|patches/|assets/|android/|ios/)' <<< "$files"; then
+          if grep -qE '^(package(-lock)?\.json|app\.config\.js|eas\.json|plugins/|modules/|patches/|assets/|android/|ios/)' <<< "$files"; then
             echo "native_changed=true" >> "$GITHUB_OUTPUT"
           else
             echo "native_changed=false" >> "$GITHUB_OUTPUT"

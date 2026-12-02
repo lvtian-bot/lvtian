@@ -1,20 +1,34 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useAudioPlayer } from 'expo-audio';
 import { useTranslation } from 'react-i18next';
+
+import { PlaybackWaveform } from './PlaybackWaveform';
+import { RecordingClock } from './RecordingClock';
 import { fsService } from '../services/FileSystemService';
 import { theme } from '../utils/theme';
 import { formatRecordingTime } from '../utils/recordingTime';
 
-export function RecordingPlayback({ uri, enabled = true }: { uri: string; enabled?: boolean }) {
+type Props = {
+    uri: string;
+    enabled?: boolean;
+    layout?: 'inline' | 'screen';
+};
+
+export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Props) {
     const { t } = useTranslation();
     const player = useAudioPlayer(null, { updateInterval: 250 });
     const [status, setStatus] = useState(() => player.currentStatus);
     const [trackWidth, setTrackWidth] = useState(0);
     const [failed, setFailed] = useState(false);
+    const [sourceUri, setSourceUri] = useState<string>();
+    const [scrubTime, setScrubTime] = useState<number>();
     const canPlay = useRef(enabled);
-    const progress = status.duration > 0 ? Math.min(1, status.currentTime / status.duration) : 0;
+    const currentTime = scrubTime ?? status.currentTime;
+    const progress = status.duration > 0 ? Math.min(1, Math.max(0, currentTime / status.duration)) : 0;
+    const screen = layout === 'screen';
+    const canSeek = enabled && status.isLoaded && status.duration > 0;
 
     const reportFailure = useCallback((error: unknown) => {
         console.warn('[recording playback]', error);
@@ -23,13 +37,14 @@ export function RecordingPlayback({ uri, enabled = true }: { uri: string; enable
 
     const load = useCallback(() => {
         setFailed(false);
-        player.replace({ uri: fsService.getRecordingPlaybackUri(uri) });
+        const source = fsService.getRecordingPlaybackUri(uri);
+        player.replace({ uri: source });
+        setSourceUri(source);
         setStatus(player.currentStatus);
     }, [player, uri]);
 
     useEffect(() => {
-        // A short local M4A can become ready before a player created with a source
-        // has a JS listener. Subscribe before handing the file to the player.
+        // Register before replace, which can finish preparing a local M4A very quickly.
         const subscription = player.addListener('playbackStatusUpdate', update => {
             setStatus(update);
             if (update.error) reportFailure(update.error);
@@ -65,45 +80,126 @@ export function RecordingPlayback({ uri, enabled = true }: { uri: string; enable
         }
     };
 
+    const seek = (target: number) => {
+        if (canSeek) player.seekTo(Math.max(0, Math.min(status.duration, target))).catch(reportFailure);
+    };
+
+    const getScrubTime = (event: GestureResponderEvent) =>
+        Math.min(1, Math.max(0, event.nativeEvent.locationX / trackWidth)) * status.duration;
+
+    const previewScrub = (event: GestureResponderEvent) => setScrubTime(getScrubTime(event));
+    const endScrub = (event: GestureResponderEvent) => {
+        seek(getScrubTime(event));
+        setScrubTime(undefined);
+    };
+
+    const playButton = (
+        <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t(status.playing ? 'recordings.pausePlayback' : 'recordings.play')}
+            accessibilityState={{ disabled: !enabled }}
+            disabled={!enabled}
+            onPress={togglePlayback}
+            style={({ pressed }) => [styles.play, screen && styles.playMain, pressed && styles.pressed]}
+        >
+            <Icon
+                name={status.playing ? 'pause' : 'play-arrow'}
+                size={screen ? 46 : 26}
+                color={screen ? theme.colors.white : theme.colors.text}
+            />
+        </Pressable>
+    );
+
+    const trackProps = {
+        accessibilityRole: 'adjustable' as const,
+        accessibilityLabel: t('recordings.playbackPosition'),
+        accessibilityValue: {
+            min: 0, max: Math.round(status.duration), now: Math.round(currentTime),
+        },
+        accessibilityActions: [{ name: 'increment' }, { name: 'decrement' }],
+        onAccessibilityAction: ({ nativeEvent }: { nativeEvent: { actionName: string } }) => {
+            seek(currentTime + (nativeEvent.actionName === 'increment' ? 10 : -10));
+        },
+    };
+
+    const track = (
+        <View pointerEvents="none" style={[styles.trackHolder, screen && styles.trackHolderMain]}>
+            <View style={[styles.track, screen && styles.trackMain]}>
+                <View style={[styles.fill, { width: `${progress * 100}%` }]} />
+            </View>
+            {screen && <View style={[styles.thumb, { left: `${progress * 100}%` }]} />}
+        </View>
+    );
+
+    const skip = (seconds: -10 | 10) => (
+        <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={t(seconds < 0 ? 'recordings.backTen' : 'recordings.forwardTen')}
+            accessibilityState={{ disabled: !canSeek }}
+            disabled={!canSeek}
+            onPress={() => seek(status.currentTime + seconds)}
+            style={({ pressed }) => [styles.skip, pressed && styles.pressed, !canSeek && styles.disabled]}
+        >
+            <Icon name={seconds < 0 ? 'replay-10' : 'forward-10'} size={26} color={theme.colors.text} />
+        </Pressable>
+    );
+
+    if (screen) {
+        return (
+            <View style={styles.screen}>
+                <RecordingClock
+                    milliseconds={currentTime * 1000}
+                    status={t(status.playing ? 'recordings.playbackActive' : 'recordings.playbackReady')}
+                />
+                <View style={styles.waveformSpace}>
+                    <PlaybackWaveform uri={enabled ? sourceUri : undefined} duration={status.duration} progress={progress} />
+                </View>
+                {failed && <Text accessibilityRole="alert" style={styles.error}>{t('recordings.playbackFailed')}</Text>}
+                <View style={styles.controls}>
+                    <View
+                        {...trackProps}
+                        accessible
+                        accessibilityState={{ disabled: !canSeek }}
+                        onLayout={event => setTrackWidth(event.nativeEvent.layout.width)}
+                        onStartShouldSetResponder={() => canSeek && trackWidth > 0}
+                        onResponderGrant={previewScrub}
+                        onResponderMove={previewScrub}
+                        onResponderRelease={endScrub}
+                        onResponderTerminate={() => setScrubTime(undefined)}
+                        style={styles.trackTouchMain}
+                    >
+                        {track}
+                    </View>
+                    <View style={styles.times}>
+                        <Text style={styles.timeMain}>00:00:00</Text>
+                        <Text style={styles.timeMain}>{formatRecordingTime(status.duration * 1000, true)}</Text>
+                    </View>
+                    <View style={styles.transport}>
+                        {skip(-10)}
+                        {playButton}
+                        {skip(10)}
+                    </View>
+                </View>
+            </View>
+        );
+    }
+
     return (
         <View>
             <View style={styles.row}>
-                <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t(status.playing ? 'recordings.pausePlayback' : 'recordings.play')}
-                    disabled={!enabled}
-                    onPress={() => togglePlayback()}
-                    style={styles.play}
-                >
-                    <Icon name={status.playing ? 'pause' : 'play-arrow'} size={26} color={theme.colors.text} />
-                </Pressable>
+                {playButton}
                 <View style={styles.position}>
                     <Pressable
-                        accessibilityRole="adjustable"
-                        accessibilityLabel={t('recordings.playbackPosition')}
-                        accessibilityValue={{ min: 0, max: Math.round(status.duration), now: Math.round(status.currentTime) }}
-                        accessibilityActions={[{ name: 'increment' }, { name: 'decrement' }]}
-                        onAccessibilityAction={event => {
-                            if (!enabled || !status.isLoaded) return;
-                            const step = event.nativeEvent.actionName === 'increment' ? 10 : -10;
-                            player.seekTo(Math.max(0, Math.min(status.duration, status.currentTime + step))).catch(reportFailure);
-                        }}
+                        {...trackProps}
                         onLayout={event => setTrackWidth(event.nativeEvent.layout.width)}
-                        onPress={event => {
-                            if (trackWidth > 0 && status.isLoaded) {
-                                const target = Math.min(1, Math.max(0, event.nativeEvent.locationX / trackWidth));
-                                player.seekTo(status.duration * target).catch(reportFailure);
-                            }
-                        }}
-                        disabled={!enabled || !status.isLoaded}
+                        onPress={event => { if (trackWidth > 0) seek(getScrubTime(event)); }}
+                        disabled={!canSeek}
                         style={styles.trackTouch}
                     >
-                        <View pointerEvents="none" style={styles.track}>
-                            <View style={[styles.fill, { width: `${progress * 100}%` }]} />
-                        </View>
+                        {track}
                     </Pressable>
                     <View style={styles.times}>
-                        <Text style={styles.time}>{formatRecordingTime(status.currentTime * 1000)}</Text>
+                        <Text style={styles.time}>{formatRecordingTime(currentTime * 1000)}</Text>
                         <Text style={styles.time}>{formatRecordingTime(status.duration * 1000)}</Text>
                     </View>
                 </View>
@@ -114,16 +210,36 @@ export function RecordingPlayback({ uri, enabled = true }: { uri: string; enable
 }
 
 const styles = StyleSheet.create({
+    screen: { flexGrow: 1 },
+    waveformSpace: { flexGrow: 1, justifyContent: 'flex-end', paddingTop: 20, paddingBottom: 16 },
+    controls: { marginHorizontal: 16, marginTop: 8, paddingHorizontal: 20, paddingBottom: 14, borderRadius: 24, backgroundColor: theme.colors.surface },
     row: { flexDirection: 'row', alignItems: 'center', gap: 14 },
     play: {
         width: 48, height: 48, borderRadius: 24, backgroundColor: theme.colors.inputBg,
         alignItems: 'center', justifyContent: 'center',
     },
+    playMain: { width: 88, height: 88, borderRadius: 44, backgroundColor: theme.colors.primaryDark },
+    pressed: { opacity: 0.72 },
+    disabled: { opacity: 0.5 },
     position: { flex: 1 },
-    trackTouch: { justifyContent: 'center', minHeight: 28 },
+    trackTouch: { justifyContent: 'center', minHeight: 32 },
+    trackTouchMain: { justifyContent: 'center', minHeight: 44 },
+    trackHolder: { justifyContent: 'center' },
+    trackHolderMain: { minHeight: 18 },
     track: { height: 4, borderRadius: 2, backgroundColor: theme.colors.border, overflow: 'hidden' },
+    trackMain: { height: 6, borderRadius: 3, backgroundColor: theme.colors.border },
+    thumb: {
+        position: 'absolute', marginLeft: -7, width: 14, height: 14, borderRadius: 7,
+        backgroundColor: theme.colors.primaryDark,
+    },
     fill: { height: '100%', backgroundColor: theme.colors.primaryDark },
     times: { flexDirection: 'row', justifyContent: 'space-between' },
     time: { color: theme.colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
-    error: { color: theme.colors.dangerText, marginTop: theme.spacing.xs },
+    timeMain: { color: theme.colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] },
+    transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 22, paddingTop: 12 },
+    skip: {
+        width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center',
+        backgroundColor: theme.colors.inputBg,
+    },
+    error: { color: theme.colors.dangerText, textAlign: 'center', marginHorizontal: 16, marginVertical: theme.spacing.xs },
 });
