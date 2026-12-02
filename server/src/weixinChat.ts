@@ -38,10 +38,12 @@ function textParts(text: string): string[] {
 export class WeixinChat {
     private readonly db: DatabaseSync;
     private readonly lifetime = new AbortController();
-    private readonly pending = new Map<string, AssistantMessage>();
+    private readonly pending = new Map<string, { message: AssistantMessage; persist: (id: string) => void }>();
     private poll?: Promise<void>;
     private sending?: Promise<void>;
-    private readonly typingTickets = new Map<string, { ticket: string; timer: NodeJS.Timeout }>();
+    private typingVersion = 0;
+    private typingWanted = false;
+    private activeTyping?: { ticket: string; timer: NodeJS.Timeout };
 
     constructor(dir: string, private readonly binding: WeixinBinding, private readonly api = new WeixinIlink()) {
         const filename = path.join(dir, `state-${binding.id}.sqlite`);
@@ -78,54 +80,95 @@ export class WeixinChat {
         return this.receipt(id) !== undefined;
     }
 
+    private latestContext(replyTo?: string): string | undefined {
+        const row = this.db.prepare('SELECT token FROM context WHERE id = 1').get() as { token: string } | undefined;
+        if (row?.token) return row.token;
+        return replyTo ? (this.receipt(replyTo)?.context ?? undefined) : undefined;
+    }
+
     /** 所有完成的消息共用一条路：用最近一次入站上下文尝试发送，失败即丢弃。 */
     queueDelivery(message: AssistantMessage, persist: (id: string) => void): void {
         if (this.lifetime.signal.aborted || message.role !== 'assistant' || message.status !== 'done'
-            || !message.content.trim() || this.pending.has(message.id)) return;
-        const row = this.db.prepare('SELECT token FROM context WHERE id = 1').get() as { token: string } | undefined;
-        if (!row?.token) return;
-        this.pending.set(message.id, { ...message });
-        void this.send(message, row.token, persist);
+            || !message.content.trim() || this.pending.has(message.id)
+            || !this.latestContext(message.replyTo)) return;
+        this.pending.set(message.id, { message: { ...message }, persist });
+        this.startDelivery();
     }
 
-    private async send(message: AssistantMessage, context: string, persist: (id: string) => void): Promise<void> {
-        try {
-            const parts = textParts(message.content);
-            for (let index = 0; index < parts.length; index++) {
-                const clientId = 'lvtian-' + createHash('sha256').update(`${message.id}:${index}`).digest('hex').slice(0, 24);
-                await this.api.sendText(this.binding, context, clientId, parts[index], this.lifetime.signal);
+    private startDelivery(): void {
+        if (this.sending || this.lifetime.signal.aborted || !this.pending.size) return;
+        this.sending = this.drainDeliveries().finally(() => {
+            this.sending = undefined;
+            this.startDelivery();
+        });
+    }
+
+    private async drainDeliveries(): Promise<void> {
+        const { signal } = this.lifetime;
+        while (this.pending.size && !signal.aborted) {
+            const next = this.pending.entries().next();
+            if (next.done) break;
+            const [id, { message, persist }] = next.value;
+            try {
+                const context = this.latestContext(message.replyTo);
+                if (!context) continue;
+                try {
+                    persist(id);
+                } catch {
+                    continue;
+                }
+                const parts = textParts(message.content);
+                try {
+                    for (let index = 0; index < parts.length; index++) {
+                        signal.throwIfAborted();
+                        const clientId = 'lvtian-' + createHash('sha256').update(`${message.id}:${index}`).digest('hex').slice(0, 24);
+                        await this.api.sendText(this.binding, context, clientId, parts[index], signal);
+                    }
+                } catch {
+                    if (signal.aborted) return;
+                    // 微信窗口很短；发送失败直接丢弃，App 保留完整正文。
+                }
+                if (message.replyTo) {
+                    this.db.prepare('UPDATE receipts SET context = NULL WHERE id = ?').run(message.replyTo);
+                }
+            } finally {
+                this.pending.delete(id);
+                if (!signal.aborted) await this.cancelTyping();
             }
-            if (message.replyTo) {
-                this.db.prepare('UPDATE receipts SET context = NULL WHERE id = ?').run(message.replyTo);
-            }
-            persist(message.id);
-        } catch {
-            // 微信窗口很短；发送失败直接丢弃，App 保留完整正文。
-        } finally {
-            this.pending.delete(message.id);
-            void this.stopTyping(context);
         }
     }
 
     private async startTyping(context: string): Promise<void> {
+        const version = ++this.typingVersion;
+        this.typingWanted = true;
         try {
             const config = await this.api.getConfig(this.binding, context, this.lifetime.signal) as { typing_ticket?: unknown };
+            if (this.lifetime.signal.aborted || !this.typingWanted || version !== this.typingVersion) return;
             if (typeof config?.typing_ticket !== 'string' || !config.typing_ticket) return;
-            const timer = setTimeout(() => void this.stopTyping(context), 120_000);
+            if (this.activeTyping) clearTimeout(this.activeTyping.timer);
+            const timer = setTimeout(() => void this.cancelTyping(), 120_000);
             timer.unref?.();
-            this.typingTickets.set(context, { ticket: config.typing_ticket, timer });
+            this.activeTyping = { ticket: config.typing_ticket, timer };
             await this.api.sendTyping(this.binding, config.typing_ticket, true, this.lifetime.signal);
+            if (!this.typingWanted && !this.lifetime.signal.aborted) {
+                try {
+                    await this.api.sendTyping(this.binding, config.typing_ticket, false, this.lifetime.signal);
+                } catch { /* ignore */ }
+            }
         } catch {
             // 输入状态只是提醒，失败不影响消息。
         }
     }
 
-    private async stopTyping(context: string): Promise<void> {
-        const entry = this.typingTickets.get(context);
-        if (!entry) return;
-        clearTimeout(entry.timer);
-        this.typingTickets.delete(context);
-        try { await this.api.sendTyping(this.binding, entry.ticket, false, this.lifetime.signal); } catch { /* ignore */ }
+    async cancelTyping(): Promise<void> {
+        this.typingWanted = false;
+        this.typingVersion += 1;
+        const active = this.activeTyping;
+        this.activeTyping = undefined;
+        if (!active) return;
+        clearTimeout(active.timer);
+        if (this.lifetime.signal.aborted) return;
+        try { await this.api.sendTyping(this.binding, active.ticket, false, this.lifetime.signal); } catch { /* ignore */ }
     }
 
     start(accept: (id: string, text: string) => boolean, messages: AssistantMessage[], persist: (id: string) => void): void {
@@ -163,12 +206,12 @@ export class WeixinChat {
                     const text = lines.join('\n');
                     if (!key || lines.length !== item_list.length || !text.trim()) continue;
                     const id = 'wx-' + createHash('sha256').update(JSON.stringify([this.binding.id, key])).digest('hex');
-                    this.db.prepare('INSERT OR IGNORE INTO receipts (id, context) VALUES (?, ?)').run(id, context_token);
-                    this.db.prepare('INSERT OR REPLACE INTO context (id, token, updated_at) VALUES (1, ?, ?)')
-                        .run(context_token, Date.now());
                     if (this.receipt(id)?.accepted) continue;
+                    this.db.prepare('INSERT OR IGNORE INTO receipts (id, context) VALUES (?, ?)').run(id, context_token);
                     if (!accept(id, text)) throw new Error('WeChat chat receipt deferred');
                     this.db.prepare('UPDATE receipts SET accepted = 1 WHERE id = ?').run(id);
+                    this.db.prepare('INSERT OR REPLACE INTO context (id, token, updated_at) VALUES (1, ?, ?)')
+                        .run(context_token, Date.now());
                     void this.startTyping(context_token);
                 }
                 if (typeof update.get_updates_buf === 'string' && update.get_updates_buf && update.get_updates_buf !== cursor) {
@@ -192,6 +235,12 @@ export class WeixinChat {
 
     async stop(): Promise<void> {
         this.lifetime.abort();
+        this.typingWanted = false;
+        this.typingVersion += 1;
+        if (this.activeTyping) {
+            clearTimeout(this.activeTyping.timer);
+            this.activeTyping = undefined;
+        }
         try { await Promise.all([this.poll, this.sending]); }
         finally { this.db.close(); }
     }

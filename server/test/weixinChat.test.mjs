@@ -76,7 +76,6 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     const cursors = [];
     const attempts = [];
     const pushed = [];
-    let failPart = false;
     const typing = [];
     let phase = 1;
     const upstream = http.createServer(async (req, res) => {
@@ -109,10 +108,8 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
         assert.equal(msg.item_list[0].type, 1);
         const text = msg.item_list[0].text_item.text;
         assert.ok(Buffer.byteLength(text) <= 2000);
-        const failed = failPart && msg.context_token === later.context_token
-            && attempts.some(a => a.context === later.context_token);
-        attempts.push({ context: msg.context_token, clientId: msg.client_id, text, failed });
-        res.end(JSON.stringify(failed ? { errcode: 500 } : { ret: 0 }));
+        attempts.push({ context: msg.context_token, clientId: msg.client_id, text });
+        res.end(JSON.stringify({ ret: 0 }));
     });
     upstream.listen(0, '127.0.0.1');
     await once(upstream, 'listening');
@@ -248,4 +245,228 @@ test('the binding command prints the terminal language before trying to contact 
         assert.ok(result.stderr.includes(expected));
         assert.ok(result.stderr.includes('npm run weixin:bind'));
     }
+});
+
+function deferred() {
+    let resolve;
+    const promise = new Promise(r => { resolve = r; });
+    return { promise, resolve };
+}
+
+function waitAbort(signal) {
+    return new Promise((_, reject) => {
+        if (signal.aborted) return reject(signal.reason);
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+    });
+}
+
+test('serializes concurrent WeChat deliveries without interleaving chunks', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-serial-'));
+    let pollCount = 0;
+    const gate = deferred();
+    const events = [];
+    const api = {
+        getUpdates: async (_binding, _cursor, _timeout, signal) => {
+            pollCount += 1;
+            if (pollCount === 1) return { ret: 0, get_updates_buf: 'c1', msgs: [inbound(1, 'hello')] };
+            return waitAbort(signal);
+        },
+        getConfig: async () => ({ ret: 0, typing_ticket: 'ticket-1' }),
+        sendTyping: async () => ({ ret: 0 }),
+        sendText: async (_binding, _context, _clientId, text) => {
+            const label = text[0];
+            events.push(`start:${label}`);
+            if (events.length === 1) await gate.promise;
+            events.push(`end:${label}`);
+            return { ret: 0 };
+        },
+    };
+    const chat = new WeixinChat(dir, binding, api);
+    t.after(async () => { await chat.stop(); await fs.rm(dir, { recursive: true, force: true }); });
+    chat.start(() => true, [], () => {});
+    await waitFor(() => pollCount >= 2);
+
+    chat.queueDelivery({ id: 'r1', role: 'assistant', content: 'A'.repeat(2500), status: 'done', timestamp: 1, seq: 1 }, () => {});
+    chat.queueDelivery({ id: 'r2', role: 'assistant', content: 'B'.repeat(2500), status: 'done', timestamp: 2, seq: 2 }, () => {});
+    await waitFor(() => events.length === 1);
+    await delay(30);
+    assert.deepEqual(events, ['start:A']);
+    gate.resolve();
+    await waitFor(() => events.length === 8);
+    assert.deepEqual(events, [
+        'start:A', 'end:A', 'start:A', 'end:A',
+        'start:B', 'end:B', 'start:B', 'end:B',
+    ]);
+});
+
+test('persists reply before sending to WeChat and skips sending on persist failure', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-persist-'));
+    let pollCount = 0;
+    const events = [];
+    const api = {
+        getUpdates: async (_binding, _cursor, _timeout, signal) => {
+            pollCount += 1;
+            if (pollCount === 1) return { ret: 0, get_updates_buf: 'c1', msgs: [inbound(2, 'hi')] };
+            return waitAbort(signal);
+        },
+        getConfig: async () => ({ ret: 0, typing_ticket: 'ticket-2' }),
+        sendTyping: async (_binding, _ticket, typing) => { events.push(`typing:${typing}`); return { ret: 0 }; },
+        sendText: async (_binding, _context, _clientId, text) => { events.push(`send:${text}`); return { ret: 0 }; },
+    };
+    const chat = new WeixinChat(dir, binding, api);
+    t.after(async () => { await chat.stop(); await fs.rm(dir, { recursive: true, force: true }); });
+    chat.start(() => true, [], () => {});
+    await waitFor(() => pollCount >= 2);
+
+    chat.queueDelivery(
+        { id: 'fail-persist', role: 'assistant', content: 'blocked', status: 'done', timestamp: 1, seq: 1 },
+        () => { events.push('persist:fail'); throw new Error('disk full'); },
+    );
+    await waitFor(() => events.includes('persist:fail'));
+    await delay(30);
+    assert.ok(!events.includes('send:blocked'));
+
+    chat.queueDelivery(
+        { id: 'ok-persist', role: 'assistant', content: 'delivered', status: 'done', timestamp: 2, seq: 2 },
+        id => { events.push(`persist:${id}`); },
+    );
+    await waitFor(() => events.includes('send:delivered'));
+    assert.ok(events.indexOf('persist:ok-persist') < events.indexOf('send:delivered'));
+});
+
+test('updates delivery context only after accept succeeds and ignores replayed accepted receipts', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-ctx-'));
+    let pollCount = 0;
+    const sentContexts = [];
+    const batches = [
+        { get_updates_buf: 'c1', msgs: [inbound(10, 'accepted-msg')] },
+        { get_updates_buf: 'c2', msgs: [inbound(11, 'rejected-msg')] },
+        { get_updates_buf: 'c3', msgs: [{ ...inbound(10, 'accepted-msg'), context_token: 'stale-replayed-context' }] },
+    ];
+    const api = {
+        getUpdates: async (_binding, _cursor, _timeout, signal) => {
+            const index = pollCount++;
+            if (index < batches.length) return { ret: 0, ...batches[index] };
+            return waitAbort(signal);
+        },
+        getConfig: async () => ({ ret: 0, typing_ticket: 'ticket-ctx' }),
+        sendTyping: async () => ({ ret: 0 }),
+        sendText: async (_binding, context) => { sentContexts.push(context); return { ret: 0 }; },
+    };
+    const chat = new WeixinChat(dir, binding, api);
+    t.after(async () => { await chat.stop(); await fs.rm(dir, { recursive: true, force: true }); });
+    chat.start((_id, text) => text !== 'rejected-msg', [], () => {});
+    await waitFor(() => pollCount >= 4);
+
+    chat.queueDelivery({ id: 'reply-ctx', role: 'assistant', content: 'reply', status: 'done', timestamp: 1, seq: 1 }, () => {});
+    await waitFor(() => sentContexts.length === 1);
+    assert.deepEqual(sentContexts, ['mock-context-10']);
+});
+
+test('cancels typing on terminal paths and avoids stale typing when getConfig or sendTyping races', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-typing-'));
+    let pollCount = 0;
+    let configCalls = 0;
+    let configGate;
+    let startTypingGate;
+    const typingCalls = [];
+    const batches = [
+        { get_updates_buf: 'c1', msgs: [inbound(20, 'turn-1')] },
+        { get_updates_buf: 'c2', msgs: [inbound(21, 'turn-2')] },
+        { get_updates_buf: 'c3', msgs: [inbound(22, 'turn-3')] },
+    ];
+    const nextBatch = deferred();
+    const releaseBatch2 = deferred();
+    const api = {
+        getUpdates: async (_binding, _cursor, _timeout, signal) => {
+            const index = pollCount++;
+            if (index === 0) return { ret: 0, ...batches[0] };
+            if (index === 1) { await nextBatch.promise; return { ret: 0, ...batches[1] }; }
+            if (index === 2) { await releaseBatch2.promise; return { ret: 0, ...batches[2] }; }
+            return waitAbort(signal);
+        },
+        getConfig: async () => {
+            configCalls += 1;
+            if (configGate) await configGate.promise;
+            return { ret: 0, typing_ticket: `ticket-${pollCount}` };
+        },
+        sendTyping: async (_binding, ticket, typing) => {
+            typingCalls.push([ticket, typing]);
+            if (typing && startTypingGate) await startTypingGate.promise;
+            return { ret: 0 };
+        },
+        sendText: async () => ({ ret: 0 }),
+    };
+    const chat = new WeixinChat(dir, binding, api);
+    t.after(async () => { await chat.stop(); await fs.rm(dir, { recursive: true, force: true }); });
+    chat.start(() => true, [], () => {});
+
+    // 1) Normal startTyping(true) then terminal cancelTyping() -> sends status 2.
+    await waitFor(() => typingCalls.some(([, typing]) => typing === true));
+    await chat.cancelTyping();
+    assert.deepEqual(typingCalls, [['ticket-1', true], ['ticket-1', false]]);
+
+    // 2) cancelTyping() while getConfig() is pending prevents sending status 1 after getConfig resolves.
+    typingCalls.length = 0;
+    configGate = deferred();
+    nextBatch.resolve();
+    await waitFor(() => configCalls === 2);
+    await chat.cancelTyping();
+    configGate.resolve();
+    await delay(30);
+    assert.deepEqual(typingCalls, []);
+
+    // 3) cancelTyping() while sendTyping(true) is in flight triggers trailing status 2 after sendTyping(true) resolves.
+    configGate = undefined;
+    startTypingGate = deferred();
+    releaseBatch2.resolve();
+    await waitFor(() => typingCalls.some(([, typing]) => typing === true));
+    await chat.cancelTyping();
+    startTypingGate.resolve();
+    await waitFor(() => typingCalls.filter(([, typing]) => typing === false).length === 2);
+});
+
+test('does not replay WeChat reply after one-shot non-abort delivery failure', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-oneshot-'));
+    let acceptedId;
+    let pollCount = 0;
+    let sendAttempts = 0;
+    const api = {
+        getUpdates: async (_binding, _cursor, _timeout, signal) => {
+            pollCount += 1;
+            if (pollCount === 1) return { ret: 0, get_updates_buf: 'c1', msgs: [inbound(30, 'ask')] };
+            return waitAbort(signal);
+        },
+        getConfig: async () => ({ ret: 0, typing_ticket: 'ticket-30' }),
+        sendTyping: async () => ({ ret: 0 }),
+        sendText: async () => { sendAttempts += 1; throw new Error('expired window'); },
+    };
+    let chat = new WeixinChat(dir, binding, api);
+    t.after(async () => { await chat?.stop(); await fs.rm(dir, { recursive: true, force: true }); });
+    chat.start(id => { acceptedId = id; return true; }, [], () => {});
+    await waitFor(() => pollCount >= 2 && acceptedId);
+
+    const reply = {
+        id: 'asst-one-shot', role: 'assistant', channel: 'weixin', replyTo: acceptedId,
+        content: 'one-shot reply', status: 'done', timestamp: 1, seq: 1,
+    };
+    chat.queueDelivery(reply, () => {});
+    await waitFor(() => sendAttempts === 1);
+    await delay(30);
+    await chat.stop();
+    chat = undefined;
+
+    let secondPoll = 0;
+    const api2 = {
+        ...api,
+        getUpdates: async (_binding, _cursor, _timeout, signal) => {
+            secondPoll += 1;
+            return waitAbort(signal);
+        },
+    };
+    chat = new WeixinChat(dir, binding, api2);
+    chat.start(() => true, [reply], () => {});
+    await waitFor(() => secondPoll >= 1);
+    await delay(30);
+    assert.equal(sendAttempts, 1);
 });

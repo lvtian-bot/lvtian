@@ -964,6 +964,9 @@ export class LvtianServer {
                         sessionId,
                         messageId: msg.messageId,
                     });
+                    if (sessionId === 'main' && target.channel === 'weixin' && !this.acpEngine.isRunning(sessionId)) {
+                        void this.weixin?.cancelTyping();
+                    }
                 } else {
                     this.send(ws, {
                         type: 'cancel_failed',
@@ -983,6 +986,7 @@ export class LvtianServer {
                 }
                 const sessionId = rawSessionId;
                 const stopped = this.acpEngine.stop(sessionId);
+                if (sessionId === 'main') void this.weixin?.cancelTyping();
                 // 手动终止时，将该会话中处于排队中的消息一并终止，避免前序已停后排队任务意外冒头
                 const session = this.sessionManager.getOrCreateSession(sessionId);
                 for (const m of session.messages) {
@@ -1125,6 +1129,7 @@ export class LvtianServer {
         try {
             this.weixin?.queueDelivery(message, id => this.sessionManager.persistDurableMessage('main', id));
         } catch {
+            void this.weixin?.cancelTyping();
             console.warn('[WeChat] Could not queue reply; reply retained in App');
         }
     }
@@ -1151,6 +1156,7 @@ export class LvtianServer {
         } catch (err) {
             const errStr = err instanceof Error ? err.message : String(err);
             console.error(`[Server] 添加助理消息失败:`, err);
+            if (sessionId === 'main') void this.weixin?.cancelTyping();
             const seq = this.sessionManager.setTaskState(sessionId, 'error');
             this.broadcastSession(sessionId, {
                 type: 'task_status',
@@ -1281,6 +1287,7 @@ export class LvtianServer {
                         state: 'stopped',
                         error: payload?.code,
                     });
+                    if (sessionId === 'main') void this.weixin?.cancelTyping();
                     this.scheduleProcessQueue(sessionId);
                     return;
                 }
@@ -1317,6 +1324,9 @@ export class LvtianServer {
                 });
 
                 this.pushCompletedChatReply(sessionId, message);
+                if (sessionId === 'main' && (status !== 'done' || !message?.content.trim())) {
+                    void this.weixin?.cancelTyping();
+                }
                 // 本轮结束，检查会话排队队列并推进下一项
                 this.scheduleProcessQueue(sessionId);
                 if (message?.status === 'done' && titleInput) {
@@ -1332,6 +1342,7 @@ export class LvtianServer {
     ).catch((err: unknown) => {
             const errorMsg = err instanceof Error ? err.message : String(err);
             console.error(`[Server] 执行任务发生未捕获异常:`, err);
+            if (sessionId === 'main') void this.weixin?.cancelTyping();
             this.sessionManager.updateMessage(sessionId, assistantMessageId, (m) => {
                 m.status = 'error';
                 m.errorMessage = errorMsg;
