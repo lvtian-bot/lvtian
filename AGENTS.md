@@ -282,7 +282,7 @@ lvtian/
 | **编辑器构建** | `npm run build:editor` | 修改 `src/editor-web/` 后必须执行（Vite 打包 + HTML 注入） |
 | **预览构建** | `npm run build:preview` | 修改 `src/preview-web/` 后必须执行（Vite 打包 + HTML 注入） |
 | **Web 资源全量构建** | `npm run build:web` | 依次执行编辑器与预览两个构建 |
-| **OTA 热更新（生产通道）** | `npm run update:prod` | build:web 后执行 `eas update --channel production` |
+| **OTA 热更新（生产通道）** | `npm run update:prod` | 核对当前原生配置已随同版本正式 Android APK 发布，再构建 Web 资源并推送 Android 更新 |
 | **OTA 热更新（预览通道）** | `npm run update:preview` | build:web 后执行 `eas update --channel preview` |
 | **类型检查** | `npx tsc --noEmit` | 静态类型检查，修改代码后推荐运行 |
 | **代码检查** | `npx eslint .` | 代码风格检查 |

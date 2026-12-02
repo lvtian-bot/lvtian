@@ -193,8 +193,6 @@ module.exports = {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
             versionCode: 27,
-            // New Android APKs use the app version as their OTA runtime.
-            runtimeVersion: pkg.version,
             enableProGuardInReleaseBuilds: true,
             adaptiveIcon: {
                 foregroundImage: "./assets/adaptive-icon.png",
