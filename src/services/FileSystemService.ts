@@ -1,5 +1,6 @@
-import { NativeModules, Platform } from 'react-native';
+import { Platform } from 'react-native';
 import { Paths, File, Directory, FileMode } from 'expo-file-system';
+import { sharedRecordingStorage, type PendingRecording } from './sharedRecordingStorage';
 
 export type UserStorageErrorCode = 'DOWNLOADS_FOLDER_RESTRICTED' | 'WRITE_FAILED';
 
@@ -39,27 +40,9 @@ export interface LocalRecording {
     uri: string;
 }
 
-interface PendingRecording {
-    id: string;
-    title: string;
-    sourceUri: string;
-}
-
-interface SharedRecordingStorage {
-    pendingRecording(): Promise<PendingRecording | null>;
-    save(id: string, sourceUri: string, title: string): Promise<LocalRecording | null>;
-    list(): Promise<LocalRecording[]>;
-    get(id: string): Promise<LocalRecording | null>;
-    rename(id: string, title: string): Promise<void>;
-    delete(id: string): Promise<void>;
-}
-
-function sharedRecordingStorage(): SharedRecordingStorage | undefined {
+function androidRecordingStorage() {
     // Android 7–9 require a broad storage permission for public audio writes.
-    if (Platform.OS !== 'android' || Number(Platform.Version) < 29) return;
-    const storage = NativeModules.LvtianRecordingStorage as SharedRecordingStorage | undefined;
-    if (!storage) throw new Error('Shared recording storage is unavailable in this Android build');
-    return storage;
+    if (Platform.OS === 'android' && Number(Platform.Version) >= 29) return sharedRecordingStorage;
 }
 
 const recordingIdPattern = /^(\d{13})-[0-9a-f]{16}$/;
@@ -492,16 +475,16 @@ class FileSystemService {
             const recording = readRecording(directory);
             return recording ? [recording] : [];
         }) : [];
-        const sharedRecordings = await sharedRecordingStorage()?.list() ?? [];
+        const sharedRecordings = await androidRecordingStorage()?.list() ?? [];
         return [...sharedRecordings, ...privateRecordings].sort((a, b) => b.startedAt - a.startedAt);
     }
 
     async getRecording(id: string): Promise<LocalRecording | undefined> {
-        return readRecording(recordingDirectory(id)) ?? await sharedRecordingStorage()?.get(id) ?? undefined;
+        return readRecording(recordingDirectory(id)) ?? await androidRecordingStorage()?.get(id) ?? undefined;
     }
 
     async getPendingRecording(): Promise<PendingRecording | null> {
-        return await sharedRecordingStorage()?.pendingRecording() ?? null;
+        return await androidRecordingStorage()?.pendingRecording() ?? null;
     }
 
     getRecordingPlaybackUri(uri: string): string {
@@ -512,7 +495,7 @@ class FileSystemService {
     }
 
     async saveRecording(id: string, sourceUri: string, title: string): Promise<LocalRecording | null> {
-        const sharedStorage = sharedRecordingStorage();
+        const sharedStorage = androidRecordingStorage();
         if (sharedStorage) return sharedStorage.save(id, sourceUri, title);
 
         const directory = recordingDirectory(id);
@@ -530,7 +513,7 @@ class FileSystemService {
         if (!isValidRecordingTitle(title)) throw new Error('Invalid recording title');
         if (recording.title === title) return;
         if (recording.uri.startsWith('content://')) {
-            const storage = sharedRecordingStorage();
+            const storage = androidRecordingStorage();
             if (!storage) throw new Error('Shared recording storage is unavailable');
             await storage.rename(recording.id, title);
             return;
@@ -540,7 +523,7 @@ class FileSystemService {
 
     async deleteRecording(recording: LocalRecording): Promise<void> {
         if (recording.uri.startsWith('content://')) {
-            const storage = sharedRecordingStorage();
+            const storage = androidRecordingStorage();
             if (!storage) throw new Error('Shared recording storage is unavailable');
             await storage.delete(recording.id);
             return;

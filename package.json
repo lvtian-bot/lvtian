@@ -12,7 +12,7 @@
     "build:editor": "node scripts/build-editor.js",
     "build:preview": "node scripts/build-preview.js",
     "build:web": "npm run build:editor && npm run build:preview",
-    "update:prod": "npm run build:web && eas update --channel production",
+    "update:prod": "node .github/scripts/check-android-ota.mjs && npm run build:web && eas update --channel production --platform android",
     "update:preview": "npm run build:web && eas update --channel preview",
     "postinstall": "patch-package --error-on-fail"
   },
@@ -21,6 +21,12 @@
       "android": {
         "buildFromSource": [
           "expo-audio"
+        ]
+      },
+      "ios": {
+        "exclude": [
+          "react-native-fs2",
+          "react-native-nitro-modules"
         ]
       }
     },
@@ -67,10 +73,12 @@
     "react-i18next": "^18.0.3",
     "react-native": "0.88.1",
     "react-native-enriched-markdown": "1.2.0",
+    "react-native-fs2": "4.0.2",
     "react-native-gesture-handler": "~3.3.0",
     "react-native-get-random-values": "~1.11.0",
     "react-native-keyboard-controller": "^1.24.0",
     "react-native-markdown-display": "^7.0.2",
+    "react-native-nitro-modules": "0.37.2",
     "react-native-pager-view": "9.0.7",
     "react-native-reanimated": "4.7.1",
     "react-native-safe-area-context": "~5.11.1",

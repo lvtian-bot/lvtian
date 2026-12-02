@@ -193,8 +193,6 @@ module.exports = {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
             versionCode: 27,
-            // The public recording store requires a native bridge absent from audio2 APKs.
-            runtimeVersion: `${pkg.version}-audio3`,
             enableProGuardInReleaseBuilds: true,
             adaptiveIcon: {
                 foregroundImage: "./assets/adaptive-icon.png",
@@ -217,7 +215,9 @@ module.exports = {
                 "expo-build-properties",
                 {
                     "android": {
-                        "usesCleartextTraffic": true
+                        "usesCleartextTraffic": true,
+                        // Preserve fs2's Kotlin and JNI integration in minified Android builds.
+                        extraProguardRules: "-keep class com.rnfs2.** { *; }\n-keep class com.margelo.nitro.fs2.** { *; }"
                     }
                 }
             ],
@@ -225,7 +225,6 @@ module.exports = {
             "expo-font",
             "expo-asset",
             withAndroidMeetingRecording,
-            require("./plugins/withAndroidRecordingStorage"),
             "expo-image",
             "expo-secure-store",
             "expo-sharing",

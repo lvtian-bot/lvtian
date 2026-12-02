@@ -2,7 +2,7 @@ import { fetch } from 'expo/fetch';
 import { AssistantClient } from './AssistantClient';
 import { recordOperation } from './operationDiagnostics';
 
-class ConnectorRequestError extends Error {
+export class ConnectorRequestError extends Error {
     constructor(message: string, readonly httpStatus?: number) {
         super(message);
     }
@@ -11,44 +11,59 @@ class ConnectorRequestError extends Error {
 const CONNECTOR_PATH = '/api/connectors/google-workspace';
 const REQUEST_TIMEOUT_MS = 10000;
 
-type ConnectorStatus = 'unavailable' | 'disconnected' | 'authorizing' | 'connected' | 'needs_reauth' | 'verification_unavailable';
-export const GOOGLE_WORKSPACE_PRODUCTS = ['gmail', 'calendar', 'drive', 'tasks'] as const;
+const statuses = ['disconnected', 'authorizing', 'connected', 'needs_reauth', 'verification_unavailable'] as const;
+export type ConnectorStatus = typeof statuses[number];
+export const GOOGLE_WORKSPACE_PRODUCTS = ['gmail', 'drive', 'calendar', 'tasks'] as const;
 export type GoogleWorkspaceProduct = typeof GOOGLE_WORKSPACE_PRODUCTS[number];
-
 export interface GoogleWorkspaceSnapshot {
     status: ConnectorStatus;
     account?: string;
-    products: GoogleWorkspaceProduct[];
+    services: Record<GoogleWorkspaceProduct, ConnectorStatus>;
 }
-
-export type GoogleConnectorStatus = GoogleWorkspaceSnapshot | { status: 'unsupported'; account?: never };
 
 export interface ConnectorConnection {
     serverUrl: string;
     serverToken: string;
 }
 
-function isWorkspaceProduct(value: unknown): value is GoogleWorkspaceProduct {
-    return GOOGLE_WORKSPACE_PRODUCTS.some(product => value === product);
+function isStatus(value: unknown): value is ConnectorStatus {
+    return statuses.some(status => status === value);
 }
 
 function parseWorkspaceStatus(data: unknown): GoogleWorkspaceSnapshot {
-    const { status, account, products } = data && typeof data === 'object' ? data as Record<string, unknown> : {};
-    if ((status !== 'unavailable' && status !== 'disconnected' && status !== 'authorizing'
-            && status !== 'connected' && status !== 'needs_reauth' && status !== 'verification_unavailable')
-        || (account !== undefined && typeof account !== 'string')
-        || !Array.isArray(products) || !products.every(isWorkspaceProduct) || new Set(products).size !== products.length
-        || (status === 'connected' && (!account || products.length === 0))) {
+    const { status, account, services, products } = data && typeof data === 'object' ? data as Record<string, unknown> : {};
+    if (status === 'unavailable' || status === 'unsupported') {
+        return { status: 'disconnected', services: { gmail: 'disconnected', calendar: 'disconnected', drive: 'disconnected', tasks: 'disconnected' } };
+    }
+    if (!isStatus(status) || (account !== undefined && typeof account !== 'string')) {
         recordOperation('connector', 'invalid_status');
         throw new Error('invalid_status');
     }
-    return { status, account, products };
+    let states: GoogleWorkspaceSnapshot['services'];
+    if (services === undefined && Array.isArray(products)) {
+        // An App update and a server update may briefly arrive in either order.
+        states = Object.fromEntries(GOOGLE_WORKSPACE_PRODUCTS.map(product => [
+            product, products.includes(product) && status !== 'authorizing' ? status : 'disconnected',
+        ])) as GoogleWorkspaceSnapshot['services'];
+    } else {
+        const entries = services && typeof services === 'object' ? services as Record<string, unknown> : {};
+        if (!GOOGLE_WORKSPACE_PRODUCTS.every(product => isStatus(entries[product]))) {
+            recordOperation('connector', 'invalid_status');
+            throw new Error('invalid_status');
+        }
+        states = entries as GoogleWorkspaceSnapshot['services'];
+    }
+    if (Object.values(states).includes('connected') && !account) {
+        recordOperation('connector', 'invalid_status');
+        throw new Error('invalid_status');
+    }
+    return { status, account, services: states };
 }
 
 type ConnectorAction = '' | '/connect' | '/disconnect';
 
 async function request(connection: ConnectorConnection, action: ConnectorAction,
-    signal: AbortSignal, body?: { products: readonly GoogleWorkspaceProduct[] }): Promise<unknown> {
+    signal: AbortSignal, product?: GoogleWorkspaceProduct): Promise<unknown> {
     const server = new URL(AssistantClient.toHttpUrl(connection.serverUrl));
     const token = connection.serverToken.trim();
     if (server.protocol !== 'https:' || server.username || server.password || server.search || server.hash
@@ -77,16 +92,20 @@ async function request(connection: ConnectorConnection, action: ConnectorAction,
         // Unlike RN's legacy global fetch, Expo's native transport blocks redirects
         // before forwarding the Bearer credential to another endpoint.
         return await Promise.race([cancelled, (async () => {
-            const response = await fetch(`${server.toString().replace(/\/+$/, '')}${CONNECTOR_PATH}${action}`, {
+            const query = product ? `?product=${encodeURIComponent(product)}` : '';
+            const endpoint = `${server.toString().replace(/\/+$/, '')}${CONNECTOR_PATH}${action}${query}`;
+            const response = await fetch(endpoint, {
                 method: action ? 'POST' : 'GET',
-                headers: { Authorization: `Bearer ${token}`, ...(body !== undefined && { 'Content-Type': 'application/json' }) },
-                body: body === undefined ? undefined : JSON.stringify(body),
+                headers: { Authorization: `Bearer ${token}` },
                 redirect: 'error',
                 signal: controller.signal,
             });
             if (response.redirected) throw new ConnectorRequestError('redirect_blocked');
             // A previous Lvtian server may not implement the status route at all.
             if (!action && response.status === 404) return { status: 'unsupported' };
+            if (action && (response.status === 503 || response.status === 404 || response.status === 400)) {
+                throw new ConnectorRequestError('connector_unavailable', response.status);
+            }
             if (!response.ok) throw new ConnectorRequestError('connector_request_failed', response.status);
             return response.json();
         })()]);
@@ -112,13 +131,12 @@ async function request(connection: ConnectorConnection, action: ConnectorAction,
 }
 
 export const googleWorkspaceConnector = {
-    async getStatus(connection: ConnectorConnection, signal: AbortSignal): Promise<GoogleConnectorStatus> {
+    async getStatus(connection: ConnectorConnection, signal: AbortSignal): Promise<GoogleWorkspaceSnapshot> {
         const data = await request(connection, '', signal);
-        if (data && typeof data === 'object' && 'status' in data && data.status === 'unsupported') return { status: 'unsupported' };
         return parseWorkspaceStatus(data);
     },
-    async connect(connection: ConnectorConnection, signal: AbortSignal, products: readonly GoogleWorkspaceProduct[]): Promise<string> {
-        const data = await request(connection, '/connect', signal, { products });
+    async connect(connection: ConnectorConnection, signal: AbortSignal, product: GoogleWorkspaceProduct): Promise<string> {
+        const data = await request(connection, '/connect', signal, product);
         if (!data || typeof data !== 'object' || !('authorizationUrl' in data)
             || typeof data.authorizationUrl !== 'string'
             || !/^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?[^\s#\\]+$/.test(data.authorizationUrl)
@@ -128,7 +146,7 @@ export const googleWorkspaceConnector = {
         }
         return data.authorizationUrl;
     },
-    async disconnect(connection: ConnectorConnection, signal: AbortSignal): Promise<GoogleWorkspaceSnapshot> {
-        return parseWorkspaceStatus(await request(connection, '/disconnect', signal));
+    async disconnect(connection: ConnectorConnection, signal: AbortSignal, product: GoogleWorkspaceProduct): Promise<GoogleWorkspaceSnapshot> {
+        return parseWorkspaceStatus(await request(connection, '/disconnect', signal, product));
     },
 };

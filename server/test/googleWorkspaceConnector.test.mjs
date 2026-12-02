@@ -11,6 +11,13 @@ import { GoogleOAuthFailure } from '../dist/googleWorkspaceOAuth.js';
 
 const account = 'workspace@example.com';
 const reply = { access_token: 'fixture-access', token_type: 'Bearer' };
+const disconnectedServices = { gmail: 'disconnected', calendar: 'disconnected', drive: 'disconnected', tasks: 'disconnected' };
+
+function connected(...products) {
+    const services = { ...disconnectedServices };
+    for (const product of products) services[product] = 'connected';
+    return { status: 'connected', account, products, services };
+}
 
 async function fixture(t) {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-workspace-'));
@@ -21,6 +28,7 @@ async function fixture(t) {
     let authorization;
     let products = ['gmail', 'calendar', 'drive', 'tasks'];
     let identity = {};
+    let refreshToken = 'fixture-refresh';
     let refresh = async () => reply;
 
     const oauth = {
@@ -30,7 +38,7 @@ async function fixture(t) {
             assert.equal(fields.get('redirect_uri'), config.redirectUri);
             assert.equal(createHash('sha256').update(fields.get('code_verifier')).digest('base64url'),
                 authorization.searchParams.get('code_challenge'));
-            return { ...reply, id_token: 'fixture-identity', refresh_token: 'fixture-refresh',
+            return { ...reply, id_token: 'fixture-identity', refresh_token: refreshToken,
                 scope: products.flatMap(product => GOOGLE_WORKSPACE_SCOPES[product]).join(' ') };
         },
         async verifyIdentity(idToken, audience) {
@@ -47,7 +55,7 @@ async function fixture(t) {
         return authorization.searchParams.get('state');
     };
     return { dir, config, connector, requests, newConnector, begin, url: () => authorization,
-        track: url => { authorization = new URL(url); }, grant: value => { products = value; }, identity: value => { identity = value; }, refresh: value => { refresh = value; } };
+        track: url => { authorization = new URL(url); }, grant: value => { products = value; }, identity: value => { identity = value; }, token: value => { refreshToken = value; }, refresh: value => { refresh = value; } };
 }
 
 test('OAuth requests selected read scopes and reports only the products Google actually granted', async t => {
@@ -59,13 +67,14 @@ test('OAuth requests selected read scopes and reports only the products Google a
     assert.deepEqual(f.url().searchParams.get('scope').split(' '),
         ['openid', 'email', ...GOOGLE_WORKSPACE_SCOPES.gmail, ...GOOGLE_WORKSPACE_SCOPES.calendar]);
     assert.equal(f.url().searchParams.get('access_type'), 'offline');
+    assert.equal(f.url().searchParams.get('include_granted_scopes'), 'true');
     assert.equal(f.url().searchParams.get('code_challenge_method'), 'S256');
     assert.equal((await connector.status()).status, 'authorizing');
     assert.equal(await connector.callback('x'.repeat(43), 'fixture-code'), false);
     f.grant(['calendar', 'tasks']);
     assert.equal(await connector.callback(state, 'fixture-code'), true);
     assert.equal(await connector.callback(state, 'fixture-code'), false);
-    assert.deepEqual(await connector.status(), { status: 'connected', account, products: ['calendar'] });
+    assert.deepEqual(await connector.status(), connected('calendar'));
     assert.equal(f.requests.length, 1);
 
     const file = path.join(f.dir, 'workspace-grant.v1');
@@ -73,7 +82,7 @@ test('OAuth requests selected read scopes and reports only the products Google a
     assert.equal(bytes.includes('fixture-refresh'), false);
     assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
     const restarted = f.newConnector();
-    assert.deepEqual(await restarted.status(), { status: 'connected', account, products: ['calendar'] });
+    assert.deepEqual(await restarted.status(), connected('calendar'));
     assert.equal(f.requests[1].get('refresh_token'), 'fixture-refresh');
     assert.equal(restarted.disconnect().status, 'disconnected');
     await assert.rejects(fs.stat(file), { code: 'ENOENT' });
@@ -87,8 +96,66 @@ test('denied consent, wrong account, changed subject and wrong nonce preserve th
     for (const identity of [{ email: 'other@example.com' }, { sub: 'other-subject' }, { nonce: 'incorrect' }]) {
         f.identity(identity);
         assert.equal(await connector.callback(f.begin(['drive']), 'fixture-code'), true);
-        assert.deepEqual(await connector.status(), { status: 'connected', account, products: ['tasks'] });
+        assert.deepEqual(await connector.status(), connected('tasks'));
     }
+});
+
+test('incremental authorization keeps earlier services and disconnects only the selected service', async t => {
+    const f = await fixture(t);
+    const { connector } = f;
+    f.grant(['gmail']);
+    await connector.callback(f.begin(['gmail']), 'fixture-code');
+    const next = f.begin(['drive']);
+    assert.deepEqual(f.url().searchParams.get('scope').split(' '), ['openid', 'email', ...GOOGLE_WORKSPACE_SCOPES.drive]);
+    assert.deepEqual((await connector.status()).services, { ...disconnectedServices, gmail: 'connected', drive: 'authorizing' });
+
+    f.grant(['gmail', 'drive', 'tasks']);
+    await connector.callback(next, 'fixture-code');
+    assert.deepEqual(await connector.status(), connected('gmail', 'drive'));
+    assert.deepEqual(connector.disconnect('gmail'), connected('drive'));
+    assert.deepEqual(await f.newConnector().status(), connected('drive'));
+
+    // A later combined token may include Gmail's scopes; only an explicit Gmail connection enables it again.
+    await connector.callback(f.begin(['tasks']), 'fixture-code');
+    assert.deepEqual(await connector.status(), connected('drive', 'tasks'));
+});
+
+test('a new grant without previously verified scopes leaves earlier services connected', async t => {
+    const f = await fixture(t);
+    f.grant(['gmail']);
+    await f.connector.callback(f.begin(['gmail']), 'fixture-code');
+    f.grant(['calendar']);
+    await f.connector.callback(f.begin(['calendar']), 'fixture-code');
+    assert.deepEqual(await f.connector.status(), connected('gmail'));
+});
+
+test('a reused refresh token enables new services only when its returned scopes confirm them', async t => {
+    const f = await fixture(t);
+    f.grant(['gmail']);
+    await f.connector.callback(f.begin(['gmail']), 'fixture-code');
+    f.token(undefined);
+    f.grant(['gmail', 'drive']);
+    await f.connector.callback(f.begin(['drive']), 'fixture-code');
+    assert.deepEqual(await f.connector.status(), connected('gmail'));
+    f.refresh(async () => ({ ...reply, scope: [...GOOGLE_WORKSPACE_SCOPES.gmail, ...GOOGLE_WORKSPACE_SCOPES.drive].join(' ') }));
+    await f.connector.callback(f.begin(['drive']), 'fixture-code');
+    assert.deepEqual(await f.connector.status(), connected('gmail', 'drive'));
+});
+
+test('configuration is private and only the attempt to connect may return unavailable', async () => {
+    const connector = new GoogleWorkspaceConnector();
+    assert.equal((await connector.status()).status, 'disconnected');
+    assert.deepEqual((await connector.status()).services, disconnectedServices);
+
+    const { handleGoogleWorkspaceApi } = await import('../dist/googleWorkspaceHttp.js');
+    let status;
+    let body;
+    await handleGoogleWorkspaceApi({ method: 'POST' }, {
+        setHeader() {}, writeHead: value => { status = value; }, end: value => { body = JSON.parse(value); },
+    }, new URL('https://example.com/api/connectors/google-workspace/connect?product=gmail'), connector,
+    () => assert.fail('a targeted request does not require a body'), false);
+    assert.equal(status, 503);
+    assert.deepEqual(body, { error: 'connector_unavailable' });
 });
 
 test('disconnect invalidates an in-flight callback and leaves the grant absent', async t => {
@@ -101,7 +168,7 @@ test('disconnect invalidates an in-flight callback and leaves the grant absent',
     const { searchParams } = new URL(connector.connect(['gmail']).authorizationUrl);
     const nonce = searchParams.get('nonce');
     const completing = connector.callback(searchParams.get('state'), 'fixture-code');
-    assert.equal(connector.disconnect().status, 'disconnected');
+    assert.equal(connector.disconnect('gmail').status, 'disconnected');
     release({ ...reply, id_token: 'fixture-id', refresh_token: 'fixture-refresh', scope: GOOGLE_WORKSPACE_SCOPES.gmail[0] });
     await completing;
     assert.equal((await connector.status()).status, 'disconnected');
@@ -164,7 +231,9 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     assert.equal((await fetch(`${api}/connect`, { method: 'POST' })).status, 401);
     assert.equal((await connect(['gmail', 'gmail'])).status, 400);
     assert.equal((await connect(['constructor'])).status, 400);
-    const { authorizationUrl } = await (await connect(['tasks'])).json();
+    const targeted = action => fetch(`${api}/${action}`, { method: 'POST', headers });
+    assert.equal((await targeted('disconnect?product=tasks&product=gmail')).status, 400);
+    const { authorizationUrl } = await (await targeted('connect?product=tasks')).json();
     f.track(authorizationUrl);
     const state = new URL(authorizationUrl).searchParams.get('state');
 
@@ -182,9 +251,9 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     assert.equal(response.headers.location, f.config.redirectUri);
     assert.equal(response.headers['cache-control'], 'no-store');
     assert.equal((await callbackRequest()).statusCode, 400);
-    assert.deepEqual(await (await fetch(api, { headers })).json(), { status: 'connected', account, products: ['tasks'] });
-    const disconnected = await fetch(`${api}/disconnect`, { method: 'POST', headers });
-    assert.deepEqual(await disconnected.json(), { status: 'disconnected', products: [] });
+    assert.deepEqual(await (await fetch(api, { headers })).json(), connected('tasks'));
+    const disconnected = await targeted('disconnect?product=tasks');
+    assert.deepEqual(await disconnected.json(), { status: 'disconnected', products: [], services: disconnectedServices });
 
     const oldConnector = `${origin}/api/connectors/google-calendar`;
     assert.equal((await fetch(oldConnector, { headers })).status, 404);
