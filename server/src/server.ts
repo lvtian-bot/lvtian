@@ -34,6 +34,7 @@ import { handleNativeTaskHttp, isNativeTaskPath } from './nativeTaskHttp.js';
 import type { NativeTaskRuntime } from './nativeTaskRuntime.js';
 import { handleGoogleOAuthCallback } from './googleOAuthCallback.js';
 import { GOOGLE_WORKSPACE_CALLBACK, loadGoogleWorkspaceConfig } from './googleWorkspaceConfig.js';
+import { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 import { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
 import { handleGoogleWorkspaceApi, isGoogleWorkspaceApiPath } from './googleWorkspaceHttp.js';
 import {
@@ -255,6 +256,9 @@ export class LvtianServer {
         this.googleWorkspace = googleWorkspace ?? new GoogleWorkspaceConnector(loadGoogleWorkspaceConfig(
             process.env.LVTIAN_GOOGLE_WORKSPACE_DIR, [allowedRoot, workspaceDir, config.workspace, config.dataDir],
         ));
+        if (this.googleWorkspace.redirectUri) {
+            this.acpEngine.configureGoogleWorkspaceTools(new GoogleWorkspaceTools(this.googleWorkspace), config.dataDir);
+        }
 
         const scanMs = Number.parseInt(process.env.LVTIAN_IDLE_SCAN_INTERVAL_MS ?? '', 10);
         const intervalMs = Number.isFinite(scanMs) && scanMs > 0 ? scanMs : 60_000;

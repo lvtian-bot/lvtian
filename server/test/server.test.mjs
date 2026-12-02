@@ -1245,6 +1245,13 @@ test('审批超时自动拒绝：广播 stopped 终态并携带稳定错误码',
     assert.equal(session.pendingApprovals.length, 0, '超时后待审批登记应清空');
 
     ws.close();
+    const replay = [];
+    const reconnected = await openAuthenticatedClient(port, 'test-token-wired-12345', replay);
+    reconnected.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
+    const sync = await waitForMsg(replay, m => m.type === 'sync_result', '审批超时后重连');
+    assert.equal(sync.taskState, 'stopped');
+    assert.deepEqual(sync.pendingApprovals, []);
+    reconnected.close();
     await server.stop();
     fs.rmSync(tmp, { recursive: true, force: true });
 });

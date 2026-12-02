@@ -8,6 +8,7 @@ export interface WorkspaceGrant {
     subject: string;
     refreshToken: string;
     products: GoogleWorkspaceProduct[];
+    authorizedProducts?: GoogleWorkspaceProduct[];
 }
 
 export function isGoogleToken(value: unknown): value is string {
@@ -47,8 +48,12 @@ export class GoogleWorkspaceGrantStore {
                 || !grant.products.every(isGoogleWorkspaceProduct)) {
                 throw new Error('invalid_workspace_grant');
             }
+            if (grant.authorizedProducts !== undefined && (!Array.isArray(grant.authorizedProducts)
+                || !grant.authorizedProducts.every(product => grant.products?.includes(product)))) {
+                throw new Error('invalid_workspace_grant');
+            }
             return { account: grant.account, subject: grant.subject, refreshToken: grant.refreshToken,
-                products: [...new Set(grant.products)] };
+                products: [...new Set(grant.products)], authorizedProducts: grant.authorizedProducts };
         } finally {
             fs.closeSync(fd);
         }

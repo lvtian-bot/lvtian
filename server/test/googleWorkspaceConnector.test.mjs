@@ -58,7 +58,7 @@ async function fixture(t) {
         track: url => { authorization = new URL(url); }, grant: value => { products = value; }, identity: value => { identity = value; }, token: value => { refreshToken = value; }, refresh: value => { refresh = value; } };
 }
 
-test('OAuth requests selected read scopes and reports only the products Google actually granted', async t => {
+test('OAuth requests only the selected scopes and reports only the products Google actually granted', async t => {
     const f = await fixture(t);
     const { connector } = f;
     assert.equal((await connector.status()).status, 'disconnected');
@@ -217,9 +217,12 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(dataDir);
     const engine = new AcpEngineManager(dataDir, memory, sessions);
+    const configure = t.mock.method(engine, 'configureGoogleWorkspaceTools');
     const token = 'fixture-lvtian-bearer';
     server = new LvtianServer({ port: 0, host: '127.0.0.1', token, workspace: dataDir, dataDir, assistantName: 'Test' },
         sessions, memory, engine, undefined, undefined, undefined, undefined, undefined, undefined, f.connector);
+    assert.equal(configure.mock.callCount(), 1);
+    assert.equal(configure.mock.calls[0].arguments[1], dataDir);
     await server.start();
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
     const api = `${origin}/api/connectors/google-workspace`;
@@ -261,4 +264,32 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
         assert.equal((await fetch(`${oldConnector}/${action}`, { method: 'POST', headers })).status, 404);
     }
     assert.equal((await fetch(`${origin}/oauth/google-calendar/callback`)).status, 404);
+});
+
+test('upgrading an old grant leaves unchanged products usable and requests reauthorization per product', async t => {
+    const { GoogleWorkspaceGrantStore } = await import('../dist/googleWorkspaceGrantStore.js');
+    const f = await fixture(t);
+    new GoogleWorkspaceGrantStore(f.config).write({
+        account, subject: 'fixture-subject', refreshToken: 'fixture-refresh',
+        products: ['gmail', 'calendar', 'drive', 'tasks'],
+    });
+    const connector = f.newConnector();
+    assert.deepEqual((await connector.status()).services, {
+        gmail: 'needs_reauth', calendar: 'needs_reauth', drive: 'connected', tasks: 'needs_reauth',
+    });
+    assert.equal(await connector.accessProduct('gmail'), undefined);
+    assert.ok(await connector.accessProduct('drive'));
+
+    f.grant(['drive', 'calendar']);
+    f.track(connector.connect(['calendar']).authorizationUrl);
+    await connector.callback(f.url().searchParams.get('state'), 'fixture-code');
+    assert.deepEqual((await connector.status()).services, {
+        gmail: 'needs_reauth', calendar: 'connected', drive: 'connected', tasks: 'needs_reauth',
+    });
+    f.refresh(async () => ({ ...reply, scope: [...GOOGLE_WORKSPACE_SCOPES.drive, ...GOOGLE_WORKSPACE_SCOPES.calendar].join(' ') }));
+    const calendar = await connector.accessProduct('calendar');
+    const drive = await connector.accessProduct('drive');
+    connector.disconnect('calendar');
+    assert.ok(calendar.signal.aborted);
+    assert.equal(drive.signal.aborted, false);
 });
