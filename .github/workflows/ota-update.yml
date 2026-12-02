@@ -81,13 +81,32 @@ jobs:
 
       - name: 校验 App 和服务端版本一致
         run: node .github/scripts/check-product-version.mjs
+      - name: 核对生产 APK 已包含当前原生配置
+        id: production-apk
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if result=$(node .github/scripts/check-android-ota.mjs); then
+            echo "$result"
+            echo 'ready=true' >> "$GITHUB_OUTPUT"
+          else
+            status=$?
+            if [[ "$status" != 2 ]]; then
+              exit "$status"
+            fi
+            echo "::notice::$result"
+            echo 'ready=false' >> "$GITHUB_OUTPUT"
+          fi
       - name: 安装依赖
+        if: steps.production-apk.outputs.ready == 'true'
         run: npm ci
 
       - name: TypeScript 检查
+        if: steps.production-apk.outputs.ready == 'true'
         run: npx tsc --noEmit
 
       - name: 发布 production OTA
+        if: steps.production-apk.outputs.ready == 'true'
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           EVENT_NAME: ${{ github.event_name }}
@@ -116,7 +135,7 @@ jobs:
     steps:
       - name: 说明
         run: |
-          echo "本次合并改动依赖清单 / app.config.js / 原生配置，代码指纹已变，推给旧安装包不会生效。"
+          echo "本次合并涉及原生配置，已安装的 APK 无法通过热更新获得这些改动。"
           echo "已跳过自动 OTA——需按发版流程构建新版本 APK 后才能送达用户。"
 
   skip-no-app-code:

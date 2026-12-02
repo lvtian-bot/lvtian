@@ -68,13 +68,13 @@ class RecordingApkTest(unittest.TestCase):
         check_runtime = runpy.run_path(str(SCRIPT))["check_runtime"]
         resources = (
             '    resource 0x7f1300ba string/unrelated\n'
-            '      () "0.3.9-audio2"\n'
+            '      () "1.2.4"\n'
             '    resource 0x7f1300bb string/expo_runtime_version\n'
-            '      () "0.3.8-audio1"\n'
+            '      () "1.2.3"\n'
         )
-        check_runtime(resources, "0.3.8-audio1")
+        check_runtime(resources, "1.2.3")
         with self.assertRaisesRegex(ValueError, "differs from expected"):
-            check_runtime(resources, "0.3.9-audio2")
+            check_runtime(resources, "1.2.4")
 
 
 if __name__ == "__main__":
