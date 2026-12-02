@@ -190,6 +190,8 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
 
     app.engine.onAutonomousJobReply('main', { engineSessionId: 'isolated', turn: 1, text: '独立后台作业回复' });
     await waitFor(() => pushed.some(id => id.startsWith('job-reply-')));
+    // Background replies are also attempted on WeChat with the latest inbound context, without blocking the App.
+    await waitFor(() => attempts.some(a => a.clientId.startsWith('lvtian-bg-')));
     assert.ok(attempts.every(a => [later.context_token, afterApp.context_token].includes(a.context)));
 
     const failedPart = attempts.find(a => a.failed);
@@ -207,7 +209,7 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     assert.deepEqual(restored.messages.filter(m => m.role === 'assistant').slice(0, 3), replies);
     assert.match(restored.messages.at(-1).source, /^autonomous_job_reply$/);
     for (const [input, reply] of [[later, replies[0]], [afterApp, replies[2]]]) {
-        const sent = attempts.filter(a => !a.failed && a.context === input.context_token);
+        const sent = attempts.filter(a => !a.failed && a.context === input.context_token && !a.clientId.startsWith('lvtian-bg-'));
         assert.equal(sent.map(a => a.text).join(''), reply.content);
         assert.equal(new Set(sent.map(a => a.clientId)).size, sent.length);
     }

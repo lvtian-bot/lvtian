@@ -59,6 +59,9 @@ export class WeixinChat {
                 CREATE TABLE IF NOT EXISTS receipts (
                     id TEXT PRIMARY KEY, context TEXT, accepted INTEGER NOT NULL DEFAULT 0,
                     sent_parts INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS context (
+                    id INTEGER PRIMARY KEY CHECK(id = 1), token TEXT NOT NULL, updated_at INTEGER NOT NULL
                 );`);
         } catch (error) {
             this.db.close();
@@ -72,6 +75,31 @@ export class WeixinChat {
 
     owns(id: string): boolean {
         return this.receipt(id) !== undefined;
+    }
+
+    /** Best-effort delivery for messages the user did not just ask for; drop when the window is gone. */
+    queueProactive(message: AssistantMessage, persist: (id: string) => void): void {
+        if (this.lifetime.signal.aborted || message.role !== 'assistant' || message.status !== 'done'
+            || !message.content.trim() || this.pending.has(message.id)) return;
+        const row = this.db.prepare('SELECT token FROM context WHERE id = 1').get() as { token: string } | undefined;
+        if (!row?.token) return;
+        this.pending.set(message.id, { ...message });
+        void this.sendProactive(message, row.token, persist);
+    }
+
+    private async sendProactive(message: AssistantMessage, context: string, persist: (id: string) => void): Promise<void> {
+        try {
+            const parts = textParts(message.content);
+            for (let index = 0; index < parts.length; index++) {
+                const clientId = 'lvtian-bg-' + createHash('sha256').update(`${message.id}:${index}`).digest('hex').slice(0, 24);
+                await this.api.sendText(this.binding, context, clientId, parts[index], this.lifetime.signal);
+            }
+            persist(message.id);
+        } catch {
+            // The WeChat window is short; do not retry or queue stale notices. The App keeps the full text.
+        } finally {
+            this.pending.delete(message.id);
+        }
     }
 
     start(accept: (id: string, text: string) => boolean, messages: AssistantMessage[], persist: (id: string) => void): void {
@@ -107,6 +135,8 @@ export class WeixinChat {
                     if (!key || lines.length !== item_list.length || !text.trim()) continue;
                     const id = 'wx-' + createHash('sha256').update(JSON.stringify([this.binding.id, key])).digest('hex');
                     this.db.prepare('INSERT OR IGNORE INTO receipts (id, context) VALUES (?, ?)').run(id, context_token);
+                    this.db.prepare('INSERT OR REPLACE INTO context (id, token, updated_at) VALUES (1, ?, ?)')
+                        .run(context_token, Date.now());
                     if (this.receipt(id)?.accepted) continue;
                     if (!accept(id, text)) throw new Error('WeChat chat receipt deferred');
                     this.db.prepare('UPDATE receipts SET accepted = 1 WHERE id = ?').run(id);

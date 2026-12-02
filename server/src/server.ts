@@ -189,10 +189,8 @@ export class LvtianServer {
 
     private pushCompletedChatReply(sessionId: string, message: AssistantMessage | undefined): void {
         if (sessionId !== 'main' || message?.role !== 'assistant' || message.status !== 'done') return;
-        if (message.channel === 'weixin') {
-            this.queueWeixinReply(message);
-            return;
-        }
+        this.queueWeixinReply(message);
+        if (message.channel === 'weixin') return;
         // Only legacy device registrations limit system notifications to task reports.
         const kind = message.source === 'native_task_report' ? 'task' : 'chat';
         this.chatSyncPush?.wakeDevices(message.id, message.content.trim() ? {
@@ -1126,7 +1124,9 @@ export class LvtianServer {
 
     private queueWeixinReply(message: AssistantMessage): void {
         try {
-            this.weixin?.queueReply(message, id => this.sessionManager.persistDurableMessage('main', id));
+            const persist = (id: string) => this.sessionManager.persistDurableMessage('main', id);
+            if (message.channel === 'weixin') this.weixin?.queueReply(message, persist);
+            else this.weixin?.queueProactive(message, persist);
         } catch {
             console.warn('[WeChat] Could not queue reply; reply retained in App');
         }
