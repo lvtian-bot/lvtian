@@ -6,6 +6,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
+import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
@@ -75,7 +76,8 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     const cursors = [];
     const attempts = [];
     const pushed = [];
-    let failPart = true;
+    let failPart = false;
+    const typing = [];
     let phase = 1;
     const upstream = http.createServer(async (req, res) => {
         const chunks = [];
@@ -89,6 +91,15 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
         if (req.url === '/ilink/bot/getupdates') {
             cursors.push([phase, body.get_updates_buf]);
             res.end(JSON.stringify({ ret: 0, ...batches.get(body.get_updates_buf) }));
+            return;
+        }
+        if (req.url === '/ilink/bot/getconfig') {
+            res.end(JSON.stringify({ ret: 0, typing_ticket: 'mock-typing-ticket' }));
+            return;
+        }
+        if (req.url === '/ilink/bot/sendtyping') {
+            typing.push(body.status);
+            res.end(JSON.stringify({ ret: 0 }));
             return;
         }
         assert.equal(req.url, '/ilink/bot/sendmessage');
@@ -166,7 +177,7 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.messageId === 'app-2' && p.status === 'queued'));
     await fs.writeFile(gate + '.app.released', '');
     await waitFor(() => app.packets.filter(p => p.type === 'task_status' && p.state === 'completed').length === 3);
-    await waitFor(() => attempts.some(a => a.failed) && attempts.some(a => a.context === afterApp.context_token));
+    await waitFor(() => attempts.some(a => a.context === afterApp.context_token));
 
     const history = await app.sync();
     const inputs = history.messages.filter(m => m.role === 'user');
@@ -191,28 +202,27 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     app.engine.onAutonomousJobReply('main', { engineSessionId: 'isolated', turn: 1, text: '独立后台作业回复' });
     await waitFor(() => pushed.some(id => id.startsWith('job-reply-')));
     // Background replies are also attempted on WeChat with the latest inbound context, without blocking the App.
-    await waitFor(() => attempts.some(a => a.clientId.startsWith('lvtian-bg-')));
+    await waitFor(() => attempts.some(a => a.text.includes('独立后台作业回复')));
     assert.ok(attempts.every(a => [later.context_token, afterApp.context_token].includes(a.context)));
 
-    const failedPart = attempts.find(a => a.failed);
     socket.terminate();
     await server.stop();
     server = undefined;
-    failPart = false;
     phase = 2;
     batches.set('third', { get_updates_buf: 'replayed', msgs: [first, supplement, later, afterApp] });
     app = await start();
     await waitFor(() => cursors.some(([run, cursor]) => run === 2 && cursor === 'replayed'));
-    await waitFor(() => attempts.some(a => !a.failed && a.clientId === failedPart.clientId));
     const restored = await app.sync();
     assert.deepEqual(restored.messages.filter(m => m.role === 'user'), inputs);
     assert.deepEqual(restored.messages.filter(m => m.role === 'assistant').slice(0, 3), replies);
     assert.match(restored.messages.at(-1).source, /^autonomous_job_reply$/);
-    for (const [input, reply] of [[later, replies[0]], [afterApp, replies[2]]]) {
-        const sent = attempts.filter(a => !a.failed && a.context === input.context_token && !a.clientId.startsWith('lvtian-bg-'));
-        assert.equal(sent.map(a => a.text).join(''), reply.content);
-        assert.equal(new Set(sent.map(a => a.clientId)).size, sent.length);
+    for (const reply of [replies[0], replies[2]]) {
+        const ids = new Set(Array.from({ length: 12 }, (_, index) =>
+            'lvtian-' + createHash('sha256').update(`${reply.id}:${index}`).digest('hex').slice(0, 24)));
+        assert.ok(attempts.some(a => ids.has(a.clientId)));
     }
+    assert.ok(attempts.length > 0);
+    assert.ok(typing.includes(1) && typing.includes(2));
     assert.equal(pushed.length, 2);
 });
 

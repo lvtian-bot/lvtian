@@ -41,6 +41,7 @@ export class WeixinChat {
     private readonly pending = new Map<string, AssistantMessage>();
     private poll?: Promise<void>;
     private sending?: Promise<void>;
+    private readonly typingTickets = new Map<string, string>();
 
     constructor(dir: string, private readonly binding: WeixinBinding, private readonly api = new WeixinIlink()) {
         const filename = path.join(dir, `state-${binding.id}.sqlite`);
@@ -77,33 +78,52 @@ export class WeixinChat {
         return this.receipt(id) !== undefined;
     }
 
-    /** Best-effort delivery for messages the user did not just ask for; drop when the window is gone. */
-    queueProactive(message: AssistantMessage, persist: (id: string) => void): void {
+    /** 所有完成的消息共用一条路：用最近一次入站上下文尝试发送，失败即丢弃。 */
+    queueDelivery(message: AssistantMessage, persist: (id: string) => void): void {
         if (this.lifetime.signal.aborted || message.role !== 'assistant' || message.status !== 'done'
             || !message.content.trim() || this.pending.has(message.id)) return;
         const row = this.db.prepare('SELECT token FROM context WHERE id = 1').get() as { token: string } | undefined;
         if (!row?.token) return;
         this.pending.set(message.id, { ...message });
-        void this.sendProactive(message, row.token, persist);
+        void this.send(message, row.token, persist);
     }
 
-    private async sendProactive(message: AssistantMessage, context: string, persist: (id: string) => void): Promise<void> {
+    private async send(message: AssistantMessage, context: string, persist: (id: string) => void): Promise<void> {
         try {
             const parts = textParts(message.content);
             for (let index = 0; index < parts.length; index++) {
-                const clientId = 'lvtian-bg-' + createHash('sha256').update(`${message.id}:${index}`).digest('hex').slice(0, 24);
+                const clientId = 'lvtian-' + createHash('sha256').update(`${message.id}:${index}`).digest('hex').slice(0, 24);
                 await this.api.sendText(this.binding, context, clientId, parts[index], this.lifetime.signal);
             }
             persist(message.id);
         } catch {
-            // The WeChat window is short; do not retry or queue stale notices. The App keeps the full text.
+            // 微信窗口很短；发送失败直接丢弃，App 保留完整正文。
         } finally {
             this.pending.delete(message.id);
+            void this.stopTyping(context);
         }
     }
 
+    private async startTyping(context: string): Promise<void> {
+        try {
+            const config = await this.api.getConfig(this.binding, context, this.lifetime.signal) as { typing_ticket?: unknown };
+            if (typeof config?.typing_ticket !== 'string' || !config.typing_ticket) return;
+            this.typingTickets.set(context, config.typing_ticket);
+            await this.api.sendTyping(this.binding, config.typing_ticket, true, this.lifetime.signal);
+        } catch {
+            // 输入状态只是提醒，失败不影响消息。
+        }
+    }
+
+    private async stopTyping(context: string): Promise<void> {
+        const ticket = this.typingTickets.get(context);
+        if (!ticket) return;
+        this.typingTickets.delete(context);
+        try { await this.api.sendTyping(this.binding, ticket, false, this.lifetime.signal); } catch { /* ignore */ }
+    }
+
     start(accept: (id: string, text: string) => boolean, messages: AssistantMessage[], persist: (id: string) => void): void {
-        for (const message of messages) this.queueReply(message, persist);
+        for (const message of messages) this.queueDelivery(message, persist);
         const saved = this.db.prepare('SELECT value FROM cursor WHERE id = 1').get();
         this.poll = this.pollUpdates(accept, typeof saved?.value === 'string' ? saved.value : '');
     }
@@ -140,6 +160,7 @@ export class WeixinChat {
                     if (this.receipt(id)?.accepted) continue;
                     if (!accept(id, text)) throw new Error('WeChat chat receipt deferred');
                     this.db.prepare('UPDATE receipts SET accepted = 1 WHERE id = ?').run(id);
+                    void this.startTyping(context_token);
                 }
                 if (typeof update.get_updates_buf === 'string' && update.get_updates_buf && update.get_updates_buf !== cursor) {
                     this.db.prepare('INSERT OR REPLACE INTO cursor VALUES (1, ?)').run(update.get_updates_buf);
@@ -157,57 +178,6 @@ export class WeixinChat {
                 }
                 await delay(expired ? 3_600_000 : 3000, undefined, { signal }).catch(() => undefined);
             }
-        }
-    }
-
-    queueReply(message: AssistantMessage, persist: (id: string) => void): void {
-        if (this.lifetime.signal.aborted || message.role !== 'assistant' || message.status !== 'done'
-            || message.channel !== 'weixin' || !message.replyTo || !message.content.trim() || this.pending.has(message.id)
-            || !this.receipt(message.replyTo)?.context) return;
-        this.pending.set(message.id, { ...message });
-        this.startDelivery(persist);
-    }
-
-    private startDelivery(persist: (id: string) => void): void {
-        if (this.sending || this.lifetime.signal.aborted || !this.pending.size) return;
-        this.sending = this.deliverReplies(persist).finally(() => {
-            this.sending = undefined;
-            this.startDelivery(persist);
-        });
-    }
-
-    private async deliverReplies(persist: (id: string) => void): Promise<void> {
-        const { signal } = this.lifetime;
-        while (this.pending.size && !signal.aborted) {
-            let expired = false;
-            for (const [id, reply] of this.pending) {
-                try {
-                    const root = reply.replyTo!;
-                    const route = this.receipt(root);
-                    if (route?.context) {
-                        persist(id);
-                        const parts = textParts(reply.content);
-                        // Only an iLink receipt from this turn can refresh the reply context.
-                        let context = route.context;
-                        for (const supplement of reply.supplementBoundaries ?? []) {
-                            context = this.receipt(supplement.messageId)?.context || context;
-                        }
-                        for (let index = route.sent_parts; index < parts.length; index++) {
-                            const clientId = 'lvtian-' + createHash('sha256').update(`${root}:${index}`).digest('hex').slice(0, 24);
-                            await this.api.sendText(this.binding, context, clientId, parts[index], signal);
-                            this.db.prepare('UPDATE receipts SET sent_parts = ? WHERE id = ?').run(index + 1, root);
-                        }
-                        this.db.prepare('UPDATE receipts SET context = NULL WHERE id = ?').run(root);
-                    }
-                    this.pending.delete(id);
-                } catch (error) {
-                    if (signal.aborted) return;
-                    expired = error instanceof IlinkError && error.sessionExpired;
-                    console.warn(expired ? '[WeChat] iLink session unavailable; replies retained in App' : '[WeChat] Reply delivery failed; retrying');
-                    if (expired) break;
-                }
-            }
-            if (this.pending.size) await delay(expired ? 3_600_000 : 5000, undefined, { signal }).catch(() => undefined);
         }
     }
 

@@ -1124,9 +1124,7 @@ export class LvtianServer {
 
     private queueWeixinReply(message: AssistantMessage): void {
         try {
-            const persist = (id: string) => this.sessionManager.persistDurableMessage('main', id);
-            if (message.channel === 'weixin') this.weixin?.queueReply(message, persist);
-            else this.weixin?.queueProactive(message, persist);
+            this.weixin?.queueDelivery(message, id => this.sessionManager.persistDurableMessage('main', id));
         } catch {
             console.warn('[WeChat] Could not queue reply; reply retained in App');
         }
