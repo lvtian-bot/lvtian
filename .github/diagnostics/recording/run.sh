@@ -62,8 +62,8 @@ PlayStore.enabled=false
 EOF
 
 if ! command -v ffprobe >/dev/null || ! command -v pulseaudio >/dev/null || ! command -v pactl >/dev/null; then
-    sudo apt-get update
-    sudo apt-get install -y ffmpeg pulseaudio pulseaudio-utils
+    sudo apt-get -o Acquire::Languages=none update
+    sudo apt-get install -y --no-install-recommends ffmpeg pulseaudio pulseaudio-utils
 fi
 export XDG_RUNTIME_DIR="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 pulseaudio --start --exit-idle-time=-1

@@ -134,14 +134,14 @@ jobs:
     if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.recording_emulator && (needs.native-build.result == 'success' || (needs.native-build.result == 'skipped' && inputs.recording_apk_run != 0)) }}
     needs: native-build
     runs-on: ubuntu-24.04
-    timeout-minutes: 22
+    timeout-minutes: 30
     permissions:
       contents: read
       actions: read
     strategy:
       fail-fast: false
       matrix:
-        api: [29, 31, 36]
+        api: [31]
     steps:
       - uses: actions/checkout@v7
       - name: 核对复用 APK 的应用代码
