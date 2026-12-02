@@ -191,7 +191,7 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     assert.deepEqual(replies.map(m => [m.replyTo, m.channel, m.status]), [
         [inputs[0].id, 'weixin', 'done'], ['app-1', undefined, 'done'], [inputs[5].id, 'weixin', 'done'],
     ]);
-    assert.deepEqual(pushed, [replies[1].id]);
+    assert.deepEqual(pushed, replies.map(m => m.id));
     assert.ok(app.packets.some(p => p.type === 'event_chunk' && p.replyTo === inputs[0].id && p.channel === 'weixin'));
     assert.ok(app.packets.some(p => p.type === 'message_ack' && p.messageId === 'app-cross'
         && p.replyTo === inputs[0].id && p.channel === undefined));
@@ -223,7 +223,7 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     }
     assert.ok(attempts.length > 0);
     assert.ok(typing.includes(1) && typing.includes(2));
-    assert.equal(pushed.length, 2);
+    assert.equal(pushed.length, 4);
 });
 
 test('personal binding storage refuses to overwrite credentials or use a file root', async t => {

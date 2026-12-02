@@ -190,7 +190,6 @@ export class LvtianServer {
     private pushCompletedChatReply(sessionId: string, message: AssistantMessage | undefined): void {
         if (sessionId !== 'main' || message?.role !== 'assistant' || message.status !== 'done') return;
         this.queueWeixinReply(message);
-        if (message.channel === 'weixin') return;
         // Only legacy device registrations limit system notifications to task reports.
         const kind = message.source === 'native_task_report' ? 'task' : 'chat';
         this.chatSyncPush?.wakeDevices(message.id, message.content.trim() ? {
