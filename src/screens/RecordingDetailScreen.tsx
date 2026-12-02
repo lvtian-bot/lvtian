@@ -7,7 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { RecordingPlayback } from '../components/RecordingPlayback';
-import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow } from '../components/settings';
+import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet } from '../components/settings';
 import { fsService, isValidRecordingTitle, type LocalRecording } from '../services/FileSystemService';
 import { deleteRecordingFromApp } from '../services/recordingWebDav';
 import type { RootStackParamList } from '../types/navigation';
@@ -129,6 +129,9 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
             <Text style={[styles.menuLabel, destructive && styles.destructive]}>{label}</Text>
         </Pressable>
     );
+    const closeRename = () => {
+        if (!busyRef.current) setTitle(undefined);
+    };
 
     return (
         <View style={[styles.screen, { paddingTop: top }]}>
@@ -178,13 +181,6 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                                 layout="screen"
                             />
                             {busy && <Text style={styles.message}>{t('recordings.exporting')}</Text>}
-                            {title !== undefined && (
-                                <View style={styles.editor}>
-                                    <SettingsFieldInput label={t('recordings.rename')} value={title} onChangeText={setTitle} />
-                                    <SettingsPrimaryButton label={t('common.save')} onPress={() => rename(recording)} />
-                                    <SettingsRow icon="close" title={t('common.cancel')} onPress={() => setTitle(undefined)} last />
-                                </View>
-                            )}
                         </>
                     ) : recording === null && (
                         <Text accessibilityRole="alert" style={styles.message}>{t('recordings.playbackFailed')}</Text>
@@ -206,6 +202,13 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                     </View>
                 </View>
             )}
+            {recording && title !== undefined && (
+                <SettingsSheet visible title={t('recordings.rename')} onClose={closeRename}>
+                    <SettingsFieldInput label={t('recordings.rename')} value={title} onChangeText={setTitle} />
+                    <SettingsPrimaryButton label={t('common.save')} onPress={() => rename(recording)} />
+                    <SettingsRow icon="close" title={t('common.cancel')} onPress={closeRename} last />
+                </SettingsSheet>
+            )}
         </View>
     );
 }
@@ -222,7 +225,6 @@ const styles = StyleSheet.create({
     title: { fontSize: 16, fontWeight: '600', color: theme.colors.text },
     date: { fontSize: 11, color: theme.colors.textSecondary },
     content: { flexGrow: 1 },
-    editor: { backgroundColor: theme.colors.surface, borderRadius: 16, margin: 16, padding: 16, gap: 8 },
     menu: {
         position: 'absolute', right: 10, minWidth: 132, borderRadius: 12, paddingVertical: 4,
         backgroundColor: theme.colors.surface, elevation: 8, zIndex: 1,

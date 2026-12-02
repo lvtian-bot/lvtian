@@ -15,7 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { TabNavigator } from '../src/navigation/TabNavigator';
-import { SettingsFieldInput, SettingsGroup, SettingsRow } from '../src/components/settings';
+import { SettingsFieldInput, SettingsGroup, SettingsRow, SettingsSheet } from '../src/components/settings';
 import { RecordingClock } from '../src/components/RecordingClock';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
@@ -290,6 +290,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(renderer.root.findByType(RecordingClock)).toBe(clock);
         expect(texts()).not.toContain('导出原文件');
         await press('重命名');
+        expect(renderer.root.findByType(SettingsSheet).props.visible).toBe(true);
         await act(async () => renderer.root.findByType(TextInput).props.onChangeText('会议'));
         await press('保存');
         expect(rename).toHaveBeenCalledWith(original, '会议');
