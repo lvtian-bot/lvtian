@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 const nativePaths = [
     'package.json', 'package-lock.json', 'app.config.js', 'eas.json',
-    'plugins/', 'patches/', 'assets/', 'android/', 'ios/',
+    'plugins/', 'modules/', 'patches/', 'assets/', 'android/', 'ios/',
 ];
 const run = (command, args) => execFileSync(command, args, { encoding: 'utf8' }).trim();
 

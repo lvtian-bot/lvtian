@@ -15,7 +15,8 @@ import { setTimeout as delay } from 'node:timers/promises';
 import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { TabNavigator } from '../src/navigation/TabNavigator';
-import { SettingsFieldInput, SettingsGroup, SettingsRow } from '../src/components/settings';
+import { SettingsFieldInput, SettingsGroup, SettingsRow, SettingsSheet } from '../src/components/settings';
+import { RecordingClock } from '../src/components/RecordingClock';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { meetingRecorder, useMeetingRecorder } from '../src/services/meetingRecorder';
@@ -77,6 +78,7 @@ function useMockAudioPlayer(): AudioPlayer {
             replace: jest.fn(() => publish({ isLoaded: true, duration: 2 })),
             play: jest.fn(() => publish({ playing: true })),
             pause: jest.fn(() => publish({ playing: false })),
+            seekTo: jest.fn(async (currentTime: number) => publish({ currentTime })),
             publish,
         };
     });
@@ -267,12 +269,15 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(jest.mocked(detailPlayer.addListener).mock.invocationCallOrder[0])
             .toBeLessThan(jest.mocked(detailPlayer.replace).mock.invocationCallOrder[0]);
         expect(detailPlayer.replace).toHaveBeenCalledWith({ uri: saved[0].uri });
-        expect(texts()).toContain('00:02');
+        expect(texts()).toContain('00:00:00');
+        expect(texts()).toContain('00:00:02');
+        expect(texts()).toContain('准备播放');
         await act(async () => detailPlayer.publish({ isLoaded: false }));
         await press('播放录音');
         expect(detailPlayer.play).toHaveBeenCalledTimes(1);
+        expect(texts()).toContain('正在播放');
         await act(async () => detailPlayer.publish({ isLoaded: true, currentTime: 1.2 }));
-        expect(texts()).toContain('00:01');
+        expect(texts()).toContain('00:00:01');
         await press('暂停播放');
         expect(detailPlayer.pause).toHaveBeenCalled();
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
@@ -280,19 +285,18 @@ describe('从闪念开录并从「我」管理录音', () => {
         const rename = jest.spyOn(fsService, 'renameRecording').mockImplementation(async (recording, title) => {
             saved = [{ ...recording, title }];
         });
-        const exportFile = jest.spyOn(fsService, 'exportRecording').mockResolvedValue({
-            status: 'saved', fileName: '会议.m4a', uri: 'content://documents/meeting',
-        });
+        const clock = renderer.root.findByType(RecordingClock);
+        await press('更多选项');
+        expect(renderer.root.findByType(RecordingClock)).toBe(clock);
+        expect(texts()).not.toContain('导出原文件');
         await press('重命名');
+        expect(renderer.root.findByType(SettingsSheet).props.visible).toBe(true);
         await act(async () => renderer.root.findByType(TextInput).props.onChangeText('会议'));
         await press('保存');
         expect(rename).toHaveBeenCalledWith(original, '会议');
         expect(saved[0].id).toBe(original.id);
-        await press('导出原文件');
-        expect(exportFile).toHaveBeenCalledWith(saved[0]);
-        expect(alert).toHaveBeenCalledWith('已导出 M4A 文件');
-
         const remove = jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
+        await press('更多选项');
         await press('删除');
         expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
         expect(remove).not.toHaveBeenCalled();
@@ -300,6 +304,43 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(remove).toHaveBeenCalledTimes(1);
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
         expect(texts()).toContain('暂无录音');
+    });
+
+    it('播放页拖动进度条和前后跳转，私有录音仍可从菜单导出', async () => {
+        const recording = {
+            id: '1733020000000-0123456789abcdef', startedAt: 1733020000000,
+            title: '旧录音', uri: 'file:///documents/meeting.m4a',
+        };
+        saved = [recording];
+        const exportFile = jest.spyOn(fsService, 'exportRecording').mockResolvedValue({
+            status: 'saved', fileName: 'meeting.m4a', uri: 'content://documents/meeting',
+        });
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+        await selectTab('Me');
+        await press('录音');
+        await press(recording.title);
+        const player = currentPlayer();
+        await act(async () => player.publish({ duration: 120, currentTime: 0 }));
+        const slider = () => renderer.root.findAll(node =>
+            node.props.accessibilityLabel === '播放进度' && typeof node.props.onResponderMove === 'function',
+        ).at(-1)!;
+        await act(async () => slider().props.onLayout({ nativeEvent: { layout: { width: 200 } } }));
+        expect(slider().props.onStartShouldSetResponder()).toBe(true);
+        const event = (locationX: number) => ({ nativeEvent: { locationX } });
+        await act(async () => slider().props.onResponderGrant(event(30)));
+        await act(async () => slider().props.onResponderMove(event(120)));
+        expect(texts()).toContain('00:01:12');
+        expect(player.seekTo).not.toHaveBeenCalled();
+        await act(async () => slider().props.onResponderRelease(event(120)));
+        expect(player.seekTo).toHaveBeenLastCalledWith(72);
+        await press('前进 10 秒');
+        expect(player.seekTo).toHaveBeenLastCalledWith(82);
+        await press('后退 10 秒');
+        expect(player.seekTo).toHaveBeenLastCalledWith(72);
+        await press('更多选项');
+        await press('导出原文件');
+        expect(exportFile).toHaveBeenCalledWith(recording);
+        expect(alert).toHaveBeenCalledWith('已导出 M4A 文件');
     });
 
     it('保存失败时显示重试，重试沿用同一录音和原始文件', async () => {
@@ -355,6 +396,8 @@ describe('从闪念开录并从「我」管理录音', () => {
         await longPressMic();
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordMeeting', params: { autoStart: false } });
         expect(texts()).toContain('准备录音');
+        expect(texts()).toContain('00:00:00');
+        expect(texts()).toContain('00:02');
         expect(mockPermission).not.toHaveBeenCalled();
         await act(async () => navigation.goBack());
         expect(nativeRecorder.prepareToRecordAsync.mock.calls).toHaveLength(prepares);
@@ -532,6 +575,7 @@ describe('从闪念开录并从「我」管理录音', () => {
             await press(recording.title);
             const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
             jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
+            await press('更多选项');
             await press('删除');
             expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
             expect(requests.filter(item => item.method === 'DELETE')).toHaveLength(0);

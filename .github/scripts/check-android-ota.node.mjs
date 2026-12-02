@@ -57,6 +57,12 @@ test('production OTA requires an Android APK built from the same native source',
         assert.equal(check(release('1.2.3')).status, 2);
         write('package.json', '{"version":"1.2.3"}');
     });
+    await t.test('blocks a new local Expo module even without dependency changes', () => {
+        mkdirSync(path.join(repo, 'modules', 'recording-waveform'), { recursive: true });
+        write('modules/recording-waveform/expo-module.config.json', '{}');
+        assert.equal(check(release('1.2.3')).status, 2);
+        rmSync(path.join(repo, 'modules'), { recursive: true });
+    });
     await t.test('blocks a later JS commit when an earlier commit changed native code', () => {
         write('app.config.js', 'new native config');
         commit('Native changes');

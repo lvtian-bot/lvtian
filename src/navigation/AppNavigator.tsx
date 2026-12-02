@@ -34,7 +34,7 @@ export const AppNavigator = () => {
                     <Stack.Screen
                         name="RecordingDetail"
                         getComponent={() => require('../screens/RecordingDetailScreen').RecordingDetailScreen}
-                        options={{ title: t('recordings.play') }}
+                        options={{ headerShown: false }}
                     />
                 </Stack.Group>
             )}

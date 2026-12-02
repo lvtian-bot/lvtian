@@ -129,16 +129,16 @@ def recording_end():
         for node in live_nodes(timeout=3):
             if node.get('content-desc') in ('End recording', '结束录音'):
                 return node
-        # The waveform can keep UiAutomation busy. The broad red End button remains visible.
+        # The live waveform can keep UiAutomation busy. The red End button remains centered.
         png = subprocess.check_output(('adb', 'exec-out', 'screencap', '-p'), timeout=8)
         width, height = struct.unpack_from('>II', png, 16)
         pixels = subprocess.run(('ffmpeg', '-v', 'error', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt',
                                  'rgb24', 'pipe:1'), input=png, capture_output=True, check=True, timeout=8).stdout
         for y in range(height // 2, height - 20, 6):
-            red = [x for x in range(18, width // 2)
+            red = [x for x in range(width * 3 // 8, width * 5 // 8)
                    if pixels[(y * width + x) * 3:(y * width + x) * 3 + 3] == b'\xd3\x2f\x2f']
-            if len(red) > width // 4:
-                return {'bounds': f'[{red[0]},{y}][{red[-1]},{y + 16}]'}
+            if len(red) > width // 8:
+                return {'bounds': f'[{red[0]},{y}][{red[-1]},{y + 8}]'}
         time.sleep(0.5)
     raise AssertionError('Could not find the visible End recording button')
 
@@ -231,8 +231,53 @@ def play(title):
         time.sleep(0.5)
     raise AssertionError(f'Android playback did not advance for {title}: {candidates}')
 
+def open_recording_menu():
+    find('More options', '更多选项', click=True, field='content-desc')
+    find('Rename', '重命名')
+
+
+def verify_player_layout():
+    def pixels():
+        png = subprocess.check_output(('adb', 'exec-out', 'screencap', '-p'), timeout=8)
+        size = struct.unpack_from('>II', png, 16)
+        rgb = subprocess.run(('ffmpeg', '-v', 'error', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt',
+                              'rgb24', 'pipe:1'), input=png, capture_output=True, check=True, timeout=8).stdout
+        return (*size, rgb)
+
+    find('Pause playback', '暂停播放', click=True, field='content-desc')
+    status = find('Ready to play', '准备播放')
+    track = find('Playback position', '播放进度', field='content-desc')
+    _, _, _, top = map(int, re.findall(r'-?\d+', status['bounds']))
+    _, bottom, _, _ = map(int, re.findall(r'-?\d+', track['bounds']))
+    for _ in range(6):
+        width, height, before = pixels()
+        # Exclude the blue slider and look for decoded peak bars across the waveform.
+        def blue_at(x, y):
+            r, g, b = before[(y * width + x) * 3:(y * width + x) * 3 + 3]
+            return b - r > 29 and b - g > 13
+        columns = sum(any(blue_at(x, y) for y in range(top + 15, bottom - 18, 3))
+                      for x in range(16, width - 16))
+        if columns > width // 10:
+            break
+        time.sleep(1)
+    else:
+        raise AssertionError(f'Expected real decoded waveform bars across the plot, found {columns} columns')
+    open_recording_menu()
+    _, _, after = pixels()
+    # The popup ends in the upper third; the waveform, seek track and transport remain in place.
+    offset = height * width * 3 * 2 // 5
+    assert before[offset:] == after[offset:], 'The player layout shifted under its popup'
+    print(f'Decoded waveform used {columns} visible columns and the overlay preserved the underlying pixels', flush=True)
+    shell('input keyevent 4')
+    left, top, right, bottom = map(int, re.findall(r'-?\d+', track['bounds']))
+    y = (top + bottom) // 2
+    shell(f'input swipe {left + (right - left) // 4} {y} {left + (right - left) * 3 // 4} {y} 450')
+    find('00:00:07', seconds=8)
+    print('Dragging the seek bar moved the paused position to 7 seconds', flush=True)
+    open_recording_menu()
 
 def rename():
+    open_recording_menu()
     find('Rename', '重命名', click=True)
     for _ in range(3):
         editor = find('android.widget.EditText', click=True, field='class')
@@ -247,7 +292,7 @@ def rename():
     else:
         raise AssertionError(f'The rename field did not receive the full title: {editor.get("text")}')
     find('Save', '保存', click=True)
-    find('Export original file', '导出原文件')
+    find('More options', '更多选项', field='content-desc')
     find(RENAMED)
 
 
@@ -365,10 +410,12 @@ def verify_webdav(work, legacy, rpc, metadata, folder, relative):
             shell('input keyevent 4')
             history()
             play(title)
+            open_recording_menu()
             find('Delete', '删除', click=True)
             find('Delete recording?', '删除录音？')
             find('Cancel', '取消', click=True)
             assert remote.exists() and files(folder) == created
+            open_recording_menu()
             find('Delete', '删除', click=True)
             find('Delete recording?', '删除录音？')
             find('Delete', '删除', click=True)
@@ -423,6 +470,10 @@ def main(api, apk, work, rpc, metadata):
     shell('input keyevent 4')
     history()
     play(LEGACY_TITLE)
+    verify_player_layout()
+    export_original()
+    exported = files(EXPORT)
+    assert len(exported) == 1 and inspect_file(exported[0], work, 'exported') == hashlib.sha256(legacy.read_bytes()).hexdigest(), exported
     shell('input keyevent 4')
     play(title)
 
@@ -431,9 +482,8 @@ def main(api, apk, work, rpc, metadata):
     assert files(folder) == [renamed]
     assert_public(relative, RENAMED)
     assert inspect_file(renamed, work, 'renamed') == digest
-    export_original()
-    exported = files(EXPORT)
-    assert len(exported) == 1 and inspect_file(exported[0], work, 'exported') == digest, exported
+    open_recording_menu()
+    assert not any(label(n) in ('Export original file', '导出原文件') for n in nodes())
     find('Delete', '删除', click=True)
     find('Delete recording?', '删除录音？')
     find('Delete', '删除', click=True)
