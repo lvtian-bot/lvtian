@@ -1,132 +1,34 @@
-name: Publish OTA
+name: EAS audio update cleanup
 
 on:
-  pull_request:
-    branches:
-      - main
-    types:
-      - closed
   workflow_dispatch:
     inputs:
-      message:
-        description: "OTA 更新说明"
+      audit_digest:
+        description: "Leave empty for inventory. A verified inventory digest authorizes only that exact set."
         required: false
-        default: "手动发布 production OTA"
+        type: string
 
 permissions:
   contents: read
-  pull-requests: read
 
-# 串行推送：连续合并多个 PR 时取消旧的推送、保留最新一次
-# （推送内容均取自 main 最新状态，后推的天然覆盖先推的）
 concurrency:
-  group: ota-production
-  cancel-in-progress: true
+  group: eas-audio-update-cleanup
+  cancel-in-progress: false
 
 jobs:
-  native-guard:
-    name: 检查原生与客户端代码变更
-    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.merged == true
+  cleanup:
+    if: github.repository == 'lvtian-bot/lvtian' && github.ref == 'refs/heads/diagnostics/eas-audio-cleanup'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
-    outputs:
-      native_changed: ${{ steps.check.outputs.native_changed }}
-      app_code_changed: ${{ steps.check.outputs.app_code_changed }}
-    steps:
-      - name: 核对合并 PR 的改动文件清单
-        id: check
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
-            echo "native_changed=false" >> "$GITHUB_OUTPUT"
-            echo "app_code_changed=true" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files" --paginate --jq '.[].filename')
-          # 用 here-string 而非管道：GitHub Actions 的 bash 开了 pipefail，
-          # grep -q 提前退出会导致 printf 收 SIGPIPE、整个管道返回 141，
-          # 把"有原生变更"误判成没有。here-string 无此问题。
-          # assets/ 也视为原生变更：icon / splash / adaptiveIcon 在 prebuild
-          # 时写进原生工程，OTA 换不掉，改了必须重编 APK。
-          if grep -qE '^(package(-lock)?\.json|app\.config\.js|eas\.json|plugins/|patches/|assets/|android/|ios/)' <<< "$files"; then
-            echo "native_changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "native_changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-          # 仅当改动包含安卓客户端应用代码（src/、App.tsx、index.js、scripts/、babel.config.js、metro.config.js 等）时才触发 OTA 发布
-          # 纯文档（docs/、*.md）、独立服务端代码（server/）等变更自动跳过安卓客户端热更新
-          if grep -qE '^(src/|App\.tsx|index\.js|scripts/|babel\.config\.js|metro\.config\.js)' <<< "$files"; then
-            echo "app_code_changed=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "app_code_changed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-  update:
-    name: 发布 production OTA
-    needs: native-guard
-    if: github.event_name == 'workflow_dispatch' || (github.event.pull_request.merged == true && needs.native-guard.outputs.native_changed == 'false' && needs.native-guard.outputs.app_code_changed == 'true')
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: main
-
+          persist-credentials: false
       - uses: actions/setup-node@v7
         with:
           node-version: 24
-          cache: npm
-
-      - name: 校验 App 和服务端版本一致
-        run: node .github/scripts/check-product-version.mjs
-      - name: 安装依赖
-        run: npm ci
-
-      - name: TypeScript 检查
-        run: npx tsc --noEmit
-
-      - name: 发布 production OTA
+      - name: Inventory or delete the exact audited update groups
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
-          EVENT_NAME: ${{ github.event_name }}
-          MANUAL_MESSAGE: ${{ inputs.message }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-        run: |
-          if [ "$EVENT_NAME" = "pull_request" ]; then
-            MESSAGE="Merge PR #${PR_NUMBER}: ${PR_TITLE}"
-          else
-            MESSAGE="${MANUAL_MESSAGE:-OTA update ${GITHUB_SHA::7}}"
-          fi
-
-          npx eas-cli@latest update \
-            --branch production \
-            --platform android \
-            --message "$MESSAGE" \
-            --non-interactive
-
-  skip-notice:
-    name: 含原生变更，已跳过 OTA
-    needs: native-guard
-    if: github.event.pull_request.merged == true && needs.native-guard.outputs.native_changed == 'true'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: 说明
-        run: |
-          echo "本次合并改动依赖清单 / app.config.js / 原生配置，代码指纹已变，推给旧安装包不会生效。"
-          echo "已跳过自动 OTA——需按发版流程构建新版本 APK 后才能送达用户。"
-
-  skip-no-app-code:
-    name: 无客户端代码变更，已跳过 OTA
-    needs: native-guard
-    if: github.event.pull_request.merged == true && needs.native-guard.outputs.native_changed == 'false' && needs.native-guard.outputs.app_code_changed == 'false'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: 说明
-        run: |
-          echo "本次合并未包含安卓客户端代码变更（可能仅改动了文档、服务端或非客户端配置文件）。"
-          echo "已跳过自动 OTA 发布，无需向用户推送更新包。"
+          AUDIT_DIGEST: ${{ inputs.audit_digest }}
+        run: node .github/diagnostics/eas-audio-cleanup.mjs
