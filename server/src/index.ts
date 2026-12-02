@@ -98,7 +98,7 @@ async function main() {
         ? await prepareGoogleWorkspaceToolOverlay(config.dataDir) : undefined;
     const acpEngine = new AcpEngineManager(config.workspace, memoryManager, sessionManager, {
         dshProfileDir: config.dshProfileDir,
-        additionalPatches: [contextOverlay, ...(taskOverlay ? [taskOverlay] : []), replyOverlay, titleOverlay, ...(workspaceOverlay ? [workspaceOverlay] : [])],
+        additionalPatches: [contextOverlay, ...(taskOverlay ? [taskOverlay] : []), replyOverlay, ...(workspaceOverlay ? [workspaceOverlay] : []), titleOverlay],
         autonomousJobReplies: true,
         workRecordTitles: true,
         ...(taskOverlay ? {
