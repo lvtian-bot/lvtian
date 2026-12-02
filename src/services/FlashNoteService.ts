@@ -4,6 +4,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { DeviceEventEmitter } from 'react-native';
 import { normalizePath } from '../utils/pathUtils';
+import { isSafeWebDavPath, parseWebDavFolder } from '../utils/webDavPaths';
 import { syncService } from './SyncService';
 import * as Network from 'expo-network';
 import { recordOperation } from './operationDiagnostics';
@@ -35,21 +36,30 @@ export interface BatchSyncStatusPayload {
     uploadErrors: string[];
 }
 
+export function getFlashNoteFolder(state: ReturnType<typeof useSettingsStore.getState>): string {
+    return parseWebDavFolder(state.webDavConfig.flashNoteFolder ?? '') ?? '';
+}
+
+function inFlashNoteFolder(folder: string, path: string): string {
+    const key = normalizePath(path);
+    if (!folder) return key;
+    if (!isSafeWebDavPath(key)) throw new Error('Invalid path inside the flash notes folder');
+    return `${folder}/${key}`;
+}
+
 class FlashNoteService {
-    private getFlashNotePath(): string {
-        const { flashNoteConfig } = useSettingsStore.getState();
+    private getFlashNotePath(settings = useSettingsStore.getState()): string {
+        const { flashNoteConfig } = settings;
         const path = flashNoteConfig.path ? `${flashNoteConfig.path}/${flashNoteConfig.filename}` : flashNoteConfig.filename;
-        return normalizePath(path);
+        return inFlashNoteFolder(getFlashNoteFolder(settings), path);
     }
 
-    async getSortedFilePaths(): Promise<string[]> {
-        const { flashNoteConfig } = useSettingsStore.getState();
-        const mainFilename = flashNoteConfig.filename;
-        const dirPath = flashNoteConfig.path || '';
-        const fullMainPath = dirPath ? `${dirPath}/${mainFilename}` : mainFilename;
-        const normalizedMainPath = normalizePath(fullMainPath);
+    async getSortedFilePaths(settings = useSettingsStore.getState()): Promise<string[]> {
+        const { flashNoteConfig } = settings;
+        const normalizedMainPath = this.getFlashNotePath(settings);
 
-        const historyFolderPath = flashNoteConfig.historyFolderPath;
+        const historyFolderPath = flashNoteConfig.historyFolderPath
+            && inFlashNoteFolder(getFlashNoteFolder(settings), flashNoteConfig.historyFolderPath);
 
         if (!historyFolderPath || !(await fsService.exists(historyFolderPath))) {
             return [normalizedMainPath];
@@ -86,10 +96,12 @@ class FlashNoteService {
     }
 
     private async saveAndSync(filePath: string, content: string): Promise<void> {
+        const scope = getFlashNoteFolder(useSettingsStore.getState());
         await this.ensureDirectoryExists(filePath);
         await fsService.writeFile(filePath, content);
         useFileMetadataStore.getState().markFileAsModified(filePath);
         this.lastSyncTime = Date.now(); // suppress redundant syncAll on focus after write
+        this.lastSyncFolder = scope;
 
         syncService.uploadFile(filePath, { useShadow: true, withLock: true }).catch(error => {
             console.error(`[FlashNoteService] Upload failed for ${filePath}:`, error);
@@ -247,27 +259,36 @@ class FlashNoteService {
     }
 
     private activeSync: Promise<void> | undefined;
+    private activeSyncFolder = '';
+    private lastSyncFolder = '';
     private refreshing = false;
     private lastSyncTime: number = 0;
 
     isRefreshing = () => this.refreshing;
 
     async syncAll({ waitForInFlight = false } = {}): Promise<void> {
-        if (this.activeSync) return waitForInFlight ? this.activeSync : undefined;
+        const settings = useSettingsStore.getState();
+        const folder = getFlashNoteFolder(settings);
+        if (this.activeSync) {
+            if (this.activeSyncFolder === folder) return waitForInFlight ? this.activeSync : undefined;
+            await this.activeSync.catch(() => undefined);
+            return this.syncAll({ waitForInFlight });
+        }
 
         // 10s cooldown to prevent rapid tab switching triggers
-        if (Date.now() - this.lastSyncTime < 10000) {
+        if (this.lastSyncFolder === folder && Date.now() - this.lastSyncTime < 10000) {
             console.log('[FlashNoteService] syncAll skipped: cooldown active');
             return;
         }
 
-        this.activeSync = this.runSync().finally(() => { this.activeSync = undefined; });
+        this.activeSyncFolder = folder;
+        this.activeSync = this.runSync(settings, folder).finally(() => { this.activeSync = undefined; });
         return this.activeSync;
     }
 
-    private async runSync(): Promise<void> {
-        const { flashNoteConfig } = useSettingsStore.getState();
-        const scanDirPath = flashNoteConfig.historyFolderPath || '';
+    private async runSync(settings: ReturnType<typeof useSettingsStore.getState>, folder: string): Promise<void> {
+        const { flashNoteConfig } = settings;
+        const scanDirPath = flashNoteConfig.historyFolderPath && inFlashNoteFolder(folder, flashNoteConfig.historyFolderPath);
         const emitStatus = (payload: BatchSyncStatusPayload) => {
             this.refreshing = payload.status === 'checking';
             DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, payload);
@@ -284,7 +305,7 @@ class FlashNoteService {
                 return;
             }
 
-            const localFiles = await this.getSortedFilePaths();
+            const localFiles = await this.getSortedFilePaths(settings);
             const mainPath = localFiles[0];
             emitStatus({ status: 'checking', conflicts: [], uploadErrors: [] });
 
@@ -344,13 +365,17 @@ class FlashNoteService {
 
             DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT);
             this.lastSyncTime = Date.now();
+            this.lastSyncFolder = folder;
             emitStatus({ status: conflicts.length || uploadErrors.length ? 'conflict' : 'synced', conflicts, uploadErrors });
 
         } catch (e) {
             console.error('[FlashNoteService] Batch Sync Failed:', e);
             recordOperation('cloud_sync', 'flash_batch_sync_failed');
             const batchStarted = this.refreshing;
-            if (batchStarted) this.lastSyncTime = Date.now();
+            if (batchStarted) {
+                this.lastSyncTime = Date.now();
+                this.lastSyncFolder = folder;
+            }
             emitStatus({ status: 'error', conflicts: [], uploadErrors: [] });
             // Settings callers handle failures that occur before the batch starts.
             if (!batchStarted) throw e;

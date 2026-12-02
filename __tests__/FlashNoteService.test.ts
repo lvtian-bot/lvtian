@@ -1,5 +1,6 @@
 import { fsService } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
+import { useSettingsStore } from '../src/store/useSettingsStore';
 
 jest.mock('../src/services/FileSystemService', () => ({
     fsService: {
@@ -12,6 +13,22 @@ jest.mock('../src/services/FileSystemService', () => ({
 jest.mock('../src/services/SyncService', () => ({
     syncService: { uploadFile: jest.fn().mockResolvedValue(true) },
 }));
+
+it('闪念文件夹保留已有文件名并拒绝上级路径', async () => {
+    const current = useSettingsStore.getState();
+    const settings = {
+        ...current,
+        webDavConfig: { ...current.webDavConfig, flashNoteFolder: 'notes' },
+        flashNoteConfig: { ...current.flashNoteConfig, path: '', historyFolderPath: '', filename: '闪念#100%.md' },
+    };
+    await expect(flashNoteService.getSortedFilePaths(settings)).resolves.toEqual(['notes/闪念#100%.md']);
+    await expect(flashNoteService.getSortedFilePaths({
+        ...settings, flashNoteConfig: { ...settings.flashNoteConfig, filename: '../outside.md' },
+    })).rejects.toThrow('Invalid path inside the flash notes folder');
+    await expect(flashNoteService.getSortedFilePaths({
+        ...settings, flashNoteConfig: { ...settings.flashNoteConfig, filename: '%2e%2e/outside.md' },
+    })).rejects.toThrow('Invalid path inside the flash notes folder');
+});
 
 it('编辑归档闪念时保留笔记之间的边界、Markdown 缩进和其余条目', async () => {
     const path = 'history/nov.md';
