@@ -31,6 +31,18 @@
 - **服务端 HTTP 与 OAuth**：[googleWorkspaceHttp.ts](../../server/src/googleWorkspaceHttp.ts)、[googleOAuthCallback.ts](../../server/src/googleOAuthCallback.ts)、[googleWorkspaceConnector.ts](../../server/src/googleWorkspaceConnector.ts)、[googleWorkspaceGrantStore.ts](../../server/src/googleWorkspaceGrantStore.ts)、[googleWorkspaceOAuth.ts](../../server/src/googleWorkspaceOAuth.ts)。
 - **主聊天 ACP 工具桥**：[acpEngineManager.ts](../../server/src/acpEngineManager.ts) 启动时读取 [googleWorkspaceToolOverlay.ts](../../server/src/googleWorkspaceToolOverlay.ts)，在 ACP 子进程挂载 [googleWorkspaceToolPlugin.ts](../../server/src/googleWorkspaceToolPlugin.ts)，通过子进程私有 IPC（[googleWorkspaceToolIpc.ts](../../server/src/googleWorkspaceToolIpc.ts)）调用主进程的 [googleWorkspaceTools.ts](../../server/src/googleWorkspaceTools.ts) 执行 `@modelcontextprotocol/client` Streamable HTTP 请求。仅主代理（`main`）根会话可调用，子代理禁止调用。
 
+### 指定原生心跳的只读工具
+
+仅从已配置、已登记的原生心跳根会话调用。独立的 `nativeHeartbeatWorkspacePlugin.ts` 通过原生宿主私有 IPC 使用父进程的同一个 `GoogleWorkspaceTools` / 既有授权；不会把连接目录、OAuth 凭据、HTTP Bearer 或主聊天审批权限传给原生宿主或模型。主聊天工具与原有授权/审批行为不变。配置与会话校验见 [自动任务架构](../自动任务/自动任务架构与接口.md#指定心跳的-google-workspace-只读检查)。
+
+| 只读动作 | 服务端固定范围及回传 |
+|---|---|
+| Gmail `search_threads` | 固定 `is:unread`、`THREAD_VIEW_MINIMAL`，不含垃圾箱。父进程只返回标记为未读的唯一邮件封数（`unit: unread_messages`）和 ID、主题、发件人、日期；不使用 Google 估算或会话内所有邮件总数当作未读封数。按邮件 ID 去重，同一会话的新回复可单独识别。`MINIMAL` 的 Google 响应可能附带摘要，父进程会丢弃，绝不送入任务宿主或模型；不请求正文、原始邮件或附件。 |
+| 日历 `list_events` | 只查主日历，固定从检查开始起的 24 小时（UTC）；仅回传标题及起止时间，不回传描述、参会人、会议链接或附件。 |
+| 待办 `list_tasks` | 所有列表的未完成、未删除事项；仅回传标题、安排日期与截止日期，不回传备注或附件。 |
+
+Google 游标由父进程保管，调用方不能传入或复用。每次最多读取 12 页、45 秒；Gmail 每页最多 10 个会话。若搜索返回的邮件子集不足，父进程在同一限时内最多补查 6 个由此次未读搜索返回的会话，固定 `get_thread` 的 `messageFormat: MINIMAL` 并校验返回的会话 ID 与邮件数量；心跳模型不能直接调用 `get_thread`。子集无法补齐、游标重复、达到分页上限或 Google 明确提示省略时，返回 `complete:false`，不能作为完整计数或无事项依据。授权失败、超时及无法识别的结果不伪装为零。Gmail 计数只覆盖 Google 搜索可访问的数据。
+
 ## 三、OAuth 授权与 HTTP 接口
 
 ### 3.1 授权流程与增量合并

@@ -1,55 +1,15 @@
-import { randomUUID } from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
-import {
-    GOOGLE_WORKSPACE_TOOLS, MAX_WORKSPACE_ARGUMENT_BYTES, isWorkspaceToolProduct, workspaceRecord, type WorkspaceToolProduct,
-} from './googleWorkspaceToolPolicy.js';
+import { createGoogleWorkspaceToolIpcClient } from './googleWorkspaceToolIpc.js';
+import { GOOGLE_WORKSPACE_TOOLS, isWorkspaceToolProduct } from './googleWorkspaceToolPolicy.js';
 
 export const inject = ['tools'];
-
-interface PendingCall {
-    finish: (result: string) => void;
-}
 
 const unavailable = JSON.stringify({ error: 'workspace_unavailable' });
 
 export function apply(ctx: Context): void | (() => void) {
     if (!process.send || !process.connected) return;
-    const pending = new Map<string, PendingCall>();
-    const receive = (frame: unknown) => {
-        const value = workspaceRecord(frame);
-        if (value?.type === 'workspace_result' && typeof value.id === 'string' && typeof value.result === 'string') {
-            pending.get(value.id)?.finish(value.result);
-        }
-    };
-    const disconnected = () => {
-        for (const call of pending.values()) call.finish(unavailable);
-    };
-    process.on('message', receive);
-    process.on('disconnect', disconnected);
-
-    const invoke = (sessionId: string, product: WorkspaceToolProduct, name: string,
-        args: Record<string, unknown>, signal: AbortSignal): Promise<string> => {
-        if (!process.connected || signal.aborted || Buffer.byteLength(JSON.stringify(args)) > MAX_WORKSPACE_ARGUMENT_BYTES) {
-            return Promise.resolve(unavailable);
-        }
-        const id = randomUUID();
-        return new Promise(resolve => {
-            const finish = (result: string) => {
-                if (!pending.delete(id)) return;
-                signal.removeEventListener('abort', cancel);
-                resolve(result);
-            };
-            const cancel = () => {
-                if (process.connected) process.send?.({ type: 'workspace_cancel', id }, () => {});
-                finish(JSON.stringify({ error: 'workspace_cancelled' }));
-            };
-            pending.set(id, { finish });
-            signal.addEventListener('abort', cancel, { once: true });
-            process.send?.({ type: 'workspace_call', id, sessionId, product, name, arguments: args },
-                (error: Error | null) => { if (error) finish(unavailable); });
-        });
-    };
+    const ipc = createGoogleWorkspaceToolIpcClient();
 
     for (const product of Object.keys(GOOGLE_WORKSPACE_TOOLS).filter(isWorkspaceToolProduct)) {
         const { label, read, write } = GOOGLE_WORKSPACE_TOOLS[product];
@@ -66,13 +26,9 @@ export function apply(ctx: Context): void | (() => void) {
                 if (!session || session.header.parentSession || session.header.origin === 'subagent') {
                     return Promise.resolve(unavailable);
                 }
-                return invoke(session.id, product, args.action, args.arguments ?? {}, exec.signal);
+                return ipc.invoke(session.id, product, args.action, args.arguments ?? {}, exec.signal);
             },
         }));
     }
-    return () => {
-        process.off('message', receive);
-        process.off('disconnect', disconnected);
-        disconnected();
-    };
+    return ipc.dispose;
 }

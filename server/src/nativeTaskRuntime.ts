@@ -8,6 +8,10 @@ import yaml from 'yaml';
 import { NativeTaskHost, type NativeTaskHostOptions } from './nativeTaskHost.js';
 import { NativeTaskClient } from './nativeTaskClient.js';
 import { NativeTaskService } from './nativeTaskService.js';
+import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
+import {
+    heartbeatWorkspaceDenied, isHeartbeatWorkspaceCall, isHeartbeatWorkspaceRoot, readHeartbeatWorkspace,
+} from './nativeHeartbeatWorkspace.js';
 
 export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'workspace' | 'modelEnvironment' | 'mainModelSource'>;
 
@@ -38,6 +42,25 @@ export class NativeTaskRuntime {
             workspace: options.workspace,
             metadataPath: path.join(options.root, 'operations.json'),
             clientFactory: () => this.getClient(),
+        });
+    }
+
+    configureHeartbeatWorkspace(rootSessionId: string | undefined, tools: Pick<GoogleWorkspaceTools, 'call'>): void {
+        // An operator-supplied exact ID, never selected by a task title, marker, or model input.
+        if (!rootSessionId) return;
+        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(rootSessionId)) throw new Error('native_heartbeat_workspace_invalid_root');
+        this.host.configureHeartbeatWorkspace(rootSessionId, async (sessionId, call, signal, deliveryId) => {
+            if (this.closed || signal.aborted || sessionId !== rootSessionId || !deliveryId || deliveryId.length > 128
+                || !isHeartbeatWorkspaceCall(call)) return heartbeatWorkspaceDenied;
+            const client = this.client ?? await this.getClient();
+            const [{ items }, verified] = await Promise.all([
+                client.listSessions(), this.service.verifiesHeartbeatDelivery(client, rootSessionId, deliveryId),
+            ]);
+            const session = items.find(item => item.sessionId === rootSessionId);
+            if (!verified || !session?.agentAvailable || !session.running || !isHeartbeatWorkspaceRoot({
+                id: session.sessionId, parentSession: session.parentSessionId, origin: session.origin,
+            }, rootSessionId) || this.closed || signal.aborted) return heartbeatWorkspaceDenied;
+            return readHeartbeatWorkspace(tools, call, signal);
         });
     }
 

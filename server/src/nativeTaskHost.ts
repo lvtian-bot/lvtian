@@ -5,6 +5,8 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
+import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
+import { heartbeatWorkspaceDenied } from './nativeHeartbeatWorkspace.js';
 
 export interface NativeTaskHostEndpoint {
     origin: string;
@@ -78,8 +80,14 @@ export class NativeTaskHost {
     private stopping?: Promise<void>;
     private releaseUpgrade?: () => void;
     private endpoint?: NativeTaskHostEndpoint;
+    private heartbeatWorkspace?: { rootSessionId: string; run: Parameters<typeof attachGoogleWorkspaceToolIpc>[1] };
 
     constructor(private readonly options: NativeTaskHostOptions) {}
+
+    configureHeartbeatWorkspace(rootSessionId: string, run: Parameters<typeof attachGoogleWorkspaceToolIpc>[1]): void {
+        if (this.child || this.starting || this.heartbeatWorkspace) throw new Error('native_host_workspace_already_started');
+        this.heartbeatWorkspace = { rootSessionId, run };
+    }
 
     async start(): Promise<NativeTaskHostEndpoint> {
         if (this.stopping) await this.stopping;
@@ -144,13 +152,33 @@ export class NativeTaskHost {
                 if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
                 if (await fs.readFile(drainOverlay, 'utf8') !== drainContent) throw new Error('native_host_drain_overlay_conflict');
             }
+            const heartbeat = this.heartbeatWorkspace;
+            let heartbeatOverlay: string | undefined;
+            if (heartbeat) {
+                const content = yaml.stringify([{ insert: [{ id: 'lvtian-native-heartbeat-workspace',
+                    name: fileURLToPath(new URL('./nativeHeartbeatWorkspacePlugin.js', import.meta.url)),
+                    config: { rootSessionId: heartbeat.rootSessionId },
+                }] }]);
+                const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
+                heartbeatOverlay = path.join(root, `managed-heartbeat-workspace-${digest}.patch.yml`);
+                try { await fs.writeFile(heartbeatOverlay, content, { flag: 'wx', mode: 0o600 }); }
+                catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+                    if (await fs.readFile(heartbeatOverlay, 'utf8') !== content) throw new Error('native_host_workspace_overlay_conflict');
+                }
+            }
             const child = spawn(process.execPath, [
                 runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay,
-                '--patch', drainOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
+                '--patch', drainOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []),
+                ...(heartbeatOverlay ? ['--patch', heartbeatOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
             ], {
                 cwd: this.options.workspace, env, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
             });
             this.child = child;
+            if (heartbeat) attachGoogleWorkspaceToolIpc(child, async (sessionId, call, signal, deliveryId) => {
+                if (this.child !== child || heartbeat.rootSessionId !== sessionId) return heartbeatWorkspaceDenied;
+                return heartbeat.run(sessionId, call, signal, deliveryId);
+            });
             const { stdin, stdout, stderr } = child;
             if (!stdin || !stdout || !stderr) throw new Error('native_host_stdio_unavailable');
             // Keep the pipe open: the runner terminates when this supervisor disappears.

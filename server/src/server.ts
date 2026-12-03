@@ -226,7 +226,7 @@ export class LvtianServer {
         fileManager?: FileManager,
         contextConsolidator?: ContextConsolidator,
         private readonly nativeTasks?: Pick<NativeTaskRuntime, 'service' | 'start' | 'stop'>
-            & Partial<Pick<NativeTaskRuntime, 'watchChanges' | 'status' | 'holdForUpgrade' | 'releaseUpgradeHold'>>,
+            & Partial<Pick<NativeTaskRuntime, 'watchChanges' | 'status' | 'holdForUpgrade' | 'releaseUpgradeHold' | 'configureHeartbeatWorkspace'>>,
         private readonly chatSyncPush: ChatSyncPush | undefined = createChatSyncPush(config.dataDir),
         accountUsage?: AccountUsageService,
         private weixin?: WeixinChat,
@@ -254,7 +254,9 @@ export class LvtianServer {
             process.env.LVTIAN_GOOGLE_WORKSPACE_DIR, [allowedRoot, workspaceDir, config.workspace, config.dataDir],
         ));
         if (this.googleWorkspace.redirectUri) {
-            this.acpEngine.configureGoogleWorkspaceTools(new GoogleWorkspaceTools(this.googleWorkspace), config.dataDir);
+            const workspaceTools = new GoogleWorkspaceTools(this.googleWorkspace);
+            this.acpEngine.configureGoogleWorkspaceTools(workspaceTools, config.dataDir);
+            this.nativeTasks?.configureHeartbeatWorkspace?.(process.env.LVTIAN_NATIVE_HEARTBEAT_WORKSPACE_SESSION_ID, workspaceTools);
         }
 
         const scanMs = Number.parseInt(process.env.LVTIAN_IDLE_SCAN_INTERVAL_MS ?? '', 10);

@@ -202,6 +202,27 @@ export class NativeTaskService {
     return (await (await this.options.clientFactory()).catalog()).flatMap(row => row.target.kind === 'session' && sessions.has(row.target.sessionId) ? [{ ...row, sessionId: row.target.sessionId }] : []);
   }
   listOwnedTasks(): Promise<OwnedTask[]> { return this.catalog(); }
+
+  /** An IPC claim is not proof of delivery or ownership. Verify against current native and owner facts. */
+  async verifiesHeartbeatDelivery(client: NativeTaskClient, sessionId: string, deliveryId: string): Promise<boolean> {
+    this.assertOpen();
+    const data = await this.serial(() => this.load());
+    const owners = data.operations.filter(row => row.sessionId === sessionId);
+    if (owners.length !== 1 || owners[0].status !== 'ready') return false;
+    const catalog = (await client.catalog()).filter(row => row.target.kind !== 'new' && row.target.sessionId === sessionId);
+    const row = catalog[0];
+    if (catalog.length !== 1 || row.target.kind !== 'session' || row.id !== owners[0].taskId
+      || row.status === 'paused' || row.lastDelivery?.targetSessionId !== sessionId || row.lastDelivery.messageId !== deliveryId) return false;
+    const page = await client.page({
+      address: { kind: 'session', sessionId: row.target.sessionId },
+      maxMessages: 64, turnWindow: { minTurns: 1, minMessages: 1 },
+    });
+    const events = page.records.map(record => record.event);
+    const boundary = events.filter(event => event.type === 'turn/start' || event.type === 'turn/end').at(-1);
+    return boundary?.type === 'turn/start' && events.some(event => event.seq > boundary.seq
+      && event.type === 'user/message' && object(event.data).id === deliveryId && object(object(event.data).source).kind === 'schedule');
+  }
+
   create(input: NativeTaskCreateInput): Promise<NativeTaskOperation> {
     this.assertOpen();
     if (!input || typeof input !== 'object') fail('invalid_input');
