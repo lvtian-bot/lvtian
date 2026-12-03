@@ -27,6 +27,7 @@ async function fixture(t) {
     const requests = [];
     let authorization;
     let products = ['gmail', 'calendar', 'drive', 'tasks'];
+    let consentScope;
     let identity = {};
     let refreshToken = 'fixture-refresh';
     let refresh = async () => reply;
@@ -39,7 +40,7 @@ async function fixture(t) {
             assert.equal(createHash('sha256').update(fields.get('code_verifier')).digest('base64url'),
                 authorization.searchParams.get('code_challenge'));
             return { ...reply, id_token: 'fixture-identity', refresh_token: refreshToken,
-                scope: products.flatMap(product => GOOGLE_WORKSPACE_SCOPES[product]).join(' ') };
+                scope: consentScope ?? products.flatMap(product => GOOGLE_WORKSPACE_SCOPES[product]).join(' ') };
         },
         async verifyIdentity(idToken, audience) {
             assert.equal(idToken, 'fixture-identity');
@@ -55,7 +56,9 @@ async function fixture(t) {
         return authorization.searchParams.get('state');
     };
     return { dir, config, connector, requests, newConnector, begin, url: () => authorization,
-        track: url => { authorization = new URL(url); }, grant: value => { products = value; }, identity: value => { identity = value; }, token: value => { refreshToken = value; }, refresh: value => { refresh = value; } };
+        track: url => { authorization = new URL(url); }, grant: value => { products = value; },
+        consentScope: value => { consentScope = value; }, identity: value => { identity = value; },
+        token: value => { refreshToken = value; }, refresh: value => { refresh = value; } };
 }
 
 test('OAuth requests only the selected scopes and reports only the products Google actually granted', async t => {
@@ -266,30 +269,57 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     assert.equal((await fetch(`${origin}/oauth/google-calendar/callback`)).status, 404);
 });
 
-test('upgrading an old grant leaves unchanged products usable and requests reauthorization per product', async t => {
+test('old Gmail and Drive permissions cannot authorize the upgraded products, while Calendar and Tasks stay connected', async t => {
     const { GoogleWorkspaceGrantStore } = await import('../dist/googleWorkspaceGrantStore.js');
     const f = await fixture(t);
+    const products = ['gmail', 'calendar', 'drive', 'tasks'];
     new GoogleWorkspaceGrantStore(f.config).write({
-        account, subject: 'fixture-subject', refreshToken: 'fixture-refresh',
-        products: ['gmail', 'calendar', 'drive', 'tasks'],
+        account, subject: 'fixture-subject', refreshToken: 'fixture-refresh', products, authorizedProducts: products,
     });
     const connector = f.newConnector();
-    assert.deepEqual((await connector.status()).services, {
-        gmail: 'needs_reauth', calendar: 'needs_reauth', drive: 'connected', tasks: 'needs_reauth',
-    });
+    const legacyStatus = {
+        gmail: 'needs_reauth', calendar: 'connected', drive: 'needs_reauth', tasks: 'connected',
+    };
+    assert.deepEqual((await connector.status()).services, legacyStatus); // Google refresh omitted scope.
     assert.equal(await connector.accessProduct('gmail'), undefined);
-    assert.ok(await connector.accessProduct('drive'));
+    assert.equal(await connector.accessProduct('drive'), undefined);
+    assert.ok(await connector.accessProduct('calendar'));
+    assert.ok(await connector.accessProduct('tasks'));
 
-    f.grant(['drive', 'calendar']);
-    f.track(connector.connect(['calendar']).authorizationUrl);
-    await connector.callback(f.url().searchParams.get('state'), 'fixture-code');
-    assert.deepEqual((await connector.status()).services, {
-        gmail: 'needs_reauth', calendar: 'connected', drive: 'connected', tasks: 'needs_reauth',
-    });
-    f.refresh(async () => ({ ...reply, scope: [...GOOGLE_WORKSPACE_SCOPES.drive, ...GOOGLE_WORKSPACE_SCOPES.calendar].join(' ') }));
+    const authorize = async product => {
+        f.track(connector.connect([product]).authorizationUrl);
+        await connector.callback(f.url().searchParams.get('state'), 'fixture-code');
+    };
+    const scope = 'https://www.googleapis.com/auth/';
+    f.consentScope([...GOOGLE_WORKSPACE_SCOPES.calendar, ...GOOGLE_WORKSPACE_SCOPES.tasks,
+        `${scope}gmail.messages`, `${scope}drive.readonly`].join(' '));
+    await authorize('drive');
+    await authorize('gmail');
+    assert.deepEqual((await connector.status()).services, legacyStatus);
+
+    f.consentScope(undefined);
+    f.grant(['drive', 'calendar', 'tasks']);
+    await authorize('drive');
+    assert.deepEqual(f.url().searchParams.get('scope').split(' '), ['openid', 'email', `${scope}drive`]);
+    assert.deepEqual((await connector.status()).services, { ...legacyStatus, drive: 'connected' });
+    f.grant(products);
+    await authorize('gmail');
+    assert.deepEqual(f.url().searchParams.get('scope').split(' '), ['openid', 'email', `${scope}gmail.messages`, `${scope}gmail.drafts`]);
+    assert.deepEqual(await f.newConnector().status(), connected(...products));
     const calendar = await connector.accessProduct('calendar');
     const drive = await connector.accessProduct('drive');
     connector.disconnect('calendar');
     assert.ok(calendar.signal.aborted);
     assert.equal(drive.signal.aborted, false);
+});
+
+test('earliest grants without any verified products never infer permission to write Drive', async t => {
+    const { GoogleWorkspaceGrantStore } = await import('../dist/googleWorkspaceGrantStore.js');
+    const f = await fixture(t);
+    new GoogleWorkspaceGrantStore(f.config).write({
+        account, subject: 'fixture-subject', refreshToken: 'fixture-refresh', products: ['drive'],
+    });
+    const connector = f.newConnector();
+    assert.equal((await connector.status()).services.drive, 'needs_reauth');
+    assert.equal(await connector.accessProduct('drive'), undefined);
 });

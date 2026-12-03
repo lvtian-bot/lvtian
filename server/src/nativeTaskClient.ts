@@ -8,7 +8,7 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
 import WebSocket from 'ws';
 
 type Schedule = Context['remote']['schedule'];
-type Session = Pick<Context['remote']['session'], 'create' | 'prompt' | 'projections' | 'page'> & Partial<Pick<Context['remote']['session'], 'control'>>;
+type Session = Pick<Context['remote']['session'], 'create' | 'prompt' | 'projections' | 'page'> & Partial<Pick<Context['remote']['session'], 'control' | 'list'>>;
 export interface NativeTaskRemote {
   readonly schedule: Schedule;
   readonly session: Session;
@@ -202,6 +202,13 @@ export class NativeTaskClient {
   prompt(request: Parameters<Session['prompt']>[0]) { return this.#call('prompt', true, (remote, signal) => remote.session.prompt(request, signal)); }
   projections(request: Parameters<Session['projections']>[0]) { return this.#call('projections', false, (remote, signal) => remote.session.projections(request, signal)); }
   page(request: Parameters<Session['page']>[0]) { return this.#call('page', false, (remote, signal) => remote.session.page(request, signal)); }
+
+  listSessions() {
+    return this.#call('listSessions', false, (remote, signal) => {
+      if (!remote.session.list) throw new NativeTaskClientError('remote_failed', 'listSessions');
+      return remote.session.list({}, signal);
+    });
+  }
 
   /** Official host-wide projection stream. Read-only; cold history remains authoritative. */
   async watchChanges(onChange: () => void, signal: AbortSignal): Promise<void> {

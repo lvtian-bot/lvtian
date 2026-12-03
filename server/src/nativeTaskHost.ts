@@ -5,6 +5,13 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
+import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
+import { googleWorkspaceSkillOverlayEntry } from './googleWorkspaceToolOverlay.js';
+import { heartbeatWorkspaceDenied } from './nativeHeartbeatWorkspace.js';
+import type { NativeWorkspaceReadGrants } from './nativeWorkspaceReadGrants.js';
+
+export type NativeWorkspaceCapability = 'heartbeat-read' | 'workspace-read';
+export type NativeWorkspaceGrants = Readonly<Record<string, NativeWorkspaceCapability>>;
 
 export interface NativeTaskHostEndpoint {
     origin: string;
@@ -78,8 +85,14 @@ export class NativeTaskHost {
     private stopping?: Promise<void>;
     private releaseUpgrade?: () => void;
     private endpoint?: NativeTaskHostEndpoint;
+    private workspaceTools?: { grants: NativeWorkspaceGrants; reads: NativeWorkspaceReadGrants; run: Parameters<typeof attachGoogleWorkspaceToolIpc>[1] };
 
     constructor(private readonly options: NativeTaskHostOptions) {}
+
+    configureWorkspaceTools(grants: NativeWorkspaceGrants, reads: NativeWorkspaceReadGrants, run: Parameters<typeof attachGoogleWorkspaceToolIpc>[1]): void {
+        if (this.child || this.starting || this.workspaceTools) throw new Error('native_host_workspace_already_started');
+        this.workspaceTools = { grants: Object.freeze({ ...grants }), reads, run };
+    }
 
     async start(): Promise<NativeTaskHostEndpoint> {
         if (this.stopping) await this.stopping;
@@ -144,13 +157,33 @@ export class NativeTaskHost {
                 if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
                 if (await fs.readFile(drainOverlay, 'utf8') !== drainContent) throw new Error('native_host_drain_overlay_conflict');
             }
+            const workspaceTools = this.workspaceTools;
+            let workspaceOverlay: string | undefined;
+            if (workspaceTools) {
+                const content = yaml.stringify([{ insert: [{ id: 'lvtian-native-workspace-tools',
+                    name: fileURLToPath(new URL('./nativeHeartbeatWorkspacePlugin.js', import.meta.url)),
+                    config: { grants: workspaceTools.grants, reads: workspaceTools.reads },
+                }, googleWorkspaceSkillOverlayEntry()] }]);
+                const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
+                workspaceOverlay = path.join(root, `managed-workspace-tools-${digest}.patch.yml`);
+                try { await fs.writeFile(workspaceOverlay, content, { flag: 'wx', mode: 0o600 }); }
+                catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
+                    if (await fs.readFile(workspaceOverlay, 'utf8') !== content) throw new Error('native_host_workspace_overlay_conflict');
+                }
+            }
             const child = spawn(process.execPath, [
                 runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay,
-                '--patch', drainOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
+                '--patch', drainOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []),
+                ...(workspaceOverlay ? ['--patch', workspaceOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
             ], {
                 cwd: this.options.workspace, env, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
             });
             this.child = child;
+            if (workspaceTools) attachGoogleWorkspaceToolIpc(child, async (sessionId, call, signal, deliveryId) => {
+                if (this.child !== child || !Object.hasOwn(workspaceTools.grants, sessionId)) return heartbeatWorkspaceDenied;
+                return workspaceTools.run(sessionId, call, signal, deliveryId);
+            });
             const { stdin, stdout, stderr } = child;
             if (!stdin || !stdout || !stderr) throw new Error('native_host_stdio_unavailable');
             // Keep the pipe open: the runner terminates when this supervisor disappears.

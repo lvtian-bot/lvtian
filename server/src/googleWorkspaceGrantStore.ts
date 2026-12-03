@@ -9,6 +9,7 @@ export interface WorkspaceGrant {
     refreshToken: string;
     products: GoogleWorkspaceProduct[];
     authorizedProducts?: GoogleWorkspaceProduct[];
+    authorizedScopes?: string[];
 }
 
 export function isGoogleToken(value: unknown): value is string {
@@ -52,8 +53,13 @@ export class GoogleWorkspaceGrantStore {
                 || !grant.authorizedProducts.every(product => grant.products?.includes(product)))) {
                 throw new Error('invalid_workspace_grant');
             }
+            if (grant.authorizedScopes !== undefined && (!Array.isArray(grant.authorizedScopes)
+                || !grant.authorizedScopes.every(scope => typeof scope === 'string' && /^https:\/\/www\.googleapis\.com\/auth\/[a-z.]+$/.test(scope)))) {
+                throw new Error('invalid_workspace_grant');
+            }
             return { account: grant.account, subject: grant.subject, refreshToken: grant.refreshToken,
-                products: [...new Set(grant.products)], authorizedProducts: grant.authorizedProducts };
+                products: [...new Set(grant.products)], authorizedProducts: grant.authorizedProducts,
+                authorizedScopes: grant.authorizedScopes };
         } finally {
             fs.closeSync(fd);
         }

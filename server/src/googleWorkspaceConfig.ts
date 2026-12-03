@@ -13,9 +13,10 @@ export interface GoogleWorkspaceConfig {
 
 const GOOGLE_SCOPE = 'https://www.googleapis.com/auth/';
 export const GOOGLE_WORKSPACE_SCOPES = {
-    gmail: [`${GOOGLE_SCOPE}gmail.messages`],
+    gmail: [`${GOOGLE_SCOPE}gmail.messages`, `${GOOGLE_SCOPE}gmail.drafts`],
     calendar: [`${GOOGLE_SCOPE}calendar.calendarlist.readonly`, `${GOOGLE_SCOPE}calendar.events`],
-    drive: [`${GOOGLE_SCOPE}drive.readonly`],
+    // drive.file cannot trash existing files not created by or explicitly opened with this app.
+    drive: [`${GOOGLE_SCOPE}drive`],
     tasks: [`${GOOGLE_SCOPE}tasks`],
 } as const;
 

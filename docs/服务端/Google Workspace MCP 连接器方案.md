@@ -1,27 +1,15 @@
 # Google Workspace MCP 连接器
 
-**当前状态**：App 连接器页已列出 Gmail、Google Drive、Google 日历、Google 待办事项四个独立服务。Gmail、Google 日历、Google Tasks 已接入服务端 OAuth 授权与主聊天 MCP 工具；Google Drive 目前仅接入只读 OAuth 授权（`drive.readonly`），主聊天工具尚未接入。
-
 ## 一、产品口径与服务范围
 
-### 1.1 产品口径（已确定）
+App 在「我 → 连接器」分别管理 Gmail、Google 日历、Google Drive 与 Google Tasks 的授权。不合并授权开关。四项服务共用服务端 OAuth、凭据刷新与 MCP 调用层，每项分别配置作用域、端点和工具白名单（见 [配置](../../server/src/googleWorkspaceConfig.ts) 和 [工具策略](../../server/src/googleWorkspaceToolPolicy.ts)）。
 
-- **连接器形态**：Gmail、Google Drive、Google 日历、Google Tasks 固定为 **4 个独立连接器**分别授权连接，不合并为单一连接器；每个连接器授权时一次性申请该服务所需的全部权限。
-- **Gmail**：支持读取/整理已有邮件及**写草稿**，**不支持发邮件**（当前代码尚未接入写草稿，待补）。
-- **Google 日历**：支持日程增删改查以及参会人、Meet 链接等常规字段，**仅限制不发邀请通知**（`notificationLevel: 'NONE'`）（当前 [googleWorkspaceToolPolicy.ts](../../server/src/googleWorkspaceToolPolicy.ts) 仍拒绝参会人/Meet 链接字段，待放开）。
-- **Google Drive**：支持**读取、创建与删除**（当前仅接入 `drive.readonly` 授权且未接入主聊天工具，待补）。
-- **Google Tasks**：支持完整增删改查（已实现）。
-
-### 1.2 当前工具与范围配置
-
-四项服务共用同一套 OAuth Web 授权、凭据刷新、MCP 传输与审批机制，按服务分别配置 OAuth Scope、MCP 端点与白名单工具（见 [googleWorkspaceConfig.ts](../../server/src/googleWorkspaceConfig.ts) 与 [googleWorkspaceToolPolicy.ts](../../server/src/googleWorkspaceToolPolicy.ts)）：
-
-| 服务 (`product`) | 当前 OAuth Scope（前缀 `https://www.googleapis.com/auth/`） | 主聊天工具名 & MCP 端点 | 允许的读/写动作 | 参数与能力边界（目标口径 vs 现状） |
-| --- | --- | --- | --- | --- |
-| **Gmail** (`gmail`) | `gmail.messages` | `lvtian_google_gmail`<br>`https://gmailmcp.googleapis.com/mcp/v1` | 读：`search_threads`、`get_thread`、`get_message`<br>写：`update_message_labels`、`trash_message`、`untrash_message` | **目标口径**：读/整理 + 写草稿，不发邮件。<br>**当前现状**：无写草稿及发信权限与工具，待补草稿；附件需通过邮件工具请求原始 MIME |
-| **Google 日历** (`calendar`) | `calendar.calendarlist.readonly`<br>`calendar.events` | `lvtian_google_calendar`<br>`https://calendarmcp.googleapis.com/mcp/v1` | 读：`list_calendars`、`list_events`、`search_events`、`get_event`、`suggest_time`<br>写：`create_event`、`update_event`、`delete_event` | **目标口径**：保留参会人、Meet 链接等常规字段，仅限制不发邀请通知（`notificationLevel: 'NONE'`）。<br>**当前现状**：写操作仍拒绝参会人/Meet 链接字段，待放开；已强制附加 `notificationLevel: 'NONE'` |
-| **Google Tasks** (`tasks`) | `tasks` | `lvtian_google_tasks`<br>`https://tasksmcp.googleapis.com/mcp/v1` | 读：`list_task_lists`、`list_tasks`、`get_task`<br>写：`create_task`、`update_task`、`complete_task`、`uncomplete_task`、`delete_task`、`undelete_task` | 无 |
-| **Google Drive** (`drive`) | `drive.readonly` | 尚未接入主聊天工具（待接 `https://drivemcp.googleapis.com/mcp/v1`） | — | **目标口径**：支持读取、创建与删除。<br>**当前现状**：仅接入 `drive.readonly` OAuth，主聊天工具及增删 Scope 均待补 |
+| 服务 | OAuth Scope（省略 `https://www.googleapis.com/auth/`） | 主聊天入口 | 主要能力与边界 |
+| --- | --- | --- | --- |
+| Gmail | `gmail.messages`、`gmail.drafts` | `lvtian_google_gmail` | 搜索、读取、标签、回收站与恢复；读取、创建和修改草稿；不发信。更新草稿须显式确认附件列表，空列表会移除现有附件。 |
+| Google 日历 | `calendar.calendarlist.readonly`、`calendar.events` | `lvtian_google_calendar` | 日历与日程查询、增删改、参会人和 Meet；写操作固定 MCP `notificationLevel: NONE`，不将建日程当成通知。 |
+| Google Drive | `drive` | `lvtian_google_drive` | 搜索、读取、下载、文件与共享云端硬盘相关元数据、创建文件或文件夹、移入回收站，不永久删除。`drive.file` 无法覆盖用户要求处理的已有文件，故申请 `drive`；应用层仍只允许明列动作。 |
+| Google Tasks | `tasks` | `lvtian_google_tasks` | 核对清单及任务、增删改、完成、恢复未完成及恢复删除。 |
 
 说明：主聊天工具统一提供 `describe` 动作（转发至 MCP `tools/list`，按白名单过滤后返回 schema）；底层参数限制最大 `12_000` 字节，单次 MCP HTTP 响应上限 `2 MiB`，回传给模型的序列化结果上限 `192 KiB`。
 
@@ -29,7 +17,21 @@
 
 - **App 端**：[ConnectorsScreen.tsx](../../src/screens/ConnectorsScreen.tsx) → [GoogleWorkspaceConnectorSection.tsx](../../src/components/connectors/GoogleWorkspaceConnectorSection.tsx) → [GoogleConnectorService.ts](../../src/services/GoogleConnectorService.ts)。
 - **服务端 HTTP 与 OAuth**：[googleWorkspaceHttp.ts](../../server/src/googleWorkspaceHttp.ts)、[googleOAuthCallback.ts](../../server/src/googleOAuthCallback.ts)、[googleWorkspaceConnector.ts](../../server/src/googleWorkspaceConnector.ts)、[googleWorkspaceGrantStore.ts](../../server/src/googleWorkspaceGrantStore.ts)、[googleWorkspaceOAuth.ts](../../server/src/googleWorkspaceOAuth.ts)。
-- **主聊天 ACP 工具桥**：[acpEngineManager.ts](../../server/src/acpEngineManager.ts) 启动时读取 [googleWorkspaceToolOverlay.ts](../../server/src/googleWorkspaceToolOverlay.ts)，在 ACP 子进程挂载 [googleWorkspaceToolPlugin.ts](../../server/src/googleWorkspaceToolPlugin.ts)，通过子进程私有 IPC（[googleWorkspaceToolIpc.ts](../../server/src/googleWorkspaceToolIpc.ts)）调用主进程的 [googleWorkspaceTools.ts](../../server/src/googleWorkspaceTools.ts) 执行 `@modelcontextprotocol/client` Streamable HTTP 请求。仅主代理（`main`）根会话可调用，子代理禁止调用。
+- **统一服务与分入口授权**：[googleWorkspaceConnector.ts](../../server/src/googleWorkspaceConnector.ts) 持有 OAuth 授权；[googleWorkspaceTools.ts](../../server/src/googleWorkspaceTools.ts) 统一调用官方 MCP，并按父服务确认的调用者裁剪动作。主聊天以用户根会话身份进入交互式审批；后台会话以真实 Schedule 投递、已登记根会话与服务端授权进入，只读白名单支持四项服务。子代理、其他会话及普通脚本不能借用会话 IPC。
+- **主聊天工具桥**：[acpEngineManager.ts](../../server/src/acpEngineManager.ts) 通过 [googleWorkspaceToolOverlay.ts](../../server/src/googleWorkspaceToolOverlay.ts) 挂载 [googleWorkspaceToolPlugin.ts](../../server/src/googleWorkspaceToolPlugin.ts)，私有进程通道见 [googleWorkspaceToolIpc.ts](../../server/src/googleWorkspaceToolIpc.ts)。`describe` 从 Google 当前工具说明中返回应用层允许的动作，后台还会再按会话授权过滤。
+- **专用 Skill**：[lvtian-google-workspace](../../server/skills/lvtian-google-workspace/SKILL.md) 随服务端交付，使用 DSH 原生文件系统技能提供器注册。发现 Skill 不会授予工具权限；模型按任务加载正文，邮件分析仍归 `email-process`。
+
+### 指定原生心跳的只读工具
+
+仅从已配置、已登记的原生心跳根会话调用。独立的 `nativeHeartbeatWorkspacePlugin.ts` 通过原生宿主私有 IPC 使用父进程的同一个 `GoogleWorkspaceTools` / 既有授权；不会把连接目录、OAuth 凭据、HTTP Bearer 或主聊天审批权限传给原生宿主或模型。主聊天工具与原有授权/审批行为不变。配置与会话校验见 [自动任务架构](../自动任务/自动任务架构与接口.md#指定心跳的-google-workspace-只读检查)。
+
+| 只读动作 | 服务端固定范围及回传 |
+|---|---|
+| Gmail `search_threads` | 固定 `is:unread`、`THREAD_VIEW_MINIMAL`，不含垃圾箱。父进程只返回标记为未读的唯一邮件封数（`unit: unread_messages`）和 ID、主题、发件人、日期；不使用 Google 估算或会话内所有邮件总数当作未读封数。按邮件 ID 去重，同一会话的新回复可单独识别。`MINIMAL` 的 Google 响应可能附带摘要，父进程会丢弃，绝不送入任务宿主或模型；不请求正文、原始邮件或附件。 |
+| 日历 `list_events` | 只查主日历，固定从检查开始起的 24 小时（UTC）；仅回传标题及起止时间，不回传描述、参会人、会议链接或附件。 |
+| 待办 `list_tasks` | 所有列表的未完成、未删除事项；仅回传标题、安排日期与截止日期，不回传备注或附件。 |
+
+Google 游标由父进程保管，心跳不能传入或复用。每次最多读取 12 页、45 秒；Gmail 每页最多 10 个会话。若搜索返回的邮件子集不足，父进程在同一限时内最多补查 6 个由此次未读搜索返回的会话，固定 `get_thread` 的 `messageFormat: MINIMAL` 并校验返回的会话 ID 与邮件数量；心跳模型不能直接调用 `get_thread`。子集无法补齐、游标重复、达到分页上限或 Google 明确提示省略时，返回 `complete:false`，不能作为完整计数或无事项依据。授权失败、超时及无法识别的结果不伪装为零。Gmail 计数只覆盖 Google 搜索可访问的数据。
 
 ## 三、OAuth 授权与 HTTP 接口
 
