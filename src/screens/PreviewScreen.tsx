@@ -44,7 +44,7 @@ export const PreviewScreen = () => {
 
     // 仅在 local 模式使用本地云同步 hook
     const isLocalMode = source === 'local';
-    const { syncStatus, conflictType, isSyncing, checkSync, performAutoSync, resolveConflict } = useCloudSync(isLocalMode ? filePath : '');
+    const { syncStatus, conflictType, isSyncing, checkSync, performAutoSync, retryUpload, resolveConflict } = useCloudSync(isLocalMode ? filePath : '');
 
     // Helper to determine if we should show the conflict banner
     const shouldShowConflictBanner = syncStatus === 'conflict' && (
@@ -290,6 +290,10 @@ export const PreviewScreen = () => {
         }
     }, [fontSize, isWebViewReady, previewFontSize]);
 
+    const handleRetryUpload = async () => {
+        await retryUpload();
+    };
+
     const handleOverwriteLocal = async () => {
         await resolveConflict('useCloud');
         await loadFile();
@@ -445,6 +449,7 @@ export const PreviewScreen = () => {
                             hasFailedUpload={fileMetadata?.uploadState === 'failed'}
                             uploadErrorFiles={fileMetadata?.uploadState === 'failed' ? [filePath] : []}
                             conflictedFiles={shouldShowConflictBanner ? [filePath] : []}
+                            onRetryUpload={handleRetryUpload}
                             onResolveUseCloud={handleOverwriteLocal}
                             onResolveUseLocal={handleUploadOverwrite}
                             onResolveSaveCopy={handleSaveCopy}

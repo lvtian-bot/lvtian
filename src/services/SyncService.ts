@@ -1,6 +1,7 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Network from 'expo-network';
 import { DeviceEventEmitter } from 'react-native';
-import { cloudService, UPLOAD_COMPLETED_EVENT } from './CloudService';
+import { cloudService, UPLOAD_COMPLETED_EVENT, type CloudFileItem } from './CloudService';
 import { fsService } from './FileSystemService';
 import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { normalizePath } from '../utils/pathUtils';
@@ -23,13 +24,18 @@ export interface SyncCheckResult {
 export interface UploadOptions {
     withLock?: boolean;
     useShadow?: boolean;
+    expectedEtag?: string;
 }
 
 export interface SyncOptions {
     useShadow?: boolean;
     localFiles?: string[];
     smartMerge?: boolean;
+    withLock?: boolean;
 }
+
+const getErrorInfo = (error: unknown): { code?: string; message?: string } =>
+    error && typeof error === 'object' ? (error as { code?: string; message?: string }) : {};
 
 class SyncService {
     private autoRetryCache = new Set<string>(); // Cache for files that have been auto-retried once
@@ -65,7 +71,7 @@ class SyncService {
         if (localMetadata?.uploadState === 'failed') {
             if (!this.autoRetryCache.has(filePath)) {
                 this.autoRetryCache.add(filePath);
-                this.uploadFile(filePath).catch(console.error);
+                this.uploadFile(filePath, { withLock: true, useShadow: true }).catch(console.error);
                 return { status: 'checking', conflictType: null };
             }
             // 否则，不再重试，返回 error 状态 (UI 将根据 uploadState='failed' 显示重试 Banner)
@@ -152,9 +158,10 @@ class SyncService {
             console.log(`[SyncDebug] ${filePath}: Detected Bidirectional Conflict`);
             return { status: 'conflict', conflictType: 'bidirectional', localHash, syncedHash, cloudHash };
 
-        } catch (error: any) {
+        } catch (error: unknown) {
+            const errorMessage = error instanceof Error ? error.message : getErrorInfo(error).message;
             // 处理断网或其他网络错误
-            if (error?.message === 'Network request failed' || error?.message?.includes('Network request failed')) {
+            if (errorMessage === 'Network request failed' || errorMessage?.includes('Network request failed')) {
                 return { status: 'offline', conflictType: null };
             }
 
@@ -186,7 +193,7 @@ class SyncService {
      * @param options 配置项
      */
     async syncBatchFiles(
-        cloudFiles: import('./CloudService').CloudFileItem[],
+        cloudFiles: CloudFileItem[],
         fileFilter?: (filename: string) => boolean,
         options: SyncOptions = {}
     ): Promise<{ synced: number; errors: number; conflicts: number; conflictedFiles: string[]; errorFiles: string[] }> {
@@ -196,7 +203,7 @@ class SyncService {
 
         // 1. 构建全量文件集合 (Union of Cloud & Local)
         const allFiles = new Set<string>();
-        const cloudMap = new Map<string, import('./CloudService').CloudFileItem>();
+        const cloudMap = new Map<string, CloudFileItem>();
 
         cloudFiles.forEach(f => {
             const path = normalizePath(f.key);
@@ -228,19 +235,26 @@ class SyncService {
 
             // --- 逻辑与 checkSyncStatus 保持一致 ---
 
-            // 情况 A: 云端不存在 (Local Only)
+            // 情况 A: 云端不存在 (Local Only)，禁止带旧 syncedHash 发起 If-Match
             if (!cloudItem) {
                 tasks.push(async () => {
                     const exists = await fsService.exists(path);
                     if (exists) {
                         if (!localMetadata) {
                             console.log(`[BatchSync] ${path}: New local file detected (No Metadata) -> Uploading`);
-                            await this.uploadFile(path, options);
-                            results.synced++;
                         } else {
                             console.log(`[BatchSync] ${path}: Local exists but missing on cloud -> Re-uploading`);
-                            await this.uploadFile(path, options);
+                        }
+                        const ok = await this.uploadFile(path, {
+                            ...options,
+                            withLock: false,
+                            useShadow: options.useShadow ?? true,
+                        });
+                        if (ok) {
                             results.synced++;
+                        } else if (await fsService.exists(path)) {
+                            results.errors++;
+                            results.errorFiles.push(path);
                         }
                     } else {
                         console.log(`[BatchSync] ${path}: Missing on both (Skipped)`);
@@ -256,8 +270,13 @@ class SyncService {
             if (!localExists) {
                 tasks.push(async () => {
                     console.log(`[BatchSync] ${path}: Local file missing on disk -> Downloading from cloud`);
-                    await this.performDownload(path, options);
-                    results.synced++;
+                    const ok = await this.performDownload(path, options);
+                    if (ok) {
+                        results.synced++;
+                    } else {
+                        results.errors++;
+                        results.errorFiles.push(path);
+                    }
                 });
                 continue;
             }
@@ -278,8 +297,13 @@ class SyncService {
             if (localHash === syncedHash && syncedHash !== cloudHash) {
                 tasks.push(async () => {
                     console.log(`[BatchSync] ${path}: Cloud update detected -> Downloading`);
-                    await this.performDownload(path, options);
-                    results.synced++;
+                    const ok = await this.performDownload(path, options);
+                    if (ok) {
+                        results.synced++;
+                    } else {
+                        results.errors++;
+                        results.errorFiles.push(path);
+                    }
                 });
                 continue;
             }
@@ -288,8 +312,33 @@ class SyncService {
             if (cloudHash === syncedHash && localHash !== syncedHash) {
                 tasks.push(async () => {
                     console.log(`[BatchSync] ${path}: Local update detected -> Uploading`);
-                    await this.uploadFile(path, options);
-                    results.synced++;
+                    const ok = await this.uploadFile(path, {
+                        ...options,
+                        withLock: options.withLock ?? true,
+                        useShadow: options.useShadow ?? true,
+                    });
+                    if (ok) {
+                        results.synced++;
+                    } else {
+                        const latestState = useFileMetadataStore.getState().getMetadata(path)?.uploadState;
+                        if (latestState === 'conflict-failed') {
+                            if (options.smartMerge) {
+                                const merged = await this.trySmartMerge(path, options);
+                                if (merged) {
+                                    results.synced++;
+                                } else {
+                                    results.conflicts++;
+                                    results.conflictedFiles.push(path);
+                                }
+                            } else {
+                                results.conflicts++;
+                                results.conflictedFiles.push(path);
+                            }
+                        } else if (await fsService.exists(path)) {
+                            results.errors++;
+                            results.errorFiles.push(path);
+                        }
+                    }
                 });
                 continue;
             }
@@ -355,8 +404,22 @@ class SyncService {
             }
             if (check.conflictType === 'localNewer') {
                 console.log(`[SyncService] Auto-uploading ${filePath}`);
-                const success = await this.uploadFile(filePath, options);
-                return success ? 'synced' : 'conflict';
+                const success = await this.uploadFile(filePath, {
+                    ...options,
+                    withLock: options.withLock ?? true,
+                    useShadow: options.useShadow ?? true,
+                });
+                if (success) return 'synced';
+
+                const latestState = useFileMetadataStore.getState().getMetadata(filePath)?.uploadState;
+                if (latestState === 'conflict-failed') {
+                    if (options.smartMerge) {
+                        const merged = await this.trySmartMerge(filePath, options);
+                        if (merged) return 'synced';
+                    }
+                    return 'conflict';
+                }
+                return 'error';
             }
             // 双向冲突 -> 无法自动同步
             if (options.smartMerge) {
@@ -398,11 +461,21 @@ class SyncService {
             });
 
             // 1. 处理乐观锁
-            let expectedEtag: string | undefined;
-            if (options.withLock) {
+            let expectedEtag: string | undefined = options.expectedEtag;
+            if (!expectedEtag && options.withLock) {
                 const metadata = getMetadata(filePath);
                 expectedEtag = metadata?.syncedHash || undefined;
                 console.log('[Upload] File:', filePath, 'Expected ETag:', expectedEtag, 'Metadata:', JSON.stringify(metadata));
+            }
+
+            // 在上传前抓取本地内容快照，减少上传期间并发编辑污染影子基准的窗口
+            let contentBeforeUpload: string | null = null;
+            if (options.useShadow) {
+                try {
+                    contentBeforeUpload = await fsService.readFile(filePath);
+                } catch {
+                    contentBeforeUpload = null;
+                }
             }
 
             // 2. 执行上传
@@ -411,14 +484,11 @@ class SyncService {
             if (result) {
                 // 3. 统一更新元数据
                 setMetadata(filePath, result.etag, result.etag, result.lastModified);
-                // setMetadata 会将 uploadState 重置为 null，但为了保险起见，或者如果 setMetadata 逻辑变了
-                // 这里不需要手动 setUploadState(null) 因为 store 的 setMetadata 已经清理了 uploadState
-                // 修正：store 的 setMetadata 设置 uploadState 为 null。
 
                 // 4. 更新影子文件 (如果启用)
                 if (options.useShadow) {
                     try {
-                        const content = await fsService.readFile(filePath);
+                        const content = contentBeforeUpload !== null ? contentBeforeUpload : await fsService.readFile(filePath);
                         await shadowFileService.saveShadow(filePath, content);
                     } catch (e) {
                         console.error('[SyncService] Failed to update shadow after upload:', e);
@@ -438,25 +508,26 @@ class SyncService {
                 this.autoRetryCache.delete(filePath); // Clear retry cache on success
                 return true;
             }
+            setUploadState(filePath, 'failed');
+            DeviceEventEmitter.emit(UPLOAD_COMPLETED_EVENT, { filePath, success: false });
             return false;
-        } catch (error: any) {
-            if (error.code === 'PreconditionFailed') {
-                console.warn('SyncService Upload prevented (Optimistic Lock):', error.message);
+        } catch (error: unknown) {
+            const errorInfo = getErrorInfo(error);
+            const errorMessage = error instanceof Error ? error.message : errorInfo.message;
+            if (errorInfo.code === 'PreconditionFailed') {
+                console.warn('SyncService Upload prevented (Optimistic Lock):', errorMessage);
                 recordOperation('cloud_sync', 'upload_conflict');
                 setUploadState(filePath, 'conflict-failed');
-                // ... emit conflict ...
                 DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, {
                     status: 'conflict',
                     conflicts: [filePath],
                     uploadErrors: []
                 });
-            } else if (error.message && (error.message.includes('ENOENT') || error.message.includes('No such file') || error.message.includes('FileNotFound'))) {
+            } else if (errorMessage && (errorMessage.includes('ENOENT') || errorMessage.includes('No such file') || errorMessage.includes('FileNotFound'))) {
                 // Race Condition Handler: File was deleted before upload could start
                 console.log('[SyncService] Upload skipped: File deleted locally (ENOENT):', filePath);
-                // Treat as "success" or just clean up? 
-                // We should clean up metadata upload state
-                // Since file is gone, metadata should ideally be gone too, but if not:
-                setUploadState(filePath, null); // Clear uploading state
+                useFileMetadataStore.getState().removeMetadata(filePath);
+                await shadowFileService.deleteShadow(filePath).catch(() => undefined);
                 this.autoRetryCache.delete(filePath);
 
                 // Do NOT emit error
@@ -512,7 +583,7 @@ class SyncService {
         if (strategy === 'useCloud') {
             await this.performDownload(filePath, { useShadow: true });
         } else if (strategy === 'useLocal') {
-            await this.uploadFile(filePath);
+            await this.uploadFile(filePath, { withLock: false, useShadow: true });
         } else if (strategy === 'saveCopy') {
             const normalizedPath = normalizePath(filePath);
             const fileName = normalizedPath.split('/').pop() || '';
@@ -523,8 +594,10 @@ class SyncService {
 
             try {
                 await fsService.moveFile(normalizedPath, backupPath);
-                // 尝试后台上传副本
-                this.uploadFile(backupPath);
+                // 尝试后台上传副本并更新副本影子
+                this.uploadFile(backupPath, { useShadow: true }).catch(e => {
+                    console.error('[SyncService] Failed to upload backup copy:', e);
+                });
             } catch (e) {
                 console.error('Failed to create backup copy:', e);
                 throw e;
@@ -540,6 +613,8 @@ class SyncService {
      * Returns true if merge succeeded and uploaded, false if execution failed or conflict remains
      */
     private async trySmartMerge(filePath: string, options: SyncOptions): Promise<boolean> {
+        const tempRelativePath = `.merge_temp/temp_merge_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.md`;
+        let tempCreated = false;
         try {
             console.log(`[SyncService] Attempting Smart Merge for ${filePath}`);
 
@@ -554,20 +629,13 @@ class SyncService {
             // 2. 获取 Local
             const localContent = await fsService.readFile(filePath);
 
-            // 3. Download Cloud (Theirs) to memory
-            const tempRelativePath = `.merge_temp/temp_merge_${Date.now()}.md`;
-
-            // Ensure temp directory exists
+            // 3. Download Cloud (Theirs) to temp file
             await fsService.createDirectory('.merge_temp');
-
-            // Get absolute path for CloudService (which likely needs file:// URI)
             const absoluteTempPath = fsService.getAbsolutePath(tempRelativePath);
+            tempCreated = true;
 
-            await cloudService.downloadFile(filePath, absoluteTempPath);
+            const downloadMeta = await cloudService.downloadFile(filePath, absoluteTempPath);
             const cloudContent = await fsService.readFile(tempRelativePath);
-
-            // Cleanup temp
-            await fsService.deleteFile(tempRelativePath);
 
             // 4. Perform Merge
             const result = mergeUtils.threeWayMerge(baseContent, localContent, cloudContent);
@@ -582,7 +650,12 @@ class SyncService {
 
             await fsService.writeFile(filePath, result.mergedContent);
 
-            const uploadSuccess = await this.uploadFile(filePath, { ...options, useShadow: true });
+            const uploadSuccess = await this.uploadFile(filePath, {
+                ...options,
+                useShadow: true,
+                withLock: true,
+                expectedEtag: downloadMeta?.etag || undefined,
+            });
 
             return uploadSuccess;
 
@@ -590,6 +663,10 @@ class SyncService {
             console.error(`[SyncService] Smart Merge exception:`, e);
             recordOperation('cloud_sync', 'smart_merge_exception');
             return false;
+        } finally {
+            if (tempCreated) {
+                await fsService.deleteFile(tempRelativePath).catch(() => undefined);
+            }
         }
     }
 
@@ -599,20 +676,11 @@ class SyncService {
      */
     async clearCache(options: { includeUnsynced: boolean }): Promise<void> {
         const { getMetadata, removeMetadata, clearAll: clearAllMetadata } = useFileMetadataStore.getState();
-        const { clearAll: clearAllFileList } = require('../store/useFileListStore').useFileListStore.getState();
-        // Dynamic require to avoid circular dependency if file list store imports sync service (unlikely but safe)
 
         try {
             console.log('[SyncService] Starting cache clear. includeUnsynced:', options.includeUnsynced);
 
             if (options.includeUnsynced) {
-                // Destructive clear: Delete EVERYTHING in root
-                // We can just delete root contents? Or use listFilesRecursive to be precise?
-                // fsService.deleteFile works on directories too.
-                // But we want to keep the root folder structure?
-                // Actually cache manager logic was deleting files individually.
-
-                // Let's use recursive list to be safe and consistent
                 const allFiles = await fsService.listFilesRecursive('');
 
                 for (const file of allFiles) {
@@ -623,9 +691,9 @@ class SyncService {
                     }
                 }
 
-                // Clear Stores
+                await shadowFileService.clearAllShadows();
                 clearAllMetadata();
-                clearAllFileList();
+                await AsyncStorage.multiRemove(['sync-storage', 'file-list-storage']).catch(() => undefined);
                 console.log('[SyncService] Cache cleared completely.');
 
             } else {
@@ -636,8 +704,7 @@ class SyncService {
                     const relativePath = decodeURIComponent(file.path.replace(fsService.getRootPath(), '').replace(/^\/+/, ''));
                     const metadata = getMetadata(relativePath);
 
-                    // Logic from CasheManagerScreen
-                    const isModified = metadata?.localHash === 'LOCAL_MODIFIED'; // Hardcoded constant import issue avoidance
+                    const isModified = metadata?.localHash === 'LOCAL_MODIFIED';
                     const isUploading = metadata?.uploadState === 'uploading';
                     const isFailed = metadata?.uploadState === 'failed';
 
@@ -646,13 +713,15 @@ class SyncService {
                     if (isSafeToDelete) {
                         try {
                             await fsService.deleteFile(file.path);
-                            // Clean metadata
-                            // Metadata store key logic might need unify, but let's try standard relative path
                             const rawPath = relativePath;
                             const decodedPath = decodeURIComponent(rawPath);
 
                             removeMetadata(rawPath);
-                            if (rawPath !== decodedPath) removeMetadata(decodedPath);
+                            await shadowFileService.deleteShadow(rawPath);
+                            if (rawPath !== decodedPath) {
+                                removeMetadata(decodedPath);
+                                await shadowFileService.deleteShadow(decodedPath);
+                            }
 
                         } catch (e) {
                             console.warn(`[SyncService] Failed to delete safe file ${file.path}`, e);

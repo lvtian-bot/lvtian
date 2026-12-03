@@ -143,7 +143,7 @@
 - **微信 ClawBot**：可选 iLink 入口支持本人绑定的个人微信私聊文字，复用固定 `main` 和 App 审批。所有完成消息用最近入站会话上下文尽力投递微信（仅试一次、不重试排队），并支持“正在输入”状态；App 同步完整聊天并正常通知。详见 [微信 ClawBot 接入](docs/服务端/微信ClawBot接入.md)。
 - **云同步链路**：`CloudService` 作为云策略入口调度 `WebDavProvider`；`SyncService` 实现三阶段同步引擎（ETag 乐观锁、`diff` 三路合并、`ShadowFileService` 维护的 `.shadows/` 影子基准）；`useFileMetadataStore` 保存同步哈希、`lastModified` 与 `uploadState`。
 - **录音云端副本**：`recordingWebDav` 使用同一套 WebDAV 凭据，将新录音单向上传到录音文件夹。录音以本机文件为准，通过应用内确认删除联动处理原云端副本。详见 [闪念与录音目录](docs/多云端/多云端架构与实现.md#4-闪念与录音目录)。
-- **在线网盘与系统文件**：`CloudNoteScreen` 纯在线按需浏览与编辑 WebDAV 文件，`ServerFileScreen` 直连服务端文件系统浏览与下载（`useFileListStore` 仅在清理缓存时复位）。
+- **在线网盘与系统文件**：`CloudNoteScreen` 纯在线按需浏览与编辑 WebDAV 文件，`ServerFileScreen` 直连服务端文件系统浏览与下载。
 - **闪念与任务**：`FlashNoteService` 向 `flash_notes.md` 时间线流式追加写入并直接触发异步同步；全屏闪念编辑通过 `EditorScreen` 进入（默认原生富文本输入），原 `TodoParser` 与 `FlashNoteInputModal` 已移除，底部「任务」标签展示服务端原生自动任务。
 - **原生自动任务**：ACP 主聊天不迁移；独立 Harness web profile 承接 Schedule。`nativeTaskRuntime` 负责进程连接、`nativeTaskService` 负责归属及幂等关联、`nativeTaskToolBridge` 通过额外 ACP overlay 注册真实交办工具。权威规则位于 `<workspace>/.lvtian/native-tasks/storages/schedule.json`，会话/结果在同级 `sessions/`，`operations.json`、`reports.sqlite` 与宿主私有数据位于 `<dataDir>/native-tasks/`；原生为唯一调度与执行事实源。默认关闭，App 仅通过 GET 展示服务器任务、触发记录和结果，无新建/编辑/删除/完成停止或本地调度。`nativeTaskReporting` 通过官方投影流及只读恢复对账发现结果，持久化收件箱/发件箱后交固定 main ACP 主代理向主聊天报告，完整必要明细不强制摘要；主聊天忙时避让，稳定消息 ID 去重，不旁路代理、不另建任务调度器。详见 `docs/自动任务/自动任务架构与接口.md`。
 - **编辑器与预览**：`src/editor-web/` 为独立的 CodeMirror 6 工程（Vite 单文件打包），产物经 `editorHtml.ts` 注入 RN WebView，通过 Bridge 协议与 RN 侧通信；Markdown 预览渲染为同构的 `src/preview-web/` 工程（产物 `previewHtml.ts`）。
@@ -198,9 +198,7 @@ lvtian/
 │   │   ├── useAssistantStore.ts     # 主聊天状态、会话消息、审批与排队
 │   │   ├── useAccountUsageStore.ts  # 订阅与余额快照
 │   │   ├── useSettingsStore.ts      # 基础配置与 WebDAV 服务配置
-│   │   ├── useFileMetadataStore.ts  # 同步哈希、LastModified 与上传状态
-│   │   ├── useSyncStore.ts          # 上传队列定义（当前闪念主链路未引用）
-│   │   └── useFileListStore.ts      # 列表快照清理入口（当前云盘已纯在线）
+│   │   └── useFileMetadataStore.ts  # 同步哈希、LastModified 与上传状态
 │   ├── types/                       # TypeScript 类型定义
 │   └── utils/                       # 工具函数 (mergeUtils, chatTurns, assistantMessageParts...)
 ├── android/                         # Expo Prebuild 生成物 (严禁直接修改，定制经 app.config.js 与 plugins/ 实现)

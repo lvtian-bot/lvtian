@@ -133,7 +133,7 @@ describe('闪念编辑器', () => {
         await act(async () => { saveButton().props.onPress(); });
         expect(JSON.parse(mockWebMessage.mock.lastCall![0])).toEqual({ type: 'GET_CONTENT' });
         await act(async () => { send('CONTENT_RESULT', edited); });
-        expect(flashNoteService.updateNote).toHaveBeenCalledWith('2026-11-26 09:00:00', edited, 'history/nov.md');
+        expect(flashNoteService.updateNote).toHaveBeenCalledWith('2026-11-26 09:00:00', edited, 'history/nov.md', initial);
     });
 
     it('恢复旧弹窗草稿，保存后清理草稿键', async () => {

@@ -177,18 +177,60 @@ class FlashNoteService {
         };
     }
 
-    async updateNote(id: string, newText: string, filePath = this.getFlashNotePath()): Promise<FlashNote> {
+    private findTargetNoteMatch(
+        currentContent: string,
+        id: string,
+        originalContent?: string
+    ): { headers: RegExpMatchArray[]; targetIndex: number } | null {
+        const headers = Array.from(currentContent.matchAll(NOTE_HEADERS));
+        const candidates: number[] = [];
+        for (let i = 0; i < headers.length; i++) {
+            if (headers[i][2].trim() === id) {
+                candidates.push(i);
+            }
+        }
+        if (candidates.length === 0) return null;
+
+        let targetIndex = candidates[0];
+        if (candidates.length > 1 && originalContent !== undefined) {
+            const targetTrimmed = trimBlankLines(originalContent);
+            const targetFullTrimmed = originalContent.trim();
+            const extractBody = (idx: number): string => {
+                const header = headers[idx];
+                const headerStart = header.index ?? 0;
+                const afterHeader = headerStart + header[0].length;
+                const newlineMatch = currentContent.slice(afterHeader).match(/^\r?\n/);
+                const bodyStart = afterHeader + (newlineMatch ? newlineMatch[0].length : 0);
+                const end = headers[idx + 1]?.index ?? currentContent.length;
+                return currentContent.slice(bodyStart, end);
+            };
+            const exact = candidates.find(idx => trimBlankLines(extractBody(idx)) === targetTrimmed);
+            if (exact !== undefined) {
+                targetIndex = exact;
+            } else {
+                const loose = candidates.find(idx => extractBody(idx).trim() === targetFullTrimmed);
+                if (loose !== undefined) {
+                    targetIndex = loose;
+                }
+            }
+        }
+
+        return { headers, targetIndex };
+    }
+
+    async updateNote(id: string, newText: string, filePath = this.getFlashNotePath(), originalContent?: string): Promise<FlashNote> {
         const currentContent = await fsService.readFile(filePath);
         const content = trimBlankLines(newText);
-        const headers = Array.from(currentContent.matchAll(NOTE_HEADERS));
-        const noteIndex = headers.findIndex(header => header[2].trim() === id);
-        if (noteIndex < 0) throw new Error('Note not found');
+        const found = this.findTargetNoteMatch(currentContent, id, originalContent);
+        if (!found) throw new Error('Note not found');
 
-        const header = headers[noteIndex];
-        const end = headers[noteIndex + 1]?.index ?? currentContent.length;
-        const block = currentContent.slice(header.index, end);
+        const { headers, targetIndex } = found;
+        const header = headers[targetIndex];
+        const headerStart = header.index ?? 0;
+        const end = headers[targetIndex + 1]?.index ?? currentContent.length;
+        const block = currentContent.slice(headerStart, end);
         const separator = block.match(/\n(?:[ \t\r]*\n)*$/)?.[0] ?? '\n';
-        const updated = currentContent.slice(0, header.index)
+        const updated = currentContent.slice(0, headerStart)
             + `${header[0]}\n${content}${separator}`
             + currentContent.slice(end);
         await this.saveAndSync(filePath, updated);
@@ -196,38 +238,28 @@ class FlashNoteService {
         return { id, timestamp: id, content, filePath };
     }
 
-    async deleteNote(noteId: string): Promise<void> {
-        const filePath = this.getFlashNotePath();
+    async deleteNote(noteId: string, filePath = this.getFlashNotePath(), originalContent?: string): Promise<void> {
         const currentContent = await fsService.readFile(filePath);
+        const found = this.findTargetNoteMatch(currentContent, noteId, originalContent);
+        if (!found) return;
 
-        const lines = currentContent.split('\n');
-        const newLines: string[] = [];
-        let skipMode = false;
+        const { headers, targetIndex } = found;
+        const headerStart = headers[targetIndex].index ?? 0;
+        const end = headers[targetIndex + 1]?.index ?? currentContent.length;
+        let updated = currentContent.slice(0, headerStart) + currentContent.slice(end);
+        if (updated.trim() === '') {
+            updated = '';
+        } else if (end === currentContent.length) {
+            updated = updated.replace(/(?:\r?\n[ \t]*)+$/, '\n');
+        }
 
-        lines.forEach(line => {
-            const match = line.match(HEADER_REGEX);
-            if (match) {
-                const timestamp = match[2].trim();
-                if (timestamp === noteId) {
-                    skipMode = true;
-                } else {
-                    skipMode = false;
-                    newLines.push(line);
-                }
-            } else {
-                if (!skipMode) {
-                    newLines.push(line);
-                }
-            }
-        });
-
-        await this.saveAndSync(filePath, newLines.join('\n'));
+        await this.saveAndSync(filePath, updated);
     }
 
     /**
      * Stage 2: Retry Local Upload Failures
      * Checks for files with 'failed' or 'conflict-failed' states.
-     * Retries upload or attempts smart merge for optimistic lock failures.
+     * Retries upload (with optimistic lock) or attempts smart merge for optimistic lock failures.
      */
     private async retryLocalFailures(allFiles: string[]): Promise<{ uploadErrors: string[], conflicts: string[] }> {
         const { getMetadata } = useFileMetadataStore.getState();
@@ -240,13 +272,36 @@ class FlashNoteService {
 
             if (metadata.uploadState === 'failed') {
                 console.log(`[FlashNoteService] Retrying failed upload for ${filePath}`);
-                const success = await syncService.uploadFile(filePath);
+                const success = await syncService.uploadFile(filePath, { withLock: true, useShadow: true });
                 if (!success) {
-                    uploadErrors.push(filePath);
+                    const latestMeta = useFileMetadataStore.getState().getMetadata(filePath);
+                    if (!latestMeta) {
+                        continue;
+                    }
+                    if (latestMeta.uploadState === 'conflict-failed') {
+                        console.log(`[FlashNoteService] Failed upload hit optimistic lock for ${filePath} -> Attempting Smart Merge`);
+                        const mergeStatus = await syncService.syncFile(filePath, {
+                            smartMerge: true,
+                            useShadow: true,
+                            withLock: true,
+                        });
+                        if (mergeStatus !== 'synced') {
+                            console.log(`[FlashNoteService] Smart Merge failed for ${filePath} -> Marking as Conflict`);
+                            conflicts.push(filePath);
+                        } else {
+                            console.log(`[FlashNoteService] Smart Merge recovered ${filePath}`);
+                        }
+                    } else {
+                        uploadErrors.push(filePath);
+                    }
                 }
             } else if (metadata.uploadState === 'conflict-failed') {
                 console.log(`[FlashNoteService] Optimistic lock failure for ${filePath} -> Attempting Smart Merge`);
-                const mergeSuccess = await syncService.syncFile(filePath, { smartMerge: true });
+                const mergeSuccess = await syncService.syncFile(filePath, {
+                    smartMerge: true,
+                    useShadow: true,
+                    withLock: true,
+                });
                 if (mergeSuccess !== 'synced') {
                     console.log(`[FlashNoteService] Smart Merge failed for ${filePath} -> Marking as Conflict`);
                     conflicts.push(filePath);
@@ -266,17 +321,19 @@ class FlashNoteService {
 
     isRefreshing = () => this.refreshing;
 
-    async syncAll({ waitForInFlight = false } = {}): Promise<void> {
+    async syncAll({ waitForInFlight = false, force = false } = {}): Promise<void> {
         const settings = useSettingsStore.getState();
         const folder = getFlashNoteFolder(settings);
         if (this.activeSync) {
-            if (this.activeSyncFolder === folder) return waitForInFlight ? this.activeSync : undefined;
+            if (this.activeSyncFolder === folder && !force) {
+                return waitForInFlight ? this.activeSync : undefined;
+            }
             await this.activeSync.catch(() => undefined);
-            return this.syncAll({ waitForInFlight });
+            return this.syncAll({ waitForInFlight, force });
         }
 
         // 10s cooldown to prevent rapid tab switching triggers
-        if (this.lastSyncFolder === folder && Date.now() - this.lastSyncTime < 10000) {
+        if (!force && this.lastSyncFolder === folder && Date.now() - this.lastSyncTime < 10000) {
             console.log('[FlashNoteService] syncAll skipped: cooldown active');
             return;
         }
@@ -342,10 +399,12 @@ class FlashNoteService {
                 }
             }
 
-            // Filter function: main file or any .md in historyFolderPath
+            // Filter function: main file or any .md in historyFolderPath, excluding Stage 2 unresolved files
+            const stage2Unresolved = new Set([...retryErrors, ...retryConflicts].map(normalizePath));
             const normalizedScanDir = scanDirPath ? normalizePath(scanDirPath) : '';
             const fileFilter = (key: string) => {
                 const normalizedKey = normalizePath(key);
+                if (stage2Unresolved.has(normalizedKey)) return false;
                 if (normalizedKey === mainPath) return true;
                 if (normalizedScanDir && normalizedKey.startsWith(normalizedScanDir + '/') && normalizedKey.endsWith('.md')) return true;
                 return false;
@@ -354,12 +413,15 @@ class FlashNoteService {
             const batchResults = await syncService.syncBatchFiles(cloudFiles, fileFilter, {
                 useShadow: true,
                 localFiles: localFiles,
-                smartMerge: true
+                smartMerge: true,
+                withLock: true,
             });
 
-            // Merge Stage 2 results with Stage 3 results
-            const conflicts: string[] = [...retryConflicts, ...batchResults.conflictedFiles];
-            const uploadErrors: string[] = [...retryErrors, ...batchResults.errorFiles];
+            // Merge Stage 2 results with Stage 3 results (deduped)
+            const conflicts: string[] = Array.from(new Set([...retryConflicts, ...batchResults.conflictedFiles]));
+            const conflictSet = new Set(conflicts);
+            const uploadErrors: string[] = Array.from(new Set([...retryErrors, ...batchResults.errorFiles]))
+                .filter(file => !conflictSet.has(file));
 
             console.log(`[FlashNoteService] Sync Complete. Conflicts: ${conflicts.length}, Errors: ${uploadErrors.length}`);
 
@@ -380,6 +442,10 @@ class FlashNoteService {
             // Settings callers handle failures that occur before the batch starts.
             if (!batchStarted) throw e;
         }
+    }
+
+    async retryUploadForFile(filePath: string): Promise<boolean> {
+        return syncService.uploadFile(filePath, { withLock: true, useShadow: true });
     }
 
     async resolveConflictForFile(filePath: string, strategy: 'useCloud' | 'useLocal' | 'saveCopy'): Promise<void> {

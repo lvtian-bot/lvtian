@@ -378,7 +378,7 @@ export const EditorScreen = () => {
                 if (flashNoteId === 'new') {
                     await flashNoteService.addNote(contentToSave);
                 } else {
-                    await flashNoteService.updateNote(flashNoteId, contentToSave, noteFilePath);
+                    await flashNoteService.updateNote(flashNoteId, contentToSave, noteFilePath, initialContentRef.current);
                 }
                 flashSaveCommitted.current = true;
                 // 正文已保存，独立处理清草稿失败，避免重试时再次追加相同闪念。
@@ -401,7 +401,7 @@ export const EditorScreen = () => {
                 markFileAsModified(filePath);
 
                 // Upload to cloud if configured (wait for upload to complete before navigating back)
-                const success = await syncService.uploadFile(filePath, { withLock: true });
+                const success = await syncService.uploadFile(filePath, { withLock: true, useShadow: true });
                 if (!success) {
                     const metadata = useFileMetadataStore.getState().getMetadata(filePath);
                     if (metadata?.uploadState === 'conflict-failed' || metadata?.uploadState === 'failed') {

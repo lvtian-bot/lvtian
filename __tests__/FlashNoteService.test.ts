@@ -51,3 +51,37 @@ it('编辑归档闪念时保留笔记之间的边界、Markdown 缩进和其余�
         expect.objectContaining({ id: '2026-11-26 09:00:00', content: '下一条' }),
     ]));
 });
+
+it('同时间戳存在两份副本时按原文精准更新目标条目并保留另一份', async () => {
+    const path = 'flash_notes.md';
+    const previous = '## 2026-12-03 10:00:00\n本地版本\n\n## 2026-12-03 10:00:00\n云端版本\n';
+    jest.mocked(fsService.readFile).mockResolvedValue(previous);
+
+    await flashNoteService.updateNote('2026-12-03 10:00:00', '云端已修订', path, '云端版本');
+
+    const output = jest.mocked(fsService.writeFile).mock.lastCall?.[1];
+    expect(output).toBe('## 2026-12-03 10:00:00\n本地版本\n\n## 2026-12-03 10:00:00\n云端已修订\n');
+});
+
+it('同时间戳存在两份副本时按原文仅删除指定那一条，且支持归档文件路径', async () => {
+    const path = 'history/dec.md';
+    const previous = '## 2026-12-03 10:00:00\n保留版本\n\n## 2026-12-03 10:00:00\n待删版本\n\n## 2026-12-03 11:00:00\n下一条\n';
+    jest.mocked(fsService.readFile).mockResolvedValue(previous);
+
+    await flashNoteService.deleteNote('2026-12-03 10:00:00', path, '待删版本');
+
+    expect(fsService.readFile).toHaveBeenCalledWith(path);
+    expect(fsService.writeFile).toHaveBeenCalledWith(
+        path,
+        '## 2026-12-03 10:00:00\n保留版本\n\n## 2026-12-03 11:00:00\n下一条\n',
+    );
+});
+
+it('删除最后一条闪念后写回空文件', async () => {
+    const path = 'flash_notes.md';
+    jest.mocked(fsService.readFile).mockResolvedValue('\n\n## 2026-12-03 10:00:00\n唯一一条');
+
+    await flashNoteService.deleteNote('2026-12-03 10:00:00', path, '唯一一条');
+
+    expect(fsService.writeFile).toHaveBeenCalledWith(path, '');
+});

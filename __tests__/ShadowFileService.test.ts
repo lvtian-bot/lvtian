@@ -8,6 +8,14 @@ jest.mock('expo-file-system', () => ({
   Directory: class {
     get exists() { return mockDirectoryExists; }
     create() { mockDirectoryExists = true; }
+    delete() {
+      mockDirectoryExists = false;
+      for (const key of Array.from(mockFiles.keys())) {
+        if (key.startsWith('file:///documents/.shadows/')) {
+          mockFiles.delete(key);
+        }
+      }
+    }
   },
   File: class {
     uri: string;
@@ -31,5 +39,20 @@ describe('影子副本兼容原有数据', () => {
     expect(await shadowFileService.hasShadow('notes/plan.md')).toBe(true);
     await shadowFileService.deleteShadow('notes/plan.md');
     expect(await shadowFileService.getShadow('notes/plan.md')).toBeNull();
+  });
+
+  it('clearAllShadows 会清空全部影子副本且在目录不存在时安全跳过', async () => {
+    await shadowFileService.clearAllShadows();
+    expect(mockDirectoryExists).toBe(false);
+
+    await shadowFileService.saveShadow('flash_notes.md', '内容1');
+    await shadowFileService.saveShadow('history/2026.md', '内容2');
+    expect(await shadowFileService.hasShadow('flash_notes.md')).toBe(true);
+    expect(await shadowFileService.hasShadow('history/2026.md')).toBe(true);
+
+    await shadowFileService.clearAllShadows();
+    expect(mockDirectoryExists).toBe(false);
+    expect(await shadowFileService.hasShadow('flash_notes.md')).toBe(false);
+    expect(await shadowFileService.hasShadow('history/2026.md')).toBe(false);
   });
 });

@@ -125,10 +125,10 @@
 - [x] 将「我」页「录音」移到最下面设置组内，紧接「闪念设置」，将「通知」入口移入「App 设置」。已覆盖入口顺序和导航返回，待 Android 真机核对。✅ 2026-12-01
 - [ ] 排查小米 17 点击录音播放无反应。核对生效的 OTA、原生播放器状态和真实录音文件，见 [Android 录音回放问题记录](录音/Android录音回放问题记录.md)。
 - [x] 修复 Google Workspace 连接器因固定 MCP 协议版本报 `workspace_unavailable`：已将 `GoogleWorkspaceTools` 改为 `versionNegotiation: { mode: 'auto' }` 并将超时与取消信号传入 `client.connect`，保留 `2026-07-28` 兼容同时回退协商 Google 端点支持的 `2025-11-25` / `2025-06-18`（规避 SDK 禁止对 2025 版本使用 `pin` 的限制），并补齐回退与 `401` 边界测试；已完成定向严格检查、`googleWorkspaceTools` / `googleWorkspaceConnector` 共 21 项测试及基于编译产物的无鉴权真实端点 `describe` 实测，全量检查交 CI `server-check`，部署后在生产环境核对真实 OAuth 邮件读取与写入审批。✅ 2026-12-03（见 [问题记录](<服务端/问题记录/Google Workspace MCP 协议版本问题记录.md>)）。
-- [ ] 修复闪念/预览状态横幅点击「未配置云同步」跳转失效：状态横幅仍尝试跳转到已移除的旧 `Settings` 标签页（`MainTabs -> Settings`），点击后无法进入云仓库配置，需改为指向当前实际配置入口（[闪念与待办业务逻辑](闪念与待办/闪念与待办业务逻辑.md)）。
-- [ ] 修复闪念同时存在「上传失败」和「文件冲突」时点击重试误覆盖冲突文件：状态横幅在有上传失败文件时显示重试按钮，但触发 `onResolveUseLocal` 时未传入具体失败文件路径，而处理函数优先读取冲突列表，导致重试上传失败文件时实际误把冲突列表第一项按「以本地为准」直接覆盖了云端。
-- [ ] 修复闪念批量同步失败恢复与全量比对两阶段重复累计冲突数：`retryLocalFailures` 对乐观锁失败文件执行智能合并失败后将其记入冲突列表，随后的全量批量同步未去重又扫了一遍同一批文件，导致同一冲突文件被重复计入冲突列表和横幅数量。
-- [ ] 修复闪念合并策略、补齐乐观锁与影子基准，并彻底清理废弃状态库（[三路合并与乐观锁](同步/三路合并与乐观锁.md)）：① 闪念按条合并改按三路基准实现：单端删除同步删除（不复活），双端同时修改同一时间戳条目时自动保留两份（不丢字）；② 失败重试、全量批量同步上传、冲突「以本地为准」上传及编辑页直接覆盖云端等路径统一补齐乐观锁（`If-Match`）或影子基准更新，接入 `deleteShadow`；③ 彻底清理主流程已不用的旧版全量离线缓存废弃状态库 `useSyncStore` 与 `useFileListStore`。
+- [x] 修复闪念/预览状态横幅点击「未配置云同步」跳转失效：横幅点击跳转目标已由旧 `MainTabs -> Settings` 改为当前 `CloudRepoConfig` 页面；已补充组件回归测试，待真机核对。✅ 2026-12-03
+- [x] 修复闪念同时存在「上传失败」和「文件冲突」时点击重试误覆盖冲突文件：`StatusBannerContainer` 已拆分 `onRetryUpload` 并透传目标文件路径，`useFlashNoteList` 与 `useCloudSync` 重试改为带锁上传与影子更新，不再回落读取冲突列表执行强覆盖；已补充组件与 Hook 回归测试。✅ 2026-12-03
+- [x] 修复闪念批量同步失败恢复与全量比对两阶段重复累计冲突数：`runSync` 在 Stage 3 过滤跳过 Stage 2 未决文件并对结果去重，`syncBatchFiles` 同步修复忽略上传/下载布尔返回值的计数缺陷；已补充批量同步回归测试。✅ 2026-12-03
+- [x] 修复闪念合并策略、补齐乐观锁与影子基准，并彻底清理废弃状态库（[三路合并与乐观锁](同步/三路合并与乐观锁.md)）：① 闪念按条合并改按三路基准实现（单端删除同步删除不复活，双端同时间戳修改自动保留两份副本不丢字），并支持同时间戳副本的精确编辑/删除；② 失败重试、全量批量本地较新上传、智能合并后上传（携下载云端 ETag）、冲突「以本地为准」/「存为副本」上传与本地编辑保存已统一补齐乐观锁或影子刷新，`ENOENT` 与缓存清理已接入 `deleteShadow` / `clearAllShadows`（纯在线网盘编辑保存防覆盖仍按「系统文件与云盘文件功能与逻辑完全对齐」条目统一推进）；③ 已删除 `useSyncStore` 与 `useFileListStore` 并补充自动化回归测试，待 CI 检查与真机验收。✅ 2026-12-03
 - [ ] 修复客户端 14 处缺失多语言翻译键导致露出原始键名或错语种兜底：扫描发现 14 个 `t(...)` 键在 `src/locales/zh.json` 与 `en.json` 均未定义——其中 `MomentsScreen`（`connectors.status.unsupported`）、`AccountUsageScreen`（`connectors.status.unavailable`）、`FlashScreen`（`common.copiedToClipboard`）、`RenameDialog`（`common.enterNewName`）无兜底文案，直接显示原始英文键名；其余 10 处（`CloudNoteScreen`、`ServerFileScreen`、`EditorScreen`、`AgentConfigScreen`、`MeScreen`、`PreviewScreen`）仅在代码内写了单语 `defaultValue`，在另一语言系统会露出错误语种（如英文系统露中文或中文系统露英文），需统一补齐双语键。
 - [ ] 修复「AI 智能体配置」页新模型显示裸 ID：服务端当前下发的模型选项已为 `gpt-6.2-sol`，而客户端名称映射仍判断旧 ID `gpt-6.1-sol`，导致界面直接显示原始 ID `gpt-6.2-sol`。
 - [ ] 修复服务端重启恢复中断消息时向聊天正文直接写入中文提示：`repairAfterLoad` 在服务重启后向未完成流式消息拼接了中文警告文本，未下发 `service_restarted` 错误码由前端按多语言渲染，导致多语言不一致且原文被篡改。
