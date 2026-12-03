@@ -117,6 +117,10 @@ export class WeixinChat {
                 } catch {
                     continue;
                 }
+                if (signal.aborted) return;
+                if (message.replyTo) {
+                    this.db.prepare('UPDATE receipts SET context = NULL WHERE id = ?').run(message.replyTo);
+                }
                 const parts = textParts(message.content);
                 try {
                     for (let index = 0; index < parts.length; index++) {
@@ -127,9 +131,6 @@ export class WeixinChat {
                 } catch {
                     if (signal.aborted) return;
                     // 微信窗口很短；发送失败直接丢弃，App 保留完整正文。
-                }
-                if (message.replyTo) {
-                    this.db.prepare('UPDATE receipts SET context = NULL WHERE id = ?').run(message.replyTo);
                 }
             } finally {
                 this.pending.delete(id);
@@ -160,15 +161,16 @@ export class WeixinChat {
         }
     }
 
-    async cancelTyping(): Promise<void> {
+    async cancelTyping(timeoutMs?: number): Promise<void> {
         this.typingWanted = false;
         this.typingVersion += 1;
         const active = this.activeTyping;
         this.activeTyping = undefined;
         if (!active) return;
         clearTimeout(active.timer);
-        if (this.lifetime.signal.aborted) return;
-        try { await this.api.sendTyping(this.binding, active.ticket, false, this.lifetime.signal); } catch { /* ignore */ }
+        const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : this.lifetime.signal;
+        if (signal.aborted) return;
+        try { await this.api.sendTyping(this.binding, active.ticket, false, signal); } catch { /* ignore */ }
     }
 
     start(accept: (id: string, text: string) => boolean, messages: AssistantMessage[], persist: (id: string) => void): void {
@@ -234,14 +236,9 @@ export class WeixinChat {
     }
 
     async stop(): Promise<void> {
+        const typingCancelled = this.cancelTyping(2_000);
         this.lifetime.abort();
-        this.typingWanted = false;
-        this.typingVersion += 1;
-        if (this.activeTyping) {
-            clearTimeout(this.activeTyping.timer);
-            this.activeTyping = undefined;
-        }
-        try { await Promise.all([this.poll, this.sending]); }
+        try { await Promise.all([this.poll, this.sending, typingCancelled]); }
         finally { this.db.close(); }
     }
 }

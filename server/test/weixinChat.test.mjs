@@ -470,3 +470,83 @@ test('does not replay WeChat reply after one-shot non-abort delivery failure', a
     await delay(30);
     assert.equal(sendAttempts, 1);
 });
+
+test('does not replay from chunk 0 after mid-send interruption or crash', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-midcrash-'));
+    let acceptedId;
+    let pollCount = 0;
+    let sendCalls = 0;
+    const api = {
+        getUpdates: async (_binding, _cursor, _timeout, signal) => {
+            pollCount += 1;
+            if (pollCount === 1) return { ret: 0, get_updates_buf: 'c1', msgs: [inbound(31, 'split')] };
+            return waitAbort(signal);
+        },
+        getConfig: async () => ({ ret: 0, typing_ticket: 'ticket-31' }),
+        sendTyping: async () => ({ ret: 0 }),
+        sendText: async (_binding, _context, _clientId, _text, signal) => {
+            sendCalls += 1;
+            if (sendCalls === 2) return waitAbort(signal);
+            return { ret: 0 };
+        },
+    };
+    let chat = new WeixinChat(dir, binding, api);
+    t.after(async () => { await chat?.stop(); await fs.rm(dir, { recursive: true, force: true }); });
+    chat.start(id => { acceptedId = id; return true; }, [], () => {});
+    await waitFor(() => pollCount >= 2 && acceptedId);
+
+    const reply = {
+        id: 'asst-mid-crash', role: 'assistant', channel: 'weixin', replyTo: acceptedId,
+        content: 'C'.repeat(2500), status: 'done', timestamp: 1, seq: 1,
+    };
+    chat.queueDelivery(reply, () => {});
+    await waitFor(() => sendCalls === 2);
+    await chat.stop();
+    chat = undefined;
+
+    let secondPoll = 0;
+    let replaySendCalls = 0;
+    const api2 = {
+        ...api,
+        getUpdates: async (_binding, _cursor, _timeout, signal) => {
+            secondPoll += 1;
+            return waitAbort(signal);
+        },
+        sendText: async () => { replaySendCalls += 1; return { ret: 0 }; },
+    };
+    chat = new WeixinChat(dir, binding, api2);
+    chat.start(() => true, [reply], () => {});
+    await waitFor(() => secondPoll >= 1);
+    await delay(30);
+    assert.equal(replaySendCalls, 0);
+});
+
+test('stop cancels active typing ticket before aborting lifetime signal', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-stop-typing-'));
+    let pollCount = 0;
+    const typingEvents = [];
+    const api = {
+        getUpdates: async (_binding, _cursor, _timeout, signal) => {
+            pollCount += 1;
+            if (pollCount === 1) return { ret: 0, get_updates_buf: 'c1', msgs: [inbound(32, 'typing-stop')] };
+            return waitAbort(signal);
+        },
+        getConfig: async () => ({ ret: 0, typing_ticket: 'ticket-32' }),
+        sendTyping: async (_binding, ticket, typing, signal) => {
+            typingEvents.push({ ticket, typing, abortedAtCall: signal.aborted });
+            return { ret: 0 };
+        },
+        sendText: async () => ({ ret: 0 }),
+    };
+    let chat = new WeixinChat(dir, binding, api);
+    t.after(async () => { await chat?.stop(); await fs.rm(dir, { recursive: true, force: true }); });
+    chat.start(() => true, [], () => {});
+    await waitFor(() => typingEvents.some(e => e.typing === true));
+
+    await chat.stop();
+    chat = undefined;
+    assert.deepEqual(typingEvents, [
+        { ticket: 'ticket-32', typing: true, abortedAtCall: false },
+        { ticket: 'ticket-32', typing: false, abortedAtCall: false },
+    ]);
+});
