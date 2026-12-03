@@ -15,7 +15,7 @@ const failure = (error: string) => JSON.stringify({ error });
 
 type Transport = Pick<GoogleWorkspaceCalendarSync, 'check' | 'listWindow' | 'findBySyncKey' | 'getManaged' | 'insert' | 'patch' | 'delete'>;
 
-const summaryKeys = ['added', 'deleted', 'pending', 'updated', 'errors'] as const;
+const summaryKeys = ['added', 'deleted', 'pending', 'updated', 'errors', 'deferred'] as const;
 function summary(stdout: string, exitCode: number | null): string {
     const value = workspaceRecord(JSON.parse(stdout));
     if (!value || value.mode !== 'apply' || !summaryKeys.every(key => typeof value[key] === 'number'

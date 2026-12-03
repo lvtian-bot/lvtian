@@ -7,7 +7,7 @@ import { createWecomCalendarSyncRunner } from '../dist/wecomCalendarSyncWorker.j
 import { CalendarSyncError } from '../dist/googleWorkspaceCalendarSync.js';
 
 const fakeAccount = 'fixture@example.invalid';
-const result = { status: 'ok', mode: 'apply', added: 0, deleted: 0, pending: 0, updated: 0, errors: 0 };
+const result = { status: 'ok', mode: 'apply', added: 0, deleted: 0, pending: 0, updated: 0, errors: 0, deferred: 12 };
 const signal = () => new AbortController().signal;
 
 async function fixture(t, program, transport, match = account => account === fakeAccount) {
@@ -33,22 +33,29 @@ test('the private worker validates account and maps deterministic operations wit
         assert.deepEqual((await call('check', { account: '${fakeAccount}' })).data, { ok: true });
         assert.deepEqual((await call('findBySyncKey', { key: 'fixture' })).data, { events: [{ id: 'item' }], complete: true });
         await call('insert', { syncKey: 'fixture', event: { summary: 'Title', recurrence: ['RRULE:FREQ=DAILY'] } });
-        await call('patch', { eventId: 'item', expectedRecurrence: [], event: { summary: 'New title' } });
-        for (let i = 0; i < 5; i++) assert.equal((await call('delete', { eventId: 'item' })).data.status, 'deleted');
-        assert.equal((await call('delete', { eventId: 'item' })).error, 'workspace_sync_delete_cap');
+        const target = { eventId: 'item', expectedSyncKey: 'a'.repeat(64) };
+        assert.deepEqual((await call('getManaged', target)).data, target);
+        await call('patch', { ...target, expectedRecurrence: [], event: { summary: 'New title' } });
+        for (let i = 0; i < 5; i++) assert.equal((await call('delete', target)).data.status, 'deleted');
+        assert.equal((await call('delete', target)).error, 'workspace_sync_delete_cap');
         finish(0, { ...${JSON.stringify(result)}, private: 'fixture event contents' });
     `, {
         check: async () => ({ ok: true }),
         findBySyncKey: async () => ({ event: { id: 'item' } }),
         insert: async value => { observed.push(value); return {}; },
+        getManaged: async value => value,
         patch: async value => { observed.push(value); return {}; },
-        delete: async () => ({ status: 'deleted' }),
+        delete: async value => {
+            assert.deepEqual(value, { eventId: 'item', expectedSyncKey: 'a'.repeat(64) });
+            return { status: 'deleted' };
+        },
     });
     const response = await run(signal());
     assert.equal(JSON.parse(response).status, 'ok');
+    assert.equal(JSON.parse(response).deferred, 12);
     assert.doesNotMatch(response, /fixture event contents/);
     assert.deepEqual(observed, [{ syncKey: 'fixture', event: { summary: 'Title' }, recurrence: ['RRULE:FREQ=DAILY'] },
-        { eventId: 'item', event: { summary: 'New title' }, expectedRecurrence: undefined }]);
+        { eventId: 'item', expectedSyncKey: 'a'.repeat(64), event: { summary: 'New title' }, expectedRecurrence: undefined }]);
 });
 
 test('mismatched account blocks both preflight and writes', async t => {

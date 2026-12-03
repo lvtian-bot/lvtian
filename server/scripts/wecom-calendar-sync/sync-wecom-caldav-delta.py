@@ -26,6 +26,8 @@ from requests.auth import HTTPBasicAuth
 DRY_RUN = True
 AUTO_DELETE_CAP = 5
 MAX_RECURRENCE_OCCURRENCES = 4000
+MAX_CHANGED_HREFS = 30
+ACQUIRE_BUDGET_SECONDS = 75
 
 HIDDEN = Path.home() / ".local/state/lvtian/wecom-gcal"
 CALDAV_ORIGIN = "https://caldav.wecom.work"
@@ -170,14 +172,26 @@ def parse_ics(href, data):
         if comp.name != "VEVENT":
             continue
         ds = comp.get("dtstart").dt if comp.get("dtstart") else None
+        end = comp.get("dtend").dt if comp.get("dtend") else None
+        if any(name.upper() == "DURATION" for name, _ in comp.errors):
+            raise ValueError("invalid VEVENT duration")
+        if (duration_prop := comp.get("duration")) is not None:
+            if end is not None or not isinstance(ds, date):
+                raise ValueError("VEVENT duration requires DTSTART and excludes DTEND")
+            duration = getattr(duration_prop, "dt", None)
+            if (not isinstance(duration, timedelta) or duration <= timedelta(0)
+                    or (not isinstance(ds, datetime) and (duration.seconds or duration.microseconds))):
+                raise ValueError("invalid VEVENT duration")
+            end = ds + duration
         ev = {
             "uid": str(comp.get("uid", "")), "href": href,
             "summary": str(comp.get("summary", "")),
             "dtstart": to_iso(ds),
-            "dtend": to_iso(comp.get("dtend").dt if comp.get("dtend") else None),
+            "dtend": to_iso(end),
             "all_day": not isinstance(ds, datetime),
             "rrule": comp.get("rrule").to_ical().decode() if comp.get("rrule") else None,
             "recurrence_id": to_iso(comp.get("recurrence-id").dt) if comp.get("recurrence-id") else None,
+            "has_recurrence_dates": "EXDATE" in comp or "RDATE" in comp,
             "description": str(comp.get("description", ""))[:500],
             "status": str(comp.get("status", "")),
             "location": str(comp.get("location", ""))[:200],
@@ -197,7 +211,18 @@ class GoogleEventAbsent(GoogleUpdateError):
     """The parent confirmed the managed-read target does not exist."""
 
 
+class ReusedGoogleEvent(Exception):
+    """Prior creation is known by key but not confirmed to match the current source."""
+
+    def __init__(self, row):
+        super().__init__("prior Google insertion needs review")
+        self.row = row
+
+
 OWNERSHIP_REVIEW = "google-ownership-unconfirmed"
+NEW_EXCEPTION_REVIEW = "new-recurrence-exception"
+REUSED_INSERT_REVIEW = "unconfirmed-prior-insert"
+INSERT_REVIEWS = {NEW_EXCEPTION_REVIEW, REUSED_INSERT_REVIEW}
 MAX_REQUEST = 32 * 1024
 MAX_RESPONSE = 8 * 1024 * 1024
 
@@ -375,15 +400,26 @@ def sync_key(ev, datestr, as_rule):
                                      datestr, as_rule]).encode()).hexdigest()
 
 
+def prior_insert_needs_review(event_id, datestr, key, as_rule=False):
+    row = {"id": event_id, "date": datestr, "syncKey": key}
+    if as_rule:
+        row["recurring"] = True
+    raise ReusedGoogleEvent(row)
+
+
 def gcal_insert(ev, start_iso=None, end_iso=None, as_rule=False):
     body, datestr = gcal_body(ev, start_iso, end_iso, as_rule)
     key = sync_key(ev, datestr, as_rule)
     if DRY_RUN:
         return None, datestr, key
-    prior_id = find_insert(key)
-    if prior_id:
-        return prior_id, datestr, key
-    inserted = confirmed_event(google.call("insert", {"syncKey": key, "event": body}))
+    if prior_id := find_insert(key):
+        prior_insert_needs_review(prior_id, datestr, key, as_rule)
+    payload = google.call("insert", {"syncKey": key, "event": body})
+    inserted = confirmed_event(payload)
+    if payload.get("reused") is True:
+        prior_insert_needs_review(inserted["id"], datestr, key, as_rule)
+    if payload.get("reused") is not False:
+        raise GoogleUpdateError("Google insertion did not confirm whether the event was newly created")
     return inserted["id"], datestr, key
 
 
@@ -430,6 +466,14 @@ def google_event_readback(payload, event_id):
     return recurrence, start, end
 
 
+def outside_mapped_window(rec, base, overrides):
+    rows = rec["gcal"]
+    if any(in_window(row) or row.get("recurring") for row in rows):
+        return False
+    return not (len(rows) == len(base) == 1 and not overrides and not base[0]["rrule"]
+                and in_window({"date": (base[0]["dtstart"] or "")[:10]}))
+
+
 def sync_edit_to_google(rec, base, overrides, checkpoint_owner=None):
     """Update one known copy by ID, including moves to another date.
 
@@ -437,14 +481,18 @@ def sync_edit_to_google(rec, base, overrides, checkpoint_owner=None):
     Never turn an edit into an unguarded insert or delete.
     """
     rows = rec["gcal"]
-    if len(rows) != 1 or len(base) != 1 or overrides:
+    if len(rows) != 1 or len(base) != 1 or overrides or base[0].get("has_recurrence_dates"):
         return False
     row, ev = rows[0], base[0]
     series = bool(row.get("recurring"))
-    if not row.get("id") or series != bool(ev["rrule"]) or not in_window(row):
+    if not row.get("id") or series != bool(ev["rrule"]):
         return False
     body, datestr = gcal_body(ev, as_rule=series)
-    if series and not in_window({"date": datestr}):
+    old_in_window = in_window(row)
+    new_in_window = in_window({"date": datestr})
+    # A one-off may move into or out of the window by the same mapped ID.
+    # For a series, both anchors must remain in range as before.
+    if (series and not (old_in_window and new_in_window)) or not (old_in_window or new_in_window):
         return False
     expected = body.pop("recurrence", [])
     if not DRY_RUN or series:
@@ -480,11 +528,15 @@ def load_current_state():
     if not isinstance(raw, dict) or not raw:
         raise ValueError("incremental state missing or empty")
     pending = {}
+    scan_after = None
     if "version" in raw:
         if (type(raw["version"]) is not int or raw["version"] != STATE_VERSION
                 or not isinstance(raw.get("events"), dict) or not raw["events"]
                 or not isinstance(raw.get("pending"), dict)):
             raise ValueError("invalid incremental state")
+        scan_after = raw.get("scanAfter")
+        if scan_after is not None and not is_calendar_href(scan_after):
+            raise ValueError("invalid incremental scan cursor")
         pending, raw = raw["pending"], raw["events"]
     else:
         # Import the old review queue only while upgrading the old flat state.
@@ -520,15 +572,18 @@ def load_current_state():
     for href, row in pending.items():
         if not is_calendar_href(href) or not isinstance(row, dict) or row.get("href") != href:
             raise ValueError("invalid review entry")
-    return state, pending
+    return state, pending, scan_after
 
 
-def save_current_state(state, pending):
-    atomic_json(SYNCED, {"version": STATE_VERSION, "events": state, "pending": pending})
+def save_current_state(state, pending, scan_after=None):
+    payload = {"version": STATE_VERSION, "events": state, "pending": pending}
+    if scan_after is not None:
+        payload["scanAfter"] = scan_after
+    atomic_json(SYNCED, payload)
 
 
 def sync_delta(report):
-    state, pending = load_current_state()
+    state, pending, scan_after = load_current_state()
     report["pending"] = len(pending)
     sess.auth = load_caldav_auth()
     etags = propfind_etags()
@@ -536,10 +591,13 @@ def sync_delta(report):
         raise ValueError("unhealthy CalDAV listing; no writes")
 
     pending_before = pending.copy()
+    persisted_scan_after = scan_after
 
     def checkpoint():
+        nonlocal persisted_scan_after
         if not DRY_RUN:
-            save_current_state(state, pending)
+            save_current_state(state, pending, scan_after)
+            persisted_scan_after = scan_after
 
     def mark_ownership_review(href, save=False):
         if pending.get(href, {}).get("reason") != OWNERSHIP_REVIEW:
@@ -550,13 +608,28 @@ def sync_delta(report):
 
     staged = {}
     candidates = {href: "vanished" for href in state if href not in etags}
+    changed = []
     for href, etag in sorted(etags.items()):
+        if pending.get(href, {}).get("reason") in INSERT_REVIEWS:
+            continue  # Do not resume automatically after a partial/ambiguous import.
         rec = state.get(href)
         # The former DAV parser stored literal XML entities, not decoded ETags.
-        if rec is not None and (rec["etag"] == etag or html.unescape(rec["etag"]) == etag):
-            continue
-        if rec is not None and not any(in_window(r) or r.get("recurring") for r in rec["gcal"]):
+        if rec is None or (rec["etag"] != etag and html.unescape(rec["etag"]) != etag):
+            changed.append((href, etag))
+    if scan_after is not None:
+        # Rotate past tried entries so bad or slow sources do not starve later hrefs.
+        changed.sort(key=lambda item: (item[0] <= scan_after, item[0]))
+    report["deferred"] = len(changed)
+    acquire_until = time.monotonic() + ACQUIRE_BUDGET_SECONDS
+    for i, (href, etag) in enumerate(changed[:MAX_CHANGED_HREFS]):
+        if i and time.monotonic() >= acquire_until:
+            break  # leave time to apply and checkpoint work already acquired
+        scan_after = href
+        report["deferred"] -= 1
+        rec = state.get(href)
+        if rec is not None and not rec["gcal"]:
             rec["etag"] = etag
+            checkpoint()
             continue
         try:
             data = get_ics(href)
@@ -572,13 +645,25 @@ def sync_delta(report):
             report["errors"] += 1
             continue
         if rec is None:
-            staged[href] = (etag, base + overrides)
+            if overrides or any(event.get("has_recurrence_dates") for event in base):
+                # Do not drop RECURRENCE-ID/EXDATE/RDATE or create a detached override.
+                pending[href] = {"href": href, "reason": NEW_EXCEPTION_REVIEW, "at": TODAY.isoformat()}
+                state[href] = {"etag": etag, "gcal": []}
+                report["pending"] = len(pending)
+                checkpoint()
+            else:
+                staged[href] = (etag, base)
+        elif outside_mapped_window(rec, base, overrides):
+            # A changed one-off must be downloaded before we know both dates are outside.
+            rec["etag"] = etag
+            checkpoint()
         elif all(e["status"].upper() == "CANCELLED" for e in base + overrides):
             candidates[href] = "cancelled"
         elif any(e["status"].upper() == "CANCELLED" for e in base + overrides):
             pending[href] = {"href": href, "reason": "partial-recurrence-cancellation",
                              "at": TODAY.isoformat()}
             rec["etag"] = etag
+            checkpoint()
         else:
             try:
                 updated = sync_edit_to_google(rec, base, overrides, checkpoint)
@@ -594,6 +679,11 @@ def sync_delta(report):
                 pending[href] = {"href": href, "reason": "complex-recurrence-edit",
                                  "at": TODAY.isoformat()}
             rec["etag"] = etag
+            checkpoint()
+    # Checkpoint the rotation independently of ETags; staged work not yet written
+    # retains the old state and will be considered again after rotation.
+    if scan_after != persisted_scan_after:
+        checkpoint()
 
     auto = []
     for href, reason in candidates.items():
@@ -613,14 +703,21 @@ def sync_delta(report):
             del state[href]
         else:
             rec["etag"] = etags[href]
-    # Cap the total Google events, not hrefs; failures never remove ownership records.
-    if sum(len(rows) for _, rows in auto) > AUTO_DELETE_CAP:
+    # The cap applies to the whole deletion set, not each scan slice. If unexamined
+    # changed mappings can still be cancellations, keep known deletion candidates
+    # untouched until the complete relevant set can be evaluated together.
+    unscanned = changed[len(changed) - report["deferred"]:]
+    if auto and any(any(in_window(row) and not row.get("recurring")
+                        for row in state.get(href, {}).get("gcal", [])) for href, _ in unscanned):
+        report["deferred"] += len(auto)
+        auto = []
+    elif sum(len(rows) for _, rows in auto) > AUTO_DELETE_CAP:
         for href, _ in auto:
             pending[href] = {"href": href, "reason": "over-cap", "at": TODAY.isoformat()}
         auto = []
     report["pending"] = len(pending)
-    if not DRY_RUN and pending != pending_before:
-        save_current_state(state, pending)
+    if pending != pending_before:
+        checkpoint()
     for href, rows in auto:
         if DRY_RUN:
             report["deleted"] += len(rows)
@@ -670,11 +767,11 @@ def sync_delta(report):
                 summary, key = event.get("summary", ""), event.get("syncKey")
                 if not isinstance(summary, str) or (key is not None and not isinstance(key, str)):
                     raise GoogleUpdateError("invalid Google event listing metadata")
-                gindex.append((start.isoformat()[:10], norm_title(summary), key))
+                day = start.astimezone(TZ).date() if isinstance(start, datetime) else start
+                gindex.append((day.isoformat(), norm_title(summary), key))
         return gindex
 
-    for href, (etag, all_ev) in staged.items():
-        records = []
+    def apply_new_href(all_ev, records):
         for ev in all_ev:
             if ev["status"].upper() == "CANCELLED":
                 continue
@@ -689,10 +786,7 @@ def sync_delta(report):
                 source_day = ev["dtstart"][:10]
                 series_key = sync_key(ev, source_day, True)
                 if not DRY_RUN and (prior := find_insert(series_key)):
-                    records.append({"id": prior, "title": ev["summary"], "date": source_day,
-                                    "recurring": True, "syncKey": series_key})
-                    report["added"] += 1
-                    continue
+                    prior_insert_needs_review(prior, source_day, series_key, as_rule=True)
                 try:
                     ds0 = datetime.fromisoformat(ev["dtstart"])
                     rule = rrulestr(ev["rrule"], dtstart=ds0)
@@ -712,8 +806,14 @@ def sync_delta(report):
                 idx = google_index()
                 keys = {key for _, _, key in idx if key is not None}
                 recovered_days = {d for d in inst if sync_key(ev, d, False) in keys}
-                dup = {d for d in inst if d not in recovered_days and
-                       any(gd == d and (nt in gt or gt in nt) for gd, gt, _ in idx)}
+                if recovered_days:
+                    # Do not create remaining occurrences while a prior partial insertion is ambiguous.
+                    day = min(recovered_days)
+                    key = sync_key(ev, day, False)
+                    if not DRY_RUN and (prior := find_insert(key)):
+                        prior_insert_needs_review(prior, day, key)
+                    raise ReusedGoogleEvent(None)
+                dup = {d for d in inst if any(gd == d and (nt in gt or gt in nt) for gd, gt, _ in idx)}
                 new_inst = [d for d in inst if d not in dup]
                 if not inst:
                     gid, ds, key = gcal_insert(ev)
@@ -722,7 +822,7 @@ def sync_delta(report):
                     report["added"] += 1
                 elif not new_inst:
                     continue
-                elif not dup and not recovered_days:
+                elif not dup:
                     gid, ds, key = gcal_insert(ev, as_rule=True)
                     if gid:
                         records.append({"id": gid, "title": ev["summary"], "date": ds,
@@ -740,11 +840,22 @@ def sync_delta(report):
                             records.append({"id": gid, "title": ev["summary"], "date": ds, "syncKey": key})
                         report["added"] += 1
                     idx.extend((d, nt, sync_key(ev, d, False)) for d in new_inst)
-        state[href] = {"etag": etag, "gcal": records}
-        if not DRY_RUN:
-            save_current_state(state, pending)
-    if not DRY_RUN:
-        save_current_state(state, pending)
+    for href, (etag, all_ev) in staged.items():
+        records = []
+        try:
+            apply_new_href(all_ev, records)
+        except ReusedGoogleEvent as reused:
+            if reused.row is not None:
+                records.append(reused.row)
+            # The old event's key proves identity, not that its current content
+            # corresponds to this newly downloaded ETag.
+            pending[href] = {"href": href, "reason": REUSED_INSERT_REVIEW, "at": TODAY.isoformat()}
+            state[href] = {"etag": "", "gcal": records}
+            report["pending"] = len(pending)
+        else:
+            state[href] = {"etag": etag, "gcal": records}
+        checkpoint()
+    checkpoint()
     report["pending"] = len(pending)
 
 
@@ -758,7 +869,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     DRY_RUN = not args.apply
     report = {"status": "ok", "mode": "check-google" if args.check_google else "dry-run" if DRY_RUN else "apply",
-              "added": 0, "deleted": 0, "pending": 0, "updated": 0, "errors": 0}
+              "added": 0, "deleted": 0, "pending": 0, "updated": 0, "errors": 0, "deferred": 0}
     os.umask(0o077)
     try:
         with ExitStack() as stack:
