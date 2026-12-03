@@ -114,7 +114,9 @@ export const EditorScreen = () => {
     const DRAFT_KEY = isFlashMode
         ? fromShare
             ? `editor_draft_flash_share_${stableHash(paramInitialContent ?? '')}`
-            : `editor_draft_flash_${flashNoteId}`
+            : isNewFlash
+                ? `editor_draft_flash_${flashNoteId}`
+                : `editor_draft_flash_${flashNoteId}_${stableHash(`${noteFilePath ?? ''}|${paramInitialContent ?? ''}`)}`
         : source === 'server'
             ? `editor_draft_server_${serverPrefix}_${filePath}`
             : source === 'webdav'

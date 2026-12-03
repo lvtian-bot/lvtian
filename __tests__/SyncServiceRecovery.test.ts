@@ -317,5 +317,53 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
       expect(clearAllShadowsSpy).toHaveBeenCalledTimes(1);
       expect(multiRemoveSpy).toHaveBeenCalledWith(['sync-storage', 'file-list-storage']);
     });
+
+    it('uploadFile 应使用上传返回的不可变内容快照写入影子，避免并发保存导致基准失真', async () => {
+      const filePath = 'flash_notes.md';
+      useFileMetadataStore.getState().setMetadata(filePath, 'etag_1', 'LOCAL_MODIFIED', '2026-12-03T10:00:00Z');
+      jest.spyOn(fsService, 'readFile').mockResolvedValue('并发保存后磁盘新内容AB');
+      jest.spyOn(cloudService, 'uploadFile').mockResolvedValue({
+        etag: 'etag_2',
+        lastModified: '2026-12-03T10:15:00Z',
+        content: '实际上传版本A',
+      });
+      const saveShadowSpy = jest.spyOn(shadowFileService, 'saveShadow').mockResolvedValue(undefined);
+
+      await expect(syncService.uploadFile(filePath, { withLock: true, useShadow: true })).resolves.toBe(true);
+      expect(saveShadowSpy).toHaveBeenCalledWith(filePath, '实际上传版本A');
+    });
+
+    it('单文件 syncFile 在云端文件不存在时不应携带旧 If-Match 以允许重建', async () => {
+      const filePath = 'recreate.md';
+      useFileMetadataStore.getState().setMetadata(filePath, 'stale_etag', 'LOCAL_MODIFIED', '2026-12-03T10:00:00Z');
+      jest.spyOn(cloudService, 'headFile').mockResolvedValue(null);
+      jest.spyOn(fsService, 'exists').mockResolvedValue(true);
+      jest.spyOn(fsService, 'readFile').mockResolvedValue('本地待重建内容');
+      jest.spyOn(shadowFileService, 'saveShadow').mockResolvedValue(undefined);
+      const uploadSpy = jest.spyOn(cloudService, 'uploadFile').mockResolvedValue({
+        etag: 'etag_recreated',
+        lastModified: '2026-12-03T10:20:00Z',
+        content: '本地待重建内容',
+      });
+
+      await expect(syncService.syncFile(filePath, { useShadow: true, withLock: true })).resolves.toBe('synced');
+      expect(uploadSpy).toHaveBeenCalledWith(filePath, filePath, undefined);
+    });
+
+    it('下载失败触发重试时应重新按方向同步（拉取云端），绝不无锁上传覆盖云端', async () => {
+      const filePath = 'unmanaged.md';
+      // 模拟无同步元数据（或仅拉取失败，无 uploadState === 'failed'）
+      jest.spyOn(fsService, 'exists').mockResolvedValue(true);
+      jest.spyOn(cloudService, 'headFile').mockResolvedValue({
+        etag: 'etag_cloud',
+        lastModified: '2026-12-03T10:25:00Z',
+      });
+      const downloadSpy = jest.spyOn(syncService, 'performDownload').mockResolvedValue(true);
+      const uploadSpy = jest.spyOn(syncService, 'uploadFile');
+
+      await expect(flashNoteService.retryUploadForFile(filePath)).resolves.toBe(true);
+      expect(downloadSpy).toHaveBeenCalledWith(filePath, expect.objectContaining({ useShadow: true }));
+      expect(uploadSpy).not.toHaveBeenCalled();
+    });
   });
 });

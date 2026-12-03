@@ -82,7 +82,7 @@ export const useCloudSync = (filePath: string | string[]) => {
         setIsSyncing(true);
         try {
             for (const path of paths) {
-                await syncService.uploadFile(path, { withLock: true, useShadow: true });
+                await syncService.retryFileSync(path);
             }
             await checkSync();
         } catch (error) {

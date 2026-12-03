@@ -250,7 +250,7 @@ export class WebDavProvider implements ICloudProvider {
         }
     }
 
-    async uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string } | void> {
+    async uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string; content?: string } | void> {
         const content = await fsService.readFile(filePath);
 
         const headers: Record<string, string> = {
@@ -286,11 +286,11 @@ export class WebDavProvider implements ICloudProvider {
             throw e;
         }
 
-        // Fetch verification metadata
+        // Fetch verification metadata and return the exact uploaded snapshot
         const metadata = await this.headFile(key);
         console.log('[WebDav Upload] Upload successful, new ETag:', metadata?.etag, 'for file:', key);
         if (metadata) {
-            return metadata;
+            return { ...metadata, content };
         }
     }
 

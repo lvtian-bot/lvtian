@@ -445,7 +445,7 @@ class FlashNoteService {
     }
 
     async retryUploadForFile(filePath: string): Promise<boolean> {
-        return syncService.uploadFile(filePath, { withLock: true, useShadow: true });
+        return syncService.retryFileSync(filePath);
     }
 
     async resolveConflictForFile(filePath: string, strategy: 'useCloud' | 'useLocal' | 'saveCopy'): Promise<void> {

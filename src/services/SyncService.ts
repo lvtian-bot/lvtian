@@ -19,6 +19,7 @@ export interface SyncCheckResult {
     localHash?: string | null;
     syncedHash?: string | null;
     cloudHash?: string | null;
+    cloudMissing?: boolean;
 }
 
 export interface UploadOptions {
@@ -95,11 +96,12 @@ class SyncService {
             if (!cloudMetadata) {
                 const localExists = await fsService.exists(filePath);
                 if (localExists) {
-                    // 本地存在，云端不存在 -> 视为本地较新 (需要上传)
+                    // 本地存在，云端不存在 -> 视为本地较新 (需要创建，不携带旧 If-Match)
                     return {
                         status: 'conflict',
                         conflictType: 'localNewer',
-                        localHash, syncedHash, cloudHash
+                        localHash, syncedHash, cloudHash,
+                        cloudMissing: true,
                     };
                 }
                 // 都不存在
@@ -406,7 +408,7 @@ class SyncService {
                 console.log(`[SyncService] Auto-uploading ${filePath}`);
                 const success = await this.uploadFile(filePath, {
                     ...options,
-                    withLock: options.withLock ?? true,
+                    withLock: check.cloudMissing ? false : (options.withLock ?? true),
                     useShadow: options.useShadow ?? true,
                 });
                 if (success) return 'synced';
@@ -468,16 +470,6 @@ class SyncService {
                 console.log('[Upload] File:', filePath, 'Expected ETag:', expectedEtag, 'Metadata:', JSON.stringify(metadata));
             }
 
-            // 在上传前抓取本地内容快照，减少上传期间并发编辑污染影子基准的窗口
-            let contentBeforeUpload: string | null = null;
-            if (options.useShadow) {
-                try {
-                    contentBeforeUpload = await fsService.readFile(filePath);
-                } catch {
-                    contentBeforeUpload = null;
-                }
-            }
-
             // 2. 执行上传
             const result = await cloudService.uploadFile(filePath, filePath, expectedEtag);
 
@@ -485,10 +477,10 @@ class SyncService {
                 // 3. 统一更新元数据
                 setMetadata(filePath, result.etag, result.etag, result.lastModified);
 
-                // 4. 更新影子文件 (如果启用)
+                // 4. 更新影子文件（优先采用上传方法实际提交的不可变内容快照，避免读与传之间发生并发篡改）
                 if (options.useShadow) {
                     try {
-                        const content = contentBeforeUpload !== null ? contentBeforeUpload : await fsService.readFile(filePath);
+                        const content = result.content ?? await fsService.readFile(filePath);
                         await shadowFileService.saveShadow(filePath, content);
                     } catch (e) {
                         console.error('[SyncService] Failed to update shadow after upload:', e);
@@ -548,6 +540,35 @@ class SyncService {
             DeviceEventEmitter.emit(UPLOAD_COMPLETED_EVENT, { filePath, success: false });
             return false;
         }
+    }
+
+    /**
+     * 按失败原因重试单文件同步：
+     * 仅在确有失败的本地上传状态（uploadState === 'failed'）时重传本地（且云端缺失时不携旧锁）；
+     * 非上传失败（如拉取云端失败）则重新执行带方向的同步判定，避免将下载失败误改为覆盖上传。
+     */
+    async retryFileSync(filePath: string): Promise<boolean> {
+        const uploadState = useFileMetadataStore.getState().getMetadata(filePath)?.uploadState;
+        if (uploadState === 'failed') {
+            const exists = await fsService.exists(filePath);
+            if (!exists) {
+                useFileMetadataStore.getState().removeMetadata(filePath);
+                await shadowFileService.deleteShadow(filePath).catch(() => undefined);
+                this.autoRetryCache.delete(filePath);
+                return false;
+            }
+            const cloudMetadata = await cloudService.headFile(filePath).catch(() => undefined);
+            return this.uploadFile(filePath, {
+                withLock: cloudMetadata !== null,
+                useShadow: true,
+            });
+        }
+        const status = await this.syncFile(filePath, {
+            smartMerge: true,
+            useShadow: true,
+            withLock: true,
+        });
+        return status === 'synced';
     }
 
     async performDownload(filePath: string, options: SyncOptions = {}): Promise<boolean> {

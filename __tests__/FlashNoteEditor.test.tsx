@@ -150,4 +150,29 @@ describe('闪念编辑器', () => {
         expect(await AsyncStorage.getItem('flash_note_draft_new')).toBeNull();
         expect(await AsyncStorage.getItem('editor_draft_flash_new')).toBeNull();
     });
+
+    it('同时间戳两份闪念副本的编辑草稿相互隔离', async () => {
+        const timestamp = '2026-12-03 10:00:00';
+        mockGetMarkdown.mockResolvedValue('手机副本正文');
+        await mount({ flashNoteId: timestamp, noteFilePath: 'flash_notes.md', initialContent: '手机副本正文' });
+        await tick();
+        await tick();
+        await act(async () => { input().props.onChangeMarkdown('手机副本草稿'); });
+        await act(async () => { await jest.advanceTimersByTimeAsync(550); });
+        await act(async () => { renderer.unmount(); });
+
+        jest.clearAllMocks();
+        mockGetMarkdown.mockResolvedValue('电脑副本正文');
+        await mount({ flashNoteId: timestamp, noteFilePath: 'flash_notes.md', initialContent: '电脑副本正文' });
+        await tick();
+        await tick();
+        expect(Alert.alert).not.toHaveBeenCalled();
+        expect(input().props.defaultValue).toBe('电脑副本正文');
+        await act(async () => { renderer.unmount(); });
+
+        jest.clearAllMocks();
+        mockGetMarkdown.mockResolvedValue('手机副本正文');
+        await mount({ flashNoteId: timestamp, noteFilePath: 'flash_notes.md', initialContent: '手机副本正文' });
+        expect(Alert.alert).toHaveBeenCalledWith('common.draftFound', 'common.restoreDraftPrompt', expect.any(Array), { cancelable: false });
+    });
 });
