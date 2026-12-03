@@ -1,6 +1,5 @@
-import { fetch } from 'expo/fetch';
 import type { TFunction } from 'i18next';
-import { AssistantClient } from './AssistantClient';
+import { AssistantHttpError, requestAssistantJson, type AssistantHttpConnection } from './assistantHttpClient';
 import { startHttpReadDiagnostic } from './operationDiagnostics';
 import type {
     AccountUsageScope,
@@ -30,10 +29,7 @@ export class AccountUsageError extends Error {
     }
 }
 
-export interface AccountUsageConnection {
-    serverUrl: string;
-    serverToken: string;
-}
+export type AccountUsageConnection = AssistantHttpConnection;
 
 const REQUEST_TIMEOUT_MS = 15_000;
 
@@ -120,100 +116,44 @@ export const accountUsageService = {
         options?: { forceRefresh?: boolean; scope?: AccountUsageScope; signal?: AbortSignal },
     ): Promise<AccountUsageSnapshot> {
         const diagnostic = startHttpReadDiagnostic(options?.scope === 'active' ? 'account_usage_active' : 'account_usage_all');
-        const httpUrl = AssistantClient.toHttpUrl(connection.serverUrl);
-        const token = connection.serverToken.trim();
-        let parsedUrl: URL;
-        try {
-            parsedUrl = new URL(httpUrl);
-        } catch {
-            diagnostic.fail('invalid_endpoint');
-            throw new AccountUsageError('request_failed');
-        }
-        if (parsedUrl.protocol !== 'http:' && parsedUrl.protocol !== 'https:') {
-            diagnostic.fail('invalid_endpoint');
-            throw new AccountUsageError('request_failed');
-        }
-        if (!token || /[\r\n\0]/.test(token)) {
-            diagnostic.fail('invalid_token');
-            throw new AccountUsageError('request_failed');
-        }
-        if (options?.signal?.aborted) {
-            throw new AccountUsageError('cancelled');
-        }
-
-        const controller = new AbortController();
-        let abortHandler = () => {};
-        let timeoutHandler = () => {};
-        const cancelledOrTimedOut = new Promise<never>((_, reject) => {
-            abortHandler = () => {
-                controller.abort();
-                reject(new AccountUsageError('cancelled'));
-            };
-            timeoutHandler = () => {
-                controller.abort();
-                reject(new AccountUsageError('timeout'));
-            };
-        });
-        options?.signal?.addEventListener('abort', abortHandler);
-        const timeoutId = setTimeout(timeoutHandler, REQUEST_TIMEOUT_MS);
+        const params: string[] = [];
+        if (options?.scope === 'active') params.push('scope=active');
+        if (options?.forceRefresh) params.push('refresh=1');
+        const query = params.length > 0 ? `?${params.join('&')}` : '';
 
         try {
-            const params: string[] = [];
-            if (options?.scope === 'active') params.push('scope=active');
-            if (options?.forceRefresh) params.push('refresh=1');
-            const query = params.length > 0 ? `?${params.join('&')}` : '';
-            const base = parsedUrl.toString().replace(/\/+$/, '');
-            const snapshot = await Promise.race([
-                cancelledOrTimedOut,
-                (async () => {
-                    diagnostic.mark('response_headers');
-                    const response = await fetch(`${base}/api/account-usage${query}`, {
-                        method: 'GET',
-                        headers: { Authorization: `Bearer ${token}` },
-                        redirect: 'error',
-                        signal: controller.signal,
-                    });
-                    diagnostic.mark('response_headers', response.status);
-                    if (response.redirected) {
-                        throw new AccountUsageError('request_failed', response.status);
+            return await requestAssistantJson(connection, {
+                path: `/api/account-usage${query}`,
+                timeoutMs: REQUEST_TIMEOUT_MS,
+                signal: options?.signal,
+                diagnostic,
+                allowHttp: true,
+                decode(value, status) {
+                    if (!isAccountUsageSnapshot(value)) {
+                        throw new AssistantHttpError('invalid_response', status);
                     }
-                    if (response.status === 404) {
-                        throw new AccountUsageError('unsupported', 404);
-                    }
-                    if (response.status === 401) {
-                        throw new AccountUsageError('unauthorized', 401);
-                    }
-                    if (!response.ok) {
-                        throw new AccountUsageError('request_failed', response.status);
-                    }
-                    let data: unknown;
-                    diagnostic.mark('response_body');
-                    try {
-                        data = await response.json();
-                    } catch {
-                        throw new AccountUsageError('invalid_response', response.status);
-                    }
-                    diagnostic.mark('validate_response');
-                    if (!isAccountUsageSnapshot(data)) {
-                        throw new AccountUsageError('invalid_response', response.status);
-                    }
-                    return data;
-                })(),
-            ]);
-            diagnostic.succeed();
-            return snapshot;
+                    return value;
+                },
+            });
         } catch (err: unknown) {
-            if (err instanceof AccountUsageError) {
-                if (err.code !== 'cancelled') {
-                    diagnostic.fail(err.code === 'request_failed' || err.code === 'unsupported' ? 'http_error' : err.code);
-                }
-                throw err;
+            if (!(err instanceof AssistantHttpError)) {
+                throw new AccountUsageError('request_failed');
             }
-            diagnostic.fail('network', err);
-            throw new AccountUsageError('request_failed');
-        } finally {
-            clearTimeout(timeoutId);
-            options?.signal?.removeEventListener('abort', abortHandler);
+            switch (err.code) {
+                case 'http_error':
+                    throw new AccountUsageError(err.status === 404 ? 'unsupported' : 'request_failed', err.status);
+                case 'unauthorized':
+                    throw new AccountUsageError(err.status === 401 ? 'unauthorized' : 'request_failed', err.status);
+                case 'redirect_blocked':
+                    throw new AccountUsageError('request_failed', err.status);
+                case 'invalid_response':
+                    throw new AccountUsageError(err.code, err.status);
+                case 'cancelled':
+                case 'timeout':
+                    throw new AccountUsageError(err.code);
+                default:
+                    throw new AccountUsageError('request_failed');
+            }
         }
     },
 };
