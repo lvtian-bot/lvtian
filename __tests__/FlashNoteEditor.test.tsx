@@ -5,6 +5,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
 import { EditorScreen } from '../src/screens/EditorScreen';
 import { flashNoteService } from '../src/services/FlashNoteService';
+import { fsService } from '../src/services/FileSystemService';
 import type { RootStackParamList } from '../src/types/navigation';
 
 let mockParams: RootStackParamList['FlashNoteEditor'];
@@ -56,7 +57,7 @@ jest.mock('react-native-webview', () => {
 });
 
 jest.mock('../src/services/FlashNoteService', () => ({
-    flashNoteService: { addNote: jest.fn(), updateNote: jest.fn() },
+    flashNoteService: { addNote: jest.fn(), updateNote: jest.fn(), parseNotes: jest.fn(() => []) },
 }));
 
 describe('闪念编辑器', () => {
@@ -200,5 +201,51 @@ describe('闪念编辑器', () => {
         await tick();
         await tick();
         expect(Alert.alert).not.toHaveBeenCalled();
+    });
+
+    it('多端修改同一条闪念导致原文变化后仍可找回并迁移未保存草稿，且不串入仍在磁盘的兄弟副本', async () => {
+        const timestamp = '2026-12-03 12:00:00';
+        const noteFilePath = 'flash_notes.md';
+
+        // 1. 先按原始正文 A 保存草稿
+        mockGetMarkdown.mockResolvedValue('原始正文A');
+        await mount({ flashNoteId: timestamp, noteFilePath, initialContent: '原始正文A' });
+        await tick();
+        await tick();
+        await act(async () => { input().props.onChangeMarkdown('本地未保存草稿A'); });
+        await act(async () => { await jest.advanceTimersByTimeAsync(550); });
+        await act(async () => { renderer.unmount(); });
+
+        // 2. 当副本 A 与副本 B 同时仍在磁盘时，打开 B 绝不误加载 A 的草稿
+        jest.clearAllMocks();
+        jest.spyOn(fsService, 'exists').mockResolvedValue(true);
+        jest.spyOn(fsService, 'readFile').mockResolvedValue('disk');
+        jest.mocked(flashNoteService.parseNotes).mockReturnValue([
+            { id: timestamp, timestamp, content: '原始正文A', filePath: noteFilePath },
+            { id: timestamp, timestamp, content: '兄弟正文B', filePath: noteFilePath },
+        ]);
+        mockGetMarkdown.mockResolvedValue('兄弟正文B');
+        await mount({ flashNoteId: timestamp, noteFilePath, initialContent: '兄弟正文B' });
+        await tick();
+        await tick();
+        expect(Alert.alert).not.toHaveBeenCalled();
+        await act(async () => { renderer.unmount(); });
+
+        // 3. 当远端将 A 改写为 A'（磁盘上已无 A），打开 A' 应找回并迁移草稿 A
+        jest.clearAllMocks();
+        jest.spyOn(fsService, 'exists').mockResolvedValue(true);
+        jest.spyOn(fsService, 'readFile').mockResolvedValue('disk');
+        jest.mocked(flashNoteService.parseNotes).mockReturnValue([
+            { id: timestamp, timestamp, content: '远端改后A2', filePath: noteFilePath },
+        ]);
+        mockGetMarkdown.mockResolvedValue('本地未保存草稿A');
+        await mount({ flashNoteId: timestamp, noteFilePath, initialContent: '远端改后A2' });
+        const restore = jest.mocked(Alert.alert).mock.lastCall?.[2]?.find(choice => choice.text === 'common.restore');
+        expect(restore).toBeDefined();
+
+        await act(async () => { restore?.onPress?.(); });
+        await tick();
+        await tick();
+        expect(input().props.defaultValue).toBe('本地未保存草稿A');
     });
 });

@@ -194,12 +194,10 @@ class FlashNoteService {
         }
         if (candidates.length === 0) return null;
 
-        if (candidates.length === 1) {
-            return { headers, targetIndex: candidates[0] };
-        }
-
         if (originalContent === undefined) {
-            return 'ambiguous';
+            return candidates.length === 1
+                ? { headers, targetIndex: candidates[0] }
+                : 'ambiguous';
         }
 
         const targetNormalized = normalizeNoteBody(originalContent);
@@ -217,7 +215,7 @@ class FlashNoteService {
             return { headers, targetIndex: exact };
         }
 
-        return 'ambiguous';
+        return candidates.length === 1 ? null : 'ambiguous';
     }
 
     async updateNote(id: string, newText: string, filePath = this.getFlashNotePath(), originalContent?: string): Promise<FlashNote> {

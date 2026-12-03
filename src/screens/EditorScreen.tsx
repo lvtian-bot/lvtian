@@ -164,6 +164,39 @@ export const EditorScreen = () => {
                         draft = legacyEditor;
                     }
                 }
+                if (draft === undefined && !isNewFlash && !fromShare && flashNoteId && noteFilePath) {
+                    const scopedPrefix = `editor_draft_flash_${flashNoteId}_`;
+                    const allKeys = await AsyncStorage.getAllKeys();
+                    const candidateKeys = allKeys.filter(k => k.startsWith(scopedPrefix) && k !== DRAFT_KEY);
+                    if (candidateKeys.length > 0 && typeof flashNoteService.parseNotes === 'function') {
+                        try {
+                            if (await fsService.exists(noteFilePath)) {
+                                const diskContent = await fsService.readFile(noteFilePath);
+                                const activeHashes = new Set(
+                                    flashNoteService
+                                        .parseNotes(diskContent, noteFilePath)
+                                        .filter(note => note.id === flashNoteId)
+                                        .map(note => stableHash(`${noteFilePath}|${note.content}`))
+                                );
+                                if (activeHashes.size > 0) {
+                                    for (const candidateKey of candidateKeys) {
+                                        if (activeHashes.has(candidateKey.slice(scopedPrefix.length))) {
+                                            continue;
+                                        }
+                                        const orphanDraft = parseDraft(await AsyncStorage.getItem(candidateKey))?.content;
+                                        if (orphanDraft !== undefined) {
+                                            matchedLegacyKey = candidateKey;
+                                            draft = orphanDraft;
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                        } catch {
+                            // Ignore disk read error during orphaned draft lookup
+                        }
+                    }
+                }
                 if (draft === undefined && legacyFlashDraftKey !== null) {
                     const legacy = await AsyncStorage.getItem(legacyFlashDraftKey);
                     if (legacy !== null) {
@@ -195,7 +228,11 @@ export const EditorScreen = () => {
                         {
                             text: t('common.restore'),
                             onPress: () => {
-                                if (legacyKey !== null && legacyKey === legacyEditorDraftKey) {
+                                if (
+                                    legacyKey !== null &&
+                                    (legacyKey === legacyEditorDraftKey ||
+                                        (flashNoteId !== undefined && legacyKey.startsWith(`editor_draft_flash_${flashNoteId}_`)))
+                                ) {
                                     const migratedPayload = JSON.stringify({
                                         c: restoredDraft,
                                         m: currentMtimeRef.current ?? 0,
@@ -348,7 +385,7 @@ export const EditorScreen = () => {
         } finally {
             if (!isFlashMode) setLoading(false);
         }
-    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, paramInitialContent, source, legacyEditorDraftKey, legacyFlashDraftKey, clearFlashDraft, queueFlashDraftOperation]);
+    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, isNewFlash, fromShare, noteFilePath, paramInitialContent, source, legacyEditorDraftKey, legacyFlashDraftKey, clearFlashDraft, queueFlashDraftOperation]);
 
     useEffect(() => {
         loadFile();

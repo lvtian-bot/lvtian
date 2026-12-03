@@ -107,3 +107,17 @@ it('同时间戳副本存在首行缩进与末尾空格差异时精确匹配第�
     ).rejects.toThrow('Note not found');
     expect(fsService.writeFile).not.toHaveBeenCalled();
 });
+
+it('仅剩一个同时间戳候选时仍核对原文，不匹配时中止更新与删除而不误伤剩余副本', async () => {
+    const path = 'flash_notes.md';
+    const onlyRemaining = '## 2026-12-03 10:00:00\n仅剩副本B\n';
+    jest.mocked(fsService.readFile).mockResolvedValue(onlyRemaining);
+    jest.mocked(fsService.writeFile).mockClear();
+
+    await expect(
+        flashNoteService.updateNote('2026-12-03 10:00:00', 'A的新内容', path, '已删副本A')
+    ).rejects.toThrow('Note not found');
+
+    await flashNoteService.deleteNote('2026-12-03 10:00:00', path, '已删副本A');
+    expect(fsService.writeFile).not.toHaveBeenCalled();
+});
