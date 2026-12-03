@@ -5,9 +5,14 @@ import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
-import { NativeTaskHost, type NativeTaskHostOptions } from './nativeTaskHost.js';
+import { NativeTaskHost, type NativeTaskHostOptions, type NativeWorkspaceCapability } from './nativeTaskHost.js';
 import { NativeTaskClient } from './nativeTaskClient.js';
 import { NativeTaskService } from './nativeTaskService.js';
+import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
+import type { NativeWorkspaceReadGrants } from './nativeWorkspaceReadGrants.js';
+import {
+    heartbeatWorkspaceDenied, HEARTBEAT_WORKSPACE_READS, isHeartbeatWorkspaceCall, isHeartbeatWorkspaceRoot, readHeartbeatWorkspace,
+} from './nativeHeartbeatWorkspace.js';
 
 export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'workspace' | 'modelEnvironment' | 'mainModelSource'>;
 
@@ -38,6 +43,48 @@ export class NativeTaskRuntime {
             workspace: options.workspace,
             metadataPath: path.join(options.root, 'operations.json'),
             clientFactory: () => this.getClient(),
+        });
+    }
+
+    configureWorkspaceTools(options: {
+        heartbeatSessionId?: string;
+        reads?: NativeWorkspaceReadGrants;
+        tools: Pick<GoogleWorkspaceTools, 'callFor'>;
+    }): void {
+        // Operator grants bind exact Schedule targets, not task names, prompt markers, or model input.
+        const grants: Record<string, NativeWorkspaceCapability> = Object.create(null);
+        const heartbeatId = options.heartbeatSessionId;
+        if (heartbeatId !== undefined) {
+            if (!/^[a-zA-Z0-9_-]{1,128}$/.test(heartbeatId)) throw new Error('native_workspace_invalid_grant');
+            grants[heartbeatId] = 'heartbeat-read';
+        }
+        const reads = options.reads ?? {};
+        for (const id of Object.keys(reads)) {
+            if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || Object.hasOwn(grants, id)) throw new Error('native_workspace_invalid_grant');
+            grants[id] = 'workspace-read';
+        }
+        if (!Object.keys(grants).length) return;
+        this.host.configureWorkspaceTools(grants, reads, async (sessionId, call, signal, deliveryId) => {
+            const grant = grants[sessionId];
+            if (this.closed || signal.aborted || !deliveryId || deliveryId.length > 128 || !grant) return heartbeatWorkspaceDenied;
+            if (grant === 'heartbeat-read' && !isHeartbeatWorkspaceCall(call)) return heartbeatWorkspaceDenied;
+            const operations = reads[sessionId];
+            if (grant === 'workspace-read' && (!operations?.[call.product]
+                || (call.name !== 'describe' && !operations[call.product]?.includes(call.name)))) return heartbeatWorkspaceDenied;
+            const client = this.client ?? await this.getClient();
+            const [{ items }, verified] = await Promise.all([
+                client.listSessions(), this.service.verifiesWorkspaceDelivery(client, sessionId, deliveryId),
+            ]);
+            const session = items.find(item => item.sessionId === sessionId);
+            if (!verified || !session?.agentAvailable || !session.running || !isHeartbeatWorkspaceRoot({
+                id: session.sessionId, parentSession: session.parentSessionId, origin: session.origin,
+            }, sessionId) || this.closed || signal.aborted) return heartbeatWorkspaceDenied;
+            if (grant === 'heartbeat-read') return readHeartbeatWorkspace({
+                call: (request, _approve, callSignal) => options.tools.callFor({
+                    kind: 'read-only', operations: HEARTBEAT_WORKSPACE_READS,
+                }, request, callSignal),
+            }, call, signal);
+            return options.tools.callFor({ kind: 'read-only', operations }, call, signal);
         });
     }
 

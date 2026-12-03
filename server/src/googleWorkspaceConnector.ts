@@ -28,9 +28,13 @@ interface AuthorizationFlow {
     consumed: boolean;
 }
 
-function grantedProducts(scope: string, selected: GoogleWorkspaceProduct[]): GoogleWorkspaceProduct[] {
-    const scopes = new Set(scope.split(/\s+/));
+function grantedProducts(grantedScopes: Iterable<string>, selected: GoogleWorkspaceProduct[]): GoogleWorkspaceProduct[] {
+    const scopes = new Set(grantedScopes);
     return selected.filter(product => GOOGLE_WORKSPACE_SCOPES[product].every(required => scopes.has(required)));
+}
+
+function confirmedScopes(products: GoogleWorkspaceProduct[]): string[] {
+    return [...new Set(products.flatMap(product => GOOGLE_WORKSPACE_SCOPES[product]))];
 }
 
 function randomValue(): string {
@@ -38,8 +42,18 @@ function randomValue(): string {
 }
 
 function authorizedProducts(grant?: WorkspaceGrant): GoogleWorkspaceProduct[] {
-    // In a grant saved before the scope change only Drive keeps the same authorization.
-    return grant?.authorizedProducts ?? (grant?.products.includes('drive') ? ['drive'] : []);
+    if (!grant) return [];
+    if (grant.authorizedScopes) return grantedProducts(grant.authorizedScopes, grant.products);
+    // Product-only grants cannot prove the new Gmail or Drive scope. Before product verification
+    // was recorded, only the old Drive read-only scope was known to have remained unchanged.
+    const legacyScopes = {
+        calendar: ['https://www.googleapis.com/auth/calendar.calendarlist.readonly', 'https://www.googleapis.com/auth/calendar.events'],
+        tasks: ['https://www.googleapis.com/auth/tasks'],
+        drive: ['https://www.googleapis.com/auth/drive.readonly'],
+        gmail: ['https://www.googleapis.com/auth/gmail.messages'],
+    };
+    const verified = grant.authorizedProducts ?? grant.products.filter(product => product === 'drive');
+    return grantedProducts(verified.flatMap(product => legacyScopes[product]), grant.products);
 }
 
 export class GoogleWorkspaceConnector {
@@ -124,14 +138,14 @@ export class GoogleWorkspaceConnector {
             const previous = this.grant;
             const previouslyEnabled = previous?.products ?? [];
             const selected = [...new Set([...previouslyEnabled, ...flow.products])];
-            let authorized = grantedProducts(tokens.scope, selected);
+            let authorized = grantedProducts(tokens.scope.split(/\s+/), selected);
             if (!flow.products.some(product => authorized.includes(product))) return true;
 
             let refreshToken = tokens.refresh_token;
             if (!isGoogleToken(refreshToken) && previous) {
                 const refreshed = await this.exchange({ grant_type: 'refresh_token', refresh_token: previous.refreshToken });
                 if (this.grant !== previous || typeof refreshed.scope !== 'string') return true;
-                authorized = grantedProducts(refreshed.scope, authorized);
+                authorized = grantedProducts(refreshed.scope.split(/\s+/), authorized);
                 refreshToken = refreshed.refresh_token ?? previous.refreshToken;
             }
             if (!isGoogleToken(refreshToken) || !flow.products.some(product => authorized.includes(product))
@@ -142,7 +156,8 @@ export class GoogleWorkspaceConnector {
             if (!previousRevoked && !authorizedProducts(previous).every(product => authorized.includes(product))) return true;
 
             const products = selected.filter(product => previouslyEnabled.includes(product) || authorized.includes(product));
-            const grant = { account: config.account, subject: identity.sub, refreshToken, products, authorizedProducts: authorized };
+            const grant = { account: config.account, subject: identity.sub, refreshToken, products, authorizedProducts: authorized,
+                authorizedScopes: confirmedScopes(authorized) };
             this.store!.write(grant);
             this.cancelOperations();
             this.grant = grant;
@@ -169,7 +184,8 @@ export class GoogleWorkspaceConnector {
         if (grant?.products.includes(product)) {
             const products = grant.products.filter(enabled => enabled !== product);
             if (products.length) {
-                const updated = { ...grant, products, authorizedProducts: authorizedProducts(grant).filter(enabled => enabled !== product) };
+                const authorized = authorizedProducts(grant).filter(enabled => enabled !== product);
+                const updated = { ...grant, products, authorizedProducts: authorized, authorizedScopes: confirmedScopes(authorized) };
                 this.store!.write(updated);
                 this.grant = updated;
                 this.cancelOperations(product);
@@ -241,11 +257,11 @@ export class GoogleWorkspaceConnector {
             const tokens = await this.exchange({ grant_type: 'refresh_token', refresh_token: grant.refreshToken });
             if (this.grant !== grant) return;
             const previous = authorizedProducts(grant);
-            const authorized = typeof tokens.scope === 'string' ? grantedProducts(tokens.scope, grant.products) : previous;
+            const authorized = typeof tokens.scope === 'string' ? grantedProducts(tokens.scope.split(/\s+/), grant.products) : previous;
             const refreshToken = isGoogleToken(tokens.refresh_token) ? tokens.refresh_token : grant.refreshToken;
-            if (refreshToken !== grant.refreshToken || authorized.length !== previous.length
+            if (!grant.authorizedScopes || refreshToken !== grant.refreshToken || authorized.length !== previous.length
                 || authorized.some(product => !previous.includes(product))) {
-                const updated = { ...grant, authorizedProducts: authorized, refreshToken };
+                const updated = { ...grant, authorizedProducts: authorized, authorizedScopes: confirmedScopes(authorized), refreshToken };
                 this.store!.write(updated);
                 this.grant = updated;
             }

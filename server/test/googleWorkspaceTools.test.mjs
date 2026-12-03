@@ -41,36 +41,117 @@ function fixture(handlers = {}) {
     return {
         calls,
         cancel: () => controller.abort(),
+        callFor: (caller, product, name, args = {}) => tools.callFor(caller,
+            { product, name, arguments: args }, new AbortController().signal).then(JSON.parse),
         call: (product, name, args, approve = async () => true) => tools.call(
             { product, name, arguments: args }, approve, new AbortController().signal,
         ).then(JSON.parse),
     };
 }
 
-test('Gmail tool descriptions and dispatch exclude sending even when Google advertises it', async () => {
-    const inputSchema = { type: 'object', properties: {} };
-    const f = fixture({ 'tools/list': () => ({ resultType: 'complete', ttlMs: 0, cacheScope: 'private', tools: ['get_message', 'send_message', 'reply', 'forward'].map(name => ({ name, inputSchema })) }) });
-    assert.deepEqual((await f.call('gmail', 'describe', {})).data.tools.map(tool => tool.name), ['get_message']);
-    for (const name of ['send_message', 'reply', 'forward']) {
-        assert.deepEqual(await f.call('gmail', name, {}), { error: 'workspace_tool_unavailable' });
-    }
-    assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/list']);
+const described = names => ({ resultType: 'complete', ttlMs: 0, cacheScope: 'private',
+    tools: names.map(name => ({ name, inputSchema: { type: 'object', properties: {} } })) });
+
+function assertLastCall(f, endpoint, name, args) {
+    const { method, params, url } = f.calls.at(-1);
+    assert.equal(method, 'tools/call');
+    assert.equal(url, `https://${endpoint}.googleapis.com/mcp/v1`);
+    assert.equal(params.name, name);
+    assert.deepEqual(params.arguments, args);
+}
+
+test('verified native callers can describe and use exactly their granted read actions, never writes', async () => {
+    const f = fixture({ 'tools/list': () => described(['get_file_metadata', 'search_files', 'trash_file']), 'tools/call': () => completed });
+    const caller = { kind: 'read-only', operations: { drive: ['get_file_metadata', 'trash_file'] } };
+    assert.deepEqual(await f.callFor(caller, 'drive', 'trash_file'), { error: 'workspace_caller_not_allowed' });
+    assert.deepEqual(await f.callFor(caller, 'drive', 'search_files'), { error: 'workspace_caller_not_allowed' });
+    assert.deepEqual(await f.callFor(caller, 'calendar', 'describe'), { error: 'workspace_caller_not_allowed' });
+    assert.equal(f.calls.length, 0);
+    assert.deepEqual((await f.callFor(caller, 'drive', 'describe')).data.tools.map(tool => tool.name), ['get_file_metadata']);
+    assert.ok((await f.callFor(caller, 'drive', 'get_file_metadata', { fileId: 'fixture' })).data);
+    assertLastCall(f, 'drivemcp', 'get_file_metadata', { fileId: 'fixture' });
 });
 
-test('calendar writes require approval and suppress invitations', async () => {
+test('a native read grant cannot auto-approve a Google prompt', async () => {
+    const f = fixture({ 'tools/call': params => params.requestState ? completed : challenge });
+    const result = await f.callFor({ kind: 'read-only', operations: { drive: ['get_file_metadata'] } },
+        'drive', 'get_file_metadata', { fileId: 'fixture' });
+    assert.equal(result.error, 'workspace_action_declined');
+    assert.equal(f.calls.at(-1).params.inputResponses.approval_choice.action, 'cancel');
+});
+
+test('Gmail drafts can be read and written, but dispatch and describe exclude sending', async () => {
+    const drafts = ['get_message', 'list_drafts', 'get_draft', 'create_draft', 'update_draft'];
+    const forbidden = ['send_message', 'send_draft', 'reply', 'forward'];
+    const f = fixture({ 'tools/list': () => described([...drafts, ...forbidden]), 'tools/call': () => completed });
+    assert.deepEqual((await f.call('gmail', 'describe', {})).data.tools.map(tool => tool.name), drafts);
+    for (const name of forbidden) {
+        assert.deepEqual(await f.call('gmail', name, {}), { error: 'workspace_tool_unavailable' });
+    }
+    assert.deepEqual(await f.call('gmail', 'update_draft', { draftId: 'fixture-draft', body: 'New text' }),
+        { error: 'workspace_invalid_arguments' });
+    const draft = { to: ['guest@example.com'], subject: 'Fixture', body: 'Draft only' };
+    assert.deepEqual(await f.call('gmail', 'create_draft', draft, async () => false), { error: 'workspace_action_declined' });
+    assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/list']);
+    assert.deepEqual((await f.call('gmail', 'list_drafts', { query: 'subject:Fixture' },
+        async () => assert.fail('draft reads require no local write approval'))).data, completed.content);
+    for (const [name, args] of [['create_draft', draft], ['update_draft', { draftId: 'fixture-draft', ...draft, attachments: [] }]]) {
+        assert.deepEqual((await f.call('gmail', name, args, async prompt => {
+            assert.match(prompt, /Draft only/);
+            return true;
+        })).data, completed.content);
+        assertLastCall(f, 'gmailmcp', name, args);
+    }
+});
+
+test('Drive uses the official MCP endpoint, exposes read/create/trash, and disallows other writes', async () => {
+    const reads = ['search_files', 'list_recent_files', 'get_file_metadata', 'read_file_content', 'download_file_content',
+        'get_file_permissions', 'list_file_revisions', 'list_shared_drives', 'get_shared_drive_metadata'];
+    const writes = ['create_file', 'trash_file'];
+    const forbidden = ['delete_file', 'copy_file', 'update_file', 'request_access', 'upload_file_revision'];
+    const f = fixture({ 'tools/list': () => described([...reads, ...writes, ...forbidden]), 'tools/call': () => completed });
+    assert.deepEqual((await f.call('drive', 'describe', {})).data.tools.map(tool => tool.name), [...reads, ...writes]);
+    for (const name of forbidden) {
+        assert.deepEqual(await f.call('drive', name, {}), { error: 'workspace_tool_unavailable' });
+    }
+    assert.deepEqual((await f.call('drive', 'get_file_metadata', { fileId: 'fixture-file' },
+        async () => assert.fail('Drive reads require no local write approval'))).data, completed.content);
+    for (const [name, args] of [['create_file', { title: 'Fixture', contentMimeType: 'text/plain', textContent: 'fixture text' }],
+        ['trash_file', { fileId: 'fixture-file' }]]) {
+        const before = f.calls.length;
+        assert.deepEqual(await f.call('drive', name, args, async () => false), { error: 'workspace_action_declined' });
+        assert.equal(f.calls.length, before);
+        assert.deepEqual((await f.call('drive', name, args, async prompt => {
+            assert.ok(prompt.includes(`Google Drive · ${name}`));
+            return true;
+        })).data, completed.content);
+        assertLastCall(f, 'drivemcp', name, args);
+    }
+    assert.ok(f.calls.every(call => call.url === 'https://drivemcp.googleapis.com/mcp/v1'));
+});
+
+test('calendar writes require approval, preserve attendees and Meet, and always pass notificationLevel NONE', async () => {
     const f = fixture({ 'tools/call': () => completed });
-    const args = { calendarId: 'primary', summary: 'Fixture', startTime: '2026-12-05T16:00:00', endTime: '2026-12-05T17:00:00' };
-    assert.deepEqual(await f.call('calendar', 'create_event', { ...args, attendees: [{}] }), { error: 'workspace_invalid_arguments' });
+    const args = { calendarId: 'primary', summary: 'Fixture', startTime: '2026-12-05T16:00:00', endTime: '2026-12-05T17:00:00',
+        attendees: [{ email: 'guest@example.com', optionalAttendee: true }], addGoogleMeetUrl: true };
     assert.deepEqual(await f.call('calendar', 'create_event', args, async () => false), { error: 'workspace_action_declined' });
+    for (const fields of [{ notification_level: 'ALL' }, { sendUpdates: 'all' }, { event: { notificationLevel: 'ALL' } }]) {
+        assert.deepEqual(await f.call('calendar', 'create_event', { ...args, ...fields }), { error: 'workspace_invalid_arguments' });
+    }
+    assert.deepEqual(await f.call('calendar', 'respond_to_event', {}), { error: 'workspace_tool_unavailable' });
     assert.equal(f.calls.length, 0);
-    const result = await f.call('calendar', 'create_event', { ...args, notificationLevel: 'ALL' }, async prompt => {
-        assert.match(prompt, /Fixture/);
-        assert.match(prompt, /NONE/);
-        return true;
-    });
-    assert.deepEqual(result.data, completed.content);
-    assert.equal(f.calls[1].url, 'https://calendarmcp.googleapis.com/mcp/v1');
-    assert.deepEqual(f.calls[1].params.arguments, { ...args, notificationLevel: 'NONE' });
+    const update = { calendarId: 'primary', eventId: 'event-fixture', addedAttendees: [{ email: 'new@example.com' }],
+        removedAttendeeEmails: ['guest@example.com'], googleMeetUrl: 'https://meet.google.com/abc-defg-hij',
+        guestPermissions: { guestsCanSeeGuests: true } };
+    for (const [name, fields, notificationLevel] of [['create_event', args, 'ALL'], ['update_event', update, 'EXTERNAL_ONLY'],
+        ['delete_event', { eventId: 'event-fixture' }, undefined]]) {
+        const result = await f.call('calendar', name, { ...fields, notificationLevel }, async prompt => {
+            assert.match(prompt, /"notificationLevel": "NONE"/);
+            return true;
+        });
+        assert.deepEqual(result.data, completed.content);
+        assertLastCall(f, 'calendarmcp', name, { ...fields, notificationLevel: 'NONE' });
+    }
 });
 
 test('Google approval uses a one-time choice bound to the same task ID', async () => {
@@ -205,7 +286,7 @@ test('write transport errors produce an unknown result without replaying the ope
     assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call']);
 });
 
-async function createWorkspaceEngine(t, approvalTimeoutMs) {
+async function createWorkspaceEngine(t, approvalTimeoutMs, withCatalog = false) {
     const { mkdtemp, rm, writeFile } = await import('node:fs/promises');
     const { default: path } = await import('node:path');
     const { default: os } = await import('node:os');
@@ -228,12 +309,18 @@ async function createWorkspaceEngine(t, approvalTimeoutMs) {
             'session-telemetry-otel'].map(id => ({ id, disabled: true })),
         { insert: [{ id: 'local-workspace-smoke', name: fileURLToPath(new URL('./fixtures/googleWorkspaceSmokePlugin.mjs', import.meta.url)) }] },
     ]));
+    const patches = [synthetic];
+    if (withCatalog) {
+        const { prepareAutonomousJobReplyOverlay } = await import('../dist/autonomousJobReplyOverlay.js');
+        patches.push(await prepareAutonomousJobReplyOverlay(dataDir));
+    }
     const sessions = new SessionManager(dataDir);
     const engine = new AcpEngineManager(root, new MemoryManager(root), sessions, {
         dshProfileDir,
         approvalTimeoutMs,
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
-        additionalPatches: [synthetic],
+        additionalPatches: patches,
+        autonomousJobReplies: withCatalog,
     });
     t.after(async () => {
         await engine.stopAll();
@@ -274,6 +361,13 @@ test('configured Workspace tools mount without the background reply plugin and r
     assert.equal(remoteWrites.length, 1);
     assert.equal(remoteWrites[0].name, 'delete_task');
     assert.deepEqual(remoteWrites[0].arguments, { taskId: 'fixture-task' });
+});
+
+test('bundled four-connector Skill appears once in the App native catalog', { timeout: 25_000 }, async t => {
+    const { engine } = await createWorkspaceEngine(t, undefined, true);
+    const skills = (await engine.listMainChatSkills()).filter(skill => skill.name === 'lvtian-google-workspace');
+    assert.equal(skills.length, 1, 'bundled Workspace skill must be discovered by native DSH');
+    for (const product of ['Gmail', 'Google 日历', 'Google Drive', 'Google Tasks']) assert.ok(skills[0].description.includes(product));
 });
 
 test('Workspace 审批超时立即结束本轮并从重连数据清除审批卡', { timeout: 25_000 }, async t => {
