@@ -56,10 +56,6 @@ jest.mock('react-native-webview', () => {
     };
 });
 
-jest.mock('../src/services/FlashNoteService', () => ({
-    flashNoteService: { addNote: jest.fn(), updateNote: jest.fn(), parseNotes: jest.fn(() => []) },
-}));
-
 describe('闪念编辑器', () => {
     let renderer: Renderer.ReactTestRenderer;
     const input = () => renderer.root.findByType(TextInput);
@@ -75,6 +71,13 @@ describe('闪念编辑器', () => {
         jest.clearAllMocks();
         await AsyncStorage.clear();
         jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        jest.spyOn(flashNoteService, 'addNote').mockResolvedValue(null);
+        jest.spyOn(flashNoteService, 'updateNote').mockResolvedValue({
+            id: '',
+            timestamp: '',
+            content: '',
+            filePath: '',
+        });
     });
 
     afterEach(async () => {
@@ -219,11 +222,9 @@ describe('闪念编辑器', () => {
         // 2. 当副本 A 与副本 B 同时仍在磁盘时，打开 B 绝不误加载 A 的草稿
         jest.clearAllMocks();
         jest.spyOn(fsService, 'exists').mockResolvedValue(true);
-        jest.spyOn(fsService, 'readFile').mockResolvedValue('disk');
-        jest.mocked(flashNoteService.parseNotes).mockReturnValue([
-            { id: timestamp, timestamp, content: '原始正文A', filePath: noteFilePath },
-            { id: timestamp, timestamp, content: '兄弟正文B', filePath: noteFilePath },
-        ]);
+        jest.spyOn(fsService, 'readFile').mockResolvedValue(
+            `## ${timestamp}\n原始正文A\n\n## ${timestamp}\n兄弟正文B\n`
+        );
         mockGetMarkdown.mockResolvedValue('兄弟正文B');
         await mount({ flashNoteId: timestamp, noteFilePath, initialContent: '兄弟正文B' });
         await tick();
@@ -234,10 +235,7 @@ describe('闪念编辑器', () => {
         // 3. 当远端将 A 改写为 A'（磁盘上已无 A），打开 A' 应找回并迁移草稿 A
         jest.clearAllMocks();
         jest.spyOn(fsService, 'exists').mockResolvedValue(true);
-        jest.spyOn(fsService, 'readFile').mockResolvedValue('disk');
-        jest.mocked(flashNoteService.parseNotes).mockReturnValue([
-            { id: timestamp, timestamp, content: '远端改后A2', filePath: noteFilePath },
-        ]);
+        jest.spyOn(fsService, 'readFile').mockResolvedValue(`## ${timestamp}\n远端改后A2\n`);
         mockGetMarkdown.mockResolvedValue('本地未保存草稿A');
         await mount({ flashNoteId: timestamp, noteFilePath, initialContent: '远端改后A2' });
         const restore = jest.mocked(Alert.alert).mock.lastCall?.[2]?.find(choice => choice.text === 'common.restore');
@@ -247,5 +245,38 @@ describe('闪念编辑器', () => {
         await tick();
         await tick();
         expect(input().props.defaultValue).toBe('本地未保存草稿A');
+    });
+
+    it('主文件与历史归档文件同时间戳草稿互不串用且不被误删', async () => {
+        const timestamp = '2026-12-03 16:00:00';
+        const historyFile = 'history/dec.md';
+        const mainFile = 'flash_notes.md';
+
+        // 1. 先在历史归档文件留下未保存草稿
+        mockGetMarkdown.mockResolvedValue('历史原文');
+        await mount({ flashNoteId: timestamp, noteFilePath: historyFile, initialContent: '历史原文' });
+        await tick();
+        await tick();
+        await act(async () => { input().props.onChangeMarkdown('历史未保存草稿'); });
+        await act(async () => { await jest.advanceTimersByTimeAsync(550); });
+        await act(async () => { renderer.unmount(); });
+
+        // 2. 打开主文件同时间戳条目：绝不应提示或丢弃历史文件的草稿
+        jest.clearAllMocks();
+        jest.spyOn(fsService, 'exists').mockResolvedValue(true);
+        jest.spyOn(fsService, 'readFile').mockResolvedValue(`## ${timestamp}\n主文件正文\n`);
+        mockGetMarkdown.mockResolvedValue('主文件正文');
+        await mount({ flashNoteId: timestamp, noteFilePath: mainFile, initialContent: '主文件正文' });
+        await tick();
+        await tick();
+        expect(Alert.alert).not.toHaveBeenCalled();
+        expect(input().props.defaultValue).toBe('主文件正文');
+        await act(async () => { renderer.unmount(); });
+
+        // 3. 重新打开历史归档文件：历史草稿完好并正常提示恢复
+        jest.clearAllMocks();
+        mockGetMarkdown.mockResolvedValue('历史未保存草稿');
+        await mount({ flashNoteId: timestamp, noteFilePath: historyFile, initialContent: '历史原文' });
+        expect(Alert.alert).toHaveBeenCalledWith('common.draftFound', 'common.restoreDraftPrompt', expect.any(Array), { cancelable: false });
     });
 });

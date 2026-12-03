@@ -1,3 +1,5 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { stableHash } from '../utils/identityHash';
 import { fsService } from './FileSystemService';
 import { cloudService } from './CloudService';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -33,6 +35,47 @@ const normalizeNoteBody = (body: string): string =>
 export { FLASH_NOTES_UPDATED_EVENT, BATCH_SYNC_STATUS_CHANGED_EVENT };
 
 // Updated event payload type
+export interface FlashNoteDraftParams {
+    flashNoteId: string;
+    noteFilePath?: string;
+    initialContent?: string;
+    fromShare?: boolean;
+}
+
+export interface RecoverableFlashDraft {
+    content: string;
+    sourceKey: string;
+    targetKey: string;
+    shouldMigrate: boolean;
+}
+
+interface FlashDraftPayload {
+    c: string;
+    m: number;
+}
+
+const FLASH_DRAFT_HASH_REGEX = /^[0-9a-f]{16}$/;
+
+const parseFlashDraftContent = (raw: string | null): string | null => {
+    if (raw === null) return null;
+    try {
+        const parsed: unknown = JSON.parse(raw);
+        if (
+            parsed !== null &&
+            typeof parsed === 'object' &&
+            'c' in parsed &&
+            'm' in parsed &&
+            typeof (parsed as FlashDraftPayload).c === 'string' &&
+            typeof (parsed as FlashDraftPayload).m === 'number'
+        ) {
+            return (parsed as FlashDraftPayload).c;
+        }
+    } catch {
+        // 兼容旧版纯文本草稿
+    }
+    return raw;
+};
+
 export interface BatchSyncStatusPayload {
     status: 'checking' | 'synced' | 'conflict' | 'offline' | 'error' | 'not-configured';
     conflicts: string[];
@@ -460,6 +503,133 @@ class FlashNoteService {
 
     async resolveConflictForFile(filePath: string, strategy: 'useCloud' | 'useLocal' | 'saveCopy'): Promise<void> {
         return syncService.resolveConflict(filePath, strategy);
+    }
+
+    private getScopedDraftPrefix(normalizedFile: string, flashNoteId: string): string {
+        return `editor_draft_flash_note_${stableHash(normalizedFile)}_${stableHash(flashNoteId)}_`;
+    }
+
+    /** 根据闪念来源文件、时间戳与正文生成隔离的草稿存储键 */
+    getDraftKey({
+        flashNoteId,
+        noteFilePath,
+        initialContent = '',
+        fromShare = false,
+    }: FlashNoteDraftParams): string {
+        if (fromShare) {
+            return `editor_draft_flash_share_${stableHash(initialContent)}`;
+        }
+        if (flashNoteId === 'new') {
+            return 'editor_draft_flash_new';
+        }
+        const normalizedFile = normalizePath(noteFilePath ?? '');
+        return `${this.getScopedDraftPrefix(normalizedFile, flashNoteId)}${stableHash(normalizeNoteBody(initialContent))}`;
+    }
+
+    /** 查找当前闪念可恢复的草稿，包含同文件孤立草稿与历史旧版草稿 */
+    async findRecoverableDraft({
+        flashNoteId,
+        noteFilePath,
+        initialContent = '',
+        fromShare = false,
+    }: FlashNoteDraftParams): Promise<RecoverableFlashDraft | null> {
+        const targetKey = this.getDraftKey({ flashNoteId, noteFilePath, initialContent, fromShare });
+        const exactDraft = parseFlashDraftContent(await AsyncStorage.getItem(targetKey));
+        if (exactDraft !== null) {
+            return {
+                content: exactDraft,
+                sourceKey: targetKey,
+                targetKey,
+                shouldMigrate: false,
+            };
+        }
+
+        if (fromShare) {
+            return null;
+        }
+
+        if (flashNoteId === 'new') {
+            const legacyNewKey = 'flash_note_draft_new';
+            const legacyNewDraft = await AsyncStorage.getItem(legacyNewKey);
+            if (legacyNewDraft !== null) {
+                return {
+                    content: legacyNewDraft,
+                    sourceKey: legacyNewKey,
+                    targetKey,
+                    shouldMigrate: true,
+                };
+            }
+            return null;
+        }
+
+        const normalizedFile = normalizePath(noteFilePath ?? '');
+        if (flashNoteId && normalizedFile) {
+            const scopedPrefix = this.getScopedDraftPrefix(normalizedFile, flashNoteId);
+            const allKeys = await AsyncStorage.getAllKeys();
+            const candidateKeys = allKeys
+                .filter(k =>
+                    k.startsWith(scopedPrefix)
+                    && k !== targetKey
+                    && FLASH_DRAFT_HASH_REGEX.test(k.slice(scopedPrefix.length))
+                )
+                .sort();
+            if (candidateKeys.length > 0) {
+                try {
+                    if (await fsService.exists(normalizedFile)) {
+                        const diskContent = await fsService.readFile(normalizedFile);
+                        const activeHashes = new Set(
+                            this.parseNotes(diskContent, normalizedFile)
+                                .filter(note => note.id === flashNoteId)
+                                .map(note => stableHash(normalizeNoteBody(note.content)))
+                        );
+                        if (activeHashes.size > 0) {
+                            for (const candidateKey of candidateKeys) {
+                                if (activeHashes.has(candidateKey.slice(scopedPrefix.length))) {
+                                    continue;
+                                }
+                                const orphanDraft = parseFlashDraftContent(await AsyncStorage.getItem(candidateKey));
+                                if (orphanDraft !== null) {
+                                    return {
+                                        content: orphanDraft,
+                                        sourceKey: candidateKey,
+                                        targetKey,
+                                        shouldMigrate: true,
+                                    };
+                                }
+                            }
+                        }
+                    }
+                } catch {
+                    // 磁盘读取异常时忽略孤立草稿扫描，继续检查其他历史草稿键
+                }
+            }
+        }
+
+        if (flashNoteId) {
+            const legacyEditorKey = `editor_draft_flash_${flashNoteId}`;
+            const legacyEditorDraft = parseFlashDraftContent(await AsyncStorage.getItem(legacyEditorKey));
+            if (legacyEditorDraft !== null) {
+                return {
+                    content: legacyEditorDraft,
+                    sourceKey: legacyEditorKey,
+                    targetKey,
+                    shouldMigrate: true,
+                };
+            }
+
+            const legacyModalKey = `flash_note_draft_edit_${flashNoteId}`;
+            const legacyModalDraft = await AsyncStorage.getItem(legacyModalKey);
+            if (legacyModalDraft !== null) {
+                return {
+                    content: legacyModalDraft,
+                    sourceKey: legacyModalKey,
+                    targetKey,
+                    shouldMigrate: true,
+                };
+            }
+        }
+
+        return null;
     }
 }
 

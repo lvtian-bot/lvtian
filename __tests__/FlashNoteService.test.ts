@@ -1,3 +1,4 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fsService } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { useSettingsStore } from '../src/store/useSettingsStore';
@@ -120,4 +121,200 @@ it('仅剩一个同时间戳候选时仍核对原文，不匹配时中止更新�
 
     await flashNoteService.deleteNote('2026-12-03 10:00:00', path, '已删副本A');
     expect(fsService.writeFile).not.toHaveBeenCalled();
+});
+
+describe('闪念草稿键与恢复判定', () => {
+    beforeEach(async () => {
+        jest.clearAllMocks();
+        await AsyncStorage.clear();
+        jest.mocked(fsService.exists).mockResolvedValue(true);
+    });
+
+    it('主文件与历史文件同时间戳草稿按来源文件严格隔离（含孤立草稿扫描）', async () => {
+        const timestamp = '2026-12-03 12:00:00';
+        const historyKey = flashNoteService.getDraftKey({
+            flashNoteId: timestamp,
+            noteFilePath: 'history/dec.md',
+            initialContent: '历史旧正文',
+        });
+        const historyPayload = JSON.stringify({ c: '历史未保存草稿', m: 0 });
+        await AsyncStorage.setItem(historyKey, historyPayload);
+
+        // 主文件磁盘上有自己另一份同时间戳闪念，即使历史文件的该条已被远端改写，打开主文件也不应误抓历史草稿
+        jest.mocked(fsService.readFile).mockResolvedValue(`## ${timestamp}\n主文件正文\n`);
+        await expect(
+            flashNoteService.findRecoverableDraft({
+                flashNoteId: timestamp,
+                noteFilePath: 'flash_notes.md',
+                initialContent: '主文件正文',
+            })
+        ).resolves.toBeNull();
+        expect(await AsyncStorage.getItem(historyKey)).toBe(historyPayload);
+
+        // 回到历史文件（原文已远端改写为新版本）时，仍可找回历史文件的孤立草稿
+        jest.mocked(fsService.readFile).mockResolvedValue(`## ${timestamp}\n历史远端改后\n`);
+        await expect(
+            flashNoteService.findRecoverableDraft({
+                flashNoteId: timestamp,
+                noteFilePath: 'history/dec.md',
+                initialContent: '历史远端改后',
+            })
+        ).resolves.toEqual({
+            content: '历史未保存草稿',
+            sourceKey: historyKey,
+            targetKey: flashNoteService.getDraftKey({
+                flashNoteId: timestamp,
+                noteFilePath: 'history/dec.md',
+                initialContent: '历史远端改后',
+            }),
+            shouldMigrate: true,
+        });
+    });
+
+    it('同文件多副本在磁盘同时存在时不串稿，原副本被远端改写后可找回孤立草稿', async () => {
+        const timestamp = '2026-12-03 13:00:00';
+        const filePath = 'flash_notes.md';
+        const keyA = flashNoteService.getDraftKey({
+            flashNoteId: timestamp,
+            noteFilePath: filePath,
+            initialContent: '副本A原文',
+        });
+        await AsyncStorage.setItem(keyA, JSON.stringify({ c: '副本A未保存草稿', m: 0 }));
+
+        // 两份副本都在磁盘时，打开 B 不得恢复 A 的草稿
+        jest.mocked(fsService.readFile).mockResolvedValue(
+            `## ${timestamp}\n副本A原文\n\n## ${timestamp}\n副本B原文\n`
+        );
+        await expect(
+            flashNoteService.findRecoverableDraft({
+                flashNoteId: timestamp,
+                noteFilePath: filePath,
+                initialContent: '副本B原文',
+            })
+        ).resolves.toBeNull();
+
+        // A 被远端改写为 A2（磁盘仅剩 B 与 A2），打开 A2 可找回并提示迁移草稿 A
+        jest.mocked(fsService.readFile).mockResolvedValue(
+            `## ${timestamp}\n副本A远端改后\n\n## ${timestamp}\n副本B原文\n`
+        );
+        const targetKeyA2 = flashNoteService.getDraftKey({
+            flashNoteId: timestamp,
+            noteFilePath: filePath,
+            initialContent: '副本A远端改后',
+        });
+        await expect(
+            flashNoteService.findRecoverableDraft({
+                flashNoteId: timestamp,
+                noteFilePath: filePath,
+                initialContent: '副本A远端改后',
+            })
+        ).resolves.toEqual({
+            content: '副本A未保存草稿',
+            sourceKey: keyA,
+            targetKey: targetKeyA2,
+            shouldMigrate: true,
+        });
+    });
+
+    it('路径标准化与换行末尾空白口径一致，且时间戳前缀互不碰撞', async () => {
+        const filePath = 'flash_notes.md';
+        const key1 = flashNoteService.getDraftKey({
+            flashNoteId: '2026-12-03 14:00:00',
+            noteFilePath: '/flash_notes.md/',
+            initialContent: '第一行\r\n第二行  \n',
+        });
+        const key2 = flashNoteService.getDraftKey({
+            flashNoteId: '2026-12-03 14:00:00',
+            noteFilePath: filePath,
+            initialContent: '第一行\n第二行',
+        });
+        expect(key1).toBe(key2);
+
+        // 带额外后缀的时间戳草稿键前缀哈希不同，不会匹配无后缀时间戳的孤立草稿扫描
+        const suffixedKey = flashNoteService.getDraftKey({
+            flashNoteId: '2026-12-03 14:00:00_v2',
+            noteFilePath: filePath,
+            initialContent: '后缀条目正文',
+        });
+        await AsyncStorage.setItem(suffixedKey, JSON.stringify({ c: '后缀条目草稿', m: 0 }));
+        jest.mocked(fsService.readFile).mockResolvedValue('## 2026-12-03 14:00:00\n无后缀正文\n');
+
+        await expect(
+            flashNoteService.findRecoverableDraft({
+                flashNoteId: '2026-12-03 14:00:00',
+                noteFilePath: filePath,
+                initialContent: '无后缀正文',
+            })
+        ).resolves.toBeNull();
+    });
+
+    it('兼容恢复历史旧版草稿键，并区分精准命中与系统分享', async () => {
+        const timestamp = '2026-12-03 15:00:00';
+        const exactKey = flashNoteService.getDraftKey({
+            flashNoteId: timestamp,
+            noteFilePath: 'flash_notes.md',
+            initialContent: '原文',
+        });
+        await AsyncStorage.setItem(exactKey, JSON.stringify({ c: '精准草稿', m: 123 }));
+        await expect(
+            flashNoteService.findRecoverableDraft({
+                flashNoteId: timestamp,
+                noteFilePath: 'flash_notes.md',
+                initialContent: '原文',
+            })
+        ).resolves.toEqual({
+            content: '精准草稿',
+            sourceKey: exactKey,
+            targetKey: exactKey,
+            shouldMigrate: false,
+        });
+
+        await AsyncStorage.clear();
+        const legacyEditorKey = `editor_draft_flash_${timestamp}`;
+        await AsyncStorage.setItem(legacyEditorKey, JSON.stringify({ c: '旧版未隔离草稿', m: 0 }));
+        await expect(
+            flashNoteService.findRecoverableDraft({
+                flashNoteId: timestamp,
+                noteFilePath: 'flash_notes.md',
+                initialContent: '原文',
+            })
+        ).resolves.toEqual({
+            content: '旧版未隔离草稿',
+            sourceKey: legacyEditorKey,
+            targetKey: exactKey,
+            shouldMigrate: true,
+        });
+
+        await AsyncStorage.clear();
+        await AsyncStorage.setItem(`flash_note_draft_edit_${timestamp}`, '旧弹窗草稿');
+        await expect(
+            flashNoteService.findRecoverableDraft({
+                flashNoteId: timestamp,
+                noteFilePath: 'flash_notes.md',
+                initialContent: '原文',
+            })
+        ).resolves.toEqual({
+            content: '旧弹窗草稿',
+            sourceKey: `flash_note_draft_edit_${timestamp}`,
+            targetKey: exactKey,
+            shouldMigrate: true,
+        });
+
+        await AsyncStorage.setItem('flash_note_draft_new', '旧新建弹窗草稿');
+        await expect(
+            flashNoteService.findRecoverableDraft({
+                flashNoteId: 'new',
+                fromShare: true,
+                initialContent: 'https://example.com',
+            })
+        ).resolves.toBeNull();
+        await expect(
+            flashNoteService.findRecoverableDraft({ flashNoteId: 'new' })
+        ).resolves.toEqual({
+            content: '旧新建弹窗草稿',
+            sourceKey: 'flash_note_draft_new',
+            targetKey: 'editor_draft_flash_new',
+            shouldMigrate: true,
+        });
+    });
 });

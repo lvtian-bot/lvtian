@@ -96,12 +96,6 @@ export const EditorScreen = () => {
 
     const isFlashMode = flashParams !== undefined;
     const isNewFlash = flashNoteId === 'new';
-    const legacyEditorDraftKey = isFlashMode && !fromShare && !isNewFlash
-        ? `editor_draft_flash_${flashNoteId}`
-        : null;
-    const legacyFlashDraftKey = !isFlashMode || fromShare ? null : isNewFlash
-        ? 'flash_note_draft_new'
-        : `flash_note_draft_edit_${flashNoteId}`;
     const flashTitle = t(isNewFlash ? 'timeline.newTitle' : 'timeline.editTitle');
     const canSaveFlash = Boolean(content.trim()) && (isNewFlash || isDirty)
         && (flashEditorMode === 'rich' || (flashEditorMode === 'source' && sourceReady));
@@ -115,11 +109,12 @@ export const EditorScreen = () => {
         ? stableHash(`${webDavConfig?.server || ''}|${webDavConfig?.username || ''}`)
         : '';
     const DRAFT_KEY = isFlashMode
-        ? fromShare
-            ? `editor_draft_flash_share_${stableHash(paramInitialContent ?? '')}`
-            : isNewFlash
-                ? `editor_draft_flash_${flashNoteId}`
-                : `editor_draft_flash_${flashNoteId}_${stableHash(`${noteFilePath ?? ''}|${paramInitialContent ?? ''}`)}`
+        ? flashNoteService.getDraftKey({
+            flashNoteId: flashNoteId ?? '',
+            noteFilePath,
+            initialContent: paramInitialContent,
+            fromShare,
+        })
         : source === 'server'
             ? `editor_draft_server_${serverPrefix}_${filePath}`
             : source === 'webdav'
@@ -155,64 +150,22 @@ export const EditorScreen = () => {
 
             if (isFlashMode) {
                 const original = paramInitialContent ?? '';
-                let draft = parseDraft(await AsyncStorage.getItem(DRAFT_KEY))?.content;
-                let matchedLegacyKey: string | null = null;
-                if (draft === undefined && legacyEditorDraftKey !== null) {
-                    const legacyEditor = parseDraft(await AsyncStorage.getItem(legacyEditorDraftKey))?.content;
-                    if (legacyEditor !== undefined) {
-                        matchedLegacyKey = legacyEditorDraftKey;
-                        draft = legacyEditor;
-                    }
-                }
-                if (draft === undefined && !isNewFlash && !fromShare && flashNoteId && noteFilePath) {
-                    const scopedPrefix = `editor_draft_flash_${flashNoteId}_`;
-                    const allKeys = await AsyncStorage.getAllKeys();
-                    const candidateKeys = allKeys.filter(k => k.startsWith(scopedPrefix) && k !== DRAFT_KEY);
-                    if (candidateKeys.length > 0 && typeof flashNoteService.parseNotes === 'function') {
-                        try {
-                            if (await fsService.exists(noteFilePath)) {
-                                const diskContent = await fsService.readFile(noteFilePath);
-                                const activeHashes = new Set(
-                                    flashNoteService
-                                        .parseNotes(diskContent, noteFilePath)
-                                        .filter(note => note.id === flashNoteId)
-                                        .map(note => stableHash(`${noteFilePath}|${note.content}`))
-                                );
-                                if (activeHashes.size > 0) {
-                                    for (const candidateKey of candidateKeys) {
-                                        if (activeHashes.has(candidateKey.slice(scopedPrefix.length))) {
-                                            continue;
-                                        }
-                                        const orphanDraft = parseDraft(await AsyncStorage.getItem(candidateKey))?.content;
-                                        if (orphanDraft !== undefined) {
-                                            matchedLegacyKey = candidateKey;
-                                            draft = orphanDraft;
-                                            break;
-                                        }
-                                    }
-                                }
-                            }
-                        } catch {
-                            // Ignore disk read error during orphaned draft lookup
-                        }
-                    }
-                }
-                if (draft === undefined && legacyFlashDraftKey !== null) {
-                    const legacy = await AsyncStorage.getItem(legacyFlashDraftKey);
-                    if (legacy !== null) {
-                        matchedLegacyKey = legacyFlashDraftKey;
-                        draft = legacy;
-                    }
-                }
-                if (draft === undefined || draft === original) {
-                    if (matchedLegacyKey !== null && draft === original) {
-                        restoredLegacyDraftKey.current = matchedLegacyKey;
+                const recovered = await flashNoteService.findRecoverableDraft({
+                    flashNoteId: flashNoteId ?? '',
+                    noteFilePath,
+                    initialContent: original,
+                    fromShare,
+                });
+                if (recovered === null || recovered.content === original) {
+                    if (recovered !== null && recovered.sourceKey !== DRAFT_KEY) {
+                        restoredLegacyDraftKey.current = recovered.sourceKey;
                         await clearFlashDraft().catch(() => undefined);
                     }
                     openFlashEditor(original);
                 } else {
-                    const restoredDraft = draft;
-                    const legacyKey = matchedLegacyKey;
+                    const restoredDraft = recovered.content;
+                    const legacyKey = recovered.sourceKey !== DRAFT_KEY ? recovered.sourceKey : null;
+                    const shouldMigrate = recovered.shouldMigrate;
                     restoredLegacyDraftKey.current = legacyKey;
                     Alert.alert(t('common.draftFound'), t('common.restoreDraftPrompt'), [
                         {
@@ -228,19 +181,17 @@ export const EditorScreen = () => {
                         {
                             text: t('common.restore'),
                             onPress: () => {
-                                if (
-                                    legacyKey !== null &&
-                                    (legacyKey === legacyEditorDraftKey ||
-                                        (flashNoteId !== undefined && legacyKey.startsWith(`editor_draft_flash_${flashNoteId}_`)))
-                                ) {
+                                if (legacyKey !== null && shouldMigrate) {
                                     const migratedPayload = JSON.stringify({
                                         c: restoredDraft,
                                         m: currentMtimeRef.current ?? 0,
                                     } as DraftPayload);
-                                    restoredLegacyDraftKey.current = null;
                                     void queueFlashDraftOperation(async () => {
                                         await AsyncStorage.setItem(DRAFT_KEY, migratedPayload);
                                         await AsyncStorage.removeItem(legacyKey);
+                                        if (restoredLegacyDraftKey.current === legacyKey) {
+                                            restoredLegacyDraftKey.current = null;
+                                        }
                                     }).catch(() => undefined);
                                 }
                                 openFlashEditor(original, restoredDraft);
@@ -385,7 +336,7 @@ export const EditorScreen = () => {
         } finally {
             if (!isFlashMode) setLoading(false);
         }
-    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, isNewFlash, fromShare, noteFilePath, paramInitialContent, source, legacyEditorDraftKey, legacyFlashDraftKey, clearFlashDraft, queueFlashDraftOperation]);
+    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, fromShare, noteFilePath, paramInitialContent, source, clearFlashDraft, queueFlashDraftOperation]);
 
     useEffect(() => {
         loadFile();
