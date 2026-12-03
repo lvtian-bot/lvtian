@@ -38,9 +38,12 @@ function textParts(text: string): string[] {
 export class WeixinChat {
     private readonly db: DatabaseSync;
     private readonly lifetime = new AbortController();
-    private readonly pending = new Map<string, AssistantMessage>();
+    private readonly pending = new Map<string, { message: AssistantMessage; persist: (id: string) => void }>();
     private poll?: Promise<void>;
     private sending?: Promise<void>;
+    private typingVersion = 0;
+    private typingWanted = false;
+    private activeTyping?: { ticket: string; timer: NodeJS.Timeout };
 
     constructor(dir: string, private readonly binding: WeixinBinding, private readonly api = new WeixinIlink()) {
         const filename = path.join(dir, `state-${binding.id}.sqlite`);
@@ -59,6 +62,9 @@ export class WeixinChat {
                 CREATE TABLE IF NOT EXISTS receipts (
                     id TEXT PRIMARY KEY, context TEXT, accepted INTEGER NOT NULL DEFAULT 0,
                     sent_parts INTEGER NOT NULL DEFAULT 0
+                );
+                CREATE TABLE IF NOT EXISTS context (
+                    id INTEGER PRIMARY KEY CHECK(id = 1), token TEXT NOT NULL, updated_at INTEGER NOT NULL
                 );`);
         } catch (error) {
             this.db.close();
@@ -74,8 +80,104 @@ export class WeixinChat {
         return this.receipt(id) !== undefined;
     }
 
+    private latestContext(replyTo?: string): string | undefined {
+        const row = this.db.prepare('SELECT token FROM context WHERE id = 1').get() as { token: string } | undefined;
+        if (row?.token) return row.token;
+        return replyTo ? (this.receipt(replyTo)?.context ?? undefined) : undefined;
+    }
+
+    /** 所有完成的消息共用一条路：用最近一次入站上下文尝试发送，失败即丢弃。 */
+    queueDelivery(message: AssistantMessage, persist: (id: string) => void): void {
+        if (this.lifetime.signal.aborted || message.role !== 'assistant' || message.status !== 'done'
+            || !message.content.trim() || this.pending.has(message.id)
+            || !this.latestContext(message.replyTo)) return;
+        this.pending.set(message.id, { message: { ...message }, persist });
+        this.startDelivery();
+    }
+
+    private startDelivery(): void {
+        if (this.sending || this.lifetime.signal.aborted || !this.pending.size) return;
+        this.sending = this.drainDeliveries().finally(() => {
+            this.sending = undefined;
+            this.startDelivery();
+        });
+    }
+
+    private async drainDeliveries(): Promise<void> {
+        const { signal } = this.lifetime;
+        while (this.pending.size && !signal.aborted) {
+            const next = this.pending.entries().next();
+            if (next.done) break;
+            const [id, { message, persist }] = next.value;
+            try {
+                const context = this.latestContext(message.replyTo);
+                if (!context) continue;
+                try {
+                    persist(id);
+                } catch {
+                    continue;
+                }
+                if (signal.aborted) return;
+                if (message.replyTo) {
+                    this.db.prepare('UPDATE receipts SET context = NULL WHERE id = ?').run(message.replyTo);
+                }
+                const parts = textParts(message.content);
+                try {
+                    for (let index = 0; index < parts.length; index++) {
+                        signal.throwIfAborted();
+                        const clientId = 'lvtian-' + createHash('sha256').update(`${message.id}:${index}`).digest('hex').slice(0, 24);
+                        await this.api.sendText(this.binding, context, clientId, parts[index], signal);
+                    }
+                } catch {
+                    if (signal.aborted) return;
+                    // 微信窗口很短；发送失败直接丢弃，App 保留完整正文。
+                }
+            } finally {
+                this.pending.delete(id);
+                if (!signal.aborted) await this.cancelTyping();
+            }
+        }
+    }
+
+    private async startTyping(context: string): Promise<void> {
+        const version = ++this.typingVersion;
+        this.typingWanted = true;
+        try {
+            const config = await this.api.getConfig(this.binding, context, this.lifetime.signal) as { typing_ticket?: unknown };
+            if (this.lifetime.signal.aborted || !this.typingWanted || version !== this.typingVersion) return;
+            if (typeof config?.typing_ticket !== 'string' || !config.typing_ticket) return;
+            if (this.activeTyping) clearTimeout(this.activeTyping.timer);
+            const timer = setTimeout(() => void this.cancelTyping(), 120_000);
+            timer.unref?.();
+            this.activeTyping = { ticket: config.typing_ticket, timer };
+            await this.api.sendTyping(this.binding, config.typing_ticket, true, this.lifetime.signal);
+            if (!this.typingWanted && !this.lifetime.signal.aborted) {
+                try {
+                    await this.api.sendTyping(this.binding, config.typing_ticket, false, this.lifetime.signal);
+                } catch { /* ignore */ }
+            }
+        } catch {
+            // 输入状态只是提醒，失败不影响消息。
+        }
+    }
+
+    async cancelTyping(timeoutMs?: number): Promise<void> {
+        this.typingWanted = false;
+        this.typingVersion += 1;
+        const active = this.activeTyping;
+        this.activeTyping = undefined;
+        if (!active) return;
+        clearTimeout(active.timer);
+        const signal = timeoutMs ? AbortSignal.timeout(timeoutMs) : this.lifetime.signal;
+        if (signal.aborted) return;
+        try { await this.api.sendTyping(this.binding, active.ticket, false, signal); } catch { /* ignore */ }
+    }
+
     start(accept: (id: string, text: string) => boolean, messages: AssistantMessage[], persist: (id: string) => void): void {
-        for (const message of messages) this.queueReply(message, persist);
+        for (const message of messages) {
+            // 只恢复尚未发出的微信提问回复；历史消息和后台通知不重放。
+            if (message.replyTo && this.receipt(message.replyTo)?.context) this.queueDelivery(message, persist);
+        }
         const saved = this.db.prepare('SELECT value FROM cursor WHERE id = 1').get();
         this.poll = this.pollUpdates(accept, typeof saved?.value === 'string' ? saved.value : '');
     }
@@ -106,10 +208,13 @@ export class WeixinChat {
                     const text = lines.join('\n');
                     if (!key || lines.length !== item_list.length || !text.trim()) continue;
                     const id = 'wx-' + createHash('sha256').update(JSON.stringify([this.binding.id, key])).digest('hex');
-                    this.db.prepare('INSERT OR IGNORE INTO receipts (id, context) VALUES (?, ?)').run(id, context_token);
                     if (this.receipt(id)?.accepted) continue;
+                    this.db.prepare('INSERT OR IGNORE INTO receipts (id, context) VALUES (?, ?)').run(id, context_token);
                     if (!accept(id, text)) throw new Error('WeChat chat receipt deferred');
                     this.db.prepare('UPDATE receipts SET accepted = 1 WHERE id = ?').run(id);
+                    this.db.prepare('INSERT OR REPLACE INTO context (id, token, updated_at) VALUES (1, ?, ?)')
+                        .run(context_token, Date.now());
+                    void this.startTyping(context_token);
                 }
                 if (typeof update.get_updates_buf === 'string' && update.get_updates_buf && update.get_updates_buf !== cursor) {
                     this.db.prepare('INSERT OR REPLACE INTO cursor VALUES (1, ?)').run(update.get_updates_buf);
@@ -130,60 +235,10 @@ export class WeixinChat {
         }
     }
 
-    queueReply(message: AssistantMessage, persist: (id: string) => void): void {
-        if (this.lifetime.signal.aborted || message.role !== 'assistant' || message.status !== 'done'
-            || message.channel !== 'weixin' || !message.replyTo || !message.content.trim() || this.pending.has(message.id)
-            || !this.receipt(message.replyTo)?.context) return;
-        this.pending.set(message.id, { ...message });
-        this.startDelivery(persist);
-    }
-
-    private startDelivery(persist: (id: string) => void): void {
-        if (this.sending || this.lifetime.signal.aborted || !this.pending.size) return;
-        this.sending = this.deliverReplies(persist).finally(() => {
-            this.sending = undefined;
-            this.startDelivery(persist);
-        });
-    }
-
-    private async deliverReplies(persist: (id: string) => void): Promise<void> {
-        const { signal } = this.lifetime;
-        while (this.pending.size && !signal.aborted) {
-            let expired = false;
-            for (const [id, reply] of this.pending) {
-                try {
-                    const root = reply.replyTo!;
-                    const route = this.receipt(root);
-                    if (route?.context) {
-                        persist(id);
-                        const parts = textParts(reply.content);
-                        // Only an iLink receipt from this turn can refresh the reply context.
-                        let context = route.context;
-                        for (const supplement of reply.supplementBoundaries ?? []) {
-                            context = this.receipt(supplement.messageId)?.context || context;
-                        }
-                        for (let index = route.sent_parts; index < parts.length; index++) {
-                            const clientId = 'lvtian-' + createHash('sha256').update(`${root}:${index}`).digest('hex').slice(0, 24);
-                            await this.api.sendText(this.binding, context, clientId, parts[index], signal);
-                            this.db.prepare('UPDATE receipts SET sent_parts = ? WHERE id = ?').run(index + 1, root);
-                        }
-                        this.db.prepare('UPDATE receipts SET context = NULL WHERE id = ?').run(root);
-                    }
-                    this.pending.delete(id);
-                } catch (error) {
-                    if (signal.aborted) return;
-                    expired = error instanceof IlinkError && error.sessionExpired;
-                    console.warn(expired ? '[WeChat] iLink session unavailable; replies retained in App' : '[WeChat] Reply delivery failed; retrying');
-                    if (expired) break;
-                }
-            }
-            if (this.pending.size) await delay(expired ? 3_600_000 : 5000, undefined, { signal }).catch(() => undefined);
-        }
-    }
-
     async stop(): Promise<void> {
+        const typingCancelled = this.cancelTyping(2_000);
         this.lifetime.abort();
-        try { await Promise.all([this.poll, this.sending]); }
+        try { await Promise.all([this.poll, this.sending, typingCancelled]); }
         finally { this.db.close(); }
     }
 }

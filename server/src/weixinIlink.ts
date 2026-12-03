@@ -78,6 +78,16 @@ export class WeixinIlink {
             { get_updates_buf: cursor }, binding.token);
     }
 
+    getConfig(binding: WeixinBinding, context: string, signal: AbortSignal) {
+        return this.call(binding.origin, 'getconfig', AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+            { ilink_user_id: binding.ownerId, context_token: context }, binding.token);
+    }
+
+    sendTyping(binding: WeixinBinding, ticket: string, typing: boolean, signal: AbortSignal) {
+        return this.call(binding.origin, 'sendtyping', AbortSignal.any([signal, AbortSignal.timeout(15_000)]),
+            { ilink_user_id: binding.ownerId, typing_ticket: ticket, status: typing ? 1 : 2 }, binding.token);
+    }
+
     sendText(binding: WeixinBinding, context: string, clientId: string, text: string, signal: AbortSignal) {
         return this.call(binding.origin, 'sendmessage', AbortSignal.any([signal, AbortSignal.timeout(15_000)]), {
             msg: {
