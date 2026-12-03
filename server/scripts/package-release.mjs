@@ -53,6 +53,10 @@ export function packageServerRelease({ serverDir, sha, outPath }) {
     const distDir = path.join(resolvedServerDir, 'dist');
     const promptsDir = path.join(resolvedServerDir, 'prompts');
     const upgradeNotifySrc = path.join(resolvedServerDir, 'scripts', 'upgrade-notify.mjs');
+    const workspaceRuntimeAssets = [
+        'skills/lvtian-google-workspace/SKILL.md',
+        'scripts/wecom-calendar-sync/sync-wecom-caldav-delta.py',
+    ];
     const pkgJsonPath = path.join(resolvedServerDir, 'package.json');
     const pkgLockPath = path.join(resolvedServerDir, 'package-lock.json');
     const buildVersionPath = path.join(distDir, 'build-version.json');
@@ -61,6 +65,7 @@ export function packageServerRelease({ serverDir, sha, outPath }) {
     assertFileExists(buildVersionPath, 'dist/build-version.json');
     assertDirExists(promptsDir, 'prompts');
     assertFileExists(upgradeNotifySrc, 'scripts/upgrade-notify.mjs');
+    for (const asset of workspaceRuntimeAssets) assertFileExists(path.join(resolvedServerDir, asset), asset);
     assertFileExists(pkgJsonPath, 'package.json');
     assertFileExists(pkgLockPath, 'package-lock.json');
 
@@ -105,6 +110,11 @@ export function packageServerRelease({ serverDir, sha, outPath }) {
         const upgradeNotifyDest = path.join(stageScriptsDir, 'upgrade-notify.mjs');
         fs.copyFileSync(upgradeNotifySrc, upgradeNotifyDest);
         fs.chmodSync(upgradeNotifyDest, 0o755);
+        for (const asset of workspaceRuntimeAssets) {
+            const dest = path.join(stageDir, asset);
+            fs.mkdirSync(path.dirname(dest), { recursive: true });
+            fs.copyFileSync(path.join(resolvedServerDir, asset), dest);
+        }
 
         fs.copyFileSync(pkgJsonPath, path.join(stageDir, 'package.json'));
         fs.copyFileSync(pkgLockPath, path.join(stageDir, 'package-lock.json'));

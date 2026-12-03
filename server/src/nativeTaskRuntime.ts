@@ -5,12 +5,13 @@ import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
-import { NativeTaskHost, type NativeTaskHostOptions } from './nativeTaskHost.js';
+import { NativeTaskHost, type NativeTaskHostOptions, type NativeWorkspaceCapability } from './nativeTaskHost.js';
 import { NativeTaskClient } from './nativeTaskClient.js';
 import { NativeTaskService } from './nativeTaskService.js';
 import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
+import type { NativeWorkspaceReadGrants } from './nativeWorkspaceReadGrants.js';
 import {
-    heartbeatWorkspaceDenied, isHeartbeatWorkspaceCall, isHeartbeatWorkspaceRoot, readHeartbeatWorkspace,
+    heartbeatWorkspaceDenied, HEARTBEAT_WORKSPACE_READS, isHeartbeatWorkspaceCall, isHeartbeatWorkspaceRoot, readHeartbeatWorkspace,
 } from './nativeHeartbeatWorkspace.js';
 
 export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'workspace' | 'modelEnvironment' | 'mainModelSource'>;
@@ -45,22 +46,68 @@ export class NativeTaskRuntime {
         });
     }
 
-    configureHeartbeatWorkspace(rootSessionId: string | undefined, tools: Pick<GoogleWorkspaceTools, 'call'>): void {
-        // An operator-supplied exact ID, never selected by a task title, marker, or model input.
-        if (!rootSessionId) return;
-        if (!/^[a-zA-Z0-9_-]{1,128}$/.test(rootSessionId)) throw new Error('native_heartbeat_workspace_invalid_root');
-        this.host.configureHeartbeatWorkspace(rootSessionId, async (sessionId, call, signal, deliveryId) => {
-            if (this.closed || signal.aborted || sessionId !== rootSessionId || !deliveryId || deliveryId.length > 128
-                || !isHeartbeatWorkspaceCall(call)) return heartbeatWorkspaceDenied;
+    configureWorkspaceTools(options: {
+        heartbeatSessionId?: string;
+        reads?: NativeWorkspaceReadGrants;
+        wecomSync?: { sessionId: string; run: (signal: AbortSignal) => Promise<string> };
+        tools: Pick<GoogleWorkspaceTools, 'callFor'>;
+    }): void {
+        // Operator grants bind exact Schedule targets, not task names, prompt markers, or model input.
+        const grants: Record<string, NativeWorkspaceCapability> = Object.create(null);
+        for (const [id, grant] of [
+            [options.heartbeatSessionId, 'heartbeat-read'], [options.wecomSync?.sessionId, 'wecom-calendar-sync'],
+        ] as const) {
+            if (id === undefined) continue;
+            if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || Object.hasOwn(grants, id)) throw new Error('native_workspace_invalid_grant');
+            grants[id] = grant;
+        }
+        const reads = options.reads ?? {};
+        for (const id of Object.keys(reads)) {
+            if (!/^[a-zA-Z0-9_-]{1,128}$/.test(id) || Object.hasOwn(grants, id)) throw new Error('native_workspace_invalid_grant');
+            grants[id] = 'workspace-read';
+        }
+        if (!Object.keys(grants).length) return;
+        let syncRunning = false;
+        const attempted = path.join(this.options.root, 'wecom-calendar-sync-attempt');
+        this.host.configureWorkspaceTools(grants, reads, async (sessionId, call, signal, deliveryId) => {
+            const grant = grants[sessionId];
+            if (this.closed || signal.aborted || !deliveryId || deliveryId.length > 128 || !grant) return heartbeatWorkspaceDenied;
+            if (grant === 'heartbeat-read' && !isHeartbeatWorkspaceCall(call)) return heartbeatWorkspaceDenied;
+            if (grant === 'wecom-calendar-sync' && (call.product !== 'calendar'
+                || call.name !== 'wecom_sync' || Object.keys(call.arguments).length !== 0)) return heartbeatWorkspaceDenied;
+            const operations = reads[sessionId];
+            if (grant === 'workspace-read' && (!operations?.[call.product]
+                || (call.name !== 'describe' && !operations[call.product]?.includes(call.name)))) return heartbeatWorkspaceDenied;
             const client = this.client ?? await this.getClient();
             const [{ items }, verified] = await Promise.all([
-                client.listSessions(), this.service.verifiesHeartbeatDelivery(client, rootSessionId, deliveryId),
+                client.listSessions(), this.service.verifiesWorkspaceDelivery(client, sessionId, deliveryId),
             ]);
-            const session = items.find(item => item.sessionId === rootSessionId);
+            const session = items.find(item => item.sessionId === sessionId);
             if (!verified || !session?.agentAvailable || !session.running || !isHeartbeatWorkspaceRoot({
                 id: session.sessionId, parentSession: session.parentSessionId, origin: session.origin,
-            }, rootSessionId) || this.closed || signal.aborted) return heartbeatWorkspaceDenied;
-            return readHeartbeatWorkspace(tools, call, signal);
+            }, sessionId) || this.closed || signal.aborted) return heartbeatWorkspaceDenied;
+            if (grant === 'heartbeat-read') return readHeartbeatWorkspace({
+                call: (request, _approve, callSignal) => options.tools.callFor({
+                    kind: 'read-only', operations: HEARTBEAT_WORKSPACE_READS,
+                }, request, callSignal),
+            }, call, signal);
+            if (grant === 'workspace-read') return options.tools.callFor({ kind: 'read-only', operations }, call, signal);
+            if (!options.wecomSync || syncRunning) return JSON.stringify({ error: 'workspace_sync_already_running' });
+            syncRunning = true;
+            try {
+                const stamp = createHash('sha256').update(JSON.stringify([sessionId, deliveryId])).digest('hex');
+                const previous = await fs.readFile(attempted, 'utf8').catch((error: NodeJS.ErrnoException) => {
+                    if (error.code === 'ENOENT') return '';
+                    throw error;
+                });
+                if (previous === stamp) return JSON.stringify({ error: 'workspace_sync_already_attempted' });
+                signal.throwIfAborted();
+                // Mark before spawning. A crash after this point is not permission to replay writes.
+                await fs.writeFile(`${attempted}.next`, stamp, { mode: 0o600 });
+                await fs.rename(`${attempted}.next`, attempted);
+                signal.throwIfAborted();
+                return await options.wecomSync.run(signal);
+            } finally { syncRunning = false; }
         });
     }
 

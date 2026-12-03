@@ -35,6 +35,9 @@ import type { NativeTaskRuntime } from './nativeTaskRuntime.js';
 import { handleGoogleOAuthCallback } from './googleOAuthCallback.js';
 import { GOOGLE_WORKSPACE_CALLBACK, loadGoogleWorkspaceConfig } from './googleWorkspaceConfig.js';
 import { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
+import { GoogleWorkspaceCalendarSync } from './googleWorkspaceCalendarSync.js';
+import { createWecomCalendarSyncRunner } from './wecomCalendarSyncWorker.js';
+import { parseNativeWorkspaceReadGrants } from './nativeWorkspaceReadGrants.js';
 import { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
 import { handleGoogleWorkspaceApi, isGoogleWorkspaceApiPath } from './googleWorkspaceHttp.js';
 import {
@@ -226,7 +229,7 @@ export class LvtianServer {
         fileManager?: FileManager,
         contextConsolidator?: ContextConsolidator,
         private readonly nativeTasks?: Pick<NativeTaskRuntime, 'service' | 'start' | 'stop'>
-            & Partial<Pick<NativeTaskRuntime, 'watchChanges' | 'status' | 'holdForUpgrade' | 'releaseUpgradeHold' | 'configureHeartbeatWorkspace'>>,
+            & Partial<Pick<NativeTaskRuntime, 'watchChanges' | 'status' | 'holdForUpgrade' | 'releaseUpgradeHold' | 'configureWorkspaceTools'>>,
         private readonly chatSyncPush: ChatSyncPush | undefined = createChatSyncPush(config.dataDir),
         accountUsage?: AccountUsageService,
         private weixin?: WeixinChat,
@@ -256,7 +259,17 @@ export class LvtianServer {
         if (this.googleWorkspace.redirectUri) {
             const workspaceTools = new GoogleWorkspaceTools(this.googleWorkspace);
             this.acpEngine.configureGoogleWorkspaceTools(workspaceTools, config.dataDir);
-            this.nativeTasks?.configureHeartbeatWorkspace?.(process.env.LVTIAN_NATIVE_HEARTBEAT_WORKSPACE_SESSION_ID, workspaceTools);
+            const wecomSessionId = process.env.LVTIAN_NATIVE_WECOM_CALENDAR_SYNC_SESSION_ID;
+            this.nativeTasks?.configureWorkspaceTools?.({
+                tools: workspaceTools,
+                heartbeatSessionId: process.env.LVTIAN_NATIVE_HEARTBEAT_WORKSPACE_SESSION_ID || undefined,
+                reads: parseNativeWorkspaceReadGrants(process.env.LVTIAN_NATIVE_WORKSPACE_READ_GRANTS),
+                ...(wecomSessionId ? { wecomSync: {
+                    sessionId: wecomSessionId,
+                    run: createWecomCalendarSyncRunner(new GoogleWorkspaceCalendarSync(this.googleWorkspace),
+                        account => this.googleWorkspace.matchesConfiguredAccount(account)),
+                } } : {}),
+            });
         }
 
         const scanMs = Number.parseInt(process.env.LVTIAN_IDLE_SCAN_INTERVAL_MS ?? '', 10);

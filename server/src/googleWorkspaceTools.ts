@@ -19,6 +19,11 @@ export interface WorkspaceToolCall {
 
 export type WorkspaceApproval = (prompt: string, signal: AbortSignal) => Promise<boolean>;
 
+/** Supplied by a server-owned adapter after authenticating its caller, never by tool input. */
+export type WorkspaceCaller =
+    | { kind: 'interactive'; approve: WorkspaceApproval }
+    | { kind: 'read-only'; operations: Readonly<Partial<Record<WorkspaceToolProduct, readonly string[]>>> };
+
 function failure(error: string): string {
     return JSON.stringify({ error });
 }
@@ -39,12 +44,23 @@ function limitedResponse(response: Response): Response {
 export class GoogleWorkspaceTools {
     constructor(private readonly connector: Pick<GoogleWorkspaceConnector, 'accessProduct'>, private readonly fetcher = fetch) {}
 
-    async call(call: WorkspaceToolCall, approve: WorkspaceApproval, callerSignal: AbortSignal): Promise<string> {
+    call(call: WorkspaceToolCall, approve: WorkspaceApproval, callerSignal: AbortSignal): Promise<string> {
+        return this.callFor({ kind: 'interactive', approve }, call, callerSignal);
+    }
+
+    async callFor(caller: WorkspaceCaller, call: WorkspaceToolCall, callerSignal: AbortSignal): Promise<string> {
         const { product, name } = call;
         const definition = GOOGLE_WORKSPACE_TOOLS[product];
         const written = definition.write.some(tool => tool === name);
-        const allowed: readonly string[] = [...definition.read, ...definition.write];
+        const allowed: readonly string[] = caller.kind === 'interactive'
+            ? [...definition.read, ...definition.write]
+            : definition.read.filter(tool => caller.operations[product]?.includes(tool));
+        if (caller.kind === 'read-only' && (allowed.length === 0 || (name !== 'describe' && !allowed.includes(name)))) {
+            return failure('workspace_caller_not_allowed');
+        }
         if (name !== 'describe' && !allowed.includes(name)) return failure('workspace_tool_unavailable');
+        if (callerSignal.aborted) return failure('workspace_cancelled');
+        const approve: WorkspaceApproval = caller.kind === 'interactive' ? caller.approve : async () => false;
         const args = normalizeWorkspaceArguments(product, name, call.arguments);
         if (!args || Buffer.byteLength(JSON.stringify(args)) > MAX_WORKSPACE_ARGUMENT_BYTES) {
             return failure('workspace_invalid_arguments');

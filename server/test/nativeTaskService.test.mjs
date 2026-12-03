@@ -53,7 +53,7 @@ test('heartbeat parent verification requires owned unique rule and current nativ
   const owned = await f.service.create(input);
   const sessionId = owned.sessionId;
   const row = { ...f.task, lastDelivery: { messageId, targetSessionId: sessionId } };
-  const verify = (session = sessionId, message = messageId) => f.service.verifiesHeartbeatDelivery(f.client, session, message);
+  const verify = (session = sessionId, message = messageId) => f.service.verifiesWorkspaceDelivery(f.client, session, message);
   const start = event('turn/start', 1, { turn: 1 });
   const scheduled = event('user/message', 2, { id: messageId, source: { kind: 'schedule' } });
   const end = event('turn/end', 3, { turn: 1 });

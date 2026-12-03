@@ -204,7 +204,7 @@ export class NativeTaskService {
   listOwnedTasks(): Promise<OwnedTask[]> { return this.catalog(); }
 
   /** An IPC claim is not proof of delivery or ownership. Verify against current native and owner facts. */
-  async verifiesHeartbeatDelivery(client: NativeTaskClient, sessionId: string, deliveryId: string): Promise<boolean> {
+  async verifiesWorkspaceDelivery(client: NativeTaskClient, sessionId: string, deliveryId: string): Promise<boolean> {
     this.assertOpen();
     const data = await this.serial(() => this.load());
     const owners = data.operations.filter(row => row.sessionId === sessionId);

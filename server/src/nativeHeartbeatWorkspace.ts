@@ -3,7 +3,19 @@ import type { GoogleWorkspaceTools, WorkspaceToolCall } from './googleWorkspaceT
 
 export const HEARTBEAT_WORKSPACE_ACTIONS = {
     gmail: 'search_threads', calendar: 'list_events', tasks: 'list_tasks',
-} as const satisfies Record<WorkspaceToolProduct, string>;
+} as const;
+
+export type HeartbeatWorkspaceProduct = keyof typeof HEARTBEAT_WORKSPACE_ACTIONS;
+
+export function isHeartbeatWorkspaceProduct(product: string): product is HeartbeatWorkspaceProduct {
+    return Object.hasOwn(HEARTBEAT_WORKSPACE_ACTIONS, product);
+}
+
+export const HEARTBEAT_WORKSPACE_READS = {
+    gmail: [HEARTBEAT_WORKSPACE_ACTIONS.gmail, 'get_thread'],
+    calendar: [HEARTBEAT_WORKSPACE_ACTIONS.calendar],
+    tasks: [HEARTBEAT_WORKSPACE_ACTIONS.tasks],
+} as const satisfies Partial<Record<WorkspaceToolProduct, readonly string[]>>;
 
 const PAGE_SIZE = 50;
 const GMAIL_PAGE_SIZE = 10;
@@ -26,8 +38,9 @@ export function isHeartbeatWorkspaceRoot(session: Root | undefined, rootSessionI
 }
 
 /** The model cannot supply filters, arbitrary IDs, ranges, or Google page tokens. */
-export function isHeartbeatWorkspaceCall(call: WorkspaceToolCall): boolean {
-    return HEARTBEAT_WORKSPACE_ACTIONS[call.product] === call.name && Object.keys(call.arguments).length === 0;
+export function isHeartbeatWorkspaceCall(call: WorkspaceToolCall): call is WorkspaceToolCall & { product: HeartbeatWorkspaceProduct } {
+    return isHeartbeatWorkspaceProduct(call.product)
+        && HEARTBEAT_WORKSPACE_ACTIONS[call.product] === call.name && Object.keys(call.arguments).length === 0;
 }
 
 function decodeResult(result: string) {

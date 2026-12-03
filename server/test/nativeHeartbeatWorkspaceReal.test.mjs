@@ -33,20 +33,33 @@ test('native DSH exposes and routes Workspace tools only on the allowlisted sche
         });
         const allowed = await create('allowed');
         const other = await create('other');
-        assert.equal(allowed.status, 'ready');
-        assert.equal(other.status, 'ready');
+        const drive = await create('drive');
+        const sync = await create('sync');
+        const operations = [allowed, other, drive, sync];
+        for (const operation of operations) assert.equal(operation.status, 'ready');
         await runtime.stop();
 
         const fetched = [];
+        let syncCount = 0;
         runtime = new NativeTaskRuntime(options);
-        runtime.configureHeartbeatWorkspace(allowed.sessionId, {
-            async call(call) {
+        runtime.configureWorkspaceTools({ heartbeatSessionId: allowed.sessionId,
+            reads: { [drive.sessionId]: { drive: ['get_file_metadata'] } },
+            wecomSync: { sessionId: sync.sessionId, async run() { syncCount++; return '{"summary":"fixture-sync-result"}'; } },
+            tools: {
+            async callFor(caller, call) {
+                assert.equal(caller.kind, 'read-only');
                 fetched.push(call);
+                if (call.product === 'drive') {
+                    assert.deepEqual(caller.operations, { drive: ['get_file_metadata'] });
+                    return JSON.stringify({ data: { title: 'fixture-drive-read' } });
+                }
+                assert.ok(caller.operations.gmail.includes('search_threads'));
+                assert.equal(Object.hasOwn(caller.operations, 'drive'), false);
                 return JSON.stringify({ data: { threads: [{ id: 'fixture-unread-thread', messageCount: 1, messages: [{
                     id: 'fixture-unread-message', labelIds: ['UNREAD'], subject: 'fixture-safe-subject', snippet: 'fixture-private-snippet',
                 }] }] } });
             },
-        });
+        } });
         const tasks = await runtime.service.catalog();
         for (const task of tasks) {
             const updated = await runtime.service.update(task.id, { expected: task, timing: { kind: 'after', afterSeconds: 2 } });
@@ -54,16 +67,21 @@ test('native DSH exposes and routes Workspace tools only on the allowlisted sche
         }
         const results = [];
         for (let attempt = 0; attempt < 50; attempt++) {
-            results.splice(0, results.length, ...await Promise.all([allowed, other].map(op => runtime.service.getResult(op.taskId))));
+            results.splice(0, results.length, ...await Promise.all(operations.map(op => runtime.service.getResult(op.taskId))));
             if (results.every(result => result.status === 'ended')) break;
             await sleep(200);
         }
         assert.deepEqual(results.map(r => [r.endReason, r.assistantText]), [
             ['completed', ['heartbeat probe finished']], ['completed', ['workspace tools hidden']],
+            ['completed', ['granted drive read finished']], ['completed', ['sync ran only once']],
         ]);
-        assert.deepEqual(fetched, [{ product: 'gmail', name: 'search_threads', arguments: {
-            query: 'is:unread', pageSize: 10, view: 'THREAD_VIEW_MINIMAL', includeTrash: false,
-        } }]);
+        assert.deepEqual(fetched.sort((a, b) => a.product.localeCompare(b.product)), [
+            { product: 'drive', name: 'get_file_metadata', arguments: { fileId: 'fixture-id' } },
+            { product: 'gmail', name: 'search_threads', arguments: {
+                query: 'is:unread', pageSize: 10, view: 'THREAD_VIEW_MINIMAL', includeTrash: false,
+            } },
+        ]);
+        assert.equal(syncCount, 1);
     } finally {
         await runtime?.stop();
         await rm(fixture, { recursive: true, force: true });
