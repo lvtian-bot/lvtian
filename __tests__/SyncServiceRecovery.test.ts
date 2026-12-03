@@ -153,9 +153,9 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
       });
 
       const statuses: Array<{ status: string; conflicts: string[]; uploadErrors: string[] }> = [];
-      const sub = DeviceEventEmitter.addListener(BATCH_SYNC_STATUS_CHANGED_EVENT, payload => {
+      const sub = DeviceEventEmitter.addListener(BATCH_SYNC_STATUS_CHANGED_EVENT, (payload: unknown) => {
         if (payload && typeof payload === 'object') {
-          statuses.push(payload);
+          statuses.push(payload as { status: string; conflicts: string[]; uploadErrors: string[] });
         }
       });
 
@@ -302,7 +302,7 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
       useFileMetadataStore.getState().setMetadata(safeFile, 'etag_1', 'etag_1', '2026-12-03T10:00:00Z');
       jest.spyOn(fsService, 'getRootPath').mockReturnValue('file:///docs/');
       jest.spyOn(fsService, 'listFilesRecursive').mockResolvedValue([
-        { name: safeFile, path: `file:///docs/${safeFile}`, isDirectory: false, size: 10 },
+        { name: safeFile, path: `file:///docs/${safeFile}`, isDirectory: false, size: 10, mtime: new Date('2026-12-03T10:00:00Z') },
       ]);
       const fsDeleteSpy = jest.spyOn(fsService, 'deleteFile').mockResolvedValue(undefined);
       const deleteShadowSpy = jest.spyOn(shadowFileService, 'deleteShadow').mockResolvedValue(undefined);
