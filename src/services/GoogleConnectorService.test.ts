@@ -18,7 +18,7 @@ beforeEach(async () => {
 });
 
 function reply(payload: unknown) {
-    mockFetch.mockResolvedValue({ ok: true, redirected: false, json: async () => payload } as Awaited<ReturnType<typeof fetch>>);
+    mockFetch.mockResolvedValue({ status: 200, ok: true, redirected: false, json: async () => payload } as Awaited<ReturnType<typeof fetch>>);
 }
 
 test('reads authoritative connector status with the server bearer and no redirects', async () => {
@@ -54,7 +54,7 @@ test('records timeout diagnostics when request exceeds 10s but ignores caller ab
 
         let reports = (await readOperationReports()).map(line => JSON.parse(line));
         expect(reports).toEqual([
-            expect.objectContaining({ operation: 'connector', outcome: 'timeout' }),
+            expect.objectContaining({ operation: 'connector', request: 'google_workspace_status', outcome: 'timeout', phase: 'response_headers' }),
         ]);
 
         await AsyncStorage.clear();
@@ -94,12 +94,19 @@ test('connect and disconnect target one service', async () => {
     await expect(googleWorkspaceConnector.getStatus(connection, signal())).rejects.toThrow('invalid_status');
 });
 
-test('a service that cannot start authorization reports unavailable on the connect request', async () => {
+test('older servers may lack the status route, but redirect responses are never treated as a fallback', async () => {
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 404 } as Awaited<ReturnType<typeof fetch>>);
+    await expect(googleWorkspaceConnector.getStatus(connection, signal())).resolves.toMatchObject({ services: disconnected });
+    mockFetch.mockResolvedValueOnce({ ok: false, status: 404, redirected: true } as Awaited<ReturnType<typeof fetch>>);
+    await expect(googleWorkspaceConnector.getStatus(connection, signal())).rejects.toThrow('redirect_blocked');
+});
+
+test.each([400, 404, 503])('a failed connect request with HTTP %s reports unavailable', async status => {
     reply({ status: 'disconnected', services: disconnected });
     await expect(googleWorkspaceConnector.getStatus(connection, signal())).resolves.toMatchObject({ services: disconnected });
-    mockFetch.mockResolvedValueOnce({ ok: false, status: 503 } as Awaited<ReturnType<typeof fetch>>);
+    mockFetch.mockResolvedValueOnce({ ok: false, status } as Awaited<ReturnType<typeof fetch>>);
     await expect(googleWorkspaceConnector.connect(connection, signal(), 'gmail')).rejects
-        .toMatchObject({ message: 'connector_unavailable', httpStatus: 503 });
+        .toMatchObject({ message: 'connector_unavailable', httpStatus: status });
 });
 
 test('an older server leaves existing connections intact when it rejects a targeted operation', async () => {

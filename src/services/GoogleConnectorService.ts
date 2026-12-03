@@ -1,6 +1,5 @@
-import { fetch } from 'expo/fetch';
-import { AssistantClient } from './AssistantClient';
-import { recordOperation } from './operationDiagnostics';
+import { AssistantHttpError, requestAssistantJson, type AssistantHttpConnection } from './assistantHttpClient';
+import { startHttpReadDiagnostic } from './operationDiagnostics';
 
 export class ConnectorRequestError extends Error {
     constructor(message: string, readonly httpStatus?: number) {
@@ -21,10 +20,7 @@ export interface GoogleWorkspaceSnapshot {
     services: Record<GoogleWorkspaceProduct, ConnectorStatus>;
 }
 
-export interface ConnectorConnection {
-    serverUrl: string;
-    serverToken: string;
-}
+export type ConnectorConnection = AssistantHttpConnection;
 
 function isStatus(value: unknown): value is ConnectorStatus {
     return statuses.some(status => status === value);
@@ -36,7 +32,6 @@ function parseWorkspaceStatus(data: unknown): GoogleWorkspaceSnapshot {
         return { status: 'disconnected', services: { gmail: 'disconnected', calendar: 'disconnected', drive: 'disconnected', tasks: 'disconnected' } };
     }
     if (!isStatus(status) || (account !== undefined && typeof account !== 'string')) {
-        recordOperation('connector', 'invalid_status');
         throw new Error('invalid_status');
     }
     let states: GoogleWorkspaceSnapshot['services'];
@@ -48,105 +43,81 @@ function parseWorkspaceStatus(data: unknown): GoogleWorkspaceSnapshot {
     } else {
         const entries = services && typeof services === 'object' ? services as Record<string, unknown> : {};
         if (!GOOGLE_WORKSPACE_PRODUCTS.every(product => isStatus(entries[product]))) {
-            recordOperation('connector', 'invalid_status');
             throw new Error('invalid_status');
         }
         states = entries as GoogleWorkspaceSnapshot['services'];
     }
     if (Object.values(states).includes('connected') && !account) {
-        recordOperation('connector', 'invalid_status');
         throw new Error('invalid_status');
     }
     return { status, account, services: states };
 }
 
-type ConnectorAction = '' | '/connect' | '/disconnect';
-
-async function request(connection: ConnectorConnection, action: ConnectorAction,
-    signal: AbortSignal, product?: GoogleWorkspaceProduct): Promise<unknown> {
-    const server = new URL(AssistantClient.toHttpUrl(connection.serverUrl));
-    const token = connection.serverToken.trim();
-    if (server.protocol !== 'https:' || server.username || server.password || server.search || server.hash
-        || !token || /[\r\n\0]/.test(token)) {
-        recordOperation('connector', 'invalid_connection');
-        throw new Error('invalid_connection');
+function parseAuthorizationUrl(data: unknown): string {
+    if (!data || typeof data !== 'object' || !('authorizationUrl' in data)
+        || typeof data.authorizationUrl !== 'string'
+        || !/^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?[^\s#\\]+$/.test(data.authorizationUrl)
+        || !/^[!-~]+$/.test(data.authorizationUrl)) {
+        throw new Error('invalid_authorization_url');
     }
-    if (signal.aborted) throw new Error('request_aborted');
+    return data.authorizationUrl;
+}
 
-    const controller = new AbortController();
-    let abort = () => {};
-    let timedOut = () => {};
-    const cancelled = new Promise<never>((_, reject) => {
-        abort = () => {
-            controller.abort();
-            reject(new Error('request_cancelled'));
-        };
-        timedOut = () => {
-            controller.abort();
-            reject(new ConnectorRequestError('request_timeout'));
-        };
-    });
-    signal.addEventListener('abort', abort);
-    const timeout = setTimeout(timedOut, REQUEST_TIMEOUT_MS);
+type ConnectorAction = 'status' | 'connect' | 'disconnect';
+
+async function request<T>(connection: ConnectorConnection, action: ConnectorAction, signal: AbortSignal,
+    decode: (data: unknown) => T, product?: GoogleWorkspaceProduct): Promise<T> {
+    const readStatus = action === 'status';
+    const query = product ? `?product=${encodeURIComponent(product)}` : '';
     try {
-        // Unlike RN's legacy global fetch, Expo's native transport blocks redirects
-        // before forwarding the Bearer credential to another endpoint.
-        return await Promise.race([cancelled, (async () => {
-            const query = product ? `?product=${encodeURIComponent(product)}` : '';
-            const endpoint = `${server.toString().replace(/\/+$/, '')}${CONNECTOR_PATH}${action}${query}`;
-            const response = await fetch(endpoint, {
-                method: action ? 'POST' : 'GET',
-                headers: { Authorization: `Bearer ${token}` },
-                redirect: 'error',
-                signal: controller.signal,
-            });
-            if (response.redirected) throw new ConnectorRequestError('redirect_blocked');
-            // A previous Lvtian server may not implement the status route at all.
-            if (!action && response.status === 404) return { status: 'unsupported' };
-            if (action && (response.status === 503 || response.status === 404 || response.status === 400)) {
-                throw new ConnectorRequestError('connector_unavailable', response.status);
-            }
-            if (!response.ok) throw new ConnectorRequestError('connector_request_failed', response.status);
-            return response.json();
-        })()]);
+        return await requestAssistantJson(connection, {
+            path: readStatus ? CONNECTOR_PATH : `${CONNECTOR_PATH}/${action}${query}`,
+            method: readStatus ? 'GET' : 'POST',
+            timeoutMs: REQUEST_TIMEOUT_MS,
+            signal,
+            diagnostic: startHttpReadDiagnostic(`google_workspace_${action}`),
+            decode,
+        });
     } catch (error: unknown) {
-        if (error instanceof ConnectorRequestError) {
-            const outcome = error.message === 'redirect_blocked'
-                ? 'redirect_blocked'
-                : error.message === 'request_timeout'
-                    ? 'timeout'
-                    : 'request_failed';
-            recordOperation('connector', outcome, { httpStatus: error.httpStatus });
-            throw error;
+        if (!(error instanceof AssistantHttpError)) throw error;
+        switch (error.code) {
+            case 'invalid_endpoint':
+            case 'invalid_token':
+                throw new ConnectorRequestError('invalid_connection');
+            case 'cancelled':
+                throw new ConnectorRequestError('request_cancelled');
+            case 'timeout':
+                throw new ConnectorRequestError('request_timeout', error.status);
+            case 'redirect_blocked':
+                throw new ConnectorRequestError('redirect_blocked', error.status);
+            case 'invalid_response':
+                throw new ConnectorRequestError(action === 'connect' ? 'invalid_authorization_url' : 'invalid_status', error.status);
+            case 'http_error':
+                if (!readStatus && (error.status === 400 || error.status === 404 || error.status === 503)) {
+                    throw new ConnectorRequestError('connector_unavailable', error.status);
+                }
+                break;
         }
-        const message = error instanceof Error ? error.message : '';
-        if (message !== 'request_aborted' && message !== 'request_cancelled') {
-            recordOperation('connector', 'network');
-        }
-        throw error;
-    } finally {
-        clearTimeout(timeout);
-        signal.removeEventListener('abort', abort);
+        throw new ConnectorRequestError('connector_request_failed', error.status);
     }
 }
 
 export const googleWorkspaceConnector = {
     async getStatus(connection: ConnectorConnection, signal: AbortSignal): Promise<GoogleWorkspaceSnapshot> {
-        const data = await request(connection, '', signal);
-        return parseWorkspaceStatus(data);
+        try {
+            return await request(connection, 'status', signal, parseWorkspaceStatus);
+        } catch (error: unknown) {
+            // A previous Lvtian server may not implement the status route at all.
+            if (error instanceof ConnectorRequestError && error.message === 'connector_request_failed' && error.httpStatus === 404) {
+                return parseWorkspaceStatus({ status: 'unsupported' });
+            }
+            throw error;
+        }
     },
     async connect(connection: ConnectorConnection, signal: AbortSignal, product: GoogleWorkspaceProduct): Promise<string> {
-        const data = await request(connection, '/connect', signal, product);
-        if (!data || typeof data !== 'object' || !('authorizationUrl' in data)
-            || typeof data.authorizationUrl !== 'string'
-            || !/^https:\/\/accounts\.google\.com\/o\/oauth2\/v2\/auth\?[^\s#\\]+$/.test(data.authorizationUrl)
-            || !/^[!-~]+$/.test(data.authorizationUrl)) {
-            recordOperation('connector', 'invalid_authorization_url');
-            throw new Error('invalid_authorization_url');
-        }
-        return data.authorizationUrl;
+        return request(connection, 'connect', signal, parseAuthorizationUrl, product);
     },
     async disconnect(connection: ConnectorConnection, signal: AbortSignal, product: GoogleWorkspaceProduct): Promise<GoogleWorkspaceSnapshot> {
-        return parseWorkspaceStatus(await request(connection, '/disconnect', signal, product));
+        return request(connection, 'disconnect', signal, parseWorkspaceStatus, product);
     },
 };

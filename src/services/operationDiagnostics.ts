@@ -22,6 +22,9 @@ const httpReadOperations = {
     moments_next_page: 'moments',
     account_usage_active: 'account_usage',
     account_usage_all: 'account_usage',
+    google_workspace_status: 'connector',
+    google_workspace_connect: 'connector',
+    google_workspace_disconnect: 'connector',
 } as const;
 type HttpRead = keyof typeof httpReadOperations;
 type HttpReadPhase = 'connection' | 'response_headers' | 'response_body' | 'verify_connection' | 'validate_response';
@@ -80,14 +83,7 @@ export type OperationReasons = {
     automatic_task: HttpReadOutcome | 'recovered';
     moments: HttpReadOutcome | 'recovered';
     account_usage: HttpReadOutcome | 'recovered';
-    connector:
-        | 'invalid_connection'
-        | 'redirect_blocked'
-        | 'request_failed'
-        | 'invalid_status'
-        | 'invalid_authorization_url'
-        | 'timeout'
-        | 'network';
+    connector: HttpReadOutcome | 'recovered';
 };
 
 export type OperationDiagnosticDetails = {
