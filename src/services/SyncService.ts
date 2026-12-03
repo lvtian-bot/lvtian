@@ -72,7 +72,7 @@ class SyncService {
         if (localMetadata?.uploadState === 'failed') {
             if (!this.autoRetryCache.has(filePath)) {
                 this.autoRetryCache.add(filePath);
-                this.uploadFile(filePath, { withLock: true, useShadow: true }).catch(console.error);
+                this.retryFileSync(filePath).catch(console.error);
                 return { status: 'checking', conflictType: null };
             }
             // 否则，不再重试，返回 error 状态 (UI 将根据 uploadState='failed' 显示重试 Banner)

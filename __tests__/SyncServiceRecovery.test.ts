@@ -365,5 +365,43 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
       expect(downloadSpy).toHaveBeenCalledWith(filePath, expect.objectContaining({ useShadow: true }));
       expect(uploadSpy).not.toHaveBeenCalled();
     });
+
+    it('Stage 2 自动重试遇云端文件已删除时应免锁重建，避免被 412 与 stage2Unresolved 锁死', async () => {
+      const filePath = 'flash_notes.md';
+      useFileMetadataStore.getState().setMetadata(filePath, 'etag_old', 'LOCAL_MODIFIED', '2026-12-03T10:00:00Z');
+      useFileMetadataStore.getState().setUploadState(filePath, 'failed');
+
+      jest.spyOn(flashNoteService, 'getSortedFilePaths').mockResolvedValue([filePath]);
+      jest.spyOn(fsService, 'exists').mockResolvedValue(true);
+      jest.spyOn(fsService, 'readFile').mockResolvedValue('## 2026-12-03 10:00:00\n本地重建正文');
+      jest.spyOn(shadowFileService, 'saveShadow').mockResolvedValue(undefined);
+      jest.spyOn(cloudService, 'headFile')
+        .mockResolvedValueOnce(null)
+        .mockResolvedValueOnce({ etag: 'etag_rebuilt', lastModified: '2026-12-03T10:30:00Z' });
+      const uploadSpy = jest.spyOn(cloudService, 'uploadFile').mockResolvedValue({
+        etag: 'etag_rebuilt',
+        lastModified: '2026-12-03T10:30:00Z',
+        content: '## 2026-12-03 10:00:00\n本地重建正文',
+      });
+
+      const statuses: Array<{ status: string; conflicts: string[]; uploadErrors: string[] }> = [];
+      const sub = DeviceEventEmitter.addListener(BATCH_SYNC_STATUS_CHANGED_EVENT, (payload: unknown) => {
+        if (payload && typeof payload === 'object') {
+          statuses.push(payload as { status: string; conflicts: string[]; uploadErrors: string[] });
+        }
+      });
+
+      await flashNoteService.syncAll({ force: true });
+      sub.remove();
+
+      expect(uploadSpy).toHaveBeenCalledTimes(1);
+      expect(uploadSpy).toHaveBeenCalledWith(filePath, filePath, undefined);
+      expect(useFileMetadataStore.getState().getMetadata(filePath)?.syncedHash).toBe('etag_rebuilt');
+      expect(statuses[statuses.length - 1]).toEqual({
+        status: 'synced',
+        conflicts: [],
+        uploadErrors: [],
+      });
+    });
   });
 });

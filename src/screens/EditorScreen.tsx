@@ -96,6 +96,9 @@ export const EditorScreen = () => {
 
     const isFlashMode = flashParams !== undefined;
     const isNewFlash = flashNoteId === 'new';
+    const legacyEditorDraftKey = isFlashMode && !fromShare && !isNewFlash
+        ? `editor_draft_flash_${flashNoteId}`
+        : null;
     const legacyFlashDraftKey = !isFlashMode || fromShare ? null : isNewFlash
         ? 'flash_note_draft_new'
         : `flash_note_draft_edit_${flashNoteId}`;
@@ -153,16 +156,31 @@ export const EditorScreen = () => {
             if (isFlashMode) {
                 const original = paramInitialContent ?? '';
                 let draft = parseDraft(await AsyncStorage.getItem(DRAFT_KEY))?.content;
+                let matchedLegacyKey: string | null = null;
+                if (draft === undefined && legacyEditorDraftKey !== null) {
+                    const legacyEditor = parseDraft(await AsyncStorage.getItem(legacyEditorDraftKey))?.content;
+                    if (legacyEditor !== undefined) {
+                        matchedLegacyKey = legacyEditorDraftKey;
+                        draft = legacyEditor;
+                    }
+                }
                 if (draft === undefined && legacyFlashDraftKey !== null) {
                     const legacy = await AsyncStorage.getItem(legacyFlashDraftKey);
                     if (legacy !== null) {
-                        restoredLegacyDraftKey.current = legacyFlashDraftKey;
+                        matchedLegacyKey = legacyFlashDraftKey;
                         draft = legacy;
                     }
                 }
                 if (draft === undefined || draft === original) {
+                    if (matchedLegacyKey !== null && draft === original) {
+                        restoredLegacyDraftKey.current = matchedLegacyKey;
+                        await clearFlashDraft().catch(() => undefined);
+                    }
                     openFlashEditor(original);
                 } else {
+                    const restoredDraft = draft;
+                    const legacyKey = matchedLegacyKey;
+                    restoredLegacyDraftKey.current = legacyKey;
                     Alert.alert(t('common.draftFound'), t('common.restoreDraftPrompt'), [
                         {
                             text: t('common.discard'),
@@ -170,11 +188,27 @@ export const EditorScreen = () => {
                             onPress: () => {
                                 clearFlashDraft().then(() => openFlashEditor(original), () => {
                                     Alert.alert(t('common.error'), t('timeline.saveError'));
-                                    openFlashEditor(original, draft);
+                                    openFlashEditor(original, restoredDraft);
                                 });
                             },
                         },
-                        { text: t('common.restore'), onPress: () => openFlashEditor(original, draft) },
+                        {
+                            text: t('common.restore'),
+                            onPress: () => {
+                                if (legacyKey !== null && legacyKey === legacyEditorDraftKey) {
+                                    const migratedPayload = JSON.stringify({
+                                        c: restoredDraft,
+                                        m: currentMtimeRef.current ?? 0,
+                                    } as DraftPayload);
+                                    restoredLegacyDraftKey.current = null;
+                                    void queueFlashDraftOperation(async () => {
+                                        await AsyncStorage.setItem(DRAFT_KEY, migratedPayload);
+                                        await AsyncStorage.removeItem(legacyKey);
+                                    }).catch(() => undefined);
+                                }
+                                openFlashEditor(original, restoredDraft);
+                            },
+                        },
                     ], { cancelable: false });
                 }
                 return;
@@ -314,7 +348,7 @@ export const EditorScreen = () => {
         } finally {
             if (!isFlashMode) setLoading(false);
         }
-    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, paramInitialContent, source, legacyFlashDraftKey, clearFlashDraft]);
+    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, paramInitialContent, source, legacyEditorDraftKey, legacyFlashDraftKey, clearFlashDraft, queueFlashDraftOperation]);
 
     useEffect(() => {
         loadFile();

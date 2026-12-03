@@ -175,4 +175,30 @@ describe('闪念编辑器', () => {
         await mount({ flashNoteId: timestamp, noteFilePath: 'flash_notes.md', initialContent: '手机副本正文' });
         expect(Alert.alert).toHaveBeenCalledWith('common.draftFound', 'common.restoreDraftPrompt', expect.any(Array), { cancelable: false });
     });
+
+    it('能恢复上一版本 editor_draft_flash_<timestamp> 遗留草稿并迁移到隔离键', async () => {
+        const timestamp = '2026-12-03 11:00:00';
+        const legacyKey = `editor_draft_flash_${timestamp}`;
+        await AsyncStorage.setItem(legacyKey, JSON.stringify({ c: '旧版未保存闪念', m: 0 }));
+        mockGetMarkdown.mockResolvedValue('旧版未保存闪念');
+
+        await mount({ flashNoteId: timestamp, noteFilePath: 'flash_notes.md', initialContent: '磁盘原文' });
+        const restore = jest.mocked(Alert.alert).mock.lastCall?.[2]?.find(choice => choice.text === 'common.restore');
+        expect(restore).toBeDefined();
+
+        await act(async () => { restore?.onPress?.(); });
+        await tick();
+        await tick();
+        expect(input().props.defaultValue).toBe('旧版未保存闪念');
+        // 迁移后旧键已移除，打开同时间戳另一份副本不会误读该草稿
+        expect(await AsyncStorage.getItem(legacyKey)).toBeNull();
+        await act(async () => { renderer.unmount(); });
+
+        jest.clearAllMocks();
+        mockGetMarkdown.mockResolvedValue('另一份副本原文');
+        await mount({ flashNoteId: timestamp, noteFilePath: 'flash_notes.md', initialContent: '另一份副本原文' });
+        await tick();
+        await tick();
+        expect(Alert.alert).not.toHaveBeenCalled();
+    });
 });

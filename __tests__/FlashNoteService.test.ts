@@ -85,3 +85,25 @@ it('删除最后一条闪念后写回空文件', async () => {
 
     expect(fsService.writeFile).toHaveBeenCalledWith(path, '');
 });
+
+it('同时间戳副本存在首行缩进与末尾空格差异时精确匹配第二份，无法匹配时中止而不误伤首条', async () => {
+    const path = 'flash_notes.md';
+    const previous = '## 2026-12-03 10:00:00\ntext\n\n## 2026-12-03 10:00:00\n    text  \n';
+    jest.mocked(fsService.readFile).mockResolvedValue(previous);
+
+    const parsed = flashNoteService.parseNotes(previous, path);
+    const indentedNote = parsed.find(note => note.content.startsWith('    '));
+    expect(indentedNote?.content).toBe('    text');
+
+    await flashNoteService.deleteNote('2026-12-03 10:00:00', path, indentedNote?.content);
+    expect(fsService.writeFile).toHaveBeenLastCalledWith(path, '## 2026-12-03 10:00:00\ntext\n');
+
+    jest.mocked(fsService.writeFile).mockClear();
+    await expect(
+        flashNoteService.updateNote('2026-12-03 10:00:00', '新内容', path, '不存在的副本内容')
+    ).rejects.toThrow('Note not found');
+    await expect(
+        flashNoteService.deleteNote('2026-12-03 10:00:00', path, '不存在的副本内容')
+    ).rejects.toThrow('Note not found');
+    expect(fsService.writeFile).not.toHaveBeenCalled();
+});
