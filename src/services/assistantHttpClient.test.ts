@@ -13,7 +13,7 @@ const options = { path: '/api/test?scope=active', timeoutMs: 1000, decode: (data
 type Response = Awaited<ReturnType<typeof fetch>>;
 
 function respond(status: number, json = jest.fn().mockResolvedValue({ valid: true }), redirected = false) {
-    mockFetch.mockResolvedValueOnce({ status, ok: status >= 200 && status < 300, redirected, json } as Response);
+    mockFetch.mockResolvedValueOnce({ status, ok: status >= 200 && status < 300, redirected, json } as unknown as Response);
     return json;
 }
 
@@ -80,7 +80,7 @@ test.each(['headers', 'body'] as const)('deadline covers %s, aborts native I/O, 
     const result = requestAssistantJson(connection, { ...options, signal: controller.signal, diagnostic, decode }).catch((error: unknown) => error);
     const headersAt = 300;
     await jest.advanceTimersByTimeAsync(headersAt);
-    if (phase === 'body') finishHeaders({ status: 200, ok: true, json } as Response);
+    if (phase === 'body') finishHeaders({ status: 200, ok: true, json } as unknown as Response);
     await jest.advanceTimersByTimeAsync(options.timeoutMs - headersAt);
     expect(await result).toMatchObject({ code: 'timeout' });
     expect(mockFetch).toHaveBeenCalledTimes(1);
@@ -91,7 +91,7 @@ test.each(['headers', 'body'] as const)('deadline covers %s, aborts native I/O, 
         expect(json).toHaveBeenCalledTimes(1);
         finishBody({ valid: true });
     } else {
-        finishHeaders({ status: 200, ok: true, json } as Response);
+        finishHeaders({ status: 200, ok: true, json } as unknown as Response);
     }
     await Promise.resolve();
     expect(decode).not.toHaveBeenCalled();
