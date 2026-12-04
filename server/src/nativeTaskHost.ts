@@ -7,11 +7,6 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import { googleWorkspaceSkillOverlayEntry } from './googleWorkspaceToolOverlay.js';
-import { heartbeatWorkspaceDenied } from './nativeHeartbeatWorkspace.js';
-import type { NativeWorkspaceReadGrants } from './nativeWorkspaceReadGrants.js';
-
-export type NativeWorkspaceCapability = 'heartbeat-read' | 'workspace-read';
-export type NativeWorkspaceGrants = Readonly<Record<string, NativeWorkspaceCapability>>;
 
 export interface NativeTaskHostEndpoint {
     origin: string;
@@ -85,13 +80,13 @@ export class NativeTaskHost {
     private stopping?: Promise<void>;
     private releaseUpgrade?: () => void;
     private endpoint?: NativeTaskHostEndpoint;
-    private workspaceTools?: { grants: NativeWorkspaceGrants; reads: NativeWorkspaceReadGrants; run: Parameters<typeof attachGoogleWorkspaceToolIpc>[1] };
+    private workspaceTools?: Parameters<typeof attachGoogleWorkspaceToolIpc>[1];
 
     constructor(private readonly options: NativeTaskHostOptions) {}
 
-    configureWorkspaceTools(grants: NativeWorkspaceGrants, reads: NativeWorkspaceReadGrants, run: Parameters<typeof attachGoogleWorkspaceToolIpc>[1]): void {
+    configureWorkspaceTools(run: Parameters<typeof attachGoogleWorkspaceToolIpc>[1]): void {
         if (this.child || this.starting || this.workspaceTools) throw new Error('native_host_workspace_already_started');
-        this.workspaceTools = { grants: Object.freeze({ ...grants }), reads, run };
+        this.workspaceTools = run;
     }
 
     async start(): Promise<NativeTaskHostEndpoint> {
@@ -161,8 +156,8 @@ export class NativeTaskHost {
             let workspaceOverlay: string | undefined;
             if (workspaceTools) {
                 const content = yaml.stringify([{ insert: [{ id: 'lvtian-native-workspace-tools',
-                    name: fileURLToPath(new URL('./nativeHeartbeatWorkspacePlugin.js', import.meta.url)),
-                    config: { grants: workspaceTools.grants, reads: workspaceTools.reads },
+                    name: fileURLToPath(new URL('./googleWorkspaceToolPlugin.js', import.meta.url)),
+                    config: { scheduled: true },
                 }, googleWorkspaceSkillOverlayEntry()] }]);
                 const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
                 workspaceOverlay = path.join(root, `managed-workspace-tools-${digest}.patch.yml`);
@@ -181,8 +176,8 @@ export class NativeTaskHost {
             });
             this.child = child;
             if (workspaceTools) attachGoogleWorkspaceToolIpc(child, async (sessionId, call, signal, deliveryId) => {
-                if (this.child !== child || !Object.hasOwn(workspaceTools.grants, sessionId)) return heartbeatWorkspaceDenied;
-                return workspaceTools.run(sessionId, call, signal, deliveryId);
+                if (this.child !== child) return JSON.stringify({ error: 'workspace_unavailable' });
+                return workspaceTools(sessionId, call, signal, deliveryId);
             });
             const { stdin, stdout, stderr } = child;
             if (!stdin || !stdout || !stderr) throw new Error('native_host_stdio_unavailable');

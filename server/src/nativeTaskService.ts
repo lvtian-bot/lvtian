@@ -203,18 +203,11 @@ export class NativeTaskService {
   }
   listOwnedTasks(): Promise<OwnedTask[]> { return this.catalog(); }
 
-  /** An IPC claim is not proof of delivery or ownership. Verify against current native and owner facts. */
-  async verifiesWorkspaceDelivery(client: NativeTaskClient, sessionId: string, deliveryId: string): Promise<boolean> {
+  /** Verify that the native session is currently executing this Schedule delivery. */
+  async verifiesWorkspaceDelivery(client: NativeTaskClient, sessionId: ScheduleDeliveryReceipt['targetSessionId'], deliveryId: string): Promise<boolean> {
     this.assertOpen();
-    const data = await this.serial(() => this.load());
-    const owners = data.operations.filter(row => row.sessionId === sessionId);
-    if (owners.length !== 1 || owners[0].status !== 'ready') return false;
-    const catalog = (await client.catalog()).filter(row => row.target.kind !== 'new' && row.target.sessionId === sessionId);
-    const row = catalog[0];
-    if (catalog.length !== 1 || row.target.kind !== 'session' || row.id !== owners[0].taskId
-      || row.status === 'paused' || row.lastDelivery?.targetSessionId !== sessionId || row.lastDelivery.messageId !== deliveryId) return false;
     const page = await client.page({
-      address: { kind: 'session', sessionId: row.target.sessionId },
+      address: { kind: 'session', sessionId },
       maxMessages: 64, turnWindow: { minTurns: 1, minMessages: 1 },
     });
     const events = page.records.map(record => record.event);

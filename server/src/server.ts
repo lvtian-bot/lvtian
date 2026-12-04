@@ -35,7 +35,6 @@ import type { NativeTaskRuntime } from './nativeTaskRuntime.js';
 import { handleGoogleOAuthCallback } from './googleOAuthCallback.js';
 import { GOOGLE_WORKSPACE_CALLBACK, loadGoogleWorkspaceConfig } from './googleWorkspaceConfig.js';
 import { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
-import { parseNativeWorkspaceReadGrants } from './nativeWorkspaceReadGrants.js';
 import { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
 import { handleGoogleWorkspaceApi, isGoogleWorkspaceApiPath } from './googleWorkspaceHttp.js';
 import {
@@ -260,7 +259,6 @@ export class LvtianServer {
             this.nativeTasks?.configureWorkspaceTools?.({
                 tools: workspaceTools,
                 heartbeatSessionId: process.env.LVTIAN_NATIVE_HEARTBEAT_WORKSPACE_SESSION_ID || undefined,
-                reads: parseNativeWorkspaceReadGrants(process.env.LVTIAN_NATIVE_WORKSPACE_READ_GRANTS),
             });
         }
 
