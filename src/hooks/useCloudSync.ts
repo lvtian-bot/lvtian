@@ -60,7 +60,9 @@ export const useCloudSync = (filePath: string | string[]) => {
         setIsSyncing(true);
         try {
             // Sync all files
-            const results = await Promise.all(paths.map(path => syncService.syncFile(path)));
+            const results = await Promise.all(
+                paths.map(path => syncService.syncFile(path, { useShadow: true, withLock: true }))
+            );
 
             // Re-check status after sync attempts
             await checkSync();
@@ -68,6 +70,24 @@ export const useCloudSync = (filePath: string | string[]) => {
         } catch (error) {
             console.error('Auto sync failed', error);
             return [];
+        } finally {
+            setIsSyncing(false);
+        }
+    }, [getFilePaths, checkSync]);
+
+    const retryUpload = useCallback(async (targetPath?: string) => {
+        const paths = targetPath ? [targetPath] : getFilePaths();
+        if (paths.length === 0) return;
+
+        setIsSyncing(true);
+        try {
+            for (const path of paths) {
+                await syncService.retryFileSync(path);
+            }
+            await checkSync();
+        } catch (error) {
+            console.error('Retry upload failed', error);
+            setSyncStatus('error');
         } finally {
             setIsSyncing(false);
         }
@@ -124,6 +144,7 @@ export const useCloudSync = (filePath: string | string[]) => {
         isSyncing,
         checkSync,
         performAutoSync,
+        retryUpload,
         resolveConflict
     };
 };

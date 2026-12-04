@@ -62,23 +62,23 @@ export function useFlashNoteList<T extends { id: string }>({
 
     const checkSync = useCallback(() => flashNoteService.syncAll().catch(() => undefined), []);
 
-    const resolveConflict = useCallback(async (strategy: 'useCloud' | 'useLocal' | 'saveCopy', filePath?: string) => {
-        if (filePath) {
-            // Target specific file
-            await flashNoteService.resolveConflictForFile(filePath, strategy);
-        } else if (conflictedFiles.length > 0) {
-            // Fallback: Resolve first detected conflict
-            await flashNoteService.resolveConflictForFile(conflictedFiles[0], strategy);
-        } else if (uploadErrorFiles.length > 0) {
-            // For upload errors, 'useLocal' acts as retry upload
-            if (strategy === 'useLocal') {
-                await flashNoteService.resolveConflictForFile(uploadErrorFiles[0], 'useLocal');
-            }
-        }
+    const retryUpload = useCallback(async (filePath?: string) => {
+        const targetPath = filePath ?? uploadErrorFiles[0];
+        if (!targetPath) return;
 
-        // After resolution, re-sync to update status lists
-        await flashNoteService.syncAll();
-    }, [conflictedFiles, uploadErrorFiles]);
+        await flashNoteService.retryUploadForFile(targetPath);
+        await flashNoteService.syncAll({ force: true });
+    }, [uploadErrorFiles]);
+
+    const resolveConflict = useCallback(async (strategy: 'useCloud' | 'useLocal' | 'saveCopy', filePath?: string) => {
+        const targetPath = filePath ?? conflictedFiles[0];
+        if (!targetPath) return;
+
+        await flashNoteService.resolveConflictForFile(targetPath, strategy);
+
+        // After resolution, re-sync immediately to update status lists
+        await flashNoteService.syncAll({ force: true });
+    }, [conflictedFiles]);
 
     // Helper: Load content from specific file
     const loadFileContent = useCallback(async (filePath: string): Promise<T[]> => {
@@ -162,6 +162,16 @@ export function useFlashNoteList<T extends { id: string }>({
     // Optimistic UI helpers: mutate in-memory list without touching disk
     const removeLocalById = useCallback((id: string) => {
         setData(prev => prev.filter(item => item.id !== id));
+    }, []);
+
+    const removeLocalItem = useCallback((predicate: (item: T) => boolean) => {
+        setData(prev => {
+            const idx = prev.findIndex(predicate);
+            if (idx === -1) return prev;
+            const next = [...prev];
+            next.splice(idx, 1);
+            return next;
+        });
     }, []);
 
     const prependLocal = useCallback((item: T) => {
@@ -251,6 +261,7 @@ export function useFlashNoteList<T extends { id: string }>({
         refreshLoadedData,
         // Optimistic UI helpers
         removeLocalById,
+        removeLocalItem,
         prependLocal,
         updateLocalById,
         // Sync state
@@ -258,6 +269,7 @@ export function useFlashNoteList<T extends { id: string }>({
         conflictType,
         isSyncing,
         checkSync,
+        retryUpload,
         resolveConflict,
         conflictedFiles,
         uploadErrorFiles

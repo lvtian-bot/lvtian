@@ -37,11 +37,12 @@ export const FlashScreen = () => {
         handleLoadMore,
         handleRefresh,
         refreshLoadedData,
-        removeLocalById,
+        removeLocalItem,
         syncStatus,
         conflictType,
         isSyncing,
         checkSync,
+        retryUpload,
         resolveConflict,
         conflictedFiles,
         uploadErrorFiles
@@ -102,9 +103,13 @@ export const FlashScreen = () => {
                 {
                     text: t('common.confirm'),
                     onPress: async () => {
-                        removeLocalById(noteToDelete.id);
+                        removeLocalItem(item =>
+                            item.id === noteToDelete.id &&
+                            item.filePath === noteToDelete.filePath &&
+                            item.content === noteToDelete.content
+                        );
                         try {
-                            await flashNoteService.deleteNote(noteToDelete.id);
+                            await flashNoteService.deleteNote(noteToDelete.id, noteToDelete.filePath, noteToDelete.content);
                         } catch (error) {
                             console.error('Failed to delete flash note:', error);
                             Alert.alert(t('common.error'), t('timeline.deleteError'));
@@ -194,9 +199,10 @@ export const FlashScreen = () => {
                 hasFailedUpload={hasFailedUpload}
                 conflictedFiles={conflictedFiles}
                 uploadErrorFiles={uploadErrorFiles}
-                onResolveUseCloud={() => resolveConflict('useCloud').then(handleRefresh)}
-                onResolveUseLocal={() => resolveConflict('useLocal').then(handleRefresh)}
-                onResolveSaveCopy={() => resolveConflict('saveCopy').then(handleRefresh)}
+                onRetryUpload={filePath => retryUpload(filePath).then(handleRefresh)}
+                onResolveUseCloud={filePath => resolveConflict('useCloud', filePath).then(handleRefresh)}
+                onResolveUseLocal={filePath => resolveConflict('useLocal', filePath).then(handleRefresh)}
+                onResolveSaveCopy={filePath => resolveConflict('saveCopy', filePath).then(handleRefresh)}
             />
 
             <FlatList

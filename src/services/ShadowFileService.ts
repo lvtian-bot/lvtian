@@ -58,6 +58,14 @@ class ShadowFileService {
             file.delete();
         }
     }
+
+    async clearAllShadows(): Promise<void> {
+        const docDir = Paths.document.uri.replace(/\/+$/, '');
+        const directory = new Directory(`${docDir}/.shadows`);
+        if (directory.exists) {
+            directory.delete();
+        }
+    }
 }
 
 export const shadowFileService = new ShadowFileService();

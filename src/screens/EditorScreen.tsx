@@ -96,9 +96,6 @@ export const EditorScreen = () => {
 
     const isFlashMode = flashParams !== undefined;
     const isNewFlash = flashNoteId === 'new';
-    const legacyFlashDraftKey = !isFlashMode || fromShare ? null : isNewFlash
-        ? 'flash_note_draft_new'
-        : `flash_note_draft_edit_${flashNoteId}`;
     const flashTitle = t(isNewFlash ? 'timeline.newTitle' : 'timeline.editTitle');
     const canSaveFlash = Boolean(content.trim()) && (isNewFlash || isDirty)
         && (flashEditorMode === 'rich' || (flashEditorMode === 'source' && sourceReady));
@@ -112,9 +109,12 @@ export const EditorScreen = () => {
         ? stableHash(`${webDavConfig?.server || ''}|${webDavConfig?.username || ''}`)
         : '';
     const DRAFT_KEY = isFlashMode
-        ? fromShare
-            ? `editor_draft_flash_share_${stableHash(paramInitialContent ?? '')}`
-            : `editor_draft_flash_${flashNoteId}`
+        ? flashNoteService.getDraftKey({
+            flashNoteId: flashNoteId ?? '',
+            noteFilePath,
+            initialContent: paramInitialContent,
+            fromShare,
+        })
         : source === 'server'
             ? `editor_draft_server_${serverPrefix}_${filePath}`
             : source === 'webdav'
@@ -150,17 +150,23 @@ export const EditorScreen = () => {
 
             if (isFlashMode) {
                 const original = paramInitialContent ?? '';
-                let draft = parseDraft(await AsyncStorage.getItem(DRAFT_KEY))?.content;
-                if (draft === undefined && legacyFlashDraftKey !== null) {
-                    const legacy = await AsyncStorage.getItem(legacyFlashDraftKey);
-                    if (legacy !== null) {
-                        restoredLegacyDraftKey.current = legacyFlashDraftKey;
-                        draft = legacy;
+                const recovered = await flashNoteService.findRecoverableDraft({
+                    flashNoteId: flashNoteId ?? '',
+                    noteFilePath,
+                    initialContent: original,
+                    fromShare,
+                });
+                if (recovered === null || recovered.content === original) {
+                    if (recovered !== null && recovered.sourceKey !== DRAFT_KEY) {
+                        restoredLegacyDraftKey.current = recovered.sourceKey;
+                        await clearFlashDraft().catch(() => undefined);
                     }
-                }
-                if (draft === undefined || draft === original) {
                     openFlashEditor(original);
                 } else {
+                    const restoredDraft = recovered.content;
+                    const legacyKey = recovered.sourceKey !== DRAFT_KEY ? recovered.sourceKey : null;
+                    const shouldMigrate = recovered.shouldMigrate;
+                    restoredLegacyDraftKey.current = legacyKey;
                     Alert.alert(t('common.draftFound'), t('common.restoreDraftPrompt'), [
                         {
                             text: t('common.discard'),
@@ -168,11 +174,29 @@ export const EditorScreen = () => {
                             onPress: () => {
                                 clearFlashDraft().then(() => openFlashEditor(original), () => {
                                     Alert.alert(t('common.error'), t('timeline.saveError'));
-                                    openFlashEditor(original, draft);
+                                    openFlashEditor(original, restoredDraft);
                                 });
                             },
                         },
-                        { text: t('common.restore'), onPress: () => openFlashEditor(original, draft) },
+                        {
+                            text: t('common.restore'),
+                            onPress: () => {
+                                if (legacyKey !== null && shouldMigrate) {
+                                    const migratedPayload = JSON.stringify({
+                                        c: restoredDraft,
+                                        m: currentMtimeRef.current ?? 0,
+                                    } as DraftPayload);
+                                    void queueFlashDraftOperation(async () => {
+                                        await AsyncStorage.setItem(DRAFT_KEY, migratedPayload);
+                                        await AsyncStorage.removeItem(legacyKey);
+                                        if (restoredLegacyDraftKey.current === legacyKey) {
+                                            restoredLegacyDraftKey.current = null;
+                                        }
+                                    }).catch(() => undefined);
+                                }
+                                openFlashEditor(original, restoredDraft);
+                            },
+                        },
                     ], { cancelable: false });
                 }
                 return;
@@ -312,7 +336,7 @@ export const EditorScreen = () => {
         } finally {
             if (!isFlashMode) setLoading(false);
         }
-    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, paramInitialContent, source, legacyFlashDraftKey, clearFlashDraft]);
+    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, fromShare, noteFilePath, paramInitialContent, source, clearFlashDraft, queueFlashDraftOperation]);
 
     useEffect(() => {
         loadFile();
@@ -378,7 +402,7 @@ export const EditorScreen = () => {
                 if (flashNoteId === 'new') {
                     await flashNoteService.addNote(contentToSave);
                 } else {
-                    await flashNoteService.updateNote(flashNoteId, contentToSave, noteFilePath);
+                    await flashNoteService.updateNote(flashNoteId, contentToSave, noteFilePath, initialContentRef.current);
                 }
                 flashSaveCommitted.current = true;
                 // 正文已保存，独立处理清草稿失败，避免重试时再次追加相同闪念。
@@ -401,7 +425,7 @@ export const EditorScreen = () => {
                 markFileAsModified(filePath);
 
                 // Upload to cloud if configured (wait for upload to complete before navigating back)
-                const success = await syncService.uploadFile(filePath, { withLock: true });
+                const success = await syncService.uploadFile(filePath, { withLock: true, useShadow: true });
                 if (!success) {
                     const metadata = useFileMetadataStore.getState().getMetadata(filePath);
                     if (metadata?.uploadState === 'conflict-failed' || metadata?.uploadState === 'failed') {
