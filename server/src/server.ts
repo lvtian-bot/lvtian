@@ -1031,11 +1031,14 @@ export class LvtianServer {
                 // 人工审批响应：应答按 approvalId 直接路由给引擎管理器（并发审批各自独立记账），
                 // 待审批登记按 ID 移除——并发场景登记队列中其余审批不受影响
                 const sessionId = ws.sessionId || 'main';
-                this.sessionManager.clearPendingApproval(sessionId, msg.approvalId);
                 // ACP 引擎下拒绝审批不终止任务（引擎收到拒绝后自行收尾），
                 // 允许与拒绝均恢复执行中状态，最终由引擎终态回调修正；审批已被
                 // 引擎管理器移除（超时/停止竞态）时不得覆盖其终态
-                if (this.acpEngine.handleApproval(sessionId, msg.approvalId, msg.approved)) {
+                const handled = this.acpEngine.handleApproval(sessionId, msg.approvalId, msg.approved, msg.choiceId);
+                if (handled || msg.choiceId === undefined) {
+                    this.sessionManager.clearPendingApproval(sessionId, msg.approvalId);
+                }
+                if (handled) {
                     const seq = this.sessionManager.setTaskState(sessionId, 'processing');
                     this.broadcastSession(sessionId, {
                         type: 'task_status',
@@ -1275,6 +1278,7 @@ export class LvtianServer {
                     prompt: request.prompt,
                     toolName: request.toolName,
                     params: request.params,
+                    choices: request.choices,
                 });
             },
             onStatusChange: (status, payload?: EngineStatusPayload) => {

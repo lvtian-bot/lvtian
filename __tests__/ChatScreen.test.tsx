@@ -56,6 +56,26 @@ describe('ChatScreen 输入区与操作菜单', () => {
         jest.restoreAllMocks();
     });
 
+    it('把所选 Google 长期授权绑定到对应的审批卡', async () => {
+        const respond = jest.spyOn(AssistantClient.getInstance(), 'respondApproval').mockReturnValue(true);
+        const choice = { id: 'ALLOW_TOOL_ALWAYS', label: 'Always allow this tool' };
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({
+                pendingApprovals: [
+                    { approvalId: 'dsh', prompt: 'DSH', status: 'pending' },
+                    { approvalId: 'gmail', prompt: 'Gmail', status: 'pending', choices: [choice] },
+                ],
+            });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const options = currentRenderer!.root.findAllByType(TouchableOpacity).filter(button =>
+            button.findAllByType(Text).some(label => label.props.children === choice.label));
+        expect(options).toHaveLength(1);
+        expect(respond).not.toHaveBeenCalled();
+        await ReactTestRenderer.act(async () => options[0].props.onPress());
+        expect(respond).toHaveBeenCalledWith('gmail', true, undefined, choice.id);
+    });
+
     it('opens and copies the exact older reply when its notification is tapped', async () => {
         const serverUrl = 'http://localhost:8080';
         const serverToken = 'selected-server';

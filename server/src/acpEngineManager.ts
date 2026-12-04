@@ -9,7 +9,7 @@ import * as acp from '@agentclientprotocol/sdk';
 import { createChatSkillClient, type ChatSkill } from './chatSkillCatalog.js';
 import { MemoryManager } from './memoryManager.js';
 import { SessionManager, WORKSPACE_CONTEXT_VERSION } from './sessionManager.js';
-import { ToolCallState, ApprovalRequest, ChatAttachment } from './protocol.js';
+import type { ApprovalDecision, ApprovalRequest, ChatAttachment, ToolCallState } from './protocol.js';
 import type { ContextConsolidator } from './contextConsolidator.js';
 import { createContextSummaryClient, type ContextSummaryModel } from './contextSummaryModel.js';
 import { createWorkRecordTitleClient, WORK_REPLY_LIMIT, type WorkRecordTitleInput } from './workRecordTitle.js';
@@ -180,7 +180,8 @@ interface SessionRuntime {
 interface PendingPermission {
     approvalId: string;
     sessionId: string;
-    settle: (approved: boolean | 'timeout') => void;
+    choices?: ApprovalRequest['choices'];
+    settle: (decision: ApprovalDecision | 'timeout') => void;
     timer: ReturnType<typeof setTimeout>;
 }
 
@@ -774,18 +775,19 @@ export class AcpEngineManager {
         }
     }
 
-    public handleApproval(sessionId: string, approvalId: string, approved: boolean): boolean {
+    public handleApproval(sessionId: string, approvalId: string, approved: boolean, choiceId?: string): boolean {
         // 任务已停止：审批已在停止时被统一拒绝，不再受理应答
         if (this.stoppedSessions.has(sessionId)) {
             return false;
         }
         const pending = this.pendingPermissions.get(approvalId);
-        if (!pending || pending.sessionId !== sessionId) {
+        if (!pending || pending.sessionId !== sessionId || typeof approved !== 'boolean'
+            || (choiceId !== undefined && (!approved || !pending.choices?.some(choice => choice.id === choiceId)))) {
             return false;
         }
         clearTimeout(pending.timer);
         this.pendingPermissions.delete(approvalId);
-        pending.settle(approved);
+        pending.settle(choiceId === undefined ? approved : { choiceId });
         return true;
     }
 
@@ -1437,10 +1439,10 @@ export class AcpEngineManager {
                     || this.stoppedSessions.has('main') || this.timedOutSessions.has('main')) {
                     return JSON.stringify({ error: 'workspace_unavailable' });
                 }
-                return googleWorkspace.tools.call(call, async (prompt, operationSignal) => {
+                return googleWorkspace.tools.call(call, async (prompt, operationSignal, choices) => {
                     if (this.workspaceToolProcess !== child || this.runtimes.get('main') !== runtime || this.stoppedSessions.has('main')
                         || this.timedOutSessions.has('main')) return false;
-                    return this.waitForApproval('main', runtime, { prompt }, operationSignal);
+                    return this.waitForApproval('main', runtime, { prompt, choices }, operationSignal);
                 }, AbortSignal.any([signal, runtime.workspaceLifetime.signal]));
             });
         }
@@ -1810,7 +1812,7 @@ export class AcpEngineManager {
 
         // 客户端审批只有「同意/拒绝」单一意图，须优先匹配「仅本次」选项，
         // 防止选项顺序把单一授权扩大为持久授权（allow_always）
-        const wanted = approved ? 'allow' : 'reject';
+        const wanted = approved === true ? 'allow' : 'reject';
         const option = params.options?.find((o) => o.kind === `${wanted}_once`)
             ?? params.options?.find((o) => o.kind.startsWith(wanted));
         if (!option) {
@@ -1820,17 +1822,17 @@ export class AcpEngineManager {
     }
 
     private async waitForApproval(sessionId: string, runtime: SessionRuntime,
-        details: Omit<ApprovalRequest, 'approvalId' | 'status'>, signal?: AbortSignal): Promise<boolean> {
+        details: Omit<ApprovalRequest, 'approvalId' | 'status'>, signal?: AbortSignal): Promise<ApprovalDecision> {
         if (!runtime.callbacks.onApprovalRequest || signal?.aborted) return false;
         const approvalId = `apr-${Date.now()}-${++this.approvalSeq}`;
         let cancel: (() => void) | undefined;
-        let approved: boolean | 'timeout';
+        let decision: ApprovalDecision | 'timeout';
         try {
-            approved = await new Promise<boolean | 'timeout'>(resolve => {
+            decision = await new Promise<ApprovalDecision | 'timeout'>(resolve => {
                 cancel = () => resolve(signal?.reason instanceof DOMException && signal.reason.name === 'TimeoutError' ? 'timeout' : false);
                 signal?.addEventListener('abort', cancel, { once: true });
                 const timer = setTimeout(() => resolve('timeout'), this.approvalTimeoutMs);
-                this.pendingPermissions.set(approvalId, { approvalId, sessionId, settle: resolve, timer });
+                this.pendingPermissions.set(approvalId, { approvalId, sessionId, choices: details.choices, settle: resolve, timer });
                 runtime.callbacks.onApprovalRequest!({ ...details, approvalId, status: 'pending' });
             });
         } finally {
@@ -1840,12 +1842,12 @@ export class AcpEngineManager {
             this.pendingPermissions.delete(approvalId);
         }
         if (this.runtimes.get(sessionId) !== runtime || this.stoppedSessions.has(sessionId) || this.timedOutSessions.has(sessionId)) return false;
-        if (approved === 'timeout') {
+        if (decision === 'timeout') {
             this.stopRunningSession(sessionId, runtime, 'approval_timeout');
             runtime.callbacks.onStatusChange('stopped', { code: 'approval_timeout' });
             return false;
         }
-        return approved;
+        return decision;
     }
 
     /** 引擎取消或异常退出时，拒绝该会话挂起中的全部审批（引擎侧随后以 cancelled 终止当前轮） */

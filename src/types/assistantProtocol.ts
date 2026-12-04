@@ -16,11 +16,17 @@ export interface ToolCallState {
     detailMessageId?: string;
 }
 
+export interface ApprovalChoice {
+    id: string;
+    label: string;
+}
+
 export interface ApprovalRequest {
     approvalId: string;
     prompt: string;
     toolName?: string;
     params?: Record<string, unknown>;
+    choices?: ApprovalChoice[];
     status: 'pending' | 'approved' | 'rejected';
 }
 
@@ -113,7 +119,7 @@ export type ClientMessage =
       }
     | { type: 'withdraw_unreceived'; sessionId: string; messageId: string }
     | { type: 'cancel_queued'; sessionId: string; messageId: string }
-    | { type: 'approval_response'; approvalId: string; approved: boolean; reason?: string }
+    | { type: 'approval_response'; approvalId: string; approved: boolean; reason?: string; choiceId?: string }
     | { type: 'stop'; sessionId: string }
     | { type: 'reset_session'; sessionId?: string }
     | { type: 'ping' };
@@ -202,6 +208,7 @@ export type ServerMessage =
           prompt: string;
           toolName?: string;
           params?: Record<string, unknown>;
+          choices?: ApprovalChoice[];
       }
     | {
           type: 'task_status';

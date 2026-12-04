@@ -18,8 +18,8 @@ export function apply(ctx) {
                 return;
             }
             this.issued = true;
-            const args = JSON.stringify({ action: 'delete_task', arguments: { taskId: 'fixture-task' } });
-            const block = { type: 'tool-call', id: 'fixture-call', name: 'lvtian_google_tasks', arguments: args };
+            const args = JSON.stringify({ action: 'search_threads', arguments: { query: 'is:unread' } });
+            const block = { type: 'tool-call', id: 'fixture-call', name: 'lvtian_google_gmail', arguments: args };
             yield { type: 'block-start', index: 0, blockType: 'tool-call' };
             yield { type: 'tool-call-delta', index: 0, id: block.id, name: block.name, argumentsDelta: args };
             yield { type: 'block-end', index: 0, block };
