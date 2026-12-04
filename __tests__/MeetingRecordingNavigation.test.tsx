@@ -420,12 +420,13 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('准备录音');
         expect(texts()).toContain('00:00:00');
         expect(texts()).toContain('00:02');
+        expect(texts().filter(text => text === '00:02')).toHaveLength(1);
         expect(mockPermission).not.toHaveBeenCalled();
         await press('录音列表');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
         await act(async () => navigation.goBack());
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordMeeting', params: { autoStart: false } });
-        await act(async () => navigation.goBack());
+        await press('返回');
         expect(nativeRecorder.prepareToRecordAsync.mock.calls).toHaveLength(prepares);
         expect(nativeRecorder.record.mock.calls).toHaveLength(recordings);
         expect(fsService.saveRecording).not.toHaveBeenCalled();

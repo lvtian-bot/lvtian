@@ -30,7 +30,11 @@ export const AppNavigator = () => {
             {Platform.OS === 'android' && (
                 <Stack.Group screenOptions={{ title: t('recordings.title') }}>
                     <Stack.Screen name="Recordings" getComponent={() => require('../screens/RecordingsScreen').RecordingsScreen} />
-                    <Stack.Screen name="RecordMeeting" getComponent={() => require('../screens/RecordMeetingScreen').RecordMeetingScreen} />
+                    <Stack.Screen
+                        name="RecordMeeting"
+                        getComponent={() => require('../screens/RecordMeetingScreen').RecordMeetingScreen}
+                        options={{ headerShown: false }}
+                    />
                     <Stack.Screen
                         name="RecordingDetail"
                         getComponent={() => require('../screens/RecordingDetailScreen').RecordingDetailScreen}
