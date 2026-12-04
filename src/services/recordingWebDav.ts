@@ -156,7 +156,16 @@ async function processTransfer(id: string): Promise<boolean> {
             key = `${entry.folder}/${fileName}`;
             // Pre-existing files and directories at the chosen path never become part of this transfer.
             if (await provider.getRecordingResource(key)) {
-                await withJournal(() => AsyncStorage.removeItem(journalKey(id)));
+                const collision = await withJournal(async () => {
+                    const current = await fsService.getRecording(id);
+                    if (current && `${current.title}.m4a` !== fileName) return 'renamed' as const;
+                    await AsyncStorage.removeItem(journalKey(id));
+                    return 'removed' as const;
+                });
+                if (collision === 'renamed') {
+                    source = 'renamed';
+                    continue;
+                }
                 return false;
             }
             source = await withJournal(async () => {

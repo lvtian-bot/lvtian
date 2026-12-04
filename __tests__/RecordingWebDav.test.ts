@@ -193,6 +193,21 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         expect(await entry()).toMatchObject({ phase: 'uploaded', folder, name: '新名字.m4a' });
     });
 
+    it('旧名称云端已重名但查重期间本地已改名时，不取消待办并按新名称重检上传', async () => {
+        let finishPropfind!: (response: FetchResponse) => void;
+        transport
+            .mockResolvedValueOnce(noBody(405))
+            .mockReturnValueOnce(new Promise(resolve => { finishPropfind = resolve; }));
+        await queueRecordingUpload(recording);
+        await drain();
+        local = { ...recording, title: '避开重名', uri: otherUri };
+        finishPropfind(found());
+        await drain();
+        expect(methods()).toEqual(['MKCOL', 'PROPFIND', 'PROPFIND']);
+        expect(File.prototype.upload).toHaveBeenCalledWith(urlFor('避开重名'), expect.any(Object));
+        expect(await entry()).toMatchObject({ phase: 'uploaded', folder, name: '避开重名.m4a' });
+    });
+
     it('上传完成后本地改名不影响已登记的云端路径，兼容无 name 的旧记录', async () => {
         await queueRecordingUpload(recording);
         await drain();
