@@ -17,6 +17,8 @@ interface RecordingTarget {
 interface RecordingTransfer extends RecordingTarget {
     phase: 'queued' | 'sending' | 'uploaded';
     size?: number;
+    // Remote file name, fixed when the upload starts. Older entries without it use meeting-<id>.m4a.
+    name?: string;
     etag?: string;
     deletion?: 'local' | 'remote';
 }
@@ -130,14 +132,18 @@ async function processTransfer(id: string): Promise<boolean> {
     if (!connection || connection.username !== entry.username || webDavOrigin(connection.server) !== webDavOrigin(entry.server)
         || !canUseCredentials(entry)) return false;
     const provider = new WebDavProvider({ server: entry.server, username: entry.username, password: connection.password });
-    const key = `${entry.folder}/meeting-${id}.m4a`;
+    let key = `${entry.folder}/${entry.name ?? `meeting-${id}.m4a`}`;
 
     if (entry.phase === 'queued') {
-        if (!(await fsService.getRecording(id))) {
+        const initial = await fsService.getRecording(id);
+        if (!initial) {
             await withJournal(() => AsyncStorage.removeItem(journalKey(id)));
             return false;
         }
         if (!canStartUpload(entry)) return false;
+        // Keep the local file name exactly as the cloud file name.
+        const name = `${initial.title}.m4a`;
+        key = `${entry.folder}/${name}`;
         await provider.createRecordingFolder(entry.folder);
         // Pre-existing files and directories at the chosen path never become part of this transfer.
         if (await provider.getRecordingResource(key)) {
@@ -155,9 +161,12 @@ async function processTransfer(id: string): Promise<boolean> {
             const file = new File(recording.uri);
             const size = file.size;
             if (!size) return;
-            await writeEntry(id, { ...entry, size, phase: 'sending' });
+            // Renamed while the cloud folder was being checked. Check again under the new name.
+            if (`${recording.title}.m4a` !== name) return 'renamed' as const;
+            await writeEntry(id, { ...entry, size, name, phase: 'sending' });
             return { file, size };
         });
+        if (source === 'renamed') return true;
         if (!source) return false;
         const { file, size } = source;
         if (!file.size) return retryRejectedUpload(id);

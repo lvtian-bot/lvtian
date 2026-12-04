@@ -726,6 +726,7 @@
     "saveFailed": "Could not finish saving. The original recording is still on this device.",
     "retrySave": "Retry saving",
     "openList": "Recording list",
+    "playbackSpeed": "Playback speed {{rate}}x, tap to change",
     "microphoneDenied": "Microphone permission is required to record.",
     "startFailed": "Could not start recording. Check whether another app is using the microphone.",
     "notificationDenied": "Allow system notifications to see recording status in the notification drawer.",

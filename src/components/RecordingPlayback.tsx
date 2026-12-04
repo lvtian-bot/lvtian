@@ -10,6 +10,8 @@ import { fsService } from '../services/FileSystemService';
 import { theme } from '../utils/theme';
 import { formatRecordingTime } from '../utils/recordingTime';
 
+const playbackRates = [1, 1.25, 1.5, 2];
+
 type Props = {
     uri: string;
     enabled?: boolean;
@@ -24,6 +26,8 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
     const [failed, setFailed] = useState(false);
     const [sourceUri, setSourceUri] = useState<string>();
     const [scrubTime, setScrubTime] = useState<number>();
+    const [rate, setRate] = useState(1);
+    const rateRef = useRef(1);
     const canPlay = useRef(enabled);
     const currentTime = scrubTime ?? status.currentTime;
     const progress = status.duration > 0 ? Math.min(1, Math.max(0, currentTime / status.duration)) : 0;
@@ -39,6 +43,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
         setFailed(false);
         const source = fsService.getRecordingPlaybackUri(uri);
         player.replace({ uri: source });
+        player.playbackRate = rateRef.current;
         setSourceUri(source);
         setStatus(player.currentStatus);
     }, [player, uri]);
@@ -82,6 +87,17 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
 
     const seek = (target: number) => {
         if (canSeek) player.seekTo(Math.max(0, Math.min(status.duration, target))).catch(reportFailure);
+    };
+
+    const changeRate = () => {
+        const next = playbackRates[(playbackRates.indexOf(rate) + 1) % playbackRates.length];
+        rateRef.current = next;
+        setRate(next);
+        try {
+            player.playbackRate = next;
+        } catch (error) {
+            reportFailure(error);
+        }
     };
 
     const getScrubTime = (event: GestureResponderEvent) =>
@@ -175,9 +191,18 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
                         <Text style={styles.timeMain}>{formatRecordingTime(status.duration * 1000, true)}</Text>
                     </View>
                     <View style={styles.transport}>
+                        <View style={styles.rateSlot} />
                         {skip(-10)}
                         {playButton}
                         {skip(10)}
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('recordings.playbackSpeed', { rate })}
+                            onPress={changeRate}
+                            style={({ pressed }) => [styles.rateSlot, styles.rate, pressed && styles.pressed]}
+                        >
+                            <Text style={styles.rateText}>{`${rate}x`}</Text>
+                        </Pressable>
                     </View>
                 </View>
             </View>
@@ -236,7 +261,10 @@ const styles = StyleSheet.create({
     times: { flexDirection: 'row', justifyContent: 'space-between' },
     time: { color: theme.colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
     timeMain: { color: theme.colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] },
-    transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 22, paddingTop: 12 },
+    transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 14, paddingTop: 12 },
+    rateSlot: { width: 48, height: 36 },
+    rate: { borderRadius: 18, backgroundColor: theme.colors.inputBg, alignItems: 'center', justifyContent: 'center' },
+    rateText: { fontSize: 14, fontWeight: '600', color: theme.colors.text, fontVariant: ['tabular-nums'] },
     skip: {
         width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center',
         backgroundColor: theme.colors.inputBg,

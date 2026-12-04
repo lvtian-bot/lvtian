@@ -721,6 +721,7 @@
     "saveFailed": "保存失败，原录音仍保存在本机。",
     "retrySave": "重试保存",
     "openList": "录音列表",
+    "playbackSpeed": "播放速度 {{rate}} 倍，点击切换",
     "microphoneDenied": "需要麦克风权限才能录音。",
     "startFailed": "无法开始录音。请检查麦克风是否被其他应用占用。",
     "notificationDenied": "允许系统通知后，可在通知栏查看录音状态。",

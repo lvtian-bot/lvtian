@@ -8,7 +8,9 @@ import { useTranslation } from 'react-i18next';
 import { SettingsGroup, SettingsRow } from '../components/settings';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { useMeetingRecorder } from '../services/meetingRecorder';
+import { getRecordingDuration } from '../services/recordingDuration';
 import type { RootStackParamList } from '../types/navigation';
+import { formatRecordingTime } from '../utils/recordingTime';
 import { theme } from '../utils/theme';
 
 export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStackParamList, 'Recordings'>) {
@@ -18,6 +20,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
     const [recordings, setRecordings] = useState<LocalRecording[]>([]);
     const [listError, setListError] = useState(false);
+    const [durations, setDurations] = useState<Record<string, number>>({});
     const request = useRef(0);
     const reload = useCallback(async () => {
         const current = ++request.current;
@@ -41,6 +44,22 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
         if (lastSaved && isFocused) reload();
     }, [lastSaved, isFocused, reload]);
 
+    useEffect(() => {
+        let cancelled = false;
+        (async () => {
+            // One at a time keeps the list responsive; results are cached for next time.
+            for (const recording of recordings) {
+                if (cancelled) return;
+                if (durations[recording.id]) continue;
+                const duration = await getRecordingDuration(recording).catch(() => undefined);
+                if (cancelled) return;
+                if (duration) setDurations(current => ({ ...current, [recording.id]: duration }));
+            }
+        })();
+        return () => { cancelled = true; };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [recordings]);
+
     const resolvedLanguage = i18n.resolvedLanguage ?? i18n.language;
     const dateText = (recording: LocalRecording) => new Date(recording.startedAt).toLocaleString(
         resolvedLanguage, { dateStyle: 'medium', timeStyle: 'medium' },
@@ -57,7 +76,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                         <SettingsRow
                             icon="waveform"
                             title={item.title}
-                            subtitle={dateText(item)}
+                            subtitle={durations[item.id] ? `${dateText(item)} · ${formatRecordingTime(durations[item.id])}` : dateText(item)}
                             onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}
                             last
                         />
