@@ -19,7 +19,7 @@ export function RecordingClock({ milliseconds, status }: { milliseconds?: number
 }
 
 const styles = StyleSheet.create({
-    summary: { alignItems: 'center', gap: 4, paddingHorizontal: 18, paddingTop: 18, paddingBottom: 12 },
+    summary: { alignItems: 'center', gap: 4, paddingHorizontal: 18, paddingTop: 40, paddingBottom: 20 },
     timer: { width: '100%', color: theme.colors.text, fontVariant: ['tabular-nums'], textAlign: 'center' },
     status: { color: theme.colors.textSecondary, fontSize: 16, fontWeight: '600', textAlign: 'center' },
 });

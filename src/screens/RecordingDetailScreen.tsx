@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { RecordingPlayback } from '../components/RecordingPlayback';
 import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet } from '../components/settings';
 import { fsService, isValidRecordingTitle, type LocalRecording } from '../services/FileSystemService';
+import { forgetRecordingDuration } from '../services/recordingDuration';
 import { deleteRecordingFromApp } from '../services/recordingWebDav';
 import type { RootStackParamList } from '../types/navigation';
 import { theme } from '../utils/theme';
@@ -107,6 +108,7 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                         busyRef.current = true;
                         try {
                             await deleteRecordingFromApp(current);
+                            await forgetRecordingDuration(current.id).catch(() => undefined);
                             if (navigation.isFocused()) navigation.goBack();
                         } catch (error) {
                             console.warn('[recording delete]', error);

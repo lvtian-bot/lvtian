@@ -17,6 +17,8 @@ interface RecordingTarget {
 interface RecordingTransfer extends RecordingTarget {
     phase: 'queued' | 'sending' | 'uploaded';
     size?: number;
+    // Remote file name, fixed when the upload starts. Older entries without it use meeting-<id>.m4a.
+    name?: string;
     etag?: string;
     deletion?: 'local' | 'remote';
 }
@@ -109,7 +111,10 @@ function retryRejectedUpload(id: string): Promise<boolean> {
             await AsyncStorage.removeItem(journalKey(id));
             return false;
         }
-        await writeEntry(id, { ...entry, phase: 'queued' });
+        const next: RecordingTransfer = { ...entry, phase: 'queued' };
+        delete next.name;
+        delete next.size;
+        await writeEntry(id, next);
         return true;
     });
 }
@@ -130,7 +135,7 @@ async function processTransfer(id: string): Promise<boolean> {
     if (!connection || connection.username !== entry.username || webDavOrigin(connection.server) !== webDavOrigin(entry.server)
         || !canUseCredentials(entry)) return false;
     const provider = new WebDavProvider({ server: entry.server, username: entry.username, password: connection.password });
-    const key = `${entry.folder}/meeting-${id}.m4a`;
+    let key = `${entry.folder}/${entry.name ?? `meeting-${id}.m4a`}`;
 
     if (entry.phase === 'queued') {
         if (!(await fsService.getRecording(id))) {
@@ -139,25 +144,49 @@ async function processTransfer(id: string): Promise<boolean> {
         }
         if (!canStartUpload(entry)) return false;
         await provider.createRecordingFolder(entry.folder);
-        // Pre-existing files and directories at the chosen path never become part of this transfer.
-        if (await provider.getRecordingResource(key)) {
-            await withJournal(() => AsyncStorage.removeItem(journalKey(id)));
-            return false;
-        }
-        const source = await withJournal(async () => {
-            if (!canStartUpload(entry) || !(await readEntry(id))) return;
-            // Cloud preparation may take time. Resolve the URI again after any local rename.
-            const recording = await fsService.getRecording(id);
-            if (!recording) {
-                await AsyncStorage.removeItem(journalKey(id));
-                return;
+        let source: { file: File; size: number } | 'renamed' | undefined;
+        for (let attempt = 0; attempt < 5; attempt++) {
+            const initial = await fsService.getRecording(id);
+            if (!initial) {
+                await withJournal(() => AsyncStorage.removeItem(journalKey(id)));
+                return false;
             }
-            const file = new File(recording.uri);
-            const size = file.size;
-            if (!size) return;
-            await writeEntry(id, { ...entry, size, phase: 'sending' });
-            return { file, size };
-        });
+            // Keep the local file name exactly as the cloud file name.
+            const fileName = `${initial.title}.m4a`;
+            key = `${entry.folder}/${fileName}`;
+            // Pre-existing files and directories at the chosen path never become part of this transfer.
+            if (await provider.getRecordingResource(key)) {
+                const collision = await withJournal(async () => {
+                    const current = await fsService.getRecording(id);
+                    if (current && `${current.title}.m4a` !== fileName) return 'renamed' as const;
+                    await AsyncStorage.removeItem(journalKey(id));
+                    return 'removed' as const;
+                });
+                if (collision === 'renamed') {
+                    source = 'renamed';
+                    continue;
+                }
+                return false;
+            }
+            source = await withJournal(async () => {
+                if (!canStartUpload(entry) || !(await readEntry(id))) return;
+                // Cloud preparation may take time. Resolve the URI again after any local rename.
+                const recording = await fsService.getRecording(id);
+                if (!recording) {
+                    await AsyncStorage.removeItem(journalKey(id));
+                    return;
+                }
+                const file = new File(recording.uri);
+                const size = file.size;
+                if (!size) return;
+                // Renamed while the cloud folder was being checked. Check again under the new name.
+                if (`${recording.title}.m4a` !== fileName) return 'renamed' as const;
+                await writeEntry(id, { ...entry, size, name: fileName, phase: 'sending' });
+                return { file, size };
+            });
+            if (source !== 'renamed') break;
+        }
+        if (source === 'renamed') return true;
         if (!source) return false;
         const { file, size } = source;
         if (!file.size) return retryRejectedUpload(id);
@@ -172,7 +201,7 @@ async function processTransfer(id: string): Promise<boolean> {
         }
         const { status } = result;
         const uploaded = status === 200 || status === 201 || status === 204;
-        let etag = strongWebDavEtag(Object.entries(result.headers).find(([name]) => name.toLowerCase() === 'etag')?.[1]);
+        let etag = strongWebDavEtag(Object.entries(result.headers).find(([header]) => header.toLowerCase() === 'etag')?.[1]);
         if (uploaded && !etag) {
             const remote = await provider.getRecordingResource(key).catch(() => null);
             if (remote?.isFile && remote.size === size) etag = remote.etag;

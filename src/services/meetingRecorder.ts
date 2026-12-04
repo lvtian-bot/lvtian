@@ -58,7 +58,7 @@ function defaultTitle(date: Date): string {
     const twoDigits = (number: number) => String(number).padStart(2, '0');
     const day = [date.getFullYear(), twoDigits(date.getMonth() + 1), twoDigits(date.getDate())].join('-');
     const time = [date.getHours(), date.getMinutes(), date.getSeconds()].map(twoDigits).join('-');
-    return day + ' ' + time;
+    return day + '_' + time;
 }
 
 async function notificationIsAllowed(): Promise<boolean> {

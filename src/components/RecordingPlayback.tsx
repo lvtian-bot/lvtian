@@ -10,6 +10,8 @@ import { fsService } from '../services/FileSystemService';
 import { theme } from '../utils/theme';
 import { formatRecordingTime } from '../utils/recordingTime';
 
+const playbackRates = [1, 1.25, 1.5, 2];
+
 type Props = {
     uri: string;
     enabled?: boolean;
@@ -24,6 +26,8 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
     const [failed, setFailed] = useState(false);
     const [sourceUri, setSourceUri] = useState<string>();
     const [scrubTime, setScrubTime] = useState<number>();
+    const [rate, setRate] = useState(1);
+    const rateRef = useRef(1);
     const canPlay = useRef(enabled);
     const currentTime = scrubTime ?? status.currentTime;
     const progress = status.duration > 0 ? Math.min(1, Math.max(0, currentTime / status.duration)) : 0;
@@ -39,6 +43,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
         setFailed(false);
         const source = fsService.getRecordingPlaybackUri(uri);
         player.replace({ uri: source });
+        if (rateRef.current !== 1) player.setPlaybackRate(rateRef.current);
         setSourceUri(source);
         setStatus(player.currentStatus);
     }, [player, uri]);
@@ -82,6 +87,17 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
 
     const seek = (target: number) => {
         if (canSeek) player.seekTo(Math.max(0, Math.min(status.duration, target))).catch(reportFailure);
+    };
+
+    const changeRate = () => {
+        const next = playbackRates[(playbackRates.indexOf(rate) + 1) % playbackRates.length];
+        rateRef.current = next;
+        setRate(next);
+        try {
+            player.setPlaybackRate(next);
+        } catch (error) {
+            reportFailure(error);
+        }
     };
 
     const getScrubTime = (event: GestureResponderEvent) =>
@@ -172,6 +188,15 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
                     </View>
                     <View style={styles.times}>
                         <Text style={styles.timeMain}>00:00:00</Text>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('recordings.playbackSpeed', { rate })}
+                            onPress={changeRate}
+                            hitSlop={8}
+                            style={({ pressed }) => [styles.rate, pressed && styles.pressed]}
+                        >
+                            <Text style={styles.rateText}>{`${rate}x`}</Text>
+                        </Pressable>
                         <Text style={styles.timeMain}>{formatRecordingTime(status.duration * 1000, true)}</Text>
                     </View>
                     <View style={styles.transport}>
@@ -212,7 +237,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
 const styles = StyleSheet.create({
     screen: { flexGrow: 1 },
     waveformSpace: { flexGrow: 1, justifyContent: 'flex-end', paddingTop: 20, paddingBottom: 16 },
-    controls: { marginHorizontal: 16, marginTop: 8, paddingHorizontal: 20, paddingBottom: 14, borderRadius: 24, backgroundColor: theme.colors.surface },
+    controls: { marginHorizontal: 16, marginTop: 8, paddingHorizontal: 20, paddingBottom: 14 },
     row: { flexDirection: 'row', alignItems: 'center', gap: 14 },
     play: {
         width: 48, height: 48, borderRadius: 24, backgroundColor: theme.colors.inputBg,
@@ -233,13 +258,15 @@ const styles = StyleSheet.create({
         backgroundColor: theme.colors.primaryDark,
     },
     fill: { height: '100%', backgroundColor: theme.colors.primaryDark },
-    times: { flexDirection: 'row', justifyContent: 'space-between' },
+    times: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
     time: { color: theme.colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
     timeMain: { color: theme.colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] },
     transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 22, paddingTop: 12 },
+    rate: { minWidth: 56, height: 32, paddingHorizontal: 10, borderRadius: 16, backgroundColor: theme.colors.surface, alignItems: 'center', justifyContent: 'center' },
+    rateText: { fontSize: 14, fontWeight: '600', color: theme.colors.text, fontVariant: ['tabular-nums'] },
     skip: {
         width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center',
-        backgroundColor: theme.colors.inputBg,
+        backgroundColor: theme.colors.surface,
     },
     error: { color: theme.colors.dangerText, textAlign: 'center', marginHorizontal: 16, marginVertical: theme.spacing.xs },
 });

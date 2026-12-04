@@ -204,7 +204,20 @@ def browse_public(relative, title):
     print(f'System file picker shows {relative}/{title}.m4a', flush=True)
     shell('input keyevent 4')
     activate_app()
-    find('Recording saved', '录音已保存')
+    find(title)
+
+
+def wait_saved(folder, expected_count=1):
+    def saved_files():
+        if files(TEMP):
+            return None
+        items = sorted(files(folder))
+        return items if len(items) == expected_count else None
+
+    created = wait_for(saved_files, 'Recording did not finish saving')
+    title = PurePosixPath(created[-1]).stem
+    find(title)
+    return created, title
 
 
 def history():
@@ -396,19 +409,15 @@ def verify_webdav(work, legacy, rpc, metadata, folder, relative):
         try:
             configure_webdav(port)
             record(rpc, metadata)
-            find('Recording saved', '录音已保存')
-            created = files(folder)
-            assert len(created) == 1, created
-            title = PurePosixPath(created[0]).stem
+            created, title = wait_saved(folder)
             digest = inspect_file(created[0], work, 'webdav-local')
             assert_public(relative, title)
-            remote = wait_for(lambda: next((item for item in remote_folder.glob('meeting-*.m4a')
-                                           if hashlib.sha256(item.read_bytes()).hexdigest() == digest), None),
+            expected_remote = remote_folder / f'{title}.m4a'
+            remote = wait_for(lambda: expected_remote if expected_remote.exists()
+                              and hashlib.sha256(expected_remote.read_bytes()).hexdigest() == digest else None,
                               'WebDAV did not receive the original M4A bytes')
             assert sorted(remote_folder.glob('*.m4a')) == sorted([retained_audio, remote])
             print('WebDAV upload matches the original public M4A bytes', flush=True)
-            shell('input keyevent 4')
-            history()
             play(title)
             open_recording_menu()
             find('Delete', '删除', click=True)
@@ -458,11 +467,8 @@ def main(api, apk, work, rpc, metadata):
         print(ringer, flush=True)
         assert 'VIBRATE' in ringer.upper(), ringer
     record(rpc, metadata)
-    find('Recording saved', '录音已保存')
-    created = files(folder)
-    assert len(created) == 1 and not files(TEMP), created
+    created, title = wait_saved(folder)
     original = created[0]
-    title = PurePosixPath(original).stem
     digest = inspect_file(original, work, 'shared')
     assert_public(relative, title)
     browse_public(relative, title)
@@ -508,10 +514,8 @@ def main(api, apk, work, rpc, metadata):
     find('Retry saving', '重试保存')
     shell(f'chmod 600 {shlex.quote(staged[0])}')
     find('Retry saving', '重试保存', click=True)
-    find('Recording saved', '录音已保存')
-    recovered = files(folder)
-    assert len(recovered) == 1 and not files(TEMP), recovered
-    assert_public(relative, PurePosixPath(recovered[0]).stem)
+    recovered, recovered_title = wait_saved(folder)
+    assert_public(relative, recovered_title)
     assert inspect_file(recovered[0], work, 'retried') == staged_digest
 
     run('adb', 'uninstall', PACKAGE)
@@ -532,7 +536,7 @@ def main(api, apk, work, rpc, metadata):
     shell(f'am force-stop {PACKAGE}; rm {shlex.quote(lost[0])}')
     launch()
     record(rpc, metadata)
-    find('Recording saved', '录音已保存')
+    wait_saved(folder, expected_count=2)
     assert len(files(folder)) == 2 and not files(TEMP)
     print(f'Android API {api} shared recording checks passed', flush=True)
 
