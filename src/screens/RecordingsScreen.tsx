@@ -1,21 +1,24 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { FlatList, StyleSheet, Text, View } from 'react-native';
+import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
-import { SettingsGroup, SettingsRow } from '../components/settings';
+import { useSettingsFont } from '../components/settings';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { useMeetingRecorder } from '../services/meetingRecorder';
 import { getRecordingDuration } from '../services/recordingDuration';
 import type { RootStackParamList } from '../types/navigation';
+import { auxFontSizes } from '../utils/fontSize';
 import { formatRecordingTime } from '../utils/recordingTime';
 import { theme } from '../utils/theme';
 
 export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStackParamList, 'Recordings'>) {
     const { t, i18n } = useTranslation();
     const { bottom } = useSafeAreaInsets();
+    const font = useSettingsFont();
     const isFocused = useIsFocused();
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
     const [recordings, setRecordings] = useState<LocalRecording[]>([]);
@@ -72,15 +75,23 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                 keyExtractor={item => item.id}
                 contentContainerStyle={[styles.content, { paddingBottom: Math.max(bottom, 16) }]}
                 renderItem={({ item }) => (
-                    <SettingsGroup>
-                        <SettingsRow
-                            icon="waveform"
-                            title={item.title}
-                            subtitle={durations[item.id] ? `${dateText(item)} · ${formatRecordingTime(durations[item.id])}` : dateText(item)}
-                            onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}
-                            last
-                        />
-                    </SettingsGroup>
+                    <TouchableOpacity
+                        style={styles.item}
+                        activeOpacity={0.65}
+                        onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}
+                    >
+                        <View style={styles.iconBox}>
+                            <Icon name="graphic-eq" size={28} color={theme.colors.textSecondary} />
+                        </View>
+                        <View style={styles.main}>
+                            <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
+                            <Text style={styles.details}>{dateText(item)}</Text>
+                        </View>
+                        {durations[item.id] ? (
+                            <Text style={styles.duration}>{formatRecordingTime(durations[item.id])}</Text>
+                        ) : null}
+                        <Icon name="chevron-right" size={20} color={theme.colors.border} />
+                    </TouchableOpacity>
                 )}
                 onRefresh={reload}
                 refreshing={false}
@@ -92,6 +103,15 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
 
 const styles = StyleSheet.create({
     screen: { flex: 1, backgroundColor: theme.colors.background },
-    content: { padding: 16, gap: 8 },
+    content: { paddingVertical: 4 },
+    item: {
+        flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12,
+        backgroundColor: theme.colors.surface, borderBottomWidth: 1, borderBottomColor: theme.colors.skeleton,
+    },
+    iconBox: { marginRight: 12, width: 32, alignItems: 'center' },
+    main: { flex: 1 },
+    name: { fontWeight: '500', color: theme.colors.text, marginBottom: 2 },
+    details: { fontSize: auxFontSizes.caption, color: theme.colors.textSecondary },
+    duration: { marginHorizontal: 8, fontSize: auxFontSizes.caption, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'] },
     message: { color: theme.colors.textSecondary, textAlign: 'center', padding: 16 },
 });
