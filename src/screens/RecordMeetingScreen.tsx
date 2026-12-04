@@ -1,13 +1,12 @@
 import React, { useCallback, useRef } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { useFocusEffect, useIsFocused } from '@react-navigation/native';
+import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { RecordingClock } from '../components/RecordingClock';
-import { RecordingPlayback } from '../components/RecordingPlayback';
 import { meetingRecorder, useMeetingRecorder, waveformWindowMillis, type MeterReading } from '../services/meetingRecorder';
 import type { RootStackParamList } from '../types/navigation';
 import { formatRecordingTime } from '../utils/recordingTime';
@@ -70,8 +69,6 @@ type Props = NativeStackScreenProps<RootStackParamList, 'RecordMeeting'>;
 export function RecordMeetingScreen({ navigation, route }: Props) {
     const { t } = useTranslation();
     const { bottom } = useSafeAreaInsets();
-    const { height } = useWindowDimensions();
-    const isFocused = useIsFocused();
     const attempted = useRef(false);
     const { phase, durationMillis, notice, notificationDenied, waveform, lastSaved } = useMeetingRecorder();
     const previousRecordingId = useRef(lastSaved?.id);
@@ -89,12 +86,15 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
         }
     }, [route.params?.autoStart, start]));
 
+    useFocusEffect(useCallback(() => {
+        if (savedRecording) navigation.replace('Recordings');
+    }, [savedRecording, navigation]));
+
     const capturing = phase === 'recording' || phase === 'paused';
     const status = phase === 'idle' && savedRecording ? 'saved' : phase;
     const awaitingStart = phase === 'idle' && !savedRecording;
     const showSettings = notice === 'microphoneDenied' && showNotice;
     const showRetry = phase === 'saveFailed';
-    const waveformHeight = Math.min(270, Math.max(158, height * 0.30));
 
     return (
         <ScrollView
@@ -107,19 +107,13 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
             />
 
             {(awaitingStart || capturing || phase === 'starting' || phase === 'saving') && (
-                <View style={{ height: waveformHeight }}>
+                <View style={styles.waveformArea}>
                     <LiveWaveform duration={awaitingStart ? 0 : durationMillis} readings={capturing ? waveform : []} />
                 </View>
             )}
             {notice && showNotice && <Text accessibilityRole="alert" style={styles.notice}>{t(`recordings.${notice}`)}</Text>}
             {capturing && notificationDenied && (
                 <Text style={styles.notice}>{t('recordings.notificationDenied')}</Text>
-            )}
-            {phase === 'idle' && savedRecording && (
-                <View style={styles.saved}>
-                    <Text style={styles.savedTitle}>{savedRecording.title}</Text>
-                    <RecordingPlayback key={savedRecording.id} uri={savedRecording.uri} enabled={isFocused} />
-                </View>
             )}
 
             {(capturing || awaitingStart || showSettings || showRetry) && (
@@ -172,6 +166,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
 const styles = StyleSheet.create({
     screen: { flex: 1, backgroundColor: theme.colors.background },
     content: { flexGrow: 1 },
+    waveformArea: { flex: 1, minHeight: 158, marginBottom: 16 },
     waveform: { flex: 1, overflow: 'hidden' },
     plot: { flex: 1, overflow: 'hidden' },
     baseline: { position: 'absolute', top: '50%', height: StyleSheet.hairlineWidth, width: '100%', backgroundColor: theme.colors.border },
@@ -184,8 +179,6 @@ const styles = StyleSheet.create({
     tick: { color: theme.colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'], textAlign: 'center' },
     tickBottom: { paddingTop: 4 },
     notice: { marginHorizontal: 20, marginTop: 12, color: theme.colors.textSecondary, textAlign: 'center' },
-    saved: { backgroundColor: theme.colors.surface, borderRadius: 16, padding: 16, gap: 12, margin: 16 },
-    savedTitle: { fontSize: 17, fontWeight: '600', color: theme.colors.text },
     controls: {
         marginTop: 'auto', marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingTop: 16,
         gap: 12, borderRadius: theme.radius.lg, backgroundColor: theme.colors.surface,

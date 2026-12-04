@@ -219,8 +219,8 @@ export const FlashScreen = () => {
             {Platform.OS === 'android' && (
                 <FabButton
                     icon="mic"
-                    color={theme.colors.text}
-                    backgroundColor={theme.colors.surface}
+                    color={theme.colors.white}
+                    backgroundColor={theme.colors.dangerStrong}
                     bottomOffset={68}
                     accessibilityLabel={t('recordings.start')}
                     onPress={() => navigation.navigate('RecordMeeting', { autoStart: true })}
