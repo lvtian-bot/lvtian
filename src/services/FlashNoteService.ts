@@ -54,8 +54,6 @@ interface FlashDraftPayload {
     m: number;
 }
 
-const FLASH_DRAFT_HASH_REGEX = /^[0-9a-f]{16}$/;
-
 const parseFlashDraftContent = (raw: string | null): string | null => {
     if (raw === null) return null;
     try {
@@ -505,10 +503,6 @@ class FlashNoteService {
         return syncService.resolveConflict(filePath, strategy);
     }
 
-    private getScopedDraftPrefix(normalizedFile: string, flashNoteId: string): string {
-        return `editor_draft_flash_note_${stableHash(normalizedFile)}_${stableHash(flashNoteId)}_`;
-    }
-
     /** 根据闪念来源文件、时间戳与正文生成隔离的草稿存储键 */
     getDraftKey({
         flashNoteId,
@@ -523,10 +517,10 @@ class FlashNoteService {
             return 'editor_draft_flash_new';
         }
         const normalizedFile = normalizePath(noteFilePath ?? '');
-        return `${this.getScopedDraftPrefix(normalizedFile, flashNoteId)}${stableHash(normalizeNoteBody(initialContent))}`;
+        return `editor_draft_flash_note_${stableHash(normalizedFile)}_${stableHash(flashNoteId)}_${stableHash(normalizeNoteBody(initialContent))}`;
     }
 
-    /** 查找当前闪念可恢复的草稿，包含同文件孤立草稿与历史旧版草稿 */
+    /** 查找当前闪念可恢复的草稿，按来源文件、时间戳与原文精确匹配并兼容历史旧版草稿 */
     async findRecoverableDraft({
         flashNoteId,
         noteFilePath,
@@ -560,49 +554,6 @@ class FlashNoteService {
                 };
             }
             return null;
-        }
-
-        const normalizedFile = normalizePath(noteFilePath ?? '');
-        if (flashNoteId && normalizedFile) {
-            const scopedPrefix = this.getScopedDraftPrefix(normalizedFile, flashNoteId);
-            const allKeys = await AsyncStorage.getAllKeys();
-            const candidateKeys = allKeys
-                .filter(k =>
-                    k.startsWith(scopedPrefix)
-                    && k !== targetKey
-                    && FLASH_DRAFT_HASH_REGEX.test(k.slice(scopedPrefix.length))
-                )
-                .sort();
-            if (candidateKeys.length > 0) {
-                try {
-                    if (await fsService.exists(normalizedFile)) {
-                        const diskContent = await fsService.readFile(normalizedFile);
-                        const activeHashes = new Set(
-                            this.parseNotes(diskContent, normalizedFile)
-                                .filter(note => note.id === flashNoteId)
-                                .map(note => stableHash(normalizeNoteBody(note.content)))
-                        );
-                        if (activeHashes.size > 0) {
-                            for (const candidateKey of candidateKeys) {
-                                if (activeHashes.has(candidateKey.slice(scopedPrefix.length))) {
-                                    continue;
-                                }
-                                const orphanDraft = parseFlashDraftContent(await AsyncStorage.getItem(candidateKey));
-                                if (orphanDraft !== null) {
-                                    return {
-                                        content: orphanDraft,
-                                        sourceKey: candidateKey,
-                                        targetKey,
-                                        shouldMigrate: true,
-                                    };
-                                }
-                            }
-                        }
-                    }
-                } catch {
-                    // 磁盘读取异常时忽略孤立草稿扫描，继续检查其他历史草稿键
-                }
-            }
         }
 
         if (flashNoteId) {
