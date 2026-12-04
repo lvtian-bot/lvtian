@@ -1,4 +1,4 @@
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useLayoutEffect, useRef } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -91,6 +91,23 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
     }, [savedRecording, navigation]));
 
     const capturing = phase === 'recording' || phase === 'paused';
+    const canOpenList = phase === 'idle' || phase === 'saveFailed';
+
+    useLayoutEffect(() => {
+        navigation.setOptions({
+            headerRight: canOpenList ? () => (
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('recordings.openList')}
+                    onPress={() => navigation.navigate('Recordings')}
+                    hitSlop={8}
+                    style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
+                >
+                    <Icon name="list" size={24} color={theme.colors.text} />
+                </Pressable>
+            ) : undefined,
+        });
+    }, [navigation, canOpenList, t]);
     const status = phase === 'idle' && savedRecording ? 'saved' : phase;
     const awaitingStart = phase === 'idle' && !savedRecording;
     const showSettings = notice === 'microphoneDenied' && showNotice;
@@ -196,6 +213,7 @@ const styles = StyleSheet.create({
         backgroundColor: theme.colors.inputBg,
     },
     pressed: { opacity: 0.72 },
+    headerButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
     button: {
         minHeight: 58, padding: 12, flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
         flexGrow: 1, gap: 7, borderRadius: 16, backgroundColor: theme.colors.surface,
