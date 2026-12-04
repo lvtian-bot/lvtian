@@ -8,7 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { zstdDecompressSync } from 'node:zlib';
 import yaml from 'yaml';
 import { AcpEngineManager } from '../dist/acpEngineManager.js';
-import { setDshModelSelection } from '../dist/dshConfigManager.js';
+import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
 import { LvtianServer } from '../dist/server.js';
@@ -42,7 +42,7 @@ async function until(read, accept, timeoutMs = 15000) {
   assert.fail('timed out waiting for native execution');
 }
 
-test('saved main model controls existing native deliveries across switch and restart', { timeout: 110000 }, async () => {
+test('scheduled turns use current main model and permissions across switch and restart', { timeout: 110000 }, async () => {
   const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-native-model-'));
   const workspace = path.join(root, 'workspace');
   const dataDir = path.join(root, 'data');
@@ -86,6 +86,7 @@ test('saved main model controls existing native deliveries across switch and res
     }
   });
   let server;
+  let nativeRuntime;
   try {
     await new Promise(resolve => models.listen(0, '127.0.0.1', resolve));
     const baseURL = `http://127.0.0.1:${models.address().port}`;
@@ -102,6 +103,7 @@ test('saved main model controls existing native deliveries across switch and res
       { id: 'session-title-llm', disabled: true },
     ]));
     setDshModelSelection(flash, dshProfileDir);
+    setDshPermissionMode('workspace-write', dshProfileDir);
 
     async function start() {
       const sessions = new SessionManager(dataDir);
@@ -115,6 +117,7 @@ test('saved main model controls existing native deliveries across switch and res
         mainModelSource: { profilePatch: mainProfilePatch, dshHome },
         modelEnvironment: { HOME: root, DSH_TELEMETRY_DISABLED: '1' },
       });
+      nativeRuntime = runtime;
       server = new LvtianServer({ host: '127.0.0.1', port: 0, token: bearer, workspace, dataDir, dshProfileDir, assistantName: 'Test' },
         sessions, memory, engine, undefined, undefined, runtime);
       await server.start();
@@ -142,6 +145,7 @@ test('saved main model controls existing native deliveries across switch and res
     await until(() => heldFlash, Boolean);
     const second = await create('same-host-after-switch', 3000);
     assert.equal((await request('/api/model', codex)).changed, true);
+    assert.equal(setDshPermissionMode('danger-full-access', dshProfileDir), true);
     assert.equal((await request('/api/model')).model, codex.model);
     assert.equal(heldFlash.destroyed, false);
     flashReply(heldFlash);
@@ -152,6 +156,13 @@ test('saved main model controls existing native deliveries across switch and res
     const afterSwitch = await readResult(second);
     assert.equal(afterSwitch.endReason, 'completed');
     assert.deepEqual(afterSwitch.assistantText, ['codex task result']);
+    const page = await (await nativeRuntime.getClient()).page({
+      address: { kind: 'session', sessionId: afterSwitch.delivery.targetSessionId },
+      maxMessages: 64, turnWindow: { minTurns: 1, minMessages: 1 },
+    });
+    const events = page.records.map(record => record.event);
+    assert.ok(events.some(event => event.type === 'sandbox/mode' && event.data.mode === 'danger-full-access'));
+    assert.ok(events.some(event => event.type === 'approval/policy' && event.data.policy === 'never'));
 
     const { tasks } = await request('/api/tasks');
     const expected = tasks.find(task => task.id === existing);

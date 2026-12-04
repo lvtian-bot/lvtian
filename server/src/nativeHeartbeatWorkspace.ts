@@ -1,4 +1,4 @@
-import { workspaceRecord, type WorkspaceToolProduct } from './googleWorkspaceToolPolicy.js';
+import { workspaceRecord } from './googleWorkspaceToolPolicy.js';
 import type { GoogleWorkspaceTools, WorkspaceToolCall } from './googleWorkspaceTools.js';
 
 export const HEARTBEAT_WORKSPACE_ACTIONS = {
@@ -11,12 +11,6 @@ export function isHeartbeatWorkspaceProduct(product: string): product is Heartbe
     return Object.hasOwn(HEARTBEAT_WORKSPACE_ACTIONS, product);
 }
 
-export const HEARTBEAT_WORKSPACE_READS = {
-    gmail: [HEARTBEAT_WORKSPACE_ACTIONS.gmail, 'get_thread'],
-    calendar: [HEARTBEAT_WORKSPACE_ACTIONS.calendar],
-    tasks: [HEARTBEAT_WORKSPACE_ACTIONS.tasks],
-} as const satisfies Partial<Record<WorkspaceToolProduct, readonly string[]>>;
-
 const PAGE_SIZE = 50;
 const GMAIL_PAGE_SIZE = 10;
 const MAX_GMAIL_THREAD_LOOKUPS = 6;
@@ -28,14 +22,8 @@ const invalidResult = JSON.stringify({ error: 'workspace_heartbeat_invalid_resul
 export const heartbeatWorkspaceDenied = JSON.stringify({ error: 'workspace_heartbeat_not_allowed' });
 const upstreamErrors = new Set([
     'workspace_not_authorized', 'workspace_unavailable', 'workspace_operation_refused',
-    'workspace_action_declined', 'workspace_google_approval_unavailable', 'workspace_result_too_large',
+    'workspace_action_declined', 'workspace_google_approval_required', 'workspace_google_approval_unavailable', 'workspace_result_too_large',
 ]);
-
-interface Root { id: string; parentSession?: string; origin?: string }
-
-export function isHeartbeatWorkspaceRoot(session: Root | undefined, rootSessionId: string): boolean {
-    return session?.id === rootSessionId && session.parentSession === undefined && session.origin === undefined;
-}
 
 /** The model cannot supply filters, arbitrary IDs, ranges, or Google page tokens. */
 export function isHeartbeatWorkspaceCall(call: WorkspaceToolCall): call is WorkspaceToolCall & { product: HeartbeatWorkspaceProduct } {
@@ -108,7 +96,7 @@ export async function readHeartbeatWorkspace(
     let gmailLookups = 0;
     const read = async (name: string, args: Record<string, unknown>) => {
         signal.throwIfAborted();
-        const result = decodeResult(await tools.call({ product, name, arguments: args }, async () => false, signal));
+        const result = decodeResult(await tools.call({ product, name, arguments: args }, undefined, signal));
         signal.throwIfAborted();
         return result;
     };

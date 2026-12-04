@@ -44,8 +44,8 @@ function fixture(handlers = {}) {
     return {
         calls,
         cancel: () => controller.abort(),
-        callFor: (caller, product, name, args = {}) => tools.callFor(caller,
-            { product, name, arguments: args }, new AbortController().signal).then(JSON.parse),
+        scheduled: (product, name, args = {}) => tools.call(
+            { product, name, arguments: args }, undefined, new AbortController().signal).then(JSON.parse),
         call: (product, name, args, approve = async () => true) => tools.call(
             { product, name, arguments: args }, approve, new AbortController().signal,
         ).then(JSON.parse),
@@ -63,23 +63,18 @@ function assertLastCall(f, endpoint, name, args) {
     assert.deepEqual(params.arguments, args);
 }
 
-test('verified native callers can describe and use exactly their granted read actions, never writes', async () => {
+test('scheduled and interactive calls have the same read and write tools', async () => {
     const f = fixture({ 'tools/list': () => described(['get_file_metadata', 'search_files', 'trash_file']), 'tools/call': () => completed });
-    const caller = { kind: 'read-only', operations: { drive: ['get_file_metadata', 'trash_file'] } };
-    assert.deepEqual(await f.callFor(caller, 'drive', 'trash_file'), { error: 'workspace_caller_not_allowed' });
-    assert.deepEqual(await f.callFor(caller, 'drive', 'search_files'), { error: 'workspace_caller_not_allowed' });
-    assert.deepEqual(await f.callFor(caller, 'calendar', 'describe'), { error: 'workspace_caller_not_allowed' });
-    assert.equal(f.calls.length, 0);
-    assert.deepEqual((await f.callFor(caller, 'drive', 'describe')).data.tools.map(tool => tool.name), ['get_file_metadata']);
-    assert.ok((await f.callFor(caller, 'drive', 'get_file_metadata', { fileId: 'fixture' })).data);
-    assertLastCall(f, 'drivemcp', 'get_file_metadata', { fileId: 'fixture' });
+    assert.deepEqual(await f.scheduled('drive', 'describe'), await f.call('drive', 'describe', {}));
+    assert.deepEqual(await f.scheduled('drive', 'delete_file'), { error: 'workspace_tool_unavailable' });
+    assert.deepEqual((await f.scheduled('drive', 'trash_file', { fileId: 'fixture' })).data, completed.content);
+    assertLastCall(f, 'drivemcp', 'trash_file', { fileId: 'fixture' });
 });
 
-test('a native read grant cannot auto-approve a Google prompt', async () => {
+test('a scheduled write reports a mandatory Google approval without accepting it', async () => {
     const f = fixture({ 'tools/call': params => params.requestState ? completed : challenge });
-    const result = await f.callFor({ kind: 'read-only', operations: { drive: ['get_file_metadata'] } },
-        'drive', 'get_file_metadata', { fileId: 'fixture' });
-    assert.equal(result.error, 'workspace_action_declined');
+    const result = await f.scheduled('drive', 'trash_file', { fileId: 'fixture' });
+    assert.equal(result.error, 'workspace_google_approval_required');
     assert.equal(f.calls.at(-1).params.inputResponses.approval_choice.action, 'cancel');
 });
 

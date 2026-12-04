@@ -46,27 +46,21 @@ test('create persists root before native creation and confirms native facts; con
   assert.equal((await f.service.listOwnedTasks()).length, 1);
   assert.equal((await new NativeTaskService(f.options).create(input)).status, 'ready'); assert.equal(f.calls.prompt, 1);
 });
-test('heartbeat parent verification requires owned unique rule and current native delivery, not a replayed IPC claim', async t => {
+test('Workspace verification uses the current native delivery without an operation registration', async t => {
   const messageId = 'fixture-delivery';
+  const sessionId = 'native-only-session';
   let record = [];
-  const f = await fixture(t, { page: async () => ({ records: record, hasMore: false }) });
-  const owned = await f.service.create(input);
-  const sessionId = owned.sessionId;
-  const row = { ...f.task, lastDelivery: { messageId, targetSessionId: sessionId } };
+  const f = await fixture(t, { page: async ({ address }) => ({
+    records: address.sessionId === sessionId ? record : [], hasMore: false,
+  }) });
   const verify = (session = sessionId, message = messageId) => f.service.verifiesWorkspaceDelivery(f.client, session, message);
   const start = event('turn/start', 1, { turn: 1 });
   const scheduled = event('user/message', 2, { id: messageId, source: { kind: 'schedule' } });
   const end = event('turn/end', 3, { turn: 1 });
   record = [start, scheduled];
-  f.setTasks([row]);
   assert.equal(await verify(), true);
   assert.equal(await verify('foreign-session'), false);
   assert.equal(await verify(sessionId, 'foreign-delivery'), false);
-  for (const rows of [[], [{ ...row, id: 'foreign-task' }], [{ ...row, status: 'paused' }], [row, { ...row, id: 'second-task' }]]) {
-    f.setTasks(rows);
-    assert.equal(await verify(), false);
-  }
-  f.setTasks([row]);
   for (const records of [
     [], [scheduled], [start, scheduled, end], [start, scheduled, end, event('turn/start', 4, { turn: 2 })],
     [start, event('user/message', 2, { id: messageId, source: { kind: 'user' }, content: '[LVTIAN_REPORT_ON_CHANGE]' })],

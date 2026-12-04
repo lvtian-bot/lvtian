@@ -13,19 +13,19 @@ App 在「我 → 连接器」分别管理 Gmail、Google 日历、Google Drive 
 
 授权范围随已开放能力调整。Gmail 的现有范围覆盖邮件整理和草稿，日历和 Tasks 的范围覆盖各自的写操作。Drive 如果只提供读取和新建，可改用 `drive.readonly` 和 `drive.file`。当前仍开放将任意已有文件移入回收站，因此使用 `drive`。 [Google Drive 授权范围](https://developers.google.com/workspace/drive/api/guides/api-specific-auth#drive-api-scopes)
 
-说明：主聊天工具统一提供 `describe` 动作（转发至 MCP `tools/list`，按白名单过滤后返回 schema）；底层参数限制最大 `12_000` 字节，单次 MCP HTTP 响应上限 `2 MiB`，回传给模型的序列化结果上限 `192 KiB`。
+主聊天与定时任务的工具均提供 `describe`，通过 MCP `tools/list` 返回已开放动作的参数说明。单次调用参数上限为 `12_000` 字节，MCP HTTP 响应上限为 `2 MiB`，回传给模型的序列化结果上限为 `192 KiB`。
 
 ## 二、模块入口与调用链路
 
 - **App 端**：[ConnectorsScreen.tsx](../../src/screens/ConnectorsScreen.tsx) → [GoogleWorkspaceConnectorSection.tsx](../../src/components/connectors/GoogleWorkspaceConnectorSection.tsx) → [GoogleConnectorService.ts](../../src/services/GoogleConnectorService.ts)。
 - **服务端 HTTP 与 OAuth**：[googleWorkspaceHttp.ts](../../server/src/googleWorkspaceHttp.ts)、[googleOAuthCallback.ts](../../server/src/googleOAuthCallback.ts)、[googleWorkspaceConnector.ts](../../server/src/googleWorkspaceConnector.ts)、[googleWorkspaceGrantStore.ts](../../server/src/googleWorkspaceGrantStore.ts)、[googleWorkspaceOAuth.ts](../../server/src/googleWorkspaceOAuth.ts)。
-- **统一服务与分入口授权**：[googleWorkspaceConnector.ts](../../server/src/googleWorkspaceConnector.ts) 持有 OAuth 授权。[googleWorkspaceTools.ts](../../server/src/googleWorkspaceTools.ts) 按父服务确认的调用者裁剪动作并调用官方 MCP。主聊天仅接受用户根会话发起的调用。后台会话以真实 Schedule 投递、已登记根会话与服务端授权进入，按登记范围开放四项服务的只读操作。子代理、其他会话及普通脚本不能借用会话 IPC。
-- **主聊天工具桥**：[acpEngineManager.ts](../../server/src/acpEngineManager.ts) 通过 [googleWorkspaceToolOverlay.ts](../../server/src/googleWorkspaceToolOverlay.ts) 挂载 [googleWorkspaceToolPlugin.ts](../../server/src/googleWorkspaceToolPlugin.ts)，私有进程通道见 [googleWorkspaceToolIpc.ts](../../server/src/googleWorkspaceToolIpc.ts)。`describe` 从 Google 当前工具说明中返回应用层允许的动作，后台还会再按会话授权过滤。
+- **统一服务**。主聊天与原生定时任务共用 OAuth 授权和四项服务的工具范围。账号连接和凭据刷新由同一个服务处理，工具服务统一调用官方 MCP。 [账号连接服务](../../server/src/googleWorkspaceConnector.ts) · [工具服务](../../server/src/googleWorkspaceTools.ts)
+- **共用工具定义**。主聊天与原生任务宿主加载同一个 DSH 工具插件，通过私有进程通道调用父服务。父服务验证主聊天来自用户根会话，定时任务来自当前运行的原生 Schedule 投递。 [工具插件](../../server/src/googleWorkspaceToolPlugin.ts) · [私有进程通道](../../server/src/googleWorkspaceToolIpc.ts)
 - **专用 Skill**：[lvtian-google-workspace](../../server/skills/lvtian-google-workspace/SKILL.md) 随服务端交付，使用 DSH 原生文件系统技能提供器注册。发现 Skill 不会授予工具权限；模型按任务加载正文，邮件分析仍归 `email-process`。
 
 ### 指定原生心跳的只读工具
 
-仅从已配置、已登记的原生心跳根会话调用。独立的 `nativeHeartbeatWorkspacePlugin.ts` 通过原生宿主私有 IPC 使用父进程的同一个 `GoogleWorkspaceTools` / 既有授权；不会把连接目录、OAuth 凭据、HTTP Bearer 或主聊天审批权限传给原生宿主或模型。主聊天工具与原有授权/审批行为不变。配置与会话校验见 [自动任务架构](../自动任务/自动任务架构与接口.md#指定心跳的-google-workspace-只读检查)。
+已配置的心跳任务无参数调用下列三个查询动作时，父服务按固定规则整理结果。该会话也可以调用通用连接器的其它动作。 [自动任务架构](../自动任务/自动任务架构与接口.md#指定心跳的-google-workspace-只读检查)
 
 | 只读动作 | 服务端固定范围及回传 |
 |---|---|
@@ -33,7 +33,7 @@ App 在「我 → 连接器」分别管理 Gmail、Google 日历、Google Drive 
 | 日历 `list_events` | 只查主日历，固定从检查开始起的 24 小时（UTC）；仅回传标题及起止时间，不回传描述、参会人、会议链接或附件。 |
 | 待办 `list_tasks` | 所有列表的未完成、未删除事项；仅回传标题、安排日期与截止日期，不回传备注或附件。 |
 
-Google 游标由父进程保管，心跳不能传入或复用。每次最多读取 12 页、45 秒；Gmail 每页最多 10 个会话。若搜索返回的邮件子集不足，父进程在同一限时内最多补查 6 个由此次未读搜索返回的会话，固定 `get_thread` 的 `messageFormat: MINIMAL` 并校验返回的会话 ID 与邮件数量；心跳模型不能直接调用 `get_thread`。子集无法补齐、游标重复、达到分页上限或 Google 明确提示省略时，返回 `complete:false`，不能作为完整计数或无事项依据。授权失败、超时及无法识别的结果不伪装为零。Gmail 计数只覆盖 Google 搜索可访问的数据。
+在固定心跳查询中，Google 游标由父进程保管。每次最多读取 12 页、45 秒，Gmail 每页最多 10 个会话。若搜索返回的邮件子集不足，父进程在同一限时内最多补查 6 个由此次搜索返回的会话，固定 `get_thread` 的 `messageFormat: MINIMAL` 并校验返回的会话 ID 与邮件数量。邮件子集无法补齐、游标重复、达到分页上限或 Google 明确提示省略时，返回 `complete:false`。Gmail 计数只覆盖 Google 搜索可访问的数据。
 
 ## 三、OAuth 授权与 HTTP 接口
 
@@ -63,7 +63,7 @@ Google 游标由父进程保管，心跳不能传入或复用。每次最多读�
 ## 四、审批、取消与错误处理
 
 - **执行原则**。先确定对用户开放的操作，再申请所需的 OAuth 范围。用户已连接对应服务，且明确交办的动作在当前会话的工具范围内时，直接发起调用。本地执行权限沿用 DSH，四个连接器共用这套调用规则。
-- **Google 请求确认**。Google 通过 `elicitation/create` 下发确认表单时，复用主聊天审批卡。直接同意对应 `ALLOW_ONCE`。Google 返回带显示名称的长期选项时，按此次表单显示，服务端校验选择属于同一审批，再由 MCP 客户端按原调用回传。长期授权由 Google 保存，拒绝时结束该次操作。旧 App 仍可按次同意或拒绝。无交互的后台会话遇到 Google 确认时结束该次操作。
+- **Google 请求确认**。Google 通过 `elicitation/create` 下发确认表单时，主聊天复用已有审批卡。直接同意对应 `ALLOW_ONCE`。Google 返回带显示名称的长期选项时，按此次表单显示，服务端校验选择属于同一审批，再由 MCP 客户端按原调用回传。长期授权由 Google 保存，拒绝时结束该次操作。旧 App 仍可按次同意或拒绝。定时任务遇到 Google 本人确认要求时结束该次操作，返回 `workspace_google_approval_required` 供任务结果报告。
 - **超时与取消**。单次工具调用的审批窗口上限为 6 分钟，同时受主聊天审批超时约束。审批超时时停止当前轮次并清除待审批卡。连接器断开对应服务或主聊天停止本轮时，通过 `AbortController` 与 IPC `workspace_cancel` 取消在途请求。
 - **已知实现边界与技术约束**：
   - [googleWorkspaceTools.ts](../../server/src/googleWorkspaceTools.ts) 创建 MCP `Client` 时统一使用 `versionNegotiation: { mode: 'auto', probe: { timeoutMs: REQUEST_TIMEOUT_MS } }` 并把请求超时与取消信号传入 `client.connect`：不得使用 `{ pin: '2026-07-28' }`（Google 当前 MCP 端点不支持 `2026-07-28`，会触发 `-32601` 导致全部工具返回 `workspace_unavailable`），也不得将 `pin` 设为 2025 版本（`@modelcontextprotocol/client` 校验禁止）。

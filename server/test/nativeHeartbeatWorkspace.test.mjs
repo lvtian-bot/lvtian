@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { readHeartbeatWorkspace, isHeartbeatWorkspaceRoot } from '../dist/nativeHeartbeatWorkspace.js';
+import { readHeartbeatWorkspace } from '../dist/nativeHeartbeatWorkspace.js';
 import { GoogleWorkspaceTools } from '../dist/googleWorkspaceTools.js';
 
 function fixture(product, name, pages) {
@@ -28,11 +28,7 @@ function fixture(product, name, pages) {
 const structured = data => ({ structuredContent: data, content: [] });
 const text = data => ({ content: [{ type: 'text', text: JSON.stringify(data) }] });
 
-test('heartbeat permits only the exact root and fixed read action/arguments', async () => {
-    assert.equal(isHeartbeatWorkspaceRoot({ id: 'root' }, 'root'), true);
-    for (const session of [undefined, { id: 'other' }, { id: 'root', origin: 'subagent' }, { id: 'root', parentSession: 'parent' }]) {
-        assert.equal(isHeartbeatWorkspaceRoot(session, 'root'), false);
-    }
+test('the heartbeat summary accepts only its fixed read action and arguments', async () => {
     const f = fixture('gmail', 'search_threads', []);
     for (const [name, args] of [
         ['describe', {}], ['get_thread', {}], ['trash_message', {}], ['get_message', {}],
