@@ -24,6 +24,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
     const [recordings, setRecordings] = useState<LocalRecording[]>([]);
     const [listError, setListError] = useState(false);
     const [durations, setDurations] = useState<Record<string, number>>({});
+    const durationsRef = useRef<Record<string, number>>({});
     const request = useRef(0);
     const reload = useCallback(async () => {
         const current = ++request.current;
@@ -48,19 +49,21 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
     }, [lastSaved, isFocused, reload]);
 
     useEffect(() => {
-        let cancelled = false;
+        const controller = new AbortController();
         (async () => {
             // One at a time keeps the list responsive; results are cached for next time.
             for (const recording of recordings) {
-                if (cancelled) return;
-                if (durations[recording.id]) continue;
-                const duration = await getRecordingDuration(recording).catch(() => undefined);
-                if (cancelled) return;
-                if (duration) setDurations(current => ({ ...current, [recording.id]: duration }));
+                if (controller.signal.aborted) return;
+                if (durationsRef.current[recording.id]) continue;
+                const duration = await getRecordingDuration(recording, controller.signal).catch(() => undefined);
+                if (controller.signal.aborted) return;
+                if (duration) {
+                    durationsRef.current[recording.id] = duration;
+                    setDurations(current => (current[recording.id] === duration ? current : { ...current, [recording.id]: duration }));
+                }
             }
         })();
-        return () => { cancelled = true; };
-        // eslint-disable-next-line react-hooks/exhaustive-deps
+        return () => controller.abort();
     }, [recordings]);
 
     const resolvedLanguage = i18n.resolvedLanguage ?? i18n.language;

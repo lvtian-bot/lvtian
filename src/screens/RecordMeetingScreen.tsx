@@ -86,9 +86,11 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
         }
     }, [route.params?.autoStart, start]));
 
+    const interruptedWithAudio = Boolean(savedRecording && notice === 'interrupted');
+
     useFocusEffect(useCallback(() => {
-        if (savedRecording) navigation.replace('Recordings');
-    }, [savedRecording, navigation]));
+        if (savedRecording && !interruptedWithAudio) navigation.replace('Recordings');
+    }, [savedRecording, interruptedWithAudio, navigation]));
 
     const capturing = phase === 'recording' || phase === 'paused';
     const canOpenList = phase === 'idle' || phase === 'saveFailed';
@@ -108,8 +110,8 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
             ) : undefined,
         });
     }, [navigation, canOpenList, t]);
-    const status = phase === 'idle' && savedRecording ? 'saved' : phase;
-    const awaitingStart = phase === 'idle' && !savedRecording;
+    const status = phase === 'idle' && savedRecording && !interruptedWithAudio ? 'saved' : phase;
+    const awaitingStart = phase === 'idle' && (!savedRecording || interruptedWithAudio);
     const showSettings = notice === 'microphoneDenied' && showNotice;
     const showRetry = phase === 'saveFailed';
 
@@ -119,7 +121,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
             contentContainerStyle={styles.content}
         >
             <RecordingClock
-                milliseconds={phase === 'idle' && savedRecording ? undefined : awaitingStart ? 0 : durationMillis}
+                milliseconds={phase === 'idle' && savedRecording && !interruptedWithAudio ? undefined : awaitingStart ? 0 : durationMillis}
                 status={t(`recordings.${status}`)}
             />
 
@@ -198,7 +200,7 @@ const styles = StyleSheet.create({
     notice: { marginHorizontal: 20, marginTop: 12, color: theme.colors.textSecondary, textAlign: 'center' },
     controls: {
         marginTop: 'auto', marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingTop: 16,
-        gap: 12, borderRadius: theme.radius.lg, backgroundColor: theme.colors.surface,
+        gap: 12,
     },
     transport: { flexDirection: 'row', alignItems: 'center', gap: 10 },
     sideControl: { flex: 1, alignItems: 'center' },
@@ -210,7 +212,7 @@ const styles = StyleSheet.create({
     recordDot: { width: 52, height: 52, borderRadius: 26, backgroundColor: theme.colors.dangerStrong },
     pause: {
         width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center',
-        backgroundColor: theme.colors.inputBg,
+        backgroundColor: theme.colors.surface,
     },
     pressed: { opacity: 0.72 },
     headerButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },

@@ -3,7 +3,8 @@ import Renderer, { act } from 'react-test-renderer';
 import { Alert, AppState, PermissionsAndroid, Platform, Text, TextInput } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import { AudioModule, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, type AudioPlayer, type AudioStatus } from 'expo-audio';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AudioModule, createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, type AudioPlayer, type AudioStatus } from 'expo-audio';
 import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
 import * as Network from 'expo-network';
@@ -27,6 +28,7 @@ import type { RootStackParamList } from '../src/types/navigation';
 jest.mock('expo-audio', () => ({
     AudioModule: { AudioRecorder: jest.fn() },
     RecordingPresets: { HIGH_QUALITY: { extension: '.m4a' } },
+    createAudioPlayer: jest.fn(),
     requestRecordingPermissionsAsync: jest.fn(),
     setAudioModeAsync: jest.fn(),
     useAudioPlayer: jest.fn(),
@@ -59,30 +61,34 @@ function davRequest(url: string, method: string, headers: Record<string, string>
 const testDav = process.env.LVTIAN_TEST_WEBDAV_URL;
 const testM4a = process.env.LVTIAN_TEST_M4A;
 
+function createMockAudioPlayer(): AudioPlayer {
+    let status = { isLoaded: false, duration: 0, currentTime: 0, playing: false, error: null } as AudioStatus;
+    const listeners = new Set<(update: AudioStatus) => void>();
+    const publish = (update: Partial<AudioStatus>) => {
+        status = { ...status, ...update };
+        listeners.forEach(listener => listener(status));
+    };
+    return {
+        get currentStatus() { return status; },
+        get playing() { return status.playing; },
+        addListener: jest.fn((_event, listener: (update: AudioStatus) => void) => {
+            listeners.add(listener);
+            return { remove: () => listeners.delete(listener) };
+        }),
+        // Model a local file that becomes ready during replace, before it returns.
+        replace: jest.fn(() => publish({ isLoaded: true, duration: 2 })),
+        play: jest.fn(() => publish({ playing: true })),
+        pause: jest.fn(() => publish({ playing: false })),
+        seekTo: jest.fn(async (currentTime: number) => publish({ currentTime })),
+        setPlaybackRate: jest.fn(),
+        release: jest.fn(),
+        publish,
+    } as unknown as AudioPlayer;
+}
+
 function useMockAudioPlayer(): AudioPlayer {
-    const [player] = React.useState(() => {
-        let status = { isLoaded: false, duration: 0, currentTime: 0, playing: false, error: null } as AudioStatus;
-        const listeners = new Set<(update: AudioStatus) => void>();
-        const publish = (update: Partial<AudioStatus>) => {
-            status = { ...status, ...update };
-            listeners.forEach(listener => listener(status));
-        };
-        return {
-            get currentStatus() { return status; },
-            get playing() { return status.playing; },
-            addListener: jest.fn((_event, listener: (update: AudioStatus) => void) => {
-                listeners.add(listener);
-                return { remove: () => listeners.delete(listener) };
-            }),
-            // Model a local file that becomes ready during replace, before it returns.
-            replace: jest.fn(() => publish({ isLoaded: true, duration: 2 })),
-            play: jest.fn(() => publish({ playing: true })),
-            pause: jest.fn(() => publish({ playing: false })),
-            seekTo: jest.fn(async (currentTime: number) => publish({ currentTime })),
-            publish,
-        };
-    });
-    return player as unknown as AudioPlayer;
+    const [player] = React.useState(createMockAudioPlayer);
+    return player;
 }
 jest.mock('../src/hooks/useFlashNoteList', () => ({
     useFlashNoteList: () => ({ data: [], checkSync: jest.fn() }),
@@ -96,7 +102,8 @@ jest.mock('@react-navigation/native-stack', () => {
     function NativeStack(props: object) {
         const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
         const descriptor = descriptors[state.routes[state.index].key];
-        return ReactModule.createElement(NavigationContent, null, descriptor.render());
+        const headerRight = (descriptor.options as { headerRight?: () => React.ReactNode }).headerRight?.();
+        return ReactModule.createElement(NavigationContent, null, headerRight ?? null, descriptor.render());
     }
     return { createNativeStackNavigator: createNavigatorFactory(NativeStack) };
 });
@@ -186,6 +193,7 @@ describe('从闪念开录并从「我」管理录音', () => {
 
     beforeAll(async () => {
         await i18n.changeLanguage('zh');
+        jest.mocked(createAudioPlayer).mockImplementation(createMockAudioPlayer);
         jest.mocked(useAudioPlayer).mockImplementation(useMockAudioPlayer);
         jest.mocked(AudioModule.AudioRecorder).mockImplementation(() => nativeRecorder as unknown as InstanceType<typeof AudioModule.AudioRecorder>);
     });
@@ -193,6 +201,7 @@ describe('从闪念开录并从「我」管理录音', () => {
     beforeEach(async () => {
         jest.useFakeTimers();
         Platform.OS = 'android';
+        await AsyncStorage.clear();
         jest.spyOn(PermissionsAndroid, 'check').mockResolvedValue(true);
         mockPermission.mockReset();
         AppState.currentState = 'active';
@@ -231,6 +240,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         await press('开始录音');
         expect(navigation.getCurrentRoute()?.name).toBe('RecordMeeting');
         expect(texts()).toContain('正在录音');
+        expect(renderer.root.findAllByProps({ accessibilityLabel: '录音列表' })).toHaveLength(0);
         expect(setAudioModeAsync).toHaveBeenLastCalledWith({ allowsBackgroundRecording: true, playsInSilentMode: true });
 
         durationMillis = 2_100;
@@ -246,15 +256,15 @@ describe('从闪念开录并从「我」管理录音', () => {
 
         await press('暂停');
         expect(texts()).toContain('已暂停');
+        expect(renderer.root.findAllByProps({ accessibilityLabel: '录音列表' })).toHaveLength(0);
         await press('继续');
         expect(texts()).toContain('正在录音');
         await press('结束录音');
-        expect(texts()).toContain('录音已保存');
+        expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
         expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
-        expect(renderer.root.findAllByProps({ accessibilityLabel: '播放录音' }).length).toBeGreaterThan(0);
-        const player = jest.mocked(useAudioPlayer).mock.results.at(-1)?.value;
-        await press('播放录音');
-        expect(player?.play).toHaveBeenCalled();
+        expect(saved[0].title).toMatch(/^\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}$/);
+        expect(texts()).toContain(saved[0].title);
+        expect(texts()).toContain('00:02');
 
         await selectTab('Me');
         const settingsGroup = renderer.root.findAllByType(SettingsGroup).at(-1);
@@ -276,6 +286,14 @@ describe('从闪念开录并从「我」管理录音', () => {
         await press('播放录音');
         expect(detailPlayer.play).toHaveBeenCalledTimes(1);
         expect(texts()).toContain('正在播放');
+        await press('1x');
+        expect(detailPlayer.setPlaybackRate).toHaveBeenLastCalledWith(1.25);
+        await press('1.25x');
+        expect(detailPlayer.setPlaybackRate).toHaveBeenLastCalledWith(1.5);
+        await press('1.5x');
+        expect(detailPlayer.setPlaybackRate).toHaveBeenLastCalledWith(2);
+        await press('2x');
+        expect(detailPlayer.setPlaybackRate).toHaveBeenLastCalledWith(1);
         await act(async () => detailPlayer.publish({ isLoaded: true, currentTime: 1.2 }));
         expect(texts()).toContain('00:00:01');
         await press('暂停播放');
@@ -350,14 +368,15 @@ describe('从闪念开录并从「我」管理录音', () => {
 
         await press('开始录音');
         await press('结束录音');
+        expect(navigation.getCurrentRoute()?.name).toBe('RecordMeeting');
         expect(texts()).toContain('保存失败，原录音仍保存在本机。');
-        expect(texts()).not.toContain('录音已保存');
         expect(saved).toHaveLength(0);
         const original = save.mock.calls[0];
         expect(original[1]).toBe(recorderUri);
         await press('重试保存');
         expect(save.mock.calls).toEqual([original, original]);
-        expect(texts()).toContain('录音已保存');
+        expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
+        expect(texts()).toContain(saved[0].title);
         expect(saved).toHaveLength(1);
     });
 
@@ -374,7 +393,8 @@ describe('从闪念开录并从「我」管理录音', () => {
         await press('开始录音');
         await press('结束录音');
         expect(save).toHaveBeenCalledTimes(2);
-        expect(texts()).toContain('录音已保存');
+        expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
+        expect(texts()).toContain(saved[0].title);
     });
 
     it('重开录音页可恢复上次未完成的保存', async () => {
@@ -385,9 +405,11 @@ describe('从闪念开录并从「我」管理录音', () => {
         await press('开始录音');
         expect(mockPermission).not.toHaveBeenCalled();
         expect(useMeetingRecorder.getState().phase).toBe('saveFailed');
+        expect(renderer.root.findAllByProps({ accessibilityLabel: '录音列表' }).length).toBeGreaterThan(0);
         await press('重试保存');
         expect(fsService.saveRecording).toHaveBeenCalledWith(id, sourceUri, '待保存');
-        expect(texts()).toContain('录音已保存');
+        expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
+        expect(texts()).toContain('待保存');
     });
 
     it('长按麦克风只进入待机，放开或直接返回时不申请权限、不开始或保存', async () => {
@@ -399,6 +421,10 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('00:00:00');
         expect(texts()).toContain('00:02');
         expect(mockPermission).not.toHaveBeenCalled();
+        await press('录音列表');
+        expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
+        await act(async () => navigation.goBack());
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordMeeting', params: { autoStart: false } });
         await act(async () => navigation.goBack());
         expect(nativeRecorder.prepareToRecordAsync.mock.calls).toHaveLength(prepares);
         expect(nativeRecorder.record.mock.calls).toHaveLength(recordings);
@@ -451,6 +477,10 @@ describe('从闪念开录并从「我」管理录音', () => {
         });
         expect(texts()).toContain('录音被系统中断，已保存中断前可用的音频。');
         expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
+        expect(navigation.getCurrentRoute()?.name).toBe('RecordMeeting');
+        await press('录音列表');
+        expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
+        expect(texts()).toContain(saved[0].title);
     });
 
     it('通知栏结束后即使错过事件，回前台也能读取原生结果并回听', async () => {
@@ -464,11 +494,13 @@ describe('从闪念开录并从「我」管理录音', () => {
         stopResult = { recordingUri: recorderUri, url: recorderUri, isFinished: true };
         AppState.currentState = 'active';
         await act(async () => jest.advanceTimersByTime(125));
-        expect(texts()).toContain('录音已保存');
+        expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
         expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
 
         await act(async () => { if (stopResult) onTerminal?.(stopResult); });
         expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
+        await press(saved[0].title);
+        expect(navigation.getCurrentRoute()?.name).toBe('RecordingDetail');
         const player = jest.mocked(useAudioPlayer).mock.results.at(-1)?.value;
         await press('播放录音');
         expect(player?.play).toHaveBeenCalled();
@@ -566,12 +598,11 @@ describe('从闪念开录并从「我」管理录音', () => {
             await press('开始录音');
             await press('结束录音');
             const recording = saved[0];
-            const recordingUrl = `${server}/${encodeURIComponent(recordingFolder)}/meeting-${recording.id}.m4a`;
+            const remoteName = encodeURIComponent(`${recording.title}.m4a`);
+            const recordingUrl = `${server}/${encodeURIComponent(recordingFolder)}/${remoteName}`;
             expect(await waitForStatus(recordingUrl, 200)).toEqual(fixture);
-            expect((await davRequest(`${server}/meeting-${recording.id}.m4a`, 'GET', verificationHeaders)).status).toBe(404);
+            expect((await davRequest(`${server}/${remoteName}`, 'GET', verificationHeaders)).status).toBe(404);
 
-            await selectTab('Me');
-            await press('录音');
             await press(recording.title);
             const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
             jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });

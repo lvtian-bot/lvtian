@@ -29,13 +29,15 @@ const recording: LocalRecording = {
     startedAt: 1796137000000,
 };
 const otherUri = 'file:///documents/recording.m4a';
-const url = `${base}/%E9%9F%B3%E9%A2%91/%E5%BD%95%E9%9F%B3/meeting-${recording.id}.m4a`;
+const urlFor = (title: string) => `${base}/%E9%9F%B3%E9%A2%91/%E5%BD%95%E9%9F%B3/${encodeURIComponent(title + '.m4a')}`;
+const url = urlFor(recording.title);
+const legacyUrl = `${base}/%E9%9F%B3%E9%A2%91/%E5%BD%95%E9%9F%B3/meeting-${recording.id}.m4a`;
 const storageKey = 'recording-webdav:' + recording.id;
 const noBody = (status: number) => ({ status, ok: status >= 200 && status < 300 }) as FetchResponse;
 const size = 8289;
 
-function found({ etag = 'file-etag', collection = false } = {}): FetchResponse {
-    const path = url.replace('https://test.example', '');
+function found({ etag = 'file-etag', collection = false, targetUrl = url } = {}): FetchResponse {
+    const path = targetUrl.replace('https://test.example', '');
     return {
         ...noBody(207),
         text: async () => `<D:multistatus><D:response><D:href>${path}${collection ? '/' : ''}</D:href>`
@@ -162,17 +164,55 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         expect(await entry()).toMatchObject({ phase: 'uploaded', folder });
     });
 
-    it('云端准备期间改名后，用同一录音的新 URI 上传', async () => {
+    it('云端准备期间改名后，用同一录音的新名称与新 URI 上传', async () => {
         let finishCollection!: (response: FetchResponse) => void;
         transport.mockReturnValueOnce(new Promise(resolve => { finishCollection = resolve; }));
         await queueRecordingUpload(recording);
         await drain();
         expect(await entry()).toMatchObject({ phase: 'queued' });
-        local = { ...recording, uri: otherUri };
+        local = { ...recording, title: '改名音频', uri: otherUri };
         finishCollection(noBody(405));
         await drain();
         expect(jest.mocked(File.prototype.upload).mock.contexts[0]).toMatchObject({ uri: otherUri });
-        expect(await entry()).toMatchObject({ phase: 'uploaded', folder });
+        expect(File.prototype.upload).toHaveBeenCalledWith(urlFor('改名音频'), expect.any(Object));
+        expect(await entry()).toMatchObject({ phase: 'uploaded', folder, name: '改名音频.m4a' });
+    });
+
+    it('检查云端重名期间改名后，立即按新名称重新检查并上传', async () => {
+        let finishPropfind!: (response: FetchResponse) => void;
+        transport
+            .mockResolvedValueOnce(noBody(405))
+            .mockReturnValueOnce(new Promise(resolve => { finishPropfind = resolve; }));
+        await queueRecordingUpload(recording);
+        await drain();
+        local = { ...recording, title: '新名字', uri: otherUri };
+        finishPropfind(noBody(404));
+        await drain();
+        expect(methods()).toEqual(['MKCOL', 'PROPFIND', 'PROPFIND']);
+        expect(File.prototype.upload).toHaveBeenCalledWith(urlFor('新名字'), expect.any(Object));
+        expect(await entry()).toMatchObject({ phase: 'uploaded', folder, name: '新名字.m4a' });
+    });
+
+    it('上传完成后本地改名不影响已登记的云端路径，兼容无 name 的旧记录', async () => {
+        await queueRecordingUpload(recording);
+        await drain();
+        expect(await entry()).toMatchObject({ phase: 'uploaded', name: '测试音频.m4a' });
+        local = { ...recording, title: '本地已改名', uri: otherUri };
+        transport.mockResolvedValueOnce(found()).mockResolvedValueOnce(noBody(204));
+        await deleteRecordingFromApp(local);
+        await drain();
+        expect(transport).toHaveBeenLastCalledWith(url, expect.objectContaining({ method: 'DELETE' }));
+        expect(await entry()).toBeNull();
+
+        local = recording;
+        await AsyncStorage.setItem(storageKey, JSON.stringify({
+            server: base, username: 'testuser', folder, phase: 'uploaded', size, etag: '"file-etag"',
+        }));
+        transport.mockResolvedValueOnce(found({ targetUrl: legacyUrl })).mockResolvedValueOnce(noBody(204));
+        await deleteRecordingFromApp(recording);
+        await drain();
+        expect(transport).toHaveBeenLastCalledWith(legacyUrl, expect.objectContaining({ method: 'DELETE' }));
+        expect(await entry()).toBeNull();
     });
 
     it('原生上传在发包前确认旧路径不存在时重新排队', async () => {
