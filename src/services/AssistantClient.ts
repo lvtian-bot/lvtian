@@ -1127,13 +1127,14 @@ export class AssistantClient {
     /**
      * 响应人工审批
      */
-    public respondApproval(approvalId: string, approved: boolean, reason?: string): boolean {
+    public respondApproval(approvalId: string, approved: boolean, reason?: string, choiceId?: string): boolean {
         const store = useAssistantStore.getState();
         const sent = this.sendRaw({
             type: 'approval_response',
             approvalId,
             approved,
             reason,
+            choiceId,
         });
         if (sent) {
             // 仅移除已应答的这张卡，同一会话的其余并发审批保持展示
@@ -1755,6 +1756,7 @@ export class AssistantClient {
                     prompt: msg.prompt,
                     toolName: msg.toolName,
                     params: msg.params,
+                    choices: msg.choices,
                     status: 'pending',
                 });
                 store.setTaskState('awaiting_approval');

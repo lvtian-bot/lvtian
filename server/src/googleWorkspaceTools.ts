@@ -1,5 +1,6 @@
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
 import type { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
+import type { ApprovalChoice, ApprovalDecision } from './protocol.js';
 import {
     GOOGLE_WORKSPACE_TOOLS, MAX_WORKSPACE_ARGUMENT_BYTES, normalizeWorkspaceArguments, workspaceRecord,
     type WorkspaceToolProduct,
@@ -10,6 +11,9 @@ const APPROVAL_WINDOW_MS = 6 * 60_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_MODEL_RESULT_BYTES = 192 * 1024;
 const MAX_APPROVAL_PREVIEW_BYTES = 16_000;
+const PERSISTENT_APPROVALS = new Set([
+    'ALLOW_TOOL_ALWAYS', 'ALLOW_RESOURCE_ALWAYS', 'ALLOW_OWNER_ALWAYS', 'ALLOW_AUDIENCE_ALWAYS',
+]);
 
 export interface WorkspaceToolCall {
     product: WorkspaceToolProduct;
@@ -17,7 +21,7 @@ export interface WorkspaceToolCall {
     arguments: Record<string, unknown>;
 }
 
-export type WorkspaceApproval = (prompt: string, signal: AbortSignal) => Promise<boolean>;
+export type WorkspaceApproval = (prompt: string, signal: AbortSignal, choices?: ApprovalChoice[]) => Promise<ApprovalDecision>;
 
 /** Supplied by a server-owned adapter after authenticating its caller, never by tool input. */
 export type WorkspaceCaller =
@@ -91,25 +95,31 @@ export class GoogleWorkspaceTools {
         let approvalDeclined = false;
         client.setRequestHandler('elicitation/create', async ({ params }) => {
             const schema = params.mode === 'form' ? params.requestedSchema : undefined;
-            const choice = workspaceRecord(schema?.properties.approval_choice);
-            const offered = choice?.enum;
+            const choiceSchema = workspaceRecord(schema?.properties.approval_choice);
+            const offered = choiceSchema?.enum;
             if (!Array.isArray(offered) || !offered.includes('ALLOW_ONCE')
                 || Object.keys(schema?.properties ?? {}).length !== 1
                 || Buffer.byteLength(params.message) > MAX_APPROVAL_PREVIEW_BYTES || signal.aborted) {
                 approvalUnavailable = true;
                 return { action: 'cancel' };
             }
-            const accepted = await approve(`${definition.label} · Google\n${params.message}`, signal);
-            approvalDeclined = !accepted || signal.aborted;
-            return !approvalDeclined
-                ? { action: 'accept', content: { approval_choice: 'ALLOW_ONCE' } }
-                : { action: 'cancel' };
+            const names = Array.isArray(choiceSchema?.enumNames) ? choiceSchema.enumNames : [];
+            const choices = offered.flatMap((id, index) => {
+                const label = names[index];
+                return typeof id === 'string' && PERSISTENT_APPROVALS.has(id)
+                    && offered.indexOf(id) === index && typeof label === 'string'
+                    && label.trim() && Buffer.byteLength(label) <= 512 ? [{ id, label }] : [];
+            });
+            const decision = await approve(`${definition.label} · Google\n${params.message}`, signal, choices.length ? choices : undefined);
+            const selected = typeof decision === 'object' ? choices.find(choice => choice.id === decision.choiceId)?.id : 'ALLOW_ONCE';
+            if (decision === false || !selected || signal.aborted) {
+                approvalDeclined = true;
+                return { action: 'cancel' };
+            }
+            return { action: 'accept', content: { approval_choice: selected } };
         });
         let dispatched = false;
         try {
-            if (written && !await approve(`${definition.label} · ${name}\n${JSON.stringify(args, null, 2)}`, signal)) {
-                return failure('workspace_action_declined');
-            }
             signal.throwIfAborted();
             const options = { signal, timeout: REQUEST_TIMEOUT_MS };
             await client.connect(transport, options);

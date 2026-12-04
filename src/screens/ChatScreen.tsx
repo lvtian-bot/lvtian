@@ -746,8 +746,8 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
         }
     };
 
-    const handleApproval = (approvalId: string, approved: boolean) => {
-        const sent = AssistantClient.getInstance().respondApproval(approvalId, approved);
+    const handleApproval = (approvalId: string, approved: boolean, choiceId?: string) => {
+        const sent = AssistantClient.getInstance().respondApproval(approvalId, approved, undefined, choiceId);
         if (!sent) {
             Alert.alert(t('common.notice', '提示'), t('assistant.approvalFailedOffline', '当前网络未就绪，审批指令未送达'));
         }
@@ -1166,6 +1166,19 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                             <Text style={styles.approveBtnText}>{t('assistant.approve', '同意执行')}</Text>
                         </TouchableOpacity>
                     </View>
+                    {!!approval.choices?.length && (
+                        <View style={styles.approvalChoices}>
+                            {approval.choices.map(choice => (
+                                <TouchableOpacity
+                                    key={choice.id}
+                                    style={[styles.approvalBtn, styles.rejectBtn]}
+                                    onPress={() => handleApproval(approval.approvalId, true, choice.id)}
+                                >
+                                    <Text style={styles.rejectBtnText}>{choice.label}</Text>
+                                </TouchableOpacity>
+                            ))}
+                        </View>
+                    )}
                 </View>
             ))}
 
@@ -1671,6 +1684,10 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         justifyContent: 'flex-end',
         gap: 10,
+    },
+    approvalChoices: {
+        marginTop: 8,
+        gap: 6,
     },
     approvalBtn: {
         paddingHorizontal: 14,

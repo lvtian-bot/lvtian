@@ -13,7 +13,10 @@ const challenge = {
                 mode: 'form', message: 'Fixture Google preview',
                 requestedSchema: {
                     type: 'object', required: ['approval_choice'],
-                    properties: { approval_choice: { type: 'string', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'] } },
+                    properties: { approval_choice: {
+                        type: 'string', enum: ['ALLOW_ONCE', 'ALLOW_TOOL_ALWAYS', 'DENY_ONCE'],
+                        enumNames: ['Allow once', 'Always allow this tool', 'Do not allow'],
+                    } },
                 },
             },
         },
@@ -91,15 +94,12 @@ test('Gmail drafts can be read and written, but dispatch and describe exclude se
     assert.deepEqual(await f.call('gmail', 'update_draft', { draftId: 'fixture-draft', body: 'New text' }),
         { error: 'workspace_invalid_arguments' });
     const draft = { to: ['guest@example.com'], subject: 'Fixture', body: 'Draft only' };
-    assert.deepEqual(await f.call('gmail', 'create_draft', draft, async () => false), { error: 'workspace_action_declined' });
     assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/list']);
     assert.deepEqual((await f.call('gmail', 'list_drafts', { query: 'subject:Fixture' },
         async () => assert.fail('draft reads require no local write approval'))).data, completed.content);
     for (const [name, args] of [['create_draft', draft], ['update_draft', { draftId: 'fixture-draft', ...draft, attachments: [] }]]) {
-        assert.deepEqual((await f.call('gmail', name, args, async prompt => {
-            assert.match(prompt, /Draft only/);
-            return true;
-        })).data, completed.content);
+        assert.deepEqual((await f.call('gmail', name, args,
+            async () => assert.fail('Gmail should only prompt if Google requests approval'))).data, completed.content);
         assertLastCall(f, 'gmailmcp', name, args);
     }
 });
@@ -118,23 +118,17 @@ test('Drive uses the official MCP endpoint, exposes read/create/trash, and disal
         async () => assert.fail('Drive reads require no local write approval'))).data, completed.content);
     for (const [name, args] of [['create_file', { title: 'Fixture', contentMimeType: 'text/plain', textContent: 'fixture text' }],
         ['trash_file', { fileId: 'fixture-file' }]]) {
-        const before = f.calls.length;
-        assert.deepEqual(await f.call('drive', name, args, async () => false), { error: 'workspace_action_declined' });
-        assert.equal(f.calls.length, before);
-        assert.deepEqual((await f.call('drive', name, args, async prompt => {
-            assert.ok(prompt.includes(`Google Drive · ${name}`));
-            return true;
-        })).data, completed.content);
+        assert.deepEqual((await f.call('drive', name, args,
+            async () => assert.fail('Drive should only prompt if Google requests approval'))).data, completed.content);
         assertLastCall(f, 'drivemcp', name, args);
     }
     assert.ok(f.calls.every(call => call.url === 'https://drivemcp.googleapis.com/mcp/v1'));
 });
 
-test('calendar writes require approval, preserve attendees and Meet, and always pass notificationLevel NONE', async () => {
+test('calendar writes preserve attendees and Meet and set notificationLevel to NONE', async () => {
     const f = fixture({ 'tools/call': () => completed });
     const args = { calendarId: 'primary', summary: 'Fixture', startTime: '2026-12-05T16:00:00', endTime: '2026-12-05T17:00:00',
         attendees: [{ email: 'guest@example.com', optionalAttendee: true }], addGoogleMeetUrl: true };
-    assert.deepEqual(await f.call('calendar', 'create_event', args, async () => false), { error: 'workspace_action_declined' });
     for (const fields of [{ notification_level: 'ALL' }, { sendUpdates: 'all' }, { event: { notificationLevel: 'ALL' } }]) {
         assert.deepEqual(await f.call('calendar', 'create_event', { ...args, ...fields }), { error: 'workspace_invalid_arguments' });
     }
@@ -145,10 +139,8 @@ test('calendar writes require approval, preserve attendees and Meet, and always 
         guestPermissions: { guestsCanSeeGuests: true } };
     for (const [name, fields, notificationLevel] of [['create_event', args, 'ALL'], ['update_event', update, 'EXTERNAL_ONLY'],
         ['delete_event', { eventId: 'event-fixture' }, undefined]]) {
-        const result = await f.call('calendar', name, { ...fields, notificationLevel }, async prompt => {
-            assert.match(prompt, /"notificationLevel": "NONE"/);
-            return true;
-        });
+        const result = await f.call('calendar', name, { ...fields, notificationLevel },
+            async () => assert.fail('Calendar should only prompt if Google requests approval'));
         assert.deepEqual(result.data, completed.content);
         assertLastCall(f, 'calendarmcp', name, { ...fields, notificationLevel: 'NONE' });
     }
@@ -162,8 +154,8 @@ test('Google approval uses a one-time choice bound to the same task ID', async (
         return true;
     });
     assert.deepEqual(result.data, completed.content);
-    assert.equal(prompts.length, 2);
-    assert.match(prompts[1], /Fixture Google preview/);
+    assert.equal(prompts.length, 1);
+    assert.match(prompts[0], /Fixture Google preview/);
     assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call', 'tools/call']);
     assert.deepEqual(f.calls[2].params.arguments, f.calls[1].params.arguments);
     assert.equal(f.calls[2].params.requestState, 'fixture-binding');
@@ -172,13 +164,29 @@ test('Google approval uses a one-time choice bound to the same task ID', async (
     });
 });
 
-test('disconnect during approval prevents a new remote request', async () => {
-    const f = fixture();
+test('declining a Google request cancels the underlying Gmail search', async () => {
+    const f = fixture({ 'tools/call': params => params.requestState ? completed : challenge });
+    const result = await f.call('gmail', 'search_threads', { query: 'is:unread' }, async () => false);
+    assert.deepEqual(result, { error: 'workspace_action_declined' });
+    assert.deepEqual(f.calls.at(-1).params.inputResponses.approval_choice, { action: 'cancel' });
+});
+
+test('Tasks writes run directly when Google does not ask for approval', async () => {
+    const f = fixture({ 'tools/call': () => completed });
+    const args = { title: 'Fixture' };
+    const result = await f.call('tasks', 'create_task', args,
+        async () => assert.fail('Tasks should only prompt if Google requests approval'));
+    assert.deepEqual(result.data, completed.content);
+    assertLastCall(f, 'tasksmcp', 'create_task', args);
+});
+
+test('disconnect during Google approval prevents a second remote request', async () => {
+    const f = fixture({ 'tools/call': () => challenge });
     const result = await f.call('tasks', 'create_task', { title: 'Fixture' }, async () => {
         f.cancel();
         return true;
     });
-    assert.equal(f.calls.length, 0);
+    assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call']);
     assert.ok(result.error);
 });
 
@@ -326,41 +334,50 @@ async function createWorkspaceEngine(t, approvalTimeoutMs, withCatalog = false) 
         await engine.stopAll();
         await rm(root, { recursive: true, force: true });
     });
-    const remoteWrites = [];
+    const remoteCalls = [];
     const testTools = new GoogleWorkspaceTools({
         async accessProduct() { return { token: 'fixture-access', signal: new AbortController().signal }; },
     }, async (_url, init) => {
         const req = JSON.parse(init.body);
-        if (req.method === 'tools/call') remoteWrites.push(req.params);
+        if (req.method === 'tools/call') remoteCalls.push(req.params);
         const result = req.method === 'server/discover'
-            ? { supportedVersions: ['2026-07-28'], serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {} } } : completed;
+            ? { supportedVersions: ['2026-07-28'], serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {} } }
+            : req.params.requestState ? completed : challenge;
         return Response.json({ jsonrpc: '2.0', id: req.id, result });
     });
     engine.configureGoogleWorkspaceTools(testTools, dataDir);
-    return { engine, sessions, remoteWrites };
+    return { engine, sessions, remoteCalls };
 }
 
-test('configured Workspace tools mount without the background reply plugin and route approved writes through private IPC', { timeout: 25_000 }, async t => {
-    const { engine, remoteWrites } = await createWorkspaceEngine(t);
+test('Workspace routes a selected Google approval through private IPC without the background reply plugin', { timeout: 25_000 }, async t => {
+    const { engine, remoteCalls } = await createWorkspaceEngine(t);
     let approval;
     let status;
     let text = '';
-    await engine.execute('main', 'fixture-answer', '删除测试待办', {
+    await engine.execute('main', 'fixture-answer', '查找未读邮件', {
         onDelta: delta => { text += delta; },
         onToolCall() {},
         onApprovalRequest(request) {
-            assert.equal(remoteWrites.length, 0);
+            assert.equal(remoteCalls.length, 1);
             approval = request;
-            assert.equal(engine.handleApproval('main', request.approvalId, true), true);
+            assert.deepEqual(request.choices, [{ id: 'ALLOW_TOOL_ALWAYS', label: 'Always allow this tool' }]);
+            assert.equal(engine.handleApproval('main', request.approvalId, true, 'ALLOW_RESOURCE_ALWAYS'), false);
+            assert.equal(engine.handleApproval('main', request.approvalId, false, 'ALLOW_TOOL_ALWAYS'), false);
+            assert.equal(engine.handleApproval('main', request.approvalId, true, 'ALLOW_TOOL_ALWAYS'), true);
         },
         onStatusChange(next) { status = next; },
     });
     assert.equal(status, 'done');
     assert.equal(text, 'Fixture turn finished');
-    assert.match(approval.prompt, /fixture-task/);
-    assert.equal(remoteWrites.length, 1);
-    assert.equal(remoteWrites[0].name, 'delete_task');
-    assert.deepEqual(remoteWrites[0].arguments, { taskId: 'fixture-task' });
+    assert.match(approval.prompt, /Fixture Google preview/);
+    assert.equal(remoteCalls.length, 2);
+    assert.equal(remoteCalls[0].name, 'search_threads');
+    assert.deepEqual(remoteCalls[0].arguments, { query: 'is:unread' });
+    assert.deepEqual(remoteCalls[1].arguments, remoteCalls[0].arguments);
+    assert.equal(remoteCalls[1].requestState, 'fixture-binding');
+    assert.deepEqual(remoteCalls[1].inputResponses.approval_choice, {
+        action: 'accept', content: { approval_choice: 'ALLOW_TOOL_ALWAYS' },
+    });
 });
 
 test('bundled four-connector Skill appears once in the App native catalog', { timeout: 25_000 }, async t => {
@@ -371,12 +388,12 @@ test('bundled four-connector Skill appears once in the App native catalog', { ti
 });
 
 test('Workspace 审批超时立即结束本轮并从重连数据清除审批卡', { timeout: 25_000 }, async t => {
-    const { engine, sessions, remoteWrites } = await createWorkspaceEngine(t, 100);
+    const { engine, sessions, remoteCalls } = await createWorkspaceEngine(t, 100);
     const id = 'fixture-timeout';
     sessions.addMessage('main', { id, role: 'assistant', content: '', timestamp: Date.now(), status: 'processing' });
     let approval;
     const terminal = [];
-    await engine.execute('main', id, '删除测试待办', {
+    await engine.execute('main', id, '查找未读邮件', {
         onDelta() {},
         onToolCall() {},
         onApprovalRequest(request) {
@@ -389,12 +406,12 @@ test('Workspace 审批超时立即结束本轮并从重连数据清除审批卡'
             }
         },
     });
-    assert.match(approval.prompt, /fixture-task/);
+    assert.match(approval.prompt, /Fixture Google preview/);
     assert.deepEqual(terminal, [{ status: 'stopped', code: 'approval_timeout', pending: [] }]);
     const snapshot = sessions.getReconcileData('main', 0);
     assert.equal(snapshot.taskState, 'stopped');
     assert.equal(snapshot.messages.find(message => message.id === id)?.errorMessage, 'approval_timeout');
     assert.deepEqual(snapshot.pendingApprovals, []);
     assert.equal(engine.handleApproval('main', approval.approvalId, true), false);
-    assert.equal(remoteWrites.length, 0);
+    assert.equal(remoteCalls.length, 1);
 });
