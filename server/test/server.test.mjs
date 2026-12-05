@@ -666,25 +666,32 @@ test('SessionManager event log persists and replays session state across restart
     fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('SessionManager repairs interrupted streaming message on restart', () => {
+test('SessionManager repairs interrupted streaming messages on restart without changing their content', t => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-repair-'));
+    t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
     const sm = new SessionManager(tmpDir);
     sm.addMessage('main', { id: 'a1', role: 'assistant', content: '流式中途', timestamp: Date.now(), status: 'processing' });
     sm.appendDelta('main', 'a1', '的部分输出');
+    sm.addMessage('main', { id: 'a2', role: 'assistant', content: '', timestamp: Date.now(), status: 'processing' });
     sm.setTaskState('main', 'processing');
     const seqBefore = sm.getReconcileData('main', 0).currentSeq;
     sm.persistSession(sm.getOrCreateSession('main'));
 
     // 模拟崩溃后重启
     const sm2 = new SessionManager(tmpDir);
-    const r = sm2.getReconcileData('main', 0);
-    assert.equal(r.taskState, 'stopped');
-    assert.ok(r.currentSeq > seqBefore);
-    const a1 = r.messages.find((m) => m.id === 'a1');
-    assert.equal(a1.status, 'error');
-    assert.ok(a1.content.includes('任务中断'));
+    const recovered = sm2.getReconcileData('main', seqBefore);
+    assert.equal(recovered.taskState, 'stopped');
+    assert.equal(recovered.currentSeq, seqBefore + 2);
+    assert.deepEqual(
+        recovered.messages.map(({ id, content, status, errorMessage }) => ({ id, content, status, errorMessage })),
+        [
+            { id: 'a1', content: '流式中途的部分输出', status: 'error', errorMessage: 'service_restarted' },
+            { id: 'a2', content: '', status: 'error', errorMessage: 'service_restarted' },
+        ],
+    );
 
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    const sm3 = new SessionManager(tmpDir);
+    assert.deepEqual(sm3.getReconcileData('main', seqBefore), recovered);
 });
 
 test('SessionManager rotates oversized log into immutable segments and tolerates torn tail', () => {

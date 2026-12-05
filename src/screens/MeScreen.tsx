@@ -138,7 +138,7 @@ export const MeScreen = () => {
                             onPress={() => navigation.navigate('AssistantConfig')}
                         >
                             <View style={styles.userInfo}>
-                                <Text style={[styles.userName, { fontSize: font.chatHeading2 }]}>{t('app.name', '绿天')}</Text>
+                                <Text style={[styles.userName, { fontSize: font.chatHeading2 }]}>{t('about.appName')}</Text>
                                 <View style={styles.statusRow}>
                                     <View style={[styles.statusDot, isConnected && styles.connectedDot]} />
                                     <Text style={styles.userSyncStatus} numberOfLines={1}>

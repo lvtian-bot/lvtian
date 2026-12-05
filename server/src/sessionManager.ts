@@ -458,9 +458,7 @@ export class SessionManager {
         for (const m of session.messages) {
             if (m.status === 'processing') {
                 m.status = 'error';
-                m.content = m.content
-                    ? `${m.content}\n\n⚠️ [任务中断：服务已重启]`
-                    : '⚠️ 服务已重启，前序执行已中断';
+                m.errorMessage = 'service_restarted';
                 // 同步推进 seq 与 currentSeq，确保客户端重连增量同步能感知此修补
                 session.currentSeq += 1;
                 m.seq = session.currentSeq;

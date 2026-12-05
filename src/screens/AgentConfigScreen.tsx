@@ -110,8 +110,11 @@ export const AgentConfigScreen = () => {
         if (selection.provider === 'deepseek-official' && selection.model === 'deepseek-flash') {
             return t('assistant.modelDeepseekFlashName', { defaultValue: 'DeepSeek V4.1-Flash' });
         }
+        if (selection.provider === 'openai-codex' && selection.model === 'gpt-6.2-sol') {
+            return t('assistant.modelGpt62SolName');
+        }
         if (selection.provider === 'openai-codex' && selection.model === 'gpt-6.1-sol') {
-            return t('assistant.modelGptSolName', { defaultValue: 'GPT-6.1-Sol' });
+            return t('assistant.modelGptSolName');
         }
         return selection.model;
     };
@@ -137,7 +140,7 @@ export const AgentConfigScreen = () => {
                 : null,
         texts: {
             valueLabel: permissionLabel,
-            noticeTitle: t('settings.notice', { defaultValue: '提示' }),
+            noticeTitle: t('common.notice'),
             successTitle: t('settings.success', { defaultValue: '成功' }),
             unconfiguredNotice: t('assistant.remoteUnconfigured', {
                 defaultValue: '请先配置并连接服务，再调整服务端设置',
@@ -182,7 +185,7 @@ export const AgentConfigScreen = () => {
         }),
         texts: {
             valueLabel: modelLabel,
-            noticeTitle: t('settings.notice', { defaultValue: '提示' }),
+            noticeTitle: t('common.notice'),
             successTitle: t('settings.success', { defaultValue: '成功' }),
             unconfiguredNotice: t('assistant.remoteUnconfigured', {
                 defaultValue: '请先配置并连接服务，再调整服务端设置',

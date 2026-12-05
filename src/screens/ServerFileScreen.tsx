@@ -99,7 +99,7 @@ export const ServerFileScreen = () => {
     const loadDirectory = useCallback(
         async (targetPath?: string, isRefresh: boolean = false) => {
             if (!isConfigured) {
-                setErrorMessage(t('assistant.unconfigured', { defaultValue: '尚未配置个人助理服务' }));
+                setErrorMessage(t('assistant.unconfigured'));
                 return;
             }
 
@@ -363,7 +363,7 @@ export const ServerFileScreen = () => {
             {loading && !refreshing ? (
                 <View style={styles.centerContainer}>
                     <ActivityIndicator size="large" color={theme.colors.primary} />
-                    <Text style={[styles.loadingText, { fontSize: font.chatBody }]}>{t('common.loading', { defaultValue: '加载中...' })}</Text>
+                    <Text style={[styles.loadingText, { fontSize: font.chatBody }]}>{t('common.loading')}</Text>
                 </View>
             ) : (
                 <FlatList

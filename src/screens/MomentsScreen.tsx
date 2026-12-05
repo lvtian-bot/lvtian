@@ -261,7 +261,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                 onEndReached={failure ? undefined : loadMore}
                 onEndReachedThreshold={0.3}
                 ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0
-                    ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('connectors.status.unsupported')}</Text> : undefined}
+                    ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('moments.actionsUnavailable')}</Text> : undefined}
                 ListEmptyComponent={page && !failure
                     ? <EmptyState text={t('browser.emptyTitle')} /> : undefined}
                 ListFooterComponent={failure

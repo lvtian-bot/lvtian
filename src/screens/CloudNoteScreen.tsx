@@ -99,7 +99,7 @@ export const CloudNoteScreen = () => {
     const loadCloudFiles = useCallback(
         async (isRefresh = false) => {
             if (!cloudService.isConfigured()) {
-                setErrorMessage(t('browser.unconfigured', { defaultValue: '未配置网盘服务' }));
+                setErrorMessage(t('browser.unconfigured'));
                 return;
             }
 
@@ -375,7 +375,7 @@ export const CloudNoteScreen = () => {
             {loading && !refreshing ? (
                 <View style={styles.centerContainer}>
                     <ActivityIndicator size="large" color={theme.colors.primary} />
-                    <Text style={[styles.loadingText, { fontSize: font.chatBody }]}>{t('common.loading', { defaultValue: '加载中...' })}</Text>
+                    <Text style={[styles.loadingText, { fontSize: font.chatBody }]}>{t('common.loading')}</Text>
                 </View>
             ) : (
                 <FlatList
