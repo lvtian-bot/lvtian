@@ -257,14 +257,16 @@ export class WebDavProvider implements ICloudProvider {
         throw Object.assign(new Error(message), { status: response.status, code });
     }
 
-    async uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string; content?: string } | void> {
+    async uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void> {
         const content = await fsService.readFile(filePath);
 
         const headers: Record<string, string> = {
             'Content-Type': 'text/markdown', // Or detect mime type
         };
 
-        if (expectedEtag) {
+        if (expectedEtag === null) {
+            headers['If-None-Match'] = '*';
+        } else if (expectedEtag) {
             headers['If-Match'] = expectedEtag;
         }
 
@@ -277,15 +279,8 @@ export class WebDavProvider implements ICloudProvider {
 
         if (!response.ok) {
             if (response.status === 412) {
-                // 立即查询云端的实际 ETag
-                const actualMetadata = await this.headFile(key);
-                const actualEtag = actualMetadata?.etag || 'UNKNOWN';
-                console.log('[WebDav Upload] 412 Precondition Failed for:', key);
-                console.log('[WebDav Upload] Expected ETag:', expectedEtag);
-                console.log('[WebDav Upload] Actual cloud ETag:', actualEtag);
-                const e: any = new Error('Precondition Failed');
-                e.code = 'PreconditionFailed';
-                throw e;
+                // 412 已确认版本冲突，再查询元数据失败也不能将它降级为普通上传失败。
+                throw Object.assign(new Error('Precondition Failed'), { code: 'PreconditionFailed' });
             }
             const e: any = new Error(`WebDav Upload Failed: ${response.status} ${response.statusText}`);
             e.status = response.status;

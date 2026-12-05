@@ -340,8 +340,8 @@ class FlashNoteService {
             } else if (metadata.uploadState === 'conflict-failed') {
                 const cloudMeta = await cloudService.headFile(filePath).catch(() => undefined);
                 if (cloudMeta === null) {
-                    console.log(`[FlashNoteService] Cloud file missing for conflict-failed ${filePath} -> Recreating without lock`);
-                    const recreated = await syncService.uploadFile(filePath, { withLock: false, useShadow: true });
+                    console.log(`[FlashNoteService] Cloud file missing for conflict-failed ${filePath} -> Recreating only if absent`);
+                    const recreated = await syncService.uploadFile(filePath, { expectedEtag: null, useShadow: true });
                     if (!recreated && useFileMetadataStore.getState().getMetadata(filePath)) {
                         uploadErrors.push(filePath);
                     }
@@ -429,11 +429,12 @@ class FlashNoteService {
             const [cloudList, mainFileMeta] = await Promise.all([
                 prefix
                     ? cloudService.listFiles(prefix).catch(e => {
-                        console.warn('[FlashNoteService] Failed to list prefix:', e);
-                        return [] as import('./CloudService').CloudFileItem[];
+                        // 初次使用时历史目录可能还不存在，其他失败必须保留为未知状态。
+                        if (e?.status === 404 || e?.code === 'NOT_FOUND') return [];
+                        throw e;
                     })
                     : Promise.resolve([] as import('./CloudService').CloudFileItem[]),
-                cloudService.headFile(mainPath).catch(() => null)
+                cloudService.headFile(mainPath)
             ]);
 
             const cloudFiles = [...cloudList];

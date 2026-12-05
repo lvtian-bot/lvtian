@@ -25,7 +25,8 @@ export interface SyncCheckResult {
 export interface UploadOptions {
     withLock?: boolean;
     useShadow?: boolean;
-    expectedEtag?: string;
+    /** null 仅允许创建，字符串要求远端版本匹配。 */
+    expectedEtag?: string | null;
 }
 
 export interface SyncOptions {
@@ -249,11 +250,14 @@ class SyncService {
                         }
                         const ok = await this.uploadFile(path, {
                             ...options,
-                            withLock: false,
+                            expectedEtag: null,
                             useShadow: options.useShadow ?? true,
                         });
                         if (ok) {
                             results.synced++;
+                        } else if (getMetadata(path)?.uploadState === 'conflict-failed') {
+                            results.conflicts++;
+                            results.conflictedFiles.push(path);
                         } else if (await fsService.exists(path)) {
                             results.errors++;
                             results.errorFiles.push(path);
@@ -408,7 +412,8 @@ class SyncService {
                 console.log(`[SyncService] Auto-uploading ${filePath}`);
                 const success = await this.uploadFile(filePath, {
                     ...options,
-                    withLock: check.cloudMissing ? false : (options.withLock ?? true),
+                    expectedEtag: check.cloudMissing ? null : undefined,
+                    withLock: options.withLock ?? true,
                     useShadow: options.useShadow ?? true,
                 });
                 if (success) return 'synced';
@@ -463,10 +468,10 @@ class SyncService {
             });
 
             // 1. 处理乐观锁
-            let expectedEtag: string | undefined = options.expectedEtag;
-            if (!expectedEtag && options.withLock) {
+            let expectedEtag = options.expectedEtag;
+            if (expectedEtag === undefined && options.withLock) {
                 const metadata = getMetadata(filePath);
-                expectedEtag = metadata?.syncedHash || undefined;
+                expectedEtag = metadata?.syncedHash || null;
                 console.log('[Upload] File:', filePath, 'Expected ETag:', expectedEtag, 'Metadata:', JSON.stringify(metadata));
             }
 
@@ -558,8 +563,10 @@ class SyncService {
                 return false;
             }
             const cloudMetadata = await cloudService.headFile(filePath).catch(() => undefined);
+            if (cloudMetadata === undefined) return false;
             return this.uploadFile(filePath, {
-                withLock: cloudMetadata !== null,
+                withLock: true,
+                expectedEtag: cloudMetadata === null ? null : undefined,
                 useShadow: true,
             });
         }

@@ -223,7 +223,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
             expect(loading()).toBe(1);
             if (method === 'hardware') {
                 const back = subscribe.mock.calls.at(-1)?.[1];
-                await act(async () => { expect(back?.()).toBe(true); });
+                await act(async () => { expect(back?.({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(true); });
             } else {
                 await press('browser.parentDir');
             }

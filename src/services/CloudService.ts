@@ -1,5 +1,5 @@
 export interface ICloudProvider {
-    uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string; content?: string } | void>;
+    uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void>;
     uploadContent?(key: string, content: string, expectedEtag: string | undefined): Promise<void>;
     uploadContentCopy?(key: string, content: string): Promise<void>;
     downloadFileBytes?(key: string, downloadPath: string): Promise<void>;
@@ -89,7 +89,7 @@ class CloudService {
         return this.provider !== null;
     }
 
-    async uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string; content?: string } | void> {
+    async uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void> {
         if (!this.provider) throw new Error('Cloud provider not configured');
         return this.provider.uploadFile(key, filePath, expectedEtag);
     }
