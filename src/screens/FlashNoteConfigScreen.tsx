@@ -1,8 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, ScrollView, Alert } from 'react-native';
+import { View, StyleSheet, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { theme } from '../utils/theme';
-import { auxFontSizes } from '../utils/fontSize';
 import { normalizePath } from '../utils/pathUtils';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { flashNoteService } from '../services/FlashNoteService';
@@ -134,7 +133,6 @@ export const FlashNoteConfigScreen = () => {
                             value={fullPath}
                             onChangeText={setFullPath}
                             placeholder="notes/flash_notes.md"
-                            hint={t('flashNoteConfigScreen.mergePathExample')}
                         />
                         <SettingsPrimaryButton
                             label={t('common.save')}
@@ -151,7 +149,6 @@ export const FlashNoteConfigScreen = () => {
                             value={historyFolderPath}
                             onChangeText={setHistoryFolderPath}
                             placeholder="archive/flash_notes"
-                            hint={t('flashNoteConfigScreen.historySubtitle', '按月拆分的历史闪念')}
                         />
                         <SettingsPrimaryButton
                             label={t('common.save')}
@@ -171,10 +168,6 @@ export const FlashNoteConfigScreen = () => {
                         last
                     />
                 </SettingsGroup>
-
-                <Text style={styles.note}>
-                    {t('flashNoteConfigScreen.footerNote', '修改存储位置或归档目录后，将自动同步主文件并扫描云端历史归档。')}
-                </Text>
             </ScrollView>
 
             <SettingsSheet
@@ -190,13 +183,11 @@ export const FlashNoteConfigScreen = () => {
                     />
                     <SettingsChoice
                         title={`\n> ${t('flashNoteConfigScreen.reference')}`}
-                        desc={t('flashNoteConfigScreen.referenceDesc', '下一条闪念另起一行引用')}
                         selected={flashNoteConfig.suffix === SUFFIX_REFERENCE}
                         onPress={() => handleSelectPresetSuffix(SUFFIX_REFERENCE)}
                     />
                     <SettingsChoice
                         title={`\n👉 ${t('flashNoteConfigScreen.emojiSuffix', '(表情)')}`}
-                        desc={t('flashNoteConfigScreen.emojiDesc', '下一条闪念以表情开头')}
                         selected={flashNoteConfig.suffix === SUFFIX_EMOJI}
                         onPress={() => handleSelectPresetSuffix(SUFFIX_EMOJI)}
                     />
@@ -234,13 +225,5 @@ const styles = StyleSheet.create({
     choices: {
         paddingHorizontal: 6,
         paddingBottom: 8,
-    },
-    note: {
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.textTertiary,
-        lineHeight: 18,
-        textAlign: 'center',
-        marginTop: 14,
-        marginHorizontal: 8,
     },
 });

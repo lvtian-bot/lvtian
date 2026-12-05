@@ -12,7 +12,6 @@ import { AboutScreen } from '../screens/AboutScreen';
 import { PermissionInfoScreen } from '../screens/PermissionInfoScreen';
 import { AssistantConfigScreen } from '../screens/AssistantConfigScreen';
 import { AgentConfigScreen } from '../screens/AgentConfigScreen';
-import { AccountUsageScreen } from '../screens/AccountUsageScreen';
 import { AppSettingsScreen } from '../screens/AppSettingsScreen';
 import { NotificationSettingsScreen } from '../screens/NotificationSettingsScreen';
 import { ConnectorsScreen } from '../screens/ConnectorsScreen';
@@ -129,14 +128,6 @@ export const AppNavigator = () => {
                 options={{
                     headerShown: true,
                     title: t('settings.agentConfig', 'AI 智能体配置')
-                }}
-            />
-            <Stack.Screen
-                name="AccountUsage"
-                component={AccountUsageScreen}
-                options={{
-                    headerShown: true,
-                    title: t('accountUsage.title')
                 }}
             />
             <Stack.Screen

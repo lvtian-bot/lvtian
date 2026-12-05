@@ -15,7 +15,6 @@ import {
     SettingsGroup,
     SettingsGroupLabel,
     SettingsPrimaryButton,
-    SettingsStatusCard,
     SettingsToast,
     useSettingsToast,
 } from '../components/settings';
@@ -37,7 +36,6 @@ export const CloudRepoConfigScreen = () => {
     const [saving, setSaving] = useState(false);
     const [formError, setFormError] = useState<FormError | null>(null);
 
-    const isConfigured = cloudProvider === 'webdav' && Boolean(webDavConfig.server);
 
     useEffect(() => {
         const loadCredentials = async () => {
@@ -124,35 +122,9 @@ export const CloudRepoConfigScreen = () => {
         }
     };
 
-    const displayServer = webDavConfig.server
-        ? webDavConfig.server.replace(/^https?:\/\//, '').replace(/\/$/, '')
-        : '';
-
     return (
         <View style={styles.container}>
             <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-                <SettingsStatusCard
-                    tone={isConfigured ? 'success' : 'muted'}
-                    title={
-                        isConfigured
-                            ? t('settings.cloudStatusConnected', 'WebDAV · 已连接')
-                            : t('settings.cloudStatusUnconfigured', 'WebDAV · 未配置')
-                    }
-                    subtitle={
-                        isConfigured && displayServer
-                            ? `${displayServer} · ${webDavConfig.username}`
-                            : t('settings.cloudStatusUnconfiguredDesc', '尚未配置云端同步服务')
-                    }
-                    badge={isConfigured ? t('settings.cloudBadgeOk', '同步正常') : t('settings.cloudBadgeNone', '未配置')}
-                />
-
-                <View style={styles.hint}>
-                    <MaterialCommunityIcons name="information-outline" size={14} color={theme.colors.textSecondary} />
-                    <Text style={styles.hintText}>
-                        {t('settings.cloudProvider.webdav.recommendNutstore')}
-                    </Text>
-                </View>
-
                 <SettingsGroupLabel>{t('settings.connectionGroup', '连接信息')}</SettingsGroupLabel>
                 <SettingsGroup>
                     <View style={styles.formArea}>
@@ -204,12 +176,6 @@ export const CloudRepoConfigScreen = () => {
                     </View>
                 </SettingsGroup>
 
-                <Text style={styles.note}>
-                    {t('settings.cloudProvider.webdav.helpText')}
-                    {isConfigured
-                        ? '\n' + t('settings.cloudSwitchNote', '更换服务器地址将清空本地缓存并重新全量同步，操作前会再次确认。')
-                        : ''}
-                </Text>
             </ScrollView>
 
             <SettingsToast message={toast} />
@@ -229,30 +195,6 @@ const styles = StyleSheet.create({
         paddingHorizontal: 15,
         paddingTop: 6,
         paddingBottom: 15,
-    },
-    hint: {
-        flexDirection: 'row',
-        gap: 8,
-        alignItems: 'flex-start',
-        backgroundColor: theme.colors.inputBg,
-        borderRadius: 12,
-        padding: 10,
-        marginTop: 12,
-        marginBottom: 4,
-    },
-    hintText: {
-        flex: 1,
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.textSecondary,
-        lineHeight: 18,
-    },
-    note: {
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.textTertiary,
-        lineHeight: 18,
-        textAlign: 'center',
-        marginTop: 14,
-        marginHorizontal: 8,
     },
     errorBox: {
         flexDirection: 'row',

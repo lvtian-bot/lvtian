@@ -2,7 +2,7 @@ import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Alert, Text } from 'react-native';
 import i18n from '../src/i18n';
-import { SettingsSheet, SettingsStatusCard } from '../src/components/settings';
+import { SettingsRow, SettingsSheet } from '../src/components/settings';
 import type { GoogleConnectorView } from '../src/hooks/useGoogleConnector';
 import { ConnectorsScreen } from '../src/screens/ConnectorsScreen';
 
@@ -24,12 +24,11 @@ test('each service has a direct connection action and its own status', async () 
     try {
         await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(<ConnectorsScreen />); });
         const root = renderer!.root;
-        const cards = root.findAllByType(SettingsStatusCard);
-        expect(cards.map(card => card.props.title)).toEqual(['Gmail', 'Google 云端硬盘', 'Google 日历', 'Google 待办事项']);
-        expect(cards[0].props.badge).toBe('已授权');
-        expect(cards[2].props.badge).toBe('未连接');
-        expect(cards[2].props.action.label).toBe('连接');
-        await ReactTestRenderer.act(async () => { cards[2].props.action.onPress(); });
+        const rows = () => root.findAllByType(SettingsRow);
+        expect(rows().map(row => row.props.title)).toEqual(['Gmail', 'Google 云端硬盘', 'Google 日历', 'Google 待办事项']);
+        expect(rows()[0].props.value).toBe('workspace@example.com');
+        expect(rows()[2].props.value).toBe('未连接');
+        await ReactTestRenderer.act(async () => { rows()[2].props.onPress(); });
         expect(connect).toHaveBeenCalledWith('calendar');
         expect(root.findAllByType(SettingsSheet)).toHaveLength(0);
 
@@ -38,8 +37,8 @@ test('each service has a direct connection action and its own status', async () 
             snapshot: { status: 'authorizing', account: 'workspace@example.com', services: { ...services, calendar: 'authorizing' } },
         };
         await ReactTestRenderer.act(async () => { renderer!.update(<ConnectorsScreen />); });
-        expect(cards[0].props.badge).toBe('已授权');
-        expect(cards[2].props.badge).toBe('授权中');
+        expect(rows()[0].props.value).toBe('workspace@example.com');
+        expect(rows()[2].props.value).toBe('授权中');
     } finally {
         await ReactTestRenderer.act(async () => { renderer?.unmount(); });
     }
@@ -52,9 +51,8 @@ test('an unavailable connection shows the short failure message without a retry 
     let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
     try {
         await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(<ConnectorsScreen />); });
-        const card = renderer!.root.findAllByType(SettingsStatusCard)[0];
-        expect(card.props.action.label).toBe('连接');
-        await ReactTestRenderer.act(async () => { card.props.action.onPress(); });
+        const row = renderer!.root.findAllByType(SettingsRow)[0];
+        await ReactTestRenderer.act(async () => { row.props.onPress(); });
         expect(connect).toHaveBeenCalledWith('gmail');
 
         mockWorkspaceView = { ...mockWorkspaceView, failure: 'unavailable' };
@@ -83,15 +81,16 @@ test('an expired or temporarily unverified service can still be disconnected dir
     let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
     try {
         await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(<ConnectorsScreen />); });
-        const [gmail, drive, calendar] = renderer!.root.findAllByType(SettingsStatusCard);
-        for (const card of [gmail, drive]) {
-            expect(card.props.action.label).toBe('重新授权');
-            expect(card.props.secondaryAction.label).toBe('断开连接');
+        const [gmail, drive] = renderer!.root.findAllByType(SettingsRow);
+        for (const row of [gmail, drive]) {
+            alert.mockClear();
+            await ReactTestRenderer.act(async () => { row.props.onPress(); });
+            const buttons = alert.mock.calls[0]?.[2] ?? [];
+            expect(buttons.map(button => button.text)).toEqual(['取消', '重新授权', '断开连接']);
         }
-        expect(calendar.props.secondaryAction).toBeUndefined();
-        await ReactTestRenderer.act(async () => { gmail.props.secondaryAction.onPress(); });
+        alert.mockClear();
+        await ReactTestRenderer.act(async () => { gmail.props.onPress(); });
         const confirm = alert.mock.calls[0]?.[2]?.find(button => button.style === 'destructive');
-        expect(confirm?.text).toBe('断开连接');
         await ReactTestRenderer.act(async () => { confirm?.onPress?.(); });
         expect(disconnect).toHaveBeenCalledWith('gmail');
     } finally {

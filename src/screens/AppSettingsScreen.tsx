@@ -8,7 +8,7 @@ import type { RootStackParamList } from '../types/navigation';
 import { theme } from '../utils/theme';
 import { useSettingsStore, type FontSizePreference } from '../store/useSettingsStore';
 import { markdownThemes, type MarkdownThemeKey } from '../utils/markdownThemes';
-import { getFontSizeMetrics, auxFontSizes } from '../utils/fontSize';
+import { getFontSizeMetrics } from '../utils/fontSize';
 import {
     SettingsChoice,
     SettingsGroup,
@@ -27,21 +27,18 @@ export const AppSettingsScreen = () => {
     const themes = Object.keys(markdownThemes) as MarkdownThemeKey[];
     const metrics = getFontSizeMetrics(fontSize);
 
-    const fontOptions: Array<{ key: FontSizePreference; title: string; desc: string }> = [
+    const fontOptions: Array<{ key: FontSizePreference; title: string }> = [
         {
             key: 'small',
             title: t('settings.fontSizesShort.small', '小'),
-            desc: t('settings.fontSizeSmallDesc', '紧凑，同屏显示更多内容'),
         },
         {
             key: 'standard',
             title: t('settings.fontSizesShort.standard', '默认'),
-            desc: t('settings.fontSizeStandardDesc', '舒适平衡'),
         },
         {
             key: 'large',
             title: t('settings.fontSizesShort.large', '大'),
-            desc: t('settings.fontSizeLargeDesc', '清晰，长时间阅读更轻松'),
         },
     ];
 
@@ -53,7 +50,6 @@ export const AppSettingsScreen = () => {
                     <SettingsRow
                         icon="format-size"
                         title={t('settings.fontSize', '字体大小')}
-                        subtitle={t('settings.fontSizeSubtitle', '聊天、闪念与笔记预览')}
                         value={t(`settings.fontSizesShort.${fontSize}`)}
                         onPress={() => setOpenSheet('font')}
                     />
@@ -65,8 +61,6 @@ export const AppSettingsScreen = () => {
                         last
                     />
                 </SettingsGroup>
-
-                <Text style={styles.note}>{t('settings.instantEffectNote', '以上设置即时生效，无需保存。')}</Text>
 
                 {chatNotificationsAvailable && (
                     <View style={styles.notificationGroup}>
@@ -92,7 +86,6 @@ export const AppSettingsScreen = () => {
                         <SettingsChoice
                             key={opt.key}
                             title={opt.title}
-                            desc={opt.desc}
                             selected={fontSize === opt.key}
                             onPress={() => setFontSize(opt.key)}
                         />
@@ -177,13 +170,5 @@ const styles = StyleSheet.create({
     },
     previewBody: {
         color: theme.colors.text,
-    },
-    note: {
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.textTertiary,
-        lineHeight: 18,
-        textAlign: 'center',
-        marginTop: 14,
-        marginHorizontal: 8,
     },
 });
