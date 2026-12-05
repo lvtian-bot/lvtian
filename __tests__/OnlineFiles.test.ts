@@ -22,6 +22,25 @@ describe('在线文件目录与打开方式', () => {
         expect(result.items.map(i => i.path)).toEqual(['sub/folder/', 'sub/a#b?.txt']);
     });
 
+    it.each(['/dav/notes/note.md', '/notes/note.md', 'note.md'])('反代返回 %s 时目录和单文件查询都保留版本', async href => {
+        const provider = new WebDavProvider({ server: 'https://example.test/dav', username: 'u', password: '' });
+        const response = () => new Response(`<d:multistatus xmlns:d="DAV:"><d:response>
+            <d:href>${href}</d:href><d:propstat><d:prop><d:getetag>"remote-v2"</d:getetag></d:prop></d:propstat>
+        </d:response></d:multistatus>`, { status: 207 });
+        jest.spyOn(global, 'fetch').mockImplementation(async () => response());
+        expect(await provider.listFiles('notes/')).toEqual([expect.objectContaining({ key: 'notes/note.md', etag: '"remote-v2"' })]);
+        expect(await provider.headFile('notes/note.md')).toMatchObject({ etag: '"remote-v2"' });
+    });
+
+    it('单文件查询未返回目标时报告读取失败，只有确定不存在才返回空值', async () => {
+        const provider = new WebDavProvider({ server: 'https://example.test/dav', username: 'u', password: '' });
+        jest.spyOn(global, 'fetch')
+            .mockResolvedValueOnce(new Response('<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/other.md</d:href></d:response></d:multistatus>', { status: 207 }))
+            .mockResolvedValueOnce(new Response(null, { status: 404 }));
+        await expect(provider.headFile('notes/note.md')).rejects.toMatchObject({ code: 'REQUEST_FAILED' });
+        expect(await provider.headFile('notes/note.md')).toBeNull();
+    });
+
     it('两个入口采用同一个文本预览上限', () => {
         const item = { name: 'note.MD', path: '/note.MD', size: 5 * 1024 * 1024, isDirectory: false, mtime: 0 };
         expect(previewMode(item)).toBe('text');

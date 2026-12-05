@@ -423,7 +423,7 @@ export class FileManager {
         }
 
         // 校验现有文件的 expectedMtime 与权限 mode
-        let existingMode: number | null = null;
+        let original: fs.Stats | undefined;
         // 保存必须落到目标真实文件：目标是根内符号链接时，rename 到词法路径会顶替链接本身
         // 而真实文件内容不变（界面报成功但实际未保存），因此先解析到物理目标并校验边界
         let finalPath = resolvedPath;
@@ -441,12 +441,11 @@ export class FileManager {
                 // 目标不存在（新建文件），使用原路径
             }
 
-            const existingStats = await fs.promises.stat(finalPath);
-            existingMode = existingStats.mode;
+            original = await fs.promises.stat(finalPath);
 
             if (expectedMtime !== undefined && expectedMtime > 0) {
                 // 严格相等比对：mtime 经 JSON 传输无损，任何不一致都视为外部修改，阻止覆盖
-                if (existingStats.mtimeMs !== expectedMtime) {
+                if (original.mtimeMs !== expectedMtime) {
                     throw new FileManagerError('服务端文件已被外部修改，保存已被阻止 (409 Conflict)', 'PRECONDITION_FAILED', 409);
                 }
             }
@@ -463,13 +462,24 @@ export class FileManager {
             }
         }
 
-        const defaultMode = existingMode !== null ? existingMode : 0o644;
+        const defaultMode = original?.mode ?? 0o644;
         const tmpFile = `${finalPath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
 
         try {
             await fs.promises.writeFile(tmpFile, content, { encoding: 'utf8', mode: defaultMode });
-            if (existingMode !== null) {
-                await fs.promises.chmod(tmpFile, existingMode);
+            if (original) {
+                await fs.promises.chmod(tmpFile, original.mode);
+            }
+            if (original && expectedMtime !== undefined && expectedMtime > 0) {
+                // 外部程序不参与本服务的写队列，临时文件就绪后再次核对被替换的文件。
+                const latest = await fs.promises.stat(finalPath).catch((err: NodeJS.ErrnoException) => {
+                    if (err.code === 'ENOENT') return undefined;
+                    throw err;
+                });
+                if (!latest || latest.mtimeMs !== expectedMtime || latest.ctimeMs !== original.ctimeMs
+                    || latest.ino !== original.ino || latest.dev !== original.dev || latest.size !== original.size) {
+                    throw new FileManagerError('服务端文件在保存期间已变化', 'PRECONDITION_FAILED', 409);
+                }
             }
             await fs.promises.rename(tmpFile, finalPath);
             const stats = await fs.promises.stat(finalPath);

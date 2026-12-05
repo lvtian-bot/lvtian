@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, FlatList, Text, TouchableOpacity } from 'react-native';
+import { ActivityIndicator, BackHandler, FlatList, Text, TouchableOpacity } from 'react-native';
 import { NavigationContext } from '@react-navigation/native';
 import { ServerFileScreen } from '../src/screens/ServerFileScreen';
 import { serverFileService } from '../src/services/ServerFileService';
@@ -210,6 +210,31 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         getInfo.mockResolvedValueOnce(info('/home/c'));
         await focus(true);
         expect(list).toHaveBeenLastCalledWith('/home/c');
+    });
+
+    it.each(['hardware', 'button'])('loading a child then going back with %s keeps the original folder', async method => {
+        const subscribe = jest.spyOn(BackHandler, 'addEventListener');
+        try {
+            list.mockResolvedValueOnce({ currentPath: '/home/a', parentPath: null, items: [item('child', '/home/a/child', true)] });
+            await mount();
+            const pending = deferred<ServerDirectoryListing>();
+            list.mockReturnValueOnce(pending.promise);
+            await press('child');
+            expect(loading()).toBe(1);
+            if (method === 'hardware') {
+                const back = subscribe.mock.calls.at(-1)?.[1];
+                await act(async () => { expect(back?.()).toBe(true); });
+            } else {
+                await press('browser.parentDir');
+            }
+            expect(loading()).toBe(0);
+            expect(texts()).toContain('child');
+            await act(async () => pending.resolve(listing('/home/a/child', 'stale-child')));
+            expect(texts()).toContain('/home/a');
+            expect(texts()).not.toContain('stale-child');
+        } finally {
+            subscribe.mockRestore();
+        }
     });
 
     it('regular return refreshes the current subdirectory without reloading system info', async () => {

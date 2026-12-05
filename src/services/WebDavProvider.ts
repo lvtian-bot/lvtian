@@ -301,7 +301,7 @@ export class WebDavProvider implements ICloudProvider {
         }
     }
 
-    async downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }> {
+    async downloadFileBytes(key: string, downloadPath: string): Promise<void> {
         const destPath = downloadPath.startsWith('file://')
             ? downloadPath
             : fsService.getAbsolutePath(downloadPath);
@@ -319,7 +319,10 @@ export class WebDavProvider implements ICloudProvider {
             }
             throw error;
         }
+    }
 
+    async downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }> {
+        await this.downloadFileBytes(key, downloadPath);
         const metadata = await this.headFile(key);
         if (!metadata) {
             return { etag: '', lastModified: new Date().toISOString() };
@@ -440,16 +443,11 @@ export class WebDavProvider implements ICloudProvider {
             }
             throw err;
         }
-        // Parse the single file response
-        const items = this.parsePropFindResponse(res.text, key, true);
-
-        if (items.length === 0) {
-            return null;
+        const [item] = this.parsePropFindResponse(res.text, key, true);
+        if (!item) {
+            // 同步把 null 视为远端不存在。成功响应缺少目标资源时不能放弃版本校验。
+            throw Object.assign(new Error('WebDAV did not return metadata for the requested file'), { code: 'REQUEST_FAILED' });
         }
-
-        const item = items[0];
-        // console.log(`[WebDav] Head ${key} -> ETag: ${item.etag}, LastMod: ${item.lastModified}`);
-
         return {
             etag: item.etag,
             lastModified: item.lastModified
@@ -471,10 +469,11 @@ export class WebDavProvider implements ICloudProvider {
     private parsePropFindResponse(xml: string, prefix: string, includeSelf: boolean = false): CloudFileItem[] {
         const files: CloudFileItem[] = [];
 
-        // Simple XML regex parsing (Robust enough for standard WebDAV responses)
-        // Note: XML namespaces can vary (d:response, D:response), regex should be flexible.
+        const mount = hrefPath(this.server).replace(/\/+$/, '');
+        const requested = prefix.replace(/^\/+|\/+$/g, '');
+        const inScope = (key: string) => key === requested
+            || (!includeSelf && (!requested || key.startsWith(requested + '/')));
 
-        // Split into response blocks
         const responseBlocks = xml.split(/<(?:[\w.-]+:)?response\b/i).slice(1); // Skip preamble
 
         for (const block of responseBlocks) {
@@ -494,36 +493,21 @@ export class WebDavProvider implements ICloudProvider {
             // <d:resourcetype><d:collection/></d:resourcetype>
             const isDirectory = resourcetypeMatch ? resourcetypeMatch[1].includes('collection') : false;
 
-            // 目录可能返回绝对 URL、站点绝对路径或相对键。绝对路径必须属于配置的根目录。
-            const root = hrefPath(this.server).replace(/\/+$/, '');
-            let relativeKey = href;
-            if (root && href.startsWith('/')) {
-                if (href !== root && !href.startsWith(root + '/')) continue;
-                relativeKey = href.slice(root.length);
+            // 反向代理可能保留或移除外部挂载前缀。只接受与这次请求对应的资源键。
+            const candidates: string[] = [];
+            if (mount && (href === mount || href.startsWith(mount + '/'))) {
+                candidates.push(href.slice(mount.length));
             }
-
-            // Remove leading slash
-            if (relativeKey.startsWith('/')) {
-                relativeKey = relativeKey.substring(1);
+            candidates.push(href);
+            if (!href.startsWith('/') && requested) {
+                const parent = includeSelf ? requested.slice(0, requested.lastIndexOf('/') + 1) : requested + '/';
+                candidates.push(parent + href);
             }
-
-            // Filter out the directory itself (which usually matches the prefix or empty string)
-            // The PROPFIND responses usually include the requested folder itself.
-            // If prefix matches relativeKey (modulo slashes), skip it if we want children only?
-            // Usually listFiles expects children.
-
-            // Normalize slashes for comparison
-            const normalizedPrefix = prefix.replace(/\/+$/, '').replace(/^\/+/, '');
-            const normalizedKey = relativeKey.replace(/\/+$/, '').replace(/^\/+/, '');
-
-            if (!includeSelf && normalizedKey === normalizedPrefix) {
-                continue;
-            }
-
-            // Skip directories if the app doesn't handle them recursively yet in the list (CloudService returns flat list? Or SyncService expects files?)
-            // SyncService expects CloudFileItem. 
-            // CosProvider listFiles: returns files and explicit folders (size 0).
-            // Let's include them.
+            const relativeKey = candidates.map(candidate => candidate.replace(/^\/+/, '')).find(candidate =>
+                !candidate.split('/').some(segment => segment === '..' || segment === '.')
+                && inScope(candidate.replace(/\/+$/, ''))
+            );
+            if (relativeKey === undefined || (!includeSelf && relativeKey.replace(/\/+$/, '') === requested)) continue;
 
             const etag = gettagMatch ? gettagMatch[1] : '';
             const lastModified = getlastmodifiedMatch ? getlastmodifiedMatch[1] : new Date().toISOString(); // Default for folders

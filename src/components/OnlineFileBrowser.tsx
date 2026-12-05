@@ -30,6 +30,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     const requestId = useRef(0);
     const focused = useRef(false);
     const downloadInProgress = useRef(false);
+    const [openingChild, setOpeningChild] = useState<string>();
     const [loading, setLoading] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -38,6 +39,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     const loadDirectory = useCallback(async (path?: string, refresh = false) => {
         if (!isConfigured) return;
         requestedPath.current = path;
+        setOpeningChild(current.current?.items.some(item => item.isDirectory && item.path === path) ? path : undefined);
         const id = ++requestId.current;
         setLoading(!refresh);
         setRefreshing(refresh);
@@ -59,6 +61,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
             setErrorMessage(err.code ? t(`browser.error.${err.code}`, { defaultValue: message }) : message);
         } finally {
             if (id === requestId.current) {
+                setOpeningChild(undefined);
                 setLoading(false);
                 setRefreshing(false);
             }
@@ -68,18 +71,33 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     useFocusEffect(useCallback(() => {
         focused.current = true;
         void loadDirectory(current.current?.currentPath ?? initialPath);
-        const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-            const parent = current.current?.parentPath;
-            if (parent == null) return false;
-            void loadDirectory(parent);
-            return true;
-        });
         return () => {
             focused.current = false;
             requestId.current++;
-            subscription.remove();
         };
     }, [initialPath, loadDirectory]));
+
+    const goToParent = useCallback(() => {
+        if (openingChild !== undefined) {
+            // 用户已经看到子目录的加载状态。返回应撤销这次进入，并保留原目录。
+            requestId.current++;
+            requestedPath.current = current.current?.currentPath;
+            setOpeningChild(undefined);
+            setLoading(false);
+            return true;
+        }
+        if (parentPath === null) return false;
+        void loadDirectory(parentPath);
+        return true;
+    }, [loadDirectory, openingChild, parentPath]);
+
+    useFocusEffect(useCallback(() => {
+        const subscription = BackHandler.addEventListener('hardwareBackPress', goToParent);
+        return () => subscription.remove();
+    }, [goToParent]));
+
+    const canGoUp = openingChild !== undefined || parentPath !== null;
+    const visiblePath = openingChild ?? currentPath;
 
     /**
      * 点击单个文件或文件夹
@@ -227,18 +245,18 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
             {/* 顶部路径条与返回上级操作 */}
             <View style={styles.pathBar}>
                 <TouchableOpacity
-                    style={[styles.backParentButton, parentPath === null && styles.disabledButton]}
-                    onPress={() => parentPath !== null && loadDirectory(parentPath)}
-                    disabled={parentPath === null}
+                    style={[styles.backParentButton, !canGoUp && styles.disabledButton]}
+                    onPress={goToParent}
+                    disabled={!canGoUp}
                 >
-                    <Icon name="arrow-upward" size={20} color={parentPath !== null ? theme.colors.primary : theme.colors.border} />
-                    <Text style={[styles.backParentText, parentPath === null && styles.disabledText]}>
+                    <Icon name="arrow-upward" size={20} color={canGoUp ? theme.colors.primary : theme.colors.border} />
+                    <Text style={[styles.backParentText, !canGoUp && styles.disabledText]}>
                         {t('browser.parentDir', { defaultValue: '上一级' })}
                     </Text>
                 </TouchableOpacity>
                 <View style={styles.pathTextWrapper}>
                     <Text style={styles.pathText} numberOfLines={1} ellipsizeMode="middle">
-                        {source === 'webdav' ? '/' + (currentPath ?? '') : currentPath || '/'}
+                        {source === 'webdav' ? '/' + (visiblePath ?? '') : visiblePath || '/'}
                     </Text>
                 </View>
             </View>

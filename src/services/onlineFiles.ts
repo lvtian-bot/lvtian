@@ -70,7 +70,7 @@ export async function downloadOnlineFile(source: OnlineSource, item: OnlineFileI
     const extension = dot < 0 ? '' : item.name.slice(dot).replace(/[^a-zA-Z0-9._-]/g, '');
     const localUri = fsService.getCacheFileUri(`${source}_${Date.now()}_${stableHash(item.path)}${extension}`);
     if (source === 'server') await serverFileService.downloadFile(item.path, localUri);
-    else await configuredCloud().downloadFile(item.path, localUri);
+    else await configuredCloud().downloadFileBytes(item.path, localUri);
     return localUri;
 }
 

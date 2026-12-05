@@ -33,3 +33,21 @@ test('原文件冲突、再次冲突和同名副本都保留已有内容', async
     await manager.saveFileContent(file, '已确认覆盖', (await manager.readFileContent(file)).mtime);
     assert.equal(await fs.readFile(file, 'utf8'), '已确认覆盖');
 });
+
+test('临时文件就绪后仍检查另一端是否刚保存了原文件', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-concurrent-save-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const manager = new FileManager(dir, dir);
+    const file = path.join(dir, 'note.md');
+    await fs.writeFile(file, '已确认的版本');
+    const { mtime } = await manager.readFileContent(file);
+    const chmod = fs.chmod;
+    t.mock.method(fs, 'chmod', async (temp, mode) => {
+        await chmod(temp, mode);
+        await fs.writeFile(file, '另一端刚保存的内容');
+        await fs.utimes(file, 123, 123);
+    });
+    await assert.rejects(manager.saveFileContent(file, '手机修改', mtime), { code: 'PRECONDITION_FAILED' });
+    assert.equal(await fs.readFile(file, 'utf8'), '另一端刚保存的内容');
+    assert.deepEqual(await fs.readdir(dir), ['note.md']);
+});
