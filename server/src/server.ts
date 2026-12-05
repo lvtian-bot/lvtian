@@ -1111,7 +1111,10 @@ export class LvtianServer {
             // On iLink redelivery the previous attempt may have failed only at the disk barrier.
             if (channel === 'weixin') {
                 this.sessionManager.persistDurableMessage(sessionId, userMessageId);
-                if (existing.status === 'queued') this.scheduleProcessQueue(sessionId);
+                if (existing.status === 'queued') {
+                    this.acpEngine.notifyChatSupplement(sessionId);
+                    this.scheduleProcessQueue(sessionId);
+                }
             }
             return true;
         }
@@ -1138,7 +1141,10 @@ export class LvtianServer {
         if (channel === 'weixin') {
             this.sessionManager.persistDurableMessage(sessionId, userMsg.id);
             this.scheduleProcessQueue(sessionId);
-        } else if (!queued) {
+        }
+        if (queued) {
+            this.acpEngine.notifyChatSupplement(sessionId);
+        } else {
             this.executeAssistantPrompt(sessionId, content, attachments, userMsg.id);
         }
         return true;

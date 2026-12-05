@@ -14,7 +14,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 
-test('busy chat delivery is consumed once and a message after the final pull receives its own persisted reply', { timeout: 20_000 }, async t => {
+async function openChat(t, nativeWait = false) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-delivery-'));
     const dshHome = path.join(root, '.dsh');
     const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
@@ -27,66 +27,111 @@ test('busy chat delivery is consumed once and a message after the final pull rec
         { insert: [{ id: 'local-chat-model', name: fileURLToPath(new URL('./fixtures/chatDeliveryModel.mjs', import.meta.url)) }] },
     ]));
     const dataDir = path.join(root, 'data');
+    const trace = path.join(root, 'native-wait');
     const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(root);
     const engine = new AcpEngineManager(root, memory, sessions, {
-        dshProfileDir, privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
+        dshProfileDir, privateEnvironment: {
+            DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'),
+            ...(nativeWait ? { LVTIAN_TEST_NATIVE_WAIT: trace } : {}),
+        },
         additionalPatches: [synthetic, await prepareAutonomousJobReplyOverlay(dataDir)], autonomousJobReplies: true,
     });
     const server = new LvtianServer(config, sessions, memory, engine);
-    t.after(async () => { await server.stop(); await fs.rm(root, { recursive: true, force: true }); });
+    let socket;
+    t.after(async () => {
+        socket?.terminate();
+        await server.stop();
+        await fs.rm(root, { recursive: true, force: true });
+    });
     await server.start();
 
-    const socket = new WebSocket('ws://127.0.0.1:' + server.httpServer.address().port);
+    socket = new WebSocket('ws://127.0.0.1:' + server.httpServer.address().port);
     const packets = [];
     socket.on('message', raw => packets.push(JSON.parse(raw)));
-    const waitFor = async predicate => {
+    const waitFor = async (predicate, label = 'chat delivery did not reach its expected state') => {
         for (let i = 0; i < 500; i++) {
-            if (predicate()) return;
+            if (await predicate()) return;
             await delay(20);
         }
-        assert.fail('chat delivery did not reach its expected state');
+        assert.fail(label);
     };
-    try {
-        await once(socket, 'open');
-        socket.send(JSON.stringify({ type: 'auth', token: config.token }));
-        await waitFor(() => packets.some(p => p.type === 'auth_result' && p.success));
-        socket.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
-        await waitFor(() => packets.some(p => p.type === 'sync_result'));
-        const withdraw = id => socket.send(JSON.stringify({ type: 'withdraw_unreceived', sessionId: 'main', messageId: id }));
-        withdraw('cancelled');
-        await waitFor(() => packets.some(p => p.type === 'message_deleted' && p.messageId === 'cancelled'));
-        socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'cancelled', content: 'late write' }));
-        await waitFor(() => packets.filter(p => p.type === 'message_deleted' && p.messageId === 'cancelled').length === 2);
-        const [peer] = server.wss.clients;
-        const deliver = id => server.handleChat(peer, 'main', id, id);
-        // Deliver at the exact admission boundary. The child still owns an ACP
-        // prompt while the parent is answering its last empty pull.
-        const take = sessions.takeQueuedMessage.bind(sessions);
-        let emptyPulls = 0;
-        sessions.takeQueuedMessage = (sid, owner) => {
-            const claimed = take(sid, owner);
-            if (owner === 'A' && !claimed) {
-                emptyPulls++;
-                if (emptyPulls === 1) { deliver('B'); deliver('B'); deliver('B2'); }
-                if (emptyPulls === 3) deliver('C');
-            }
-            return claimed;
-        };
-        socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'A', content: 'A' }));
-        await waitFor(() => sessions.getOrCreateSession('main').messages.some(m => m.replyTo === 'C' && m.status === 'done'));
-        await waitFor(() => packets.some(p => p.type === 'event_chunk' && p.delta === 'A/B/B2/C'));
-        const beforeWithdrawal = packets.length;
-        withdraw('B');
-        await waitFor(() => packets.slice(beforeWithdrawal).some(p => p.type === 'message_ack' && p.messageId === 'B' && p.replyTo === 'A'));
+    await once(socket, 'open');
+    socket.send(JSON.stringify({ type: 'auth', token: config.token }));
+    await waitFor(() => packets.some(p => p.type === 'auth_result' && p.success));
+    socket.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
+    await waitFor(() => packets.some(p => p.type === 'sync_result'));
+    return { socket, packets, waitFor, server, sessions, dataDir, trace };
+}
+
+test('busy chat delivery is consumed once and a message after the final pull receives its own persisted reply', { timeout: 20_000 }, async t => {
+    const { socket, packets, waitFor, server, sessions, dataDir } = await openChat(t);
+    const withdraw = id => socket.send(JSON.stringify({ type: 'withdraw_unreceived', sessionId: 'main', messageId: id }));
+    withdraw('cancelled');
+    await waitFor(() => packets.some(p => p.type === 'message_deleted' && p.messageId === 'cancelled'));
+    socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'cancelled', content: 'late write' }));
+    await waitFor(() => packets.filter(p => p.type === 'message_deleted' && p.messageId === 'cancelled').length === 2);
+    const [peer] = server.wss.clients;
+    const deliver = id => server.handleChat(peer, 'main', id, id);
+    // Deliver at the exact admission boundary. The child still owns an ACP
+    // prompt while the parent is answering its last empty pull.
+    const take = sessions.takeQueuedMessage.bind(sessions);
+    let emptyPulls = 0;
+    sessions.takeQueuedMessage = (sid, owner) => {
+        const claimed = take(sid, owner);
+        if (owner === 'A' && !claimed) {
+            emptyPulls++;
+            if (emptyPulls === 1) { deliver('B'); deliver('B'); deliver('B2'); }
+            if (emptyPulls === 3) deliver('C');
+        }
+        return claimed;
+    };
+    socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'A', content: 'A' }));
+    await waitFor(() => sessions.getOrCreateSession('main').messages.some(m => m.replyTo === 'C' && m.status === 'done'));
+    await waitFor(() => packets.some(p => p.type === 'event_chunk' && p.delta === 'A/B/B2/C'));
+    const beforeWithdrawal = packets.length;
+    withdraw('B');
+    await waitFor(() => packets.slice(beforeWithdrawal).some(p => p.type === 'message_ack' && p.messageId === 'B' && p.replyTo === 'A'));
+    const history = new SessionManager(dataDir).getOrCreateSession('main').messages;
+    assert.deepEqual(history.filter(m => m.role === 'user').map(m => [m.id, m.replyTo]),
+        [['A', undefined], ['B', 'A'], ['B2', 'A'], ['C', undefined]]);
+    assert.deepEqual(history.filter(m => m.role === 'assistant').map(m => m.replyTo), ['A', 'C']);
+    assert.ok(packets.some(p => p.type === 'event_chunk' && p.delta === 'A/B/B2'));
+    assert.ok(history.find(m => m.replyTo === 'C').content.endsWith('A/B/B2/C'));
+});
+
+for (const [tool, instruction] of [['wait_agent', 'WAIT_FOR_AGENT'], ['job_output', 'WAIT_FOR_JOB']]) {
+    test(`a chat supplement wakes native ${tool} and stays in the same turn`, { timeout: 20_000 }, async t => {
+        const { socket, packets, waitFor, sessions, dataDir, trace } = await openChat(t, true);
+        const send = (messageId, content) => socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId, content }));
+        const exists = filename => fs.access(filename).then(() => true, () => false);
+        send('start', instruction);
+        // Exercise both arrival during a native wait and a previously queued supplement.
+        const ready = tool === 'job_output' ? '.generating' : '.' + tool;
+        await waitFor(() => exists(trace + ready), `${tool} scenario did not start`);
+        send('supplement', 'new direction');
+        send('supplement', 'new direction');
+        if (tool === 'job_output') {
+            await waitFor(() => packets.some(p => p.type === 'message_ack' && p.messageId === 'supplement' && p.status === 'queued'));
+            await fs.writeFile(trace + '.run-wait', '');
+        }
+        await waitFor(() => sessions.getOrCreateSession('main').messages.some(m =>
+            m.role === 'assistant' && m.replyTo === 'start' && m.status === 'done'), `${tool} did not wake on the supplement`);
+        assert.ok(await exists(trace + '.' + tool));
+
         const history = new SessionManager(dataDir).getOrCreateSession('main').messages;
         assert.deepEqual(history.filter(m => m.role === 'user').map(m => [m.id, m.replyTo]),
-            [['A', undefined], ['B', 'A'], ['B2', 'A'], ['C', undefined]]);
-        assert.deepEqual(history.filter(m => m.role === 'assistant').map(m => m.replyTo), ['A', 'C']);
-        assert.ok(packets.some(p => p.type === 'event_chunk' && p.delta === 'A/B/B2'));
-        assert.ok(history.find(m => m.replyTo === 'C').content.endsWith('A/B/B2/C'));
-    } finally {
-        socket.terminate();
-    }
-});
+            [['start', undefined], ['supplement', 'start']]);
+        const replies = history.filter(m => m.role === 'assistant');
+        assert.equal(replies.length, 1);
+        assert.equal(replies[0].content, instruction + '/new direction');
+        assert.deepEqual(replies[0].supplementBoundaries.map(boundary => boundary.messageId), ['supplement']);
+        if (tool === 'job_output') {
+            assert.equal(await exists(trace + '.cancelled'), false);
+            assert.equal(await exists(trace + '.finished'), false);
+            await fs.writeFile(trace + '.release', '');
+            await waitFor(() => exists(trace + '.finished'), 'the background job did not survive steering');
+        }
+    });
+}

@@ -123,6 +123,7 @@ export interface EngineCallbacks {
 export interface EngineConnection {
     context: acp.ClientContext;
     listSkills?: (sessionId?: string) => Promise<ChatSkill[]>;
+    notifyChatSupplement?: (sessionId: string) => void;
     probeBackgroundDrain?: (timeoutMs: number) => Promise<boolean>;
     readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryJob[]>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
@@ -677,6 +678,13 @@ export class AcpEngineManager {
 
     public isRunning(sessionId: string): boolean {
         return this.activeSessions.has(sessionId) || this.handoffInProgressSessions.has(sessionId);
+    }
+
+    public notifyChatSupplement(sessionId: string): void {
+        const runtime = this.runtimes.get(sessionId);
+        if (runtime?.callbacks.takeSupplement && !runtime.workspaceLifetime.signal.aborted) {
+            this.connection?.notifyChatSupplement?.(runtime.engineSessionId);
+        }
     }
 
     /** Retire only this binding. Other sessions sharing the engine can keep running. */
@@ -1390,6 +1398,7 @@ export class AcpEngineManager {
             },
             shell: false,
         });
+        let notifyChatSupplement: EngineConnection['notifyChatSupplement'];
         let probeBackgroundDrain: EngineConnection['probeBackgroundDrain'];
         if (this.autonomousJobReplies) {
             const pipe = child.stdio[3];
@@ -1406,6 +1415,11 @@ export class AcpEngineManager {
             });
             this.replyBridge = bridge;
             bridge.attach(pipe);
+            notifyChatSupplement = sessionId => {
+                if (this.replyBridge === bridge && child.connected) {
+                    child.send({ type: 'supplements_available', sessionId }, () => {});
+                }
+            };
             probeBackgroundDrain = timeoutMs => bridge.probeDrain((requestId, failed) => {
                 if (!child.connected) { failed(); return; }
                 child.send({ type: 'background_drain_probe', requestId }, error => { if (error) failed(); });
@@ -1532,6 +1546,7 @@ export class AcpEngineManager {
             context,
             closed,
             listSkills: this.autonomousJobReplies ? createChatSkillClient(child) : undefined,
+            notifyChatSupplement,
             probeBackgroundDrain,
             readBackgroundRecovery: this.autonomousJobReplies ? (id, since, before) => readBackgroundRecovery(child, id, since, before) : undefined,
             prepareContextSummary: this.autonomousJobReplies ? createContextSummaryClient(child) : undefined,
