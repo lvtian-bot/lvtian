@@ -342,8 +342,13 @@ class FlashNoteService {
                 if (cloudMeta === null) {
                     console.log(`[FlashNoteService] Cloud file missing for conflict-failed ${filePath} -> Recreating only if absent`);
                     const recreated = await syncService.uploadFile(filePath, { expectedEtag: null, useShadow: true });
-                    if (!recreated && useFileMetadataStore.getState().getMetadata(filePath)) {
-                        uploadErrors.push(filePath);
+                    if (!recreated) {
+                        const latest = getMetadata(filePath);
+                        if (latest?.uploadState === 'conflict-failed') {
+                            conflicts.push(filePath);
+                        } else if (latest) {
+                            uploadErrors.push(filePath);
+                        }
                     }
                     continue;
                 }

@@ -5,7 +5,7 @@ import { syncService } from '../src/services/SyncService';
 import { cloudService } from '../src/services/CloudService';
 import { fsService } from '../src/services/FileSystemService';
 import { shadowFileService } from '../src/services/ShadowFileService';
-import { flashNoteService } from '../src/services/FlashNoteService';
+import { flashNoteService, type BatchSyncStatusPayload } from '../src/services/FlashNoteService';
 import { BATCH_SYNC_STATUS_CHANGED_EVENT } from '../src/constants/events';
 import { useFileMetadataStore } from '../src/store/useFileMetadataStore';
 
@@ -156,6 +156,35 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
       } finally {
         sub.remove();
         cloudService.setProvider(null);
+      }
+    });
+
+    it.each([
+      { code: 'PreconditionFailed', state: 'conflict-failed' },
+      { code: 'REQUEST_FAILED', state: 'failed' },
+    ] as const)('已有冲突的文件重建失败，按写入结果 $code 更新横幅', async ({ code, state }) => {
+      const filePath = 'notes/main.md';
+      useFileMetadataStore.getState().setMetadata(filePath, 'old', 'LOCAL_MODIFIED', '');
+      useFileMetadataStore.getState().setUploadState(filePath, 'conflict-failed');
+      jest.spyOn(flashNoteService, 'getSortedFilePaths').mockResolvedValue([filePath]);
+      jest.spyOn(cloudService, 'headFile')
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue({ etag: 'new', lastModified: '' });
+      const upload = jest.spyOn(cloudService, 'uploadFile').mockRejectedValue({ code });
+      const events: BatchSyncStatusPayload[] = [];
+      const sub = DeviceEventEmitter.addListener(BATCH_SYNC_STATUS_CHANGED_EVENT, event => events.push(event));
+      try {
+        await flashNoteService.syncAll({ force: true });
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(upload).toHaveBeenCalledWith(filePath, filePath, null);
+        expect(useFileMetadataStore.getState().getMetadata(filePath)?.uploadState).toBe(state);
+        expect(events.at(-1)).toEqual({
+          status: 'conflict',
+          conflicts: state === 'conflict-failed' ? [filePath] : [],
+          uploadErrors: state === 'failed' ? [filePath] : [],
+        });
+      } finally {
+        sub.remove();
       }
     });
 
