@@ -1,15 +1,15 @@
-import React from 'react';
+import React, { useContext } from 'react';
 import {
     Modal,
     View,
     Text,
     StyleSheet,
-    TouchableOpacity,
-    TouchableWithoutFeedback,
+    Pressable,
     ScrollView,
     KeyboardAvoidingView,
     Platform,
 } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { theme } from '../../utils/theme';
 import { useSettingsFont } from './useSettingsFont';
 
@@ -19,18 +19,22 @@ interface SettingsSheetProps {
     onClose: () => void;
     /** 为 false 时点击遮罩与返回键不关闭，用于表单提交进行中 */
     dismissable?: boolean;
+    placement?: 'center' | 'bottom';
+    footer?: React.ReactNode;
     children: React.ReactNode;
 }
 
-/** 设置区居中弹窗：选项类设置的统一容器 */
 export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     visible,
     title,
     onClose,
     dismissable = true,
+    placement = 'center',
+    footer,
     children,
 }) => {
     const font = useSettingsFont();
+    const bottom = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
 
     const requestClose = () => {
         if (dismissable) onClose();
@@ -38,26 +42,31 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
 
     if (!visible) return null;
 
+    // Android 的 RN Modal 窗口使用 adjustResize，布局高度会随键盘缩小。
+    // iOS 由满高容器避让，弹窗在剩余空间继续居中，内容滚动且底部操作可见。
+    const atBottom = placement === 'bottom';
     return (
         <Modal transparent visible={visible} animationType="fade" onRequestClose={requestClose}>
-            <TouchableOpacity style={styles.overlay} activeOpacity={1} onPress={requestClose}>
-                <TouchableWithoutFeedback>
-                    <KeyboardAvoidingView
-                        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-                        style={styles.centerWrap}
-                    >
-                        <View style={styles.dialog}>
-                            <Text style={[styles.dialogTitle, { fontSize: font.chatBody }]}>{title}</Text>
-                            <ScrollView
-                                keyboardShouldPersistTaps="handled"
-                                contentContainerStyle={styles.dialogContent}
-                            >
-                                {children}
-                            </ScrollView>
-                        </View>
-                    </KeyboardAvoidingView>
-                </TouchableWithoutFeedback>
-            </TouchableOpacity>
+            <View style={styles.overlay}>
+                <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={requestClose} />
+                <KeyboardAvoidingView
+                    behavior={Platform.OS === 'ios' ? 'padding' : undefined}
+                    pointerEvents="box-none"
+                    style={[styles.availableSpace, atBottom && styles.bottom]}
+                >
+                    <View style={[styles.dialog, atBottom && styles.bottomDialog, atBottom && { paddingBottom: Math.max(bottom, 12) }]}>
+                        <Text style={[styles.dialogTitle, { fontSize: font.chatBody }]}>{title}</Text>
+                        <ScrollView
+                            keyboardShouldPersistTaps="handled"
+                            style={styles.scroll}
+                            contentContainerStyle={styles.dialogContent}
+                        >
+                            {children}
+                        </ScrollView>
+                        {footer ? <View style={styles.footer}>{footer}</View> : null}
+                    </View>
+                </KeyboardAvoidingView>
+            </View>
         </Modal>
     );
 };
@@ -66,14 +75,21 @@ const styles = StyleSheet.create({
     overlay: {
         flex: 1,
         backgroundColor: 'rgba(15, 23, 42, 0.42)',
+    },
+    availableSpace: {
+        flex: 1,
         justifyContent: 'center',
         alignItems: 'center',
+        paddingVertical: 16,
     },
-    centerWrap: {
-        width: '86%',
-        maxWidth: 400,
+    bottom: {
+        justifyContent: 'flex-end',
+        paddingBottom: 0,
     },
     dialog: {
+        width: '86%',
+        maxWidth: 400,
+        maxHeight: '100%',
         backgroundColor: theme.colors.surface,
         borderRadius: 16,
         paddingTop: 14,
@@ -84,6 +100,11 @@ const styles = StyleSheet.create({
         shadowRadius: 16,
         elevation: 12,
     },
+    bottomDialog: {
+        width: '100%',
+        borderBottomLeftRadius: 0,
+        borderBottomRightRadius: 0,
+    },
     dialogTitle: {
         fontWeight: '600',
         color: theme.colors.text,
@@ -91,8 +112,10 @@ const styles = StyleSheet.create({
         paddingHorizontal: 18,
         paddingBottom: 10,
     },
+    scroll: { flexGrow: 0, flexShrink: 1 },
     dialogContent: {
         paddingHorizontal: 14,
         paddingBottom: 4,
     },
+    footer: { paddingHorizontal: 14, paddingBottom: 4 },
 });

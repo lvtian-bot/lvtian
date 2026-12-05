@@ -30,6 +30,8 @@ import { ClipperMomentsClient, MomentsArchive } from './moments.js';
 import { handleMomentsHttp } from './momentsHttp.js';
 import { AccountUsageService, resolveDshHomeDir } from './accountUsage.js';
 import { handleAccountUsageHttp } from './accountUsageHttp.js';
+import { ModelCredentialsService } from './modelCredentials.js';
+import { handleModelCredentialsHttp, isModelCredentialsPath } from './modelCredentialsHttp.js';
 import { handleNativeTaskHttp, isNativeTaskPath } from './nativeTaskHttp.js';
 import type { NativeTaskRuntime } from './nativeTaskRuntime.js';
 import { handleGoogleOAuthCallback } from './googleOAuthCallback.js';
@@ -217,6 +219,7 @@ export class LvtianServer {
         process.env.LVTIAN_WEB_CLIPPER_API_URL, process.env.LVTIAN_WEB_CLIPPER_API_TOKEN,
     );
     private readonly accountUsage: AccountUsageService;
+    private readonly modelCredentials: ModelCredentialsService;
 
     constructor(
         config: ServerConfig,
@@ -247,7 +250,9 @@ export class LvtianServer {
                 return this.acpEngine.prepareContextSummary(selection ?? DEFAULT_MODEL_OPTION);
             },
         });
-        this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir: resolveDshHomeDir(config.dshProfileDir) });
+        const dshHomeDir = resolveDshHomeDir(config.dshProfileDir);
+        this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir });
+        this.modelCredentials = new ModelCredentialsService(dshHomeDir, this.accountUsage);
         const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();
         this.weixin ??= createWeixinChat(process.env.LVTIAN_WEIXIN_DIR, [allowedRoot, workspaceDir, config.dataDir]);
         this.googleWorkspace = googleWorkspace ?? new GoogleWorkspaceConnector(loadGoogleWorkspaceConfig(
@@ -412,6 +417,12 @@ export class LvtianServer {
                 res.end(JSON.stringify({ error: '无效的访问令牌（Unauthorized）' }));
                 return;
             }
+        }
+
+        if (isModelCredentialsPath(pathname)) {
+            await handleModelCredentialsHttp(req, res, urlObj, this.modelCredentials,
+                () => this.readJsonBody<unknown>(req, 4096), this.isDraining);
+            return;
         }
 
         if (isGoogleWorkspaceApiPath(pathname)) {
@@ -1717,9 +1728,10 @@ export class LvtianServer {
         this.isDraining = true;
         const reportingStopped = this.taskReporting?.stop();
         const weixinStopped = this.weixin?.stop();
+        const credentialsStopped = this.modelCredentials.close();
         try { await this.acpEngine.stopAll(); }
         finally {
-            await Promise.all([reportingStopped, weixinStopped]);
+            await Promise.all([reportingStopped, weixinStopped, credentialsStopped]);
             await this.nativeTasks?.stop();
         }
 

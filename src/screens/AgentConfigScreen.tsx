@@ -1,4 +1,4 @@
-import React, { useCallback, useLayoutEffect, useState } from 'react';
+import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
@@ -51,6 +51,16 @@ export const AgentConfigScreen = () => {
     const usageMatches = isConnected && Boolean(expectedUsageIdentity && usageIdentity === expectedUsageIdentity);
     const usageLoading = usageMatches && usageRefreshing !== null;
     const usageManualRefreshing = usageLoading && usageRefreshing === 'manual';
+
+    const credentialsConnection = useMemo(
+        () => serverUrl && serverToken ? { serverUrl, serverToken } : undefined,
+        [serverUrl, serverToken],
+    );
+    const onCredentialsSaved = useCallback(() => {
+        if (!credentialsConnection) return;
+        useAccountUsageStore.getState().clear();
+        refreshUsage(credentialsConnection, { forceRefresh: true, scope: 'all' }).catch(() => undefined);
+    }, [credentialsConnection, refreshUsage]);
 
     const handleUsageRefresh = useCallback(() => {
         if (!isConnected) return;
@@ -216,26 +226,31 @@ export const AgentConfigScreen = () => {
 
     return (
         <ScrollView style={styles.container} contentContainerStyle={styles.content}>
-            <SettingsGroupLabel>{t('settings.agentExecGroup', '助理执行')}</SettingsGroupLabel>
-            <SettingsGroup>
-                <SettingsRow
-                    icon="shield-check-outline"
-                    title={t('assistant.permissionRow', '执行权限')}
-                    value={permissionSetting.value ? permissionLabel(permissionSetting.value) : undefined}
-                    busy={permissionSetting.switching}
-                    onPress={() => openPicker('permission')}
-                />
-                <SettingsRow
-                    icon="chip"
-                    title={t('assistant.modelTitle', '助理模型')}
-                    value={modelValueText}
-                    busy={modelSetting.switching}
-                    onPress={() => openPicker('model')}
-                    last
-                />
-            </SettingsGroup>
+            <View style={styles.section}>
+                <SettingsGroupLabel plain>{t('settings.agentExecGroup', '助理执行')}</SettingsGroupLabel>
+                <SettingsGroup>
+                    <SettingsRow
+                        icon="shield-check-outline"
+                        title={t('assistant.permissionRow', '执行权限')}
+                        value={permissionSetting.value ? permissionLabel(permissionSetting.value) : undefined}
+                        busy={permissionSetting.switching}
+                        onPress={() => openPicker('permission')}
+                    />
+                    <SettingsRow
+                        icon="chip"
+                        title={t('assistant.modelTitle', '助理模型')}
+                        value={modelValueText}
+                        busy={modelSetting.switching}
+                        onPress={() => openPicker('model')}
+                        last
+                    />
+                </SettingsGroup>
+            </View>
 
             <AccountUsageGroups
+                key={expectedUsageIdentity}
+                connection={credentialsConnection}
+                onCredentialsSaved={onCredentialsSaved}
                 snapshot={usageMatches ? usageSnapshot : null}
                 loading={usageLoading}
                 errorCode={usageMatches ? usageErrorCode : null}
@@ -314,9 +329,8 @@ const styles = StyleSheet.create({
         flex: 1,
         backgroundColor: theme.colors.background,
     },
-    content: {
-        padding: 16,
-    },
+    content: { paddingHorizontal: 16, paddingVertical: 20, gap: 20 },
+    section: { gap: 8 },
     headerButton: {
         width: 34,
         height: 32,

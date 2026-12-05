@@ -9,8 +9,8 @@ export const SettingsGroup: React.FC<PropsWithChildren> = ({ children }) => (
     <View style={styles.group}>{children}</View>
 );
 
-export const SettingsGroupLabel: React.FC<PropsWithChildren> = ({ children }) => (
-    <Text style={styles.groupLabel}>{children}</Text>
+export const SettingsGroupLabel: React.FC<PropsWithChildren<{ plain?: boolean }>> = ({ children, plain }) => (
+    <Text style={[styles.groupLabel, plain && styles.plainLabel]}>{children}</Text>
 );
 
 interface SettingsRowProps {
@@ -24,6 +24,7 @@ interface SettingsRowProps {
     last?: boolean;
     /** 右侧当前值处的小型加载指示（如远端切换进行中） */
     busy?: boolean;
+    reserveChevron?: boolean;
     toggle?: { value: boolean; onChange: (value: boolean) => void };
 }
 
@@ -35,6 +36,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
     onPress,
     last,
     busy,
+    reserveChevron,
     toggle,
 }) => {
     const font = useSettingsFont();
@@ -69,7 +71,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
                     color={theme.colors.chevron}
                     style={styles.rowChevron}
                 />
-            ) : null}
+            ) : reserveChevron ? <View style={styles.chevronPlaceholder} /> : null}
         </>
     );
 
@@ -108,6 +110,12 @@ const styles = StyleSheet.create({
         marginTop: 4,
         marginHorizontal: 2,
     },
+    plainLabel: {
+        color: theme.colors.black,
+        marginTop: 0,
+        marginBottom: 0,
+        marginHorizontal: 0,
+    },
     row: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -144,4 +152,5 @@ const styles = StyleSheet.create({
     rowChevron: {
         flexShrink: 0,
     },
+    chevronPlaceholder: { width: 16, flexShrink: 0 },
 });

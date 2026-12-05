@@ -11,6 +11,8 @@ interface SettingsFieldInputProps {
     onChangeText: (text: string) => void;
     placeholder?: string;
     secure?: boolean;
+    allowReveal?: boolean;
+    editable?: boolean;
     hint?: string;
 }
 
@@ -20,6 +22,8 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
     onChangeText,
     placeholder,
     secure,
+    allowReveal = true,
+    editable = true,
     hint,
 }) => {
     const [focused, setFocused] = useState(false);
@@ -42,13 +46,16 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
                     onChangeText={onChangeText}
                     placeholder={placeholder}
                     placeholderTextColor={theme.colors.textSecondary}
-                    secureTextEntry={secure && !revealed}
+                    secureTextEntry={secure && (!allowReveal || !revealed)}
+                    editable={editable}
+                    autoComplete={secure && !allowReveal ? 'off' : undefined}
+                    importantForAutofill={secure && !allowReveal ? 'no' : undefined}
                     autoCapitalize="none"
                     autoCorrect={false}
                     onFocus={() => setFocused(true)}
                     onBlur={() => setFocused(false)}
                 />
-                {secure ? (
+                {secure && allowReveal ? (
                     <TouchableOpacity
                         style={styles.eye}
                         onPress={() => setRevealed(!revealed)}
