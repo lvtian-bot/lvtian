@@ -177,6 +177,22 @@ describe('AccountUsageGroups 渲染', () => {
         expect(texts).toContain('余额不足');
     });
 
+    it('已有快照后刷新失败，仍保留数据并显示可重试的错误行', async () => {
+        const onRetry = jest.fn();
+        const texts = await render({ snapshot: makeSnapshot(), loading: false, errorCode: 'timeout', onRetry });
+        expect(texts).toContain('¥29.73');
+        expect(texts).toContain('错误');
+        const rows = renderer!.root.findAllByType(SettingsRow);
+        rows[rows.length - 1].props.onPress();
+        expect(onRetry).toHaveBeenCalled();
+    });
+
+    it('英文下额度窗口有译文', async () => {
+        await i18n.changeLanguage('en');
+        const texts = await render({ snapshot: makeSnapshot(), loading: false, errorCode: null, onRetry: jest.fn() });
+        expect(texts).toContain('7 days quota');
+    });
+
     it('无快照时失败可点击重试', async () => {
         const onRetry = jest.fn();
         await render({ snapshot: null, loading: false, errorCode: 'timeout', onRetry });

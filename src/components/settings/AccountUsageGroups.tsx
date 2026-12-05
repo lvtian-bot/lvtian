@@ -136,6 +136,17 @@ export const AccountUsageGroups: React.FC<AccountUsageGroupsProps> = ({
             <>
                 <ChatGptGroup section={snapshot.chatgpt} />
                 <DeepSeekGroup section={snapshot.deepseek} />
+                {errorCode ? (
+                    <SettingsGroup>
+                        <SettingsRow
+                            icon="alert-circle-outline"
+                            title={t('common.error')}
+                            value={t('common.retry')}
+                            onPress={onRetry}
+                            last
+                        />
+                    </SettingsGroup>
+                ) : null}
             </>
         );
     }
