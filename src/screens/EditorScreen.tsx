@@ -456,7 +456,7 @@ export const EditorScreen = () => {
                 Alert.alert(t('common.error'), t('timeline.saveError'));
             } else if (serverErr.code === 'PRECONDITION_FAILED') {
                 Alert.alert(
-                    t('common.conflict', { defaultValue: '保存冲突' }),
+                    t('common.conflict'),
                     t('editor.conflictMtimeMessage', { defaultValue: '服务端该文件在您编辑期间已被外部修改。为防止覆盖他人内容，本次保存已被阻止。建议先返回重新进入。' })
                 );
             } else {

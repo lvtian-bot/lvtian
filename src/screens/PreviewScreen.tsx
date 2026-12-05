@@ -244,7 +244,7 @@ export const PreviewScreen = () => {
             setContent('');
             const serverErr = err as { code?: string; message?: string };
             const code = serverErr.code;
-            let message = (err as Error).message || t('browser.fileLoadFailed', { defaultValue: 'Failed to load file' });
+            let message = (err as Error).message || t('editor.loadFileFailed');
             if (code) {
                 message = t(`browser.error.${code}`, { defaultValue: message });
             }
@@ -307,9 +307,9 @@ export const PreviewScreen = () => {
         try {
             await resolveConflict('saveCopy');
             await loadFile();
-            Alert.alert(t('common.success'), t('sync.savedCopy', { defaultValue: 'Local changes saved to copy. Now viewing cloud version.' }));
+            Alert.alert(t('common.success'), t('editor.savedCopy'));
         } catch (_) {
-            Alert.alert(t('common.error'), t('sync.saveCopyFailed', { defaultValue: 'Failed to save copy' }));
+            Alert.alert(t('common.error'), t('editor.saveCopyFailed'));
         }
     };
 
