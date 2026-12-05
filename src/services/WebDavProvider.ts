@@ -1,4 +1,4 @@
-import type { ICloudProvider, CloudFileItem } from './CloudService';
+import type { ICloudProvider, CloudFileItem, CloudFileSnapshot } from './CloudService';
 import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
 import { fsService } from './FileSystemService';
@@ -229,25 +229,32 @@ export class WebDavProvider implements ICloudProvider {
     }
 
 
-    async uploadContent(key: string, content: string, expectedEtag?: string): Promise<void> {
-        const headers: Record<string, string> = {
+    async uploadContent(key: string, content: string, expectedEtag: string | undefined): Promise<void> {
+        const etag = strongWebDavEtag(expectedEtag);
+        if (!etag) {
+            throw Object.assign(new Error('Missing strong WebDAV ETag'), { code: 'WEBDAV_ETAG_REQUIRED' });
+        }
+        await this.putContent(key, content, { 'If-Match': etag });
+    }
+
+    async uploadContentCopy(key: string, content: string): Promise<void> {
+        const dot = key.lastIndexOf('.');
+        const extensionStart = dot > key.lastIndexOf('/') + 1 ? dot : key.length;
+        const copyKey = `${key.slice(0, extensionStart)}_copy_${Date.now()}${key.slice(extensionStart)}`;
+        await this.putContent(copyKey, content, { 'If-None-Match': '*' });
+    }
+
+    private async putContent(key: string, content: string, condition: Record<string, string>): Promise<void> {
+        const response = await this.request('PUT', key, {
             'Content-Type': 'text/markdown; charset=utf-8',
-        };
-        if (expectedEtag) {
-            headers['If-Match'] = expectedEtag;
-        }
-        const response = await this.request('PUT', key, headers, content);
-        if (!response.ok) {
-            if (response.status === 412) {
-                const err: any = new Error('云端文件已被修改，保存已被阻止 (412 Precondition Failed)');
-                err.code = 'PreconditionFailed';
-                throw err;
-            }
-            const err: any = new Error(`WebDav 上传内容失败: ${response.status} ${response.statusText}`);
-            err.status = response.status;
-            err.code = response.status === 401 || response.status === 403 ? 'UNAUTHORIZED' : 'REQUEST_FAILED';
-            throw err;
-        }
+            ...condition,
+        }, content);
+        if (response.ok) return;
+        const code = response.status === 412
+            ? 'PreconditionFailed'
+            : response.status === 401 || response.status === 403 ? 'UNAUTHORIZED' : 'REQUEST_FAILED';
+        const message = `WebDav 上传内容失败: ${response.status} ${response.statusText}`;
+        throw Object.assign(new Error(message), { status: response.status, code });
     }
 
     async uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string; content?: string } | void> {
@@ -320,9 +327,9 @@ export class WebDavProvider implements ICloudProvider {
         return metadata;
     }
 
-    async getCloudFileContent(key: string): Promise<string> {
-        const res = await this.requestText('GET', key, {}, undefined, 5 * 1024 * 1024);
-        return res.text;
+    async getCloudFileContent(key: string): Promise<CloudFileSnapshot> {
+        const { text, headers } = await this.requestText('GET', key, {}, undefined, 5 * 1024 * 1024);
+        return { content: text, etag: strongWebDavEtag(headers.get('etag') ?? undefined) };
     }
 
     async createDirectory(key: string): Promise<void> {

@@ -1,14 +1,20 @@
 export interface ICloudProvider {
     uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string; content?: string } | void>;
-    uploadContent?(key: string, content: string, expectedEtag?: string): Promise<void>;
+    uploadContent?(key: string, content: string, expectedEtag: string | undefined): Promise<void>;
+    uploadContentCopy?(key: string, content: string): Promise<void>;
     downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }>;
-    getCloudFileContent(key: string): Promise<string>;
+    getCloudFileContent(key: string): Promise<CloudFileSnapshot>;
     listFiles(prefix?: string): Promise<CloudFileItem[]>;
     deleteFile(key: string): Promise<void>;
     headFile(key: string): Promise<{ etag: string; lastModified: string } | null>;
     signIn?(): Promise<void>;
     signOut?(): Promise<void>;
     createDirectory?(key: string): Promise<void>;
+}
+
+export interface CloudFileSnapshot {
+    content: string;
+    etag?: string;
 }
 
 export interface CloudFileItem {
@@ -86,7 +92,7 @@ class CloudService {
         return this.provider.uploadFile(key, filePath, expectedEtag);
     }
 
-    async uploadContent(key: string, content: string, expectedEtag?: string): Promise<void> {
+    async uploadContent(key: string, content: string, expectedEtag: string | undefined): Promise<void> {
         if (!this.provider) throw new Error('Cloud provider not configured');
         if (this.provider.uploadContent) {
             return this.provider.uploadContent(key, content, expectedEtag);
@@ -94,12 +100,24 @@ class CloudService {
         throw new Error('当前云服务不支持直接上传内容');
     }
 
+    async overwriteContent(key: string, content: string): Promise<void> {
+        const provider = this.provider;
+        if (!provider?.uploadContent) throw new Error('当前云服务不支持直接上传内容');
+        const { etag } = await provider.getCloudFileContent(key);
+        await provider.uploadContent(key, content, etag);
+    }
+
+    async uploadContentCopy(key: string, content: string): Promise<void> {
+        if (!this.provider?.uploadContentCopy) throw new Error('当前云服务不支持保存内容副本');
+        return this.provider.uploadContentCopy(key, content);
+    }
+
     async downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }> {
         if (!this.provider) throw new Error('Cloud provider not configured');
         return this.provider.downloadFile(key, downloadPath);
     }
 
-    async getCloudFileContent(key: string): Promise<string> {
+    async getCloudFileContent(key: string): Promise<CloudFileSnapshot> {
         if (!this.provider) throw new Error('Cloud provider not configured');
         return this.provider.getCloudFileContent(key);
     }

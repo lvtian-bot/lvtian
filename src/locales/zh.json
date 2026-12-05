@@ -283,6 +283,8 @@
     "savedSuccessfully": "已成功保存",
     "savedCopy": "本地修改已存为副本，当前显示云端版本。",
     "saveCopyFailed": "存为副本失败",
+    "cloudVersionUnavailableTitle": "无法安全保存",
+    "cloudVersionUnavailableMessage": "无法确认云盘文件的版本，未写入云盘。你当前编辑的内容已保留在此页面。",
     "conflictMtimeMessage": "服务端该文件在您编辑期间已被外部修改。为防止覆盖他人内容，本次保存已被阻止。建议先返回重新进入。",
     "buildMissing": "编辑器构建缺失，请运行 build:editor。",
     "placeholder": "开始写作..."
