@@ -100,6 +100,13 @@ class CloudService {
         throw new Error('当前云服务不支持直接上传内容');
     }
 
+    async overwriteContent(key: string, content: string): Promise<void> {
+        const provider = this.provider;
+        if (!provider?.uploadContent) throw new Error('当前云服务不支持直接上传内容');
+        const { etag } = await provider.getCloudFileContent(key);
+        await provider.uploadContent(key, content, etag);
+    }
+
     async uploadContentCopy(key: string, content: string): Promise<void> {
         if (!this.provider?.uploadContentCopy) throw new Error('当前云服务不支持保存内容副本');
         return this.provider.uploadContentCopy(key, content);

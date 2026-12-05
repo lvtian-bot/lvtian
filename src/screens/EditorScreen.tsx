@@ -450,12 +450,10 @@ export const EditorScreen = () => {
                 await writeWebDavDraft(contentToSave).catch(error => console.error('Failed to save WebDAV draft:', error));
                 if (webDavAction === 'copy') {
                     await cloudService.uploadContentCopy(filePath, contentToSave);
+                } else if (webDavAction === 'overwrite') {
+                    await cloudService.overwriteContent(filePath, contentToSave);
                 } else {
-                    // 只有确认覆盖后才重新读取版本，继续使用条件写入拦截随后发生的修改。
-                    const etag = webDavAction === 'overwrite'
-                        ? (await cloudService.getCloudFileContent(filePath)).etag
-                        : currentEtagRef.current;
-                    await cloudService.uploadContent(filePath, contentToSave, etag);
+                    await cloudService.uploadContent(filePath, contentToSave, currentEtagRef.current);
                 }
                 saveCommittedRef.current = true;
                 const latestContent = webDavContentRef.current;

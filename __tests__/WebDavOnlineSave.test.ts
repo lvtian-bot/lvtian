@@ -1,4 +1,5 @@
 import { WebDavProvider } from '../src/services/WebDavProvider';
+import { cloudService } from '../src/services/CloudService';
 
 describe('WebDAV 在线保存', () => {
     const createClient = () => new WebDavProvider({
@@ -6,7 +7,10 @@ describe('WebDAV 在线保存', () => {
     });
     const file = 'notes/example.md';
 
-    afterEach(() => jest.restoreAllMocks());
+    afterEach(() => {
+        cloudService.setProvider(null);
+        jest.restoreAllMocks();
+    });
 
     it('每次打开都用同一 GET 响应的正文和版本，另一端先保存时拦住旧版本', async () => {
         let remoteContent = '初始内容';
@@ -43,6 +47,18 @@ describe('WebDAV 在线保存', () => {
             .rejects.toMatchObject({ code: 'PreconditionFailed' });
         expect(writes).toEqual(['"v1"', '"v2"', '"v3"', '"v3"']);
         expect(await app.getCloudFileContent(file)).toEqual({ content: '另一端新版', etag: '"v4"' });
+    });
+
+    it('覆盖操作读取当前版本，若在条件写入前再次变化则提示冲突', async () => {
+        const fetchMock = jest.spyOn(global, 'fetch')
+            .mockResolvedValueOnce(new Response('云端新版', { headers: { ETag: '"v2"' } }))
+            .mockResolvedValueOnce(new Response(null, { status: 412 }));
+        cloudService.setProvider(createClient());
+
+        await expect(cloudService.overwriteContent(file, '手机草稿'))
+            .rejects.toMatchObject({ code: 'PreconditionFailed' });
+        expect(fetchMock.mock.calls.map(([, request]) => request?.method)).toEqual(['GET', 'PUT']);
+        expect(new Headers(fetchMock.mock.calls[1][1]?.headers).get('If-Match')).toBe('"v2"');
     });
 
     it('副本使用原目录和扩展名，通过条件创建避免覆盖同名文件', async () => {

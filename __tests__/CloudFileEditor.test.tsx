@@ -47,6 +47,7 @@ describe('云盘编辑保存', () => {
     let upload: jest.SpiedFunction<typeof cloudService.uploadContent>;
     let uploadCopy: jest.SpiedFunction<typeof cloudService.uploadContentCopy>;
     let read: jest.SpiedFunction<typeof cloudService.getCloudFileContent>;
+    let overwrite: jest.SpiedFunction<typeof cloudService.overwriteContent>;
 
     const mount = async (expectedEtag?: string) => {
         mockParams = { filePath, source: 'webdav', initialContent: '预览正文', expectedEtag };
@@ -75,6 +76,7 @@ describe('云盘编辑保存', () => {
         jest.spyOn(console, 'error').mockImplementation(() => {});
         upload = jest.spyOn(cloudService, 'uploadContent').mockResolvedValue(undefined);
         uploadCopy = jest.spyOn(cloudService, 'uploadContentCopy').mockResolvedValue(undefined);
+        overwrite = jest.spyOn(cloudService, 'overwriteContent').mockResolvedValue(undefined);
         read = jest.spyOn(cloudService, 'getCloudFileContent').mockResolvedValue({ content: '云端新版', etag: '"v2"' });
     });
 
@@ -113,17 +115,16 @@ describe('云盘编辑保存', () => {
         expect(await AsyncStorage.getItem(draftKey)).toBeNull();
     });
 
-    it('只有明确选择覆盖时读取云端版本，写入仍使用条件', async () => {
-        upload.mockRejectedValueOnce(conflict).mockRejectedValueOnce(conflict);
+    it('只有明确选择覆盖时调用覆盖操作，再次发生冲突时保留草稿', async () => {
+        upload.mockRejectedValueOnce(conflict);
+        overwrite.mockRejectedValueOnce(conflict);
         await mount('"v1"');
         await save('手机修改');
-        expect(read).not.toHaveBeenCalled();
+        expect(overwrite).not.toHaveBeenCalled();
         await choose('sync.resolveUseLocal');
-        expect(read).toHaveBeenCalledWith(filePath);
-        expect(upload.mock.calls).toEqual([
-            [filePath, '手机修改', '"v1"'],
-            [filePath, '手机修改', '"v2"'],
-        ]);
+        expect(overwrite).toHaveBeenCalledWith(filePath, '手机修改');
+        expect(read).not.toHaveBeenCalled();
+        expect(upload).toHaveBeenCalledTimes(1);
         expect(Alert.alert).toHaveBeenLastCalledWith('common.conflict', undefined, expect.any(Array));
         expect(mockGoBack).not.toHaveBeenCalled();
         expect(await AsyncStorage.getItem(draftKey)).toBe(JSON.stringify({ c: '手机修改', m: 0, e: '"v1"' }));
