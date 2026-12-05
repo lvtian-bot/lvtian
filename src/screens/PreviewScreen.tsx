@@ -8,7 +8,7 @@ import i18n from '../i18n';
 import { WebView } from 'react-native-webview';
 import { RootStackParamList } from '../types/navigation';
 import { fsService } from '../services/FileSystemService';
-import { cloudService, UPLOAD_COMPLETED_EVENT } from '../services/CloudService';
+import { cloudService, UPLOAD_COMPLETED_EVENT, type CloudFileSnapshot } from '../services/CloudService';
 import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAssistantStore } from '../store/useAssistantStore';
@@ -35,7 +35,7 @@ export const PreviewScreen = () => {
     const fileMetadata = useFileMetadataStore(state => state.metadata[filePath]);
     const insets = useSafeAreaInsets();
 
-    const [content, setContent] = useState('');
+    const [{ content, etag: fileEtag }, setSnapshot] = useState<CloudFileSnapshot>({ content: '' });
     const [loading, setLoading] = useState(true);
     const [loadFailed, setLoadFailed] = useState(false);
     const [fileMtime, setFileMtime] = useState<number | undefined>(undefined);
@@ -222,26 +222,26 @@ export const PreviewScreen = () => {
             setLoading(true);
             setIsWebViewReady(false); // 重置 WebView 就绪状态，确保重新挂载后能再次收到正文
             setLoadFailed(false);
-            let fileContent = '';
+            let snapshot: CloudFileSnapshot = { content: '' };
 
             if (source === 'server') {
                 const res = await serverFileService.readFileContent(filePath);
-                fileContent = res.content;
+                snapshot = { content: res.content };
                 setFileMtime(res.mtime);
             } else if (source === 'webdav') {
-                fileContent = await cloudService.getCloudFileContent(filePath);
+                snapshot = await cloudService.getCloudFileContent(filePath);
             } else {
                 const exists = await fsService.exists(filePath);
                 if (exists) {
-                    fileContent = await fsService.readFile(filePath);
+                    snapshot = { content: await fsService.readFile(filePath) };
                 }
             }
 
-            setContent(fileContent);
+            setSnapshot(snapshot);
         } catch (err: unknown) {
             setLoadFailed(true);
             // 清除上一次的陈旧内容，防止 WebView 因加载周期重新挂载后把旧正文再次推送渲染
-            setContent('');
+            setSnapshot({ content: '' });
             const serverErr = err as { code?: string; message?: string };
             const code = serverErr.code;
             let message = (err as Error).message || t('editor.loadFileFailed');
@@ -424,6 +424,7 @@ export const PreviewScreen = () => {
                         source,
                         initialContent: content,
                         expectedMtime: fileMtime,
+                        expectedEtag: fileEtag,
                         title: title || filePath.split('/').pop(),
                     })}
                     style={[styles.headerButton, (loading || loadFailed) && styles.headerButtonDisabled]}

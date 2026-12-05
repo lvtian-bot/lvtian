@@ -286,6 +286,8 @@
     "savedSuccessfully": "Saved successfully",
     "savedCopy": "Local changes saved to copy. Now viewing cloud version.",
     "saveCopyFailed": "Failed to save copy",
+    "cloudVersionUnavailableTitle": "Unable to save safely",
+    "cloudVersionUnavailableMessage": "The cloud file version could not be verified, so the file was not updated. Your edits are still on this screen.",
     "conflictMtimeMessage": "This file has been modified externally on the server while you were editing. To prevent overwriting changes, this save was blocked. Please return and reload.",
     "buildMissing": "Editor build missing. Please run build:editor.",
     "placeholder": "Start writing..."

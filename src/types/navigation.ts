@@ -24,7 +24,7 @@ export type RootStackParamList = {
     RecordMeeting: { autoStart: boolean };
     RecordingDetail: { recordingId: string };
     Preview: { filePath: string; source?: 'server' | 'webdav' | 'local'; title?: string };
-    Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number };
+    Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number; expectedEtag?: string };
     FlashNoteEditor: { flashNoteId: string; noteFilePath?: string; initialContent?: string; fromShare?: boolean };
     CloudRepoConfig: undefined; // WebDAV 配置页面
     FlashNoteConfig: undefined; // 闪念笔记设置页面
