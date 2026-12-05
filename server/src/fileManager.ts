@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 
 export interface ServerFileItem {
     name: string;
@@ -281,6 +282,7 @@ export class FileManager {
             // 文件在 stat 与 open 之间增长也不会把截断内容当作完整结果返回
             const handle = await fs.promises.open(resolvedPath, 'r');
             try {
+                const opened = await handle.stat();
                 const chunkSize = 1024 * 1024;
                 const chunks: Buffer[] = [];
                 let totalBytes = 0;
@@ -298,9 +300,13 @@ export class FileManager {
                     }
                     chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
                 }
+                const afterRead = await handle.stat();
+                if (afterRead.mtimeMs !== opened.mtimeMs || afterRead.size !== totalBytes) {
+                    throw new FileManagerError('文件在读取期间已修改', 'PRECONDITION_FAILED', 409);
+                }
                 return {
                     content: Buffer.concat(chunks).toString('utf8'),
-                    mtime: stats.mtimeMs,
+                    mtime: opened.mtimeMs,
                     size: totalBytes,
                 };
             } finally {
@@ -310,6 +316,34 @@ export class FileManager {
             if (err instanceof FileManagerError) throw err;
             const nodeErr = err as NodeJS.ErrnoException;
             throw new FileManagerError(`读取文件内容失败: ${nodeErr.message}`, 'FS_ERROR', 500);
+        }
+    }
+
+    /** 在原目录排他创建副本，只有完整内容写好后才发布文件名。 */
+    public async saveContentCopy(targetPath: string, content: string): Promise<void> {
+        if (Buffer.byteLength(content, 'utf8') > 5 * 1024 * 1024) {
+            throw new FileManagerError('保存内容过大', 'LIMIT_EXCEEDED', 400);
+        }
+        await this.resolveAndValidatePath(targetPath);
+        const parent = await this.resolveAndValidatePath(path.dirname(targetPath));
+        const { name, ext } = path.parse(targetPath);
+        const copy = path.join(parent, `${name}_copy_${Date.now()}${ext}`);
+        const temp = path.join(parent, `.${randomUUID()}.tmp`);
+        const handle = await fs.promises.open(temp, 'wx', 0o600);
+        try {
+            try {
+                await handle.writeFile(content, 'utf8');
+            } finally {
+                await handle.close();
+            }
+            await fs.promises.link(temp, copy);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+                throw new FileManagerError('同名副本已存在', 'PRECONDITION_FAILED', 409);
+            }
+            throw error;
+        } finally {
+            await fs.promises.unlink(temp);
         }
     }
 

@@ -457,15 +457,15 @@ export class WebDavProvider implements ICloudProvider {
     }
 
     async listFiles(prefix: string = ''): Promise<CloudFileItem[]> {
-        // WebDAV PROPFIND for directory listing
-        // specific depth to 1 to get direct children
-        const headers = {
-            'Depth': '1',
-            // 'Content-Type': 'application/xml' // Optional request body for properties
-        };
+        return (await this.listDirectory(prefix)).files;
+    }
 
-        const res = await this.requestText('PROPFIND', prefix, headers);
-        return this.parsePropFindResponse(res.text, prefix, false);
+    async listDirectory(prefix: string) {
+        const { text } = await this.requestText('PROPFIND', prefix, { Depth: '1' });
+        // Some WebDAV servers report a collection limit inside an otherwise successful multistatus.
+        const truncated = /<(?:[\w.-]+:)?number-of-matches-within-limits\b/i.test(text)
+            || /<(?:[\w.-]+:)?status>\s*HTTP\/[^ ]+ 507\b/i.test(text);
+        return { files: this.parsePropFindResponse(text, prefix, false), truncated };
     }
 
     private parsePropFindResponse(xml: string, prefix: string, includeSelf: boolean = false): CloudFileItem[] {
@@ -480,7 +480,7 @@ export class WebDavProvider implements ICloudProvider {
         for (const block of responseBlocks) {
             // Extract href
             const hrefMatch = block.match(/<(?:[\w.-]+:)?href>([^<]+)</i);
-            const href = hrefMatch ? decodeURI(hrefMatch[1]) : '';
+            const href = hrefMatch ? hrefPath(hrefMatch[1]) : '';
 
             // Extract properties
             const gettagMatch = block.match(/<(?:[\w.-]+:)?getetag>([^<]+)</i);
@@ -494,45 +494,12 @@ export class WebDavProvider implements ICloudProvider {
             // <d:resourcetype><d:collection/></d:resourcetype>
             const isDirectory = resourcetypeMatch ? resourcetypeMatch[1].includes('collection') : false;
 
-            // Nutstore returns full path in href (e.g., /dav/folder/file.md)
-            // We need to extract the relative key.
-            // Be careful with server root path.
-            // Assumption: href ends with the key path.
-
-            // Simplest way: extract basename? No, we need relative path from "prefix".
-            // But standard sync logic expects files with keys relative to root?
-            // Let's rely on standard logic: Key should be usable for subsequent requests.
-            // If we access https://dav.jianguoyun.com/dav/ , list returns /dav/
-
-            // We need to normalize key to be relative to the 'mount point' (prefix? or just relative to root?)
-            // The SyncService usually expects 'filename.md' or 'folder/filename.md'.
-
-            // Let's strip the server path component if possible.
-            // But we don't easily know the full server path structure from config without parsing URL.
-            // Config.server: https://dav.jianguoyun.com/dav/
-            // Href: /dav/test.md
-
-            // Let's store the `serverPath` from config used in constructor
-
-            let serverPath = '';
-            try {
-                // Simple parser for server path
-                const match = this.server.match(new RegExp('^https?://[^/]+(/.*)?$'));
-                if (match && match[1]) {
-                    serverPath = decodeURI(match[1]);
-                }
-                if (serverPath.endsWith('/')) serverPath = serverPath.slice(0, -1);
-            } catch {
-                // Fallback
-            }
-
-            // Remove server path prefix from href
+            // 目录可能返回绝对 URL、站点绝对路径或相对键。绝对路径必须属于配置的根目录。
+            const root = hrefPath(this.server).replace(/\/+$/, '');
             let relativeKey = href;
-            // Decode URI component just in case
-
-            // Handle case where href starts with the path part of server URL
-            if (serverPath && relativeKey.startsWith(serverPath)) {
-                relativeKey = relativeKey.substring(serverPath.length);
+            if (root && href.startsWith('/')) {
+                if (href !== root && !href.startsWith(root + '/')) continue;
+                relativeKey = href.slice(root.length);
             }
 
             // Remove leading slash

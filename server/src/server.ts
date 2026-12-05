@@ -744,12 +744,18 @@ export class LvtianServer {
         }
 
         // 保存文件文本内容（轻度编辑，支持 expectedMtime 乐观锁）
-        if (pathname === '/api/files/content' && req.method === 'POST') {
+        if ((pathname === '/api/files/content' || pathname === '/api/files/copy') && req.method === 'POST') {
             try {
                 const body = await this.readJsonBody<{ path?: string; content?: string; expectedMtime?: number }>(req, SAVE_BODY_MAX_BYTES);
                 if (!body.path || typeof body.content !== 'string') {
                     res.writeHead(400, { 'Content-Type': 'application/json' });
                     res.end(JSON.stringify({ error: '缺少 path 或 content 参数', code: 'PARAM_MISSING' }));
+                    return;
+                }
+                if (pathname === '/api/files/copy') {
+                    await this.fileManager.saveContentCopy(body.path, body.content);
+                    res.writeHead(201, { 'Content-Type': 'application/json' });
+                    res.end(JSON.stringify({ success: true }));
                     return;
                 }
                 const result = await this.fileManager.saveFileContent(body.path, body.content, body.expectedMtime);

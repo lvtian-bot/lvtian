@@ -8,7 +8,7 @@ import i18n from '../i18n';
 import { WebView } from 'react-native-webview';
 import { RootStackParamList } from '../types/navigation';
 import { fsService } from '../services/FileSystemService';
-import { cloudService, UPLOAD_COMPLETED_EVENT, type CloudFileSnapshot } from '../services/CloudService';
+import { cloudService, UPLOAD_COMPLETED_EVENT } from '../services/CloudService';
 import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAssistantStore } from '../store/useAssistantStore';
@@ -18,6 +18,7 @@ import { stableHash } from '../utils/identityHash';
 import { useCloudSync } from '../hooks/useCloudSync';
 import { StatusBannerContainer } from '../components/StatusBannerContainer';
 import { previewHtml } from '../preview-web/previewHtml';
+import { readOnlineFile, type OnlineFileSnapshot } from '../services/onlineFiles';
 import { serverFileService } from '../services/ServerFileService';
 import { getFontSizeMetrics } from '../utils/fontSize';
 
@@ -35,10 +36,9 @@ export const PreviewScreen = () => {
     const fileMetadata = useFileMetadataStore(state => state.metadata[filePath]);
     const insets = useSafeAreaInsets();
 
-    const [{ content, etag: fileEtag }, setSnapshot] = useState<CloudFileSnapshot>({ content: '' });
+    const [{ content, etag: fileEtag, mtime: fileMtime }, setSnapshot] = useState<OnlineFileSnapshot>({ content: '' });
     const [loading, setLoading] = useState(true);
     const [loadFailed, setLoadFailed] = useState(false);
-    const [fileMtime, setFileMtime] = useState<number | undefined>(undefined);
     const [isWebViewReady, setIsWebViewReady] = useState(false);
     const webViewRef = useRef<ComponentRef<typeof WebView>>(null);
 
@@ -138,6 +138,7 @@ export const PreviewScreen = () => {
                         result = result.replace(full, full.replace(rawSrc, localUri));
                     }
                 } else if (source === 'webdav') {
+                    if (!cloudService.isConfigured()) continue;
                     // 纯在线网盘模式：下载到沙盒临时目录
                     // 缓存键含账号维度哈希与路径哈希，避免不同账号或不同路径互相覆盖
                     if (resolvedRemoteOrLocalPath.startsWith('file://')) {
@@ -222,14 +223,10 @@ export const PreviewScreen = () => {
             setLoading(true);
             setIsWebViewReady(false); // 重置 WebView 就绪状态，确保重新挂载后能再次收到正文
             setLoadFailed(false);
-            let snapshot: CloudFileSnapshot = { content: '' };
+            let snapshot: OnlineFileSnapshot = { content: '' };
 
-            if (source === 'server') {
-                const res = await serverFileService.readFileContent(filePath);
-                snapshot = { content: res.content };
-                setFileMtime(res.mtime);
-            } else if (source === 'webdav') {
-                snapshot = await cloudService.getCloudFileContent(filePath);
+            if (source !== 'local') {
+                snapshot = await readOnlineFile(source, filePath);
             } else {
                 const exists = await fsService.exists(filePath);
                 if (exists) {

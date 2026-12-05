@@ -5,6 +5,7 @@ export interface ICloudProvider {
     downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }>;
     getCloudFileContent(key: string): Promise<CloudFileSnapshot>;
     listFiles(prefix?: string): Promise<CloudFileItem[]>;
+    listDirectory?(prefix: string): Promise<{ files: CloudFileItem[]; truncated: boolean }>;
     deleteFile(key: string): Promise<void>;
     headFile(key: string): Promise<{ etag: string; lastModified: string } | null>;
     signIn?(): Promise<void>;
@@ -120,6 +121,13 @@ class CloudService {
     async getCloudFileContent(key: string): Promise<CloudFileSnapshot> {
         if (!this.provider) throw new Error('Cloud provider not configured');
         return this.provider.getCloudFileContent(key);
+    }
+
+    async listDirectory(prefix: string) {
+        const provider = this.provider;
+        if (!provider) throw new Error('Cloud provider not configured');
+        if (provider.listDirectory) return provider.listDirectory(prefix);
+        return { files: await provider.listFiles(prefix), truncated: false };
     }
 
     async listFiles(prefix?: string): Promise<CloudFileItem[]> {
