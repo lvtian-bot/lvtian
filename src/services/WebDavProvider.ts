@@ -257,14 +257,16 @@ export class WebDavProvider implements ICloudProvider {
         throw Object.assign(new Error(message), { status: response.status, code });
     }
 
-    async uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string; content?: string } | void> {
+    async uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void> {
         const content = await fsService.readFile(filePath);
 
         const headers: Record<string, string> = {
             'Content-Type': 'text/markdown', // Or detect mime type
         };
 
-        if (expectedEtag) {
+        if (expectedEtag === null) {
+            headers['If-None-Match'] = '*';
+        } else if (expectedEtag) {
             headers['If-Match'] = expectedEtag;
         }
 
@@ -277,15 +279,8 @@ export class WebDavProvider implements ICloudProvider {
 
         if (!response.ok) {
             if (response.status === 412) {
-                // 立即查询云端的实际 ETag
-                const actualMetadata = await this.headFile(key);
-                const actualEtag = actualMetadata?.etag || 'UNKNOWN';
-                console.log('[WebDav Upload] 412 Precondition Failed for:', key);
-                console.log('[WebDav Upload] Expected ETag:', expectedEtag);
-                console.log('[WebDav Upload] Actual cloud ETag:', actualEtag);
-                const e: any = new Error('Precondition Failed');
-                e.code = 'PreconditionFailed';
-                throw e;
+                // 412 已确认版本冲突，再查询元数据失败也不能将它降级为普通上传失败。
+                throw Object.assign(new Error('Precondition Failed'), { code: 'PreconditionFailed' });
             }
             const e: any = new Error(`WebDav Upload Failed: ${response.status} ${response.statusText}`);
             e.status = response.status;
@@ -301,7 +296,7 @@ export class WebDavProvider implements ICloudProvider {
         }
     }
 
-    async downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }> {
+    async downloadFileBytes(key: string, downloadPath: string): Promise<void> {
         const destPath = downloadPath.startsWith('file://')
             ? downloadPath
             : fsService.getAbsolutePath(downloadPath);
@@ -319,7 +314,10 @@ export class WebDavProvider implements ICloudProvider {
             }
             throw error;
         }
+    }
 
+    async downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }> {
+        await this.downloadFileBytes(key, downloadPath);
         const metadata = await this.headFile(key);
         if (!metadata) {
             return { etag: '', lastModified: new Date().toISOString() };
@@ -440,16 +438,11 @@ export class WebDavProvider implements ICloudProvider {
             }
             throw err;
         }
-        // Parse the single file response
-        const items = this.parsePropFindResponse(res.text, key, true);
-
-        if (items.length === 0) {
-            return null;
+        const [item] = this.parsePropFindResponse(res.text, key, true);
+        if (!item) {
+            // 同步把 null 视为远端不存在。成功响应缺少目标资源时不能放弃版本校验。
+            throw Object.assign(new Error('WebDAV did not return metadata for the requested file'), { code: 'REQUEST_FAILED' });
         }
-
-        const item = items[0];
-        // console.log(`[WebDav] Head ${key} -> ETag: ${item.etag}, LastMod: ${item.lastModified}`);
-
         return {
             etag: item.etag,
             lastModified: item.lastModified
@@ -457,30 +450,31 @@ export class WebDavProvider implements ICloudProvider {
     }
 
     async listFiles(prefix: string = ''): Promise<CloudFileItem[]> {
-        // WebDAV PROPFIND for directory listing
-        // specific depth to 1 to get direct children
-        const headers = {
-            'Depth': '1',
-            // 'Content-Type': 'application/xml' // Optional request body for properties
-        };
+        return (await this.listDirectory(prefix)).files;
+    }
 
-        const res = await this.requestText('PROPFIND', prefix, headers);
-        return this.parsePropFindResponse(res.text, prefix, false);
+    async listDirectory(prefix: string) {
+        const { text } = await this.requestText('PROPFIND', prefix, { Depth: '1' });
+        // Some WebDAV servers report a collection limit inside an otherwise successful multistatus.
+        const truncated = /<(?:[\w.-]+:)?number-of-matches-within-limits\b/i.test(text)
+            || /<(?:[\w.-]+:)?status>\s*HTTP\/[^ ]+ 507\b/i.test(text);
+        return { files: this.parsePropFindResponse(text, prefix, false), truncated };
     }
 
     private parsePropFindResponse(xml: string, prefix: string, includeSelf: boolean = false): CloudFileItem[] {
         const files: CloudFileItem[] = [];
 
-        // Simple XML regex parsing (Robust enough for standard WebDAV responses)
-        // Note: XML namespaces can vary (d:response, D:response), regex should be flexible.
+        const mount = hrefPath(this.server).replace(/\/+$/, '');
+        const requested = prefix.replace(/^\/+|\/+$/g, '');
+        const inScope = (key: string) => key === requested
+            || (!includeSelf && (!requested || key.startsWith(requested + '/')));
 
-        // Split into response blocks
         const responseBlocks = xml.split(/<(?:[\w.-]+:)?response\b/i).slice(1); // Skip preamble
 
         for (const block of responseBlocks) {
             // Extract href
             const hrefMatch = block.match(/<(?:[\w.-]+:)?href>([^<]+)</i);
-            const href = hrefMatch ? decodeURI(hrefMatch[1]) : '';
+            const href = hrefMatch ? hrefPath(hrefMatch[1]) : '';
 
             // Extract properties
             const gettagMatch = block.match(/<(?:[\w.-]+:)?getetag>([^<]+)</i);
@@ -494,69 +488,21 @@ export class WebDavProvider implements ICloudProvider {
             // <d:resourcetype><d:collection/></d:resourcetype>
             const isDirectory = resourcetypeMatch ? resourcetypeMatch[1].includes('collection') : false;
 
-            // Nutstore returns full path in href (e.g., /dav/folder/file.md)
-            // We need to extract the relative key.
-            // Be careful with server root path.
-            // Assumption: href ends with the key path.
-
-            // Simplest way: extract basename? No, we need relative path from "prefix".
-            // But standard sync logic expects files with keys relative to root?
-            // Let's rely on standard logic: Key should be usable for subsequent requests.
-            // If we access https://dav.jianguoyun.com/dav/ , list returns /dav/
-
-            // We need to normalize key to be relative to the 'mount point' (prefix? or just relative to root?)
-            // The SyncService usually expects 'filename.md' or 'folder/filename.md'.
-
-            // Let's strip the server path component if possible.
-            // But we don't easily know the full server path structure from config without parsing URL.
-            // Config.server: https://dav.jianguoyun.com/dav/
-            // Href: /dav/test.md
-
-            // Let's store the `serverPath` from config used in constructor
-
-            let serverPath = '';
-            try {
-                // Simple parser for server path
-                const match = this.server.match(new RegExp('^https?://[^/]+(/.*)?$'));
-                if (match && match[1]) {
-                    serverPath = decodeURI(match[1]);
-                }
-                if (serverPath.endsWith('/')) serverPath = serverPath.slice(0, -1);
-            } catch {
-                // Fallback
+            // 反向代理可能保留或移除外部挂载前缀。只接受与这次请求对应的资源键。
+            const candidates: string[] = [];
+            if (mount && (href === mount || href.startsWith(mount + '/'))) {
+                candidates.push(href.slice(mount.length));
             }
-
-            // Remove server path prefix from href
-            let relativeKey = href;
-            // Decode URI component just in case
-
-            // Handle case where href starts with the path part of server URL
-            if (serverPath && relativeKey.startsWith(serverPath)) {
-                relativeKey = relativeKey.substring(serverPath.length);
+            candidates.push(href);
+            if (!href.startsWith('/') && requested) {
+                const parent = includeSelf ? requested.slice(0, requested.lastIndexOf('/') + 1) : requested + '/';
+                candidates.push(parent + href);
             }
-
-            // Remove leading slash
-            if (relativeKey.startsWith('/')) {
-                relativeKey = relativeKey.substring(1);
-            }
-
-            // Filter out the directory itself (which usually matches the prefix or empty string)
-            // The PROPFIND responses usually include the requested folder itself.
-            // If prefix matches relativeKey (modulo slashes), skip it if we want children only?
-            // Usually listFiles expects children.
-
-            // Normalize slashes for comparison
-            const normalizedPrefix = prefix.replace(/\/+$/, '').replace(/^\/+/, '');
-            const normalizedKey = relativeKey.replace(/\/+$/, '').replace(/^\/+/, '');
-
-            if (!includeSelf && normalizedKey === normalizedPrefix) {
-                continue;
-            }
-
-            // Skip directories if the app doesn't handle them recursively yet in the list (CloudService returns flat list? Or SyncService expects files?)
-            // SyncService expects CloudFileItem. 
-            // CosProvider listFiles: returns files and explicit folders (size 0).
-            // Let's include them.
+            const relativeKey = candidates.map(candidate => candidate.replace(/^\/+/, '')).find(candidate =>
+                !candidate.split('/').some(segment => segment === '..' || segment === '.')
+                && inScope(candidate.replace(/\/+$/, ''))
+            );
+            if (relativeKey === undefined || (!includeSelf && relativeKey.replace(/\/+$/, '') === requested)) continue;
 
             const etag = gettagMatch ? gettagMatch[1] : '';
             const lastModified = getlastmodifiedMatch ? getlastmodifiedMatch[1] : new Date().toISOString(); // Default for folders

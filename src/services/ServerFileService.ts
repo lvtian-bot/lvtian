@@ -6,6 +6,11 @@ import {
 import { downloadToFile, DownloadTimeoutError } from './NativeDownloadService';
 import { recordOperation } from './operationDiagnostics';
 
+interface FileEndpoint {
+    baseUrl: string;
+    token: string;
+}
+
 export class ServerFileError extends Error {
     public code?: string;
     public status?: number;
@@ -31,7 +36,7 @@ export class ServerFileService {
     /**
      * 获取经过规范化转换的 HTTP 基础地址与鉴权 Token
      */
-    private async getHttpEndpoint(): Promise<{ baseUrl: string; token: string }> {
+    private async getHttpEndpoint(): Promise<FileEndpoint> {
         const store = useAssistantStore.getState();
         let url = store.serverUrl;
         let token = store.serverToken;
@@ -65,9 +70,10 @@ export class ServerFileService {
             method?: string;
             body?: unknown;
             timeoutMs?: number;
+            endpoint?: FileEndpoint;
         } = {}
     ): Promise<T> {
-        const { baseUrl, token } = await this.getHttpEndpoint();
+        const { baseUrl, token } = options.endpoint ?? await this.getHttpEndpoint();
         const url = `${baseUrl}${path}`;
         const method = options.method || 'GET';
         const timeoutMs = options.timeoutMs || 10000;
@@ -154,9 +160,9 @@ export class ServerFileService {
     /**
      * 读取文本文件内容（用于预览与轻度编辑）
      */
-    public async readFileContent(targetPath: string): Promise<{ content: string; mtime: number; size: number }> {
+    public async readFileContent(targetPath: string, endpoint?: FileEndpoint): Promise<{ content: string; mtime: number; size: number }> {
         const query = `?path=${encodeURIComponent(targetPath)}`;
-        return this.request<{ content: string; mtime: number; size: number }>(`/api/files/content${query}`);
+        return this.request<{ content: string; mtime: number; size: number }>(`/api/files/content${query}`, { endpoint });
     }
 
     /**
@@ -165,13 +171,28 @@ export class ServerFileService {
     public async saveFileContent(
         targetPath: string,
         content: string,
-        expectedMtime?: number
+        expectedMtime?: number,
+        endpoint?: FileEndpoint
     ): Promise<{ success: boolean; mtime: number; size: number }> {
         return this.request<{ success: boolean; mtime: number; size: number }>('/api/files/content', {
             method: 'POST',
             body: { path: targetPath, content, expectedMtime },
+            endpoint,
             timeoutMs: 15000,
         });
+    }
+
+    public async overwriteContent(path: string, content: string): Promise<void> {
+        const endpoint = await this.getHttpEndpoint();
+        const { mtime } = await this.readFileContent(path, endpoint);
+        if (!Number.isFinite(mtime) || mtime <= 0) {
+            throw new ServerFileError('Missing file version', 'FILE_VERSION_REQUIRED');
+        }
+        await this.saveFileContent(path, content, mtime, endpoint);
+    }
+
+    public async saveContentCopy(path: string, content: string): Promise<void> {
+        await this.request('/api/files/copy', { method: 'POST', body: { path, content }, timeoutMs: 15000 });
     }
 
     /**

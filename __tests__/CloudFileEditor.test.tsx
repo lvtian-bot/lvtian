@@ -4,9 +4,11 @@ import { Alert, TouchableOpacity } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
 import { EditorScreen } from '../src/screens/EditorScreen';
+import { serverFileService } from '../src/services/ServerFileService';
 import { cloudService } from '../src/services/CloudService';
 import type { RootStackParamList } from '../src/types/navigation';
 import { stableHash } from '../src/utils/identityHash';
+import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 
 let mockParams: RootStackParamList['Editor'];
@@ -74,6 +76,7 @@ describe('云盘编辑保存', () => {
         await AsyncStorage.clear();
         jest.spyOn(Alert, 'alert').mockImplementation(() => {});
         jest.spyOn(console, 'error').mockImplementation(() => {});
+        jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
         upload = jest.spyOn(cloudService, 'uploadContent').mockResolvedValue(undefined);
         uploadCopy = jest.spyOn(cloudService, 'uploadContentCopy').mockResolvedValue(undefined);
         overwrite = jest.spyOn(cloudService, 'overwriteContent').mockResolvedValue(undefined);
@@ -100,7 +103,7 @@ describe('云盘编辑保存', () => {
         await save('手机修改');
         expect(await AsyncStorage.getItem(draftKey)).toBe(JSON.stringify({ c: '手机修改', m: 0, e: '"v1"' }));
         expect(Alert.alert).toHaveBeenLastCalledWith('common.conflict', undefined, [
-            expect.objectContaining({ text: 'sync.resolveUseLocal' }),
+            expect.objectContaining({ text: 'editor.overwriteOriginal' }),
             expect.objectContaining({ text: 'common.cancel', style: 'cancel' }),
             expect.objectContaining({ text: 'sync.resolveSaveCopy' }),
         ]);
@@ -121,7 +124,7 @@ describe('云盘编辑保存', () => {
         await mount('"v1"');
         await save('手机修改');
         expect(overwrite).not.toHaveBeenCalled();
-        await choose('sync.resolveUseLocal');
+        await choose('editor.overwriteOriginal');
         expect(overwrite).toHaveBeenCalledWith(filePath, '手机修改');
         expect(read).not.toHaveBeenCalled();
         expect(upload).toHaveBeenCalledTimes(1);
@@ -142,7 +145,26 @@ describe('云盘编辑保存', () => {
         expect(upload).toHaveBeenCalledWith(filePath, '继续编辑草稿', draftEtag);
         expect(mockGoBack).not.toHaveBeenCalled();
         if (draftEtag === undefined) {
-            expect(Alert.alert).toHaveBeenLastCalledWith('editor.cloudVersionUnavailableTitle', 'editor.cloudVersionUnavailableMessage');
+            expect(Alert.alert).toHaveBeenLastCalledWith('editor.cloudVersionUnavailableTitle', 'editor.cloudVersionUnavailableMessage', expect.any(Array));
         }
     });
+    it('系统文件旧草稿恢复后拒绝写回原文件，并可存为副本', async () => {
+        const saveOriginal = jest.spyOn(serverFileService, 'saveFileContent');
+        const copy = jest.spyOn(serverFileService, 'saveContentCopy').mockResolvedValue(undefined);
+        const path = '/documents/note.md';
+        const { serverUrl, serverToken } = useAssistantStore.getState();
+        const prefix = serverUrl ? stableHash(`${serverUrl}|${serverToken || ''}`) : 'default';
+        const key = `editor_draft_server_${prefix}_${path}`;
+        await AsyncStorage.setItem(key, '旧草稿');
+        mockParams = { filePath: path, source: 'server', initialContent: '预览正文', expectedMtime: 100 };
+        await act(async () => { renderer = Renderer.create(<EditorScreen />); });
+        await choose('common.restore');
+        await save('从旧草稿继续编辑');
+        expect(saveOriginal).not.toHaveBeenCalled();
+        expect(await AsyncStorage.getItem(key)).toContain('从旧草稿继续编辑');
+        await choose('sync.resolveSaveCopy');
+        expect(copy).toHaveBeenCalledWith(path, '从旧草稿继续编辑');
+        expect(await AsyncStorage.getItem(key)).toBeNull();
+    });
+
 });

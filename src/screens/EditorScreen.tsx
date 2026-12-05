@@ -19,16 +19,13 @@ import { normalizePath } from '../utils/pathUtils';
 import { stableHash } from '../utils/identityHash';
 import { syncService } from '../services/SyncService';
 import { flashNoteService } from '../services/FlashNoteService';
-import { serverFileService } from '../services/ServerFileService';
-import { cloudService } from '../services/CloudService';
+import { readOnlineFile, saveOnlineFile, type OnlineSaveAction } from '../services/onlineFiles';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics } from '../utils/fontSize';
-import * as Clipboard from 'expo-clipboard';
 
 type EditorScreenRouteProp = RouteProp<RootStackParamList, 'Editor' | 'FlashNoteEditor'>;
 type FlashEditorMode = 'checking' | 'rich' | 'source';
-type WebDavSaveAction = 'save' | 'copy' | 'overwrite';
 
 // 正文与保存基线一起写入草稿，恢复时使用原有版本。
 interface DraftPayload {
@@ -78,7 +75,7 @@ export const EditorScreen = () => {
     const filePath = source === 'server' ? rawFilePath : normalizePath(rawFilePath);
     const currentMtimeRef = useRef<number | undefined>(paramExpectedMtime);
     const currentEtagRef = useRef(paramExpectedEtag);
-    const webDavContentRef = useRef('');
+    const onlineContentRef = useRef('');
     const serverUrl = useAssistantStore(state => source === 'server' ? state.serverUrl : undefined);
     const [content, setContent] = useState('');
     const [loading, setLoading] = useState(true);
@@ -140,13 +137,13 @@ export const EditorScreen = () => {
         restoredLegacyDraftKey.current = null;
     }), [DRAFT_KEY, queueDraftOperation]);
 
-    const writeWebDavDraft = useCallback((value: string) => {
-        const draft = JSON.stringify({ c: value, m: 0, e: currentEtagRef.current } satisfies DraftPayload);
+    const writeOnlineDraft = useCallback((value: string) => {
+        const draft = JSON.stringify({ c: value, m: currentMtimeRef.current ?? 0, e: currentEtagRef.current } satisfies DraftPayload);
         return queueDraftOperation(() => AsyncStorage.setItem(DRAFT_KEY, draft));
     }, [DRAFT_KEY, queueDraftOperation]);
-    const clearWebDavDraft = useCallback(() => queueDraftOperation(() =>
-        AsyncStorage.multiRemove([DRAFT_KEY, `editor_draft_webdav_${filePath}`])
-    ), [DRAFT_KEY, filePath, queueDraftOperation]);
+    const clearOnlineDraft = useCallback(() => queueDraftOperation(() =>
+        source === 'webdav' ? AsyncStorage.multiRemove([DRAFT_KEY, `editor_draft_webdav_${filePath}`]) : AsyncStorage.removeItem(DRAFT_KEY)
+    ), [DRAFT_KEY, filePath, queueDraftOperation, source]);
 
     const loadFile = useCallback(async () => {
         const openFlashEditor = (original: string, draft?: string) => {
@@ -217,18 +214,13 @@ export const EditorScreen = () => {
                 }
                 return;
             }
-            if (source === 'webdav') {
+            if (source !== 'local') {
                 const snapshot = paramInitialContent !== undefined
-                    ? { content: paramInitialContent, etag: paramExpectedEtag }
-                    : await cloudService.getCloudFileContent(filePath);
+                    ? { content: paramInitialContent, etag: paramExpectedEtag, mtime: paramExpectedMtime }
+                    : await readOnlineFile(source, filePath);
                 fileContent = snapshot.content;
                 currentEtagRef.current = snapshot.etag;
-            } else if (source === 'server' && paramInitialContent !== undefined) {
-                fileContent = paramInitialContent;
-            } else if (source === 'server') {
-                const res = await serverFileService.readFileContent(filePath);
-                fileContent = res.content;
-                currentMtimeRef.current = res.mtime;
+                currentMtimeRef.current = snapshot.mtime;
             } else {
                 // 本地文件模式：始终从手机本地沙盒重新读取最新内容，防止覆盖后台同步拉取的最新版本
                 const exists = await fsService.exists(filePath);
@@ -239,29 +231,18 @@ export const EditorScreen = () => {
 
             // 恢复文件草稿并兼容旧键名
             let draft = parseDraft(await AsyncStorage.getItem(DRAFT_KEY));
-            if (draft === null && source === 'local') {
-                // 兼容旧版本地草稿键名，若存在则自动平滑迁移
-                const legacyDraftKey = `editor_draft_${filePath}`;
-                draft = parseDraft(await AsyncStorage.getItem(legacyDraftKey));
-                if (draft !== null) {
-                    await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify({ c: draft.content, m: 0 } as DraftPayload));
-                    await AsyncStorage.removeItem(legacyDraftKey);
-                }
-            } else if (draft === null && source === 'webdav') {
-                // 兼容旧版未带账号前缀的 WebDAV 草稿键名，若存在则自动平滑迁移
-                const legacyDraftKey = `editor_draft_webdav_${filePath}`;
-                draft = parseDraft(await AsyncStorage.getItem(legacyDraftKey));
-                if (draft !== null) {
-                    await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify({ c: draft.content, m: 0 } as DraftPayload));
-                    await AsyncStorage.removeItem(legacyDraftKey);
-                }
-            } else if (draft === null && source === 'server' && serverUrl) {
-                // 兼容旧版仅按服务地址哈希的 server 草稿键名（不含令牌维度），自动迁移
-                const legacyServerKey = `editor_draft_server_${stableHash(serverUrl)}_${filePath}`;
-                draft = parseDraft(await AsyncStorage.getItem(legacyServerKey));
-                if (draft !== null) {
-                    await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify({ c: draft.content, m: 0 } as DraftPayload));
-                    await AsyncStorage.removeItem(legacyServerKey);
+            if (draft === null) {
+                const legacyKey = source === 'server'
+                    ? (serverUrl ? `editor_draft_server_${stableHash(serverUrl)}_${filePath}` : null)
+                    : source === 'webdav' ? `editor_draft_webdav_${filePath}` : `editor_draft_${filePath}`;
+                if (legacyKey) {
+                    const legacyDraft = parseDraft(await AsyncStorage.getItem(legacyKey));
+                    if (legacyDraft !== null) {
+                        // 旧键缺少账号维度，只迁移正文，不能据此覆盖当前账号的原文件。
+                        draft = { content: legacyDraft.content, baselineMtime: 0 };
+                        await AsyncStorage.setItem(DRAFT_KEY, JSON.stringify({ c: draft.content, m: 0 } satisfies DraftPayload));
+                        await AsyncStorage.removeItem(legacyKey);
+                    }
                 }
             }
 
@@ -283,62 +264,34 @@ export const EditorScreen = () => {
                     }));
                 };
 
-                if (source === 'server' && !(draft.baselineMtime > 0)) {
-                    // 旧版 server 草稿缺少版本基线：恢复后保存会绕过乐观锁直接覆盖服务端内容，不提供恢复；
-                    // 草稿内容当前界面不可见，先提供「复制到剪贴板」再丢弃，避免内容无处保留即被销毁
-                    const legacyDraftContent = draft.content;
-                    Alert.alert(
-                        t('common.draftFound'),
-                        t('common.legacyDraftNoBaseline'),
-                        [
-                            {
-                                text: t('common.copyThenDiscard', { defaultValue: '复制后丢弃' }),
-                                onPress: async () => {
-                                    await Clipboard.setStringAsync(legacyDraftContent);
-                                    await discardDraft();
-                                    Alert.alert(t('common.tip'), t('common.draftCopied', { defaultValue: '草稿内容已复制到剪贴板' }));
-                                },
+                const recovered = draft;
+                Alert.alert(
+                    t('common.draftFound'),
+                    t('common.restoreDraftPrompt'),
+                    [
+                        {
+                            text: t('common.discard'),
+                            style: 'destructive',
+                            onPress: discardDraft,
+                        },
+                        {
+                            text: t('common.restore'),
+                            onPress: () => {
+                                currentMtimeRef.current = recovered.baselineMtime || undefined;
+                                currentEtagRef.current = recovered.baselineEtag;
+                                onlineContentRef.current = recovered.content;
+                                setContent(recovered.content);
+                                initialContentRef.current = fileContent; // Initial is still origin content
+                                setIsDirty(true); // Draft implies dirty
+                                isDraftLoaded.current = true;
+                                webViewRef.current?.postMessage(JSON.stringify({
+                                    type: 'SET_CONTENT',
+                                    payload: recovered.content,
+                                }));
                             },
-                            {
-                                text: t('common.discard'),
-                                style: 'destructive',
-                                onPress: discardDraft,
-                            },
-                        ]
-                    );
-                } else {
-                    Alert.alert(
-                        t('common.draftFound'),
-                        t('common.restoreDraftPrompt'),
-                        [
-                            {
-                                text: t('common.discard'),
-                                style: 'destructive',
-                                onPress: discardDraft,
-                            },
-                            {
-                                text: t('common.restore'),
-                                onPress: () => {
-                                    // 还原草稿的基线 mtime：草稿之后文件若被外部修改，保存会触发乐观锁冲突
-                                    if (draft && source === 'server' && draft.baselineMtime > 0) {
-                                        currentMtimeRef.current = draft.baselineMtime;
-                                    }
-                                    if (source === 'webdav') {
-                                        currentEtagRef.current = draft?.baselineEtag;
-                                    }
-                                    setContent(draft ? draft.content : fileContent);
-                                    initialContentRef.current = fileContent; // Initial is still origin content
-                                    setIsDirty(true); // Draft implies dirty
-                                    isDraftLoaded.current = true;
-                                    webViewRef.current?.postMessage(JSON.stringify({
-                                        type: 'SET_CONTENT',
-                                        payload: draft ? draft.content : fileContent,
-                                    }));
-                                },
-                            },
-                        ]
-                    );
-                }
+                        },
+                    ]
+                );
             } else {
                 setContent(fileContent);
                 initialContentRef.current = fileContent;
@@ -351,7 +304,8 @@ export const EditorScreen = () => {
             if (isFlashMode) {
                 openFlashEditor(paramInitialContent ?? '');
             } else {
-                if (source === 'webdav') currentEtagRef.current = undefined;
+                currentEtagRef.current = undefined;
+                currentMtimeRef.current = undefined;
                 setContent('');
                 initialContentRef.current = '';
                 isDraftLoaded.current = true;
@@ -359,7 +313,7 @@ export const EditorScreen = () => {
         } finally {
             if (!isFlashMode) setLoading(false);
         }
-    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, fromShare, noteFilePath, paramInitialContent, paramExpectedEtag, source, clearFlashDraft, queueDraftOperation]);
+    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, fromShare, noteFilePath, paramInitialContent, paramExpectedEtag, paramExpectedMtime, source, clearFlashDraft, queueDraftOperation]);
 
     useEffect(() => {
         loadFile();
@@ -401,8 +355,8 @@ export const EditorScreen = () => {
                     }
                     await queueDraftOperation(() => AsyncStorage.setItem(DRAFT_KEY, draft));
                 } else if (isDirty) {
-                    if (source === 'webdav') {
-                        if (!saveInFlightRef.current && !saveCommittedRef.current) await writeWebDavDraft(content);
+                    if (source !== 'local') {
+                        if (!saveInFlightRef.current && !saveCommittedRef.current) await writeOnlineDraft(content);
                     } else {
                         await AsyncStorage.setItem(DRAFT_KEY, draft);
                     }
@@ -414,15 +368,15 @@ export const EditorScreen = () => {
 
         const timeoutId = setTimeout(saveDraft, 500);
         return () => clearTimeout(timeoutId);
-    }, [content, isDirty, isSaving, DRAFT_KEY, isFlashMode, source, clearFlashDraft, queueDraftOperation, writeWebDavDraft]);
+    }, [content, isDirty, isSaving, DRAFT_KEY, isFlashMode, source, clearFlashDraft, queueDraftOperation, writeOnlineDraft]);
 
     const handleAutoSave = useCallback((newContent: string) => {
-        if (source === 'webdav') webDavContentRef.current = newContent;
+        if (source !== 'local') onlineContentRef.current = newContent;
         setContent(newContent);
         setIsDirty(newContent !== initialContentRef.current);
     }, [source]);
 
-    const handleManualSave = useCallback(async function save(contentToSave: string, webDavAction: WebDavSaveAction = 'save') {
+    const handleManualSave = useCallback(async function save(contentToSave: string, action: OnlineSaveAction = 'save') {
         // 阻断保存进行中的重复触发（连点保存按钮、WebView 重复回调），避免并发保存与重复成功提示
         if (saveInFlightRef.current || saveCommittedRef.current || (isFlashMode && !contentToSave.trim())) return;
         saveInFlightRef.current = true;
@@ -440,26 +394,17 @@ export const EditorScreen = () => {
                 await clearFlashDraft().catch(error => console.error('[EditorScreen] Failed to clear flash draft:', error));
                 setFlashExitApproved(true);
                 return;
-            } else if (source === 'server') {
-                // --- Server File Save Logic ---
-                const saveRes = await serverFileService.saveFileContent(filePath, contentToSave, currentMtimeRef.current);
-                currentMtimeRef.current = saveRes.mtime;
-                Alert.alert(t('common.success'), t('editor.savedSuccessfully', { defaultValue: '已成功保存至服务端' }));
-            } else if (source === 'webdav') {
-                webDavContentRef.current = contentToSave;
-                await writeWebDavDraft(contentToSave).catch(error => console.error('Failed to save WebDAV draft:', error));
-                if (webDavAction === 'copy') {
-                    await cloudService.uploadContentCopy(filePath, contentToSave);
-                } else if (webDavAction === 'overwrite') {
-                    await cloudService.overwriteContent(filePath, contentToSave);
-                } else {
-                    await cloudService.uploadContent(filePath, contentToSave, currentEtagRef.current);
-                }
+            } else if (source !== 'local') {
+                onlineContentRef.current = contentToSave;
+                await writeOnlineDraft(contentToSave).catch(error => console.error('Failed to save online draft:', error));
+                await saveOnlineFile(source, filePath, contentToSave, {
+                    mtime: currentMtimeRef.current, etag: currentEtagRef.current,
+                }, action);
                 saveCommittedRef.current = true;
-                const latestContent = webDavContentRef.current;
-                await (latestContent === contentToSave ? clearWebDavDraft() : writeWebDavDraft(latestContent))
-                    .catch(error => console.error('Failed to update WebDAV draft after save:', error));
-                Alert.alert(t('common.success'), t(webDavAction === 'copy' ? 'editor.savedCopy' : 'editor.savedSuccessfully'));
+                const latestContent = onlineContentRef.current;
+                await (latestContent === contentToSave ? clearOnlineDraft() : writeOnlineDraft(latestContent))
+                    .catch(error => console.error('Failed to update online draft after save:', error));
+                Alert.alert(t('common.success'), t(action === 'copy' ? 'editor.savedCopy' : 'editor.savedSuccessfully'));
                 navigation.goBack();
                 return;
             } else {
@@ -495,28 +440,26 @@ export const EditorScreen = () => {
             const serverErr = error as { code?: string; message?: string };
             if (isFlashMode) {
                 Alert.alert(t('common.error'), t('timeline.saveError'));
-            } else if (source === 'webdav' && webDavAction === 'copy') {
+            } else if (source !== 'local' && action === 'copy') {
                 Alert.alert(t('common.error'), t('editor.saveCopyFailed'));
-            } else if (source === 'webdav' && serverErr.code === 'PreconditionFailed') {
+            } else if (source !== 'local' && (serverErr.code === 'PreconditionFailed' || serverErr.code === 'PRECONDITION_FAILED')) {
                 Alert.alert(t('common.conflict'), undefined, [
                     {
-                        text: t('sync.resolveUseLocal'),
+                        text: t('editor.overwriteOriginal'),
                         style: 'destructive',
-                        onPress: () => save(webDavContentRef.current, 'overwrite'),
+                        onPress: () => save(onlineContentRef.current, 'overwrite'),
                     },
                     { text: t('common.cancel'), style: 'cancel' },
                     {
                         text: t('sync.resolveSaveCopy'),
-                        onPress: () => save(webDavContentRef.current, 'copy'),
+                        onPress: () => save(onlineContentRef.current, 'copy'),
                     },
                 ]);
-            } else if (source === 'webdav' && serverErr.code === 'WEBDAV_ETAG_REQUIRED') {
-                Alert.alert(t('editor.cloudVersionUnavailableTitle'), t('editor.cloudVersionUnavailableMessage'));
-            } else if (serverErr.code === 'PRECONDITION_FAILED') {
-                Alert.alert(
-                    t('common.conflict'),
-                    t('editor.conflictMtimeMessage', { defaultValue: '服务端该文件在您编辑期间已被外部修改。为防止覆盖他人内容，本次保存已被阻止。建议先返回重新进入。' })
-                );
+            } else if (source !== 'local' && (serverErr.code === 'WEBDAV_ETAG_REQUIRED' || serverErr.code === 'FILE_VERSION_REQUIRED')) {
+                Alert.alert(t('editor.cloudVersionUnavailableTitle'), t('editor.cloudVersionUnavailableMessage'), [
+                    { text: t('common.cancel'), style: 'cancel' },
+                    { text: t('sync.resolveSaveCopy'), onPress: () => save(onlineContentRef.current, 'copy') },
+                ]);
             } else {
                 // 结构化错误码经国际化映射后再提示，避免直接透出服务层硬编码文案
                 let message = (error as Error).message || t('editor.saveFailed');
@@ -530,7 +473,7 @@ export const EditorScreen = () => {
             setIsSaving(false);
         }
     }, [filePath, markFileAsModified, DRAFT_KEY, navigation, isFlashMode, flashNoteId, source, t,
-        clearFlashDraft, noteFilePath, writeWebDavDraft, clearWebDavDraft]);
+        clearFlashDraft, noteFilePath, writeOnlineDraft, clearOnlineDraft]);
 
     const requestSaveFromWebView = () => {
         webViewRef.current?.postMessage(JSON.stringify({ type: 'GET_CONTENT' }));
@@ -573,7 +516,7 @@ export const EditorScreen = () => {
 
     const handleBackPress = useCallback(() => {
         if (isFlashMode) return false;
-        if (source === 'webdav' && saveInFlightRef.current) return true;
+        if (source !== 'local' && saveInFlightRef.current) return true;
         if (isDirty) {
             Alert.alert(
                 t('common.confirm'),
@@ -583,8 +526,15 @@ export const EditorScreen = () => {
                         text: t('common.dontSave'),
                         style: 'destructive',
                         onPress: async () => {
-                            if (source === 'webdav') {
-                                await clearWebDavDraft();
+                            if (source !== 'local') {
+                                saveCommittedRef.current = true;
+                                try {
+                                    await clearOnlineDraft();
+                                } catch {
+                                    saveCommittedRef.current = false;
+                                    Alert.alert(t('common.error'), t('editor.saveFailed'));
+                                    return;
+                                }
                             } else {
                                 await AsyncStorage.removeItem(DRAFT_KEY);
                                 if (source === 'local') {
@@ -607,7 +557,7 @@ export const EditorScreen = () => {
             return true; // Prevent default behavior
         }
         return false; // Allow default behavior
-    }, [isDirty, content, DRAFT_KEY, navigation, t, handleManualSave, filePath, isFlashMode, source, clearWebDavDraft]);
+    }, [isDirty, content, DRAFT_KEY, navigation, t, handleManualSave, filePath, isFlashMode, source, clearOnlineDraft]);
 
     // Handle hardware back button
     useEffect(() => {

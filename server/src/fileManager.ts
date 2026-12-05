@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import { randomUUID } from 'node:crypto';
 
 export interface ServerFileItem {
     name: string;
@@ -281,6 +282,7 @@ export class FileManager {
             // 文件在 stat 与 open 之间增长也不会把截断内容当作完整结果返回
             const handle = await fs.promises.open(resolvedPath, 'r');
             try {
+                const opened = await handle.stat();
                 const chunkSize = 1024 * 1024;
                 const chunks: Buffer[] = [];
                 let totalBytes = 0;
@@ -298,9 +300,13 @@ export class FileManager {
                     }
                     chunks.push(Buffer.from(buf.subarray(0, bytesRead)));
                 }
+                const afterRead = await handle.stat();
+                if (afterRead.mtimeMs !== opened.mtimeMs || afterRead.size !== totalBytes) {
+                    throw new FileManagerError('文件在读取期间已修改', 'PRECONDITION_FAILED', 409);
+                }
                 return {
                     content: Buffer.concat(chunks).toString('utf8'),
-                    mtime: stats.mtimeMs,
+                    mtime: opened.mtimeMs,
                     size: totalBytes,
                 };
             } finally {
@@ -310,6 +316,34 @@ export class FileManager {
             if (err instanceof FileManagerError) throw err;
             const nodeErr = err as NodeJS.ErrnoException;
             throw new FileManagerError(`读取文件内容失败: ${nodeErr.message}`, 'FS_ERROR', 500);
+        }
+    }
+
+    /** 在原目录排他创建副本，只有完整内容写好后才发布文件名。 */
+    public async saveContentCopy(targetPath: string, content: string): Promise<void> {
+        if (Buffer.byteLength(content, 'utf8') > 5 * 1024 * 1024) {
+            throw new FileManagerError('保存内容过大', 'LIMIT_EXCEEDED', 400);
+        }
+        await this.resolveAndValidatePath(targetPath);
+        const parent = await this.resolveAndValidatePath(path.dirname(targetPath));
+        const { name, ext } = path.parse(targetPath);
+        const copy = path.join(parent, `${name}_copy_${Date.now()}${ext}`);
+        const temp = path.join(parent, `.${randomUUID()}.tmp`);
+        const handle = await fs.promises.open(temp, 'wx', 0o600);
+        try {
+            try {
+                await handle.writeFile(content, 'utf8');
+            } finally {
+                await handle.close();
+            }
+            await fs.promises.link(temp, copy);
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+                throw new FileManagerError('同名副本已存在', 'PRECONDITION_FAILED', 409);
+            }
+            throw error;
+        } finally {
+            await fs.promises.unlink(temp);
         }
     }
 
@@ -389,7 +423,7 @@ export class FileManager {
         }
 
         // 校验现有文件的 expectedMtime 与权限 mode
-        let existingMode: number | null = null;
+        let original: fs.Stats | undefined;
         // 保存必须落到目标真实文件：目标是根内符号链接时，rename 到词法路径会顶替链接本身
         // 而真实文件内容不变（界面报成功但实际未保存），因此先解析到物理目标并校验边界
         let finalPath = resolvedPath;
@@ -407,12 +441,11 @@ export class FileManager {
                 // 目标不存在（新建文件），使用原路径
             }
 
-            const existingStats = await fs.promises.stat(finalPath);
-            existingMode = existingStats.mode;
+            original = await fs.promises.stat(finalPath);
 
             if (expectedMtime !== undefined && expectedMtime > 0) {
                 // 严格相等比对：mtime 经 JSON 传输无损，任何不一致都视为外部修改，阻止覆盖
-                if (existingStats.mtimeMs !== expectedMtime) {
+                if (original.mtimeMs !== expectedMtime) {
                     throw new FileManagerError('服务端文件已被外部修改，保存已被阻止 (409 Conflict)', 'PRECONDITION_FAILED', 409);
                 }
             }
@@ -429,13 +462,24 @@ export class FileManager {
             }
         }
 
-        const defaultMode = existingMode !== null ? existingMode : 0o644;
+        const defaultMode = original?.mode ?? 0o644;
         const tmpFile = `${finalPath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
 
         try {
             await fs.promises.writeFile(tmpFile, content, { encoding: 'utf8', mode: defaultMode });
-            if (existingMode !== null) {
-                await fs.promises.chmod(tmpFile, existingMode);
+            if (original) {
+                await fs.promises.chmod(tmpFile, original.mode);
+            }
+            if (original && expectedMtime !== undefined && expectedMtime > 0) {
+                // 外部程序不参与本服务的写队列，临时文件就绪后再次核对被替换的文件。
+                const latest = await fs.promises.stat(finalPath).catch((err: NodeJS.ErrnoException) => {
+                    if (err.code === 'ENOENT') return undefined;
+                    throw err;
+                });
+                if (!latest || latest.mtimeMs !== expectedMtime || latest.ctimeMs !== original.ctimeMs
+                    || latest.ino !== original.ino || latest.dev !== original.dev || latest.size !== original.size) {
+                    throw new FileManagerError('服务端文件在保存期间已变化', 'PRECONDITION_FAILED', 409);
+                }
             }
             await fs.promises.rename(tmpFile, finalPath);
             const stats = await fs.promises.stat(finalPath);

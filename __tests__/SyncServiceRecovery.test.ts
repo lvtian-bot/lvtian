@@ -1,10 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DeviceEventEmitter } from 'react-native';
+import { WebDavProvider } from '../src/services/WebDavProvider';
 import { syncService } from '../src/services/SyncService';
 import { cloudService } from '../src/services/CloudService';
 import { fsService } from '../src/services/FileSystemService';
 import { shadowFileService } from '../src/services/ShadowFileService';
-import { flashNoteService } from '../src/services/FlashNoteService';
+import { flashNoteService, type BatchSyncStatusPayload } from '../src/services/FlashNoteService';
 import { BATCH_SYNC_STATUS_CHANGED_EVENT } from '../src/constants/events';
 import { useFileMetadataStore } from '../src/store/useFileMetadataStore';
 
@@ -122,6 +123,71 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
   });
 
   describe('乐观锁、影子基准与防重复冲突统计', () => {
+    it.each(['unmatched', 'created-after-probe'] as const)('真实 WebDAV 批量同步保留远端已有文件（%s）', async scenario => {
+      const key = 'notes/main.md';
+      cloudService.setProvider(new WebDavProvider({ server: 'https://example.test/dav', username: 'u', password: '' }));
+      jest.spyOn(flashNoteService, 'getSortedFilePaths').mockResolvedValue([key]);
+      jest.spyOn(fsService, 'exists').mockResolvedValue(true);
+      jest.spyOn(fsService, 'readFile').mockResolvedValue('本地旧稿');
+      useFileMetadataStore.getState().setMetadata(key, 'old', 'LOCAL_MODIFIED', '');
+      let remote = '另一端刚保存的内容';
+      const writes: Array<string | null> = [];
+      const fetch = jest.spyOn(global, 'fetch').mockImplementation(async (_url, req) => {
+        if (req?.method === 'PROPFIND') {
+          return scenario === 'unmatched'
+            ? new Response('<d:multistatus xmlns:d="DAV:"><d:response><d:href>/internal/notes/main.md</d:href></d:response></d:multistatus>', { status: 207 })
+            : new Response(null, { status: 404 });
+        }
+        if (req?.method !== 'PUT') throw new Error('unexpected request');
+        const condition = new Headers(req.headers).get('If-None-Match');
+        writes.push(condition);
+        if (condition === '*') return new Response(null, { status: 412 });
+        remote = String(req.body);
+        return new Response(null, { status: 204 });
+      });
+      const statuses: string[] = [];
+      const sub = DeviceEventEmitter.addListener(BATCH_SYNC_STATUS_CHANGED_EVENT, event => statuses.push(event.status));
+      try {
+        await flashNoteService.syncAll({ force: true });
+        expect(fetch).toHaveBeenCalled();
+        expect(writes).toEqual(scenario === 'unmatched' ? [] : ['*']);
+        expect(remote).toBe('另一端刚保存的内容');
+        expect(statuses.at(-1)).toBe(scenario === 'unmatched' ? 'error' : 'conflict');
+      } finally {
+        sub.remove();
+        cloudService.setProvider(null);
+      }
+    });
+
+    it.each([
+      { code: 'PreconditionFailed', state: 'conflict-failed' },
+      { code: 'REQUEST_FAILED', state: 'failed' },
+    ] as const)('已有冲突的文件重建失败，按写入结果 $code 更新横幅', async ({ code, state }) => {
+      const filePath = 'notes/main.md';
+      useFileMetadataStore.getState().setMetadata(filePath, 'old', 'LOCAL_MODIFIED', '');
+      useFileMetadataStore.getState().setUploadState(filePath, 'conflict-failed');
+      jest.spyOn(flashNoteService, 'getSortedFilePaths').mockResolvedValue([filePath]);
+      jest.spyOn(cloudService, 'headFile')
+        .mockResolvedValueOnce(null)
+        .mockResolvedValue({ etag: 'new', lastModified: '' });
+      const upload = jest.spyOn(cloudService, 'uploadFile').mockRejectedValue({ code });
+      const events: BatchSyncStatusPayload[] = [];
+      const sub = DeviceEventEmitter.addListener(BATCH_SYNC_STATUS_CHANGED_EVENT, event => events.push(event));
+      try {
+        await flashNoteService.syncAll({ force: true });
+        expect(upload).toHaveBeenCalledTimes(1);
+        expect(upload).toHaveBeenCalledWith(filePath, filePath, null);
+        expect(useFileMetadataStore.getState().getMetadata(filePath)?.uploadState).toBe(state);
+        expect(events.at(-1)).toEqual({
+          status: 'conflict',
+          conflicts: state === 'conflict-failed' ? [filePath] : [],
+          uploadErrors: state === 'failed' ? [filePath] : [],
+        });
+      } finally {
+        sub.remove();
+      }
+    });
+
     it('Stage 2 失败重试应携带 If-Match 并刷新影子，遇 412 转救援且 Stage 3 不重复计冲突', async () => {
       const filePath = 'flash_notes.md';
       useFileMetadataStore.getState().setMetadata(filePath, 'etag_base', 'LOCAL_MODIFIED', '2026-12-03T10:00:00Z');
@@ -264,7 +330,7 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
         { useShadow: true, localFiles: [localOnlyPath], withLock: true },
       );
 
-      expect(uploadSpy).toHaveBeenCalledWith(localOnlyPath, expect.objectContaining({ withLock: false, useShadow: true }));
+      expect(uploadSpy).toHaveBeenCalledWith(localOnlyPath, expect.objectContaining({ expectedEtag: null, useShadow: true }));
       expect(results.synced).toBe(0);
       expect(results.errors).toBe(2);
       expect(results.errorFiles).toEqual(expect.arrayContaining([localOnlyPath, cloudOnlyPath]));
@@ -347,7 +413,7 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
       });
 
       await expect(syncService.syncFile(filePath, { useShadow: true, withLock: true })).resolves.toBe('synced');
-      expect(uploadSpy).toHaveBeenCalledWith(filePath, filePath, undefined);
+      expect(uploadSpy).toHaveBeenCalledWith(filePath, filePath, null);
     });
 
     it('下载失败触发重试时应重新按方向同步（拉取云端），绝不无锁上传覆盖云端', async () => {
@@ -395,7 +461,7 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
       sub.remove();
 
       expect(uploadSpy).toHaveBeenCalledTimes(1);
-      expect(uploadSpy).toHaveBeenCalledWith(filePath, filePath, undefined);
+      expect(uploadSpy).toHaveBeenCalledWith(filePath, filePath, null);
       expect(useFileMetadataStore.getState().getMetadata(filePath)?.syncedHash).toBe('etag_rebuilt');
       expect(statuses[statuses.length - 1]).toEqual({
         status: 'synced',

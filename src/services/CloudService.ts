@@ -1,10 +1,12 @@
 export interface ICloudProvider {
-    uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string; content?: string } | void>;
+    uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void>;
     uploadContent?(key: string, content: string, expectedEtag: string | undefined): Promise<void>;
     uploadContentCopy?(key: string, content: string): Promise<void>;
+    downloadFileBytes?(key: string, downloadPath: string): Promise<void>;
     downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }>;
     getCloudFileContent(key: string): Promise<CloudFileSnapshot>;
     listFiles(prefix?: string): Promise<CloudFileItem[]>;
+    listDirectory?(prefix: string): Promise<{ files: CloudFileItem[]; truncated: boolean }>;
     deleteFile(key: string): Promise<void>;
     headFile(key: string): Promise<{ etag: string; lastModified: string } | null>;
     signIn?(): Promise<void>;
@@ -87,7 +89,7 @@ class CloudService {
         return this.provider !== null;
     }
 
-    async uploadFile(key: string, filePath: string, expectedEtag?: string): Promise<{ etag: string; lastModified: string; content?: string } | void> {
+    async uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void> {
         if (!this.provider) throw new Error('Cloud provider not configured');
         return this.provider.uploadFile(key, filePath, expectedEtag);
     }
@@ -117,9 +119,23 @@ class CloudService {
         return this.provider.downloadFile(key, downloadPath);
     }
 
+    async downloadFileBytes(key: string, downloadPath: string): Promise<void> {
+        const provider = this.provider;
+        if (!provider) throw new Error('Cloud provider not configured');
+        if (provider.downloadFileBytes) return provider.downloadFileBytes(key, downloadPath);
+        await provider.downloadFile(key, downloadPath);
+    }
+
     async getCloudFileContent(key: string): Promise<CloudFileSnapshot> {
         if (!this.provider) throw new Error('Cloud provider not configured');
         return this.provider.getCloudFileContent(key);
+    }
+
+    async listDirectory(prefix: string) {
+        const provider = this.provider;
+        if (!provider) throw new Error('Cloud provider not configured');
+        if (provider.listDirectory) return provider.listDirectory(prefix);
+        return { files: await provider.listFiles(prefix), truncated: false };
     }
 
     async listFiles(prefix?: string): Promise<CloudFileItem[]> {
