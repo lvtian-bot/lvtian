@@ -7,9 +7,7 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import * as ImagePicker from 'expo-image-picker';
 
-import { selectMeRowHeadline } from '../services/AccountUsageService';
 import { fsService } from '../services/FileSystemService';
-import { accountUsageIdentity, useAccountUsageStore } from '../store/useAccountUsageStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { theme } from '../utils/theme';
@@ -25,35 +23,9 @@ export const MeScreen = () => {
     const navigation = useNavigation<SettingsScreenNavigationProp>();
 
     const { userAvatar, setUserAvatar } = useSettingsStore();
-    const {
-        serverUrl,
-        serverToken,
-        connectionState,
-        agentModelSelection,
-        agentModelSelectionUpdatedAt,
-    } = useAssistantStore();
-    const {
-        serverIdentity: usageIdentity,
-        snapshot: usageSnapshot,
-        snapshotReceivedAt: usageReceivedAt,
-        refreshing: usageRefreshing,
-    } = useAccountUsageStore();
+    const { serverUrl, connectionState } = useAssistantStore();
 
     const isConnected = connectionState === 'connected';
-
-    const expectedUsageIdentity =
-        isConnected && serverUrl && serverToken ? accountUsageIdentity({ serverUrl, serverToken }) : '';
-    const usageMatches = Boolean(expectedUsageIdentity && usageIdentity === expectedUsageIdentity);
-    const matchedUsageSnapshot = usageMatches ? usageSnapshot : null;
-    const activeProviderOverride =
-        agentModelSelection && agentModelSelectionUpdatedAt > usageReceivedAt
-            ? agentModelSelection.provider
-            : null;
-    const usageHeadline = selectMeRowHeadline(
-        matchedUsageSnapshot,
-        activeProviderOverride,
-        t,
-    );
 
     // 头像加载容错
     const [avatarBroken, setAvatarBroken] = useState(false);
@@ -192,13 +164,6 @@ export const MeScreen = () => {
                             onPress={() => navigation.navigate('AgentConfig')}
                         />
                         <SettingsRow
-                            title={t('accountUsage.title')}
-                            icon="wallet-outline"
-                            value={usageHeadline}
-                            busy={usageMatches && usageRefreshing !== null}
-                            onPress={() => navigation.navigate('AccountUsage')}
-                        />
-                        <SettingsRow
                             title={t('connectors.title')}
                             icon="connection"
                             onPress={() => navigation.navigate('Connectors')}
@@ -212,7 +177,7 @@ export const MeScreen = () => {
                     </SettingsGroup>
                 </View>
 
-                {/* 卡片二：云端存储 */}
+                {/* 卡片二：云端、闪念与录音 */}
                 <View style={styles.cardWrapper}>
                     <SettingsGroup>
                         <SettingsRow
@@ -224,26 +189,27 @@ export const MeScreen = () => {
                             title={t('browser.cloudFiles', '云盘文件')}
                             icon="cloud-outline"
                             onPress={() => navigation.navigate('CloudFileList')}
-                            last
                         />
-                    </SettingsGroup>
-                </View>
-
-                {/* 卡片三：设置与关于 */}
-                <View style={styles.cardWrapper}>
-                    <SettingsGroup>
                         <SettingsRow
                             title={t('settings.flashNoteConfig', '闪念设置')}
                             icon="lightning-bolt-outline"
                             onPress={() => navigation.navigate('FlashNoteConfig')}
+                            last={Platform.OS !== 'android'}
                         />
                         {Platform.OS === 'android' && (
                             <SettingsRow
                                 title={t('recordings.title')}
                                 icon="microphone-outline"
                                 onPress={() => navigation.navigate('Recordings')}
+                                last
                             />
                         )}
+                    </SettingsGroup>
+                </View>
+
+                {/* 卡片三：设置与关于 */}
+                <View style={styles.cardWrapper}>
+                    <SettingsGroup>
                         <SettingsRow
                             title={t('settings.appSettings', 'App 设置')}
                             icon="tune"

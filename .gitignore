@@ -89,3 +89,6 @@ yarn-error.log
 .expo/
 *.apk
 /.codex-attachments/
+
+# 本地工作产物（预览稿与临时文件）
+/work/

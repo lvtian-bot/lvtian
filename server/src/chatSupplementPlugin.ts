@@ -3,9 +3,10 @@ import type {} from '@deepseek-ai/dsh-agent';
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { PromptContentPart } from '@deepseek-ai/dsh-attachment';
+import type {} from '@deepseek-ai/dsh-tools';
 import type { ChatPromptBlock } from './acpEngineManager.js';
 
-export const inject = ['llm', 'attachments'];
+export const inject = ['llm', 'attachments', 'tools'];
 
 interface Response {
     type: 'supplement';
@@ -14,15 +15,33 @@ interface Response {
     message?: { id: string; remaining: number; blocks: ChatPromptBlock[] };
 }
 
-/** Pull only inside the foreground ACP turn. DSH waits at these hooks, so an
- * input arriving after the final empty pull belongs to a new, owned ACP prompt. */
+interface SupplementTurn {
+    number: number;
+    signal: AbortSignal;
+    failure?: Error;
+}
+
+interface NativeWait {
+    agent: Agent;
+    turn: SupplementTurn;
+    count: number;
+    requested: boolean;
+    delivery?: Promise<void>;
+}
+
+/** Admit supplements while the foreground ACP turn owns an awaited hook. */
 export function apply(ctx: Context): (() => void) | void {
     if (!process.send || process.env.LVTIAN_AUTONOMOUS_JOB_REPLY_FD !== '3') return;
-    const turns = new WeakMap<Agent, number>();
+    const turns = new WeakMap<Agent, SupplementTurn>();
+    const waits = new Map<string, NativeWait>();
     let sequence = 0;
     const requests = new Map<number, (response?: Response) => void>();
-    const receive = (frame: Response) => {
+    const receive = (frame?: Response | { type: 'supplements_available'; sessionId: string }) => {
         if (frame?.type === 'supplement') requests.get(frame.requestId)?.(frame);
+        if (frame?.type === 'supplements_available') {
+            const wait = waits.get(frame.sessionId);
+            if (wait?.count) requestDelivery(wait);
+        }
     };
     const close = () => { for (const settle of requests.values()) settle(); };
     process.on('message', receive);
@@ -80,22 +99,79 @@ export function apply(ctx: Context): (() => void) | void {
         return batch;
     }
 
+    function requestDelivery(wait: NativeWait): void {
+        wait.requested = true;
+        wait.delivery ??= deliverWhileWaiting(wait).finally(() => { wait.delivery = undefined; });
+    }
+
+    async function deliverWhileWaiting(wait: NativeWait): Promise<void> {
+        const { agent, turn } = wait;
+        try {
+            while (wait.requested && wait.count && !turn.signal.aborted && !turn.failure) {
+                wait.requested = false;
+                const extra = await takeBatch(agent, turn.signal);
+                turn.signal.throwIfAborted();
+                for (const message of extra) agent.steer(message);
+            }
+        } catch (cause) {
+            // The next turn boundary owns admission errors, even if this tool
+            // has already returned or would normalize an exception as a tool result.
+            turn.failure = new Error('Chat supplement admission interrupted', { cause });
+        }
+    }
+
     const stopStep = ctx.on('agent/pre-step', async ({ agent, turn, messages, signal }, next) => {
         const decision = await next();
         if (decision.kind !== 'enter' || agent.session.header.parentSession) return decision;
-        if (messages.some(m => m.source.kind === 'user' && !('rpcId' in m.source))) turns.set(agent, turn);
-        if (turns.get(agent) !== turn) return decision;
+        if (messages.some(m => m.source.kind === 'user' && !('rpcId' in m.source))) {
+            turns.set(agent, { number: turn, signal });
+        }
+        const active = turns.get(agent);
+        if (active?.number !== turn) {
+            turns.delete(agent);
+            return decision;
+        }
+        if (active.failure) throw active.failure;
         const extra = await takeBatch(agent, signal);
         return extra.length ? { ...decision, messages: [...decision.messages, ...extra] } : decision;
     });
     const stopEnding = ctx.on('agent/turn-stopping', async ({ agent, turn, signal }) => {
-        if (turns.get(agent) !== turn) return;
+        const active = turns.get(agent);
+        if (active?.number !== turn) return;
+        if (active.failure) throw active.failure;
         const extra = await takeBatch(agent, signal);
         for (const message of extra) agent.steer(message);
+    });
+    const stopWaiting = ctx.on('tools/execute', async (exec, next) => {
+        const { agent, name, arguments: args } = exec;
+        if (!agent || exec.signal.aborted) return next();
+        // These native waits listen to the DSH inbox and release on input.
+        if (name !== 'wait_agent' && !(name === 'job_output'
+            && args && typeof args === 'object' && 'wait' in args && args.wait === true)) return next();
+        const turn = turns.get(agent);
+        if (!turn || turn.signal.aborted) return next();
+        const sessionId = agent.session.id;
+        let wait = waits.get(sessionId);
+        if (!wait) {
+            wait = { agent, turn, count: 0, requested: false };
+            waits.set(sessionId, wait);
+        }
+        if (++wait.count === 1) requestDelivery(wait);
+        try {
+            return await next();
+        } finally {
+            if (--wait.count === 0) {
+                // Keep DSH inside this step until any input already assigned
+                // by the server reaches the inbox. The next step can then claim it.
+                await wait.delivery;
+                if (!wait.count && waits.get(sessionId) === wait) waits.delete(sessionId);
+            }
+        }
     });
     return () => {
         stopStep();
         stopEnding();
+        stopWaiting();
         close();
         process.off('message', receive);
         process.off('disconnect', close);

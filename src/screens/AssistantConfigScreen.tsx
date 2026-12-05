@@ -14,7 +14,6 @@ import {
     SettingsGroup,
     SettingsGroupLabel,
     SettingsPrimaryButton,
-    SettingsStatusCard,
     SettingsToast,
     useSettingsToast,
 } from '../components/settings';
@@ -26,12 +25,10 @@ interface TestResult {
 
 export const AssistantConfigScreen = () => {
     const { t } = useTranslation();
-    const { serverUrl, serverToken, connectionState, setServerConfig, credentialsStatus,
+    const { serverUrl, serverToken, setServerConfig, credentialsStatus,
         credentialsError, loadSavedCredentials } = useAssistantStore();
     const { toast, showToast } = useSettingsToast();
 
-    const isConnected = connectionState === 'connected';
-    const isConnecting = connectionState === 'connecting' || connectionState === 'reconnecting';
 
     const [url, setUrl] = useState(serverUrl);
     const [token, setToken] = useState(serverToken);
@@ -104,26 +101,9 @@ export const AssistantConfigScreen = () => {
         }
     };
 
-    const displayHost = serverUrl ? serverUrl.replace(/^https?:\/\//, '').replace(/\/$/, '') : '';
-    const statusTitle = isConnected
-        ? t('assistant.serverOnline', '服务端在线')
-        : t('assistant.serverOffline', '服务端未连接');
-    const statusBadge = isConnected
-        ? t('assistant.badgeConnected', '已连接')
-        : isConnecting
-        ? t('assistant.badgeConnecting', '连接中')
-        : t('assistant.badgeDisconnected', '未连接');
-
     return (
         <View style={styles.container}>
             <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-                <SettingsStatusCard
-                    tone={isConnected ? 'success' : 'muted'}
-                    title={statusTitle}
-                    subtitle={displayHost || (credentialsStatus === 'ready' ? t('assistant.serverNotSet', '未配置服务地址') : undefined)}
-                    badge={statusBadge}
-                />
-
                 {credentialsStatus === 'error' && <View style={[styles.resultBox, styles.resultFail]}>
                     <Text accessibilityRole="alert" style={[styles.resultText, styles.resultTextFail]}>
                         {t(connectionErrorKey(credentialsError))}
@@ -158,7 +138,6 @@ export const AssistantConfigScreen = () => {
                                 setTestResult(null);
                             }}
                             placeholder={t('assistant.serverUrlPlaceholder', '例如 https://agent.example.com 或内网地址')}
-                            hint={t('assistant.serverUrlHint', '支持局域网 IP、Tailscale 虚拟内网或公网反代域名')}
                         />
                         <SettingsFieldInput
                             label={t('assistant.token', '访问令牌 (Token)')}
@@ -169,7 +148,6 @@ export const AssistantConfigScreen = () => {
                             }}
                             placeholder={t('assistant.tokenPlaceholder', '服务端生成的 32 位访问令牌')}
                             secure
-                            hint={t('assistant.tokenHint', '令牌将加密保存在手机安全存储（SecureStore）中')}
                         />
                         {testResult ? (
                             <View
@@ -202,9 +180,6 @@ export const AssistantConfigScreen = () => {
                     </View>
                 </SettingsGroup>
 
-                <Text style={styles.note}>
-                    {t('assistant.serverFooterNote', '令牌加密保存在手机安全存储（SecureStore）中，支持局域网 IP、Tailscale 虚拟内网或公网反代域名。')}
-                </Text>
             </ScrollView>
 
             <SettingsToast message={toast} />
@@ -241,14 +216,6 @@ const styles = StyleSheet.create({
         fontSize: auxFontSizes.secondary,
         fontWeight: '600',
         color: theme.colors.textSecondary,
-    },
-    note: {
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.textTertiary,
-        lineHeight: 18,
-        textAlign: 'center',
-        marginTop: 14,
-        marginHorizontal: 8,
     },
     resultBox: {
         flexDirection: 'row',

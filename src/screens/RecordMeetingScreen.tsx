@@ -1,5 +1,5 @@
-import React, { useCallback, useLayoutEffect, useRef } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useRef } from 'react';
+import { Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -14,8 +14,10 @@ import { theme } from '../utils/theme';
 
 const tickMillis = 2000;
 const minorTickMillis = tickMillis / 2;
+const toolbarHeight = 56;
 
 function LiveWaveform({ duration, readings }: { duration: number; readings: MeterReading[] }) {
+    const { height } = useWindowDimensions();
     const start = duration - waveformWindowMillis / 2;
     const end = start + waveformWindowMillis;
     const ticks: number[] = [];
@@ -24,21 +26,21 @@ function LiveWaveform({ duration, readings }: { duration: number; readings: Mete
     }
     const position = (at: number): `${number}%` => `${(at - start) * 100 / waveformWindowMillis}%`;
     const labeledTicks = ticks.filter(at => at >= 0 && at % tickMillis === 0);
-    const ruler = (edge: 'top' | 'bottom') => (
-        <View style={styles.ruler}>
-            {labeledTicks.map(at => (
-                <View key={at} style={[styles.tickSlot, { left: position(at) }]}>
-                    <Text style={[styles.tick, edge === 'bottom' && styles.tickBottom]} numberOfLines={1}>
-                        {formatRecordingTime(at)}
-                    </Text>
-                </View>
-            ))}
-        </View>
-    );
 
     return (
-        <View importantForAccessibility="no-hide-descendants" style={styles.waveform}>
-            {ruler('top')}
+        <View
+            importantForAccessibility="no-hide-descendants"
+            style={[styles.waveform, { height: Math.min(220, Math.max(140, height * 0.24)) }]}
+        >
+            <View style={styles.ruler}>
+                {labeledTicks.map(at => (
+                    <View key={at} style={[styles.tickSlot, { left: position(at) }]}>
+                        <Text style={styles.tick} numberOfLines={1}>
+                            {formatRecordingTime(at)}
+                        </Text>
+                    </View>
+                ))}
+            </View>
             <View style={styles.plot}>
                 <View style={styles.baseline} />
                 {ticks.map(at => (
@@ -49,17 +51,16 @@ function LiveWaveform({ duration, readings }: { duration: number; readings: Mete
                 ))}
                 {readings.map(({ at, decibels }) => {
                     if (at < start || at > duration) return null;
-                    const height = Math.max(1, Math.min(122, (decibels + 60) * 2));
+                    const barHeight = Math.max(1, Math.min(116, (decibels + 60) * 2));
                     return (
                         <View
                             key={at}
-                            style={[styles.bar, { left: position(at), height, marginTop: -height / 2 }]}
+                            style={[styles.bar, { left: position(at), height: barHeight, marginTop: -barHeight / 2 }]}
                         />
                     );
                 })}
+                <View style={styles.cursor} />
             </View>
-            {ruler('bottom')}
-            <View style={styles.cursor} />
         </View>
     );
 }
@@ -68,7 +69,7 @@ type Props = NativeStackScreenProps<RootStackParamList, 'RecordMeeting'>;
 
 export function RecordMeetingScreen({ navigation, route }: Props) {
     const { t } = useTranslation();
-    const { bottom } = useSafeAreaInsets();
+    const { top, bottom } = useSafeAreaInsets();
     const attempted = useRef(false);
     const { phase, durationMillis, notice, notificationDenied, waveform, lastSaved } = useMeetingRecorder();
     const previousRecordingId = useRef(lastSaved?.id);
@@ -94,128 +95,143 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
 
     const capturing = phase === 'recording' || phase === 'paused';
     const canOpenList = phase === 'idle' || phase === 'saveFailed';
-
-    useLayoutEffect(() => {
-        navigation.setOptions({
-            headerRight: canOpenList ? () => (
-                <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={t('recordings.openList')}
-                    onPress={() => navigation.navigate('Recordings')}
-                    hitSlop={8}
-                    style={({ pressed }) => [styles.headerButton, pressed && styles.pressed]}
-                >
-                    <Icon name="list" size={24} color={theme.colors.text} />
-                </Pressable>
-            ) : undefined,
-        });
-    }, [navigation, canOpenList, t]);
     const status = phase === 'idle' && savedRecording && !interruptedWithAudio ? 'saved' : phase;
     const awaitingStart = phase === 'idle' && (!savedRecording || interruptedWithAudio);
     const showSettings = notice === 'microphoneDenied' && showNotice;
     const showRetry = phase === 'saveFailed';
 
     return (
-        <ScrollView
-            style={styles.screen}
-            contentContainerStyle={styles.content}
-        >
-            <RecordingClock
-                milliseconds={phase === 'idle' && savedRecording && !interruptedWithAudio ? undefined : awaitingStart ? 0 : durationMillis}
-                status={t(`recordings.${status}`)}
-            />
+        <View style={[styles.screen, { paddingTop: top }]}>
+            <View style={styles.toolbar}>
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('common.back')}
+                    onPress={navigation.goBack}
+                    style={({ pressed }) => [styles.toolbarButton, pressed && styles.toolbarPressed]}
+                >
+                    <Icon name="arrow-back" size={24} color={theme.colors.text} />
+                </Pressable>
+                <Text numberOfLines={1} style={styles.toolbarTitle}>{t('recordings.title')}</Text>
+                {canOpenList ? (
+                    <Pressable
+                        accessibilityRole="button"
+                        accessibilityLabel={t('recordings.openList')}
+                        onPress={() => navigation.navigate('Recordings')}
+                        style={({ pressed }) => [styles.toolbarButton, pressed && styles.toolbarPressed]}
+                    >
+                        <Icon name="list" size={24} color={theme.colors.text} />
+                    </Pressable>
+                ) : (
+                    <View style={styles.toolbarButton} />
+                )}
+            </View>
+            <ScrollView
+                style={styles.body}
+                contentContainerStyle={styles.content}
+            >
+                <RecordingClock
+                    milliseconds={phase === 'idle' && savedRecording && !interruptedWithAudio ? undefined : awaitingStart ? 0 : durationMillis}
+                    status={t(`recordings.${status}`)}
+                />
 
-            {(awaitingStart || capturing || phase === 'starting' || phase === 'saving') && (
-                <View style={styles.waveformArea}>
-                    <LiveWaveform duration={awaitingStart ? 0 : durationMillis} readings={capturing ? waveform : []} />
-                </View>
-            )}
-            {notice && showNotice && <Text accessibilityRole="alert" style={styles.notice}>{t(`recordings.${notice}`)}</Text>}
-            {capturing && notificationDenied && (
-                <Text style={styles.notice}>{t('recordings.notificationDenied')}</Text>
-            )}
+                {(awaitingStart || capturing || phase === 'starting' || phase === 'saving') && (
+                    <View style={styles.waveformSpace}>
+                        <LiveWaveform duration={awaitingStart ? 0 : durationMillis} readings={capturing ? waveform : []} />
+                    </View>
+                )}
+                {notice && showNotice && <Text accessibilityRole="alert" style={styles.notice}>{t(`recordings.${notice}`)}</Text>}
+                {capturing && notificationDenied && (
+                    <Text style={styles.notice}>{t('recordings.notificationDenied')}</Text>
+                )}
 
-            {(capturing || awaitingStart || showSettings || showRetry) && (
-                <View style={[styles.controls, { paddingBottom: Math.max(bottom, 16) + 12 }]}>
-                    {(capturing || awaitingStart) && (
-                        <View style={styles.transport}>
-                            <View style={styles.sideControl} importantForAccessibility="no-hide-descendants" />
-                            <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={t(capturing ? 'recordings.finish' : 'recordings.start')}
-                                onPress={capturing ? () => meetingRecorder.stop() : start}
-                                style={({ pressed }) => [styles.record, !capturing && styles.recordReady, pressed && styles.pressed]}
-                            >
-                                {capturing ? (
-                                    <Icon name="stop" size={52} color={theme.colors.white} />
-                                ) : (
-                                    <View style={styles.recordDot} />
-                                )}
-                            </Pressable>
-                            <View style={styles.sideControl}>
-                                {capturing && (
-                                    <Pressable
-                                        accessibilityRole="button"
-                                        accessibilityLabel={t(phase === 'paused' ? 'recordings.resume' : 'recordings.pause')}
-                                        onPress={phase === 'paused' ? meetingRecorder.resume : meetingRecorder.pause}
-                                        style={({ pressed }) => [styles.pause, pressed && styles.pressed]}
-                                    >
-                                        <Icon name={phase === 'paused' ? 'play-arrow' : 'pause'} size={26} color={theme.colors.text} />
-                                    </Pressable>
-                                )}
+                {(capturing || awaitingStart || showSettings || showRetry) && (
+                    <View style={[styles.controls, { paddingBottom: Math.max(bottom, 24) + 16 }]}>
+                        {(capturing || awaitingStart) && (
+                            <View style={styles.transport}>
+                                <View style={styles.sideSlot} importantForAccessibility="no-hide-descendants" />
+                                <Pressable
+                                    accessibilityRole="button"
+                                    accessibilityLabel={t(capturing ? 'recordings.finish' : 'recordings.start')}
+                                    onPress={capturing ? () => meetingRecorder.stop() : start}
+                                    style={({ pressed }) => [styles.record, !capturing && styles.recordReady, pressed && styles.pressed]}
+                                >
+                                    {capturing ? (
+                                        <Icon name="stop" size={44} color={theme.colors.white} />
+                                    ) : (
+                                        <View style={styles.recordDot} />
+                                    )}
+                                </Pressable>
+                                <View style={styles.sideSlot}>
+                                    {capturing && (
+                                        <Pressable
+                                            accessibilityRole="button"
+                                            accessibilityLabel={t(phase === 'paused' ? 'recordings.resume' : 'recordings.pause')}
+                                            onPress={phase === 'paused' ? meetingRecorder.resume : meetingRecorder.pause}
+                                            style={({ pressed }) => [styles.pause, pressed && styles.pressed]}
+                                        >
+                                            <Icon name={phase === 'paused' ? 'play-arrow' : 'pause'} size={26} color={theme.colors.text} />
+                                        </Pressable>
+                                    )}
+                                </View>
                             </View>
-                        </View>
-                    )}
-                    {showSettings && (
-                        <Pressable accessibilityRole="button" style={styles.button} onPress={() => Linking.openSettings()}>
-                            <Text style={styles.buttonText}>{t('recordings.openSettings')}</Text>
-                        </Pressable>
-                    )}
-                    {showRetry && (
-                        <Pressable accessibilityRole="button" style={styles.button} onPress={meetingRecorder.retrySave}>
-                            <Text style={styles.buttonText}>{t('recordings.retrySave')}</Text>
-                        </Pressable>
-                    )}
-                </View>
-            )}
-        </ScrollView>
+                        )}
+                        {showSettings && (
+                            <Pressable accessibilityRole="button" style={styles.button} onPress={() => Linking.openSettings()}>
+                                <Text style={styles.buttonText}>{t('recordings.openSettings')}</Text>
+                            </Pressable>
+                        )}
+                        {showRetry && (
+                            <Pressable accessibilityRole="button" style={styles.button} onPress={meetingRecorder.retrySave}>
+                                <Text style={styles.buttonText}>{t('recordings.retrySave')}</Text>
+                            </Pressable>
+                        )}
+                    </View>
+                )}
+            </ScrollView>
+        </View>
     );
 }
 
 const styles = StyleSheet.create({
     screen: { flex: 1, backgroundColor: theme.colors.background },
+    toolbar: {
+        height: toolbarHeight, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center',
+        borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border,
+    },
+    toolbarButton: { width: 48, height: 48, justifyContent: 'center', alignItems: 'center', borderRadius: 24 },
+    toolbarTitle: { flex: 1, paddingLeft: 4, fontSize: 16, fontWeight: '600', color: theme.colors.text },
+    toolbarPressed: { backgroundColor: theme.colors.bgPressed },
+    body: { flex: 1 },
     content: { flexGrow: 1 },
-    waveformArea: { flex: 1, minHeight: 158, marginBottom: 16 },
-    waveform: { flex: 1, overflow: 'hidden' },
+    waveformSpace: { flexGrow: 1, justifyContent: 'center', paddingVertical: 20 },
+    waveform: { marginHorizontal: 16, overflow: 'hidden' },
     plot: { flex: 1, overflow: 'hidden' },
     baseline: { position: 'absolute', top: '50%', height: StyleSheet.hairlineWidth, width: '100%', backgroundColor: theme.colors.border },
     grid: { position: 'absolute', height: '100%', width: StyleSheet.hairlineWidth, backgroundColor: theme.colors.border },
     minorGrid: { height: '12%' },
     bar: { position: 'absolute', top: '50%', width: 2, backgroundColor: theme.colors.primaryDark, borderRadius: 1 },
     cursor: { position: 'absolute', top: 0, bottom: 0, left: '50%', width: 1, backgroundColor: theme.colors.dangerStrong },
-    ruler: { height: 25 },
+    ruler: { height: 24 },
     tickSlot: { position: 'absolute', width: 52, marginLeft: -26 },
     tick: { color: theme.colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'], textAlign: 'center' },
-    tickBottom: { paddingTop: 4 },
-    notice: { marginHorizontal: 20, marginTop: 12, color: theme.colors.textSecondary, textAlign: 'center' },
+    notice: { marginHorizontal: 20, marginBottom: 12, color: theme.colors.textSecondary, textAlign: 'center' },
     controls: {
-        marginTop: 'auto', marginHorizontal: 16, marginBottom: 10, paddingHorizontal: 14, paddingTop: 16,
+        marginTop: 'auto', marginHorizontal: 16, paddingHorizontal: 20, paddingTop: 12,
         gap: 12,
     },
-    transport: { flexDirection: 'row', alignItems: 'center', gap: 10 },
-    sideControl: { flex: 1, alignItems: 'center' },
+    transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 28 },
+    sideSlot: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
     record: {
-        width: 104, height: 104, borderRadius: 52, alignItems: 'center', justifyContent: 'center',
+        width: 88, height: 88, borderRadius: 44, alignItems: 'center', justifyContent: 'center',
         backgroundColor: theme.colors.dangerStrong,
     },
-    recordReady: { backgroundColor: theme.colors.dangerBg, borderWidth: 3, borderColor: theme.colors.dangerStrong },
-    recordDot: { width: 52, height: 52, borderRadius: 26, backgroundColor: theme.colors.dangerStrong },
+    recordReady: { backgroundColor: theme.colors.surface, borderWidth: 3, borderColor: theme.colors.dangerStrong },
+    recordDot: { width: 36, height: 36, borderRadius: 18, backgroundColor: theme.colors.dangerStrong },
     pause: {
         width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center',
         backgroundColor: theme.colors.surface,
     },
     pressed: { opacity: 0.72 },
-    headerButton: { width: 40, height: 40, alignItems: 'center', justifyContent: 'center' },
     button: {
         minHeight: 58, padding: 12, flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
         flexGrow: 1, gap: 7, borderRadius: 16, backgroundColor: theme.colors.surface,

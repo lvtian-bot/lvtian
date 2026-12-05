@@ -267,9 +267,12 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('00:02');
 
         await selectTab('Me');
-        const settingsGroup = renderer.root.findAllByType(SettingsGroup).at(-1);
-        expect(settingsGroup?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            '闪念设置', '录音', 'App 设置', '关于',
+        const groups = renderer.root.findAllByType(SettingsGroup);
+        expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
+            '云端同步', '云盘文件', '闪念设置', '录音',
+        ]);
+        expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
+            'App 设置', '关于',
         ]);
         await press('录音');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
@@ -420,12 +423,13 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('准备录音');
         expect(texts()).toContain('00:00:00');
         expect(texts()).toContain('00:02');
+        expect(texts().filter(text => text === '00:02')).toHaveLength(1);
         expect(mockPermission).not.toHaveBeenCalled();
         await press('录音列表');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
         await act(async () => navigation.goBack());
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordMeeting', params: { autoStart: false } });
-        await act(async () => navigation.goBack());
+        await press('返回');
         expect(nativeRecorder.prepareToRecordAsync.mock.calls).toHaveLength(prepares);
         expect(nativeRecorder.record.mock.calls).toHaveLength(recordings);
         expect(fsService.saveRecording).not.toHaveBeenCalled();

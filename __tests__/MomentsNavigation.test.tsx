@@ -169,7 +169,7 @@ describe('从绿天底栏进入动态', () => {
         expect(renderer.root.findAllByProps({ testID: 'header-MeScreen' })).toHaveLength(0);
     });
 
-    it('从底栏进入「我」不请求余额，点进「订阅与余额」后才请求', async () => {
+    it('从底栏进入「我」不请求余额，点进「AI 智能体」后才请求', async () => {
         useAssistantStore.setState({ connectionState: 'connected' });
         mockFetch.mockResolvedValue(response({ activeProvider: 'openai-codex', activeModel: 'gpt-6.2-sol',
             fetchedAt: first.clippedAt, chatgpt: null, deepseek: null }));
@@ -177,13 +177,14 @@ describe('从绿天底栏进入动态', () => {
         await tapTab('Me');
         expect(mockFetch).not.toHaveBeenCalled();
 
-        const usageRow = renderer.root.findAllByType(SettingsRow).find(row => row.props.title === '订阅与余额')!;
+        const usageRow = renderer.root.findAllByType(SettingsRow).find(row => row.props.title === 'AI 智能体')!;
         await act(async () => { usageRow.props.onPress(); });
-        expect(renderer.root.findAllByProps({ testID: 'header-AccountUsage' }).length).toBeGreaterThan(0);
-        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(renderer.root.findAllByProps({ testID: 'header-AgentConfig' }).length).toBeGreaterThan(0);
+        const usageCalls = () => mockFetch.mock.calls.filter(([url]) => String(url).includes('/api/account-usage'));
+        expect(usageCalls()).toHaveLength(1);
         expect(mockFetch).toHaveBeenCalledWith('https://lvtian.example/api/account-usage', expect.objectContaining({ method: 'GET' }));
         await act(async () => { navigation.goBack(); });
-        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(usageCalls()).toHaveLength(1);
     });
 
     it('从「我」打开 App 设置里的通知页，返回时回到 App 设置', async () => {
