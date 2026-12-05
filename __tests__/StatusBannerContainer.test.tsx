@@ -34,7 +34,7 @@ describe('StatusBannerContainer 与闪念重试/冲突路径隔离', () => {
         }
     });
 
-    it('未配置云同步时点击横幅应跳转到 CloudRepoConfig', async () => {
+    it('未配置云同步时点击横幅应跳转到 ConnectionSettings', async () => {
         await act(async () => {
             renderer = Renderer.create(
                 <StatusBannerContainer
@@ -52,7 +52,7 @@ describe('StatusBannerContainer 与闪念重试/冲突路径隔离', () => {
             touchables[0].props.onPress();
         });
 
-        expect(mockNavigate).toHaveBeenCalledWith('CloudRepoConfig');
+        expect(mockNavigate).toHaveBeenCalledWith('ConnectionSettings');
     });
 
     it('同时存在上传失败与冲突文件时，点击重试仅传出失败文件路径而不触发冲突强覆盖', async () => {

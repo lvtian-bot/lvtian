@@ -13,6 +13,7 @@ interface SettingsFieldInputProps {
     secure?: boolean;
     allowReveal?: boolean;
     editable?: boolean;
+    autoFocus?: boolean;
     hint?: string;
 }
 
@@ -24,6 +25,7 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
     secure,
     allowReveal = true,
     editable = true,
+    autoFocus,
     hint,
 }) => {
     const [focused, setFocused] = useState(false);
@@ -47,7 +49,9 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
                     placeholder={placeholder}
                     placeholderTextColor={theme.colors.textSecondary}
                     secureTextEntry={secure && (!allowReveal || !revealed)}
+                    accessibilityLabel={label}
                     editable={editable}
+                    autoFocus={autoFocus}
                     autoComplete={secure && !allowReveal ? 'off' : undefined}
                     importantForAutofill={secure && !allowReveal ? 'no' : undefined}
                     autoCapitalize="none"

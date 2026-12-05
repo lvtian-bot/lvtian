@@ -269,7 +269,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         await selectTab('Me');
         const groups = renderer.root.findAllByType(SettingsGroup);
         expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            '云端同步', '云盘文件', '闪念设置', '录音',
+            '云盘文件', '闪念设置', '录音',
         ]);
         expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
             'App 设置', '关于',
@@ -511,7 +511,7 @@ describe('从闪念开录并从「我」管理录音', () => {
     });
 
     // Run against the isolated WsgiDAV fixture when native Android is unavailable.
-    (testDav && testM4a ? it : it.skip)('从「云端同步」保存配置，闪念开录后上传原文件并从详情确认删除', async () => {
+    (testDav && testM4a ? it : it.skip)('从「绿天」保存连接并分别设置云端目录，上传录音原文件并从详情确认删除', async () => {
         jest.useRealTimers();
         const fixture = readFileSync(testM4a!);
         const username = 'testuser';
@@ -570,23 +570,31 @@ describe('从闪念开录并从「我」管理录音', () => {
         const stop = startRecordingWebDav();
         try {
             await selectTab('Me');
-            await press('云端同步');
-            expect(navigation.getCurrentRoute()?.name).toBe('CloudRepoConfig');
+            await press('绿天');
+            expect(navigation.getCurrentRoute()?.name).toBe('ConnectionSettings');
             const setField = async (label: string, value: string) => {
                 const field = renderer.root.findAllByType(SettingsFieldInput).find(input => input.props.label === label);
                 expect(field).toBeDefined();
                 await act(async () => field!.props.onChangeText(value));
             };
-            await press('验证并保存配置');
+            await press(i18n.t('settings.cloudProvider.webdav.serverAddress'));
+            await press('确定');
             const oldFlashPath = `legacy-${runId}#100%.md`;
             const encodedFlashPath = encodeURIComponent(oldFlashPath);
             const oldFlashUrl = `${server}/${encodedFlashPath}`;
             useSettingsStore.getState().setFlashNoteConfig({ filename: oldFlashPath });
             await flashNoteService.addNote('留空时使用服务器原地址');
             expect((await waitForStatus(oldFlashUrl, 200)).toString()).toContain('留空时使用服务器原地址');
+            await act(async () => navigation.goBack());
+            await press('闪念设置');
+            await press('闪念笔记文件夹');
             await setField('闪念笔记文件夹', flashFolder);
+            await press('确定');
+            await act(async () => navigation.goBack());
+            await act(async () => navigation.navigate('Recordings'));
+            await press('录音设置');
             await setField('录音文件夹', recordingFolder);
-            await press('验证并保存配置');
+            await press('确定');
             expect(useSettingsStore.getState().webDavConfig).toMatchObject({ flashNoteFolder: flashFolder, recordingFolder });
             const flashUrl = `${server}/${encodeURIComponent(flashFolder)}/${encodedFlashPath}`;
             expect(await flashNoteService.getSortedFilePaths()).toEqual([`${flashFolder}/${oldFlashPath}`]);

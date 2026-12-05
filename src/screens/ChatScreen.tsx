@@ -807,7 +807,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                 <TouchableOpacity accessibilityRole="button" disabled={retryingStorage} style={styles.primaryBtn} onPress={retry}>
                     <Text style={[styles.primaryBtnText, { fontSize: metrics.chatBody }]}>{t('browser.retry')}</Text>
                 </TouchableOpacity>
-                <TouchableOpacity accessibilityRole="button" style={styles.secondaryBtn} onPress={() => navigation.navigate('AssistantConfig')}>
+                <TouchableOpacity accessibilityRole="button" style={styles.secondaryBtn} onPress={() => navigation.navigate('ConnectionSettings')}>
                     <Text style={[styles.secondaryBtnText, { fontSize: metrics.chatBody }]}>{t('assistant.goToConfig')}</Text>
                 </TouchableOpacity>
             </View>
@@ -829,7 +829,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
 
                     <TouchableOpacity
                         style={styles.primaryBtn}
-                        onPress={() => navigation.navigate('AssistantConfig')}
+                        onPress={() => navigation.navigate('ConnectionSettings')}
                         activeOpacity={0.8}
                     >
                         <Icon name="settings" size={20} color={theme.colors.white} />
@@ -876,7 +876,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                     </Text>
                     <TouchableOpacity
                         style={styles.authSettingsBtn}
-                        onPress={() => navigation.navigate('AssistantConfig')}
+                        onPress={() => navigation.navigate('ConnectionSettings')}
                     >
                         <Text style={styles.authSettingsBtnText}>{t('assistant.goToSettings', '去设置')}</Text>
                     </TouchableOpacity>

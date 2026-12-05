@@ -135,7 +135,7 @@ export const MeScreen = () => {
                                 pressed && styles.userInfoPressed,
                             ]}
                             android_ripple={{ color: theme.colors.border }}
-                            onPress={() => navigation.navigate('AssistantConfig')}
+                            onPress={() => navigation.navigate('ConnectionSettings')}
                         >
                             <View style={styles.userInfo}>
                                 <Text style={[styles.userName, { fontSize: font.chatHeading2 }]}>{t('about.appName')}</Text>
@@ -180,11 +180,6 @@ export const MeScreen = () => {
                 {/* 卡片二：云端、闪念与录音 */}
                 <View style={styles.cardWrapper}>
                     <SettingsGroup>
-                        <SettingsRow
-                            title={t('settings.cloudRepoConfig', '云端同步')}
-                            icon="cloud-sync-outline"
-                            onPress={() => navigation.navigate('CloudRepoConfig')}
-                        />
                         <SettingsRow
                             title={t('browser.cloudFiles', '云盘文件')}
                             icon="cloud-outline"
