@@ -8,11 +8,15 @@ import {
     accountUsageService,
     formatPlanName,
 } from '../src/services/AccountUsageService';
-import { SettingsRow } from '../src/components/settings';
+import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet } from '../src/components/settings';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { AccountUsageGroups } from '../src/components/settings/AccountUsageGroups';
 import type { AccountUsageSnapshot } from '../src/types/accountUsage';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+jest.mock('@react-navigation/native', () => ({
+    useFocusEffect: (effect: React.EffectCallback) => jest.requireActual<typeof React>('react').useEffect(effect, [effect]),
+}));
 
 const mockFetch = jest.mocked(fetch);
 const connection = { serverUrl: 'https://agent.example.com', serverToken: 'test-token' };
@@ -141,9 +145,13 @@ describe('AccountUsageGroups 渲染', () => {
         }
     });
 
-    const render = async (props: React.ComponentProps<typeof AccountUsageGroups>) => {
+    const render = async (props: Omit<React.ComponentProps<typeof AccountUsageGroups>, 'onCredentialsSaved'>, onSaved = jest.fn()) => {
         await act(async () => {
-            renderer = ReactTestRenderer.create(<AccountUsageGroups {...props} />);
+            renderer = ReactTestRenderer.create(
+                <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                    <AccountUsageGroups {...props} onCredentialsSaved={onSaved} />
+                </SafeAreaInsetsContext.Provider>
+            );
         });
         return renderer!.root
             .findAllByType(Text)
@@ -154,7 +162,9 @@ describe('AccountUsageGroups 渲染', () => {
 
     it('正常数据按分组展示额度与余额，不含说明文字', async () => {
         const texts = await render({ snapshot: makeSnapshot(), loading: false, errorCode: null, onRetry: jest.fn() });
-        expect(texts).toContain('ChatGPT 订阅 · Pro Lite');
+        expect(texts).toContain('ChatGPT');
+        expect(texts).toContain('ChatGPT 账号');
+        expect(texts).toContain('已登录 · Pro Lite');
         expect(texts).toContain('7 天额度');
         expect(texts).toContain('剩余 63%');
         expect(texts).toContain('DeepSeek API');
@@ -181,7 +191,7 @@ describe('AccountUsageGroups 渲染', () => {
         const onRetry = jest.fn();
         const texts = await render({ snapshot: makeSnapshot(), loading: false, errorCode: 'timeout', onRetry });
         expect(texts).toContain('¥29.73');
-        expect(texts).toContain('错误');
+        expect(texts).toContain('订阅与余额读取失败');
         const rows = renderer!.root.findAllByType(SettingsRow);
         rows[rows.length - 1].props.onPress();
         expect(onRetry).toHaveBeenCalled();
@@ -193,10 +203,36 @@ describe('AccountUsageGroups 渲染', () => {
         expect(texts).toContain('7 days quota');
     });
 
+    it('余额未加载时可以填写密钥，居中表单验证保存后清除输入', async () => {
+        const onSaved = jest.fn();
+        mockFetchResponse({ chatgptConfigured: false, deepseekConfigured: false });
+        const texts = await render({ snapshot: null, loading: true, errorCode: null, onRetry: jest.fn(), connection }, onSaved);
+        expect(texts).toContain('未登录');
+        expect(texts).toContain('未配置');
+        await act(async () => {
+            renderer!.root.findAllByType(SettingsRow).find(row => row.props.title === 'API Key')!.props.onPress();
+        });
+        const modal = renderer!.root.findByType(SettingsSheet);
+        expect(modal.props.title).toBe('填写 DeepSeek API Key');
+        expect(modal.props.placement ?? 'center').toBe('center');
+        const input = renderer!.root.findByType(SettingsFieldInput);
+        expect(input.props.secure).toBe(true);
+        expect(input.props.allowReveal).toBe(false);
+        await act(async () => { input.props.onChangeText('fixture-key'); });
+        mockFetchResponse({ result: 'saved' });
+        await act(async () => { renderer!.root.findByType(SettingsPrimaryButton).props.onPress(); });
+        expect(mockFetch).toHaveBeenLastCalledWith(
+            'https://agent.example.com/api/model-credentials/deepseek',
+            expect.objectContaining({ method: 'POST', body: JSON.stringify({ apiKey: 'fixture-key' }) }),
+        );
+        expect(renderer!.root.findAllByType(SettingsFieldInput)).toHaveLength(0);
+        expect(onSaved).toHaveBeenCalledTimes(1);
+    });
+
     it('无快照时失败可点击重试', async () => {
         const onRetry = jest.fn();
         await render({ snapshot: null, loading: false, errorCode: 'timeout', onRetry });
-        const row = renderer!.root.findAllByType(SettingsRow)[0];
+        const row = renderer!.root.findAllByType(SettingsRow).find(item => item.props.value === '重试')!;
         row.props.onPress();
         expect(onRetry).toHaveBeenCalled();
     });

@@ -217,6 +217,7 @@ interface CachedChatGptEntry {
 }
 
 interface CachedDeepSeekEntry {
+    keyFingerprint: string;
     fetchedAt: number;
     section: DeepSeekUsageSection;
 }
@@ -239,7 +240,7 @@ export class AccountUsageService {
     private chatGptCooldownUntil = 0;
 
     private deepSeekCache: CachedDeepSeekEntry | null = null;
-    private deepSeekInFlight: Promise<DeepSeekUsageSection> | null = null;
+    private deepSeekInFlight: { keyFingerprint: string; promise: Promise<DeepSeekUsageSection> } | null = null;
 
     constructor(private readonly options: AccountUsageOptions = {}) {
         this.dshHomeDir = options.dshHomeDir ?? resolveDshHomeDir();
@@ -274,7 +275,7 @@ export class AccountUsageService {
                 : Promise.resolve(this.peekChatGptCache(credentials.codexPayload)),
             needDeepSeek
                 ? this.resolveDeepSeek(deepSeekKey, forceRefresh)
-                : Promise.resolve(this.peekDeepSeekCache()),
+                : Promise.resolve(this.peekDeepSeekCache(deepSeekKey)),
         ]);
 
         const timestamps: number[] = [];
@@ -303,10 +304,11 @@ export class AccountUsageService {
         return { section: this.chatGptCache.section, fetchedAt: this.chatGptCache.fetchedAt };
     }
 
-    private peekDeepSeekCache(): { section: DeepSeekUsageSection; fetchedAt: number } | null {
-        if (!this.deepSeekCache) return null;
+    private peekDeepSeekCache(apiKey: string | undefined): CachedDeepSeekEntry | null {
+        if (!apiKey || !this.deepSeekCache
+            || this.deepSeekCache.keyFingerprint !== createHash('sha256').update(apiKey).digest('hex')) return null;
         if (this.now() - this.deepSeekCache.fetchedAt >= this.deepSeekCacheTtlMs) return null;
-        return { section: this.deepSeekCache.section, fetchedAt: this.deepSeekCache.fetchedAt };
+        return this.deepSeekCache;
     }
 
     private async resolveChatGpt(
@@ -431,32 +433,25 @@ export class AccountUsageService {
             };
         }
 
-        const nowMs = this.now();
-        if (!forceRefresh && this.deepSeekCache && nowMs - this.deepSeekCache.fetchedAt < this.deepSeekCacheTtlMs) {
-            return { section: this.deepSeekCache.section, fetchedAt: this.deepSeekCache.fetchedAt };
-        }
-
-        if (!this.deepSeekInFlight) {
+        const cached = !forceRefresh && this.peekDeepSeekCache(apiKey);
+        if (cached) return cached;
+        const keyFingerprint = createHash('sha256').update(apiKey).digest('hex');
+        if (this.deepSeekInFlight?.keyFingerprint !== keyFingerprint) {
             const promise = this.fetchDeepSeekSection(apiKey)
                 .then((section) => {
-                    if (section.status !== 'error') {
-                        this.deepSeekCache = { fetchedAt: this.now(), section };
+                    if (this.deepSeekInFlight?.promise === promise && section.status !== 'error') {
+                        this.deepSeekCache = { keyFingerprint, fetchedAt: this.now(), section };
                     }
                     return section;
                 })
                 .finally(() => {
-                    if (this.deepSeekInFlight === promise) {
-                        this.deepSeekInFlight = null;
-                    }
+                    if (this.deepSeekInFlight?.promise === promise) this.deepSeekInFlight = null;
                 });
-            this.deepSeekInFlight = promise;
+            this.deepSeekInFlight = { keyFingerprint, promise };
         }
 
-        const section = await this.deepSeekInFlight;
-        return {
-            section,
-            fetchedAt: this.deepSeekCache && section.status !== 'error' ? this.deepSeekCache.fetchedAt : this.now(),
-        };
+        const section = await this.deepSeekInFlight.promise;
+        return { section, fetchedAt: this.now() };
     }
 
     private readCredentialsFile(): ParsedCredentialsFile {
@@ -496,7 +491,8 @@ export class AccountUsageService {
         if (this.options.getDeepSeekApiKey) {
             return nonEmptyString(this.options.getDeepSeekApiKey()) ?? undefined;
         }
-        return nonEmptyString(process.env.DEEPSEEK_API_KEY) ?? credentials.deepSeekKeyRef;
+        // Match DSH credentials-local: a managed value takes precedence over the environment fallback.
+        return credentials.deepSeekKeyRef ?? nonEmptyString(process.env.DEEPSEEK_API_KEY) ?? undefined;
     }
 
     private async fetchTextWithTimeout(
@@ -543,6 +539,11 @@ export class AccountUsageService {
         } finally {
             clearTimeout(timer);
         }
+    }
+
+    /** Validate the candidate independently of the saved key and its usage cache. */
+    public async validateDeepSeekKey(apiKey: string): Promise<DeepSeekUsageSection['status']> {
+        return (await this.fetchDeepSeekSection(apiKey)).status;
     }
 
     private async fetchDeepSeekSection(apiKey: string): Promise<DeepSeekUsageSection> {

@@ -53,15 +53,20 @@ async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskH
         { insert: [
             { id: 'lvtian-native-task-model', name: plugin, config: { mainProfilePatch: source.profilePatch } },
             {
-                id: 'lvtian-native-task-codex-credentials', name: '@deepseek-ai/dsh-credentials-local',
-                isolate: { credentials: 'lvtian-native-task-codex' },
-                config: { path: path.join(source.dshHome, '.credentials.yaml') },
+                id: 'lvtian-native-task-model-credentials',
+                name: fileURLToPath(new URL('./nativeTaskModelCredentials.js', import.meta.url)),
+                isolate: { credentials: 'lvtian-native-task-model-auth' },
+                config: {
+                    path: path.join(source.dshHome, '.credentials.yaml'),
+                    fallbackPath: path.join(root, 'home', '.credentials.yaml'),
+                },
             },
         ] },
         {
-            id: 'llm-pi-ai', isolate: { credentials: 'lvtian-native-task-codex' },
+            id: 'llm-pi-ai', isolate: { credentials: 'lvtian-native-task-model-auth' },
             config: { providers: { __jsExpr: readProviders } },
         },
+        { id: 'llm-deepseek', isolate: { credentials: 'lvtian-native-task-model-auth' } },
     ]);
     const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
     const overlay = path.join(root, `managed-model-${digest}.patch.yml`);

@@ -1,177 +1,140 @@
 import React from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import type { TFunction } from 'i18next';
 
 import { SettingsGroup, SettingsGroupLabel, SettingsRow } from './SettingsRow';
+import { ModelCredentialDialogs } from './ModelCredentialDialogs';
+import { useModelCredentials } from '../../hooks/useModelCredentials';
 import { formatCurrencyAmount, formatPlanName, formatWindowLabel } from '../../services/AccountUsageService';
-import type { AccountUsageSnapshot, ChatGptUsageSection, DeepSeekUsageSection } from '../../types/accountUsage';
-
-function chatGptStatusLabel(section: ChatGptUsageSection, t: TFunction): string {
-    switch (section.status) {
-        case 'auth_expired':
-            return t('accountUsage.badgePendingRefresh');
-        case 'rate_limited':
-            return t('accountUsage.badgePaused');
-        case 'unconfigured':
-            return t('connectors.status.unavailable');
-        default:
-            return t('common.error');
-    }
-}
-
-function deepSeekStatusLabel(section: DeepSeekUsageSection, t: TFunction): string {
-    switch (section.status) {
-        case 'auth_invalid':
-            return t('accountUsage.badgeAuthInvalid');
-        case 'unconfigured':
-            return t('connectors.status.unavailable');
-        default:
-            return t('common.error');
-    }
-}
-
-const ChatGptGroup: React.FC<{ section: ChatGptUsageSection }> = ({ section }) => {
-    const { t } = useTranslation();
-    const plan = section.status === 'ok' ? formatPlanName(section.planType) : null;
-    const label = plan
-        ? `${t('accountUsage.chatgptTitle')} · ${plan}`
-        : t('accountUsage.chatgptTitle');
-
-    const rows: Array<{ key: string; icon: 'timer-sand' | 'ticket-outline' | 'alert-circle-outline'; title: string; value?: string }> = [];
-    if (section.status === 'ok') {
-        section.windows.forEach((win, index) => {
-            rows.push({
-                key: `${win.limitWindowSeconds}-${index}`,
-                icon: 'timer-sand',
-                title: formatWindowLabel(win.limitWindowSeconds, t),
-                value: t('accountUsage.remainingPercent', { percent: win.remainingPercent }),
-            });
-        });
-        if (section.credits) {
-            rows.push({
-                key: 'credits',
-                icon: 'ticket-outline',
-                title: t('accountUsage.extraCredits'),
-                value: section.credits.unlimited
-                    ? t('accountUsage.unlimited')
-                    : t('accountUsage.creditsRemaining', { balance: section.credits.balance ?? '0' }),
-            });
-        }
-    } else {
-        rows.push({ key: 'status', icon: 'alert-circle-outline', title: chatGptStatusLabel(section, t) });
-    }
-
-    return (
-        <>
-            <SettingsGroupLabel>{label}</SettingsGroupLabel>
-            <SettingsGroup>
-                {rows.map((row, index) => (
-                    <SettingsRow
-                        key={row.key}
-                        icon={row.icon}
-                        title={row.title}
-                        value={row.value}
-                        last={index === rows.length - 1}
-                    />
-                ))}
-            </SettingsGroup>
-        </>
-    );
-};
-
-const DeepSeekGroup: React.FC<{ section: DeepSeekUsageSection }> = ({ section }) => {
-    const { t } = useTranslation();
-    const rows: Array<{ key: string; icon: 'wallet-outline' | 'alert-circle-outline'; title: string; value?: string }> = [];
-    if (section.status === 'ok') {
-        if (section.balances.length === 0 || section.isAvailable === false) {
-            rows.push({ key: 'insufficient', icon: 'alert-circle-outline', title: t('accountUsage.insufficientBalance') });
-        }
-        section.balances.forEach((item) => {
-            rows.push({
-                key: item.currency,
-                icon: 'wallet-outline',
-                title: item.currency,
-                value: formatCurrencyAmount(item.currency, item.totalBalance),
-            });
-        });
-    } else {
-        rows.push({ key: 'status', icon: 'alert-circle-outline', title: deepSeekStatusLabel(section, t) });
-    }
-
-    return (
-        <>
-            <SettingsGroupLabel>{t('accountUsage.deepseekTitle')}</SettingsGroupLabel>
-            <SettingsGroup>
-                {rows.map((row, index) => (
-                    <SettingsRow
-                        key={row.key}
-                        icon={row.icon}
-                        title={row.title}
-                        value={row.value}
-                        last={index === rows.length - 1}
-                    />
-                ))}
-            </SettingsGroup>
-        </>
-    );
-};
+import type { AssistantHttpConnection } from '../../services/assistantHttpClient';
+import type { AccountUsageSnapshot } from '../../types/accountUsage';
+import { theme } from '../../utils/theme';
+import { auxFontSizes } from '../../utils/fontSize';
 
 interface AccountUsageGroupsProps {
     snapshot: AccountUsageSnapshot | null;
     loading: boolean;
     errorCode: string | null;
     onRetry: () => void;
+    connection?: AssistantHttpConnection;
+    onCredentialsSaved: () => void;
 }
 
-export const AccountUsageGroups: React.FC<AccountUsageGroupsProps> = ({
-    snapshot,
-    loading,
-    errorCode,
-    onRetry,
-}) => {
+export function AccountUsageGroups({
+    snapshot, loading, errorCode, onRetry, connection, onCredentialsSaved,
+}: AccountUsageGroupsProps) {
     const { t } = useTranslation();
+    const controls = useModelCredentials(connection, onCredentialsSaved);
+    const chat = snapshot?.chatgpt;
+    const deepSeek = snapshot?.deepseek;
+    const chatConfigured = controls.status?.chatgptConfigured ?? (chat ? chat.status !== 'unconfigured' : undefined);
+    const deepSeekConfigured = controls.status?.deepseekConfigured ?? (deepSeek ? deepSeek.status !== 'unconfigured' : undefined);
+    const plan = chat ? formatPlanName(chat.planType) : null;
+    const chatValue = chatConfigured === undefined ? undefined : chatConfigured
+        ? (plan ? t('modelCredentials.signedInPlan', { plan }) : t('modelCredentials.signedIn'))
+        : t('modelCredentials.signedOut');
+    const deepSeekValue = deepSeekConfigured === undefined ? undefined : deepSeekConfigured
+        ? t(deepSeek?.status === 'auth_invalid' ? 'accountUsage.badgeAuthInvalid' : 'modelCredentials.configured')
+        : t('modelCredentials.notConfigured');
+    const windows = chat?.status === 'ok' ? chat.windows : [];
+    const credits = chat?.status === 'ok' ? chat.credits : null;
+    const balances = deepSeek?.status === 'ok' ? deepSeek.balances : [];
+    const needsBalance = deepSeek?.status === 'ok' && !deepSeek.isAvailable;
 
-    if (snapshot && snapshot.chatgpt && snapshot.deepseek) {
-        return (
-            <>
-                <ChatGptGroup section={snapshot.chatgpt} />
-                <DeepSeekGroup section={snapshot.deepseek} />
-                {errorCode ? (
-                    <SettingsGroup>
+    return (
+        <>
+            <View style={styles.section}>
+                <SettingsGroupLabel plain>ChatGPT</SettingsGroupLabel>
+                <SettingsGroup>
+                    <SettingsRow
+                        icon="account-outline"
+                        title={t('modelCredentials.chatGptAccount')}
+                        value={chatValue}
+                        onPress={connection ? () => controls.open('chatgpt') : undefined}
+                        reserveChevron
+                        last={windows.length === 0 && !credits && chat?.status !== 'rate_limited' && chat?.status !== 'auth_expired'}
+                    />
+                    {windows.map((win, index) => (
                         <SettingsRow
-                            icon="alert-circle-outline"
-                            title={t('common.error')}
-                            value={t('common.retry')}
-                            onPress={onRetry}
+                            key={`${win.limitWindowSeconds}-${index}`}
+                            icon="timer-sand"
+                            title={formatWindowLabel(win.limitWindowSeconds, t)}
+                            value={t('accountUsage.remainingPercent', { percent: win.remainingPercent })}
+                            reserveChevron
+                            last={index === windows.length - 1 && !credits}
+                        />
+                    ))}
+                    {credits ? (
+                        <SettingsRow
+                            icon="ticket-outline"
+                            title={t('accountUsage.extraCredits')}
+                            value={credits.unlimited ? t('accountUsage.unlimited')
+                                : t('accountUsage.creditsRemaining', { balance: credits.balance ?? '0' })}
+                            reserveChevron
                             last
                         />
-                    </SettingsGroup>
-                ) : null}
-            </>
-        );
-    }
+                    ) : null}
+                    {chat?.status === 'rate_limited' || chat?.status === 'auth_expired' ? (
+                        <SettingsRow
+                            icon="timer-sand"
+                            title={t('modelCredentials.usage')}
+                            value={t(chat.status === 'rate_limited' ? 'accountUsage.badgePaused' : 'accountUsage.badgePendingRefresh')}
+                            reserveChevron
+                            last
+                        />
+                    ) : null}
+                </SettingsGroup>
+            </View>
+            <View style={styles.section}>
+                <SettingsGroupLabel plain>{t('accountUsage.deepseekTitle')}</SettingsGroupLabel>
+                <SettingsGroup>
+                    <SettingsRow
+                        icon="key-variant"
+                        title={t('modelCredentials.apiKey')}
+                        value={deepSeekValue}
+                        onPress={connection ? () => controls.open('deepseek') : undefined}
+                        reserveChevron
+                        last={balances.length === 0 && !needsBalance}
+                    />
+                    {needsBalance ? (
+                        <SettingsRow icon="alert-circle-outline" title={t('accountUsage.insufficientBalance')} reserveChevron last={balances.length === 0} />
+                    ) : null}
+                    {balances.map((item, index) => (
+                        <SettingsRow
+                            key={item.currency}
+                            icon="wallet-outline"
+                            title={balances.length === 1 ? t('modelCredentials.balance')
+                                : t('modelCredentials.currencyBalance', { currency: item.currency })}
+                            value={formatCurrencyAmount(item.currency, item.totalBalance)}
+                            reserveChevron
+                            last={index === balances.length - 1}
+                        />
+                    ))}
+                </SettingsGroup>
+            </View>
+            {loading && !snapshot ? (
+                <Text style={styles.note} accessibilityLiveRegion="polite">{t('modelCredentials.loadingUsage')}</Text>
+            ) : null}
+            {errorCode || chat?.status === 'error' || deepSeek?.status === 'error' ? (
+                <SettingsGroup>
+                    <SettingsRow icon="alert-circle-outline" title={t('modelCredentials.usageFailed')}
+                        value={errorCode === 'unsupported' ? undefined : t('common.retry')}
+                        onPress={errorCode === 'unsupported' ? undefined : onRetry} last />
+                </SettingsGroup>
+            ) : null}
+            {controls.result ? (
+                <Text style={styles.result} accessibilityLiveRegion="polite">{t('modelCredentials.' + controls.result)}</Text>
+            ) : null}
+            {controls.dialog ? (
+                <ModelCredentialDialogs key={controls.dialog} controls={controls}
+                    chatGptConfigured={chatConfigured === true} deepSeekConfigured={deepSeekConfigured === true} />
+            ) : null}
+        </>
+    );
+}
 
-    if (loading) {
-        return (
-            <SettingsGroup>
-                <SettingsRow icon="wallet-outline" title={t('accountUsage.title')} busy last />
-            </SettingsGroup>
-        );
-    }
-
-    if (errorCode) {
-        return (
-            <SettingsGroup>
-                <SettingsRow
-                    icon="alert-circle-outline"
-                    title={t('common.error')}
-                    value={errorCode === 'unsupported' ? undefined : t('common.retry')}
-                    onPress={errorCode === 'unsupported' ? undefined : onRetry}
-                    last
-                />
-            </SettingsGroup>
-        );
-    }
-
-    return null;
-};
+const styles = StyleSheet.create({
+    section: { gap: 8 },
+    note: { fontSize: auxFontSizes.secondary, color: theme.colors.textSecondary },
+    result: { fontSize: auxFontSizes.secondary, color: theme.colors.black },
+});

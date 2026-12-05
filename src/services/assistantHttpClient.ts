@@ -20,6 +20,7 @@ export class AssistantHttpError extends Error {
 interface JsonRequestOptions<T> {
     path: string;
     method?: 'GET' | 'POST';
+    payload?: object;
     timeoutMs: number;
     signal?: AbortSignal;
     diagnostic?: ReturnType<typeof startHttpReadDiagnostic>;
@@ -53,7 +54,7 @@ function buildEndpoint(serverUrl: string, path: string, allowHttp: boolean): str
 
 export async function requestAssistantJson<T>(
     connection: AssistantHttpConnection,
-    { path, method = 'GET', timeoutMs, signal, diagnostic, allowHttp = false, decode }: JsonRequestOptions<T>,
+    { path, method = 'GET', payload, timeoutMs, signal, diagnostic, allowHttp = false, decode }: JsonRequestOptions<T>,
 ): Promise<T> {
     if (signal?.aborted) throw new AssistantHttpError('cancelled');
 
@@ -98,7 +99,11 @@ export async function requestAssistantJson<T>(
             diagnostic?.mark('response_headers');
             // Expo's native transport refuses the redirect before replaying the Bearer request.
             const response = await fetch(endpoint, {
-                method, headers: { Authorization: `Bearer ${token}` }, redirect: 'error', signal: controller.signal,
+                method,
+                headers: { Authorization: `Bearer ${token}`, ...(payload ? { 'Content-Type': 'application/json' } : {}) },
+                ...(payload ? { body: JSON.stringify(payload) } : {}),
+                redirect: 'error',
+                signal: controller.signal,
             });
             checkActive();
             status = response.status;
