@@ -32,7 +32,6 @@ export type RootStackParamList = {
     PermissionInfo: undefined; // 权限说明页面
     AssistantConfig: undefined; // 服务端连接配置页面
     AgentConfig: undefined; // AI 智能体配置页面
-    AccountUsage: undefined; // 订阅与余额页面
     Connectors: undefined;
     NotificationSettings: undefined;
     AppSettings: undefined; // APP 设置页面（字体大小与 Markdown 样式）

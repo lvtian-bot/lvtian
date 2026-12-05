@@ -185,57 +185,6 @@ export function formatPlanName(planType: string | null): string | null {
     return trimmed.charAt(0).toUpperCase() + trimmed.slice(1);
 }
 
-export function pickPrimaryBalance(balances: DeepSeekBalanceItem[]): DeepSeekBalanceItem | null {
-    if (balances.length === 0) return null;
-    const isPositive = (item: DeepSeekBalanceItem): boolean => {
-        const num = Number(item.totalBalance);
-        return Number.isFinite(num) && num > 0;
-    };
-    return balances.find(item => item.currency.trim().toUpperCase() === 'CNY' && isPositive(item))
-        ?? balances.find(isPositive)
-        ?? balances.find(item => item.currency.trim().toUpperCase() === 'CNY')
-        ?? balances[0];
-}
-
-export function pickWeeklyWindow(
-    windows: ChatGptUsageWindow[],
-): { window: ChatGptUsageWindow; isWeekly: boolean } | null {
-    if (windows.length === 0) return null;
-    const weekly = windows.find(win => win.limitWindowSeconds >= 6 * 86400);
-    if (weekly) return { window: weekly, isWeekly: true };
-    return { window: windows[0], isWeekly: false };
-}
-
-export function selectMeRowHeadline(
-    snapshot: AccountUsageSnapshot | null,
-    activeProviderOverride: string | null,
-    t: TFunction,
-): string | undefined {
-    if (!snapshot) return undefined;
-    const provider = activeProviderOverride || snapshot.activeProvider;
-    if (provider === 'deepseek-official') {
-        if (!snapshot.deepseek || snapshot.deepseek.status !== 'ok') return undefined;
-        if (snapshot.deepseek.isAvailable === false) {
-            return t('accountUsage.insufficientBalance');
-        }
-        const primary = pickPrimaryBalance(snapshot.deepseek.balances);
-        return primary ? formatCurrencyAmount(primary.currency, primary.totalBalance) : undefined;
-    }
-    if (provider === 'openai-codex') {
-        if (!snapshot.chatgpt) return undefined;
-        if (snapshot.chatgpt.status === 'auth_expired') {
-            return t('accountUsage.mePendingRefresh');
-        }
-        if (snapshot.chatgpt.status !== 'ok') return undefined;
-        const picked = pickWeeklyWindow(snapshot.chatgpt.windows);
-        if (!picked) return undefined;
-        return picked.isWeekly
-            ? t('accountUsage.meWeeklyRemaining', { percent: picked.window.remainingPercent })
-            : t('accountUsage.meRemaining', { percent: picked.window.remainingPercent });
-    }
-    return undefined;
-}
-
 export function formatWindowLabel(limitWindowSeconds: number, t: TFunction): string {
     if (limitWindowSeconds >= 86400) {
         const days = Math.max(1, Math.round(limitWindowSeconds / 86400));
@@ -245,23 +194,3 @@ export function formatWindowLabel(limitWindowSeconds: number, t: TFunction): str
     return t('accountUsage.windowHours', { count: hours });
 }
 
-export function formatResetTime(timestampMs: number, language: string): string {
-    if (!Number.isFinite(timestampMs)) return '—';
-    const date = new Date(timestampMs);
-    const month = date.getMonth() + 1;
-    const day = date.getDate();
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
-    if (language.toLowerCase().startsWith('zh')) {
-        return `${month}月${day}日 ${hours}:${minutes}`;
-    }
-    return `${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')} ${hours}:${minutes}`;
-}
-
-export function formatClockTime(timestampMs: number): string {
-    if (!Number.isFinite(timestampMs)) return '—';
-    const date = new Date(timestampMs);
-    const hours = String(date.getHours()).padStart(2, '0');
-    const minutes = String(date.getMinutes()).padStart(2, '0');
-    return `${hours}:${minutes}`;
-}

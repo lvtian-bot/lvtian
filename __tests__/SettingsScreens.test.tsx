@@ -238,106 +238,20 @@ describe('MeScreen 与 AppSettingsScreen', () => {
         expect(mockNavigate).toHaveBeenCalledWith('AssistantConfig');
     });
 
-    it('MeScreen 在卡片一展示「订阅与余额」并按最新快照与模型更新顺序展示摘要，断连时留空', async () => {
+    it('MeScreen 不再单列「订阅与余额」，也不在进入时请求用量', async () => {
         const { fetch: mockExpoFetch } = require('expo/fetch') as { fetch: jest.Mock };
-        mockExpoFetch.mockResolvedValue({
-            ok: true,
-            status: 200,
-            redirected: false,
-            json: async () => ({
-                activeProvider: 'deepseek-official',
-                activeModel: 'deepseek-flash',
-                fetchedAt: 1_796_000_000_000,
-                chatgpt: {
-                    status: 'ok',
-                    planType: 'prolite',
-                    windows: [
-                        {
-                            limitWindowSeconds: 604800,
-                            usedPercent: 37,
-                            remainingPercent: 63,
-                            resetAt: 1_796_372_832_000,
-                            resetAfterSeconds: 492371,
-                        },
-                    ],
-                    credits: null,
-                },
-                deepseek: {
-                    status: 'ok',
-                    isAvailable: true,
-                    balances: [
-                        { currency: 'CNY', totalBalance: '29.73', grantedBalance: '0.00', toppedUpBalance: '29.73' },
-                    ],
-                },
-            }),
-        });
-
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({
                 serverUrl: 'https://agent.example.com',
                 serverToken: 'test-token',
                 connectionState: 'connected',
             });
-            // 模拟早先在智能体页缓存的旧模型选择，随后被更新的服务器快照超越
-            useAssistantStore.getState().setAgentModelSelection({
-                provider: 'openai-codex',
-                model: 'gpt-6.2-sol',
-            });
             currentRenderer = ReactTestRenderer.create(<MeScreen />);
         });
         expect(mockExpoFetch).not.toHaveBeenCalled();
-
-        const getUsageRow = () =>
-            currentRenderer!.root
-                .findAllByType(SettingsRow)
-                .find(row => row.props.title === '订阅与余额');
-
-        const usageRow = getUsageRow();
-        expect(usageRow).toBeDefined();
-        expect(usageRow!.props.value).toBeUndefined();
-        expect(usageRow!.props.last).toBeUndefined();
-
-        await ReactTestRenderer.act(async () => {
-            usageRow!.props.onPress();
-        });
-        expect(mockNavigate).toHaveBeenCalledWith('AccountUsage');
-
-        await ReactTestRenderer.act(async () => {
-            await useAccountUsageStore.getState().refresh({ serverUrl: 'https://agent.example.com', serverToken: 'test-token' }, { scope: 'all' });
-        });
-        // 详情页获得的快照显示 DeepSeek，不被早先的本地缓存遮蔽
-        expect(getUsageRow()!.props.value).toBe('¥29.73');
-
-        // 快照之后在本机主动切换至 ChatGPT 模型，立即显示周剩余额度
-        await ReactTestRenderer.act(async () => {
-            useAssistantStore.getState().setAgentModelSelection({
-                provider: 'openai-codex',
-                model: 'gpt-6.2-sol',
-            });
-        });
-        expect(getUsageRow()!.props.value).toBe('周剩余 63%');
-
-        let failRefresh!: (error: Error) => void;
-        mockExpoFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRefresh = reject; }));
-        let pendingRefresh: Promise<void>;
-        await ReactTestRenderer.act(async () => {
-            pendingRefresh = useAccountUsageStore.getState().refresh({ serverUrl: 'https://agent.example.com', serverToken: 'test-token' }, { scope: 'all' });
-        });
-        expect(currentRenderer!.root.findAllByType(SettingsRow).filter(row => row.props.busy)).toHaveLength(1);
-        expect(getUsageRow()!.props.busy).toBe(true);
-        expect(getUsageRow()!.props.value).toBe('周剩余 63%');
-        await ReactTestRenderer.act(async () => {
-            failRefresh(new Error('offline'));
-            await pendingRefresh;
-        });
-        expect(getUsageRow()!.props.busy).toBe(false);
-        expect(getUsageRow()!.props.value).toBe('周剩余 63%');
-
-        // 断连后行尾留空
-        await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ connectionState: 'disconnected' });
-        });
-        expect(getUsageRow()!.props.value).toBeUndefined();
+        const titles = currentRenderer!.root.findAllByType(SettingsRow).map(row => row.props.title);
+        expect(titles).not.toContain('订阅与余额');
+        expect(titles).toContain('AI 智能体');
     });
 
     it('AppSettingsScreen 提供小/默认/大三档调节并联动 store', async () => {

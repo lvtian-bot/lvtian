@@ -267,9 +267,12 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('00:02');
 
         await selectTab('Me');
-        const settingsGroup = renderer.root.findAllByType(SettingsGroup).at(-1);
-        expect(settingsGroup?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            '闪念设置', '录音', 'App 设置', '关于',
+        const groups = renderer.root.findAllByType(SettingsGroup);
+        expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
+            '云端同步', '云盘文件', '闪念设置', '录音',
+        ]);
+        expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
+            'App 设置', '关于',
         ]);
         await press('录音');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');

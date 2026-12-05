@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
-import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
+import React, { useCallback, useLayoutEffect, useState } from 'react';
+import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView } from 'react-native';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
@@ -16,8 +17,9 @@ import {
     SettingsGroupLabel,
     SettingsRow,
     SettingsSheet,
-    SettingsStatusCard,
 } from '../components/settings';
+import { AccountUsageGroups } from '../components/settings/AccountUsageGroups';
+import { accountUsageIdentity, useAccountUsageStore } from '../store/useAccountUsageStore';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 type PermissionMode = 'workspace-write' | 'danger-full-access';
@@ -36,7 +38,58 @@ export const AgentConfigScreen = () => {
         agentModelOptions,
     } = useAssistantStore();
 
-    const isConnected = connectionState === 'connected';
+    const isConnected = connectionState === 'connected' && Boolean(serverUrl && serverToken);
+
+    const {
+        serverIdentity: usageIdentity,
+        snapshot: usageSnapshot,
+        refreshing: usageRefreshing,
+        errorCode: usageErrorCode,
+        refresh: refreshUsage,
+    } = useAccountUsageStore();
+    const expectedUsageIdentity = serverUrl && serverToken ? accountUsageIdentity({ serverUrl, serverToken }) : '';
+    const usageMatches = isConnected && Boolean(expectedUsageIdentity && usageIdentity === expectedUsageIdentity);
+    const usageLoading = usageMatches && usageRefreshing !== null;
+    const usageManualRefreshing = usageLoading && usageRefreshing === 'manual';
+
+    const handleUsageRefresh = useCallback(() => {
+        if (!isConnected) return;
+        refreshUsage({ serverUrl, serverToken }, { forceRefresh: true, scope: 'all' }).catch(() => undefined);
+    }, [isConnected, refreshUsage, serverToken, serverUrl]);
+
+    const headerRight = useCallback(() => (
+                <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={t('accountUsage.refresh')}
+                    disabled={!isConnected || usageLoading}
+                    onPress={handleUsageRefresh}
+                    hitSlop={{ top: 8, bottom: 8, left: 8, right: 8 }}
+                    style={styles.headerButton}
+                    activeOpacity={0.7}
+                >
+                    {usageManualRefreshing ? (
+                        <ActivityIndicator size="small" color={theme.colors.primaryDark} />
+                    ) : (
+                        <MaterialCommunityIcons
+                            name="refresh"
+                            size={22}
+                            color={isConnected ? theme.colors.text : theme.colors.textTertiary}
+                        />
+                    )}
+                </TouchableOpacity>
+    ), [t, isConnected, usageLoading, usageManualRefreshing, handleUsageRefresh]);
+
+    useLayoutEffect(() => {
+        navigation.setOptions({ headerRight });
+    }, [navigation, headerRight]);
+
+    useFocusEffect(
+        useCallback(() => {
+            if (isConnected) {
+                refreshUsage({ serverUrl, serverToken }, { forceRefresh: false, scope: 'all' }).catch(() => undefined);
+            }
+        }, [isConnected, refreshUsage, serverToken, serverUrl]),
+    );
 
     const permissionLabel = (mode: PermissionMode): string =>
         mode === 'danger-full-access'
@@ -52,13 +105,6 @@ export const AgentConfigScreen = () => {
         }
         return selection.model;
     };
-
-    const modelDesc = (option: AgentModelOption): string =>
-        option.provider === 'deepseek-official'
-            ? t('assistant.modelDeepseekFlashDesc', {
-                  defaultValue: 'DeepSeek 官方直连，响应快、成本低，适合日常任务',
-              })
-            : t('assistant.modelGptSolDesc', { defaultValue: '经第三方 Codex 路由接入的模型' });
 
     // 权限与模型共用同一套远程设置状态机：本地缓存秒显、连接后核对、切换与超时核对
     const permissionSetting = useAgentRemoteSetting<PermissionMode>({
@@ -169,24 +215,7 @@ export const AgentConfigScreen = () => {
     const permissionSelected = permissionSetting.value ?? 'workspace-write';
 
     return (
-        <View style={styles.container}>
-            <SettingsStatusCard
-                icon="robot"
-                tone={isConnected ? 'success' : 'muted'}
-                title={
-                    isConnected
-                        ? t('settings.agentOnline', '智能体在线')
-                        : t('settings.agentOffline', '智能体未连接')
-                }
-                subtitle={
-                    isConnected
-                        ? `${t('assistant.currentModel', '当前模型')} · ${modelValueText}`
-                        : t('settings.agentOfflineDesc', '请先配置并连接服务端')
-                }
-                badge={isConnected ? t('assistant.badgeConnected', '已连接') : t('assistant.badgeDisconnected', '未连接')}
-                onPress={isConnected ? undefined : () => navigation.navigate('AssistantConfig')}
-            />
-
+        <ScrollView style={styles.container} contentContainerStyle={styles.content}>
             <SettingsGroupLabel>{t('settings.agentExecGroup', '助理执行')}</SettingsGroupLabel>
             <SettingsGroup>
                 <SettingsRow
@@ -206,9 +235,12 @@ export const AgentConfigScreen = () => {
                 />
             </SettingsGroup>
 
-            <Text style={styles.note}>
-                {t('settings.agentSwitchNote', '切换权限或模型会重启助理会话，当前对话将自动提炼备忘录并无缝接力。')}
-            </Text>
+            <AccountUsageGroups
+                snapshot={usageMatches ? usageSnapshot : null}
+                loading={usageLoading}
+                errorCode={usageMatches ? usageErrorCode : null}
+                onRetry={handleUsageRefresh}
+            />
 
             <SettingsSheet
                 visible={activePicker === 'permission'}
@@ -220,15 +252,6 @@ export const AgentConfigScreen = () => {
                         <SettingsChoice
                             key={mode}
                             title={permissionLabel(mode)}
-                            desc={
-                                mode === 'danger-full-access'
-                                    ? t('assistant.permissionDangerBrief', {
-                                          defaultValue: '完整系统权限且免审批，适合运维与开发场景',
-                                      })
-                                    : t('assistant.permissionWorkspaceBrief', {
-                                          defaultValue: '仅在工作区内读写，敏感操作需审批',
-                                      })
-                            }
                             badge={mode === 'workspace-write' ? t('common.recommended') : undefined}
                             danger={mode === 'danger-full-access'}
                             selected={permissionSelected === mode}
@@ -264,7 +287,6 @@ export const AgentConfigScreen = () => {
                                 <SettingsChoice
                                     key={`${option.provider}/${option.model}`}
                                     title={modelLabel(option)}
-                                    desc={modelDesc(option)}
                                     selected={Boolean(
                                         modelSetting.value
                                             && modelSetting.value.provider === option.provider
@@ -283,7 +305,7 @@ export const AgentConfigScreen = () => {
                     )}
                 </View>
             </SettingsSheet>
-        </View>
+        </ScrollView>
     );
 };
 
@@ -291,19 +313,19 @@ const styles = StyleSheet.create({
     container: {
         flex: 1,
         backgroundColor: theme.colors.background,
+    },
+    content: {
         padding: 16,
+    },
+    headerButton: {
+        width: 34,
+        height: 32,
+        alignItems: 'center',
+        justifyContent: 'center',
     },
     choices: {
         paddingHorizontal: 12,
         paddingBottom: 8,
-    },
-    note: {
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.textTertiary,
-        lineHeight: 18,
-        textAlign: 'center',
-        marginTop: 14,
-        marginHorizontal: 8,
     },
     loadingButton: {
         flexDirection: 'row',
