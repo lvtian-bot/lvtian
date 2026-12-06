@@ -78,7 +78,7 @@ function BubbleImageButton(props: React.ComponentProps<typeof TouchableOpacity>)
 }
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
-const TYPING_INDICATOR_DELAY_MS = 1000;
+const TYPING_INDICATOR_DELAY_MS = 1500;
 // Allow the reveal's native layout commit to arrive before removing cell transitions.
 const CHAT_SEND_LAYOUT_GRACE_MS = 50;
 

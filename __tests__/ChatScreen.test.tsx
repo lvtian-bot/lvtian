@@ -675,7 +675,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
-    it('服务端开始处理满 1 秒才显示三点，短任务结束后不会出现旧提示', async () => {
+    it('服务端开始处理满 1.5 秒才显示三点，短任务结束后不会出现旧提示', async () => {
         jest.useFakeTimers();
         try {
             await ReactTestRenderer.act(async () => {
@@ -691,11 +691,11 @@ describe('ChatScreen 输入区与操作菜单', () => {
 
             expect(header()).toBeUndefined();
             await setTaskState('processing');
-            await advanceTime(999);
+            await advanceTime(1499);
             expect(header()).toBeUndefined();
             await setTaskState('completed');
             await setTaskState('processing');
-            await advanceTime(999);
+            await advanceTime(1499);
             expect(header()).toBeUndefined();
             await advanceTime(1);
             expect(header()?.type).toBe(TypingIndicator);
