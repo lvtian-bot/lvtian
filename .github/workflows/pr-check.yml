@@ -17,6 +17,10 @@ on:
       - "docs/**"
   workflow_dispatch:
     inputs:
+      chat_table_quick:
+        description: 复用原生验收壳并仅重新打包聊天手势夹具
+        type: boolean
+        default: false
       chat_table_emulator:
         description: 在 Android 模拟器对照聊天宽表的横向滑动
         type: boolean
@@ -35,7 +39,7 @@ permissions:
 
 jobs:
   js-check:
-    if: github.event_name != 'workflow_dispatch' || !inputs.chat_table_emulator
+    if: github.event_name != 'workflow_dispatch' || (!inputs.chat_table_emulator && !inputs.chat_table_quick)
     name: JS 检查（类型/Lint/测试）
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -66,7 +70,7 @@ jobs:
         continue-on-error: true
 
   server-check:
-    if: github.event_name != 'workflow_dispatch' || !inputs.chat_table_emulator
+    if: github.event_name != 'workflow_dispatch' || (!inputs.chat_table_emulator && !inputs.chat_table_quick)
     name: 服务端检查（类型/测试）
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -89,7 +93,7 @@ jobs:
 
   native-build:
     name: Android 原生编译（手动触发，零凭据）
-    if: github.event_name == 'workflow_dispatch' && inputs.recording_apk_run == 0
+    if: github.event_name == 'workflow_dispatch' && inputs.recording_apk_run == 0 && !inputs.chat_table_quick
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -215,6 +219,64 @@ jobs:
           github-token: ${{ inputs.recording_apk_run != 0 && github.token || '' }}
       - name: 模拟触控验证最后一列和上下滚动
         run: bash .github/diagnostics/chat-table/run.sh app-release.apk
+      - name: 核对失败时的模拟器输出
+        if: failure()
+        run: tail -80 "$RUNNER_TEMP/chat-emulator.log" || true
+
+  quick-chat-table-emulator:
+    name: Android 聊天宽表原生壳验证
+    if: github.event_name == 'workflow_dispatch' && inputs.chat_table_quick
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: actions/download-artifact@v8
+        with:
+          name: lvtian-recording-emulator-apk
+          run-id: 46803773300
+          github-token: ${{ github.token }}
+      - name: 核对原生壳并生成测试 JS
+        run: |
+          git fetch --no-tags --depth=1 origin de30fba9f1c0ddc15b6d5666ae5289b37f8c55d8
+          git fetch --no-tags --depth=1 origin 47e4943231e4573624158b607df3a725c13cc312
+          git diff --exit-code de30fba9 47e4943 -- eas.json plugins/ modules/ patches/ assets/
+          git diff -U0 de30fba9 47e4943 -- app.config.js
+          test -z "$(git diff -U0 de30fba9 47e4943 -- package.json package-lock.json | rg '^[+-] +[^ ]' | rg -v '"version":' || true)"
+          npm ci
+          python3 .github/diagnostics/chat-table/prepare.py
+          mkdir -p "$RUNNER_TEMP/fixture-bundle/assets"
+          npx expo export:embed --platform android --dev false --entry-file index.js \
+            --bundle-output "$RUNNER_TEMP/fixture-bundle/index.js" --assets-dest "$RUNNER_TEMP/fixture-bundle/assets"
+          node_modules/hermes-compiler/hermesc/linux64-bin/hermesc -O -emit-binary \
+            -out "$RUNNER_TEMP/fixture-bundle/index.hbc" "$RUNNER_TEMP/fixture-bundle/index.js"
+      - name: 注入 JS 并使用一次性测试签名
+        run: |
+          python3 .github/diagnostics/chat-table/rebundle.py app-release.apk "$RUNNER_TEMP/fixture-bundle/index.hbc" "$RUNNER_TEMP/fixture-bundle/unsigned.apk"
+          export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/build-tools/36.0.0:$PATH"
+          sdkmanager --install 'build-tools;36.0.0'
+          umask 077
+          openssl rand -hex 16 > "$RUNNER_TEMP/fixture-bundle/key-pass"
+          keytool -genkeypair -keystore "$RUNNER_TEMP/fixture-bundle/test.p12" -storetype PKCS12 \
+            -storepass:file "$RUNNER_TEMP/fixture-bundle/key-pass" -alias smoke -keyalg RSA -keysize 2048 \
+            -validity 1 -dname CN=AndroidChatTableSmoke
+          zipalign -P 16 -f 4 "$RUNNER_TEMP/fixture-bundle/unsigned.apk" "$RUNNER_TEMP/fixture-bundle/aligned.apk"
+          apksigner sign --ks "$RUNNER_TEMP/fixture-bundle/test.p12" \
+            --ks-pass "file:$RUNNER_TEMP/fixture-bundle/key-pass" \
+            --out "$RUNNER_TEMP/chat-table-fixture.apk" "$RUNNER_TEMP/fixture-bundle/aligned.apk"
+          apksigner verify "$RUNNER_TEMP/chat-table-fixture.apk"
+      - name: 模拟手势对照核验宽表
+        run: bash .github/diagnostics/chat-table/run.sh "$RUNNER_TEMP/chat-table-fixture.apk"
       - name: 核对失败时的模拟器输出
         if: failure()
         run: tail -80 "$RUNNER_TEMP/chat-emulator.log" || true
