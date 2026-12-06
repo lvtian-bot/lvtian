@@ -19,6 +19,7 @@ import { AppNavigator } from '../src/navigation/AppNavigator';
 import { TabNavigator } from '../src/navigation/TabNavigator';
 import { SettingsFieldInput, SettingsGroup, SettingsRow, SettingsSheet } from '../src/components/settings';
 import { FabButton } from '../src/components/FabButton';
+import { ActionSheetModal } from '../src/components/ActionSheetModal';
 import { RecordingClock } from '../src/components/RecordingClock';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
@@ -450,23 +451,12 @@ describe('从闪念开录并从「我」管理录音', () => {
         await press('暂停播放');
         expect(detailPlayer.pause).toHaveBeenCalled();
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
-        const original = saved[0];
-        const rename = jest.spyOn(fsService, 'renameRecording').mockImplementation(async (recording, title) => {
-            saved = [{ ...recording, title }];
-        });
         const clock = renderer.root.findByType(RecordingClock);
-        await press('更多选项');
-        expect(renderer.root.findByType(RecordingClock)).toBe(clock);
-        expect(texts()).not.toContain('导出原文件');
-        await press('重命名');
-        expect(renderer.root.findByType(SettingsSheet).props.visible).toBe(true);
-        await act(async () => renderer.root.findByType(TextInput).props.onChangeText('会议'));
-        await press('保存');
-        expect(rename).toHaveBeenCalledWith(original, '会议');
-        expect(saved[0].id).toBe(original.id);
+        expect(renderer.root.findAllByProps({ accessibilityLabel: '更多选项' })).toHaveLength(0);
+        expect(renderer.root.findAllByProps({ accessibilityLabel: '导出原文件' })).toHaveLength(0);
         const remove = jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
-        await press('更多选项');
         await press('删除');
+        expect(renderer.root.findByType(RecordingClock)).toBe(clock);
         expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
         expect(remove).not.toHaveBeenCalled();
         await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
@@ -475,7 +465,68 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('暂无录音');
     });
 
-    it('播放页拖动进度条和前后跳转，私有录音仍可从菜单导出', async () => {
+    it('列表三点只管理选中的录音，改名和确认删除后仍停留在列表', async () => {
+        const first = { id: 'first', startedAt: 2, title: '首次会议', uri: 'content://media/42' };
+        const second = { id: 'second', startedAt: 1, title: '另一段录音', uri: 'content://media/43' };
+        saved = [first, second];
+        const rename = jest.spyOn(fsService, 'renameRecording').mockImplementation(async (recording, title) => {
+            saved = saved.map(item => item.id === recording.id ? { ...item, title } : item);
+        });
+        const remove = jest.spyOn(fsService, 'deleteRecording').mockImplementation(async recording => {
+            saved = saved.filter(item => item.id !== recording.id);
+        });
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+        const openMenu = async (title: string) => {
+            const trigger = renderer.root.findAll(node => node.props.accessibilityLabel === '更多选项'
+                && node.props.accessibilityHint === title && typeof node.props.onPress === 'function').at(-1);
+            expect(trigger).toBeDefined();
+            await act(async () => trigger?.props.onPress());
+            expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
+            expect(renderer.root.findByType(ActionSheetModal).props.title).toBe(title);
+            expect(renderer.root.findByType(ActionSheetModal).props.actions.map((item: { label: string }) => item.label))
+                .toEqual(['重命名', '删除']);
+        };
+        const choose = async (label: string) => {
+            await press(label);
+            await act(async () => jest.advanceTimersByTime(100));
+        };
+
+        await act(async () => navigation.navigate('Recordings'));
+        const listRoute = navigation.getCurrentRoute()?.key;
+        expect(texts()).not.toContain('chevron-right');
+        await openMenu(first.title);
+        await choose('重命名');
+        expect(renderer.root.findByType(SettingsSheet).props.visible).toBe(true);
+        await act(async () => renderer.root.findByType(TextInput).props.onChangeText('   '));
+        await press('保存');
+        expect(rename).not.toHaveBeenCalled();
+        expect(alert).toHaveBeenLastCalledWith(i18n.t('recordings.invalidTitle'));
+        await act(async () => renderer.root.findByType(TextInput).props.onChangeText(' 会议纪要 '));
+        await press('保存');
+        expect(rename).toHaveBeenCalledWith(first, '会议纪要');
+        expect(texts()).toContain('会议纪要');
+        expect(texts()).not.toContain(first.title);
+        expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
+
+        await openMenu(second.title);
+        await choose('删除');
+        expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
+        expect(alert.mock.lastCall?.[1]).toContain(second.title);
+        await act(async () => alert.mock.lastCall?.[2]?.[0].onPress?.());
+        expect(remove).not.toHaveBeenCalled();
+        expect(texts()).toContain(second.title);
+        await openMenu(second.title);
+        await choose('删除');
+        await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
+        expect(remove).toHaveBeenCalledTimes(1);
+        expect(remove).toHaveBeenCalledWith(second);
+        expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
+        expect(texts()).not.toContain(second.title);
+        await press('会议纪要');
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: first.id } });
+    });
+
+    it('播放页拖动进度条和前后跳转，私有录音仍可从独立按钮导出', async () => {
         const recording = {
             id: '1733020000000-0123456789abcdef', startedAt: 1733020000000,
             title: '旧录音', uri: 'file:///documents/meeting.m4a',
@@ -506,7 +557,6 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(player.seekTo).toHaveBeenLastCalledWith(82);
         await press('后退 10 秒');
         expect(player.seekTo).toHaveBeenLastCalledWith(72);
-        await press('更多选项');
         await press('导出原文件');
         expect(exportFile).toHaveBeenCalledWith(recording);
         expect(alert).toHaveBeenCalledWith('已导出 M4A 文件');
@@ -659,7 +709,7 @@ describe('从闪念开录并从「我」管理录音', () => {
     });
 
     // Run against the isolated WsgiDAV fixture when native Android is unavailable.
-    (testDav && testM4a ? it : it.skip)('从「绿天」保存连接并分别设置云端目录，上传录音原文件并从详情确认删除', async () => {
+    (testDav && testM4a ? it : it.skip)('从「绿天」保存连接并分别设置云端目录，上传录音原文件并从列表确认删除', async () => {
         jest.useRealTimers();
         const fixture = readFileSync(testM4a!);
         const username = 'testuser';
@@ -763,11 +813,11 @@ describe('从闪念开录并从「我」管理录音', () => {
             expect(await waitForStatus(recordingUrl, 200)).toEqual(fixture);
             expect((await davRequest(`${server}/${remoteName}`, 'GET', verificationHeaders)).status).toBe(404);
 
-            await press(recording.title);
             const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
             jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
             await press('更多选项');
             await press('删除');
+            await act(async () => delay(120));
             expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
             expect(requests.filter(item => item.method === 'DELETE')).toHaveLength(0);
             await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());

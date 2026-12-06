@@ -1,5 +1,5 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Alert, BackHandler, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import React, { useCallback, useRef, useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -7,10 +7,8 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { RecordingPlayback } from '../components/RecordingPlayback';
-import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet } from '../components/settings';
-import { fsService, isValidRecordingTitle, type LocalRecording } from '../services/FileSystemService';
-import { forgetRecordingDuration } from '../services/recordingDuration';
-import { deleteRecordingFromApp } from '../services/recordingWebDav';
+import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
+import { fsService, type LocalRecording } from '../services/FileSystemService';
 import type { RootStackParamList } from '../types/navigation';
 import { recordingToolbarTitle } from '../utils/recordingPresentation';
 import { theme } from '../utils/theme';
@@ -24,10 +22,7 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
     const isFocused = useIsFocused();
     const { recordingId } = route.params;
     const [recording, setRecording] = useState<LocalRecording | null>();
-    const [title, setTitle] = useState<string>();
-    const [busy, setBusy] = useState(false);
-    const [menuOpen, setMenuOpen] = useState(false);
-    const busyRef = useRef(false);
+    const { operation, confirmDelete, exportOriginal } = useRecordingFileActions();
     const request = useRef(0);
 
     const reload = useCallback(async () => {
@@ -43,102 +38,12 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
 
     useFocusEffect(useCallback(() => {
         reload();
-        return () => {
-            request.current += 1;
-            setMenuOpen(false);
-        };
+        return () => { request.current += 1; };
     }, [reload]));
-
-    useEffect(() => {
-        if (!isFocused || !menuOpen) return;
-        const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
-            setMenuOpen(false);
-            return true;
-        });
-        return () => subscription.remove();
-    }, [isFocused, menuOpen]);
-
-    const rename = async (current: LocalRecording) => {
-        if (busyRef.current) return;
-        const name = title?.trim() ?? '';
-        if (!isValidRecordingTitle(name)) {
-            Alert.alert(t('recordings.invalidTitle'));
-            return;
-        }
-        busyRef.current = true;
-        try {
-            await fsService.renameRecording(current, name);
-            await reload();
-            setTitle(undefined);
-        } catch (error) {
-            console.warn('[recording rename]', error);
-            Alert.alert(t('recordings.renameFailed'));
-        } finally {
-            busyRef.current = false;
-        }
-    };
-
-    const exportFile = async (current: LocalRecording) => {
-        if (busyRef.current) return;
-        busyRef.current = true;
-        setBusy(true);
-        try {
-            if ((await fsService.exportRecording(current)).status === 'saved') {
-                Alert.alert(t('recordings.exported'));
-            }
-        } catch (error) {
-            console.warn('[recording export]', error);
-            Alert.alert(t('recordings.exportFailed'));
-        } finally {
-            busyRef.current = false;
-            setBusy(false);
-        }
-    };
-
-    const confirmDelete = (current: LocalRecording) => {
-        Alert.alert(
-            t('recordings.confirmDelete'),
-            t('recordings.confirmDeleteMessage', { title: current.title }),
-            [
-                { text: t('common.cancel'), style: 'cancel' },
-                {
-                    text: t('common.delete'),
-                    style: 'destructive',
-                    onPress: async () => {
-                        if (busyRef.current) return;
-                        busyRef.current = true;
-                        try {
-                            await deleteRecordingFromApp(current);
-                            await forgetRecordingDuration(current.id).catch(() => undefined);
-                            if (navigation.isFocused()) navigation.goBack();
-                        } catch (error) {
-                            console.warn('[recording delete]', error);
-                            Alert.alert(t('recordings.deleteFailed'));
-                        } finally {
-                            busyRef.current = false;
-                        }
-                    },
-                },
-            ],
-        );
-    };
-
-    const menuItem = (label: string, action: () => void, destructive = false) => (
-        <Pressable
-            accessibilityRole="button"
-            onPress={() => { setMenuOpen(false); action(); }}
-            style={({ pressed }) => [styles.menuItem, pressed && styles.pressed]}
-        >
-            <Text style={[styles.menuLabel, destructive && styles.destructive]}>{label}</Text>
-        </Pressable>
-    );
-    const closeRename = () => {
-        if (!busyRef.current) setTitle(undefined);
-    };
 
     return (
         <View style={[styles.screen, { paddingTop: top }]}>
-            <View style={styles.body} importantForAccessibility={menuOpen ? 'no-hide-descendants' : 'auto'}>
+            <View style={styles.body}>
                 <View style={styles.toolbar}>
                     <Pressable
                         accessibilityRole="button"
@@ -161,13 +66,15 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                     {recording && (
                         <Pressable
                             accessibilityRole="button"
-                            accessibilityLabel={t('recordings.options')}
-                            accessibilityState={{ expanded: menuOpen, disabled: busy || title !== undefined }}
-                            disabled={busy || title !== undefined}
-                            onPress={() => setMenuOpen(true)}
+                            accessibilityLabel={t('common.delete')}
+                            accessibilityState={{ disabled: operation !== null }}
+                            disabled={operation !== null}
+                            onPress={() => confirmDelete(recording, () => {
+                                if (navigation.isFocused()) navigation.goBack();
+                            })}
                             style={({ pressed }) => [styles.toolbarButton, pressed && styles.pressed]}
                         >
-                            <Icon name="more-vert" size={24} color={theme.colors.text} />
+                            <Icon name="delete-outline" size={24} color={theme.colors.dangerText} />
                         </Pressable>
                     )}
                 </View>
@@ -180,38 +87,27 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                             <RecordingPlayback
                                 key={recording.uri}
                                 uri={recording.uri}
-                                enabled={isFocused && !busy && title === undefined}
+                                enabled={isFocused && operation !== 'export'}
                                 layout="screen"
                             />
-                            {busy && <Text style={styles.message}>{t('recordings.exporting')}</Text>}
+                            {operation === 'export' && <Text style={styles.message}>{t('recordings.exporting')}</Text>}
                         </>
                     ) : recording === null && (
                         <Text accessibilityRole="alert" style={styles.message}>{t('recordings.playbackFailed')}</Text>
                     )}
                 </ScrollView>
-            </View>
-            {recording && menuOpen && (
-                <View pointerEvents="box-none" style={StyleSheet.absoluteFill}>
+                {recording?.uri.startsWith('file:') && (
                     <Pressable
                         accessibilityRole="button"
-                        accessibilityLabel={t('common.cancel')}
-                        onPress={() => setMenuOpen(false)}
-                        style={StyleSheet.absoluteFill}
-                    />
-                    <View style={[styles.menu, { top: top + toolbarHeight }]}>
-                        {menuItem(t('recordings.rename'), () => setTitle(recording.title))}
-                        {recording.uri.startsWith('file:') && menuItem(t('recordings.export'), () => exportFile(recording))}
-                        {menuItem(t('common.delete'), () => confirmDelete(recording), true)}
-                    </View>
-                </View>
-            )}
-            {recording && title !== undefined && (
-                <SettingsSheet visible title={t('recordings.rename')} onClose={closeRename}>
-                    <SettingsFieldInput label={t('recordings.rename')} value={title} onChangeText={setTitle} />
-                    <SettingsPrimaryButton label={t('common.save')} onPress={() => rename(recording)} />
-                    <SettingsRow icon="close" title={t('common.cancel')} onPress={closeRename} last />
-                </SettingsSheet>
-            )}
+                        accessibilityLabel={t('recordings.export')}
+                        disabled={operation !== null}
+                        onPress={() => exportOriginal(recording)}
+                        style={({ pressed }) => [styles.exportButton, { bottom: Math.max(0, bottom - 8) }, pressed && styles.pressed]}
+                    >
+                        <Icon name="file-download" size={24} color={theme.colors.textSecondary} />
+                    </Pressable>
+                )}
+            </View>
         </View>
     );
 }
@@ -228,13 +124,10 @@ const styles = StyleSheet.create({
     title: { ...recordingToolbarTitle, color: theme.colors.text },
     date: { fontSize: 11, color: theme.colors.textSecondary },
     content: { flexGrow: 1 },
-    menu: {
-        position: 'absolute', right: 10, minWidth: 132, borderRadius: 12, paddingVertical: 4,
-        backgroundColor: theme.colors.surface, elevation: 8, zIndex: 1,
+    exportButton: {
+        position: 'absolute', right: theme.spacing.md,
+        width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center',
     },
-    menuItem: { minHeight: 48, justifyContent: 'center', paddingHorizontal: 16 },
-    menuLabel: { fontSize: 15, color: theme.colors.text },
-    destructive: { color: theme.colors.dangerText },
     pressed: { backgroundColor: theme.colors.bgPressed },
     message: { color: theme.colors.textSecondary, textAlign: 'center', padding: theme.spacing.md },
 });
