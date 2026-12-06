@@ -397,8 +397,12 @@ export class LvtianServer {
 
         // 健康检查（仅提供存活状态，不泄露工作区内部路径）
         if (pathname === '/health' && req.method === 'GET') {
-            if ((req.socket.remoteAddress === '127.0.0.1' || req.socket.remoteAddress === '::ffff:127.0.0.1')
-                && req.headers.host?.startsWith('127.0.0.1:')) res.setHeader('X-Lvtian-Upgrade-Drain', `1; pid=${process.pid}`);
+            const remote = req.socket.remoteAddress;
+            const hostHeader = req.headers.host;
+            const isIpv4Loopback = (remote === '127.0.0.1' || remote === '::ffff:127.0.0.1')
+                && Boolean(hostHeader?.startsWith('127.0.0.1:'));
+            const isIpv6Loopback = remote === '::1' && Boolean(hostHeader?.startsWith('[::1]:'));
+            if (isIpv4Loopback || isIpv6Loopback) res.setHeader('X-Lvtian-Upgrade-Drain', `1; pid=${process.pid}`);
             res.writeHead(200, { 'Content-Type': 'application/json' });
             res.end(
                 JSON.stringify({

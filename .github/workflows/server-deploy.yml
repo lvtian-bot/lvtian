@@ -140,6 +140,15 @@ jobs:
             }
             trap cleanup EXIT
 
+            LOCK_FILE="${DEPLOY_ROOT}/.install.lock"
+            if command -v flock >/dev/null 2>&1; then
+              exec 9>"${LOCK_FILE}"
+              flock -n 9 || {
+                echo "::error::检测到本机已有其他安装或升级进程正在运行，暂缓本次自动部署。"
+                exit 1
+              }
+            fi
+
             echo "=== 校验上传发布包完整性 ==="
             echo "${TARBALL_SHA256}  ${INCOMING_TAR}" | sha256sum -c -
 

@@ -53,6 +53,8 @@ export function packageServerRelease({ serverDir, sha, outPath }) {
     const distDir = path.join(resolvedServerDir, 'dist');
     const promptsDir = path.join(resolvedServerDir, 'prompts');
     const upgradeNotifySrc = path.join(resolvedServerDir, 'scripts', 'upgrade-notify.mjs');
+    const systemdUnitSrc = path.join(resolvedServerDir, 'scripts', 'lvtian-server.service');
+    const installScriptSrc = path.join(resolvedServerDir, 'scripts', 'install.sh');
     const workspaceRuntimeAssets = [
         'skills/lvtian-google-workspace/SKILL.md',
     ];
@@ -64,6 +66,8 @@ export function packageServerRelease({ serverDir, sha, outPath }) {
     assertFileExists(buildVersionPath, 'dist/build-version.json');
     assertDirExists(promptsDir, 'prompts');
     assertFileExists(upgradeNotifySrc, 'scripts/upgrade-notify.mjs');
+    assertFileExists(systemdUnitSrc, 'scripts/lvtian-server.service');
+    assertFileExists(installScriptSrc, 'scripts/install.sh');
     for (const asset of workspaceRuntimeAssets) assertFileExists(path.join(resolvedServerDir, asset), asset);
     assertFileExists(pkgJsonPath, 'package.json');
     assertFileExists(pkgLockPath, 'package-lock.json');
@@ -109,6 +113,12 @@ export function packageServerRelease({ serverDir, sha, outPath }) {
         const upgradeNotifyDest = path.join(stageScriptsDir, 'upgrade-notify.mjs');
         fs.copyFileSync(upgradeNotifySrc, upgradeNotifyDest);
         fs.chmodSync(upgradeNotifyDest, 0o755);
+        const systemdUnitDest = path.join(stageScriptsDir, 'lvtian-server.service');
+        fs.copyFileSync(systemdUnitSrc, systemdUnitDest);
+        fs.chmodSync(systemdUnitDest, 0o644);
+        const installScriptDest = path.join(stageScriptsDir, 'install.sh');
+        fs.copyFileSync(installScriptSrc, installScriptDest);
+        fs.chmodSync(installScriptDest, 0o755);
         for (const asset of workspaceRuntimeAssets) {
             const dest = path.join(stageDir, asset);
             fs.mkdirSync(path.dirname(dest), { recursive: true });

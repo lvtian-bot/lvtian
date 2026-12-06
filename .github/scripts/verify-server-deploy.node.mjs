@@ -235,4 +235,8 @@ test('the production workflow runs the verifier and build before secrets and dep
     assert.match(workflow, /if ! systemctl_cmd start "\$UNIT"; then[\s\S]*?rollback_to_previous/);
     assert.match(workflow, /SERVICE_NODE=.*\n[\s\S]*?PATH="\$\{SERVICE_NODE_DIR\}:\$\{PATH\}" npm ci --omit=dev/);
     assert.doesNotMatch(workflow, /git reset --hard/);
+    const lockIndex = workflow.indexOf('LOCK_FILE="${DEPLOY_ROOT}/.install.lock"');
+    const flockIndex = workflow.indexOf('flock -n 9');
+    const oldPidIndex = workflow.indexOf('OLD_PID=$(');
+    assert.ok(lockIndex >= 0 && flockIndex > lockIndex && oldPidIndex > flockIndex);
 });

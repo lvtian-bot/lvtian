@@ -4,6 +4,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
+const isZh = /^zh(?:$|[-_.@])/i.test(process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || 'en');
+const msg = (zh, en) => (isZh ? zh : en);
+
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 const serverDirInput = process.env.LVTIAN_UPGRADE_SERVER_DIR?.trim();
@@ -108,30 +111,44 @@ function findServerPid() {
 }
 
 async function main() {
-    console.log('[UpgradeNotify] 正在检测运行中的绿天服务端进程...');
+    const rawHost = process.env.LVTIAN_UPGRADE_HOST?.trim() || '127.0.0.1';
+    let probeHost;
+    if (rawHost === '127.0.0.1') probeHost = '127.0.0.1';
+    else if (rawHost === '::1' || rawHost === '[::1]') probeHost = '[::1]';
+    else throw new Error(msg('升级探针主机地址无效', 'Invalid upgrade probe host'));
+    const port = process.env.LVTIAN_UPGRADE_PORT ?? '1999';
+    if (!/^\d{1,5}$/.test(port)) throw new Error(msg('升级探针端口无效', 'Invalid upgrade probe port'));
+
+    console.log(msg('[UpgradeNotify] 正在检测运行中的绿天服务端进程...', '[UpgradeNotify] Checking running Lvtian Server process...'));
     const expectedPid = process.env.LVTIAN_UPGRADE_PID;
     const pid = expectedPid === undefined ? findServerPid() : Number(expectedPid);
     if (!Number.isSafeInteger(pid) || pid <= 1 || !isCurrentServerProcess(pid)) {
-        throw new Error('无法确认运行中的服务端进程，暂缓升级');
+        throw new Error(msg('无法确认运行中的服务端进程，暂缓升级', 'Unable to verify running server process; deferring upgrade'));
     }
-    const port = process.env.LVTIAN_UPGRADE_PORT ?? '1999';
-    if (!/^\d{1,5}$/.test(port)) throw new Error('升级探针端口无效');
-    const response = await fetch(`http://127.0.0.1:${port}/health`, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
+    const response = await fetch(`http://${probeHost}:${port}/health`, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
     if (!response.ok || response.headers.get('X-Lvtian-Upgrade-Drain') !== `1; pid=${pid}` || !isCurrentServerProcess(pid)) {
-        throw new Error('当前进程没有确认安全停机能力；首次升级需安排维护窗口');
+        throw new Error(msg(
+            '当前进程没有确认安全停机能力；首次升级需安排维护窗口',
+            'Running process has not confirmed graceful drain support; schedule a maintenance window for the first upgrade',
+        ));
     }
 
-    console.log(`[UpgradeNotify] 向已核验的服务端进程 (PID: ${pid}) 请求安全停机。`);
+    console.log(msg(
+        `[UpgradeNotify] 向已核验的服务端进程 (PID: ${pid}) 请求安全停机。`,
+        `[UpgradeNotify] Requesting graceful shutdown for verified server process (PID: ${pid}).`,
+    ));
     process.kill(pid, 'SIGUSR1');
     const deadline = performance.now() + 90_000;
     while (isPidAlive(pid) && performance.now() < deadline) {
         await new Promise(resolve => setTimeout(resolve, 500));
     }
-    if (isPidAlive(pid)) throw new Error('旧进程仍在运行，暂缓部署；不会强制终止');
-    console.log('[UpgradeNotify] 旧进程已退出。');
+    if (isPidAlive(pid)) {
+        throw new Error(msg('旧进程仍在运行，暂缓部署；不会强制终止', 'Existing process is still running; deferring deployment without force-killing'));
+    }
+    console.log(msg('[UpgradeNotify] 旧进程已退出。', '[UpgradeNotify] Existing process has exited.'));
 }
 
 main().catch((err) => {
-    console.error('[UpgradeNotify] 执行异常:', err);
+    console.error(msg('[UpgradeNotify] 执行异常:', '[UpgradeNotify] Error:'), err);
     process.exit(1);
 });

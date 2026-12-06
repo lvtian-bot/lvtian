@@ -1,7 +1,12 @@
 import os from 'node:os';
 import path from 'node:path';
 import { NativeTaskRuntime } from './nativeTaskRuntime.js';
-import { loadOrCreateConfig, ServerConfig } from './config.js';
+import {
+    formatListenLines,
+    formatShowTokenLines,
+    loadOrCreateConfig,
+    ServerConfig,
+} from './config.js';
 import { MemoryManager } from './memoryManager.js';
 import { SessionManager } from './sessionManager.js';
 import { AcpEngineManager } from './acpEngineManager.js';
@@ -54,15 +59,14 @@ async function main() {
     const config = loadOrCreateConfig(overrides);
 
     const localIps = getLocalIpAddresses();
-    const primaryIp = localIps[0] || '127.0.0.1';
 
     if (isShowToken) {
         console.log('====================================================');
         console.log('🔑 绿天独立服务端访问凭据');
         console.log('====================================================');
-        console.log(`Token:      ${config.token}`);
-        console.log(`快捷连接:   http://${primaryIp}:${config.port}?token=${config.token}`);
-        console.log(`配置文件:   ~/.config/lvtian/config.json`);
+        for (const line of formatShowTokenLines(config, localIps)) {
+            console.log(line);
+        }
         console.log('====================================================');
         process.exit(0);
     }
@@ -115,9 +119,8 @@ async function main() {
     const currentMode = getDshPermissionMode(config.dshProfileDir);
 
     console.log(`\n🚀 服务已成功启动并在端口 ${config.port} 监听:`);
-    console.log(`   - 本地回环:  http://127.0.0.1:${config.port}`);
-    for (const ip of localIps) {
-        console.log(`   - 网络访问:  http://${ip}:${config.port}`);
+    for (const line of formatListenLines(config, localIps)) {
+        console.log(line);
     }
     console.log(`\n🔑 访问令牌:         ${maskedToken} (安全脱敏，查看完整凭据: npm run token 或 node dist/index.js --show-token)`);
     console.log(`🛡️ 助理权限模式:     ${currentMode === 'danger-full-access' ? '完全权限模式 (danger-full-access)' : '安全工作区模式 (workspace-write)'}`);

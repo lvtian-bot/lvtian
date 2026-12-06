@@ -107,15 +107,28 @@ jobs:
           test -x "$aapt2"
           python3 .github/scripts/check-recording-apk.py "Lvtian-${PKG_VERSION}.apk" --aapt2 "$aapt2" --runtime-version "$PKG_VERSION"
 
+      - name: 构建服务端发布包与校验和
+        run: |
+          set -euo pipefail
+          cd server
+          npm ci
+          npm run build
+          OUT_TAR="${{ github.workspace }}/lvtian-server-${PKG_VERSION}.tar.gz"
+          node scripts/package-release.mjs --sha "${{ github.sha }}" --out "${OUT_TAR}"
+          (cd "${{ github.workspace }}" && sha256sum "lvtian-server-${PKG_VERSION}.tar.gz" > "lvtian-server-${PKG_VERSION}.tar.gz.sha256")
+
       - name: 上传构建产物
         uses: actions/upload-artifact@v7
         with:
           name: Lvtian-${{ env.PKG_VERSION }}
-          path: Lvtian-*.apk
+          path: |
+            Lvtian-*.apk
+            lvtian-server-*.tar.gz
+            lvtian-server-*.tar.gz.sha256
           if-no-files-found: error
 
       - name: 创建 GitHub Release
         if: github.ref_type == 'tag'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "Lvtian-${PKG_VERSION}.apk" --title "$GITHUB_REF_NAME" --generate-notes
+        run: gh release create "$GITHUB_REF_NAME" "Lvtian-${PKG_VERSION}.apk" "lvtian-server-${PKG_VERSION}.tar.gz" "lvtian-server-${PKG_VERSION}.tar.gz.sha256" --title "$GITHUB_REF_NAME" --generate-notes
