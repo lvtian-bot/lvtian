@@ -37,7 +37,8 @@ on_exit() {
     status=$?
     if [ "$status" != 0 ]; then
         timeout 10 adb exec-out screencap -p > "$RUNNER_TEMP/chat-table-screen.png" || true
-        timeout 10 adb logcat -b crash -d | cut -c1-360 | tail -45 || true
+        timeout 10 adb logcat -b all -d | grep -Ei 'ReactNativeJS|AndroidRuntime|ExpoUpdates|Hermes|lvtian.*(exception|error)' | cut -c1-400 | tail -90 || true
+        timeout 10 adb shell dumpsys activity activities | grep -E 'mResumedActivity|topResumedActivity' || true
     fi
     adb emu kill || true
 }
@@ -56,5 +57,6 @@ adb shell cmd connectivity airplane-mode enable || true
 adb shell svc wifi disable
 adb shell svc data disable
 adb install "$1"
-adb shell am start -n com.lvtian/.MainActivity
+adb shell wm dismiss-keyguard || true
+adb shell am start -W -n com.lvtian/.MainActivity
 python3 -u .github/diagnostics/chat-table/verify.py

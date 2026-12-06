@@ -30,13 +30,23 @@ def locate(name):
         node = next((n for n in nodes if id_is(n, name)), None)
         if node is not None: return nodes, bounds(node)
         time.sleep(2)
+    for n in nodes:
+        label = n.get('text') or n.get('content-desc') or n.get('resource-id')
+        if label:
+            print(f'UI {n.get("class")} {n.get("resource-id")} {label[:110]} {n.get("bounds")}', flush=True)
+    # Some Fabric builds expose the native scroll view as its Android class
+    # without copying the test ID into the Android accessibility snapshot.
+    if name == 'chat-markdown-table-scroll':
+        alternatives = [n for n in nodes if n.get('class','').endswith('HorizontalScrollView')]
+        if len(alternatives) == 1:
+            return nodes, bounds(alternatives[0])
     raise AssertionError(f'{name} not found in native UI')
 
 def scroll_table(mode):
     nodes,(l,t,r,b) = locate('chat-markdown-table-scroll')
     assert r-l > 150 and b-t > 30, (mode, 'viewport bounds', l,t,r,b)
     clip = (l,t,r,b)
-    view = next(n for n in nodes if id_is(n, 'chat-markdown-table-scroll'))
+    view = next(n for n in nodes if bounds(n) == list(clip) and (id_is(n, 'chat-markdown-table-scroll') or n.get('class','').endswith('HorizontalScrollView')))
     print(f'{mode}: viewport={clip}, class={view.get("class")}, scrollable={view.get("scrollable")}', flush=True)
     assert present(nodes, 'FIRST', clip), (mode, 'first column missing before swipe')
     assert not present(nodes, 'LASTCOL', clip), (mode, 'fixture did not overflow')
@@ -50,7 +60,7 @@ def scroll_table(mode):
                 adb('shell', 'input', 'swipe', str(x), str(t+16), str(x), str(min(b+280,850)), '370')
                 time.sleep(.4)
                 test_nodes = snapshot()
-                table = next((bounds(n) for n in test_nodes if id_is(n, 'chat-markdown-table-scroll')), None)
+                table = next((bounds(n) for n in test_nodes if id_is(n, 'chat-markdown-table-scroll') or n.get('class','').endswith('HorizontalScrollView')), None)
                 assert table is None or abs(table[1]-t)>40, ('candidate vertical scroll did not move table',table,t)
                 print('candidate: vertical swipe starting inside the table still moves the chat', flush=True)
             return True

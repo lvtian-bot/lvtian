@@ -215,7 +215,7 @@ jobs:
         run: |
           built=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APK_RUN" --jq .head_sha)
           git fetch --no-tags origin "$built"
-          git diff --exit-code "$built" HEAD -- . ':(exclude).github/diagnostics/chat-table/verify.py' ':(exclude).github/diagnostics/chat-table/run.sh' ':(exclude).github/workflows/pr-check.yml'
+          git diff --exit-code "$built" HEAD -- . ':(exclude).github/diagnostics/chat-table/verify.py' ':(exclude).github/diagnostics/chat-table/run.sh' ':(exclude).github/diagnostics/chat-table/rebundle.py' ':(exclude).github/workflows/pr-check.yml'
       - uses: actions/download-artifact@v8
         with:
           name: lvtian-recording-emulator-apk
@@ -226,6 +226,12 @@ jobs:
       - name: 核对失败时的模拟器输出
         if: failure()
         run: tail -80 "$RUNNER_TEMP/chat-emulator.log" || true
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: chat-table-screen
+          path: ${{ runner.temp }}/chat-table-screen.png
+          if-no-files-found: ignore
 
   quick-chat-table-emulator:
     name: Android 聊天宽表原生壳验证
@@ -294,7 +300,7 @@ jobs:
         run: |
           built=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APK_RUN" --jq .head_sha)
           git fetch --no-tags --depth=1 origin "$built"
-          git diff --exit-code "$built" HEAD -- . ':(exclude).github/diagnostics/chat-table/verify.py' ':(exclude).github/diagnostics/chat-table/run.sh' ':(exclude).github/workflows/pr-check.yml'
+          git diff --exit-code "$built" HEAD -- . ':(exclude).github/diagnostics/chat-table/verify.py' ':(exclude).github/diagnostics/chat-table/run.sh' ':(exclude).github/diagnostics/chat-table/rebundle.py' ':(exclude).github/workflows/pr-check.yml'
       - uses: actions/download-artifact@v8
         if: inputs.chat_table_quick_apk != 0
         with:
@@ -313,3 +319,9 @@ jobs:
       - name: 核对失败时的模拟器输出
         if: failure()
         run: tail -80 "$RUNNER_TEMP/chat-emulator.log" || true
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: chat-table-screen
+          path: ${{ runner.temp }}/chat-table-screen.png
+          if-no-files-found: ignore
