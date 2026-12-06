@@ -392,8 +392,9 @@ export class AssistantClient {
             });
             clearTimeout(timeoutId);
             if (!res.ok) return null;
-            const data = (await res.json()) as { permissionMode?: 'workspace-write' | 'danger-full-access' };
-            return data.permissionMode ?? 'workspace-write';
+            const data = (await res.json()) as { permissionMode?: unknown } | null;
+            const mode = data?.permissionMode;
+            return mode === 'workspace-write' || mode === 'danger-full-access' ? mode : null;
         } catch {
             return null;
         }
