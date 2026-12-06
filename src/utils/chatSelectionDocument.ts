@@ -1,5 +1,5 @@
 import { createChatMarkdown } from './chatMarkdown';
-import type { BubbleBody } from '../components/ChatBubbleSurface';
+import type { BubbleBody, BubbleRect } from '../components/ChatBubbleSurface';
 import type { FontSizeMetrics } from './fontSize';
 import { chatSelectionColor } from './chatSelection';
 import { colors } from './theme';
@@ -11,27 +11,42 @@ markdown.renderer.rules.link_open = () => '<span class="link">';
 markdown.renderer.rules.link_close = () => '</span>';
 markdown.renderer.rules.image = (tokens, index) => escape(tokens[index].content);
 
+interface SelectionLayout {
+    viewport: BubbleRect;
+    bubble?: BubbleRect;
+    x: number;
+    y: number;
+}
+
 export function chatSelectionDocument(body: BubbleBody, metrics: FontSizeMetrics, fontScale: number,
-    scrollFraction: number, copy: string, close: string) {
+    copy: string, close: string, layout: SelectionLayout) {
     const markup = body.markdown ? markdown.render(body.text).trimEnd() : escape(body.text);
     return `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>
-*{box-sizing:border-box}html,body{margin:0;height:100%}body{display:flex;flex-direction:column;background:${body.user ? '#D9EAFD' : colors.background};color:${colors.text};font-family:system-ui,sans-serif}
-main{position:relative;min-height:0;flex:1;overflow:auto;overscroll-behavior:contain}article{padding:12px 16px 18px;overflow-wrap:anywhere;font-size:${metrics.chatBody * fontScale}px;line-height:${metrics.chatLineHeight * fontScale}px}
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:transparent}body{color:${colors.text};font-family:system-ui,sans-serif}
+#backdrop{position:fixed;inset:0}#spotlight{position:fixed;overflow:hidden;border-radius:20px;box-shadow:0 0 0 200vmax rgba(0,0,0,.46);pointer-events:none}
+main{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;pointer-events:auto;background:${body.user ? '#D9EAFD' : colors.surface}}
+article{padding:12px 16px;overflow-wrap:anywhere;font-size:${metrics.chatBody * fontScale}px;line-height:${metrics.chatLineHeight * fontScale}px}
 .literal,pre{white-space:pre-wrap}p,ul,ol{margin:0 0 8px}ul,ol{padding-left:1.6em}li>span:first-child+p{display:inline}
 h1,h2,h3,h4,h5,h6{line-height:1.3;margin:12px 0 8px}h1{font-size:${metrics.chatHeading1 * fontScale}px}h2{font-size:${metrics.chatHeading2 * fontScale}px}h3{font-size:${metrics.chatHeading3 * fontScale}px}
 article>:first-child{margin-top:0}article>:last-child{margin-bottom:0}pre{padding:10px;border-radius:8px;background:#8080800d}code{background:#1f293314;font:0.9em monospace}pre code{background:transparent}
 blockquote{margin:8px 0;padding-left:12px;border-left:4px solid ${colors.border}}table{width:100%;border-collapse:collapse}td,th{padding:5px;border:1px solid ${colors.border}}
 .link{color:${colors.primaryDark};text-decoration:underline}::selection{background:${chatSelectionColor};color:${colors.text}}
-footer{flex:none;display:flex;justify-content:flex-end;background:${colors.surface};border-top:1px solid ${colors.border};user-select:none}button{border:0;background:transparent;color:${colors.primaryDark};font:inherit;min-height:44px;padding:0 14px}button:disabled{opacity:.4}
-.handle{position:fixed;z-index:1;width:32px;height:32px;touch-action:none;user-select:none;cursor:grab;transform:translate(-50%,-50%);border-radius:50%}
-.handle::after{content:'';position:absolute;inset:9px;border-radius:50%;background:${colors.primaryDark};box-shadow:0 0 0 1px white}
-</style></head><body><main><article class="${body.markdown ? '' : 'literal'}">${markup}</article></main>
+nav{position:fixed;z-index:2;display:flex;align-items:center;max-width:calc(100% - 16px);background:${colors.surface};border-radius:24px;box-shadow:0 3px 12px #0003;user-select:none}
+nav[hidden]{display:none}button{border:0;background:transparent;color:${colors.text};font:inherit;min-height:44px;padding:0 16px;cursor:pointer}
+button+button{position:relative}button+button::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:1px;background:${colors.border}}button:disabled{opacity:.4}
+.handle{position:fixed;z-index:1;width:48px;height:48px;touch-action:none;user-select:none;cursor:grab;transform:translate(-44px,-50%)}
+#end{transform:translate(-4px,-50%)}
+.handle::after{content:'';position:absolute;top:50%;width:18px;height:18px;background:${colors.primaryDark}}
+#start::after{right:4px;border-radius:50% 0 50% 50%}#end::after{left:4px;border-radius:0 50% 50% 50%}
+</style></head><body><div id="backdrop" aria-hidden="true"></div><div id="spotlight"><main><article class="${body.markdown ? '' : 'literal'}">${markup}</article></main></div>
 <div class="handle" id="start" aria-hidden="true"></div><div class="handle" id="end" aria-hidden="true"></div>
-<footer><button id="copy">${escape(copy)}</button><button id="close">${escape(close)}</button></footer>
+<nav><button id="copy">${escape(copy)}</button><button id="close">${escape(close)}</button></nav>
 <script>
+const layout = ${JSON.stringify(layout)}, textInset = ${body.textInset ?? 0};
+const spotlight = document.getElementById('spotlight'), toolbar = document.querySelector('nav');
 const article = document.querySelector('article'), viewport = document.querySelector('main');
 // Native list markers are painted outside the DOM range. Keep their visible text copyable.
 for (const list of article.querySelectorAll('ol,ul')) {
@@ -57,6 +72,45 @@ function selected() {
     return article.contains(range.commonAncestorContainer) ? range : null;
 }
 function clamp(value, low, high) { return Math.max(low, Math.min(value, high)); }
+// Coordinates are in window pixels, shared by the transparent modal and the measured chat viewport.
+function placeBubble() {
+    const v = layout.viewport;
+    const left = clamp(v.left, 0, innerWidth), top = clamp(v.top, 0, innerHeight);
+    const right = clamp(v.width ? v.left + v.width : innerWidth, left, innerWidth);
+    const bottom = clamp(v.height ? v.top + v.height : innerHeight, top, innerHeight);
+    const measured = layout.bubble;
+    const bubble = measured?.width > 0 && measured.height > 0 ? measured : { left: left + 12, top: clamp(layout.y - 60, top, Math.max(top, bottom - 120)),
+        width: Math.max(1, right - left - 24), height: Math.min(120, bottom - top) };
+    const x = clamp(bubble.left, left, right), y = clamp(bubble.top, top, bottom);
+    const w = Math.max(1, Math.min(bubble.left + bubble.width, right) - x);
+    const h = Math.max(1, Math.min(bubble.top + bubble.height, bottom) - y);
+    Object.assign(spotlight.style, { left: x+'px', top: y+'px', width: w+'px', height: h+'px' });
+    spotlight.style.borderTopLeftRadius = spotlight.style.borderTopRightRadius = bubble.top < top ? '0' : '20px';
+    spotlight.style.borderBottomLeftRadius = spotlight.style.borderBottomRightRadius = bubble.top + bubble.height > bottom ? '0' : '20px';
+    // Keep original attachments visible through the hole while their caption is selected.
+    const textY = bubble.top + textInset;
+    const inset = clamp(textY - y, 0, Math.max(0, h - 64));
+    viewport.style.top = inset+'px';
+    return clamp((y + inset - textY) / Math.max(1, bubble.height - textInset - (h - inset)), 0, 1);
+}
+let drag = null, frame = 0, adjustedHandle = null;
+function placeToolbar(bounds, edge) {
+    if (drag) { toolbar.hidden = true; return; }
+    toolbar.hidden = false;
+    const v = layout.viewport, gap = 10;
+    const min = Math.max(8, v.top + 4), max = Math.min(innerHeight - 8, v.height ? v.top + v.height - 4 : innerHeight - 8);
+    const h = toolbar.offsetHeight, w = toolbar.offsetWidth;
+    const whole = spotlight.getBoundingClientRect();
+    const x = edge ? edge.x : clamp(layout.x, bounds.left, bounds.right);
+    let above = edge ? clamp(edge.top, bounds.top, bounds.bottom) : whole.top;
+    let below = edge ? clamp(edge.bottom + 18, bounds.top, bounds.bottom + 18) : whole.bottom;
+    if (!edge && above - gap - h < min && below + gap + h > max) {
+        above = below = clamp(layout.y, bounds.top, bounds.bottom);
+    }
+    const y = above - gap - h >= min ? above - gap - h : below + gap;
+    toolbar.style.left = clamp(x - w / 2, 8, Math.max(8, innerWidth - 8 - w)) + 'px';
+    toolbar.style.top = clamp(y, min, Math.max(min, max - h)) + 'px';
+}
 // Only text fragments correspond to painted selection. A list can end in an
 // invisible formatting newline, and a caret at a soft wrap can lie on either line.
 const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
@@ -99,18 +153,20 @@ function selectedEdge(range, start) {
 function updateHandles() {
     const range = selected(), bounds = viewport.getBoundingClientRect();
     copy.disabled = !range;
+    let toolbarEdge;
     handles.forEach((handle, index) => {
         const start = index === 0;
         const edge = range && selectedEdge(range, start);
         handle.hidden = !edge;
         if (!edge) return;
-        const x = edge.bottom <= bounds.top ? 16 : edge.top >= bounds.bottom ? bounds.right - 16 : edge.x;
-        const y = start ? edge.top - 5 : edge.bottom + 5;
-        handle.style.left = clamp(x, 16, bounds.right - 16) + 'px';
-        handle.style.top = clamp(y, bounds.top + 10, bounds.bottom - 10) + 'px';
+        const x = edge.bottom <= bounds.top ? bounds.left + 16 : edge.top >= bounds.bottom ? bounds.right - 16 : edge.x;
+        const y = start ? edge.top : edge.bottom;
+        handle.style.left = clamp(x, start ? 18 : 0, innerWidth - (start ? 0 : 18)) + 'px';
+        handle.style.top = clamp(y, bounds.top, Math.min(bounds.bottom, innerHeight - 18)) + 'px';
+        if (index === adjustedHandle) toolbarEdge = { ...edge, x };
     });
+    placeToolbar(bounds, toolbarEdge);
 }
-let drag = null, frame = 0;
 function moveEdge() {
     const range = selected();
     if (!drag || !range) return;
@@ -118,7 +174,7 @@ function moveEdge() {
     const speed = drag.y < bounds.top + 24 ? -8 : drag.y > bounds.bottom - 24 ? 8 : 0;
     const before = viewport.scrollTop;
     viewport.scrollTop += speed;
-    const x = clamp(drag.x, 16, bounds.right - 16), y = clamp(drag.y, bounds.top + 2, bounds.bottom - 2);
+    const x = clamp(drag.x, bounds.left + 16, bounds.right - 16), y = clamp(drag.y, bounds.top + 2, bounds.bottom - 2);
     // Hit-test through both handles without releasing pointer capture.
     handles.forEach(h => h.style.pointerEvents = 'none');
     let caret;
@@ -146,14 +202,16 @@ function moveEdge() {
 handles.forEach((handle, index) => {
     handle.onpointerdown = e => {
         e.preventDefault(); handle.setPointerCapture(e.pointerId);
+        adjustedHandle = index;
         drag = { start: index === 0, x: e.clientX, y: e.clientY };
+        toolbar.hidden = true;
     };
     handle.onpointermove = e => {
         if (!drag || !handle.hasPointerCapture(e.pointerId)) return;
         drag.x = e.clientX; drag.y = e.clientY;
         cancelAnimationFrame(frame); moveEdge();
     };
-    handle.onlostpointercapture = () => { drag = null; cancelAnimationFrame(frame); };
+    handle.onlostpointercapture = () => { drag = null; cancelAnimationFrame(frame); updateHandles(); };
 });
 function actionButton(button, run) {
     let pressed;
@@ -169,22 +227,25 @@ function actionButton(button, run) {
 }
 actionButton(copy, () => { if (selected()) send({ action: 'copy', text: selection.toString() }); });
 actionButton(document.getElementById('close'), () => send({ action: 'close' }));
+actionButton(document.getElementById('backdrop'), () => send({ action: 'close' }));
+document.addEventListener('keydown', e => { if (e.key === 'Escape') send({ action: 'close' }); });
 document.addEventListener('selectionchange', updateHandles);
 viewport.addEventListener('scroll', updateHandles);
-window.addEventListener('resize', updateHandles);
+window.addEventListener('resize', () => { placeBubble(); updateHandles(); });
 if (window.ResizeObserver) {
     const layout = new ResizeObserver(updateHandles);
     layout.observe(article);
     layout.observe(viewport);
 }
 document.fonts?.ready.then(updateHandles);
+const initialFraction = placeBubble();
 if (textNodes.length) {
     const last = textNodes[textNodes.length - 1];
     const range = document.createRange();
     range.setStart(textNodes[0], 0); range.setEnd(last, last.length);
     selection.removeAllRanges(); selection.addRange(range);
 }
-viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) * ${scrollFraction};
+viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) * initialFraction;
 updateHandles();
 </script></body></html>`;
 }

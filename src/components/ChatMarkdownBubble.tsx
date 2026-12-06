@@ -19,7 +19,6 @@ interface ChatMarkdownBubbleProps {
     plain?: boolean;
     selectable?: boolean;
     actions?: BubbleActions;
-    outlined?: boolean;
 }
 
 type RuleStyles = Record<string, TextStyle & ViewStyle>;
@@ -89,13 +88,13 @@ function terminalTextGroup(node: ASTNode): ASTNode | undefined {
 /** Rich text needs a definite width before Yoga measures paragraphs and list rows.
  * Do not nest this inside the shrink-to-content plain-text bubble.
  */
-export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, actions, outlined }: ChatMarkdownBubbleProps) {
+export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, actions }: ChatMarkdownBubbleProps) {
     const { streaming } = useBubbleLayoutPolicy();
     const markdownStyles = useMemo(() => getMarkdownStyles(metrics), [metrics]);
     const hasMenu = Boolean(actions);
     const rules = useMemo(() => createClockRules(text, time, metrics, streaming, hasMenu), [text, time, metrics, streaming, hasMenu]);
     return (
-        <ChatBubbleSurface actions={actions} testID={testID} style={[plain ? layoutStyles.plain : layoutStyles.bubble, outlined && layoutStyles.outline]}>
+        <ChatBubbleSurface actions={actions} testID={testID} style={plain ? layoutStyles.plain : layoutStyles.bubble}>
             <MarkdownSelection.Provider value={selectable}>
                 <Markdown markdownit={chatMarkdown} style={markdownStyles} rules={rules}>{text}</Markdown>
             </MarkdownSelection.Provider>
@@ -189,7 +188,6 @@ const getMarkdownStyles = (metrics: FontSizeMetrics) => StyleSheet.create({
 });
 
 const layoutStyles = StyleSheet.create({
-    outline: { outlineWidth: 1, outlineColor: theme.colors.primary },
     plain: {
         width: '100%',
         maxWidth: '100%',

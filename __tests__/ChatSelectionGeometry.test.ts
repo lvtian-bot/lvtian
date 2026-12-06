@@ -6,9 +6,10 @@ import { pathToFileURL } from 'node:url';
 import { chatSelectionDocument } from '../src/utils/chatSelectionDocument';
 import { FONT_SIZE_METRICS } from '../src/utils/fontSize';
 
-const source = '**巡检摘要**\n\n- **收件箱：**还有三份记录。\n- **后台：**' + '已经核对本次更新。'.repeat(14) + '尾。';
+const source = '**巡检摘要 20:00**\n\n- **收件箱：**还有三份记录。\n- **后台：**' + '已经核对本次更新。'.repeat(14) + '尾。';
 const page = () => chatSelectionDocument({ id: 'm', rowKey: 'r', key: 'b', user: false, markdown: true, text: source },
-    FONT_SIZE_METRICS.standard, 1, 0, '复制', '关闭');
+    FONT_SIZE_METRICS.standard, 1, '复制', '关闭', { viewport: { left: 0, top: 56, width: 390, height: 600 },
+        bubble: { left: 16, top: 164, width: 320, height: 370 }, x: 82, y: 208 });
 
 // jsdom cannot measure a wrapped line. Linux CI has Chrome; other hosts can set CHROME_BIN.
 const chrome = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium'].find(path => path && existsSync(path));
@@ -24,14 +25,25 @@ const chrome = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chro
             document.body.append(result);
             const checkNear = (handle, x, y) => {
                 const r = document.getElementById(handle).getBoundingClientRect();
-                if (Math.abs(r.left + r.width / 2 - x) > 2 || Math.abs(r.top + r.height / 2 - y) > 12)
+                if (Math.abs((handle === 'start' ? r.right - 4 : r.left + 4) - x) > 2 || Math.abs(r.top + r.height / 2 - y) > 12)
                     throw new Error(handle + ' handle missed selected glyph');
             };
             try {
                 const root = document.querySelector('article');
                 const initial = window.getSelection().toString();
-                if (!initial.startsWith('巡检摘要') || !initial.endsWith('尾。') || initial.includes('**'))
+                if (!initial.startsWith('巡检摘要 20:00') || !initial.endsWith('尾。') || initial.includes('**'))
                     throw new Error('initial selection');
+                const panel = document.getElementById('spotlight'), bar = document.querySelector('nav');
+                const panelRect = panel.getBoundingClientRect(), barRect = bar.getBoundingClientRect();
+                if (panelRect.left !== 16 || panelRect.top !== 164 || panelRect.width !== 320 || barRect.bottom > panelRect.top)
+                    throw new Error('bubble or floating menu moved');
+                if (document.querySelector('time'))
+                    throw new Error('clock in copy range');
+                const startGrip = getComputedStyle(document.getElementById('start'),'::after');
+                const endGrip = getComputedStyle(document.getElementById('end'),'::after');
+                if (startGrip.borderTopRightRadius !== '0px' || endGrip.borderTopLeftRadius !== '0px' ||
+                    startGrip.borderTopLeftRadius !== '50%' || endGrip.borderTopRightRadius !== '50%')
+                    throw new Error('handle silhouette');
                 const last = root.querySelector('li:last-child').lastChild;
                 const glyph = document.createRange();
                 const box = (node, offset) => {

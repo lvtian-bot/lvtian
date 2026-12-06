@@ -6,7 +6,7 @@ import { theme } from '../utils/theme';
 import { chatMenuPosition } from '../utils/chatSelection';
 
 export type MessageAction = 'copy' | 'select' | 'cancel' | 'edit';
-export interface MessageMenuAnchor { body: BubbleBody; x: number; y: number; rect?: BubbleRect }
+export interface MessageMenuAnchor { body: BubbleBody; x: number; y: number; rect?: BubbleRect; viewport: BubbleRect }
 
 export function ChatMessageMenu({ anchor, pending, close, choose }: {
     anchor: MessageMenuAnchor;
@@ -21,10 +21,10 @@ export function ChatMessageMenu({ anchor, pending, close, choose }: {
     if (anchor.body.text.trim()) actions.push('select');
     if (pending) actions.push('cancel', 'edit');
     const position = chatMenuPosition(anchor.x, anchor.y, bounds.width, bounds.height, size.width, size.height);
-    const labels = { copy: t('chat.copyWhole'), select: t('chat.selectText'), cancel: t('common.cancel'), edit: t('common.edit') };
+    const labels = { copy: t('common.copy'), select: t('common.select'), cancel: t('common.cancel'), edit: t('common.edit') };
     return <View style={StyleSheet.absoluteFill} accessibilityViewIsModal
         onLayout={({ nativeEvent: { layout } }) => setBounds(layout)}>
-        <Pressable style={[StyleSheet.absoluteFill, styles.backdrop]} accessible={false} onPress={close} />
+        <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={close} />
         <View onLayout={({ nativeEvent: { layout } }) => setSize(layout)} style={[styles.menu, position,
             { maxHeight: Math.max(1, bounds.height - 16), opacity: size.height > 1 ? 1 : 0 }]}>
             <ScrollView keyboardShouldPersistTaps="always" bounces={false}>
@@ -38,7 +38,6 @@ export function ChatMessageMenu({ anchor, pending, close, choose }: {
 }
 
 const styles = StyleSheet.create({
-    backdrop: { backgroundColor: 'rgba(0,0,0,0.07)' },
     menu: { position: 'absolute', width: 148, maxWidth: '100%', paddingVertical: 4, borderRadius: 12, elevation: 6,
         backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderWidth: StyleSheet.hairlineWidth },
     item: { minHeight: 48, paddingHorizontal: 18, justifyContent: 'center' },

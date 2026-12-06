@@ -184,7 +184,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const bubbleOpacity = () => StyleSheet.flatten(row.root.findAll(node => typeof node.props.onLongPress === 'function')[0].props.style).opacity;
         expect(bubbleOpacity()).toBe(0.5);
         await open();
-        expect(actions()).toEqual(['chat.copyWhole', 'chat.selectText', 'common.cancel', 'common.edit'].map(key => i18n.t(key)));
+        expect(actions()).toEqual(['common.copy', 'common.select', 'common.cancel', 'common.edit'].map(key => i18n.t(key)));
         await ReactTestRenderer.act(async () => {
             useAssistantStore.getState().setConnectionState('connected');
         });
@@ -205,7 +205,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
             useAssistantStore.getState().removeFromPendingSendQueue(outgoing.id);
             useAssistantStore.getState().addOrUpdateMessage({ ...outgoing, status: 'sent' });
         });
-        expect(actions()).toEqual(['chat.copyWhole', 'chat.selectText'].map(key => i18n.t(key)));
+        expect(actions()).toEqual(['common.copy', 'common.select'].map(key => i18n.t(key)));
         await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('copy'));
         expect(copy).toHaveBeenCalledWith(content);
         await open();
@@ -249,6 +249,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(clock.props.selectable).toBe(false);
         const selection = root.findByType(ChatBubbleSelection);
         expect(selection.props.anchor.body).toMatchObject({ text: content, markdown: true, key: 'text-0' });
+        expect(selection.props.anchor.body).not.toHaveProperty('time');
         await ReactTestRenderer.act(async () => selection.props.close());
         expect(root.findAllByType(ChatBubbleSelection)).toHaveLength(0);
         await ReactTestRenderer.act(async () => row.unmount());
@@ -1103,7 +1104,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
             pressable.props.onLongPress({ nativeEvent: { pageX: 40, pageY: 80 } });
         });
         const menuLabels = root.findByType(ChatMessageMenu).findAllByType(Text).map(node => node.props.children);
-        expect(menuLabels).toEqual(['chat.copyWhole', 'chat.selectText', 'common.cancel', 'common.edit'].map(key => i18n.t(key)));
+        expect(menuLabels).toEqual(['common.copy', 'common.select', 'common.cancel', 'common.edit'].map(key => i18n.t(key)));
         await ReactTestRenderer.act(async () => {
             root.findByType(ChatMessageMenu).props.close();
         });
