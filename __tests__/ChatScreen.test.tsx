@@ -1,7 +1,8 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { FlatList, Keyboard, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { FlatList, Keyboard, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as Reanimated from 'react-native-reanimated';
+import * as KeyboardController from 'react-native-keyboard-controller';
 import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
 import { ChatBubbleText } from '../src/components/ChatBubbleText';
 import { ChatMessageCell } from '../src/components/ChatMessageCell';
@@ -11,6 +12,7 @@ import { ChatMessageMenu } from '../src/components/ChatMessageMenu';
 import { TypingIndicator } from '../src/components/TypingIndicator';
 import * as Clipboard from 'expo-clipboard';
 import { ChatScreen } from '../src/screens/ChatScreen';
+import { TabBarHeightContext } from '../src/navigation/TabBarHeightContext';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { AssistantClient } from '../src/services/AssistantClient';
 import i18n from '../src/i18n';
@@ -471,6 +473,42 @@ describe('ChatScreen 输入区与操作菜单', () => {
             useAssistantStore.getState().removeFromPendingSendQueue(confirmed.id);
         });
         expect(rows()[0].props.onEntranceReady).toBeUndefined();
+    });
+
+    it.each(['android', 'ios'] as const)('%s 聊天输入区按平台规则交接键盘与底栏', async (platform) => {
+        jest.replaceProperty(Platform, 'OS', platform);
+        // Exercise the installed list patch as well as the app's animated style.
+        const listKeyboardLift = platform === 'android'
+            ? jest.requireActual<{ getEffectiveHeight: (height: number, target: number, offset: number) => number }>(
+                'react-native-keyboard-controller/src/components/KeyboardChatScrollView/useChatKeyboard/helpers',
+            ).getEffectiveHeight
+            : undefined;
+        const keyboard = { height: Reanimated.makeMutable(0), progress: Reanimated.makeMutable(0) };
+        jest.spyOn(jest.requireMock<typeof KeyboardController>('react-native-keyboard-controller'),
+            'useReanimatedKeyboardAnimation').mockReturnValue(keyboard);
+        // Same native input heights on open, close, and reopen; unlike on iOS, Android
+        // must already be stationary once the keyboard drops below the tab bar top.
+        for (const height of [0, 30, 60, 75, 150, 300, 150, 75, 60, 30, 0, 300]) {
+            await ReactTestRenderer.act(async () => {
+                keyboard.height.value = -height;
+                keyboard.progress.value = height / 300;
+                const screen = (
+                    <TabBarHeightContext.Provider value={60}>
+                        <ChatScreen />
+                    </TabBarHeightContext.Provider>
+                );
+                if (currentRenderer) currentRenderer.update(screen);
+                else currentRenderer = ReactTestRenderer.create(screen);
+            });
+            const root = currentRenderer!.root;
+            const composer = root.findAllByProps({ testID: 'chat-keyboard-composer' })[0];
+            const list = root.findByType(FlatList);
+            const scroll = list.findAllByType(KeyboardController.KeyboardChatScrollView)[0];
+            const expected = platform === 'android' ? -Math.max(0, height - 60) : -height * 0.8;
+            expect(StyleSheet.flatten(composer.props.style).transform[0].translateY).toBeCloseTo(expected);
+            expect(scroll.props.offset).toBe(60);
+            if (listKeyboardLift) expect(-listKeyboardLift(height, 300, scroll.props.offset)).toBeCloseTo(expected);
+        }
     });
 
     it('不向 KeyboardChatScrollView 传递 extraContentPadding，并在多行发送时同帧释放输入区高度与补偿位移', async () => {
