@@ -2,7 +2,6 @@ import os from 'node:os';
 import path from 'node:path';
 import { NativeTaskRuntime } from './nativeTaskRuntime.js';
 import {
-    formatHostForUrl,
     formatListenLines,
     formatShowTokenLines,
     loadOrCreateConfig,
@@ -119,7 +118,7 @@ async function main() {
     const maskedToken = `${config.token.slice(0, 4)}****${config.token.slice(-4)}`;
     const currentMode = getDshPermissionMode(config.dshProfileDir);
 
-    console.log(`\n🚀 服务已成功启动并在 ${formatHostForUrl(config.host)}:${config.port} 监听:`);
+    console.log(`\n🚀 服务已成功启动并在端口 ${config.port} 监听:`);
     for (const line of formatListenLines(config, localIps)) {
         console.log(line);
     }
