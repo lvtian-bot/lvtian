@@ -1673,7 +1673,7 @@ const styles = StyleSheet.create({
         color: theme.colors.text,
     },
     messageList: {
-        paddingHorizontal: 16,
+        paddingHorizontal: 12,
         paddingVertical: 16,
     },
     loadMoreContainer: {
@@ -1724,7 +1724,7 @@ const styles = StyleSheet.create({
         fontWeight: '500',
     },
     assistantMessageGroup: {
-        width: '92%',
+        width: '93%',
         flexShrink: 1,
         alignItems: 'flex-start',
         gap: 6,

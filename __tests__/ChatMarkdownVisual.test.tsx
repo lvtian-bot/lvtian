@@ -79,7 +79,8 @@ describe('chat Markdown lightweight preview alignment', () => {
     });
 
     it('keeps long blocks and nested lists in unconstrained normal flow without another scroll host', async () => {
-        await render('- first\n  - nested\n\n| Head | Other |\n| --- | --- |\n| ' + 'long '.repeat(80) + ' | value |');
+        const paragraph = 'long '.repeat(80).trim();
+        await render('- first\n  - nested\n\n' + paragraph);
         expect(renderer.root.findAllByType(ScrollView)).toHaveLength(0);
         for (const view of renderer.root.findAllByType(View)) {
             const style = StyleSheet.flatten(view.props.style) as ViewStyle | undefined;
@@ -88,6 +89,6 @@ describe('chat Markdown lightweight preview alignment', () => {
             expect(style?.overflow).not.toBe('hidden');
         }
         expect(leaf('nested').props.selectable).toBe(true);
-        expect(leaf('value').props.selectable).toBe(true);
+        expect(leaf(paragraph).props.selectable).toBe(true);
     });
 });

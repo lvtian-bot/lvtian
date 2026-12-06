@@ -1,5 +1,5 @@
 import React from 'react';
-import { StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
+import { ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
 import { ChatBubbleText } from '../src/components/ChatBubbleText';
@@ -122,5 +122,31 @@ describe('ChatMarkdownBubble', () => {
         expect(leaf('new final item').props.selectable).toBe(true);
         expect(StyleSheet.flatten(leaf('new final item').props.style) as TextStyle).toMatchObject({ fontSize: FONT_SIZE_METRICS.large.chatBody });
         expect(renderer.root.findByProps({ testID: 'markdown-bubble-time' }).props.children).toBe('12:06');
+    });
+
+    it('fills the bubble for narrow tables and scrolls wide tables without remounting the scroll view on new rows', async () => {
+        const table = () => renderer.root.findByType(ScrollView);
+        const layout = (width: number) => ReactTestRenderer.act(async () => {
+            table().props.onLayout({ nativeEvent: { layout: { width } } });
+        });
+        const tableWidth = () => StyleSheet.flatten(table().props.children.props.style).width;
+        const source = '| 标题 | 进度 | 日期 | 状态 |\n| --- | --- | --- | --- |\n| **朗读** | `进行中` | 今天 | 待复核 |';
+        await render(source);
+        await layout(300);
+        expect(table().props).toMatchObject({ horizontal: true, nestedScrollEnabled: true, scrollEnabled: true, showsHorizontalScrollIndicator: true });
+        const minimumWidth = Number(tableWidth());
+        expect(minimumWidth).toBeGreaterThan(300);
+        expect(leaf('朗读').props.selectable).toBe(true);
+        expect(leaf('待复核')).toBeDefined();
+        const originalScroll = table();
+        await ReactTestRenderer.act(async () => {
+            renderer.update(<View style={{ width: 300 }}><ChatMarkdownBubble text={source + '\n| 日报 | 结束 | 明天 | 已复核 |'}
+                time="12:05" metrics={FONT_SIZE_METRICS.standard} /></View>);
+        });
+        expect(table()).toBe(originalScroll);
+        expect(leaf('已复核')).toBeDefined();
+        await layout(minimumWidth + 64);
+        expect(table().props).toMatchObject({ scrollEnabled: false, showsHorizontalScrollIndicator: false });
+        expect(tableWidth()).toBe(minimumWidth + 64);
     });
 });
