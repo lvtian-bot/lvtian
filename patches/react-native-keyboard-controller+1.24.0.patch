@@ -1,0 +1,22 @@
+diff --git a/node_modules/react-native-keyboard-controller/src/components/KeyboardChatScrollView/useChatKeyboard/helpers.ts b/node_modules/react-native-keyboard-controller/src/components/KeyboardChatScrollView/useChatKeyboard/helpers.ts
+--- a/node_modules/react-native-keyboard-controller/src/components/KeyboardChatScrollView/useChatKeyboard/helpers.ts
++++ b/node_modules/react-native-keyboard-controller/src/components/KeyboardChatScrollView/useChatKeyboard/helpers.ts
+@@ -1,1 +1,2 @@
++import { Platform } from "react-native";
+ import { interpolate } from "react-native-reanimated";
+@@ -5,1 +6,2 @@
+ const AT_END_THRESHOLD = 20;
++const USE_FIXED_BOTTOM_OFFSET = Platform.OS === "android";
+@@ -14,1 +16,1 @@
+- * @returns Effective height after subtracting the offset proportionally.
++ * @returns Effective height after accounting for the fixed bottom offset.
+@@ -18,1 +20,1 @@
+- * getEffectiveHeight(150, 300, 50); // 125
++ * getEffectiveHeight(150, 300, 50); // 100 on Android, 125 on iOS
+@@ -26,1 +28,6 @@
+   "worklet";
++
++  // Lvtian: the Android keyboard takes over at the top edge of the tab bar.
++  if (USE_FIXED_BOTTOM_OFFSET) {
++    return Math.max(0, height - offset);
++  }
