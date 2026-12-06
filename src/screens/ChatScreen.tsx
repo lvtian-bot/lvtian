@@ -61,7 +61,7 @@ import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import { ChatMessageMenu, type MessageAction, type MessageMenuAnchor } from '../components/ChatMessageMenu';
 import { ChatBubbleSelection } from '../components/ChatBubbleSelection';
-import { ChatBubbleSurface, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
+import { ChatBubbleSurface, ChatBubbleTextArea, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
 import { ChatBubbleText } from '../components/ChatBubbleText';
 import { formatChatDate, formatChatTime, isPlainChatText, startsChatDay } from '../utils/chatDate';
 import { ChatStackParamList, RootStackParamList } from '../types/navigation';
@@ -456,11 +456,10 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     const [menu, setMenu] = useState<MessageMenuAnchor>();
     const [selecting, setSelecting] = useState<MessageMenuAnchor>();
     const viewportRef = useRef<ComponentRef<typeof View>>(null);
-    const viewportFrame = useRef({ left: 0, top: 0 });
+    const viewportFrame = useRef<BubbleRect>({ left: 0, top: 0, width: 0, height: 0 });
     const rememberViewport = useCallback(() => {
-        viewportRef.current?.measure((_x, _y, _w, _h, left, top) => {
-            viewportFrame.current.left = left;
-            viewportFrame.current.top = top;
+        viewportRef.current?.measure((_x, _y, width, height, left, top) => {
+            viewportFrame.current = { left, top, width, height };
         });
     }, []);
     const closeSelection = useCallback(() => {
@@ -470,11 +469,10 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     const listenToChatNavigation = navigation.addListener;
     useEffect(() => listenToChatNavigation?.('blur', closeSelection), [listenToChatNavigation, closeSelection]);
     const openMessageMenu = useCallback((body: BubbleBody, pageX: number, pageY: number, rect?: BubbleRect) => {
-        const { left, top } = viewportRef.current?.getBoundingClientRect?.() ?? viewportFrame.current;
+        const { left, top, width, height } = viewportRef.current?.getBoundingClientRect?.() ?? viewportFrame.current;
         setSelecting(undefined);
-        setMenu({ body, x: pageX - left, y: pageY - top, rect: rect && {
-            left: rect.left - left, top: rect.top - top, width: rect.width, height: rect.height,
-        } });
+        setMenu({ body, x: pageX - left, y: pageY - top, viewport: { left, top, width, height },
+            rect: rect && { left: rect.left, top: rect.top, width: rect.width, height: rect.height } });
     }, []);
     const pendingById = useMemo(() => new Map(pendingSendQueue.map(item => [item.messageId, item])), [pendingSendQueue]);
     useEffect(() => {
@@ -1005,7 +1003,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
               倒序列表的 ListHeaderComponent 落在视觉最底部，正好承载“正在工作”指示：
               它随列表滚动、不进消息数据、不参与排序，直到整轮工作结束才消失。
             */}
-            <View style={styles.chatViewport} ref={viewportRef} collapsable={false} onLayout={rememberViewport}>
+            <View style={styles.chatViewport}>
             <ChatSendSlideContext.Provider value={sendSlideContext}>
             <FlatList
                 ref={flatListRef}
@@ -1054,7 +1052,6 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                     const actions = (key: string, text: string, markdown = false) => ({
                         open: openMessageMenu, body: { id: item.id, rowKey, key, text, markdown, user: isUser },
                     });
-                    const outlined = (key: string) => menu?.body.rowKey === rowKey && menu.body.key === key;
                     const statusText = item.status === 'error' && item.errorMessage ? translateErrorMessage(item.errorMessage)
                         : item.status === 'done' && item.stopReason && item.stopReason !== 'end_turn'
                             ? t('assistant.replyTruncated', '回复因达到最大长度被截断') : '';
@@ -1074,19 +1071,19 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                                     <ChatBubbleSurface actions={actions(part.key, part.text)}
                                         key={part.key}
                                         testID={`assistant-prose-${item.id}-${part.key}`}
-                                        style={[styles.bubble, styles.assistantBubble, outlined(part.key) && styles.selectionOutline]}
+                                        style={[styles.bubble, styles.assistantBubble]}
                                     >
                                         <ChatBubbleText selectable={false} text={part.text} time={partTime}
                                             textStyle={[styles.userText, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]} />
                                     </ChatBubbleSurface>
                                 ) : (
-                                    <ChatMarkdownBubble selectable={false} actions={actions(part.key, part.text, true)} outlined={outlined(part.key)} key={part.key} text={part.text} time={partTime} metrics={metrics}
+                                    <ChatMarkdownBubble selectable={false} actions={actions(part.key, part.text, true)} key={part.key} text={part.text} time={partTime} metrics={metrics}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
                                 );
                             })}
                             {hasProseBubble && <ChatBubbleSurface actions={actions('body', isUser ? item.content : statusText)}
                                 testID={isUser ? `user-bubble-${item.id}` : `assistant-prose-${item.id}`}
-                                style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble, dimUserBubble && styles.pendingBubble, outlined('body') && styles.selectionOutline]}
+                                style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble, dimUserBubble && styles.pendingBubble]}
                             >
                                 {item.attachments && item.attachments.map((att, idx) => {
                                     const imageUri = att.type === 'image'
@@ -1134,7 +1131,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                                 })}
 
                                 {isUser ? (
-                                    <View>
+                                    <ChatBubbleTextArea>
                                         {inlineUserTime ? <ChatBubbleText text={item.content} time={time} selectable={false}
                                             textStyle={[styles.userText, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]} /> : <Text
                                             style={[
@@ -1149,9 +1146,9 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                                         >
                                             {item.content}
                                         </Text>}
-                                    </View>
+                                    </ChatBubbleTextArea>
                                 ) : (
-                                    <View style={styles.assistantContentContainer}>
+                                    <ChatBubbleTextArea style={styles.assistantContentContainer}>
                                         {/* 错误提示：稳定错误码按码本地化，未知码按原文兜底 */}
                                         {item.status === 'error' && item.errorMessage && (
                                             <Text style={styles.errorText}>
@@ -1165,7 +1162,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                                                 {t('assistant.replyTruncated', '回复因达到最大长度被截断')}
                                             </Text>
                                         )}
-                                    </View>
+                                    </ChatBubbleTextArea>
                                 )}
 
                                 {/* 时间与状态 */}
@@ -1225,10 +1222,12 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
             <Animated.View
                 pointerEvents={menu || selecting ? 'box-none' : 'none'}
                 style={[StyleSheet.absoluteFill, selectionViewportStyle]}>
-                {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.body.id)}
-                    close={closeSelection} choose={chooseMessageAction} />}
-                {selecting && <ChatBubbleSelection anchor={selecting} metrics={metrics} copy={text => copyText(text, selecting)} close={closeSelection} />}
+                <View ref={viewportRef} collapsable={false} onLayout={rememberViewport} style={StyleSheet.absoluteFill} pointerEvents="box-none">
+                    {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.body.id)}
+                        close={closeSelection} choose={chooseMessageAction} />}
+                </View>
             </Animated.View>
+            {selecting && <ChatBubbleSelection anchor={selecting} metrics={metrics} copy={text => copyText(text, selecting)} close={closeSelection} />}
             </View>
 
             {/* 向上滚动时出现的快速回到底部悬浮小圆钮：置于主容器内保证触摸响应边界完整，并跟随键盘与输入框高度平滑位移 */}
@@ -1527,7 +1526,6 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
 
 const styles = StyleSheet.create({
     chatViewport: { flex: 1 },
-    selectionOutline: { outlineWidth: 1, outlineColor: theme.colors.primary, borderRadius: 16 },
     centerContainer: {
         flex: 1,
         backgroundColor: theme.colors.background,
