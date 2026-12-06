@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 sudo chown "$(id -u):$(id -g)" /dev/kvm
+export PATH="$ANDROID_HOME/cmdline-tools/latest/bin:$ANDROID_HOME/emulator:$ANDROID_HOME/platform-tools:$PATH"
 image='system-images;android-36;google_apis;x86_64'
 yes | sdkmanager --licenses >/dev/null || true
 sdkmanager --install 'platform-tools' 'emulator' "$image"

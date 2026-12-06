@@ -36,11 +36,13 @@ def scroll_table(mode):
     nodes,(l,t,r,b) = locate('chat-markdown-table-scroll')
     assert r-l > 150 and b-t > 30, (mode, 'viewport bounds', l,t,r,b)
     clip = (l,t,r,b)
+    view = next(n for n in nodes if id_is(n, 'chat-markdown-table-scroll'))
+    print(f'{mode}: viewport={clip}, class={view.get("class")}, scrollable={view.get("scrollable")}', flush=True)
     assert present(nodes, 'FIRST', clip), (mode, 'first column missing before swipe')
     assert not present(nodes, 'LASTCOL', clip), (mode, 'fixture did not overflow')
     x, y = (l+r)//2, t+(b-t)//2
     for _ in range(5):
-        adb('shell', 'input', 'swipe', str(r-32), str(y), str(l+32), str(y), '330')
+        adb('shell', 'input', 'swipe', str(r-32), str(y), str(l+32), str(y+18), '330')
         time.sleep(.4)
         if present(snapshot(), 'LASTCOL', clip):
             print(f'{mode}: horizontal swipe showed LASTCOL', flush=True)

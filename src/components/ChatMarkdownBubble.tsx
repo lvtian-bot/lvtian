@@ -50,14 +50,15 @@ function TerminalMarkdownText(props: ComponentProps<typeof ChatBubbleText>) {
     return <ChatBubbleText {...props} selectable={useContext(MarkdownSelection)} />;
 }
 
-function MarkdownTable({ columns, fontSize, style, children }: {
-    columns: number; fontSize: number; style: ViewStyle; children: ReactNode;
+function MarkdownTable({ columns, fontSize, style, children, insideChat }: {
+    columns: number; fontSize: number; style: ViewStyle; children: ReactNode; insideChat: boolean;
 }) {
     const { fontScale } = useWindowDimensions();
     const [viewportWidth, setViewportWidth] = useState(0);
     const minWidth = columns * chatTableMinColumnWidth(fontSize, fontScale) + 2;
     const tableWidth = Math.max(viewportWidth, minWidth);
-    const TableScroller = Platform.OS === 'android' ? GestureScrollView : ScrollView;
+    // The main chat has a gesture root. Read-only surfaces may be hosted in an Android modal.
+    const TableScroller = Platform.OS === 'android' && insideChat ? GestureScrollView : ScrollView;
     return (
         <View style={layoutStyles.tableViewport} onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}
             testID="chat-markdown-table-viewport">
@@ -136,7 +137,7 @@ function createClockRules(text: string, time: string | undefined, metrics: FontS
         table: (node: ASTNode, children: ReactNode[], _parents: ASTNode[], styles: RuleStyles) => {
             const columns = node.children.find(section => section.type === 'thead')?.children[0]?.children.length || 1;
             // The parser regenerates keys on every streamed chunk; keep the scroll host for this block.
-            return <MarkdownTable key={`table-${node.index}`} columns={columns}
+            return <MarkdownTable key={`table-${node.index}`} columns={columns} insideChat={hasMenu}
                 fontSize={metrics.chatBody} style={styles._VIEW_SAFE_table}>{children}</MarkdownTable>;
         },
         ...(hasMenu ? {

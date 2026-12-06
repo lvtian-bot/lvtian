@@ -35,6 +35,7 @@ permissions:
 
 jobs:
   js-check:
+    if: github.event_name != 'workflow_dispatch' || !inputs.chat_table_emulator
     name: JS 检查（类型/Lint/测试）
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -65,6 +66,7 @@ jobs:
         continue-on-error: true
 
   server-check:
+    if: github.event_name != 'workflow_dispatch' || !inputs.chat_table_emulator
     name: 服务端检查（类型/测试）
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -111,7 +113,9 @@ jobs:
         run: npm ci
       - name: 准备独立的聊天手势验证入口
         if: inputs.chat_table_emulator
-        run: python3 .github/diagnostics/chat-table/prepare.py
+        run: |
+          git fetch --no-tags --depth=1 origin 47e4943231e4573624158b607df3a725c13cc312
+          python3 .github/diagnostics/chat-table/prepare.py
       - name: 生成原生工程
         env:
           LVTIAN_ANDROID_EMULATOR_TEST: ${{ (inputs.recording_emulator || inputs.chat_table_emulator) && '1' || '0' }}
@@ -186,15 +190,29 @@ jobs:
 
   chat-table-emulator:
     name: Android 聊天表格手势验收
-    if: github.event_name == 'workflow_dispatch' && inputs.chat_table_emulator
+    if: ${{ always() && !cancelled() && github.event_name == 'workflow_dispatch' && inputs.chat_table_emulator && (needs.native-build.result == 'success' || (needs.native-build.result == 'skipped' && inputs.recording_apk_run != 0)) }}
     needs: native-build
     runs-on: ubuntu-24.04
     timeout-minutes: 22
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@v7
+      - name: 核对复用包的应用代码
+        if: inputs.recording_apk_run != 0
+        env:
+          GH_TOKEN: ${{ github.token }}
+          APK_RUN: ${{ inputs.recording_apk_run }}
+        run: |
+          built=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$APK_RUN" --jq .head_sha)
+          git fetch --no-tags origin "$built"
+          git diff --exit-code "$built" HEAD -- . ':(exclude).github/diagnostics/chat-table/verify.py' ':(exclude).github/diagnostics/chat-table/run.sh' ':(exclude).github/workflows/pr-check.yml'
       - uses: actions/download-artifact@v8
         with:
           name: lvtian-recording-emulator-apk
+          run-id: ${{ inputs.recording_apk_run != 0 && inputs.recording_apk_run || github.run_id }}
+          github-token: ${{ inputs.recording_apk_run != 0 && github.token || '' }}
       - name: 模拟触控验证最后一列和上下滚动
         run: bash .github/diagnostics/chat-table/run.sh app-release.apk
       - name: 核对失败时的模拟器输出
