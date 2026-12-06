@@ -43,13 +43,15 @@ export const AgentConfigScreen = () => {
     const {
         serverIdentity: usageIdentity,
         snapshot: usageSnapshot,
+        snapshotFromCache: usageFromCache,
         refreshing: usageRefreshing,
         errorCode: usageErrorCode,
+        loadCached: loadCachedUsage,
         refresh: refreshUsage,
     } = useAccountUsageStore();
     const expectedUsageIdentity = serverUrl && serverToken ? accountUsageIdentity({ serverUrl, serverToken }) : '';
-    const usageMatches = isConnected && Boolean(expectedUsageIdentity && usageIdentity === expectedUsageIdentity);
-    const usageLoading = usageMatches && usageRefreshing !== null;
+    const usageMatches = Boolean(expectedUsageIdentity && usageIdentity === expectedUsageIdentity);
+    const usageLoading = isConnected && usageMatches && usageRefreshing !== null;
     const usageManualRefreshing = usageLoading && usageRefreshing === 'manual';
 
     const credentialsConnection = useMemo(
@@ -58,7 +60,9 @@ export const AgentConfigScreen = () => {
     );
     const onCredentialsSaved = useCallback(() => {
         if (!credentialsConnection) return;
-        useAccountUsageStore.getState().clear();
+        const current = useAssistantStore.getState();
+        if (current.serverUrl !== credentialsConnection.serverUrl || current.serverToken !== credentialsConnection.serverToken) return;
+        useAccountUsageStore.getState().invalidate();
         refreshUsage(credentialsConnection, { forceRefresh: true, scope: 'all' }).catch(() => undefined);
     }, [credentialsConnection, refreshUsage]);
 
@@ -95,10 +99,11 @@ export const AgentConfigScreen = () => {
 
     useFocusEffect(
         useCallback(() => {
+            loadCachedUsage(expectedUsageIdentity);
             if (isConnected) {
                 refreshUsage({ serverUrl, serverToken }, { forceRefresh: false, scope: 'all' }).catch(() => undefined);
             }
-        }, [isConnected, refreshUsage, serverToken, serverUrl]),
+        }, [expectedUsageIdentity, isConnected, loadCachedUsage, refreshUsage, serverToken, serverUrl]),
     );
 
     const permissionLabel = (mode: PermissionMode): string =>
@@ -256,8 +261,9 @@ export const AgentConfigScreen = () => {
                 onCredentialsSaved={onCredentialsSaved}
                 snapshot={usageMatches ? usageSnapshot : null}
                 loading={usageLoading}
+                pendingRefresh={!isConnected || usageFromCache}
                 errorCode={usageMatches ? usageErrorCode : null}
-                onRetry={handleUsageRefresh}
+                onRetry={isConnected ? handleUsageRefresh : undefined}
             />
 
             <SettingsSheet

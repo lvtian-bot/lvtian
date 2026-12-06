@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { AssistantClient } from '../services/AssistantClient';
+import { accountUsageCache } from '../services/AccountUsageCache';
 import {
     AccountUsageError,
     accountUsageService,
@@ -22,13 +23,16 @@ interface AccountUsageState {
     serverIdentity: string;
     snapshot: AccountUsageSnapshot | null;
     snapshotReceivedAt: number;
+    snapshotFromCache: boolean;
     refreshing: 'automatic' | 'manual' | null;
     errorCode: AccountUsageErrorCode | null;
     refresh: (
         connection: AccountUsageConnection,
         options?: { forceRefresh?: boolean; scope?: AccountUsageScope },
     ) => Promise<void>;
+    loadCached: (identity: string) => Promise<void>;
     clear: () => void;
+    invalidate: () => void;
 }
 
 let generation = 0;
@@ -36,11 +40,13 @@ let activeIdentity = '';
 let activeScope: AccountUsageScope | null = null;
 let activeController: AbortController | null = null;
 let activePromise: Promise<void> | null = null;
+let cacheRead: Promise<void> | null = null;
 
 export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
     serverIdentity: '',
     snapshot: null,
     snapshotReceivedAt: 0,
+    snapshotFromCache: false,
     refreshing: null,
     errorCode: null,
 
@@ -51,7 +57,30 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
         activeController?.abort();
         activeController = null;
         activePromise = null;
-        set({ serverIdentity: '', snapshot: null, snapshotReceivedAt: 0, refreshing: null, errorCode: null });
+        cacheRead = null;
+        set({ serverIdentity: '', snapshot: null, snapshotReceivedAt: 0, snapshotFromCache: false, refreshing: null, errorCode: null });
+    },
+
+    invalidate: () => {
+        accountUsageCache.remove();
+        get().clear();
+    },
+
+    loadCached: (identity) => {
+        if (get().serverIdentity !== identity) {
+            get().clear();
+            set({ serverIdentity: identity });
+        }
+        if (!identity) return Promise.resolve();
+        if (!cacheRead) {
+            const read = accountUsageCache.read(identity).then(snapshot => {
+                if (cacheRead === read && snapshot && !get().snapshot) {
+                    set({ snapshot, snapshotFromCache: true });
+                }
+            });
+            cacheRead = read;
+        }
+        return cacheRead;
     },
 
     refresh: async (
@@ -66,21 +95,9 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
         const forceRefresh = options?.forceRefresh === true;
         const targetScope: AccountUsageScope = options?.scope ?? 'all';
         const nextIdentity = accountUsageIdentity(connection);
-        const current = get();
+        const cached = get().loadCached(nextIdentity);
 
-        if (current.serverIdentity !== nextIdentity) {
-            activeController?.abort();
-            activeController = null;
-            activePromise = null;
-            activeScope = null;
-            set({
-                serverIdentity: nextIdentity,
-                snapshot: null,
-                snapshotReceivedAt: 0,
-                refreshing: null,
-                errorCode: null,
-            });
-        } else if (
+        if (
             !forceRefresh
             && activePromise
             && activeIdentity === nextIdentity
@@ -109,13 +126,30 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
                     scope: targetScope,
                     signal: controller.signal,
                 });
+                const chatFailed = snapshot.chatgpt?.status === 'error';
+                const deepSeekFailed = snapshot.deepseek?.status === 'error';
+                if (!get().snapshot && (!snapshot.chatgpt || !snapshot.deepseek || chatFailed || deepSeekFailed)) {
+                    await cached;
+                }
                 if (generation !== myGeneration || activeIdentity !== nextIdentity) return;
+
+                const previous = get().snapshot;
+                const displaySnapshot = {
+                    ...snapshot,
+                    chatgpt: !snapshot.chatgpt || chatFailed ? previous?.chatgpt ?? snapshot.chatgpt : snapshot.chatgpt,
+                    deepseek: !snapshot.deepseek || deepSeekFailed ? previous?.deepseek ?? snapshot.deepseek : snapshot.deepseek,
+                };
+                const chatgpt = displaySnapshot.chatgpt?.status === 'error' ? null : displaySnapshot.chatgpt;
+                const deepseek = displaySnapshot.deepseek?.status === 'error' ? null : displaySnapshot.deepseek;
+                if (chatgpt || deepseek) {
+                    accountUsageCache.write(nextIdentity, { ...displaySnapshot, chatgpt, deepseek });
+                }
                 set({
-                    serverIdentity: nextIdentity,
-                    snapshot,
+                    snapshot: displaySnapshot,
                     snapshotReceivedAt: nextAccountUsageStamp(),
+                    snapshotFromCache: false,
                     refreshing: null,
-                    errorCode: null,
+                    errorCode: chatFailed || deepSeekFailed ? 'request_failed' : null,
                 });
             } catch (err: unknown) {
                 if (generation !== myGeneration || activeIdentity !== nextIdentity) return;

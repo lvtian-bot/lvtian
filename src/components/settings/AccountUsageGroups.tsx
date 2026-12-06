@@ -15,13 +15,14 @@ interface AccountUsageGroupsProps {
     snapshot: AccountUsageSnapshot | null;
     loading: boolean;
     errorCode: string | null;
-    onRetry: () => void;
+    onRetry?: () => void;
+    pendingRefresh?: boolean;
     connection?: AssistantHttpConnection;
     onCredentialsSaved: () => void;
 }
 
 export function AccountUsageGroups({
-    snapshot, loading, errorCode, onRetry, connection, onCredentialsSaved,
+    snapshot, loading, errorCode, onRetry, pendingRefresh, connection, onCredentialsSaved,
 }: AccountUsageGroupsProps) {
     const { t } = useTranslation();
     const controls = useModelCredentials(connection, onCredentialsSaved);
@@ -40,6 +41,8 @@ export function AccountUsageGroups({
     const credits = chat?.status === 'ok' ? chat.credits : null;
     const balances = deepSeek?.status === 'ok' ? deepSeek.balances : [];
     const needsBalance = deepSeek?.status === 'ok' && !deepSeek.isAvailable;
+    const usageFailed = errorCode || chat?.status === 'error' || deepSeek?.status === 'error';
+    const retry = errorCode === 'unsupported' ? undefined : onRetry;
 
     return (
         <>
@@ -115,11 +118,14 @@ export function AccountUsageGroups({
             {loading && !snapshot ? (
                 <Text style={styles.note} accessibilityLiveRegion="polite">{t('modelCredentials.loadingUsage')}</Text>
             ) : null}
-            {errorCode || chat?.status === 'error' || deepSeek?.status === 'error' ? (
+            {pendingRefresh && snapshot && !usageFailed ? (
+                <Text style={styles.note}>{t('accountUsage.badgePendingRefresh')}</Text>
+            ) : null}
+            {usageFailed ? (
                 <SettingsGroup>
                     <SettingsRow icon="alert-circle-outline" title={t('modelCredentials.usageFailed')}
-                        value={errorCode === 'unsupported' ? undefined : t('common.retry')}
-                        onPress={errorCode === 'unsupported' ? undefined : onRetry} last />
+                        value={retry ? t('common.retry') : undefined}
+                        onPress={retry} last />
                 </SettingsGroup>
             ) : null}
             {controls.result ? (
