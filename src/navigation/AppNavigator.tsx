@@ -12,7 +12,6 @@ import { PermissionInfoScreen } from '../screens/PermissionInfoScreen';
 import { ConnectionSettingsScreen } from '../screens/ConnectionSettingsScreen';
 import { AgentConfigScreen } from '../screens/AgentConfigScreen';
 import { AppSettingsScreen } from '../screens/AppSettingsScreen';
-import { NotificationSettingsScreen } from '../screens/NotificationSettingsScreen';
 import { ConnectorsScreen } from '../screens/ConnectorsScreen';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
@@ -52,7 +51,6 @@ export const AppNavigator = () => {
                     title: t('settings.flashNoteConfig')
                 }}
             />
-            {/* APP设置二级页面（字体大小与Markdown样式） */}
             <Stack.Screen
                 name="AppSettings"
                 component={AppSettingsScreen}
@@ -60,11 +58,6 @@ export const AppNavigator = () => {
                     headerShown: true,
                     title: t('settings.appSettings', 'APP 设置')
                 }}
-            />
-            <Stack.Screen
-                name="NotificationSettings"
-                component={NotificationSettingsScreen}
-                options={{ title: t('chatNotifications.settings') }}
             />
             {/* 关于页面 */}
             <Stack.Screen

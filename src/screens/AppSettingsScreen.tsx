@@ -1,10 +1,7 @@
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
-import { useNavigation } from '@react-navigation/native';
-import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
-import { chatNotificationsAvailable } from '../services/chatNotifications';
-import type { RootStackParamList } from '../types/navigation';
+import { chatNotificationsAvailable, setChatNotificationPermission } from '../services/chatNotifications';
 import { theme } from '../utils/theme';
 import { useSettingsStore, type FontSizePreference } from '../store/useSettingsStore';
 import { markdownThemes, type MarkdownThemeKey } from '../utils/markdownThemes';
@@ -19,10 +16,24 @@ import {
 
 export const AppSettingsScreen = () => {
     const { t } = useTranslation();
-    const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList, 'AppSettings'>>();
-    const { fontSize, setFontSize, markdownTheme, setMarkdownTheme } = useSettingsStore();
+    const {
+        fontSize, setFontSize, markdownTheme, setMarkdownTheme,
+        chatNotificationsEnabled, chatNotificationPreview, setChatNotificationPreview,
+    } = useSettingsStore();
 
     const [openSheet, setOpenSheet] = useState<'font' | 'theme' | null>(null);
+    const [notificationBusy, setNotificationBusy] = useState(false);
+
+    async function changeNotifications(enabled: boolean): Promise<void> {
+        setNotificationBusy(true);
+        try {
+            await setChatNotificationPermission(enabled);
+        } catch {
+            // 无法打开系统权限设置时保留原有开关状态。
+        } finally {
+            setNotificationBusy(false);
+        }
+    }
 
     const themes = Object.keys(markdownThemes) as MarkdownThemeKey[];
     const metrics = getFontSizeMetrics(fontSize);
@@ -45,30 +56,39 @@ export const AppSettingsScreen = () => {
     return (
         <View style={styles.container}>
             <ScrollView contentContainerStyle={styles.content}>
-                <SettingsGroupLabel>{t('settings.readingGroup', '阅读与显示')}</SettingsGroupLabel>
-                <SettingsGroup>
-                    <SettingsRow
-                        icon="format-size"
-                        title={t('settings.fontSize', '字体大小')}
-                        value={t(`settings.fontSizesShort.${fontSize}`)}
-                        onPress={() => setOpenSheet('font')}
-                    />
-                    <SettingsRow
-                        icon="palette"
-                        title={t('settings.markdownStyle', 'Markdown 样式')}
-                        value={t(`settings.themes.${markdownTheme}`)}
-                        onPress={() => setOpenSheet('theme')}
-                        last
-                    />
-                </SettingsGroup>
+                <View style={styles.section}>
+                    <SettingsGroupLabel plain>{t('settings.readingGroup', '阅读与显示')}</SettingsGroupLabel>
+                    <SettingsGroup>
+                        <SettingsRow
+                            icon="format-size"
+                            title={t('settings.fontSize', '字体大小')}
+                            value={t(`settings.fontSizesShort.${fontSize}`)}
+                            onPress={() => setOpenSheet('font')}
+                        />
+                        <SettingsRow
+                            icon="palette"
+                            title={t('settings.markdownStyle', 'Markdown 样式')}
+                            value={t(`settings.themes.${markdownTheme}`)}
+                            onPress={() => setOpenSheet('theme')}
+                            last
+                        />
+                    </SettingsGroup>
+                </View>
 
                 {chatNotificationsAvailable && (
-                    <View style={styles.notificationGroup}>
+                    <View style={styles.section}>
+                        <SettingsGroupLabel plain>{t('chatNotifications.settings')}</SettingsGroupLabel>
                         <SettingsGroup>
                             <SettingsRow
-                                title={t('chatNotifications.settings')}
+                                title={t('chatNotifications.enabled')}
                                 icon="bell-outline"
-                                onPress={() => navigation.navigate('NotificationSettings')}
+                                toggle={{ value: chatNotificationsEnabled, onChange: changeNotifications }}
+                                busy={notificationBusy}
+                            />
+                            <SettingsRow
+                                title={t('chatNotifications.preview')}
+                                icon="message-text-outline"
+                                toggle={{ value: chatNotificationPreview, onChange: setChatNotificationPreview }}
                                 last
                             />
                         </SettingsGroup>
@@ -136,12 +156,8 @@ const styles = StyleSheet.create({
         flex: 1,
         backgroundColor: theme.colors.background,
     },
-    content: {
-        padding: 16,
-    },
-    notificationGroup: {
-        marginTop: theme.spacing.md,
-    },
+    content: { paddingHorizontal: 16, paddingVertical: 20, gap: 20 },
+    section: { gap: 8 },
     choices: {
         paddingHorizontal: 12,
         paddingBottom: 8,
@@ -157,8 +173,6 @@ const styles = StyleSheet.create({
     },
     previewDoc: {
         backgroundColor: theme.colors.surface,
-        borderLeftWidth: 3,
-        borderLeftColor: theme.colors.primary,
         borderRadius: 8,
         paddingHorizontal: 13,
         paddingVertical: 11,

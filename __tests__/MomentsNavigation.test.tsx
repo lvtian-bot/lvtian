@@ -187,20 +187,19 @@ describe('从绿天底栏进入动态', () => {
         expect(usageCalls()).toHaveLength(1);
     });
 
-    it('从「我」打开 App 设置里的通知页，返回时回到 App 设置', async () => {
+    it('从「我」打开 App 设置即可看到通知开关，返回一次退出设置', async () => {
         const row = (title: string) => renderer.root.findAllByType(SettingsRow).find(item => item.props.title === title);
         await mount();
         await tapTab('Me');
-        expect(row('通知')).toBeUndefined();
+        expect(row('消息通知')).toBeUndefined();
         await act(async () => { row('App 设置')!.props.onPress(); });
         expect(navigation.getCurrentRoute()?.name).toBe('AppSettings');
-        await act(async () => { row('通知')!.props.onPress(); });
-        expect(navigation.getCurrentRoute()?.name).toBe('NotificationSettings');
-        expect(row('消息通知')).toBeDefined();
-        expect(row('显示消息预览')).toBeDefined();
+        expect(row('通知')).toBeUndefined();
+        expect(row('消息通知')?.props.toggle).toBeDefined();
+        expect(row('显示消息预览')?.props.toggle).toBeDefined();
         await act(async () => { navigation.goBack(); });
-        expect(navigation.getCurrentRoute()?.name).toBe('AppSettings');
-        expect(row('通知')).toBeDefined();
+        expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
+        expect(row('消息通知')).toBeUndefined();
     });
 
     it('从底栏进入任务，左侧进度在切走取消请求时收起', async () => {
