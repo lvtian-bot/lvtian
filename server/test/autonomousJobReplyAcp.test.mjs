@@ -73,7 +73,7 @@ async function until(read, description, timeout = 9000) {
     assert.fail(description);
 }
 
-for (const scenario of ['registered', 'settled', 'delivered', 'forced-reclaim']) {
+for (const scenario of ['foreground', 'registered', 'settled', 'delivered', 'forced-reclaim']) {
     test(`abrupt ACP restart reconciles ${scenario} native work without reopening the session`, { timeout: 30_000 }, async t => {
         const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-job-recovery-'));
         let current;
@@ -86,8 +86,12 @@ for (const scenario of ['registered', 'settled', 'delivered', 'forced-reclaim'])
         const checkpointFile = path.join(first.dataDir, 'background-recovery.json');
         const firstCheckpoint = await fs.readFile(checkpointFile, 'utf8');
         const exists = file => fs.stat(file).then(() => true, () => false);
-        await first.expectNormalTurn('recovery-test', '启动测试后台作业');
+        await first.expectNormalTurn('recovery-test', scenario === 'foreground' ? 'ACP_FOREGROUND_BASH' : '启动测试后台作业');
         await until(() => exists(pathFor('registered')), 'registration never reached durable DSH history');
+        if (scenario === 'foreground') {
+            await until(() => exists(pathFor('settled')), 'foreground Bash settlement never reached durable DSH history');
+            await until(() => exists(pathFor('turn-1')), 'foreground Bash turn never finished durably');
+        }
         if (scenario === 'settled' || scenario === 'delivered') {
             await fs.writeFile(first.releaseFile, 'finish the job');
             await until(() => exists(pathFor('settled')), 'settlement never reached durable DSH history');
@@ -143,6 +147,7 @@ for (const scenario of ['registered', 'settled', 'delivered', 'forced-reclaim'])
             }, 'recovery did not checkpoint');
             assert.equal(current.engine.engineSessionIndex.size, 0, 'cold inspection must not resume a session');
             const reports = persistedReports(first.dataDir);
+            if (scenario === 'foreground') return assert.deepEqual(reports, []);
             assert.equal(reports.length, 1);
             if (scenario === 'registered') assert.match(reports[0].content, /服务已重启，作业结果未确认/);
             if (scenario === 'settled') assert.match(reports[0].content, /作业已结束，未找到汇报/);

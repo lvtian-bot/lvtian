@@ -4,12 +4,24 @@ import { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
 
 export const inject = ['llm', 'agents', 'jobs', 'sessions'];
 
+const requestsForegroundBash = message => message?.source?.kind === 'user'
+    && message.content.some(block => block.type === 'text' && block.text.includes('ACP_FOREGROUND_BASH'));
+
 export function apply(ctx) {
     class LocalAdapter extends LlmAdapter {
         async resolveModel(provider, model) { return { provider, id: model, name: model }; }
         async *stream(request) {
             const latest = request.messages.findLast(message =>
                 message.source?.kind === 'user' || message.source?.kind === 'tool-jobs');
+            if (requestsForegroundBash(latest) && request.messages.at(-1)?.role !== 'tool') {
+                const call = { type: 'tool-call', id: 'foreground-bash', name: 'bash',
+                    arguments: JSON.stringify({ command: 'printf foreground-output', description: 'print fixture output' }) };
+                yield { type: 'block-start', index: 0, blockType: 'tool-call' };
+                yield { type: 'tool-call-delta', index: 0, id: call.id, name: call.name, argumentsDelta: call.arguments };
+                yield { type: 'block-end', index: 0, block: call };
+                yield { type: 'finish', reason: { kind: 'tool-calls' } };
+                return;
+            }
             if (latest?.source?.kind === 'user' && latest.content.some(block => block.type === 'text' && block.text.includes('ACP_BURST'))) {
                 // The installed ACP adapter emits one notification per committed block,
                 // so distinct block indexes exercise >1,024 actual ACP notifications.
@@ -47,7 +59,7 @@ export function apply(ctx) {
     }
     const waiting = new WeakSet();
     ctx.on('agent/inbox/claimed', ({ agent, message }) => {
-        if (message.source.kind !== 'user' || waiting.has(agent)) return;
+        if (message.source.kind !== 'user' || requestsForegroundBash(message) || waiting.has(agent)) return;
         waiting.add(agent);
         const releaseFile = process.env.LVTIAN_TEST_JOB_RELEASE;
         if (releaseFile) {
