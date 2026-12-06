@@ -168,6 +168,57 @@ describe('综合诊断日志与关键操作失败记录', () => {
         expect(log).not.toMatch(/secret\.example\.com|test-secret-token|private-pagination-cursor/);
     });
 
+    it('连接测试和系统文件共用原生请求，常用读取的成功耗时限频记录', async () => {
+        const mockFetch = jest.mocked(fetch);
+        const reply = (body: unknown, status = 200) => ({
+            status, ok: status >= 200 && status < 300, redirected: false, json: async () => body,
+        } as Awaited<ReturnType<typeof fetch>>);
+        const serverUrl = 'ws://secret.example.com:8443/lvtian/';
+        const token = 'test-credential';
+        useAssistantStore.setState({ serverUrl, serverToken: token });
+        setOperationDiagnosticNetwork('WIFI');
+
+        mockFetch.mockResolvedValueOnce(reply({ version: '1' })).mockResolvedValueOnce(reply({ permissionMode: 'workspace-write' }));
+        await expect(AssistantClient.testConnection(serverUrl, token)).resolves.toMatchObject({
+            success: true, version: '1', permissionMode: 'workspace-write',
+        });
+        expect(mockFetch).toHaveBeenNthCalledWith(1, 'http://secret.example.com:8443/lvtian/health',
+            expect.objectContaining({ headers: {}, redirect: 'error' }));
+        expect(mockFetch).toHaveBeenNthCalledWith(2, 'http://secret.example.com:8443/lvtian/api/info',
+            expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, redirect: 'error' }));
+
+        mockFetch.mockResolvedValueOnce(reply({})).mockResolvedValueOnce(reply({}, 401));
+        await expect(AssistantClient.testConnection(serverUrl, token)).resolves.toMatchObject({ success: false });
+
+        const directory = { path: '/private-dir', files: [] };
+        for (let attempt = 0; attempt < 3; attempt++) {
+            mockFetch.mockResolvedValueOnce(reply(directory));
+            await expect(serverFileService.listDirectory(directory.path)).resolves.toEqual(directory);
+        }
+        expect(mockFetch).toHaveBeenNthCalledWith(5, 'http://secret.example.com:8443/lvtian/api/files/list?path=%2Fprivate-dir',
+            expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, redirect: 'error' }));
+
+        mockFetch.mockResolvedValueOnce(reply({ code: 'CONFLICT', error: 'File changed' }, 409));
+        await expect(serverFileService.saveFileContent('/private-dir/a.md', 'private-body', 7)).rejects
+            .toMatchObject({ code: 'CONFLICT', status: 409 });
+        expect(mockFetch).toHaveBeenNthCalledWith(8, 'http://secret.example.com:8443/lvtian/api/files/content',
+            expect.objectContaining({ method: 'POST', body: JSON.stringify({ path: '/private-dir/a.md', content: 'private-body', expectedMtime: 7 }) }));
+        expect(mockFetch).toHaveBeenCalledTimes(8);
+
+        const log = await readOperationReports();
+        const reports = log.map(line => JSON.parse(line));
+        const reads = reports.filter(row => row.request === 'server_file_list');
+        expect(reads).toHaveLength(2);
+        for (const row of reads) {
+            expect(row).toMatchObject({ outcome: 'success', networkAtStart: 'WIFI', httpStatus: 200, headersElapsedMs: expect.any(Number) });
+        }
+        expect(reports).toEqual(expect.arrayContaining([
+            expect.objectContaining({ request: 'connection_info', outcome: 'unauthorized', httpStatus: 401 }),
+            expect.objectContaining({ request: 'server_file_save', outcome: 'http_error', httpStatus: 409 }),
+        ]));
+        expect(log.join('')).not.toMatch(/secret[.]example[.]com|private-dir|private-body|test-credential|File changed/);
+    });
+
     it('formatDiagnosticFileName 生成本地时间可读文件名', () => {
         const sample = new Date(2026, 10, 22, 17, 5, 9);
         expect(formatDiagnosticFileName(sample)).toBe('lvtian-diagnostics-20261122-170509.txt');

@@ -4,7 +4,8 @@ import i18n from '../i18n';
 import { useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
 import { fsService } from './FileSystemService';
 import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails } from './connectionDiagnostics';
-import { recordOperation, setOperationDiagnosticNetwork, type OperationReasons } from './operationDiagnostics';
+import { recordOperation, setOperationDiagnosticNetwork, startHttpReadDiagnostic, type OperationReasons } from './operationDiagnostics';
+import { AssistantHttpError, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
 import { trackSocketReceive } from './nativeSocketDiagnostics';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
@@ -89,8 +90,7 @@ export class AssistantClient {
      * 将 ws:// / wss:// 协议头标准化转换为 fetch 支持的 http:// / https://
      */
     public static toHttpUrl(rawUrl: string): string {
-        const cleanUrl = rawUrl.trim().replace(/\/+$/, '');
-        return cleanUrl.replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://');
+        return toAssistantHttpUrl(rawUrl);
     }
 
     public static getInstance(): AssistantClient {
@@ -319,66 +319,57 @@ export class AssistantClient {
         serverUrl: string,
         token: string
     ): Promise<{ success: boolean; message: string; version?: string; permissionMode?: 'workspace-write' | 'danger-full-access' }> {
-        const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
-        // 自动将 ws/wss 协议头转换为 fetch 支持的 http/https 协议头
-        const httpUrl = cleanUrl.replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://');
-        if (!httpUrl) {
+        if (!serverUrl.trim().replace(/\/+$/, '')) {
             return { success: false, message: i18n.t('assistant.urlRequired', '服务地址不能为空') };
         }
         if (!token || !token.trim()) {
             return { success: false, message: i18n.t('assistant.tokenRequired', '访问令牌（Token）不能为空') };
         }
 
+        let checkingToken = false;
         try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 6000);
-
-            // 1. 测试健康检查
-            const healthRes = await fetch(`${httpUrl}/health`, {
-                signal: controller.signal,
-            });
-            clearTimeout(timeoutId);
-
-            if (!healthRes.ok) {
-                return { success: false, message: `${i18n.t('assistant.serverError', '服务响应异常')} (${healthRes.status})` };
-            }
-
-            const healthData = (await healthRes.json()) as { version?: string };
-
-            // 2. 测试 Token 鉴权（服务端必备安全校验）
-            const authController = new AbortController();
-            const authTimeout = setTimeout(() => authController.abort(), 6000);
-            const infoRes = await fetch(`${httpUrl}/api/info`, {
-                headers: {
-                    Authorization: `Bearer ${token.trim()}`,
+            const version = await requestAssistantHttp({ serverUrl, serverToken: null }, {
+                path: '/health', timeoutMs: 6000, allowHttp: true,
+                diagnostic: startHttpReadDiagnostic('connection_health', true),
+                async read({ status, ok }, readJson) {
+                    if (!ok) throw new AssistantHttpError('http_error', status);
+                    const data = await readJson();
+                    return (data as { version?: string }).version;
                 },
-                signal: authController.signal,
             });
-            clearTimeout(authTimeout);
 
-            if (infoRes.status === 401) {
-                return { success: false, message: i18n.t('assistant.tokenIncorrect', '连接成功，但访问令牌（Token）不正确') };
+            checkingToken = true;
+            const permissionMode = await requestAssistantHttp({ serverUrl, serverToken: token }, {
+                path: '/api/info', timeoutMs: 6000, allowHttp: true,
+                diagnostic: startHttpReadDiagnostic('connection_info', true),
+                async read({ status, ok }, readJson) {
+                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                    if (!ok) throw new AssistantHttpError('http_error', status);
+                    try {
+                        const data = await readJson() as { permissionMode?: 'workspace-write' | 'danger-full-access' };
+                        return data.permissionMode;
+                    } catch (error: unknown) {
+                        if (!(error instanceof AssistantHttpError) || error.code !== 'invalid_response') throw error;
+                        // Older servers can verify the token without returning model settings.
+                        return undefined;
+                    }
+                },
+            });
+            return { success: true, message: i18n.t('assistant.testSuccess', '连接成功'), version, permissionMode };
+        } catch (error: unknown) {
+            if (error instanceof AssistantHttpError) {
+                if (error.code === 'timeout') {
+                    return { success: false, message: i18n.t('assistant.connectionTimeout', '连接超时，请检查服务是否启动或网络可达性') };
+                }
+                if (checkingToken && error.code === 'unauthorized') {
+                    return { success: false, message: i18n.t('assistant.tokenIncorrect', '连接成功，但访问令牌（Token）不正确') };
+                }
+                if (error.code === 'http_error') {
+                    const message = checkingToken ? i18n.t('assistant.authFailed', '鉴权验证失败') : i18n.t('assistant.serverError', '服务响应异常');
+                    return { success: false, message: `${message} (${error.status})` };
+                }
             }
-            if (!infoRes.ok) {
-                return { success: false, message: `${i18n.t('assistant.authFailed', '鉴权验证失败')} (${infoRes.status})` };
-            }
-
-            const infoData = (await infoRes.json().catch(() => ({}))) as {
-                permissionMode?: 'workspace-write' | 'danger-full-access';
-            };
-
-            return {
-                success: true,
-                message: i18n.t('assistant.testSuccess', '连接成功'),
-                version: healthData.version,
-                permissionMode: infoData.permissionMode,
-            };
-        } catch (err: unknown) {
-            const msg = err instanceof Error ? err.message : String(err);
-            if (msg.includes('aborted') || msg.includes('timeout')) {
-                return { success: false, message: i18n.t('assistant.connectionTimeout', '连接超时，请检查服务是否启动或网络可达性') };
-            }
-            return { success: false, message: `${i18n.t('assistant.connectionFailed', '网络连接失败')}: ${msg}` };
+            return { success: false, message: `${i18n.t('assistant.connectionFailed', '网络连接失败')}: ${error instanceof Error ? error.message : String(error)}` };
         }
     }
 

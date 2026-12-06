@@ -4,7 +4,8 @@ import {
     ServerDirectoryListing,
 } from '../types/assistantProtocol';
 import { downloadToFile, DownloadTimeoutError } from './NativeDownloadService';
-import { recordOperation } from './operationDiagnostics';
+import { AssistantHttpError, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
+import { recordOperation, startHttpReadDiagnostic } from './operationDiagnostics';
 
 interface FileEndpoint {
     baseUrl: string;
@@ -54,11 +55,7 @@ export class ServerFileService {
             throw new Error('未配置助理服务地址');
         }
 
-        const httpUrl = cleanUrl
-            .replace(/^ws:\/\//i, 'http://')
-            .replace(/^wss:\/\//i, 'https://');
-
-        return { baseUrl: httpUrl, token: token.trim() };
+        return { baseUrl: toAssistantHttpUrl(cleanUrl), token: token.trim() };
     }
 
     /**
@@ -66,79 +63,48 @@ export class ServerFileService {
      */
     private async request<T>(
         path: string,
+        operation: 'server_file_info' | 'server_file_list' | 'server_file_content' | 'server_file_save' | 'server_file_copy',
         options: {
-            method?: string;
-            body?: unknown;
-            timeoutMs?: number;
+            body?: object;
             endpoint?: FileEndpoint;
         } = {}
     ): Promise<T> {
         const { baseUrl, token } = options.endpoint ?? await this.getHttpEndpoint();
-        const url = `${baseUrl}${path}`;
-        const method = options.method || 'GET';
-        const timeoutMs = options.timeoutMs || 10000;
-
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
-
-        const headers: Record<string, string> = {
-            Authorization: `Bearer ${token}`,
-        };
-
-        let requestBody: string | undefined;
-        if (options.body !== undefined) {
-            headers['Content-Type'] = 'application/json';
-            requestBody = JSON.stringify(options.body);
-        }
-
+        const diagnostic = startHttpReadDiagnostic(operation, operation === 'server_file_info' || operation === 'server_file_list');
         try {
-            const response = await fetch(url, {
-                method,
-                headers,
-                body: requestBody,
-                signal: controller.signal,
+            return await requestAssistantHttp({ serverUrl: baseUrl, serverToken: token }, {
+                path, diagnostic, allowHttp: true,
+                method: options.body ? 'POST' : 'GET',
+                payload: options.body,
+                timeoutMs: options.body ? 15_000 : 10_000,
+                async read({ ok, status }, readJson) {
+                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                    if (ok) return await readJson() as T;
+
+                    let message = `服务响应失败 (${status})`;
+                    let code: string | undefined;
+                    try {
+                        const data = await readJson() as { error?: string; code?: string } | null;
+                        if (data?.error) message = data.error;
+                        if (data?.code) code = data.code;
+                    } catch (error: unknown) {
+                        if (!(error instanceof AssistantHttpError) || error.code !== 'invalid_response') throw error;
+                    }
+                    diagnostic.fail('http_error');
+                    throw new ServerFileError(message, code, status);
+                },
             });
-
-            if (response.status === 401) {
-                recordOperation('server_file', 'unauthorized', { httpStatus: 401 });
-                throw new ServerFileError('访问令牌无效或已过期，请重新配置', 'UNAUTHORIZED', 401);
-            }
-
-            if (!response.ok) {
-                recordOperation('server_file', 'http_error', { httpStatus: response.status });
-                let errorMsg = `服务响应失败 (${response.status})`;
-                let errorCode: string | undefined;
-                try {
-                    const errData = (await response.json()) as { error?: string; code?: string };
-                    if (errData.error) {
-                        errorMsg = errData.error;
-                    }
-                    if (errData.code) {
-                        errorCode = errData.code;
-                    }
-                } catch {
-                    // ignore json parse error
+        } catch (error: unknown) {
+            if (error instanceof AssistantHttpError) {
+                if (error.code === 'unauthorized') {
+                    throw new ServerFileError('访问令牌无效或已过期，请重新配置', 'UNAUTHORIZED', 401);
                 }
-                throw new ServerFileError(errorMsg, errorCode, response.status);
+                if (error.code === 'timeout') {
+                    throw new ServerFileError('请求超时，请检查服务端连接', 'TIMEOUT', 408);
+                }
+                throw Object.assign(new Error(error.message), { code: 'network' });
             }
-
-            return (await response.json()) as T;
-        } catch (err: unknown) {
-            const errObj = err as Error;
-            if (errObj.name === 'AbortError') {
-                recordOperation('server_file', 'timeout', { httpStatus: 408 });
-                throw new ServerFileError('请求超时，请检查服务端连接', 'TIMEOUT', 408);
-            }
-            // 传输层立即失败（连接拒绝、服务器离线等）：包装为结构化错误码，供前端按语言映射
-            if (!(err instanceof ServerFileError)) {
-                recordOperation('server_file', 'network');
-                const wrapped = new Error(errObj.message || 'Network request failed') as Error & { code?: string };
-                wrapped.code = 'network';
-                throw wrapped;
-            }
-            throw errObj;
-        } finally {
-            clearTimeout(timeoutId);
+            throw error;
         }
     }
 
@@ -146,7 +112,7 @@ export class ServerFileService {
      * 获取服务端环境信息（主目录、工作区等）
      */
     public async getSystemInfo(): Promise<FileSystemInfo> {
-        return this.request<FileSystemInfo>('/api/files/info');
+        return this.request<FileSystemInfo>('/api/files/info', 'server_file_info');
     }
 
     /**
@@ -154,7 +120,7 @@ export class ServerFileService {
      */
     public async listDirectory(targetPath?: string): Promise<ServerDirectoryListing> {
         const query = targetPath ? `?path=${encodeURIComponent(targetPath)}` : '';
-        return this.request<ServerDirectoryListing>(`/api/files/list${query}`);
+        return this.request<ServerDirectoryListing>(`/api/files/list${query}`, 'server_file_list');
     }
 
     /**
@@ -162,7 +128,7 @@ export class ServerFileService {
      */
     public async readFileContent(targetPath: string, endpoint?: FileEndpoint): Promise<{ content: string; mtime: number; size: number }> {
         const query = `?path=${encodeURIComponent(targetPath)}`;
-        return this.request<{ content: string; mtime: number; size: number }>(`/api/files/content${query}`, { endpoint });
+        return this.request<{ content: string; mtime: number; size: number }>(`/api/files/content${query}`, 'server_file_content', { endpoint });
     }
 
     /**
@@ -174,11 +140,9 @@ export class ServerFileService {
         expectedMtime?: number,
         endpoint?: FileEndpoint
     ): Promise<{ success: boolean; mtime: number; size: number }> {
-        return this.request<{ success: boolean; mtime: number; size: number }>('/api/files/content', {
-            method: 'POST',
+        return this.request<{ success: boolean; mtime: number; size: number }>('/api/files/content', 'server_file_save', {
             body: { path: targetPath, content, expectedMtime },
             endpoint,
-            timeoutMs: 15000,
         });
     }
 
@@ -192,7 +156,7 @@ export class ServerFileService {
     }
 
     public async saveContentCopy(path: string, content: string): Promise<void> {
-        await this.request('/api/files/copy', { method: 'POST', body: { path, content }, timeoutMs: 15000 });
+        await this.request('/api/files/copy', 'server_file_copy', { body: { path, content } });
     }
 
     /**
