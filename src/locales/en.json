@@ -369,6 +369,7 @@
     }
   },
   "settings": {
+    "verifyConnection": "Verify",
     "confirmEdit": "OK",
     "save": "Save",
     "saveAndValidate": "Validate and Save",
