@@ -452,19 +452,20 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     const [selecting, setSelecting] = useState<string>();
     const viewportRef = useRef<ComponentRef<typeof View>>(null);
     const menuRequest = useRef(0);
+    const nextMenuRequest = useCallback(() => ++menuRequest.current, []);
     const [hintAtTop, setHintAtTop] = useState(false);
     const closeSelection = useCallback(() => {
-        menuRequest.current++;
+        nextMenuRequest();
         setMenu(undefined);
         setSelecting(undefined);
-    }, []);
+    }, [nextMenuRequest]);
     const listenToChatNavigation = navigation.addListener;
     useEffect(() => {
         const unsubscribe = listenToChatNavigation?.('blur', closeSelection);
-        return () => { unsubscribe?.(); menuRequest.current++; };
-    }, [listenToChatNavigation, closeSelection]);
+        return () => { unsubscribe?.(); nextMenuRequest(); };
+    }, [listenToChatNavigation, closeSelection, nextMenuRequest]);
     const openMessageMenu = useCallback((id: string, pageX: number, pageY: number, rowKey = id) => {
-        const request = ++menuRequest.current;
+        const request = nextMenuRequest();
         setSelecting(undefined);
         const viewport = viewportRef.current;
         if (!viewport) { setMenu({ id, rowKey, x: pageX, y: pageY }); return; }
@@ -474,7 +475,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
             setHintAtTop(y > height / 2);
             setMenu({ id, rowKey, x: pageX - left, y });
         });
-    }, []);
+    }, [nextMenuRequest]);
     const pendingById = useMemo(() => new Map(pendingSendQueue.map(item => [item.messageId, item])), [pendingSendQueue]);
     useEffect(() => {
         if (!menu && !selecting) return;
