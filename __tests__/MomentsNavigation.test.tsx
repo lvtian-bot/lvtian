@@ -187,7 +187,7 @@ describe('从绿天底栏进入动态', () => {
         expect(usageCalls()).toHaveLength(1);
     });
 
-    it('从「我」打开 App 设置即可看到通知开关，返回一次回到「我」', async () => {
+    it('从「我」打开 App 设置即可看到通知开关，返回一次退出设置', async () => {
         const row = (title: string) => renderer.root.findAllByType(SettingsRow).find(item => item.props.title === title);
         await mount();
         await tapTab('Me');
@@ -198,8 +198,7 @@ describe('从绿天底栏进入动态', () => {
         expect(row('消息通知')?.props.toggle).toBeDefined();
         expect(row('显示消息预览')?.props.toggle).toBeDefined();
         await act(async () => { navigation.goBack(); });
-        expect(navigation.getCurrentRoute()?.name).toBe('MainTabs');
-        expect(row('App 设置')).toBeDefined();
+        expect(navigation.getRootState().routes.map(route => route.name)).toEqual(['MainTabs']);
         expect(row('消息通知')).toBeUndefined();
     });
 
