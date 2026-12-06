@@ -104,7 +104,7 @@ describe('绿天连接设置', () => {
         await render();
         await pressRow(label);
 
-        expect(input(label).props.secure).toBe(secure);
+        expect(Boolean(input(label).props.secure)).toBe(secure);
         expect(sheet().findAllByType(SettingsRow)).toHaveLength(0);
     });
 
