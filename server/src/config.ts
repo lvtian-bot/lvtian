@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { createInstance } from 'i18next';
 
 export interface ServerConfig {
     host: string;
@@ -12,6 +13,51 @@ export interface ServerConfig {
     assistantName: string;
     dshProfileDir?: string;
     nativeTasksEnabled?: boolean;
+}
+
+export type CliLanguage = 'zh' | 'en';
+
+const cliResources = {
+    en: {
+        translation: {
+            tokenLine: 'Token:          {{token}}',
+            localAddressLine: 'Local URL:      {{url}}',
+            publicAccessLine: 'Public access:  Forward via an HTTPS reverse proxy (e.g. Caddy) to the local port, then enter https://<your-domain> and the token above in the mobile app',
+            quickConnectLine: 'Quick connect:  {{url}}',
+            configFileLine: 'Config file:    ~/.config/lvtian/config.json',
+            listenLoopbackOnly: '   - Loopback:   {{url}} (local only; use an HTTPS reverse proxy for public access)',
+            listenLoopback: '   - Loopback:   {{url}}',
+            listenNetwork: '   - Network:    {{url}}',
+            listenBind: '   - Bound URL:  {{url}}',
+        },
+    },
+    zh: {
+        translation: {
+            tokenLine: 'Token:      {{token}}',
+            localAddressLine: '本地地址:   {{url}}',
+            publicAccessLine: '公网接入:   请经 HTTPS 反向代理（如 Caddy）转发至本地端口，并在手机端填写 https://<你的域名> 与上方 Token',
+            quickConnectLine: '快捷连接:   {{url}}',
+            configFileLine: '配置文件:   ~/.config/lvtian/config.json',
+            listenLoopbackOnly: '   - 本地回环:  {{url}} (仅本机访问，公网请通过 HTTPS 反向代理转发)',
+            listenLoopback: '   - 本地回环:  {{url}}',
+            listenNetwork: '   - 网络访问:  {{url}}',
+            listenBind: '   - 绑定地址:  {{url}}',
+        },
+    },
+};
+
+const cliI18n = createInstance();
+await cliI18n.init({
+    resources: cliResources,
+    fallbackLng: 'en',
+    initAsync: false,
+    interpolation: { escapeValue: false },
+});
+
+export function resolveCliLanguage(
+    locale: string = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || 'en',
+): CliLanguage {
+    return /^zh(?:$|[-_.@])/i.test(locale) ? 'zh' : 'en';
 }
 
 export function resolveUserPath(p: string): string {
@@ -32,37 +78,41 @@ export function formatHostForUrl(host: string): string {
 export function formatShowTokenLines(
     config: Pick<ServerConfig, 'host' | 'port' | 'token'>,
     localIps: readonly string[],
+    language: CliLanguage = resolveCliLanguage(),
 ): string[] {
-    const lines = [`Token:      ${config.token}`];
+    const t = cliI18n.getFixedT(language);
+    const lines = [t('tokenLine', { token: config.token })];
     if (isLoopbackHost(config.host)) {
-        lines.push(`本地地址:   http://${formatHostForUrl(config.host)}:${config.port}`);
-        lines.push('公网接入:   请经 HTTPS 反向代理（如 Caddy）转发至本地端口，并在手机端填写 https://<你的域名> 与上方 Token');
+        lines.push(t('localAddressLine', { url: `http://${formatHostForUrl(config.host)}:${config.port}` }));
+        lines.push(t('publicAccessLine'));
     } else if (config.host === '0.0.0.0' || config.host === '::') {
         const primaryIp = localIps[0] || '127.0.0.1';
-        lines.push(`快捷连接:   http://${primaryIp}:${config.port}?token=${config.token}`);
+        lines.push(t('quickConnectLine', { url: `http://${formatHostForUrl(primaryIp)}:${config.port}?token=${config.token}` }));
     } else {
-        lines.push(`快捷连接:   http://${formatHostForUrl(config.host)}:${config.port}?token=${config.token}`);
+        lines.push(t('quickConnectLine', { url: `http://${formatHostForUrl(config.host)}:${config.port}?token=${config.token}` }));
     }
-    lines.push('配置文件:   ~/.config/lvtian/config.json');
+    lines.push(t('configFileLine'));
     return lines;
 }
 
 export function formatListenLines(
     config: Pick<ServerConfig, 'host' | 'port'>,
     localIps: readonly string[],
+    language: CliLanguage = resolveCliLanguage(),
 ): string[] {
+    const t = cliI18n.getFixedT(language);
     if (config.host === '0.0.0.0' || config.host === '::') {
         return [
-            `   - 本地回环:  http://127.0.0.1:${config.port}`,
-            ...localIps.map((ip) => `   - 网络访问:  http://${ip}:${config.port}`),
+            t('listenLoopback', { url: `http://127.0.0.1:${config.port}` }),
+            ...localIps.map((ip) => t('listenNetwork', { url: `http://${formatHostForUrl(ip)}:${config.port}` })),
         ];
     }
     if (isLoopbackHost(config.host)) {
         return [
-            `   - 本地回环:  http://${formatHostForUrl(config.host)}:${config.port} (仅本机访问，公网请通过 HTTPS 反向代理转发)`,
+            t('listenLoopbackOnly', { url: `http://${formatHostForUrl(config.host)}:${config.port}` }),
         ];
     }
-    return [`   - 绑定地址:  http://${formatHostForUrl(config.host)}:${config.port}`];
+    return [t('listenBind', { url: `http://${formatHostForUrl(config.host)}:${config.port}` })];
 }
 
 export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): ServerConfig {

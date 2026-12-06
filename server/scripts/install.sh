@@ -462,7 +462,7 @@ install_cli_wrapper() {
     local cli_tmp="${BIN_DIR}/.lvtian-server.$$.tmp"
     "${SERVICE_NODE}" -e '
 const fs = require("node:fs");
-const [dest, deployRoot, configDir, binDir, systemdUserDir, unit, defaultNode] = process.argv.slice(1);
+const [dest, deployRoot, configDir, binDir, systemdUserDir, unit, defaultNode, releaseRepo] = process.argv.slice(1);
 const q = value => `\x27${String(value).replace(/\x27/g, "\x27\\\x27\x27")}\x27`;
 const content = `#!/usr/bin/env bash
 set -euo pipefail
@@ -473,6 +473,7 @@ BIN_DIR=${q(binDir)}
 SYSTEMD_USER_DIR=${q(systemdUserDir)}
 UNIT=${q(unit)}
 DEFAULT_NODE=${q(defaultNode)}
+RELEASE_REPO=${q(releaseRepo)}
 CURRENT_LINK="\${DEPLOY_ROOT}/current"
 
 resolve_node() {
@@ -501,6 +502,7 @@ case "\${cmd}" in
             LVTIAN_DEPLOY_ROOT="\${DEPLOY_ROOT}" \\
             LVTIAN_BIN_DIR="\${BIN_DIR}" \\
             LVTIAN_SYSTEMD_USER_DIR="\${SYSTEMD_USER_DIR}" \\
+            LVTIAN_RELEASE_REPO="\${LVTIAN_RELEASE_REPO:-\${RELEASE_REPO}}" \\
             "\${CURRENT_LINK}/scripts/install.sh" "$@"
         ;;
     status)
@@ -530,7 +532,7 @@ case "\${cmd}" in
 用法: lvtian-server <子命令> [参数]
 
 子命令:
-  upgrade [选项]   升级服务端（支持透传 --version / --tarball / --force 等）
+  upgrade [选项]   升级服务端（支持透传 --version / --repo / --tarball / --force 等）
   status           查看服务运行状态与当前安装版本
   token            查看访问令牌与配置信息
   logs [参数]      查看服务日志（默认最近 50 行，可接 -f 实时追踪）
@@ -546,7 +548,7 @@ esac
 `;
 fs.writeFileSync(dest, content, { encoding: "utf8", mode: 0o755 });
 fs.chmodSync(dest, 0o755);
-' "${cli_tmp}" "${DEPLOY_ROOT}" "${CONFIG_DIR}" "${BIN_DIR}" "${SYSTEMD_USER_DIR}" "${UNIT}" "${SERVICE_NODE}"
+' "${cli_tmp}" "${DEPLOY_ROOT}" "${CONFIG_DIR}" "${BIN_DIR}" "${SYSTEMD_USER_DIR}" "${UNIT}" "${SERVICE_NODE}" "${REPO}"
     mv -f "${cli_tmp}" "${BIN_DIR}/lvtian-server"
 }
 

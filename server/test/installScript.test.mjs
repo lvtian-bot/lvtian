@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import {
@@ -403,6 +403,66 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
             }),
             err => err.code === 1 && err.stderr.includes('不支持通过 LVTIAN_CONFIG_DIR 自定义配置目录'),
         );
+
+        // 8. 持有同一 .install.lock 时并发安装应被互斥锁拒绝
+        const lockFile = path.join(deployRoot, '.install.lock');
+        const lockHolder = spawn('flock', ['-x', lockFile, 'bash', '-c', 'echo LOCKED; exec sleep 15'], {
+            detached: true,
+            stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        try {
+            await new Promise((resolve, reject) => {
+                let timer;
+                let onData;
+                let onError;
+                let onClose;
+                const cleanupListeners = () => {
+                    clearTimeout(timer);
+                    lockHolder.stdout.off('data', onData);
+                    lockHolder.off('error', onError);
+                    lockHolder.off('close', onClose);
+                };
+                onData = (chunk) => {
+                    if (chunk.toString('utf8').includes('LOCKED')) {
+                        cleanupListeners();
+                        resolve();
+                    }
+                };
+                onError = (err) => {
+                    cleanupListeners();
+                    reject(err);
+                };
+                onClose = (code) => {
+                    cleanupListeners();
+                    reject(new Error(`flock 锁测试子进程提前退出: ${code}`));
+                };
+                timer = setTimeout(() => {
+                    cleanupListeners();
+                    reject(new Error('等待 flock 持锁超时'));
+                }, 5000);
+                lockHolder.stdout.on('data', onData);
+                lockHolder.on('error', onError);
+                lockHolder.on('close', onClose);
+            });
+            await assert.rejects(
+                exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], { env, timeout: 15_000 }),
+                err => err.code === 1 && err.stderr.includes('另一个绿天安装或升级进程正在运行'),
+            );
+        } finally {
+            if (lockHolder.pid) {
+                try {
+                    process.kill(-lockHolder.pid, 'SIGKILL');
+                } catch {}
+            }
+            await new Promise((resolve) => {
+                if (lockHolder.exitCode !== null || lockHolder.signalCode !== null) {
+                    resolve();
+                    return;
+                }
+                lockHolder.once('close', resolve);
+                setTimeout(resolve, 1000).unref();
+            });
+        }
     } finally {
         const stateFile = path.join(stateDir, 'state.json');
         if (fs.existsSync(stateFile)) {
@@ -510,12 +570,13 @@ test('使用自定义 LVTIAN_DEPLOY_ROOT 与 LVTIAN_BIN_DIR 安装后，无环�
     delete baseEnv.LVTIAN_DEPLOY_ROOT;
     delete baseEnv.LVTIAN_BIN_DIR;
     delete baseEnv.LVTIAN_SYSTEMD_USER_DIR;
+    delete baseEnv.LVTIAN_RELEASE_REPO;
 
     try {
         const v1 = await createReleaseTarball(root, { version: '0.4.1', sha: '6'.repeat(40) });
         const v2 = await createReleaseTarball(root, { version: '0.4.2', sha: '7'.repeat(40) });
 
-        await exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], {
+        await exec('bash', [INSTALL_SCRIPT, '--repo', 'example/lvtian-fork', '--tarball', v1.tarPath], {
             env: {
                 ...baseEnv,
                 LVTIAN_DEPLOY_ROOT: customDeployRoot,
@@ -525,11 +586,22 @@ test('使用自定义 LVTIAN_DEPLOY_ROOT 与 LVTIAN_BIN_DIR 安装后，无环�
         });
 
         const cliPath = path.join(customBinDir, 'lvtian-server');
-        // 不再传入 LVTIAN_DEPLOY_ROOT / LVTIAN_BIN_DIR，验证包装命令自动沿用安装时记录的路径
+        assert.match(await readFile(cliPath, 'utf8'), /RELEASE_REPO='example\/lvtian-fork'/);
+        // 不再传入 LVTIAN_DEPLOY_ROOT / LVTIAN_BIN_DIR / LVTIAN_RELEASE_REPO，验证包装命令自动沿用安装时记录的路径与仓库
         const upgradeRes = await exec(cliPath, ['upgrade', '--tarball', v2.tarPath], { env: baseEnv, timeout: 30_000 });
         assert.match(upgradeRes.stdout, /已升级至 v0\.4\.2/);
+        assert.match(await readFile(cliPath, 'utf8'), /RELEASE_REPO='example\/lvtian-fork'/);
         assert.equal((await readlink(path.join(customDeployRoot, 'current'))).includes('v0.4.2-'), true);
         assert.equal(fs.existsSync(path.join(homeDir, '.local', 'opt', 'lvtian-server', 'current')), false);
+
+        // 显式传入 --repo 应覆盖默认值并同步更新包装命令记录
+        const overrideRepoRes = await exec(
+            cliPath,
+            ['upgrade', '--tarball', v2.tarPath, '--repo', 'example/lvtian-other'],
+            { env: baseEnv, timeout: 30_000 },
+        );
+        assert.match(overrideRepoRes.stdout, /无需重复升级/);
+        assert.match(await readFile(cliPath, 'utf8'), /RELEASE_REPO='example\/lvtian-other'/);
 
         const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
         assert.equal(health.version, '0.4.2');
