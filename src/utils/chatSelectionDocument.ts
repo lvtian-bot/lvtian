@@ -20,7 +20,7 @@ export function chatSelectionDocument(body: BubbleBody, metrics: FontSizeMetrics
 <style>
 *{box-sizing:border-box}html,body{margin:0;height:100%}body{display:flex;flex-direction:column;background:${body.user ? '#D9EAFD' : colors.background};color:${colors.text};font-family:system-ui,sans-serif}
 main{position:relative;min-height:0;flex:1;overflow:auto;overscroll-behavior:contain}article{padding:12px 16px 18px;overflow-wrap:anywhere;font-size:${metrics.chatBody * fontScale}px;line-height:${metrics.chatLineHeight * fontScale}px}
-.literal,pre{white-space:pre-wrap}p,ul,ol{margin:0 0 8px}ul,ol{padding-left:1.6em}
+.literal,pre{white-space:pre-wrap}p,ul,ol{margin:0 0 8px}ul,ol{padding-left:1.6em}li>span:first-child+p{display:inline}
 h1,h2,h3,h4,h5,h6{line-height:1.3;margin:12px 0 8px}h1{font-size:${metrics.chatHeading1 * fontScale}px}h2{font-size:${metrics.chatHeading2 * fontScale}px}h3{font-size:${metrics.chatHeading3 * fontScale}px}
 article>:first-child{margin-top:0}article>:last-child{margin-bottom:0}pre{padding:10px;border-radius:8px;background:#8080800d}code{background:#1f293314;font:0.9em monospace}pre code{background:transparent}
 blockquote{margin:8px 0;padding-left:12px;border-left:4px solid ${colors.border}}table{width:100%;border-collapse:collapse}td,th{padding:5px;border:1px solid ${colors.border}}
@@ -117,9 +117,13 @@ handles.forEach((handle, index) => {
     handle.onlostpointercapture = () => { drag = null; cancelAnimationFrame(frame); };
 });
 function actionButton(button, run) {
-    button.onpointerdown = e => e.preventDefault();
+    let pressed;
+    button.onpointerdown = e => { e.preventDefault(); pressed = e.pointerId; };
+    button.onpointercancel = () => { pressed = undefined; };
     button.onpointerup = e => {
-        if (e.button === 0 && document.elementFromPoint(e.clientX, e.clientY) === button) run();
+        const activation = pressed === e.pointerId && e.button === 0;
+        pressed = undefined;
+        if (activation && document.elementFromPoint(e.clientX, e.clientY) === button) run();
     };
     // Keyboard and assistive technology can activate buttons without a pointer.
     button.onclick = e => { if (e.detail === 0) run(); };

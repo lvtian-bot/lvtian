@@ -55,7 +55,7 @@ export function ChatBubbleSelection({ anchor, metrics, copy, close }: {
     };
     return <View style={StyleSheet.absoluteFill} accessibilityViewIsModal
         onLayout={({ nativeEvent: { layout } }) => setBounds({ width: layout.width, height: layout.height })}>
-        <Pressable style={styles.backdrop} accessible={false} onPress={close} />
+        <Pressable style={[StyleSheet.absoluteFill, styles.backdrop]} accessible={false} onPress={close} />
         {width > 0 && height > 0 && <View style={[styles.page, { top, left, width, height }]}>
             <SelectionPage html={html} title={t('chat.selectText')} receive={receive} />
         </View>}
@@ -63,7 +63,7 @@ export function ChatBubbleSelection({ anchor, metrics, copy, close }: {
 }
 
 const styles = StyleSheet.create({
-    backdrop: { ...StyleSheet.absoluteFillObject, backgroundColor: 'rgba(0,0,0,.12)' },
+    backdrop: { backgroundColor: 'rgba(0,0,0,.12)' },
     page: { position: 'absolute', overflow: 'hidden', borderRadius: 16,
         backgroundColor: theme.colors.surface, borderColor: theme.colors.primary, borderWidth: 1 },
 });
