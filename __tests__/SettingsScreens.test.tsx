@@ -3,12 +3,15 @@ import ReactTestRenderer from 'react-test-renderer';
 import { Alert, Text, TouchableOpacity } from 'react-native';
 import i18n from '../src/i18n';
 import * as diagnosticLog from '../src/services/diagnosticLog';
-import { SettingsRow, SettingsToast } from '../src/components/settings';
+import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
+import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
 import { AboutScreen } from '../src/screens/AboutScreen';
 import { MeScreen } from '../src/screens/MeScreen';
 import { AppSettingsScreen } from '../src/screens/AppSettingsScreen';
+import { FlashNoteConfigScreen } from '../src/screens/FlashNoteConfigScreen';
 import { NotificationSettingsScreen } from '../src/screens/NotificationSettingsScreen';
 import { setChatNotificationPermission } from '../src/services/chatNotifications';
+import { flashNoteService } from '../src/services/FlashNoteService';
 import { useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -38,7 +41,7 @@ jest.mock('../src/services/chatNotifications', () => ({
     setChatNotificationPermission: jest.fn(),
 }));
 
-describe('MeScreen 与 AppSettingsScreen', () => {
+describe('设置页面', () => {
     let currentRenderer: ReactTestRenderer.ReactTestRenderer | undefined;
 
     beforeEach(async () => {
@@ -72,6 +75,73 @@ describe('MeScreen 与 AppSettingsScreen', () => {
             });
             currentRenderer = undefined;
         }
+    });
+
+    it('闪念设置将三个存储项放在同一组，格式单独成组', async () => {
+        await ReactTestRenderer.act(async () => {
+            useSettingsStore.getState().setFlashNoteConfig({
+                path: 'notes',
+                filename: 'flash_notes.md',
+                historyFolderPath: 'archive',
+                suffix: '',
+            });
+            useSettingsStore.getState().setWebDavConfig({ flashNoteFolder: 'cloud/flash' });
+            currentRenderer = ReactTestRenderer.create(<FlashNoteConfigScreen />);
+        });
+
+        const root = currentRenderer!.root;
+        const labels = root.findAllByType(SettingsGroupLabel);
+        expect(labels.map(label => label.props.children)).toEqual(['存储', '格式']);
+        expect(labels.every(label => label.props.plain)).toBe(true);
+        const [storageGroup, formatGroup] = root.findAllByType(SettingsGroup);
+        expect(storageGroup.findAllByType(SettingsRow).map(row => [row.props.title, row.props.value])).toEqual([
+            ['存储位置', 'notes/flash_notes.md'],
+            ['归档目录', 'archive'],
+            ['闪念笔记文件夹', 'cloud/flash'],
+        ]);
+        expect(formatGroup.findByType(SettingsRow).props.title).toBe('结尾后缀');
+        expect(root.findAllByType(SettingsFieldInput)).toHaveLength(0);
+    });
+
+    it('闪念路径弹窗预填当前设置，取消丢弃草稿，保存更新对应设置并触发同步', async () => {
+        const sync = jest.spyOn(flashNoteService, 'syncAll').mockResolvedValue(undefined);
+        await ReactTestRenderer.act(async () => {
+            useSettingsStore.getState().setFlashNoteConfig({
+                path: 'notes',
+                filename: 'flash_notes.md',
+                historyFolderPath: 'archive',
+                suffix: 'ending',
+            });
+            currentRenderer = ReactTestRenderer.create(<FlashNoteConfigScreen />);
+        });
+
+        const root = currentRenderer!.root;
+        const row = (title: string) => root.findAllByType(SettingsRow).find(item => item.props.title === title)!;
+        const editor = () => root.findByType(SettingsEditSheet);
+        const input = () => editor().findByType(SettingsFieldInput);
+        await ReactTestRenderer.act(async () => row('存储位置').props.onPress());
+        expect(input().props.value).toBe('notes/flash_notes.md');
+        await ReactTestRenderer.act(async () => input().props.onChangeText('discarded.md'));
+        await ReactTestRenderer.act(async () => editor().props.onClose());
+        expect(row('存储位置').props.value).toBe('notes/flash_notes.md');
+        expect(sync).not.toHaveBeenCalled();
+
+        await ReactTestRenderer.act(async () => row('存储位置').props.onPress());
+        expect(input().props.value).toBe('notes/flash_notes.md');
+        await ReactTestRenderer.act(async () => input().props.onChangeText('new/main.md'));
+        await ReactTestRenderer.act(async () => editor().props.onConfirm());
+        expect(root.findAllByType(SettingsEditSheet)).toHaveLength(0);
+        expect(row('存储位置').props.value).toBe('new/main.md');
+        expect(row('归档目录').props.value).toBe('archive');
+
+        await ReactTestRenderer.act(async () => row('归档目录').props.onPress());
+        expect(input().props.value).toBe('archive');
+        await ReactTestRenderer.act(async () => input().props.onChangeText('/old//notes/'));
+        await ReactTestRenderer.act(async () => editor().props.onConfirm());
+        expect(row('归档目录').props.value).toBe('old/notes');
+        expect(row('存储位置').props.value).toBe('new/main.md');
+        expect(row('结尾后缀').props.value).toBe('ending');
+        expect(sync).toHaveBeenCalledTimes(2);
     });
 
     it('MeScreen 渲染绿天助理形象卡片、AI 智能体配置与 APP 设置，不渲染缓存管理', async () => {

@@ -1,10 +1,11 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { View, StyleSheet, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { theme } from '../utils/theme';
 import { normalizePath } from '../utils/pathUtils';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { flashNoteService } from '../services/FlashNoteService';
+import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import {
     SettingsChoice,
@@ -21,36 +22,35 @@ import {
 const SUFFIX_REFERENCE = '\n>';
 const SUFFIX_EMOJI = '\n👉';
 
+type PathField = 'mainPath' | 'historyFolder';
+type Editor = PathField | 'webDavFolder' | 'suffix';
+
 export const FlashNoteConfigScreen = () => {
     const { t } = useTranslation();
-    const { flashNoteConfig, setFlashNoteConfig } = useSettingsStore();
+    const flashNoteConfig = useSettingsStore(state => state.flashNoteConfig);
+    const setFlashNoteConfig = useSettingsStore(state => state.setFlashNoteConfig);
     const { toast, showToast } = useSettingsToast();
     const flashNoteFolder = useSettingsStore(state => state.webDavConfig.flashNoteFolder);
-    const [folderOpen, setFolderOpen] = useState(false);
+    const [activeEditor, setActiveEditor] = useState<Editor | null>(null);
+    const [pathDraft, setPathDraft] = useState('');
+    const [customSuffix, setCustomSuffix] = useState('');
+    const [saving, setSaving] = useState(false);
 
     const fullPathValue = flashNoteConfig.path
         ? `${flashNoteConfig.path}/${flashNoteConfig.filename}`
         : flashNoteConfig.filename;
+    const historyFolderValue = flashNoteConfig.historyFolderPath ?? '';
+    const mainPathLabel = t('settings.flashNoteLocation', '存储位置');
+    const historyFolderLabel = t('settings.historyFolderPath');
+    const editingMainPath = activeEditor === 'mainPath';
+    const pathEditorLabel = editingMainPath ? mainPathLabel : historyFolderLabel;
 
-    const [fullPath, setFullPath] = useState(fullPathValue);
-    const [historyFolderPath, setHistoryFolderPath] = useState(flashNoteConfig.historyFolderPath || '');
-    const [customSuffix, setCustomSuffix] = useState(
-        flashNoteConfig.suffix === SUFFIX_REFERENCE || flashNoteConfig.suffix === SUFFIX_EMOJI
-            ? ''
-            : flashNoteConfig.suffix
-    );
+    const closeEditor = () => setActiveEditor(null);
 
-    const [suffixOpen, setSuffixOpen] = useState(false);
-    const [saving, setSaving] = useState(false);
-
-    // store 变更后回填各自表单项；分开跟随，避免保存一项时重置另一项未保存的草稿
-    useEffect(() => {
-        setFullPath(fullPathValue);
-    }, [fullPathValue]);
-
-    useEffect(() => {
-        setHistoryFolderPath(flashNoteConfig.historyFolderPath || '');
-    }, [flashNoteConfig.historyFolderPath]);
+    const openPathEditor = (field: PathField) => {
+        setPathDraft(field === 'mainPath' ? fullPathValue : historyFolderValue);
+        setActiveEditor(field);
+    };
 
     const suffixDisplay = (() => {
         if (!flashNoteConfig.suffix) return t('settings.suffixPresets.none');
@@ -65,51 +65,37 @@ export const FlashNoteConfigScreen = () => {
                 ? ''
                 : flashNoteConfig.suffix
         );
-        setSuffixOpen(true);
+        setActiveEditor('suffix');
     };
 
-    const handleSaveMainConfig = async () => {
-        if (!fullPath.trim()) {
+    const savePath = async () => {
+        if (saving) return;
+        if (editingMainPath && !pathDraft.trim()) {
             Alert.alert(t('settings.failure'), t('settings.error.notEmpty'));
             return;
         }
 
         setSaving(true);
         try {
-            const lastSlashIndex = fullPath.lastIndexOf('/');
-            const path = lastSlashIndex > 0 ? fullPath.substring(0, lastSlashIndex) : '';
-            const filename = lastSlashIndex > 0 ? fullPath.substring(lastSlashIndex + 1) : fullPath;
-
-            setFlashNoteConfig({
-                ...flashNoteConfig,
-                path,
-                filename,
-            });
+            if (editingMainPath) {
+                const lastSlashIndex = pathDraft.lastIndexOf('/');
+                const path = lastSlashIndex > 0 ? pathDraft.substring(0, lastSlashIndex) : '';
+                const filename = lastSlashIndex > 0 ? pathDraft.substring(lastSlashIndex + 1) : pathDraft;
+                setFlashNoteConfig({ path, filename });
+            } else {
+                setFlashNoteConfig({ historyFolderPath: normalizePath(pathDraft) });
+            }
             await flashNoteService.syncAll();
 
-            showToast(t('flashNoteConfigScreen.mainSavedToast', '已保存，主文件已同步'));
+            closeEditor();
+            showToast(editingMainPath
+                ? t('flashNoteConfigScreen.mainSavedToast', '已保存，主文件已同步')
+                : t('flashNoteConfigScreen.historySavedToast', '已保存，历史归档已扫描'));
         } catch (error) {
-            console.error('Failed to save main config:', error);
-            Alert.alert(t('settings.failure'), t('flashNoteConfigScreen.saveSyncFailed'));
-        } finally {
-            setSaving(false);
-        }
-    };
-
-    const handleSaveHistoryConfig = async () => {
-        setSaving(true);
-        try {
-            const normalizedHistoryPath = historyFolderPath ? normalizePath(historyFolderPath) : '';
-            setFlashNoteConfig({
-                ...flashNoteConfig,
-                historyFolderPath: normalizedHistoryPath,
-            });
-            await flashNoteService.syncAll();
-
-            showToast(t('flashNoteConfigScreen.historySavedToast', '已保存，历史归档已扫描'));
-        } catch (error) {
-            console.error('Failed to sync history:', error);
-            Alert.alert(t('settings.failure'), t('flashNoteConfigScreen.saveSuccessHistorySyncFailed'));
+            console.error('Failed to save and sync flash note path:', error);
+            Alert.alert(t('settings.failure'), editingMainPath
+                ? t('flashNoteConfigScreen.saveSyncFailed')
+                : t('flashNoteConfigScreen.saveSuccessHistorySyncFailed'));
         } finally {
             setSaving(false);
         }
@@ -127,66 +113,69 @@ export const FlashNoteConfigScreen = () => {
 
     return (
         <View style={styles.container}>
-            <ScrollView contentContainerStyle={styles.content} keyboardShouldPersistTaps="handled">
-                <SettingsGroupLabel>{t('flashNoteConfigScreen.storageGroup', '存储')}</SettingsGroupLabel>
-                <SettingsGroup>
-                    <View style={styles.formArea}>
-                        <SettingsFieldInput
-                            label={t('settings.flashNoteLocation', '存储位置')}
-                            value={fullPath}
-                            onChangeText={setFullPath}
-                            placeholder="notes/flash_notes.md"
+            <ScrollView contentContainerStyle={styles.content}>
+                <View style={styles.section}>
+                    <SettingsGroupLabel plain>{t('flashNoteConfigScreen.storageGroup', '存储')}</SettingsGroupLabel>
+                    <SettingsGroup>
+                        <SettingsRow
+                            icon="file-document-outline"
+                            title={mainPathLabel}
+                            value={fullPathValue}
+                            onPress={() => openPathEditor('mainPath')}
                         />
-                        <SettingsPrimaryButton
-                            label={t('common.save')}
-                            onPress={handleSaveMainConfig}
-                            loading={saving}
+                        <SettingsRow
+                            icon="folder-outline"
+                            title={historyFolderLabel}
+                            value={historyFolderValue}
+                            onPress={() => openPathEditor('historyFolder')}
                         />
-                    </View>
-                </SettingsGroup>
+                        <SettingsRow
+                            icon="cloud-outline"
+                            title={t('settings.cloudProvider.webdav.flashNoteFolder')}
+                            value={flashNoteFolder}
+                            onPress={() => setActiveEditor('webDavFolder')}
+                            last
+                        />
+                    </SettingsGroup>
+                </View>
 
-                <SettingsGroup>
-                    <View style={styles.formArea}>
-                        <SettingsFieldInput
-                            label={t('settings.historyFolderPath')}
-                            value={historyFolderPath}
-                            onChangeText={setHistoryFolderPath}
-                            placeholder="archive/flash_notes"
+                <View style={styles.section}>
+                    <SettingsGroupLabel plain>{t('flashNoteConfigScreen.formatGroup', '格式')}</SettingsGroupLabel>
+                    <SettingsGroup>
+                        <SettingsRow
+                            icon="format-quote-close"
+                            title={t('settings.flashNoteSuffixRow', '结尾后缀')}
+                            value={suffixDisplay}
+                            onPress={openSuffixEditor}
+                            last
                         />
-                        <SettingsPrimaryButton
-                            label={t('common.save')}
-                            onPress={handleSaveHistoryConfig}
-                            loading={saving}
-                        />
-                    </View>
-                </SettingsGroup>
-
-                <SettingsGroup>
-                    <SettingsRow
-                        icon="cloud-outline"
-                        title={t('settings.cloudProvider.webdav.flashNoteFolder')}
-                        value={flashNoteFolder}
-                        onPress={() => setFolderOpen(true)}
-                        last
-                    />
-                </SettingsGroup>
-
-                <SettingsGroupLabel>{t('flashNoteConfigScreen.formatGroup', '格式')}</SettingsGroupLabel>
-                <SettingsGroup>
-                    <SettingsRow
-                        icon="format-quote-close"
-                        title={t('settings.flashNoteSuffixRow', '结尾后缀')}
-                        value={suffixDisplay}
-                        onPress={openSuffixEditor}
-                        last
-                    />
-                </SettingsGroup>
+                    </SettingsGroup>
+                </View>
             </ScrollView>
 
+            {(editingMainPath || activeEditor === 'historyFolder') && (
+                <SettingsEditSheet
+                    title={pathEditorLabel}
+                    confirmLabel={t('common.save')}
+                    onClose={closeEditor}
+                    onConfirm={savePath}
+                    busy={saving}
+                >
+                    <SettingsFieldInput
+                        label={pathEditorLabel}
+                        value={pathDraft}
+                        onChangeText={setPathDraft}
+                        placeholder={editingMainPath ? 'notes/flash_notes.md' : 'archive/flash_notes'}
+                        editable={!saving}
+                        autoFocus
+                    />
+                </SettingsEditSheet>
+            )}
+
             <SettingsSheet
-                visible={suffixOpen}
+                visible={activeEditor === 'suffix'}
                 title={t('settings.flashNoteSuffixRow', '结尾后缀')}
-                onClose={() => setSuffixOpen(false)}
+                onClose={closeEditor}
             >
                 <View style={styles.choices}>
                     <SettingsChoice
@@ -217,7 +206,7 @@ export const FlashNoteConfigScreen = () => {
                 />
             </SettingsSheet>
 
-            {folderOpen && <WebDavFolderEditor field="flashNoteFolder" onClose={() => setFolderOpen(false)} />}
+            {activeEditor === 'webDavFolder' && <WebDavFolderEditor field="flashNoteFolder" onClose={closeEditor} />}
             <SettingsToast message={toast} />
         </View>
     );
@@ -228,16 +217,10 @@ const styles = StyleSheet.create({
         flex: 1,
         backgroundColor: theme.colors.background,
     },
-    content: {
-        padding: 16,
-    },
-    formArea: {
-        paddingHorizontal: 15,
-        paddingTop: 6,
-        paddingBottom: 15,
-    },
+    content: { paddingHorizontal: 16, paddingVertical: 20, gap: 20 },
+    section: { gap: 8 },
     choices: {
-        paddingHorizontal: 6,
+        paddingHorizontal: 12,
         paddingBottom: 8,
     },
 });
