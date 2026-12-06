@@ -2,6 +2,7 @@ import { createChatMarkdown } from './chatMarkdown';
 import type { BubbleBody, BubbleRect } from '../components/ChatBubbleSurface';
 import type { FontSizeMetrics } from './fontSize';
 import { chatSelectionColor } from './chatSelection';
+import { chatTableMinColumnWidth } from './chatTableLayout';
 import { colors, textInputColors } from './theme';
 
 const markdown = createChatMarkdown();
@@ -10,6 +11,8 @@ const escape = markdown.utils.escapeHtml;
 markdown.renderer.rules.link_open = () => '<span class="link">';
 markdown.renderer.rules.link_close = () => '</span>';
 markdown.renderer.rules.image = (tokens, index) => escape(tokens[index].content);
+markdown.renderer.rules.table_open = () => '<div class="table-scroll"><table>';
+markdown.renderer.rules.table_close = () => '</table></div>';
 
 interface SelectionLayout {
     viewport: BubbleRect;
@@ -21,6 +24,7 @@ interface SelectionLayout {
 export function chatSelectionDocument(body: BubbleBody, metrics: FontSizeMetrics, fontScale: number,
     copy: string, close: string, layout: SelectionLayout) {
     const markup = body.markdown ? markdown.render(body.text).trimEnd() : escape(body.text);
+    const minColumnWidth = chatTableMinColumnWidth(metrics.chatBody, fontScale);
     return `<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
@@ -32,9 +36,12 @@ article{position:relative;padding:12px 16px;overflow-wrap:anywhere;font-size:${m
 .literal,pre{white-space:pre-wrap}p,ul,ol{margin:0 0 8px}ul,ol{padding-left:1.6em}li>span:first-child+p{display:inline}
 h1,h2,h3,h4,h5,h6{line-height:1.3;margin:12px 0 8px}h1{font-size:${metrics.chatHeading1 * fontScale}px}h2{font-size:${metrics.chatHeading2 * fontScale}px}h3{font-size:${metrics.chatHeading3 * fontScale}px}
 article>:first-child{margin-top:0}article>:last-child{margin-bottom:0}pre{padding:10px;border-radius:8px;background:#8080800d}code{background:#1f293314;font:0.9em monospace}pre code{background:transparent}
-blockquote{margin:8px 0;padding-left:12px;border-left:4px solid ${colors.border}}table{width:100%;border-collapse:collapse}td,th{padding:5px;border:1px solid ${colors.border}}
+blockquote{margin:8px 0;padding-left:12px;border-left:4px solid ${colors.border}}
+.table-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;margin:8px 0}
+table{width:100%;min-width:calc(${minColumnWidth}px * var(--columns,1) + 2px);table-layout:fixed;border-collapse:collapse}
+td,th{padding:8px;border:1px solid ${colors.border}}th{text-align:start;background:${colors.inputBg}}
 .link{color:${colors.primaryDark};text-decoration:underline}::highlight(chat-selection){background:${chatSelectionColor};color:${colors.text}}
-#range-paint{position:absolute;top:0;left:0;pointer-events:none}#range-paint i{position:absolute;background:${chatSelectionColor}}
+#range-paint{position:absolute;z-index:1;mix-blend-mode:multiply;top:0;left:0;pointer-events:none}#range-paint i{position:absolute;background:${chatSelectionColor}}
 nav{position:fixed;z-index:2;display:flex;align-items:center;max-width:calc(100% - 16px);background:${colors.surface};border-radius:24px;box-shadow:0 3px 12px #0003;user-select:none}
 nav[hidden]{display:none}button{border:0;background:transparent;color:${colors.text};font:inherit;min-height:44px;padding:0 16px;cursor:pointer}
 button+button{position:relative}button+button::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:1px;background:${colors.border}}button:disabled{opacity:.4}
@@ -49,6 +56,9 @@ button+button{position:relative}button+button::before{content:'';position:absolu
 const layout = ${JSON.stringify(layout)}, textInset = ${body.textInset ?? 0};
 const spotlight = document.getElementById('spotlight'), toolbar = document.querySelector('nav');
 const article = document.querySelector('article'), viewport = document.querySelector('main');
+for (const table of article.querySelectorAll('table')) {
+    table.style.setProperty('--columns', table.rows[0]?.cells.length || 1);
+}
 // Native list markers are painted outside the DOM range. Keep their visible text copyable.
 for (const list of article.querySelectorAll('ol,ul')) {
     let ordinal = Number(list.getAttribute('start') || 1);
@@ -147,11 +157,12 @@ function selectedEdge(range, start) {
         const x = caret.height && Math.abs(caret.top - rect.top) < 1 &&
             (Math.abs(caret.left - rect.left) < 1 || Math.abs(caret.left - rect.right) < 1)
             ? caret.left : start !== rtl ? rect.left : rect.right;
-        return { x, top: rect.top, bottom: rect.bottom };
+        const clip = node.parentElement.closest('.table-scroll')?.getBoundingClientRect();
+        return { x: clip ? clamp(x, clip.left, clip.right) : x, top: rect.top, bottom: rect.bottom };
     }
     return null;
 }
-// Older WebViews can paint the same text fragments behind the article without invoking native selection.
+// Older WebViews can paint the same text fragments over the rendered content without invoking native selection.
 function paintRange() {
     if (highlight) return;
     const layer = document.getElementById('range-paint'), origin = layer.getBoundingClientRect();
@@ -160,11 +171,14 @@ function paintRange() {
         if (!range.intersectsNode(node)) continue;
         fragment.setStart(node, node === range.startContainer ? range.startOffset : 0);
         fragment.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+        const clip = node.parentElement.closest('.table-scroll')?.getBoundingClientRect();
         for (const rect of fragment.getClientRects()) {
-            if (!rect.width || !rect.height) continue;
+            const left = clip ? Math.max(rect.left, clip.left) : rect.left;
+            const right = clip ? Math.min(rect.right, clip.right) : rect.right;
+            if (right <= left || !rect.height) continue;
             const box = document.createElement('i');
-            Object.assign(box.style, { left: (rect.left-origin.left)+'px', top: (rect.top-origin.top)+'px',
-                width: rect.width+'px', height: rect.height+'px' });
+            Object.assign(box.style, { left: (left-origin.left)+'px', top: (rect.top-origin.top)+'px',
+                width: (right-left)+'px', height: rect.height+'px' });
             boxes.append(box);
         }
     }
@@ -284,6 +298,7 @@ document.addEventListener('copy', e => {
 });
 function refreshLayout() { paintRange(); updateHandles(); }
 viewport.addEventListener('scroll', updateHandles);
+article.addEventListener('scroll', refreshLayout, true); // Nested table scrolls do not bubble.
 window.addEventListener('resize', () => { placeBubble(); refreshLayout(); });
 if (window.ResizeObserver) {
     const layout = new ResizeObserver(refreshLayout);

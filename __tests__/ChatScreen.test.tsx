@@ -59,6 +59,22 @@ describe('ChatScreen 输入区与操作菜单', () => {
         jest.restoreAllMocks();
     });
 
+    it('aligns outgoing and assistant bubbles to the 12 dp gutter while keeping the 20 dp radius', async () => {
+        const outgoing = { id: 'outgoing', role: 'user', status: 'done', content: '你好', seq: 1, timestamp: 1 } as const;
+        const reply = { id: 'reply', role: 'assistant', status: 'done', content: '**你好**', seq: 2, timestamp: 2 } as const;
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ messages: [outgoing, reply] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const list = currentRenderer!.root.findByType(FlatList);
+        expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({ paddingHorizontal: 12 });
+        expect(list.findAllByType(View).some(node => StyleSheet.flatten(node.props.style)?.width === '93%')).toBe(true);
+        for (const id of ['user-bubble-outgoing', 'assistant-prose-reply-text-0']) {
+            const bubble = list.findAllByProps({ testID: id }).find(node => node.props.style);
+            expect(StyleSheet.flatten(bubble?.props.style)).toMatchObject({ borderRadius: 20, paddingHorizontal: 16 });
+        }
+    });
+
     it('把所选 Google 长期授权绑定到对应的审批卡', async () => {
         const respond = jest.spyOn(AssistantClient.getInstance(), 'respondApproval').mockReturnValue(true);
         const choice = { id: 'ALLOW_TOOL_ALWAYS', label: 'Always allow this tool' };
@@ -675,7 +691,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
-    it('服务端开始处理满 1 秒才显示三点，短任务结束后不会出现旧提示', async () => {
+    it('服务端开始处理满 1.5 秒才显示三点，短任务结束后不会出现旧提示', async () => {
         jest.useFakeTimers();
         try {
             await ReactTestRenderer.act(async () => {
@@ -691,11 +707,11 @@ describe('ChatScreen 输入区与操作菜单', () => {
 
             expect(header()).toBeUndefined();
             await setTaskState('processing');
-            await advanceTime(999);
+            await advanceTime(1499);
             expect(header()).toBeUndefined();
             await setTaskState('completed');
             await setTaskState('processing');
-            await advanceTime(999);
+            await advanceTime(1499);
             expect(header()).toBeUndefined();
             await advanceTime(1);
             expect(header()?.type).toBe(TypingIndicator);

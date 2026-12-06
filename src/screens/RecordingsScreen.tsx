@@ -6,9 +6,11 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
+import { ActionSheetModal } from '../components/ActionSheetModal';
 import { feedCardStyles } from '../components/feedCardStyles';
-import { useSettingsFont } from '../components/settings';
+import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet, useSettingsFont } from '../components/settings';
 import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
+import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { useMeetingRecorder } from '../services/meetingRecorder';
 import { getRecordingDuration } from '../services/recordingDuration';
@@ -26,6 +28,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
     const startButtonBottom = bottom + theme.spacing.md;
     const font = useSettingsFont();
     const isFocused = useIsFocused();
+    const { operation, isBusy, rename, confirmDelete } = useRecordingFileActions();
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
     const [recordings, setRecordings] = useState<LocalRecording[]>([]);
     const [listError, setListError] = useState(false);
@@ -45,6 +48,8 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
         }
     }, []);
     const [folderOpen, setFolderOpen] = useState(false);
+    const [menuRecording, setMenuRecording] = useState<LocalRecording>();
+    const [editing, setEditing] = useState<{ recording: LocalRecording; title: string }>();
 
     useLayoutEffect(() => {
         navigation.setOptions({
@@ -64,7 +69,11 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
 
     useFocusEffect(useCallback(() => {
         reload();
-        return () => { request.current += 1; };
+        return () => {
+            request.current += 1;
+            setMenuRecording(undefined);
+            setEditing(undefined);
+        };
     }, [reload]));
 
     useEffect(() => {
@@ -110,6 +119,29 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
         resolvedLanguage, { dateStyle: 'medium', timeStyle: 'medium' },
     );
 
+    const closeRename = () => {
+        if (!isBusy()) setEditing(undefined);
+    };
+    const saveRename = async () => {
+        if (editing && await rename(editing.recording, editing.title)) {
+            setEditing(undefined);
+            if (navigation.isFocused()) await reload();
+        }
+    };
+    const deleteFromList = (recording: LocalRecording) => {
+        if (!navigation.isFocused()) return;
+        confirmDelete(recording, () => {
+            delete durationsRef.current[recording.id];
+            setDurations(current => {
+                const next = { ...current };
+                delete next[recording.id];
+                return next;
+            });
+            setRecordings(current => current.filter(item => item.id !== recording.id));
+            if (navigation.isFocused()) void reload();
+        });
+    };
+
     return (
         <View style={feedCardStyles.page}>
             <SectionList
@@ -121,23 +153,37 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                     <Text accessibilityRole="header" style={styles.sectionTitle}>{section.title}</Text>
                 )}
                 renderItem={({ item }) => (
-                    <TouchableOpacity
-                        style={[feedCardStyles.card, styles.item]}
-                        activeOpacity={0.65}
-                        onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}
-                    >
-                        <View style={styles.iconBox}>
-                            <Icon name="graphic-eq" size={28} color={theme.colors.textSecondary} />
-                        </View>
-                        <View style={styles.main}>
-                            <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
-                            <Text style={styles.details}>{dateText(item)}</Text>
-                        </View>
-                        {durations[item.id] ? (
-                            <Text style={styles.duration}>{formatRecordingTime(durations[item.id])}</Text>
-                        ) : null}
-                        <Icon name="chevron-right" size={20} color={theme.colors.border} />
-                    </TouchableOpacity>
+                    <View style={[feedCardStyles.card, styles.item]}>
+                        <TouchableOpacity
+                            accessibilityRole="button"
+                            style={styles.itemBody}
+                            activeOpacity={0.65}
+                            disabled={operation !== null}
+                            onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}
+                        >
+                            <View style={styles.iconBox}>
+                                <Icon name="graphic-eq" size={28} color={theme.colors.textSecondary} />
+                            </View>
+                            <View style={styles.main}>
+                                <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
+                                <Text style={styles.details}>{dateText(item)}</Text>
+                            </View>
+                            {durations[item.id] ? (
+                                <Text style={styles.duration}>{formatRecordingTime(durations[item.id])}</Text>
+                            ) : null}
+                        </TouchableOpacity>
+                        <Pressable
+                            accessibilityRole="button"
+                            accessibilityLabel={t('recordings.options')}
+                            accessibilityHint={item.title}
+                            accessibilityState={{ disabled: operation !== null, expanded: menuRecording?.id === item.id }}
+                            disabled={operation !== null}
+                            onPress={() => setMenuRecording(item)}
+                            style={({ pressed }) => [styles.itemOptions, pressed && styles.optionPressed]}
+                        >
+                            <Icon name="more-vert" size={24} color={theme.colors.textSecondary} />
+                        </Pressable>
+                    </View>
                 )}
                 onRefresh={reload}
                 refreshing={false}
@@ -153,6 +199,34 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                     <Icon name="graphic-eq" size={30} color={theme.colors.white} />
                 </Pressable>
             </View>
+            {menuRecording && (
+                <ActionSheetModal
+                    visible
+                    title={menuRecording.title}
+                    onCancel={() => setMenuRecording(undefined)}
+                    actions={[
+                        {
+                            label: t('recordings.rename'),
+                            icon: 'edit',
+                            onPress: () => {
+                                if (navigation.isFocused()) setEditing({ recording: menuRecording, title: menuRecording.title });
+                            },
+                        },
+                        { label: t('common.delete'), icon: 'delete-outline', destructive: true, onPress: () => deleteFromList(menuRecording) },
+                    ]}
+                />
+            )}
+            {editing && (
+                <SettingsSheet visible title={t('recordings.rename')} onClose={closeRename}>
+                    <SettingsFieldInput
+                        label={t('recordings.rename')}
+                        value={editing.title}
+                        onChangeText={title => setEditing(current => current && { ...current, title })}
+                    />
+                    <SettingsPrimaryButton label={t('common.save')} onPress={saveRename} />
+                    <SettingsRow icon="close" title={t('common.cancel')} onPress={closeRename} last />
+                </SettingsSheet>
+            )}
             {folderOpen && <WebDavFolderEditor field="recordingFolder" onClose={() => setFolderOpen(false)} />}
         </View>
     );
@@ -174,9 +248,12 @@ const styles = StyleSheet.create({
         paddingHorizontal: theme.spacing.sm,
         paddingVertical: theme.spacing.sm,
     },
-    item: {
-        flexDirection: 'row', alignItems: 'center', paddingVertical: 12,
+    item: { flexDirection: 'row', paddingVertical: 0 },
+    itemBody: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 12 },
+    itemOptions: {
+        width: 44, minHeight: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
     },
+    optionPressed: { backgroundColor: theme.colors.bgPressed },
     iconBox: { marginRight: 12, width: 32, alignItems: 'center' },
     main: { flex: 1 },
     name: { fontWeight: '500', color: theme.colors.text, marginBottom: 2 },

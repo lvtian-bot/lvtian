@@ -78,12 +78,14 @@ jest.mock('@react-navigation/native-stack', () => {
     function NativeStack(props: object) {
         const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
         const descriptor = descriptors[state.routes[state.index].key];
-        const { headerShown, headerTitle, title, headerLeft, headerRight, headerStyle } = descriptor.options;
+        const { header, headerShown, headerTitle, title, headerLeft, headerRight, headerStyle } = descriptor.options;
         return ReactModule.createElement(NavigationContent, null, headerShown !== false &&
             ReactModule.createElement(Box, { testID: `header-${state.routes[state.index].name}`, style: headerStyle },
-                headerLeft?.({}),
-                typeof headerTitle === 'function' ? headerTitle({ children: title }) : ReactModule.createElement(Label, null, title),
-                headerRight?.({}),
+                typeof header === 'function' ? header() : ReactModule.createElement(ReactModule.Fragment, null,
+                    headerLeft?.({}),
+                    typeof headerTitle === 'function' ? headerTitle({ children: title }) : ReactModule.createElement(Label, null, title),
+                    headerRight?.({}),
+                ),
             ), state.routes.map((route: { key: string }) => ReactModule.createElement(
                 ReactModule.Fragment, { key: route.key }, descriptors[route.key].render(),
             )));
@@ -160,18 +162,27 @@ describe('从绿天底栏进入动态', () => {
         });
     };
 
-    it('底栏将闪念标签放在中间，前四页共用标题样式，「我」直接展示个人资料', async () => {
+    it('底栏五项向内留白且闪念居中，主聊天显示助理形象，「我」恢复头像区留白', async () => {
         await mount();
         const names = ['Chat', 'Todo', 'Flash', 'Moments', 'Me'];
         const tabButtons = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
             ['tab-Chat', 'tab-Todo', 'tab-Flash', 'tab-Moments', 'tab-Me'].includes(node.props.testID));
         expect([...new Set(tabButtons.map(node => node.props.testID))]).toEqual(names.map(name => `tab-${name}`));
-        expect(names.slice(0, 4).map(name => header(name).findByType(TabHomeTitle).props.label)).toEqual(['主聊天', '任务', '闪念', '动态']);
+        expect(texts()).toEqual(expect.arrayContaining(['主聊天', '任务', '闪念', '动态', '我']));
+        const tabBar = renderer.root.findAllByProps({ testID: 'main-tab-bar' })[0]!;
+        expect(StyleSheet.flatten(tabBar.props.style).paddingHorizontal).toBe(16);
+        const identity = header('Chat').findAllByProps({ testID: 'chat-work-records-entry' })
+            .filter(node => typeof node.props.onPress === 'function');
+        expect(identity).toHaveLength(1);
+        expect(identity[0].props.accessibilityLabel).toBe('绿天');
+        expect(names.slice(1, 4).map(name => header(name).findByType(TabHomeTitle).props.label)).toEqual(['任务', '闪念', '动态']);
         expect(names.slice(0, 4).map(name => StyleSheet.flatten(header(name).props.style).backgroundColor))
             .toEqual(Array(4).fill(theme.colors.background));
         await tapTab('Me');
         expect(texts()).toContain('绿天');
         expect(renderer.root.findAllByProps({ testID: 'header-MeScreen' })).toHaveLength(0);
+        const profileCard = renderer.root.findAllByProps({ testID: 'me-profile-card' })[0]!;
+        expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
     it('从底栏进入「我」不请求余额，点进「AI 智能体」后才请求', async () => {
@@ -311,7 +322,7 @@ describe('从绿天底栏进入动态', () => {
         expect(texts().some(value => typeof value === 'string' && value.includes('conflicted.md'))).toBe(true);
     });
 
-    it('从主聊天右上角进入工作记录，实时更新列表、详情标题并可从对账恢复', async () => {
+    it('点主聊天头像和名字进入工作记录，实时更新列表、详情标题并可从对账恢复', async () => {
         const request: AssistantMessage = { id: 'request', seq: 1, role: 'user', status: 'sent',
             content: '那就改吧', timestamp: first.clippedAt };
         const reply: AssistantMessage = { id: 'reply', seq: 2, role: 'assistant', status: 'done', replyTo: request.id,

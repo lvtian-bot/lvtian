@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { View, Text, StyleSheet, Platform, Pressable, ScrollView, Image, Alert } from 'react-native';
+import React from 'react';
+import { View, Text, StyleSheet, Platform, Pressable, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -10,6 +10,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { fsService } from '../services/FileSystemService';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAssistantStore } from '../store/useAssistantStore';
+import { AssistantAvatar } from '../components/AssistantAvatar';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
@@ -27,14 +28,6 @@ export const MeScreen = () => {
     const { serverUrl, connectionState } = useAssistantStore();
 
     const isConnected = connectionState === 'connected';
-
-    // 头像加载容错
-    const [avatarBroken, setAvatarBroken] = useState(false);
-    useEffect(() => {
-        setAvatarBroken(false);
-    }, [userAvatar]);
-
-    const avatarUri = fsService.resolveAvatarUri(userAvatar);
 
     const pickAvatarAsync = async (): Promise<void> => {
         try {
@@ -102,7 +95,7 @@ export const MeScreen = () => {
             >
                 {/* 顶部：AI 助理专属形象卡片 */}
                 <SafeAreaView edges={['top']} style={styles.safeArea}>
-                    <View style={styles.userProfileCard}>
+                    <View style={styles.userProfileCard} testID="me-profile-card">
                         <Pressable
                             onPress={handleAvatarPress}
                             style={({ pressed }) => [
@@ -111,22 +104,9 @@ export const MeScreen = () => {
                             ]}
                         >
                             <View style={styles.avatarContainer}>
-                                {avatarUri && !avatarBroken ? (
-                                    <View style={styles.avatar}>
-                                        <Image
-                                            source={{ uri: avatarUri }}
-                                            style={styles.avatarImage}
-                                            onError={() => setAvatarBroken(true)}
-                                        />
-                                    </View>
-                                ) : (
-                                    <View style={styles.avatar}>
-                                        <Image
-                                            source={require('../../assets/icon.png')}
-                                            style={styles.avatarImage}
-                                        />
-                                    </View>
-                                )}
+                                <View style={styles.avatar}>
+                                    <AssistantAvatar filename={userAvatar} style={styles.avatarImage} />
+                                </View>
                             </View>
                         </Pressable>
 
@@ -242,7 +222,7 @@ const styles = StyleSheet.create({
     userProfileCard: {
         backgroundColor: theme.colors.background,
         paddingHorizontal: theme.spacing.m,
-        paddingTop: theme.spacing.sm,
+        paddingTop: theme.spacing.l,
         paddingBottom: theme.spacing.m,
         flexDirection: 'row',
         alignItems: 'center',

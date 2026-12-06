@@ -78,7 +78,7 @@ function BubbleImageButton(props: React.ComponentProps<typeof TouchableOpacity>)
 }
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
-const TYPING_INDICATOR_DELAY_MS = 1000;
+const TYPING_INDICATOR_DELAY_MS = 1500;
 // Allow the reveal's native layout commit to arrive before removing cell transitions.
 const CHAT_SEND_LAYOUT_GRACE_MS = 50;
 
@@ -1673,7 +1673,7 @@ const styles = StyleSheet.create({
         color: theme.colors.text,
     },
     messageList: {
-        paddingHorizontal: 16,
+        paddingHorizontal: 12,
         paddingVertical: 16,
     },
     loadMoreContainer: {
@@ -1724,7 +1724,7 @@ const styles = StyleSheet.create({
         fontWeight: '500',
     },
     assistantMessageGroup: {
-        width: '92%',
+        width: '93%',
         flexShrink: 1,
         alignItems: 'flex-start',
         gap: 6,
