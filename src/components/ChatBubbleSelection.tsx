@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal, Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import WebView from 'react-native-webview';
+import { WebView } from 'react-native-webview';
 import type { MessageMenuAnchor } from './ChatMessageMenu';
 import { chatSelectionDocument } from '../utils/chatSelectionDocument';
 import type { FontSizeMetrics } from '../utils/fontSize';
