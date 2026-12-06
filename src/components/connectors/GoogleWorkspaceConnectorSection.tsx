@@ -63,6 +63,7 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
                         : status && status !== 'verification_unavailable' ? t(`connectors.status.${status}`)
                             : status || failure ? t('connectors.status.unknown') : t('connectors.connect');
                     const productBusy = busyProduct === product && (busy === 'connect' || busy === 'disconnect');
+                    const canInteract = !isChanging && (connected ? Boolean(disconnect) : Boolean(connect));
                     return (
                         <SettingsRow
                             key={product}
@@ -70,7 +71,7 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
                             title={t(`connectors.workspace.products.${product}`)}
                             value={value}
                             busy={productBusy}
-                            onPress={isChanging ? undefined : () => handlePress(product)}
+                            onPress={canInteract ? () => handlePress(product) : undefined}
                             last={index === GOOGLE_WORKSPACE_PRODUCTS.length - 1}
                         />
                     );

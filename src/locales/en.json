@@ -69,12 +69,20 @@
     "permissions": {
       "title": "Permissions",
       "network": {
-        "title": "Network",
-        "description": "Used for syncing flash notes to your configured WebDAV cloud."
+        "title": "Network access",
+        "description": "Used to connect to your Lvtian server and to access and sync with the cloud storage you've configured."
       },
-      "storage": {
-        "title": "Storage",
-        "description": "Used for caching notes and images locally for faster access; the cache can be cleared in “Cache Manager” anytime."
+      "files": {
+        "title": "Local files",
+        "description": "Recordings are saved on this device. When exporting a file, you choose where to save it."
+      },
+      "microphone": {
+        "title": "Microphone",
+        "description": "Lvtian requests microphone access when you start recording so it can capture audio."
+      },
+      "notifications": {
+        "title": "Notifications",
+        "description": "Used to alert you to new messages and show recording status in the notification shade. If your system requires it, Lvtian asks for permission when you turn on Message notifications or start recording."
       }
     },
     "developer": {
@@ -369,6 +377,7 @@
     }
   },
   "settings": {
+    "verifyConnection": "Verify",
     "confirmEdit": "OK",
     "save": "Save",
     "saveAndValidate": "Validate and Save",

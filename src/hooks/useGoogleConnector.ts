@@ -1,8 +1,9 @@
 import { useCallback, useState } from 'react';
 import { AppState, Linking } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import { ConnectorRequestError, googleWorkspaceConnector, type ConnectorConnection, type GoogleWorkspaceSnapshot, type GoogleWorkspaceProduct } from '../services/GoogleConnectorService';
+import { ConnectorRequestError, googleConnectorDisplayCache, googleWorkspaceConnector, type ConnectorConnection, type GoogleWorkspaceSnapshot, type GoogleWorkspaceProduct } from '../services/GoogleConnectorService';
 import { useAssistantStore } from '../store/useAssistantStore';
+import { displayCacheIdentity } from '../services/serverDisplayCache';
 
 type Operation = 'refresh' | 'connect' | 'disconnect';
 type Failure = 'statusFailed' | 'connectFailed' | 'browserFailed' | 'disconnectFailed' | 'unavailable';
@@ -21,6 +22,8 @@ export interface GoogleConnectorView {
 }
 
 interface Scope {
+    identity: string;
+    online: boolean;
     connection: ConnectorConnection;
     snapshot?: GoogleWorkspaceSnapshot;
     pending?: { operation: Operation; product?: GoogleWorkspaceProduct; controller: AbortController };
@@ -31,7 +34,11 @@ interface Scope {
 const loading = { availability: 'loading' } as const;
 
 export function useGoogleConnector(): GoogleConnectorView {
-    const [view, setView] = useState<GoogleConnectorView>(loading);
+    const serverUrl = useAssistantStore(state => state.serverUrl);
+    const serverToken = useAssistantStore(state => state.serverToken);
+    const credentialsStatus = useAssistantStore(state => state.credentialsStatus);
+    const identity = credentialsStatus === 'ready' ? displayCacheIdentity(serverUrl, serverToken) : '';
+    const [view, setView] = useState<GoogleConnectorView & { identity?: string }>(loading);
 
     useFocusEffect(useCallback(() => {
         let active = AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
@@ -50,24 +57,29 @@ export function useGoogleConnector(): GoogleConnectorView {
         };
 
         const publish = (scope: Scope) => {
-            const snapshot = scope.snapshot;
+            const verified = active && scope.online ? scope.snapshot : undefined;
             setView({
-                availability: 'ready', snapshot, busy: scope.pending?.operation, busyProduct: scope.pending?.product, failure: scope.failure,
-                refresh: () => { run(scope, { operation: 'refresh', manual: true }); },
+                identity: scope.identity,
+                availability: scope.online ? 'ready' : 'offline',
+                snapshot: scope.snapshot ?? googleConnectorDisplayCache.peek(scope.identity),
+                busy: scope.pending?.operation,
+                busyProduct: scope.pending?.product,
+                failure: scope.failure,
+                refresh: active && scope.online ? () => { run(scope, { operation: 'refresh', manual: true }); } : undefined,
                 // These callbacks capture the verified account and scope. A confirmation
                 // opened before a server/account change cannot affect the new account.
-                connect: product => { run(scope, { operation: 'connect', product, snapshot }); },
-                disconnect: snapshot && (product => { run(scope, { operation: 'disconnect', product, snapshot }); }),
+                connect: verified && (product => { run(scope, { operation: 'connect', product, snapshot: verified }); }),
+                disconnect: verified && (product => { run(scope, { operation: 'disconnect', product, snapshot: verified }); }),
             });
         };
 
         async function run(scope: Scope, action:
             | { operation: 'refresh'; manual?: boolean }
-            | { operation: 'connect'; snapshot?: GoogleWorkspaceSnapshot; product: GoogleWorkspaceProduct }
+            | { operation: 'connect'; snapshot: GoogleWorkspaceSnapshot; product: GoogleWorkspaceProduct }
             | { operation: 'disconnect'; snapshot: GoogleWorkspaceSnapshot; product: GoogleWorkspaceProduct }) {
             const { operation } = action;
-            if (scope !== current || !active) return;
-            if (action.operation !== 'refresh' && action.snapshot
+            if (scope !== current || !active || !scope.online) return;
+            if (action.operation !== 'refresh'
                 && (scope.snapshot?.services[action.product] !== action.snapshot.services[action.product]
                     || scope.snapshot?.account !== action.snapshot.account)) return;
             if (scope.pending) {
@@ -99,6 +111,7 @@ export function useGoogleConnector(): GoogleConnectorView {
                         : googleWorkspaceConnector.disconnect(scope.connection, signal, action.product));
                     if (!isCurrent()) return;
                     scope.snapshot = snapshot;
+                    googleConnectorDisplayCache.write(scope.identity, snapshot);
                     if (scope.failure === 'statusFailed') scope.failure = undefined;
                 }
             } catch (error: unknown) {
@@ -133,14 +146,23 @@ export function useGoogleConnector(): GoogleConnectorView {
 
         const updateConnection = (state: ReturnType<typeof useAssistantStore.getState>) => {
             invalidate();
-            if (state.credentialsStatus !== 'ready' || !state.serverUrl || !state.serverToken
-                || state.connectionState !== 'connected') {
-                setView(state.credentialsStatus === 'loading' ? loading : { availability: 'offline' });
+            const { serverUrl, serverToken, credentialsStatus, connectionState } = state;
+            const identity = credentialsStatus === 'ready' ? displayCacheIdentity(serverUrl, serverToken) : '';
+            if (!identity) {
+                setView(credentialsStatus === 'loading' ? loading : { availability: 'offline' });
                 return;
             }
-            current = { connection: { serverUrl: state.serverUrl, serverToken: state.serverToken } };
-            setView(loading);
-            run(current, { operation: 'refresh' });
+            const scope = {
+                identity,
+                online: connectionState === 'connected',
+                connection: { serverUrl, serverToken },
+            };
+            current = scope;
+            publish(scope);
+            googleConnectorDisplayCache.read(identity).then(() => {
+                if (scope === current) publish(scope);
+            });
+            run(scope, { operation: 'refresh' });
         };
 
         const unsubscribe = useAssistantStore.subscribe((next, prev) => {
@@ -176,5 +198,7 @@ export function useGoogleConnector(): GoogleConnectorView {
         };
     }, []));
 
-    return view;
+    if (view.identity === identity) return view;
+    if (credentialsStatus === 'loading') return loading;
+    return { availability: 'offline', snapshot: googleConnectorDisplayCache.peek(identity) };
 }

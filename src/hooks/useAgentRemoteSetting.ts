@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
+import { displayCacheIdentity, type ServerDisplayCache } from '../services/serverDisplayCache';
 import { useAssistantStore } from '../store/useAssistantStore';
 
 /** 切换请求的服务端返回；未确认特指超时中止（服务端可能已写入，须重查核对） */
@@ -34,9 +35,8 @@ export interface RemoteSettingTexts<T> {
 }
 
 export interface RemoteSettingDefinition<T> {
-    /** 从 store 读取本地持久化值（进页秒显），返回 null 表示本地尚无值 */
-    readLocal: () => T | null;
-    /** 将值写入 store 持久化 */
+    cache: ServerDisplayCache<T>;
+    /** 更新当前进程中已经由服务端确认的状态 */
     writeLocal: (value: T) => void;
     /** 向服务端核对当前值（含可选项清单的写入 store），失败返回 null */
     fetchRemote: (serverUrl: string, serverToken: string) => Promise<T | null>;
@@ -52,7 +52,7 @@ export interface RemoteSettingDefinition<T> {
 }
 
 export interface AgentRemoteSetting<T> {
-    /** 当前生效值：本地持久化秒显，连接后随服务端核对更新 */
+    /** 上次确认的展示值，连接后核对当前状态 */
     value: T | null;
     /** 切换请求进行中（行右侧加载指示） */
     switching: boolean;
@@ -67,69 +67,91 @@ export interface AgentRemoteSetting<T> {
 
 /**
  * 服务端远程设置项的统一状态机（权限模式、助理模型等共用）：
- * - 进页用 store 持久化值秒显，连接就绪后向服务端核对并静默更新；
+ * - 先显示同一服务身份上次确认的值，连接就绪后静默核对；
  * - 本地切换仅丢弃切换前发起的过期核对结果，之后发起的核对始终如实跟随服务端；
  * - 切换请求超时不判失败：服务端可能已写入，立即重查核对实际生效值并对齐本地。
  * 两个设置项通过传入各自 definition 复用同一实现，页面层不写平行逻辑。
  */
 export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>): AgentRemoteSetting<T> {
     const { serverUrl, serverToken, connectionState } = useAssistantStore();
-    const [value, setValue] = useState<T | null>(() => definition.readLocal());
+    const { cache } = definition;
+    const identity = displayCacheIdentity(serverUrl, serverToken);
+    const [display, setDisplay] = useState<{ identity: string; value: T }>();
+    const value = display?.identity === identity ? display.value : cache.peek(identity) ?? null;
     const [switching, setSwitching] = useState(false);
-    /** 用户最近一次本地切换时刻：仅用于丢弃在此之前发起的过期核对响应 */
-    const lastLocalSwitchAtRef = useRef(0);
+    const readRevision = useRef(0);
     const switchingRef = useRef(false);
-
-    // definition 常含每次渲染重建的内联回调；经 latest-ref 读取，使 refresh/applyNow
-    // 引用稳定，核对 effect 只随连接与凭据变化触发，绝不因渲染或响应写入而重跑
     const definitionRef = useRef(definition);
     definitionRef.current = definition;
+    const confirmed = useRef<{ identity: string; value: T } | undefined>(undefined);
 
-    const refresh = useCallback(() => {
-        const url = useAssistantStore.getState().serverUrl;
-        const token = useAssistantStore.getState().serverToken;
-        if (!url || !token) {
-            return;
-        }
-        const requestedAt = Date.now();
-        const def = definitionRef.current;
-        def.fetchRemote(url, token).then((remote) => {
-            if (remote !== null && requestedAt >= lastLocalSwitchAtRef.current) {
-                setValue(remote);
-                def.writeLocal(remote);
+    useEffect(() => {
+        if (!identity) return;
+        let active = true;
+        cache.read(identity).then(cached => {
+            if (active && cached !== undefined) {
+                setDisplay(current => current?.identity === identity ? current : { identity, value: cached });
             }
         });
+        return () => { active = false; };
+    }, [cache, identity]);
+
+    const acceptConfirmed = useCallback((url: string, token: string, remote: T) => {
+        const current = useAssistantStore.getState();
+        if (current.serverUrl !== url || current.serverToken !== token) return;
+        const def = definitionRef.current;
+        const identity = displayCacheIdentity(url, token);
+        confirmed.current = { identity, value: remote };
+        def.cache.write(identity, remote);
+        def.writeLocal(remote);
+        setDisplay({ identity, value: remote });
     }, []);
+
+    const refresh = useCallback(() => {
+        const { serverUrl: url, serverToken: token } = useAssistantStore.getState();
+        if (!url || !token) return;
+        const revision = ++readRevision.current;
+        definitionRef.current.fetchRemote(url, token).then(remote => {
+            if (remote !== null && revision === readRevision.current) {
+                acceptConfirmed(url, token, remote);
+            }
+        });
+    }, [acceptConfirmed]);
 
     const isConnected = connectionState === 'connected';
     useEffect(() => {
-        if (isConnected) {
-            refresh();
-        }
+        confirmed.current = undefined;
+        if (isConnected) refresh();
+        return () => { readRevision.current += 1; };
     }, [isConnected, serverUrl, serverToken, refresh]);
 
     const applyNow = useCallback(
         async (url: string, token: string, target: T) => {
             const def = definitionRef.current;
+            const isCurrent = () => {
+                const current = useAssistantStore.getState();
+                return current.serverUrl === url && current.serverToken === token;
+            };
+            if (!isCurrent() || switchingRef.current) return;
             setSwitching(true);
             switchingRef.current = true;
             try {
                 const res = await def.applyRemote(url, token, target);
+                if (!isCurrent()) return;
                 if (res.success) {
-                    lastLocalSwitchAtRef.current = Date.now();
-                    setValue(target);
-                    def.writeLocal(target);
+                    readRevision.current += 1;
+                    acceptConfirmed(url, token, target);
                     Alert.alert(def.texts.successTitle, def.texts.applySuccess);
                     return;
                 }
                 if (res.code === 'REQUEST_UNCONFIRMED') {
                     // 超时中止：服务端可能已写入，重查核对实际生效值并对齐
                     const remote = await def.fetchRemote(url, token);
+                    if (!isCurrent()) return;
                     if (remote !== null) {
-                        setValue(remote);
-                        def.writeLocal(remote);
+                        readRevision.current += 1;
+                        acceptConfirmed(url, token, remote);
                         if (def.isSameValue(remote, target)) {
-                            lastLocalSwitchAtRef.current = Date.now();
                             Alert.alert(def.texts.successTitle, def.texts.applySuccess);
                         } else {
                             Alert.alert(def.texts.noticeTitle, def.texts.applySettledDifferent(def.texts.valueLabel(remote)));
@@ -144,19 +166,19 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                     res.code === 'TASK_RUNNING' ? def.texts.taskRunning : def.texts.applyFailed
                 );
             } catch {
-                Alert.alert(def.texts.noticeTitle, def.texts.applyFailed);
+                if (isCurrent()) Alert.alert(def.texts.noticeTitle, def.texts.applyFailed);
             } finally {
                 setSwitching(false);
                 switchingRef.current = false;
             }
         },
-        []
+        [acceptConfirmed]
     );
 
     const switchTo = useCallback(
         (target: T) => {
             const def = definitionRef.current;
-            const { serverUrl: url, serverToken: token, taskState: task } = useAssistantStore.getState();
+            const { serverUrl: url, serverToken: token, taskState: task, connectionState } = useAssistantStore.getState();
             if (!url || !token) {
                 Alert.alert(def.texts.noticeTitle, def.texts.unconfiguredNotice);
                 return;
@@ -168,9 +190,9 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                 Alert.alert(def.texts.noticeTitle, def.texts.taskRunning);
                 return;
             }
-            if (value !== null && def.isSameValue(value, target)) {
-                return;
-            }
+            const latest = confirmed.current;
+            if (connectionState === 'connected' && latest?.identity === displayCacheIdentity(url, token)
+                && def.isSameValue(latest.value, target)) return;
 
             const confirm = def.confirmBeforeApply?.(target) ?? null;
             if (confirm) {
@@ -182,7 +204,7 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                 applyNow(url, token, target);
             }
         },
-        [applyNow, value]
+        [applyNow]
     );
 
     return { value, switching, refresh, switchTo };

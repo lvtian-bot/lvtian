@@ -392,8 +392,9 @@ export class AssistantClient {
             });
             clearTimeout(timeoutId);
             if (!res.ok) return null;
-            const data = (await res.json()) as { permissionMode?: 'workspace-write' | 'danger-full-access' };
-            return data.permissionMode ?? 'workspace-write';
+            const data = (await res.json()) as { permissionMode?: unknown } | null;
+            const mode = data?.permissionMode;
+            return mode === 'workspace-write' || mode === 'danger-full-access' ? mode : null;
         } catch {
             return null;
         }
@@ -575,18 +576,17 @@ export class AssistantClient {
         // Local cache and outbox loading never block the server connection.
         store = useAssistantStore.getState();
         if (this.isExplicitlyClosed || request !== this.connectionRequest) return;
-        if (this.networkState?.isConnected === false) {
-            store.setIsNetworkOffline(true);
-            store.setConnectionState('disconnected');
-            return;
-        }
         // Use the settled store snapshot if a save followed the pending read.
         const url = store.serverUrl;
         const token = store.serverToken;
-
-        if (!url) {
+        if (!url || !token) {
             this.logConnection('server_not_configured');
-            store.setConnectionState('disconnected', null);
+            this.disconnect();
+            return;
+        }
+        if (this.networkState?.isConnected === false) {
+            store.setIsNetworkOffline(true);
+            store.setConnectionState('disconnected');
             return;
         }
 
@@ -625,9 +625,7 @@ export class AssistantClient {
                 this.startPhaseTimeout(ws, 'authentication');
 
                 // 认证 & 增量对账
-                if (token) {
-                    this.sendRaw({ type: 'auth', token });
-                }
+                this.sendRaw({ type: 'auth', token });
                 const { clearedSeq: lastSeq, chatSyncCursor: cursor, chatHistoryBefore } = useAssistantStore.getState();
                 this.awaitingFullSnapshot = lastSeq === 0;
                 const sent = this.sendRaw({

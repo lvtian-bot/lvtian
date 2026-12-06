@@ -879,7 +879,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     }
 
     // 1. 未配置连接时的引导界面
-    if (!serverUrl && credentialsStatus === 'ready') {
+    if ((!serverUrl || !serverToken) && credentialsStatus === 'ready') {
         return (
             <View style={styles.centerContainer}>
                 <View style={styles.guideCard}>

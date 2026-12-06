@@ -35,6 +35,49 @@ test('restart recovery uses the exact owner, covered time window, and native set
     ]);
 });
 
+const bashCall = (callId, args = {}) => event('tool/call', {
+    turn: 1, step: 1, callId, name: 'bash', arguments: JSON.stringify(args),
+});
+const bashRegistration = (jobId, callId, rootCallId = callId) => event('job/registered', {
+    jobId, owner: session, kind: 'bash', toolCall: { callId, rootCallId },
+});
+const bashResult = (callId, text, isError = false) => event('tool/result', {
+    turn: 1, step: 1, message: { toolCallId: callId, isError, content: [{ type: 'text', text }] },
+});
+
+test('restart recovery ignores all 63 attached Bash results, even without a saved assistant reply', () => {
+    const calls = Array.from({ length: 63 }, (_, index) => {
+        const callId = `call-${index}`;
+        const jobId = `bash-${index}`;
+        return [bashCall(callId), bashRegistration(jobId, callId), settled(jobId), bashResult(callId, 'command output')];
+    });
+    assert.deepEqual(collectBackgroundRecovery(session, [start(1), ...calls.flat()], 10, 30), []);
+});
+
+test('Bash recovery preserves explicit background work, promotions and calls without a confirmed attached result', () => {
+    const outcomes = collectBackgroundRecovery(session, [
+        start(1),
+        bashCall('explicit', { run_in_background: true }), bashRegistration('bash-explicit', 'explicit'),
+        settled('bash-explicit'), bashResult('explicit', 'started background job bash-explicit'),
+        bashCall('promoted'), bashRegistration('bash-promoted', 'promoted'),
+        // Settlement can win the race against the tool persisting its promotion result.
+        settled('bash-promoted'), bashResult('promoted', 'partial output\n[still running after 10ms; moved to background job bash-promoted]'),
+        bashCall('missing'), bashRegistration('bash-missing', 'missing'), settled('bash-missing'),
+        bashCall('repair'), bashRegistration('bash-repair', 'repair'), settled('bash-repair'),
+        bashResult('repair', 'interrupted', true),
+        bashCall('other-result'), bashRegistration('bash-nested', 'nested', 'other-result'), settled('bash-nested'),
+        bashResult('other-result', 'result for a different call'),
+        bashCall('wrong-footer'), bashRegistration('bash-wrong-footer', 'wrong-footer'), settled('bash-wrong-footer'),
+        bashResult('wrong-footer', '[still running after 10ms; moved to background job something-else]'),
+        bashCall('still-live'), bashRegistration('bash-still-live', 'still-live'),
+        bashResult('still-live', '[still running after 10ms; moved to background job bash-still-live]'),
+    ], 10, 30);
+    assert.deepEqual(outcomes.map(({ jobId, settled: ended }) => [jobId, ended]), [
+        ['bash-explicit', true], ['bash-promoted', true], ['bash-missing', true], ['bash-repair', true],
+        ['bash-nested', true], ['bash-still-live', false],
+    ]);
+});
+
 test('exact native claims yield receipt candidates, not guesses based on cancellation, labels, or adjacent jobs', () => {
     assert.deepEqual(collectBackgroundRecovery(session, [
         register('one', 11), register('one-more', 12), register('canceled-notice', 15),

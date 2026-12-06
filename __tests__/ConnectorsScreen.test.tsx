@@ -1,14 +1,22 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Alert, Text } from 'react-native';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import i18n from '../src/i18n';
 import { SettingsRow, SettingsSheet } from '../src/components/settings';
 import type { GoogleConnectorView } from '../src/hooks/useGoogleConnector';
 import { ConnectorsScreen } from '../src/screens/ConnectorsScreen';
+import { GoogleWorkspaceConnectorSection } from '../src/components/connectors/GoogleWorkspaceConnectorSection';
+import { googleWorkspaceConnector, type GoogleWorkspaceSnapshot } from '../src/services/GoogleConnectorService';
+import { displayCacheIdentity } from '../src/services/serverDisplayCache';
+import { useAssistantStore } from '../src/store/useAssistantStore';
 
 let mockWorkspaceView: GoogleConnectorView;
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+jest.mock('@react-navigation/native', () => ({
+    useFocusEffect: (effect: React.EffectCallback) => jest.requireActual<typeof React>('react').useEffect(effect, [effect]),
+}));
 jest.mock('../src/hooks/useGoogleConnector', () => ({ useGoogleConnector: () => mockWorkspaceView }));
 
 test('each service has a direct connection action and its own status', async () => {
@@ -96,5 +104,57 @@ test('an expired or temporarily unverified service can still be disconnected dir
     } finally {
         alert.mockRestore();
         await ReactTestRenderer.act(async () => { renderer?.unmount(); });
+    }
+});
+
+
+test('连接器离线保留已知状态，重新联网核对后才恢复连接与断开操作', async () => {
+    await i18n.changeLanguage('zh');
+    const initial = useAssistantStore.getState();
+    const url = 'https://workspace.example.com';
+    const token = 'connector-fixture';
+    const identity = displayCacheIdentity(url, token);
+    const services = { gmail: 'connected', drive: 'disconnected', calendar: 'disconnected', tasks: 'disconnected' } as const;
+    await AsyncStorage.setItem('lvtian-google-connector-display-v1', JSON.stringify({
+        identity, value: { status: 'connected', services },
+    }));
+    let complete!: (snapshot: GoogleWorkspaceSnapshot) => void;
+    const getStatus = jest.spyOn(googleWorkspaceConnector, 'getStatus').mockImplementation(
+        () => new Promise(resolve => { complete = resolve; }),
+    );
+    const { useGoogleConnector } = jest.requireActual<typeof import('../src/hooks/useGoogleConnector')>('../src/hooks/useGoogleConnector');
+    const Probe = () => <GoogleWorkspaceConnectorSection view={useGoogleConnector()} />;
+    let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
+    try {
+        useAssistantStore.setState({
+            serverUrl: url, serverToken: token, credentialsStatus: 'ready', connectionState: 'disconnected',
+        });
+        await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(<Probe />); });
+        const gmail = () => renderer!.root.findAllByType(SettingsRow)[0].props;
+        expect(gmail().value).toBe(i18n.t('connectors.workspace.authorized'));
+        expect(gmail().onPress).toBeUndefined();
+        expect(getStatus).not.toHaveBeenCalled();
+
+        await ReactTestRenderer.act(async () => { useAssistantStore.setState({ connectionState: 'connected' }); });
+        expect(getStatus).toHaveBeenCalledTimes(1);
+        expect(gmail().value).toBe(i18n.t('connectors.workspace.authorized'));
+        expect(gmail().onPress).toBeUndefined();
+
+        const account = 'workspace@example.com';
+        await ReactTestRenderer.act(async () => { complete({ status: 'connected', account, services }); });
+        expect(gmail().value).toBe(account);
+        expect(gmail().onPress).toEqual(expect.any(Function));
+        const stored = await AsyncStorage.getItem('lvtian-google-connector-display-v1');
+        expect(stored).not.toContain(account);
+
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ connectionState: 'disconnected', serverToken: 'other-fixture' });
+        });
+        expect(gmail().value).toBe(i18n.t('connectors.connect'));
+        expect(gmail().onPress).toBeUndefined();
+    } finally {
+        await ReactTestRenderer.act(async () => { renderer?.unmount(); });
+        useAssistantStore.setState(initial);
+        getStatus.mockRestore();
     }
 });

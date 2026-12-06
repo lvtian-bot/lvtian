@@ -242,7 +242,7 @@ describe('bubble rendering', () => {
     it('routes indented code and entities through the existing Markdown renderer in chat cells', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', connectionState: 'connected', messages: [], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const renderItem = renderer!.root.findByType(FlatList).props.renderItem;
@@ -261,7 +261,7 @@ describe('bubble rendering', () => {
     it('routes screenshot-style lists directly into the definite-width rich bubble without a shrink-wrap parent', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', connectionState: 'connected', messages: [], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const renderItem = renderer!.root.findByType(FlatList).props.renderItem;
@@ -277,7 +277,7 @@ describe('bubble rendering', () => {
     it('keeps the same body clock across sending, queued, error and acknowledged user states', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', connectionState: 'connected', messages: [], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const renderItem = renderer!.root.findByType(FlatList).props.renderItem;
@@ -314,7 +314,7 @@ describe('bubble rendering', () => {
         const earlier = message({ id: 'earlier' });
         const later = message({ id: 'later', timestamp: earlier.timestamp + 1000 });
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', connectionState: 'connected', messages: [earlier, later], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [earlier, later], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const list = renderer!.root.findByType(FlatList);
@@ -343,7 +343,7 @@ describe('bubble rendering', () => {
             toolCallPositions: [{ toolCallId: 't1', textOffset: firstText.length }],
         });
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', connectionState: 'connected', messages: [item], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [item], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const renderItem = renderer!.root.findByType(FlatList).props.renderItem;
@@ -370,7 +370,7 @@ describe('bubble rendering', () => {
             supplementBoundaries: [{ messageId: supplement.id, timestamp: supplement.timestamp, textOffset: 6 }],
         });
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', connectionState: 'connected',
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected',
                 messages: [reply, supplement], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
@@ -400,7 +400,7 @@ describe('bubble rendering', () => {
             toolCallPositions: tools ? [{ toolCallId: 'tail-tool', textOffset: 6 }] : undefined,
         });
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', connectionState: 'connected',
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected',
                 messages: [reply, supplement], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });

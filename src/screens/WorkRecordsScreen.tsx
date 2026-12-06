@@ -21,7 +21,7 @@ import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { buildChatTurns, groupTurnsByDay, type ChatTurn } from '../utils/chatTurns';
 import { formatChatDate, formatChatTime } from '../utils/chatDate';
-import { getFontSizeMetrics } from '../utils/fontSize';
+import { auxFontSizes, getFontSizeMetrics } from '../utils/fontSize';
 import { colors, radius, spacing } from '../utils/theme';
 
 const turnTime = (turn: ChatTurn, language: string) => formatChatTime(
@@ -39,8 +39,9 @@ const statusLabel = (turn: ChatTurn, t: TFunction) => turn.status === 'running'
 export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }> = ({ turn, onClose }) => {
     const { t, i18n } = useTranslation();
     const insets = useSafeAreaInsets();
-    const { fontSize } = useSettingsStore();
-    const metrics = useMemo(() => getFontSizeMetrics(fontSize), [fontSize]);
+    const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
+    const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
+    const section = { fontSize: metrics.chatHeading3 };
     const timestamp = turn.status === 'running' ? turn.startedAt : turn.completedAt;
     const time = turnTime(turn, i18n.language);
     const day = formatChatDate(timestamp, Date.now(), i18n.language, t);
@@ -67,28 +68,28 @@ export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }>
                     { paddingBottom: insets.bottom + spacing.xxl },
                 ]}
             >
-                <Text style={styles.detailTitle} selectable>
+                <Text style={[styles.detailTitle, { fontSize: metrics.chatHeading1, lineHeight: metrics.chatLineHeight + 6 }]} selectable>
                     {turn.title || t('workRecords.untitled', '未命名任务')}
                 </Text>
                 {turn.question && turn.question !== turn.title ? (
-                    <Text style={styles.detailRequest} selectable>{turn.question}</Text>
+                    <Text style={[styles.detailRequest, body]} selectable>{turn.question}</Text>
                 ) : null}
                 {turn.summary ? (
-                    <Text style={styles.detailSummary} selectable>{turn.summary}</Text>
+                    <Text style={[styles.detailSummary, body]} selectable>{turn.summary}</Text>
                 ) : null}
 
-                <Text style={styles.detailSection}>
+                <Text style={[styles.detailSection, section]}>
                     {t('workRecords.steps', '工作过程')}
                 </Text>
                 {turn.tools.length === 0 ? (
-                    <Text style={styles.detailEmpty}>
+                    <Text style={[styles.detailEmpty, body]}>
                         {t('workRecords.noTools', '这一轮没有工具调用')}
                     </Text>
                 ) : (
                     <ToolCallsCard toolCalls={turn.tools} />
                 )}
 
-                <Text style={styles.detailSection}>
+                <Text style={[styles.detailSection, section]}>
                     {t('workRecords.conclusion', '结论')}
                 </Text>
                 {turn.answer ? (
@@ -99,7 +100,7 @@ export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }>
                         testID="work-record-conclusion"
                     />
                 ) : (
-                    <Text style={styles.detailEmpty}>
+                    <Text style={[styles.detailEmpty, body]}>
                         {turn.status === 'running'
                             ? t('workRecords.inProgressHint', '正在进行，完成后显示结论')
                             : t('workRecords.noAnswer', '这一轮没有文字结论')}
@@ -118,6 +119,8 @@ export const WorkRecordsScreen: React.FC = () => {
     const { t, i18n } = useTranslation();
     const insets = useSafeAreaInsets();
     const messages = useAssistantStore((state) => state.messages);
+    const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
+    const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
     const [selectedId, setSelectedId] = useState<string | null>(null);
     const [dateNow, setDateNow] = useState(Date.now);
 
@@ -148,11 +151,11 @@ export const WorkRecordsScreen: React.FC = () => {
                 <Icon name="widgets" size={18} color={colors.primaryDark} />
             </View>
             <View style={styles.rowBody}>
-                <Text style={styles.rowTitle} numberOfLines={2}>
+                <Text style={[styles.rowTitle, { fontSize: metrics.chatHeading3 }]} numberOfLines={2}>
                     {item.title || t('workRecords.untitled', '未命名任务')}
                 </Text>
                 {summaryText(item) ? (
-                    <Text style={styles.rowSummary} numberOfLines={2}>{summaryText(item)}</Text>
+                    <Text style={[styles.rowSummary, body]} numberOfLines={2}>{summaryText(item)}</Text>
                 ) : null}
                 <Text style={styles.rowTime}>
                     {turnTime(item, i18n.language)}{statusLabel(item, t) ? ` · ${statusLabel(item, t)}` : ''}
@@ -180,7 +183,7 @@ export const WorkRecordsScreen: React.FC = () => {
                 )}
                 ListEmptyComponent={(
                     <View style={styles.empty}>
-                        <Text style={styles.emptyText}>
+                        <Text style={[styles.emptyText, body]}>
                             {t('workRecords.empty', '还没有工作记录')}
                         </Text>
                     </View>
@@ -206,7 +209,7 @@ const styles = StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background },
     listContent: { paddingBottom: spacing.xl },
     sectionTitle: {
-        fontSize: 13,
+        fontSize: auxFontSizes.secondary,
         fontWeight: '600',
         color: colors.textSecondary,
         paddingHorizontal: spacing.md,
@@ -233,11 +236,11 @@ const styles = StyleSheet.create({
         marginRight: spacing.sm,
     },
     rowBody: { flex: 1 },
-    rowTitle: { fontSize: 16, fontWeight: '600', color: colors.text },
-    rowSummary: { fontSize: 13, color: colors.textSecondary, marginTop: 4, lineHeight: 18 },
-    rowTime: { fontSize: 12, color: colors.mutedText, marginTop: 6 },
+    rowTitle: { fontWeight: '600', color: colors.text },
+    rowSummary: { color: colors.textSecondary, marginTop: 4 },
+    rowTime: { fontSize: auxFontSizes.caption, color: colors.mutedText, marginTop: 6 },
     empty: { paddingTop: spacing.xxl, alignItems: 'center' },
-    emptyText: { color: colors.textSecondary, fontSize: 14 },
+    emptyText: { color: colors.textSecondary },
     detailContainer: { flex: 1, backgroundColor: colors.background },
     detailHeader: {
         flexDirection: 'row',
@@ -255,17 +258,16 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'center',
     },
-    detailTime: { fontSize: 12, color: colors.mutedText },
+    detailTime: { fontSize: auxFontSizes.caption, color: colors.mutedText },
     detailScroll: { padding: spacing.md, paddingTop: spacing.sm },
-    detailTitle: { fontSize: 22, fontWeight: '700', color: colors.text, lineHeight: 30 },
-    detailRequest: { fontSize: 15, color: colors.text, marginTop: spacing.sm, lineHeight: 23 },
-    detailSummary: { fontSize: 15, color: colors.textSecondary, marginTop: spacing.sm, lineHeight: 22 },
+    detailTitle: { fontWeight: '700', color: colors.text },
+    detailRequest: { color: colors.text, marginTop: spacing.sm },
+    detailSummary: { color: colors.textSecondary, marginTop: spacing.sm },
     detailSection: {
-        fontSize: 13,
         fontWeight: '600',
         color: colors.textSecondary,
         marginTop: spacing.lg,
         marginBottom: spacing.sm,
     },
-    detailEmpty: { fontSize: 14, color: colors.mutedText },
+    detailEmpty: { color: colors.mutedText },
 });
