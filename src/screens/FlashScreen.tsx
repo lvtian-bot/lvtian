@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics } from '../utils/fontSize';
+import { recordingAccent } from '../utils/recordingPresentation';
 import { flashNoteService, FlashNote } from '../services/FlashNoteService';
 import { ActionSheetModal, ActionItem } from '../components/ActionSheetModal';
 
@@ -219,8 +220,9 @@ export const FlashScreen = () => {
             {Platform.OS === 'android' && (
                 <FabButton
                     icon="mic"
+                    iconSize={30}
                     color={theme.colors.white}
-                    backgroundColor={theme.colors.dangerStrong}
+                    backgroundColor={recordingAccent}
                     bottomOffset={68}
                     accessibilityLabel={t('recordings.start')}
                     onPress={() => navigation.navigate('RecordMeeting', { autoStart: true })}

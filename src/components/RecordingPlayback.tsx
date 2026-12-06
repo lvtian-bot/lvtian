@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Pressable, StyleSheet, Text, View, type GestureResponderEvent } from 'react-native';
+import { Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useAudioPlayer } from 'expo-audio';
 import { useTranslation } from 'react-i18next';
@@ -7,10 +7,13 @@ import { useTranslation } from 'react-i18next';
 import { PlaybackWaveform } from './PlaybackWaveform';
 import { RecordingClock } from './RecordingClock';
 import { fsService } from '../services/FileSystemService';
+import { recordingVerticalSpacing } from '../utils/recordingPresentation';
 import { theme } from '../utils/theme';
 import { formatRecordingTime } from '../utils/recordingTime';
 
 const playbackRates = [1, 1.25, 1.5, 2];
+// The visible track sits about 20 dp below the top of its touch area.
+const progressTrackInset = 20;
 
 type Props = {
     uri: string;
@@ -20,6 +23,7 @@ type Props = {
 
 export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Props) {
     const { t } = useTranslation();
+    const { height } = useWindowDimensions();
     const player = useAudioPlayer(null, { updateInterval: 250 });
     const [status, setStatus] = useState(() => player.currentStatus);
     const [trackWidth, setTrackWidth] = useState(0);
@@ -120,7 +124,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
         >
             <Icon
                 name={status.playing ? 'pause' : 'play-arrow'}
-                size={screen ? 46 : 26}
+                size={screen ? 42 : 26}
                 color={screen ? theme.colors.white : theme.colors.text}
             />
         </Pressable>
@@ -161,17 +165,19 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
     );
 
     if (screen) {
+        const waveformPadding = recordingVerticalSpacing(height, 16, 4);
+        const controlsInset = recordingVerticalSpacing(height, 45, 24);
         return (
             <View style={styles.screen}>
                 <RecordingClock
                     milliseconds={currentTime * 1000}
                     status={t(status.playing ? 'recordings.playbackActive' : 'recordings.playbackReady')}
                 />
-                <View style={styles.waveformSpace}>
+                <View style={[styles.waveformSpace, { paddingBottom: waveformPadding, paddingTop: waveformPadding + progressTrackInset }]}>
                     <PlaybackWaveform uri={enabled ? sourceUri : undefined} duration={status.duration} progress={progress} />
                 </View>
                 {failed && <Text accessibilityRole="alert" style={styles.error}>{t('recordings.playbackFailed')}</Text>}
-                <View style={styles.controls}>
+                <View style={[styles.controls, { paddingBottom: controlsInset }]}>
                     <View
                         {...trackProps}
                         accessible
@@ -236,14 +242,14 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
 
 const styles = StyleSheet.create({
     screen: { flexGrow: 1 },
-    waveformSpace: { flexGrow: 1, justifyContent: 'flex-end', paddingTop: 20, paddingBottom: 16 },
-    controls: { marginHorizontal: 16, marginTop: 8, paddingHorizontal: 20, paddingBottom: 14 },
+    waveformSpace: { flexGrow: 1, justifyContent: 'center' },
+    controls: { marginHorizontal: 16, paddingHorizontal: 20 },
     row: { flexDirection: 'row', alignItems: 'center', gap: 14 },
     play: {
         width: 48, height: 48, borderRadius: 24, backgroundColor: theme.colors.inputBg,
         alignItems: 'center', justifyContent: 'center',
     },
-    playMain: { width: 88, height: 88, borderRadius: 44, backgroundColor: theme.colors.primaryDark },
+    playMain: { width: 82, height: 82, borderRadius: 41, backgroundColor: theme.colors.primaryDark },
     pressed: { opacity: 0.72 },
     disabled: { opacity: 0.5 },
     position: { flex: 1 },
