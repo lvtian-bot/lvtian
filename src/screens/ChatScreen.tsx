@@ -450,7 +450,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
 
     const [menu, setMenu] = useState<MessageMenuAnchor>();
     const [selecting, setSelecting] = useState<string>();
-    const viewportRef = useRef<View>(null);
+    const viewportRef = useRef<ComponentRef<typeof View>>(null);
     const menuRequest = useRef(0);
     const [hintAtTop, setHintAtTop] = useState(false);
     const closeSelection = useCallback(() => {
