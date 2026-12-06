@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, View, type ViewStyle } from 'react-native
 import ReactTestRenderer from 'react-test-renderer';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
 import { FONT_SIZE_METRICS } from '../src/utils/fontSize';
+import { chatSelectionColor } from '../src/utils/chatSelection';
 import { theme } from '../src/utils/theme';
 
 jest.mock('react-native-fit-image', () => 'FitImage');
@@ -60,6 +61,13 @@ describe('chat Markdown lightweight preview alignment', () => {
         expect(markdown().props.markdownit).toBe(parser);
         expect(leaf('partial complete').props.selectable).toBe(true);
         expect(leaf('word').props.selectable).toBe(true);
+    });
+
+    it('retains the gray inline-code tint and allows the theme selection highlight to show through', async () => {
+        await render('before `/a/wrapped/path` after');
+        const code = leaf('/a/wrapped/path');
+        expect(code.props.selectionColor).toBe(chatSelectionColor);
+        expect(StyleSheet.flatten(code.props.style).backgroundColor).toBe('rgba(31,41,55,0.08)');
     });
 
     it('keeps long blocks and nested lists in unconstrained normal flow without another scroll host', async () => {

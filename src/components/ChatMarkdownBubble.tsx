@@ -1,8 +1,10 @@
 import React, { createContext, useContext, useMemo, type ComponentProps, type ReactNode } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent, type TextStyle, type ViewStyle } from 'react-native';
+import { Platform, Pressable, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
 import Markdown, { MarkdownIt, openUrl, type ASTNode } from 'react-native-markdown-display';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
+import { chatSelectionColor } from '../utils/chatSelection';
 import { theme } from '../utils/theme';
+import { ChatBubbleSurface, useBubblePress, type BubbleActions } from './ChatBubbleSurface';
 import { ChatBubbleText } from './ChatBubbleText';
 import { useBubbleLayoutPolicy } from './ChatBubbleReveal';
 
@@ -15,8 +17,8 @@ interface ChatMarkdownBubbleProps {
     /** 去掉气泡底色和圆角，用于非聊天的正文阅读区。 */
     plain?: boolean;
     selectable?: boolean;
-    messageId?: string;
-    onOpenMenu?: (id: string, x: number, y: number) => void;
+    actions?: BubbleActions;
+    outlined?: boolean;
 }
 
 type RuleStyles = Record<string, TextStyle & ViewStyle>;
@@ -31,13 +33,15 @@ const MarkdownSelection = createContext(true);
 
 function MarkdownText(props: ComponentProps<typeof Text>) {
     const selectable = useContext(MarkdownSelection);
-    return <Text {...props} selectable={selectable}
+    const longPress = useBubblePress();
+    return <Text {...props} selectable={selectable} selectionColor={chatSelectionColor}
         onPress={selectable ? undefined : props.onPress}
-        onLongPress={selectable ? undefined : props.onLongPress} />;
+        onLongPress={selectable || !props.onPress ? undefined : longPress} />;
 }
 
 function MarkdownBlockLink(props: ComponentProps<typeof Pressable>) {
-    return <Pressable {...props} disabled={useContext(MarkdownSelection)} />;
+    const longPress = useBubblePress();
+    return <Pressable {...props} disabled={useContext(MarkdownSelection)} onLongPress={longPress} />;
 }
 
 function TerminalMarkdownText(props: ComponentProps<typeof ChatBubbleText>) {
@@ -84,32 +88,30 @@ function terminalTextGroup(node: ASTNode): ASTNode | undefined {
 /** Rich text needs a definite width before Yoga measures paragraphs and list rows.
  * Do not nest this inside the shrink-to-content plain-text bubble.
  */
-export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, messageId, onOpenMenu }: ChatMarkdownBubbleProps) {
+export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, actions, outlined }: ChatMarkdownBubbleProps) {
     const { streaming } = useBubbleLayoutPolicy();
     const markdownStyles = useMemo(() => getMarkdownStyles(metrics), [metrics]);
-    const onLongPress = useMemo(() => messageId && onOpenMenu
-        ? (event: GestureResponderEvent) => onOpenMenu(messageId, event.nativeEvent.pageX, event.nativeEvent.pageY)
-        : undefined, [messageId, onOpenMenu]);
-    const rules = useMemo(() => createClockRules(text, time, metrics, streaming, onLongPress), [text, time, metrics, streaming, onLongPress]);
+    const hasMenu = Boolean(actions);
+    const rules = useMemo(() => createClockRules(text, time, metrics, streaming, hasMenu), [text, time, metrics, streaming, hasMenu]);
     return (
-        <View testID={testID} style={plain ? layoutStyles.plain : layoutStyles.bubble}>
+        <ChatBubbleSurface actions={actions} testID={testID} style={[plain ? layoutStyles.plain : layoutStyles.bubble, outlined && layoutStyles.outline]}>
             <MarkdownSelection.Provider value={selectable}>
                 <Markdown markdownit={chatMarkdown} style={markdownStyles} rules={rules}>{text}</Markdown>
             </MarkdownSelection.Provider>
-        </View>
+        </ChatBubbleSurface>
     );
 }
 
-function createClockRules(text: string, time: string | undefined, metrics: FontSizeMetrics, streaming: boolean, onLongPress?: (event: GestureResponderEvent) => void) {
+function createClockRules(text: string, time: string | undefined, metrics: FontSizeMetrics, streaming: boolean, hasMenu: boolean) {
     return {
         ...markdownRules,
-        ...(onLongPress ? {
+        ...(hasMenu ? {
             link: (node: ASTNode, children: ReactNode[], _parents: ASTNode[], styles: RuleStyles) => (
-                <MarkdownText key={node.key} style={styles.link} onLongPress={onLongPress}
+                <MarkdownText key={node.key} style={styles.link}
                     onPress={() => openUrl(node.attributes.href)}>{children}</MarkdownText>
             ),
             blocklink: (node: ASTNode, children: ReactNode[], _parents: ASTNode[], styles: RuleStyles) => (
-                <MarkdownBlockLink key={node.key} style={styles.blocklink} onLongPress={onLongPress}
+                <MarkdownBlockLink key={node.key} style={styles.blocklink}
                     onPress={() => openUrl(node.attributes.href)}><View style={styles.image}>{children}</View></MarkdownBlockLink>
             ),
         } : {}),
@@ -158,7 +160,8 @@ const getMarkdownStyles = (metrics: FontSizeMetrics) => StyleSheet.create({
         marginLeft: 0, marginVertical: 8, paddingHorizontal: 12, color: theme.colors.textSecondary,
     },
     code_inline: {
-        color: theme.colors.text, backgroundColor: theme.colors.border, borderRadius: 4,
+        // A translucent gray lets the Android system selection show through the inline span.
+        color: theme.colors.text, backgroundColor: 'rgba(31,41,55,0.08)', borderRadius: 4,
         borderWidth: 0, padding: 0, paddingHorizontal: 4, paddingVertical: 2, fontSize: metrics.chatCode,
         fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
     },
@@ -185,6 +188,7 @@ const getMarkdownStyles = (metrics: FontSizeMetrics) => StyleSheet.create({
 });
 
 const layoutStyles = StyleSheet.create({
+    outline: { outlineWidth: 1, outlineColor: theme.colors.primary },
     plain: {
         width: '100%',
         maxWidth: '100%',

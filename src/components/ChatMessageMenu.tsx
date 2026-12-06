@@ -1,10 +1,12 @@
-import React from 'react';
-import { Modal, Pressable, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import React, { useState } from 'react';
+import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import type { BubbleBody, BubbleRect } from './ChatBubbleSurface';
 import { theme } from '../utils/theme';
+import { chatMenuPosition } from '../utils/chatSelection';
 
 export type MessageAction = 'copy' | 'select' | 'cancel' | 'edit';
-export interface MessageMenuAnchor { id: string; x: number; y: number }
+export interface MessageMenuAnchor { body: BubbleBody; x: number; y: number; rect?: BubbleRect }
 
 export function ChatMessageMenu({ anchor, pending, close, choose }: {
     anchor: MessageMenuAnchor;
@@ -13,23 +15,31 @@ export function ChatMessageMenu({ anchor, pending, close, choose }: {
     choose: (action: MessageAction) => void;
 }) {
     const { t } = useTranslation();
-    const { width, height } = useWindowDimensions();
-    const actions: MessageAction[] = pending ? ['copy', 'select', 'cancel', 'edit'] : ['copy', 'select'];
-    const left = Math.max(8, Math.min(anchor.x - 68, width - 144));
-    const top = Math.max(8, Math.min(anchor.y, height - actions.length * 48 - 16));
-    return <Modal transparent onRequestClose={close} animationType="none">
-        <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={close} />
-        <View style={[styles.menu, { left, top }]}>
-            {actions.map(action => <Pressable accessibilityRole="button" key={action} style={styles.item}
-                onPress={() => choose(action)}>
-                <Text style={styles.label}>{t(`common.${action}`)}</Text>
-            </Pressable>)}
+    const [bounds, setBounds] = useState({ width: 0, height: 0 });
+    const [size, setSize] = useState({ width: 0, height: 0 });
+    const actions: MessageAction[] = ['copy'];
+    if (anchor.body.text.trim()) actions.push('select');
+    if (pending) actions.push('cancel', 'edit');
+    const position = chatMenuPosition(anchor.x, anchor.y, bounds.width, bounds.height, size.width, size.height);
+    const labels = { copy: t('chat.copyWhole'), select: t('chat.selectText'), cancel: t('common.cancel'), edit: t('common.edit') };
+    return <View style={StyleSheet.absoluteFill} accessibilityViewIsModal
+        onLayout={({ nativeEvent: { layout } }) => setBounds(layout)}>
+        <Pressable style={[StyleSheet.absoluteFill, styles.backdrop]} accessible={false} onPress={close} />
+        <View onLayout={({ nativeEvent: { layout } }) => setSize(layout)} style={[styles.menu, position,
+            { maxHeight: Math.max(1, bounds.height - 16), opacity: size.height > 1 ? 1 : 0 }]}>
+            <ScrollView keyboardShouldPersistTaps="always" bounces={false}>
+                {actions.map(action => <Pressable accessibilityRole="button" key={action} style={styles.item}
+                    onPress={() => choose(action)}>
+                    <Text style={styles.label}>{labels[action]}</Text>
+                </Pressable>)}
+            </ScrollView>
         </View>
-    </Modal>;
+    </View>;
 }
 
 const styles = StyleSheet.create({
-    menu: { position: 'absolute', width: 136, paddingVertical: 4, borderRadius: 12, elevation: 6,
+    backdrop: { backgroundColor: 'rgba(0,0,0,0.07)' },
+    menu: { position: 'absolute', width: 148, maxWidth: '100%', paddingVertical: 4, borderRadius: 12, elevation: 6,
         backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderWidth: StyleSheet.hairlineWidth },
     item: { minHeight: 48, paddingHorizontal: 18, justifyContent: 'center' },
     label: { fontSize: 16, color: theme.colors.text },
