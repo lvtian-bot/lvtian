@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useRef, useCallback, type ComponentRef } from 'react';
 import { View, StyleSheet, ActivityIndicator, Alert, TouchableOpacity, Text, BackHandler } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
+import { PageTopBar } from '../components/PageTopBar';
 import { useRoute, useNavigation, usePreventRemove, RouteProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
@@ -632,15 +633,18 @@ export const EditorScreen = () => {
 
     if (loading || (!showRichInput && !editorHtml)) {
         return (
-            <View style={styles.loadingContainer}>
-                <ActivityIndicator size="large" color={theme.colors.primary} />
+            <View style={styles.container}>
+                <PageTopBar />
+                <View style={styles.loadingContainer}>
+                    <ActivityIndicator size="large" color={theme.colors.primary} />
+                </View>
             </View>
         );
     }
 
     return (
-        <SafeAreaView style={styles.container}>
-            <View style={styles.header}>
+        <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.container}>
+            <PageTopBar>
                 <TouchableOpacity onPress={() => {
                     if (!handleBackPress()) {
                         navigation.goBack();
@@ -664,7 +668,7 @@ export const EditorScreen = () => {
                         { fontSize: font.chatBody },
                     ]}>{t('common.save')}</Text>
                 </TouchableOpacity>
-            </View>
+            </PageTopBar>
 
             {showRichInput ? (
                 <FlashNoteRichInput
@@ -698,16 +702,9 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
     },
-    header: {
-        flexDirection: 'row',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        padding: theme.spacing.s,
-        backgroundColor: theme.colors.surface,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
-    },
     headerButton: {
+        minHeight: 48,
+        justifyContent: 'center',
         padding: theme.spacing.s,
     },
     headerButtonText: {

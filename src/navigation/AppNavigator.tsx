@@ -15,6 +15,7 @@ import { AppSettingsScreen } from '../screens/AppSettingsScreen';
 import { ConnectorsScreen } from '../screens/ConnectorsScreen';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
+import { pageHeaderOptions } from './pageHeaderOptions';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
@@ -22,7 +23,7 @@ export const AppNavigator = () => {
     const { t } = useTranslation();
 
     return (
-        <Stack.Navigator>
+        <Stack.Navigator screenOptions={pageHeaderOptions}>
             <Stack.Screen name="MainTabs" component={TabNavigator} options={{ headerShown: false }} />
             {Platform.OS === 'android' && (
                 <Stack.Group screenOptions={{ title: t('recordings.title') }}>

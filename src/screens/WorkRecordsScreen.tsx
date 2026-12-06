@@ -195,6 +195,7 @@ export const WorkRecordsScreen: React.FC = () => {
             <Modal
                 visible={selected !== null}
                 animationType="slide"
+                statusBarTranslucent
                 onRequestClose={() => setSelectedId(null)}
             >
                 {selected ? (

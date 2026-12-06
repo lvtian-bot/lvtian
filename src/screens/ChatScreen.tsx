@@ -1597,7 +1597,7 @@ const styles = StyleSheet.create({
     },
     chatContainer: {
         flex: 1,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.colors.background,
     },
     keyboardSticky: {
         backgroundColor: theme.colors.surface,
@@ -1736,7 +1736,7 @@ const styles = StyleSheet.create({
     },
     assistantBubble: {
         alignSelf: 'flex-start',
-        backgroundColor: theme.colors.background,
+        backgroundColor: theme.colors.surface,
         maxWidth: '100%',
         minWidth: 48,
     },

@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, FlatList, Linking, type AppStateStatus } from 'react-native';
+import { Alert, AppState, FlatList, Linking, StyleSheet, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -22,6 +22,7 @@ import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import type { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
 import type { RootStackParamList } from '../src/types/navigation';
+import { theme } from '../src/utils/theme';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-network', () => ({
@@ -77,9 +78,9 @@ jest.mock('@react-navigation/native-stack', () => {
     function NativeStack(props: object) {
         const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
         const descriptor = descriptors[state.routes[state.index].key];
-        const { headerShown, headerTitle, title, headerLeft, headerRight } = descriptor.options;
+        const { headerShown, headerTitle, title, headerLeft, headerRight, headerStyle } = descriptor.options;
         return ReactModule.createElement(NavigationContent, null, headerShown !== false &&
-            ReactModule.createElement(Box, { testID: `header-${state.routes[state.index].name}` },
+            ReactModule.createElement(Box, { testID: `header-${state.routes[state.index].name}`, style: headerStyle },
                 headerLeft?.({}),
                 typeof headerTitle === 'function' ? headerTitle({ children: title }) : ReactModule.createElement(Label, null, title),
                 headerRight?.({}),
@@ -164,6 +165,8 @@ describe('从绿天底栏进入动态', () => {
             ['tab-Chat', 'tab-Todo', 'tab-Flash', 'tab-Moments', 'tab-Me'].includes(node.props.testID));
         expect([...new Set(tabButtons.map(node => node.props.testID))]).toEqual(names.map(name => `tab-${name}`));
         expect(names.slice(0, 4).map(name => header(name).findByType(TabHomeTitle).props.label)).toEqual(['主聊天', '任务', '闪念', '动态']);
+        expect(names.slice(0, 4).map(name => StyleSheet.flatten(header(name).props.style).backgroundColor))
+            .toEqual(Array(4).fill(theme.colors.background));
         await tapTab('Me');
         expect(texts()).toContain('绿天');
         expect(renderer.root.findAllByProps({ testID: 'header-MeScreen' })).toHaveLength(0);
@@ -194,6 +197,8 @@ describe('从绿天底栏进入动态', () => {
         expect(row('消息通知')).toBeUndefined();
         await act(async () => { row('App 设置')!.props.onPress(); });
         expect(navigation.getCurrentRoute()?.name).toBe('AppSettings');
+        const settingsHeader = renderer.root.findAllByProps({ testID: 'header-AppSettings' })[0];
+        expect(StyleSheet.flatten(settingsHeader.props.style).backgroundColor).toBe(theme.colors.background);
         expect(row('通知')).toBeUndefined();
         expect(row('消息通知')?.props.toggle).toBeDefined();
         expect(row('显示消息预览')?.props.toggle).toBeDefined();

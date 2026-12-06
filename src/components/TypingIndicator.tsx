@@ -26,7 +26,7 @@ export const TypingIndicator: React.FC<{ testID?: string }> = ({ testID = 'chat-
 
     return (
         <View style={styles.row} testID={testID} pointerEvents="none">
-            <View style={styles.bubble}>
+            <View style={styles.bubble} testID={`${testID}-bubble`}>
                 {dots.map((dot, index) => (
                     <Animated.View key={index} style={[styles.dot, { opacity: dot }]} />
                 ))}
@@ -40,7 +40,7 @@ const styles = StyleSheet.create({
     bubble: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: colors.inputBg,
+        backgroundColor: colors.surface,
         borderRadius: 20,
         minHeight: 48,
         paddingHorizontal: 16,

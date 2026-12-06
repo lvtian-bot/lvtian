@@ -1,6 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef, type ComponentRef } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity, DeviceEventEmitter, Linking } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { PageTopBar } from '../components/PageTopBar';
 import { useRoute, useNavigation, RouteProp, useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
@@ -402,7 +403,7 @@ export const PreviewScreen = () => {
 
     return (
         <View style={[styles.container, { paddingBottom: insets.bottom }]}>
-            <View style={[styles.header, { paddingTop: insets.top + theme.spacing.s }]}>
+            <PageTopBar>
                 <TouchableOpacity onPress={() => navigation.goBack()} style={styles.headerButton}>
                     <Text style={[styles.headerButtonText, { fontSize: font.chatBody }]}>{t('common.back')}</Text>
                 </TouchableOpacity>
@@ -431,7 +432,7 @@ export const PreviewScreen = () => {
                         {t('common.edit')}
                     </Text>
                 </TouchableOpacity>
-            </View>
+            </PageTopBar>
 
             {loading ? (
                 <View style={styles.loadingContainer}>
@@ -482,16 +483,9 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         backgroundColor: theme.colors.white,
     },
-    header: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        padding: theme.spacing.s,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
-        backgroundColor: theme.colors.surface,
-    },
     headerButton: {
+        minHeight: 48,
+        justifyContent: 'center',
         padding: theme.spacing.s,
     },
     headerButtonDisabled: {
