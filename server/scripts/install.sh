@@ -256,7 +256,7 @@ if [ "${UNIT_LOAD_STATE}" = "loaded" ]; then
 fi
 SERVICE_NODE_DIR="$(dirname "${SERVICE_NODE}")"
 
-PORT_DETECTED="${LVTIAN_DEFAULT_PORT:-1999}"
+PORT_DETECTED="1999"
 HOST_DETECTED="127.0.0.1"
 if [ -f "${CONFIG_FILE}" ]; then
     read -r PORT_DETECTED HOST_DETECTED < <("${SERVICE_NODE}" -e '
@@ -264,14 +264,13 @@ const fs = require("node:fs");
 try {
     const cfg = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
     const port = Number(cfg?.port);
-    const fallbackPort = Number(process.argv[2]) || 1999;
-    const validPort = Number.isInteger(port) && port >= 1 && port <= 65535 ? port : fallbackPort;
+    const validPort = Number.isInteger(port) && port >= 1 && port <= 65535 ? port : 1999;
     const host = typeof cfg?.host === "string" && cfg.host.trim() ? cfg.host.trim() : "127.0.0.1";
     console.log(`${validPort} ${host}`);
 } catch {
-    console.log(`${Number(process.argv[2]) || 1999} 127.0.0.1`);
+    console.log("1999 127.0.0.1");
 }
-' "${CONFIG_FILE}" "${PORT_DETECTED}")
+' "${CONFIG_FILE}")
 fi
 
 case "${HOST_DETECTED}" in

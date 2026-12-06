@@ -60,7 +60,7 @@ if (process.argv.includes('--show-token')) {
 
 const configDir = path.join(os.homedir(), '.config', 'lvtian');
 const configPath = path.join(configDir, 'config.json');
-let port = Number(process.env.LVTIAN_DEFAULT_PORT || 1999);
+let port = 1999;
 let host = '127.0.0.1';
 if (fs.existsSync(configPath)) {
     const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
@@ -292,7 +292,12 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
     const stateDir = path.join(root, 'mock-state');
     const port = await findFreePort();
 
-    await mkdir(homeDir, { recursive: true });
+    await mkdir(path.join(homeDir, '.config', 'lvtian'), { recursive: true, mode: 0o700 });
+    await writeFile(
+        path.join(homeDir, '.config', 'lvtian', 'config.json'),
+        JSON.stringify({ host: '127.0.0.1', port, token: 'initial-test-token' }, null, 2),
+        { mode: 0o600 },
+    );
     await createMockToolchain(mockBinDir, stateDir);
 
     const env = {
@@ -301,7 +306,6 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
         HOME: homeDir,
         PATH: `${mockBinDir}:${process.env.PATH}`,
         MOCK_STATE_DIR: stateDir,
-        LVTIAN_DEFAULT_PORT: String(port),
         LVTIAN_HEALTH_MAX_ATTEMPTS: '8',
         LVTIAN_HEALTH_INTERVAL_SEC: '1',
     };
@@ -596,7 +600,12 @@ test('使用自定义 LVTIAN_DEPLOY_ROOT 与 LVTIAN_BIN_DIR 安装后，无环�
     const stateDir = path.join(root, 'mock-state');
     const port = await findFreePort();
 
-    await mkdir(homeDir, { recursive: true });
+    await mkdir(path.join(homeDir, '.config', 'lvtian'), { recursive: true, mode: 0o700 });
+    await writeFile(
+        path.join(homeDir, '.config', 'lvtian', 'config.json'),
+        JSON.stringify({ host: '127.0.0.1', port, token: 'initial-test-token' }, null, 2),
+        { mode: 0o600 },
+    );
     await createMockToolchain(mockBinDir, stateDir);
 
     const baseEnv = {
@@ -605,7 +614,6 @@ test('使用自定义 LVTIAN_DEPLOY_ROOT 与 LVTIAN_BIN_DIR 安装后，无环�
         HOME: homeDir,
         PATH: `${mockBinDir}:${process.env.PATH}`,
         MOCK_STATE_DIR: stateDir,
-        LVTIAN_DEFAULT_PORT: String(port),
         LVTIAN_HEALTH_MAX_ATTEMPTS: '8',
         LVTIAN_HEALTH_INTERVAL_SEC: '1',
     };
