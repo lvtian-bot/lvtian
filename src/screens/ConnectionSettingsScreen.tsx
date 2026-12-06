@@ -17,8 +17,10 @@ import { auxFontSizes } from '../utils/fontSize';
 import { theme } from '../utils/theme';
 import { webDavOrigin } from '../utils/webDavPaths';
 
-type ServerField = 'url' | 'token';
-type CloudField = 'server' | 'username' | 'password';
+const serverFieldOrder = ['url', 'token'] as const;
+const cloudFieldOrder = ['server', 'username', 'password'] as const;
+type ServerField = typeof serverFieldOrder[number];
+type CloudField = typeof cloudFieldOrder[number];
 const maskedCredential = '••••••••';
 
 export function ConnectionSettingsScreen() {
@@ -32,6 +34,7 @@ export function ConnectionSettingsScreen() {
     const [busy, setBusy] = useState(false);
     const [readingClipboard, setReadingClipboard] = useState(false);
     const [switchWarning, setSwitchWarning] = useState(false);
+    const [showOtherFields, setShowOtherFields] = useState(false);
     const [error, setError] = useState('');
 
     useEffect(() => {
@@ -52,6 +55,7 @@ export function ConnectionSettingsScreen() {
         setServerEdit(undefined);
         setCloudEdit(undefined);
         setSwitchWarning(false);
+        setShowOtherFields(false);
         setError('');
     };
 
@@ -74,6 +78,7 @@ export function ConnectionSettingsScreen() {
             const parsed = AssistantClient.parseConnectionUrl(text);
             const current = useAssistantStore.getState();
             setError('');
+            setShowOtherFields(!!parsed.token);
             setServerEdit({
                 field: parsed.token ? 'url' : 'token',
                 url: parsed.url || current.serverUrl,
@@ -88,9 +93,14 @@ export function ConnectionSettingsScreen() {
 
     const saveServer = async () => {
         if (!serverEdit || busy) return;
-        const { url, token } = serverEdit;
-        if (!url.trim() || !token.trim()) {
-            setError(t(url.trim() ? 'assistant.tokenRequired' : 'assistant.urlRequired'));
+        const { field, url, token } = serverEdit;
+        if (!serverEdit[field].trim()) {
+            setError(t(field === 'url' ? 'assistant.urlRequired' : 'assistant.tokenRequired'));
+            return;
+        }
+        const missingField = serverFieldOrder.find(key => !serverEdit[key].trim());
+        if (missingField) {
+            selectServerField(missingField);
             return;
         }
 
@@ -99,6 +109,7 @@ export function ConnectionSettingsScreen() {
         try {
             const result = await AssistantClient.testConnection(url, token);
             if (!result.success) {
+                setShowOtherFields(true);
                 setError(result.message);
                 return;
             }
@@ -121,9 +132,14 @@ export function ConnectionSettingsScreen() {
 
     const saveCloud = async () => {
         if (!cloudEdit || busy) return;
-        const { server, username, password } = cloudEdit;
-        if (!server || !username || !password) {
+        const { field, server, username, password } = cloudEdit;
+        if (!cloudEdit[field]) {
             setError(t('settings.error.notEmpty'));
+            return;
+        }
+        const missingField = cloudFieldOrder.find(key => !cloudEdit[key]);
+        if (missingField) {
+            selectCloudField(missingField);
             return;
         }
 
@@ -153,23 +169,42 @@ export function ConnectionSettingsScreen() {
         } catch (err) {
             if (switchWarning) {
                 setError(t('settings.switchFailed'));
-            } else if (err instanceof Error && 'status' in err && (err.status === 401 || err.status === 403)) {
-                setError(t('assistant.authFailed'));
-            } else if (err instanceof Error && err.message.includes('Network request failed')) {
-                setError(t('settings.error.network'));
             } else {
-                setError(t('settings.error.validation'));
+                setShowOtherFields(true);
+                if (err instanceof Error && 'status' in err && (err.status === 401 || err.status === 403)) {
+                    setError(t('assistant.authFailed'));
+                } else if (err instanceof Error && err.message.includes('Network request failed')) {
+                    setError(t('settings.error.network'));
+                } else {
+                    setError(t('settings.error.validation'));
+                }
             }
         } finally {
             setBusy(false);
         }
     };
 
-    const serverUrlLabel = t('assistant.serverUrl');
-    const tokenLabel = t('assistant.token');
-    const cloudServerLabel = t('settings.cloudProvider.webdav.serverAddress');
-    const usernameLabel = t('settings.cloudProvider.webdav.username');
-    const passwordLabel = t('settings.cloudProvider.webdav.password');
+    const selectServerField = (field: ServerField) => {
+        setServerEdit(edit => edit && { ...edit, field });
+        setError('');
+    };
+
+    const selectCloudField = (field: CloudField) => {
+        setCloudEdit(edit => edit && { ...edit, field });
+        setError('');
+    };
+
+    const serverFields = {
+        url: { label: t('assistant.serverUrl'), icon: 'server', placeholder: t('assistant.serverUrlPlaceholder'), secure: false },
+        token: { label: t('assistant.token'), icon: 'key-outline', placeholder: t('assistant.tokenPlaceholder'), secure: true },
+    } as const;
+    const cloudFields = {
+        server: { label: t('settings.cloudProvider.webdav.serverAddress'), icon: 'web', placeholder: 'https://dav.jianguoyun.com/dav/', secure: false },
+        username: { label: t('settings.cloudProvider.webdav.username'), icon: 'account-outline', placeholder: 'email@example.com', secure: false },
+        password: { label: t('settings.cloudProvider.webdav.password'), icon: 'lock-outline', placeholder: undefined, secure: true },
+    } as const;
+    const serverField = serverEdit && serverFields[serverEdit.field];
+    const cloudField = cloudEdit && cloudFields[cloudEdit.field];
 
     return (
         <View style={styles.container}>
@@ -181,9 +216,9 @@ export function ConnectionSettingsScreen() {
                             <SettingsRow icon="alert-circle-outline" title={t(connectionErrorKey(credentialsError))}
                                 value={t('browser.retry')} onPress={() => { void loadSavedCredentials().catch(() => undefined); }} />
                         ) : null}
-                        <SettingsRow icon="server" title={serverUrlLabel} value={serverUrl}
+                        <SettingsRow icon={serverFields.url.icon} title={serverFields.url.label} value={serverUrl}
                             onPress={() => openServerEdit('url')} />
-                        <SettingsRow icon="key-outline" title={tokenLabel} value={serverToken ? maskedCredential : undefined}
+                        <SettingsRow icon={serverFields.token.icon} title={serverFields.token.label} value={serverToken ? maskedCredential : undefined}
                             onPress={() => openServerEdit('token')} />
                         <SettingsRow icon="content-paste" title={t('assistant.pasteConfigBar')} busy={readingClipboard} onPress={pasteConnection} last />
                     </SettingsGroup>
@@ -191,41 +226,40 @@ export function ConnectionSettingsScreen() {
                 <View>
                     <SettingsGroupLabel>{t('settings.cloudRepoConfig')}</SettingsGroupLabel>
                     <SettingsGroup>
-                        <SettingsRow icon="web" title={cloudServerLabel} value={webDavConfig.server}
+                        <SettingsRow icon={cloudFields.server.icon} title={cloudFields.server.label} value={webDavConfig.server}
                             onPress={() => openCloudEdit('server')} />
-                        <SettingsRow icon="account-outline" title={usernameLabel} value={webDavConfig.username}
+                        <SettingsRow icon={cloudFields.username.icon} title={cloudFields.username.label} value={webDavConfig.username}
                             onPress={() => openCloudEdit('username')} />
-                        <SettingsRow icon="lock-outline" title={passwordLabel} value={storedPassword ? maskedCredential : undefined} busy={storedPassword === null}
+                        <SettingsRow icon={cloudFields.password.icon} title={cloudFields.password.label} value={storedPassword ? maskedCredential : undefined} busy={storedPassword === null}
                             onPress={() => openCloudEdit('password')} last />
                     </SettingsGroup>
                 </View>
             </ScrollView>
 
-            {serverEdit ? (
+            {serverEdit && serverField ? (
                 <SettingsEditSheet title={t('settings.serverConfig')} onClose={close} onConfirm={saveServer} busy={busy} error={error}>
-                    <SettingsFieldInput label={serverUrlLabel} value={serverEdit.url} autoFocus={serverEdit.field === 'url'}
-                        placeholder={t('assistant.serverUrlPlaceholder')} editable={!busy}
-                        onChangeText={url => { setServerEdit({ ...serverEdit, url }); setError(''); }} />
-                    <SettingsFieldInput label={tokenLabel} value={serverEdit.token} autoFocus={serverEdit.field === 'token'}
-                        placeholder={t('assistant.tokenPlaceholder')} editable={!busy} secure
-                        onChangeText={token => { setServerEdit({ ...serverEdit, token }); setError(''); }} />
+                    <SettingsFieldInput key={serverEdit.field} label={serverField.label} value={serverEdit[serverEdit.field]}
+                        placeholder={serverField.placeholder} secure={serverField.secure} editable={!busy} autoFocus
+                        onChangeText={value => { setServerEdit({ ...serverEdit, [serverEdit.field]: value }); setError(''); }} />
+                    {showOtherFields && serverFieldOrder.filter(field => field !== serverEdit.field).map(field => (
+                        <SettingsRow key={field} icon={serverFields[field].icon} title={serverFields[field].label}
+                            onPress={busy ? undefined : () => selectServerField(field)} />
+                    ))}
                 </SettingsEditSheet>
             ) : null}
-            {cloudEdit ? (
+            {cloudEdit && cloudField ? (
                 <SettingsEditSheet title={t(switchWarning ? 'settings.warning' : 'settings.cloudRepoConfig')}
                     onClose={switchWarning ? () => { setSwitchWarning(false); setError(''); } : close}
                     onConfirm={saveCloud} busy={busy} error={error}>
                     {switchWarning ? <Text style={styles.warning}>{t('settings.switchCloudWarning')}</Text> : (
                         <>
-                            <SettingsFieldInput label={cloudServerLabel} value={cloudEdit.server} autoFocus={cloudEdit.field === 'server'}
-                                placeholder="https://dav.jianguoyun.com/dav/" editable={!busy}
-                                onChangeText={server => { setCloudEdit({ ...cloudEdit, server }); setError(''); }} />
-                            <SettingsFieldInput label={usernameLabel} value={cloudEdit.username} autoFocus={cloudEdit.field === 'username'}
-                                placeholder="email@example.com" editable={!busy}
-                                onChangeText={username => { setCloudEdit({ ...cloudEdit, username }); setError(''); }} />
-                            <SettingsFieldInput label={passwordLabel} value={cloudEdit.password} autoFocus={cloudEdit.field === 'password'}
-                                editable={!busy} secure
-                                onChangeText={password => { setCloudEdit({ ...cloudEdit, password }); setError(''); }} />
+                            <SettingsFieldInput key={cloudEdit.field} label={cloudField.label} value={cloudEdit[cloudEdit.field]}
+                                placeholder={cloudField.placeholder} secure={cloudField.secure} editable={!busy} autoFocus
+                                onChangeText={value => { setCloudEdit({ ...cloudEdit, [cloudEdit.field]: value }); setError(''); }} />
+                            {showOtherFields && cloudFieldOrder.filter(field => field !== cloudEdit.field).map(field => (
+                                <SettingsRow key={field} icon={cloudFields[field].icon} title={cloudFields[field].label}
+                                    onPress={busy ? undefined : () => selectCloudField(field)} />
+                            ))}
                         </>
                     )}
                 </SettingsEditSheet>
