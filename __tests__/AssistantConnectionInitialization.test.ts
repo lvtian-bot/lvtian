@@ -144,8 +144,10 @@ describe('AssistantClient independent connection initialization', () => {
         expect(socket.send.mock.calls.some(([value]) => JSON.parse(value as string).messageId === 'late')).toBe(true);
     });
 
-    it('treats ready with an empty token as settled absence, without reloading or a loading/ready loop', async () => {
-        useAssistantStore.setState({ serverToken: '' });
+    it.each(['serverUrl', 'serverToken'] as const)('closes the old connection when %s is missing without reloading saved credentials', async missing => {
+        await client.connect();
+        const socket = TestSocket.instances[0];
+        useAssistantStore.setState({ [missing]: '' });
         const statuses: string[] = [];
         const stop = useAssistantStore.subscribe((next, previous) => {
             if (next.credentialsStatus !== previous.credentialsStatus) statuses.push(next.credentialsStatus);
@@ -156,11 +158,8 @@ describe('AssistantClient independent connection initialization', () => {
             expect(load).not.toHaveBeenCalled();
             expect(statuses).toEqual([]);
             expect(TestSocket.instances).toHaveLength(1);
-            const socket = TestSocket.instances[0];
-            socket.open();
-            expect(socket.send.mock.calls.map(([value]) => JSON.parse(value as string) as unknown)).toEqual([
-                { type: 'sync', sessionId: 'main', lastSeq: 15, historyVersion: 1 },
-            ]);
+            expect(socket.close).toHaveBeenCalledTimes(1);
+            expect(useAssistantStore.getState().connectionState).toBe('disconnected');
         } finally { stop(); }
     });
 });

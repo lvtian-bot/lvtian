@@ -31,7 +31,7 @@ interface CloudConnection {
 type ConnectionGroup = 'server' | 'cloud';
 type ConnectionEdit = { value: string } & (
     | { group: 'server'; field: keyof ServerConnection; config: ServerConnection }
-    | { group: 'cloud'; field: keyof CloudConnection; config: CloudConnection }
+    | { group: 'cloud'; field: keyof CloudConnection }
 );
 const maskedCredential = '••••••••';
 
@@ -43,20 +43,19 @@ export function ConnectionSettingsScreen() {
     const { t } = useTranslation();
     const { toast, showToast } = useSettingsToast();
     const { serverUrl, serverToken, credentialsStatus, credentialsError, loadSavedCredentials, setServerConfig } = useAssistantStore();
-    const cloudProvider = useSettingsStore(state => state.cloudProvider);
     const webDavConfig = useSettingsStore(state => state.webDavConfig);
     const [storedPassword, setStoredPassword] = useState<string | null>(null);
-    const [serverDraft, setServerDraft] = useState<ServerConnection>();
-    const [cloudDraft, setCloudDraft] = useState<CloudConnection>();
     const [edit, setEdit] = useState<ConnectionEdit>();
     const [verifying, setVerifying] = useState<ConnectionGroup>();
+    const [saving, setSaving] = useState(false);
+    const [saveError, setSaveError] = useState('');
     const [readingClipboard, setReadingClipboard] = useState(false);
     const [switchWarning, setSwitchWarning] = useState(false);
     const [errors, setErrors] = useState<Partial<Record<ConnectionGroup, string>>>({});
 
-    const serverConnection = serverDraft ?? { url: serverUrl, token: serverToken };
-    const cloudConnection = cloudDraft ?? { server: webDavConfig.server, username: webDavConfig.username, password: storedPassword ?? '' };
-    const blocked = !!verifying || readingClipboard;
+    const serverConnection = { url: serverUrl, token: serverToken };
+    const cloudConnection = { server: webDavConfig.server, username: webDavConfig.username, password: storedPassword ?? '' };
+    const blocked = saving || !!verifying || readingClipboard;
 
     useEffect(() => {
         let active = true;
@@ -78,34 +77,64 @@ export function ConnectionSettingsScreen() {
 
     const openServerEdit = (field: keyof ServerConnection) => {
         if (blocked || credentialsStatus === 'loading') return;
+        setSaveError('');
         setEdit({ group: 'server', field, config: serverConnection, value: serverConnection[field] });
     };
 
     const openCloudEdit = (field: keyof CloudConnection) => {
         if (blocked || storedPassword === null) return;
-        setEdit({ group: 'cloud', field, config: cloudConnection, value: cloudConnection[field] });
+        setSaveError('');
+        setEdit({ group: 'cloud', field, value: cloudConnection[field] });
     };
 
-    const confirmEdit = () => {
-        if (!edit) return;
-        const { value } = edit;
-        if (edit.group === 'server') {
-            const draft = { ...edit.config, [edit.field]: value };
-            if (edit.field === 'url' && !sameAddress(draft.url, edit.config.url)
-                && (edit.config.url.trim() || edit.config.token === serverToken)) {
-                draft.token = '';
+    const confirmEdit = async () => {
+        if (!edit || blocked) return;
+        setSaving(true);
+        setSaveError('');
+
+        try {
+            if (edit.group === 'server') {
+                const { url, token } = { ...edit.config, [edit.field]: edit.value };
+                const addressChanged = !sameAddress(url, edit.config.url);
+                const nextToken = addressChanged && edit.config.url.trim() ? '' : token;
+                if (url !== serverUrl || nextToken !== serverToken || credentialsStatus === 'error') {
+                    await setServerConfig(url, nextToken);
+                    void AssistantClient.getInstance().connect(true);
+                }
+            } else {
+                const { cloudProvider, webDavConfig: saved } = useSettingsStore.getState();
+                const server = edit.field === 'server' ? edit.value.trim() : saved.server;
+                const username = edit.field === 'username' ? edit.value.trim() : saved.username;
+                const addressChanged = !sameAddress(server, saved.server);
+                if (addressChanged && server && saved.recordingFolder && !webDavOrigin(server)) {
+                    setSaveError(t('settings.error.validation'));
+                    return;
+                }
+                const switchingCloud = cloudProvider === 'webdav' && !!saved.server.trim() && addressChanged;
+                if (switchingCloud && !switchWarning) {
+                    setSwitchWarning(true);
+                    return;
+                }
+                const savedPassword = await readWebDavPassword() ?? '';
+                const password = edit.field === 'password' ? edit.value
+                    : addressChanged && saved.server.trim() ? '' : savedPassword;
+                if (server !== saved.server || username !== saved.username || password !== savedPassword) {
+                    if (switchingCloud) await syncService.clearCache({ includeUnsynced: true });
+                    await saveWebDavConnection({ server, username }, password);
+                    setStoredPassword(password);
+                    await cloudService.initProvider();
+                }
             }
-            setServerDraft(draft);
-        } else {
-            const draft = { ...edit.config, [edit.field]: value };
-            if (edit.field === 'server' && !sameAddress(draft.server, edit.config.server)
-                && (edit.config.server.trim() || edit.config.password === storedPassword)) {
-                draft.password = '';
-            }
-            setCloudDraft(draft);
+            setGroupError(edit.group);
+            setSwitchWarning(false);
+            setEdit(undefined);
+        } catch (err) {
+            const key = err instanceof ConnectionConfigError ? connectionErrorKey(err.code)
+                : switchWarning ? 'settings.switchFailed' : 'settings.failure';
+            setSaveError(t(key));
+        } finally {
+            setSaving(false);
         }
-        setGroupError(edit.group);
-        setEdit(undefined);
     };
 
     const pasteConnection = async () => {
@@ -123,6 +152,7 @@ export function ConnectionSettingsScreen() {
             const token = parsed.token || (sameAddress(url, serverConnection.url) ? serverConnection.token : '');
             const field = token ? 'url' : 'token';
             const config = { url, token };
+            setSaveError('');
             setEdit({ group: 'server', field, config, value: config[field] });
         } catch {
             showToast(t('assistant.clipboardFail'));
@@ -147,16 +177,9 @@ export function ConnectionSettingsScreen() {
                 setGroupError('server', result.message);
                 return;
             }
-            if (url !== serverUrl || token !== serverToken) {
-                await setServerConfig(url, token);
-                AssistantClient.getInstance().connect(true);
-                showToast(t('assistant.testAndSaveSuccess'));
-            } else {
-                showToast(t('assistant.testSuccess'));
-            }
-            setServerDraft(undefined);
-        } catch (err) {
-            setGroupError('server', t(err instanceof ConnectionConfigError ? connectionErrorKey(err.code) : 'assistant.saveFailed'));
+            showToast(t('assistant.testSuccess'));
+        } catch {
+            setGroupError('server', t('settings.error.validation'));
         } finally {
             setVerifying(undefined);
         }
@@ -173,36 +196,15 @@ export function ConnectionSettingsScreen() {
         setVerifying('cloud');
         setGroupError('cloud');
         try {
-            if (switchWarning) {
-                await syncService.clearCache({ includeUnsynced: true });
-            } else {
-                const { webDavConfig: current } = useSettingsStore.getState();
-                if (current.recordingFolder && !webDavOrigin(server)) {
-                    setGroupError('cloud', t('settings.error.validation'));
-                    return;
-                }
-                await new WebDavProvider({ server, username, password }).listFiles('');
-                const { cloudProvider: provider, webDavConfig: saved } = useSettingsStore.getState();
-                if (provider === 'webdav' && !sameAddress(server, saved.server)) {
-                    setSwitchWarning(true);
-                    return;
-                }
+            const { webDavConfig: current } = useSettingsStore.getState();
+            if (current.recordingFolder && !webDavOrigin(server)) {
+                setGroupError('cloud', t('settings.error.validation'));
+                return;
             }
-
-            if (cloudProvider !== 'webdav' || server !== webDavConfig.server || username !== webDavConfig.username || password !== storedPassword) {
-                await saveWebDavConnection({ server, username }, password);
-                await cloudService.initProvider();
-                setStoredPassword(password);
-                showToast(t('settings.cloudSaveSuccess'));
-            } else {
-                showToast(t('assistant.testSuccess'));
-            }
-            setCloudDraft(undefined);
-            setSwitchWarning(false);
+            await new WebDavProvider({ server, username, password }).listFiles('');
+            showToast(t('assistant.testSuccess'));
         } catch (err) {
-            if (switchWarning) {
-                setGroupError('cloud', t('settings.switchFailed'));
-            } else if (err instanceof Error && 'status' in err && (err.status === 401 || err.status === 403)) {
+            if (err instanceof Error && 'status' in err && (err.status === 401 || err.status === 403)) {
                 setGroupError('cloud', t('assistant.authFailed'));
             } else if (err instanceof Error && err.message.includes('Network request failed')) {
                 setGroupError('cloud', t('settings.error.network'));
@@ -257,20 +259,20 @@ export function ConnectionSettingsScreen() {
                     </SettingsGroup>
                     <SettingsPrimaryButton label={t('settings.verifyConnection')} onPress={verifyCloud}
                         disabled={blocked || storedPassword === null} loading={verifying === 'cloud'} />
-                    {errors.cloud && !switchWarning ? <Text accessibilityRole="alert" style={styles.error}>{errors.cloud}</Text> : null}
+                    {errors.cloud ? <Text accessibilityRole="alert" style={styles.error}>{errors.cloud}</Text> : null}
                 </View>
             </ScrollView>
-            {edit && field ? (
+            {edit && field && !switchWarning ? (
                 <SettingsEditSheet title={t(edit.group === 'server' ? 'settings.serverConfig' : 'settings.cloudRepoConfig')}
-                    onClose={() => setEdit(undefined)} onConfirm={confirmEdit}>
-                    <SettingsFieldInput {...field} value={edit.value} autoFocus
-                        onChangeText={value => setEdit({ ...edit, value })} />
+                    onClose={() => setEdit(undefined)} onConfirm={confirmEdit} busy={saving} error={saveError}>
+                    <SettingsFieldInput {...field} value={edit.value} editable={!saving} autoFocus
+                        onChangeText={value => { setEdit({ ...edit, value }); setSaveError(''); }} />
                 </SettingsEditSheet>
             ) : null}
             {switchWarning ? (
-                <SettingsEditSheet title={t('settings.warning')} onConfirm={verifyCloud}
-                    onClose={() => { setSwitchWarning(false); setGroupError('cloud'); }}
-                    busy={verifying === 'cloud'} error={errors.cloud}>
+                <SettingsEditSheet title={t('settings.warning')} onConfirm={confirmEdit}
+                    onClose={() => { setSwitchWarning(false); setSaveError(''); }}
+                    busy={saving} error={saveError}>
                     <Text style={styles.warning}>{t('settings.switchCloudWarning')}</Text>
                 </SettingsEditSheet>
             ) : null}

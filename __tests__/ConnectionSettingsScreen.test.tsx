@@ -27,7 +27,10 @@ const cloudPassword = 'test-password';
 
 describe('绿天连接设置', () => {
     let renderer: ReactTestRenderer.ReactTestRenderer;
-    const setServerConfig = jest.fn();
+    let savedCloudPassword: string | null;
+    const setServerConfig = jest.fn(async (url: string, token: string) => {
+        useAssistantStore.setState({ serverUrl: url, serverToken: token });
+    });
     const connect = jest.fn();
 
     const render = async () => {
@@ -81,7 +84,12 @@ describe('绿天连接设置', () => {
             cloudProvider: 'webdav',
             webDavConfig: { server: cloudAddress, username: 'test-account' },
         });
-        jest.mocked(readWebDavPassword).mockResolvedValue(cloudPassword);
+        savedCloudPassword = cloudPassword;
+        jest.mocked(readWebDavPassword).mockImplementation(async () => savedCloudPassword);
+        jest.mocked(saveWebDavConnection).mockImplementation(async (config, nextPassword) => {
+            savedCloudPassword = nextPassword;
+            useSettingsStore.setState({ webDavConfig: config, cloudProvider: 'webdav' });
+        });
         jest.spyOn(AssistantClient, 'testConnection').mockResolvedValue({ success: true, message: '' });
         jest.spyOn(AssistantClient, 'getInstance').mockReturnValue({ connect } as unknown as AssistantClient);
         jest.spyOn(WebDavProvider.prototype, 'listFiles').mockResolvedValue([]);
@@ -108,21 +116,22 @@ describe('绿天连接设置', () => {
         expect(sheet().findAllByType(SettingsRow)).toHaveLength(0);
     });
 
-    it('确认单项修改只保留草稿，点服务端验证才以原地址验证新令牌并保存', async () => {
+    it('确认后立即保存该项，重新打开设置仍能读到修改', async () => {
         await render();
         await editField('assistant.token', 'replacement-token');
 
         expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(0);
-        expect(AssistantClient.testConnection).not.toHaveBeenCalled();
-        expect(setServerConfig).not.toHaveBeenCalled();
-        await verify('server');
-
-        expect(AssistantClient.testConnection).toHaveBeenCalledWith(agentAddress, 'replacement-token');
         expect(setServerConfig).toHaveBeenCalledWith(agentAddress, 'replacement-token');
+        expect(AssistantClient.testConnection).not.toHaveBeenCalled();
         expect(connect).toHaveBeenCalledWith(true);
+
+        await act(async () => renderer.unmount());
+        await render();
+        await pressRow('assistant.token');
+        expect(input('assistant.token').props.value).toBe('replacement-token');
     });
 
-    it('已保存的配置可以单独验证，无需重复保存', async () => {
+    it('验证服务端和云端的已保存配置，无需重复保存或重连', async () => {
         await render();
         await verify('server');
         await verify('cloud');
@@ -134,115 +143,107 @@ describe('绿天连接设置', () => {
         expect(connect).not.toHaveBeenCalled();
     });
 
-    it('首次手动设置可先填令牌，补齐地址后通过独立按钮验证', async () => {
+    it('首次手动设置可以先单独保存令牌，再保存地址', async () => {
         useAssistantStore.setState({ serverUrl: '', serverToken: '' });
         await render();
         await editField('assistant.token', agentToken);
+        expect(setServerConfig).toHaveBeenLastCalledWith('', agentToken);
+
         await editField('assistant.serverUrl', agentAddress);
-
+        expect(setServerConfig).toHaveBeenLastCalledWith(agentAddress, agentToken);
         expect(AssistantClient.testConnection).not.toHaveBeenCalled();
-        await verify('server');
-
-        expect(setServerConfig).toHaveBeenCalledWith(agentAddress, agentToken);
     });
 
-    it('更换服务端地址后，填写新令牌前不会发起验证', async () => {
+    it('更换服务端地址时直接保存新地址并清空旧令牌', async () => {
         const nextAddress = 'https://new-agent.example.test';
         await render();
         await editField('assistant.serverUrl', nextAddress);
-        await verify('server');
+        expect(setServerConfig).toHaveBeenLastCalledWith(nextAddress, '');
 
+        await verify('server');
         expect(AssistantClient.testConnection).not.toHaveBeenCalled();
         await pressRow('assistant.token');
         expect(input('assistant.token').props.value).toBe('');
         await enter('assistant.token', 'replacement-token');
         await confirm();
+        expect(setServerConfig).toHaveBeenLastCalledWith(nextAddress, 'replacement-token');
         await verify('server');
-
         expect(AssistantClient.testConnection).toHaveBeenCalledWith(nextAddress, 'replacement-token');
-        expect(setServerConfig).toHaveBeenCalledWith(nextAddress, 'replacement-token');
     });
 
-    it('粘贴完整配置链接后保留地址和令牌，等独立验证按钮提交', async () => {
-        jest.mocked(Clipboard.getStringAsync).mockResolvedValue(`${agentAddress}?token=${agentToken}`);
-        useAssistantStore.setState({ serverUrl: '', serverToken: '' });
+    it('确认完整配置链接时直接保存链接中的地址和令牌', async () => {
+        const nextAddress = 'https://new-agent.example.test';
+        jest.mocked(Clipboard.getStringAsync).mockResolvedValue(`${nextAddress}?token=replacement-token`);
         await render();
         await pressRow('assistant.pasteConfigBar');
 
-        expect(input('assistant.serverUrl').props.value).toBe(agentAddress);
+        expect(input('assistant.serverUrl').props.value).toBe(nextAddress);
         await confirm();
-        expect(AssistantClient.testConnection).not.toHaveBeenCalled();
-        await verify('server');
 
-        expect(setServerConfig).toHaveBeenCalledWith(agentAddress, agentToken);
+        expect(setServerConfig).toHaveBeenCalledWith(nextAddress, 'replacement-token');
+        expect(AssistantClient.testConnection).not.toHaveBeenCalled();
     });
 
     it('粘贴其他服务端的纯地址时，令牌默认留空', async () => {
-        jest.mocked(Clipboard.getStringAsync).mockResolvedValue('https://new-agent.example.test');
+        const nextAddress = 'https://new-agent.example.test';
+        jest.mocked(Clipboard.getStringAsync).mockResolvedValue(nextAddress);
         await render();
         await pressRow('assistant.pasteConfigBar');
 
         expect(input('assistant.token').props.value).toBe('');
         await confirm();
-        await verify('server');
-
+        expect(setServerConfig).toHaveBeenLastCalledWith(nextAddress, '');
         expect(AssistantClient.testConnection).not.toHaveBeenCalled();
     });
 
-    it('首次设置云端同步时逐项编辑，点验证才连接并保存', async () => {
+    it('首次设置云端同步时账号可先保存，完成其他字段后可单独验证', async () => {
         useSettingsStore.setState({ cloudProvider: 'none', webDavConfig: { server: '', username: '' } });
-        jest.mocked(readWebDavPassword).mockResolvedValue(null);
+        savedCloudPassword = null;
         await render();
         await editField('settings.cloudProvider.webdav.username', 'test-account');
+        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: '', username: 'test-account' }, '');
+
         await editField('settings.cloudProvider.webdav.password', cloudPassword);
         await editField('settings.cloudProvider.webdav.serverAddress', cloudAddress);
-
+        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: cloudAddress, username: 'test-account' }, cloudPassword);
         expect(WebDavProvider.prototype.listFiles).not.toHaveBeenCalled();
-        expect(saveWebDavConnection).not.toHaveBeenCalled();
-        await verify('cloud');
 
+        await verify('cloud');
         expect(WebDavProvider.prototype.listFiles).toHaveBeenCalledWith('');
-        expect(saveWebDavConnection).toHaveBeenCalledWith({ server: cloudAddress, username: 'test-account' }, cloudPassword);
+        expect(saveWebDavConnection).toHaveBeenCalledTimes(3);
     });
 
-    it('更换云端地址时需填写密码，验证通过后仍需确认清理缓存', async () => {
+    it('更换云端地址须确认清理缓存，确认后直接保存新地址并清空旧密码', async () => {
         const nextAddress = 'https://new-cloud.example.test/dav/';
         await render();
         await editField('settings.cloudProvider.webdav.serverAddress', nextAddress);
-        await verify('cloud');
-        expect(WebDavProvider.prototype.listFiles).not.toHaveBeenCalled();
-
-        await pressRow('settings.cloudProvider.webdav.password');
-        expect(input('settings.cloudProvider.webdav.password').props.value).toBe('');
-        await enter('settings.cloudProvider.webdav.password', 'replacement-password');
-        await confirm();
-        await verify('cloud');
-
-        expect(WebDavProvider.prototype.listFiles).toHaveBeenCalledWith('');
         expect(sheet().findAllByType(SettingsFieldInput)).toHaveLength(0);
         expect(syncService.clearCache).not.toHaveBeenCalled();
         expect(saveWebDavConnection).not.toHaveBeenCalled();
         await confirm();
 
         expect(syncService.clearCache).toHaveBeenCalledWith({ includeUnsynced: true });
-        expect(saveWebDavConnection).toHaveBeenCalledWith({ server: nextAddress, username: 'test-account' }, 'replacement-password');
+        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: nextAddress, username: 'test-account' }, '');
+        await verify('cloud');
+        expect(WebDavProvider.prototype.listFiles).not.toHaveBeenCalled();
+
+        await editField('settings.cloudProvider.webdav.password', 'replacement-password');
+        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: nextAddress, username: 'test-account' }, 'replacement-password');
+        await verify('cloud');
+        expect(WebDavProvider.prototype.listFiles).toHaveBeenCalledWith('');
     });
 
-    it('验证失败后可修改其他字段并重新验证', async () => {
+    it('云端验证失败不会回写或恢复保存的设置', async () => {
         jest.mocked(WebDavProvider.prototype.listFiles).mockRejectedValueOnce(
             Object.assign(new Error('Unauthorized'), { status: 401 }),
         );
         await render();
-        await editField('settings.cloudProvider.webdav.username', 'replacement-account');
-        await verify('cloud');
-        expect(saveWebDavConnection).not.toHaveBeenCalled();
-
         await editField('settings.cloudProvider.webdav.password', 'replacement-password');
+        expect(saveWebDavConnection).toHaveBeenCalledTimes(1);
         await verify('cloud');
 
-        expect(saveWebDavConnection).toHaveBeenCalledWith(
-            { server: cloudAddress, username: 'replacement-account' },
-            'replacement-password',
-        );
+        expect(saveWebDavConnection).toHaveBeenCalledTimes(1);
+        await pressRow('settings.cloudProvider.webdav.password');
+        expect(input('settings.cloudProvider.webdav.password').props.value).toBe('replacement-password');
     });
 });
