@@ -1,7 +1,7 @@
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
-import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
+import { CHAT_BUBBLE_MEASURE_TIMEOUT_MS, ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
 import { ChatBubbleText } from '../src/components/ChatBubbleText';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
 import { FONT_SIZE_METRICS } from '../src/utils/fontSize';
@@ -50,12 +50,99 @@ describe('bubble measurement reveal', () => {
         await textLayout([162, 80]); // Native row wrapped: not yet the full-width layout.
         hidden();
         expect(StyleSheet.flatten(clock().props.style)).toMatchObject({ position: 'absolute', opacity: 0 });
+        await textLayout([200, 80]); // Early text layout before new body container width must not reveal.
+        hidden();
+        await widthLayout(200);
         await textLayout([200, 80]);
         hidden();
         await clockLayout();
         visible();
         expect(StyleSheet.flatten(clock().props.style)).toMatchObject({ position: 'absolute', top: 42 });
         expect(StyleSheet.flatten(clock().props.style).opacity).toBeUndefined();
+    });
+    it('waits for the shrunk multiline width before revealing a short wrapped bubble', async () => {
+        await ReactTestRenderer.act(async () => {
+            renderer = ReactTestRenderer.create(
+                <ChatBubbleReveal style={{ flexDirection: 'row', marginBottom: 12 }} layoutKey="short-multiline">
+                    <View style={{ backgroundColor: 'blue' }}>
+                        <ChatBubbleText text={'测试\n不用回复'} time="15:06" textStyle={{ fontSize: 16, lineHeight: 22 }} />
+                    </View>
+                </ChatBubbleReveal>,
+            );
+        });
+        hidden();
+        await widthLayout(104);
+        await clockLayout();
+        await textLayout([32, 64]);
+        hidden();
+
+        // An early text layout before the new body container reports 64 must not reveal with old width 104.
+        await textLayout([32, 64]);
+        hidden();
+
+        await widthLayout(64);
+        hidden();
+        await textLayout([32, 64]);
+        visible();
+        const revealedBody = body();
+        expect(StyleSheet.flatten(clock().props.style).position).toBeUndefined();
+        expect(StyleSheet.flatten(clock().props.style).opacity).toBeUndefined();
+
+        await ReactTestRenderer.act(async () => {
+            renderer.update(
+                <ChatBubbleReveal style={{ flexDirection: 'row', marginBottom: 12 }} layoutKey="short-multiline">
+                    <View style={{ backgroundColor: 'blue' }}>
+                        <ChatBubbleText text={'测试\n不用回复'} time="15:07" textStyle={{ fontSize: 16, lineHeight: 22 }} />
+                    </View>
+                </ChatBubbleReveal>,
+            );
+        });
+        expect(body()).toBe(revealedBody);
+    });
+    it('holds visibility while entrancePending is true until the parent releases the entrance', async () => {
+        const onReady = jest.fn();
+        const render = (pending: boolean, onEntranceReady?: () => void) => (
+            <ChatBubbleReveal layoutKey="gated-send" style={{ marginBottom: 12 }}
+                entrancePending={pending} onEntranceReady={onEntranceReady}>
+                <ChatBubbleText text="好" time="15:06" textStyle={{ fontSize: 16, lineHeight: 22 }} />
+            </ChatBubbleReveal>
+        );
+        await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(render(true, onReady)); });
+        expect(StyleSheet.flatten(row().props.style)).toMatchObject({ height: 0, overflow: 'scroll', opacity: 0 });
+        expect(onReady).not.toHaveBeenCalled();
+
+        await textLayout([18]);
+        expect(onReady).toHaveBeenCalledTimes(1);
+        expect(StyleSheet.flatten(row().props.style)).toMatchObject({ height: 0, overflow: 'scroll', opacity: 0 });
+
+        await ReactTestRenderer.act(async () => { renderer.update(render(false, undefined)); });
+        expect(StyleSheet.flatten(row().props.style)?.height).toBeUndefined();
+        expect(StyleSheet.flatten(row().props.style)?.opacity).toBeUndefined();
+    });
+    it('signals onEntranceReady on measurement timeout while still waiting for entrancePending release', async () => {
+        jest.useFakeTimers();
+        try {
+            const onReady = jest.fn();
+            const render = (pending: boolean, onEntranceReady?: () => void) => (
+                <ChatBubbleReveal layoutKey="gated-timeout" style={{ marginBottom: 12 }}
+                    entrancePending={pending} onEntranceReady={onEntranceReady}>
+                    <ChatBubbleText text={'第一行\n第二行'} time="15:06" textStyle={{ fontSize: 16, lineHeight: 22 }} />
+                </ChatBubbleReveal>
+            );
+            await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(render(true, onReady)); });
+            expect(StyleSheet.flatten(row().props.style)).toMatchObject({ height: 0, overflow: 'scroll', opacity: 0 });
+            expect(onReady).not.toHaveBeenCalled();
+
+            await ReactTestRenderer.act(async () => { jest.advanceTimersByTime(CHAT_BUBBLE_MEASURE_TIMEOUT_MS); });
+            expect(onReady).toHaveBeenCalledTimes(1);
+            expect(StyleSheet.flatten(row().props.style)).toMatchObject({ height: 0, overflow: 'scroll', opacity: 0 });
+
+            await ReactTestRenderer.act(async () => { renderer.update(render(false, undefined)); });
+            expect(StyleSheet.flatten(row().props.style)?.height).toBeUndefined();
+            expect(StyleSheet.flatten(row().props.style)?.opacity).toBeUndefined();
+        } finally {
+            jest.useRealTimers();
+        }
     });
     it('reveals a true footer only when the final line has insufficient space', async () => {
         await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(element('long', false, true)); });

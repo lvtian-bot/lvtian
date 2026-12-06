@@ -36,13 +36,14 @@ function MeasuredBubbleText({ text, time, textStyle, children, fullWidth = false
     useLayoutEffect(() => { if (streaming) hasStreamed.current = true; }, [streaming]);
     const [multiline, setMultiline] = useState(false);
     const [singleLineText, setSingleLineText] = useState<string>();
-    const [width, setWidth] = useState(0);
+    const [measuredWidth, setMeasuredWidth] = useState(0);
     const [body, setBody] = useState<{ text: string; width: number; lines: LineBounds[] }>();
     const [clockMeasurement, setClock] = useState<{ time: string; width: number; height: number }>();
     const clock = clockMeasurement?.time === time ? clockMeasurement : undefined;
     // A native row keeps short messages compact. Wrapped text is measured again
     // at full body width; the enclosing reveal gate hides this provisional pass.
     const row = !fullWidth && !multiline && !streaming && !hasStreamed.current && !footerFallback;
+    const width = row ? 0 : measuredWidth;
     const committed = useRef({ width, time, row, text });
     useLayoutEffect(() => { committed.current = { width, time, row, text }; }, [width, time, row, text]);
     const last = body?.width === width && body.text === text ? body.lines.at(-1) : undefined;
@@ -79,15 +80,19 @@ function MeasuredBubbleText({ text, time, textStyle, children, fullWidth = false
     };
 
     return (
-        <View style={[styles.container, fullWidth && styles.fullWidth, row && styles.row]}
-            onLayout={(event) => setWidth(event.nativeEvent.layout.width)}>
+        <View key={row ? 'row-container' : 'measured-container'}
+            style={[styles.container, fullWidth && styles.fullWidth, row && styles.row]}
+            onLayout={(event) => {
+                if (row || committed.current.row) return;
+                setMeasuredWidth(event.nativeEvent.layout.width);
+            }}>
             <Text key={row ? 'row' : `measured-${width}`} style={[textStyle, row && styles.rowBody]} selectable={selectable}
                 onTextLayout={(event) => {
                     if (committed.current.row !== row || committed.current.text !== text) return;
                     if (row) {
                         if (event.nativeEvent.lines.length > 1) setMultiline(true);
                         else setSingleLineText(text);
-                    } else if (committed.current.width === width) {
+                    } else if (width > 0 && committed.current.width === width) {
                         if (streaming && event.nativeEvent.lines.length > 1) setMultiline(true);
                         setBody({ text, width, lines: event.nativeEvent.lines });
                     }

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef, useCallback, useContext, useMemo, forwardRef, type ComponentRef } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useContext, useMemo, forwardRef, type ComponentRef } from 'react';
 import {
     View,
     Text,
@@ -42,7 +42,7 @@ import { fsService } from '../services/FileSystemService';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
 import { CHAT_BUBBLE_MEASURE_TIMEOUT_MS, ChatBubbleReveal } from '../components/ChatBubbleReveal';
-import { CHAT_SEND_SLIDE_MS, ChatMessageCell, ChatSendSlideContext } from '../components/ChatMessageCell';
+import { CHAT_SEND_SLIDE_MS, ChatMessageCell, ChatSendSlideContext, type ChatComposerShift } from '../components/ChatMessageCell';
 import { ImageViewerModal } from '../components/ImageViewerModal';
 import { TabBarHeightContext } from '../navigation/TabBarHeightContext';
 import { textInputColors, theme } from '../utils/theme';
@@ -134,33 +134,71 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     const scrollOffset = useRef<number | undefined>(undefined);
     const [sendSlides, setSendSlides] = useState<ReadonlyMap<string, 'measuring' | 'sliding'>>(() => new Map());
     const sendSlideTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
+    const activeSlideIdsRef = useRef(new Set<string>());
+    const pendingSlideCollapseRef = useRef(new Map<string, number>());
+    const slideShiftBatchRef = useRef(0);
     const reduceMotion = useReducedMotion();
-    const extraContentPadding = useSharedValue(0);
     const composerHeight = useSharedValue(60);
+    const composerShift = useSharedValue<ChatComposerShift>({ batch: 0, amount: 0 });
+    const [frozenComposer, setFrozenComposer] = useState<{ messageId: string; height: number }>();
+    const frozenComposerIdRef = useRef<string | undefined>(undefined);
+    const currentCapsuleHeightRef = useRef(0);
+    const idleCapsuleHeightRef = useRef<{ fontSize: number; height: number }>({
+        fontSize: metrics.chatInput,
+        height: 0,
+    });
+
+    const releaseFrozenComposer = useCallback((messageId?: string) => {
+        const activeId = frozenComposerIdRef.current;
+        if (!activeId || (messageId !== undefined && activeId !== messageId)) return;
+        frozenComposerIdRef.current = undefined;
+        pendingSlideCollapseRef.current.delete(activeId);
+        setFrozenComposer(undefined);
+    }, []);
 
     const expireSendSlide = useCallback((id: string, delay: number) => {
         const timers = sendSlideTimers.current;
         clearTimeout(timers.get(id));
         timers.set(id, setTimeout(() => {
             timers.delete(id);
+            pendingSlideCollapseRef.current.delete(id);
+            releaseFrozenComposer(id);
+            activeSlideIdsRef.current.delete(id);
+            if (activeSlideIdsRef.current.size === 0) {
+                composerShift.value = { batch: slideShiftBatchRef.current, amount: 0 };
+            }
             setSendSlides(previous => {
                 const next = new Map(previous);
                 next.delete(id);
                 return next;
             });
         }, delay));
-    }, []);
+    }, [composerShift, releaseFrozenComposer]);
 
     const handleSendSlideReady = useCallback((id: string) => {
+        const collapse = pendingSlideCollapseRef.current.get(id) ?? 0;
+        pendingSlideCollapseRef.current.delete(id);
+        slideShiftBatchRef.current += 1;
+        composerShift.value = { batch: slideShiftBatchRef.current, amount: collapse };
+        releaseFrozenComposer(id);
         setSendSlides(previous => previous.has(id) ? new Map(previous).set(id, 'sliding') : previous);
         expireSendSlide(id, CHAT_SEND_SLIDE_MS + CHAT_SEND_LAYOUT_GRACE_MS);
-    }, [expireSendSlide]);
+    }, [composerShift, expireSendSlide, releaseFrozenComposer]);
+
+    const sendSlideContext = useMemo(
+        () => ({ slides: sendSlides, composerShift }),
+        [sendSlides, composerShift],
+    );
 
     useEffect(() => {
         const timers = sendSlideTimers.current;
+        const activeIds = activeSlideIdsRef.current;
+        const pendingCollapses = pendingSlideCollapseRef.current;
         return () => {
             timers.forEach(timer => clearTimeout(timer));
             timers.clear();
+            activeIds.clear();
+            pendingCollapses.clear();
         };
     }, []);
 
@@ -190,9 +228,6 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
         };
     }, [tabBarHeight]);
 
-    const handleInputLayout = useCallback((event: LayoutChangeEvent) => {
-        extraContentPadding.value = Math.max(event.nativeEvent.layout.height - 40, 0);
-    }, [extraContentPadding]);
     const handleContentInsetChange = useCallback(
         (insets: Parameters<NonNullable<KeyboardChatScrollViewProps['onContentInsetChange']>>[0]) => {
             contentInsetsRef.current = { top: insets.top, bottom: insets.bottom };
@@ -203,11 +238,10 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
         (props: ScrollViewProps) => (
             <ChatScrollView
                 {...props}
-                extraContentPadding={extraContentPadding}
                 onContentInsetChange={handleContentInsetChange}
             />
         ),
-        [extraContentPadding, handleContentInsetChange],
+        [handleContentInsetChange],
     );
 
     const {
@@ -231,6 +265,18 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     const [inputContent, setInputContent] = useState('');
     const [retryingStorage, setRetryingStorage] = useState(false);
     const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
+    const isInputCapsuleIdle = !inputContent && pendingAttachments.length === 0 && !frozenComposer;
+    const isInputCapsuleIdleRef = useRef(isInputCapsuleIdle);
+    useLayoutEffect(() => {
+        isInputCapsuleIdleRef.current = isInputCapsuleIdle;
+    }, [isInputCapsuleIdle]);
+    const handleInputCapsuleLayout = useCallback((event: LayoutChangeEvent) => {
+        const height = event.nativeEvent.layout.height;
+        currentCapsuleHeightRef.current = height;
+        if (isInputCapsuleIdleRef.current) {
+            idleCapsuleHeightRef.current = { fontSize: metrics.chatInput, height };
+        }
+    }, [metrics.chatInput]);
     const [submittedId, setSubmittedId] = useState<string>();
     const taskRunning = taskState === 'processing' || taskState === 'awaiting_approval';
     const [showTypingIndicator, setShowTypingIndicator] = useState(false);
@@ -268,8 +314,9 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
             Alert.alert(t('common.notice', '提示'), t('chat.attachmentTooLarge', '附件体积过大（上限 10MB）'));
             return;
         }
+        releaseFrozenComposer();
         updatePendingAttachments(attachments);
-    }, [t, updatePendingAttachments]);
+    }, [releaseFrozenComposer, t, updatePendingAttachments]);
     const appendPendingAttachment = useCallback((attachment: ChatAttachment) => {
         appendPendingAttachments([attachment]);
     }, [appendPendingAttachments]);
@@ -417,10 +464,11 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
         if (inputContent || pendingAttachmentsRef.current.length) {
             savedDrafts.current.push({ text: inputContent, attachments: pendingAttachmentsRef.current });
         }
+        releaseFrozenComposer();
         setInputContent(draft.content);
         updatePendingAttachments(draft.attachments ?? []);
         store.removeMessage(draft.messageId);
-    }, [pendingSendQueue, inputContent, updatePendingAttachments]);
+    }, [pendingSendQueue, inputContent, releaseFrozenComposer, updatePendingAttachments]);
 
     const finishComposer = () => {
         const previous = savedDrafts.current.pop();
@@ -696,6 +744,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     const handleSend = () => {
         const trimmed = inputContent.trim();
         if (trimmed === '/new') {
+            releaseFrozenComposer();
             finishComposer();
             const doReset = async () => {
                 try {
@@ -728,11 +777,26 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
         const { top } = contentInsetsRef.current;
         const targetOffset = getInvertedChatScrollTarget(top);
         const distance = getInvertedDistanceFromBottom(scrollOffset.current ?? targetOffset, top);
-        const atBottom = distance <= 1;
+        const atBottom = distance <= 4;
+        const idleHeight = idleCapsuleHeightRef.current.fontSize === metrics.chatInput
+            ? idleCapsuleHeightRef.current.height : 0;
+        const composerCollapse = savedDrafts.current.length === 0 && idleHeight > 0
+            ? Math.max(0, currentCapsuleHeightRef.current - idleHeight) : 0;
         const messageId = AssistantClient.getInstance().sendMessage(text, attachments.length > 0 ? attachments : undefined);
         if (atBottom && !reduceMotion) {
+            if (composerCollapse > 0) {
+                frozenComposerIdRef.current = messageId;
+                setFrozenComposer({ messageId, height: currentCapsuleHeightRef.current });
+                pendingSlideCollapseRef.current.set(messageId, composerCollapse);
+            } else {
+                releaseFrozenComposer();
+                pendingSlideCollapseRef.current.set(messageId, 0);
+            }
+            activeSlideIdsRef.current.add(messageId);
             setSendSlides(previous => new Map(previous).set(messageId, 'measuring'));
             expireSendSlide(messageId, CHAT_BUBBLE_MEASURE_TIMEOUT_MS + CHAT_SEND_SLIDE_MS + CHAT_SEND_LAYOUT_GRACE_MS);
+        } else {
+            releaseFrozenComposer();
         }
         setSubmittedId(taskRunning ? undefined : messageId);
         finishComposer();
@@ -901,7 +965,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
               倒序列表的 ListHeaderComponent 落在视觉最底部，正好承载“正在工作”指示：
               它随列表滚动、不进消息数据、不参与排序，直到整轮工作结束才消失。
             */}
-            <ChatSendSlideContext.Provider value={sendSlides}>
+            <ChatSendSlideContext.Provider value={sendSlideContext}>
             <FlatList
                 ref={flatListRef}
                 data={displayMessages}
@@ -1086,6 +1150,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                             layoutKey={JSON.stringify([item.id, metrics])}
                             dateSeparator={dateSeparator}
                             streaming={!isUser && item.status === 'processing'}
+                            entrancePending={isUser && sendSlides.get(item.id) === 'measuring'}
                             onEntranceReady={isUser && sendSlides.get(item.id) === 'measuring'
                                 ? () => handleSendSlideReady(item.id) : undefined}
                             style={[
@@ -1269,7 +1334,15 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                         />
                     </View>
                 )}
-                <View style={styles.inputCapsule}>
+                <View
+                    testID="chat-input-capsule"
+                    onLayout={handleInputCapsuleLayout}
+                    style={[
+                        styles.inputCapsule,
+                        frozenComposer && styles.inputCapsuleFrozen,
+                        frozenComposer && { minHeight: frozenComposer.height },
+                    ]}
+                >
                     {pendingAttachments.length > 0 && (
                         <ScrollView
                             horizontal
@@ -1351,13 +1424,13 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                                 if (isAttachMenuVisible) setIsAttachMenuVisible(false);
                             }}
                             onChangeText={(text) => {
+                                if (text.length > 0) releaseFrozenComposer();
                                 if (!text && !pendingAttachmentsRef.current.length && savedDrafts.current.length) finishComposer();
                                 else setInputContent(text);
                                 if (isAttachMenuVisible) setIsAttachMenuVisible(false);
                             }}
                             multiline
                             maxLength={5000}
-                            onLayout={handleInputLayout}
                         />
                         {inputContent.trim() || pendingAttachments.length > 0 ? (
                             <TouchableOpacity
@@ -1850,6 +1923,9 @@ const styles = StyleSheet.create({
         paddingHorizontal: 8,
         paddingTop: 6,
         paddingBottom: Platform.OS === 'ios' ? 6 : 4,
+    },
+    inputCapsuleFrozen: {
+        justifyContent: 'flex-end',
     },
     inputRow: {
         flexDirection: 'row',

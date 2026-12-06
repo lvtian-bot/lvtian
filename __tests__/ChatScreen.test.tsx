@@ -3,6 +3,7 @@ import ReactTestRenderer from 'react-test-renderer';
 import { FlatList, Keyboard, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as Reanimated from 'react-native-reanimated';
 import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
+import { ChatBubbleText } from '../src/components/ChatBubbleText';
 import { ChatMessageCell } from '../src/components/ChatMessageCell';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
 import { ChatMessageMenu } from '../src/components/ChatMessageMenu';
@@ -420,6 +421,179 @@ describe('ChatScreen 输入区与操作菜单', () => {
             useAssistantStore.getState().removeFromPendingSendQueue(confirmed.id);
         });
         expect(rows()[0].props.onEntranceReady).toBeUndefined();
+    });
+
+    it('不向 KeyboardChatScrollView 传递 extraContentPadding，并在多行发送时同帧释放输入区高度与补偿位移', async () => {
+        const prev = { id: 'old', seq: 1, role: 'user', content: '上一条', status: 'sent', timestamp: Date.now() } as const;
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ messages: [prev], pendingSendQueue: [] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const list = () => root.findByType(FlatList);
+        const capsule = () => root.findByProps({ testID: 'chat-input-capsule' });
+        const rows = () => root.findAllByType(ChatBubbleReveal);
+        const sendButton = () => root.findAllByType(TouchableOpacity).find(button =>
+            /^(发送|Send)$/.test(button.props.accessibilityLabel) && typeof button.props.onPress === 'function')!;
+        const bubbleText = () => rows()[0].findByType(ChatBubbleText);
+        const bubbleBody = () => bubbleText().findAllByType(Text).find(node => typeof node.props.onTextLayout === 'function')!;
+        const bubbleClock = () => bubbleText().findByProps({ testID: 'inline-bubble-time' });
+
+        expect(list().props.renderScrollComponent({}).props.extraContentPadding).toBeUndefined();
+        expect(root.findAll(node => 'extraContentPadding' in node.props && node.props.extraContentPadding !== undefined)).toHaveLength(0);
+
+        await ReactTestRenderer.act(async () => {
+            list().props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 0 } } });
+            capsule().props.onLayout({ nativeEvent: { layout: { height: 48 } } });
+        });
+        await ReactTestRenderer.act(async () => {
+            root.findByType(TextInput).props.onChangeText('第一行\n第二行\n第三行\n第四行');
+        });
+        await ReactTestRenderer.act(async () => {
+            capsule().props.onLayout({ nativeEvent: { layout: { height: 132 } } });
+        });
+        await ReactTestRenderer.act(async () => {
+            sendButton().props.onPress();
+        });
+
+        expect(root.findByType(TextInput).props.value).toBe('');
+        expect(StyleSheet.flatten(capsule().props.style)).toMatchObject({ minHeight: 132, justifyContent: 'flex-end' });
+        expect(rows()[0].props.entrancePending).toBe(true);
+        expect(typeof rows()[0].props.onEntranceReady).toBe('function');
+
+        const multilineLines = [
+            { x: 0, y: 0, width: 180, height: 22 },
+            { x: 0, y: 22, width: 180, height: 22 },
+            { x: 0, y: 44, width: 180, height: 22 },
+            { x: 0, y: 66, width: 80, height: 22 },
+        ];
+        await ReactTestRenderer.act(async () => {
+            bubbleText().findByType(View).props.onLayout({ nativeEvent: { layout: { width: 220 } } });
+        });
+        await ReactTestRenderer.act(async () => {
+            bubbleBody().props.onTextLayout({ nativeEvent: { lines: multilineLines } });
+        });
+        // 切换多行后，新容器宽度未到前提前到达的文本回调不应释放输入区或气泡。
+        await ReactTestRenderer.act(async () => {
+            bubbleBody().props.onTextLayout({ nativeEvent: { lines: multilineLines } });
+            bubbleClock().props.onLayout({ nativeEvent: { layout: { width: 32, height: 14 } } });
+        });
+        expect(rows()[0].props.entrancePending).toBe(true);
+        expect(StyleSheet.flatten(capsule().props.style)).toMatchObject({ minHeight: 132 });
+
+        await ReactTestRenderer.act(async () => {
+            bubbleText().findByType(View).props.onLayout({ nativeEvent: { layout: { width: 180 } } });
+        });
+        expect(rows()[0].props.entrancePending).toBe(true);
+        await ReactTestRenderer.act(async () => {
+            bubbleBody().props.onTextLayout({ nativeEvent: { lines: multilineLines } });
+        });
+
+        expect(StyleSheet.flatten(capsule().props.style)?.minHeight).toBeUndefined();
+        expect(rows()[0].props.entrancePending).toBe(false);
+        expect(rows()[0].props.onEntranceReady).toBeUndefined();
+
+        const cells = () => root.findAllByType(ChatMessageCell);
+        const newCellSlide = cells()[0].findAllByType(View)[0].props.layout;
+        const oldCellMove = cells()[1].findAllByType(View)[0].props.layout;
+        expect(newCellSlide({ currentHeight: 0, targetHeight: 160, targetOriginY: 0 })).toEqual({
+            initialValues: { height: 160, originY: -76 },
+            animations: { originY: 0 },
+        });
+        expect(oldCellMove({ currentOriginY: 0, targetHeight: 48, targetOriginY: 160 })).toEqual({
+            initialValues: { height: 48, originY: 84 },
+            animations: { originY: 160 },
+        });
+        expect(oldCellMove({ currentOriginY: 160, targetHeight: 48, targetOriginY: 160 })).toEqual({
+            initialValues: { height: 48, originY: 160 },
+            animations: { originY: 160 },
+        });
+
+        // 紧接着发送单行消息，位移补偿必须归零，不能误沿用上一条多行消息的 84。
+        await ReactTestRenderer.act(async () => {
+            capsule().props.onLayout({ nativeEvent: { layout: { height: 48 } } });
+            root.findByType(TextInput).props.onChangeText('好');
+        });
+        await ReactTestRenderer.act(async () => {
+            sendButton().props.onPress();
+        });
+        await ReactTestRenderer.act(async () => {
+            bubbleBody().props.onTextLayout({ nativeEvent: { lines: [{ x: 0, y: 0, width: 18, height: 22 }] } });
+        });
+        expect(rows()[0].props.entrancePending).toBe(false);
+        expect(cells()[0].findAllByType(View)[0].props.layout({ currentHeight: 0, targetHeight: 60, targetOriginY: 0 })).toEqual({
+            initialValues: { height: 60, originY: -60 },
+            animations: { originY: 0 },
+        });
+        expect(cells()[1].findAllByType(View)[0].props.layout({ currentOriginY: 0, targetHeight: 160, targetOriginY: 60 })).toEqual({
+            initialValues: { height: 160, originY: 0 },
+            animations: { originY: 60 },
+        });
+    });
+
+    it('测量期间继续输入新内容时立即解除输入区高度冻结，且气泡显现时不再应用过期补偿', async () => {
+        const prev = { id: 'old', seq: 1, role: 'user', content: '上一条', status: 'sent', timestamp: Date.now() } as const;
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ messages: [prev], pendingSendQueue: [] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const list = () => root.findByType(FlatList);
+        const capsule = () => root.findByProps({ testID: 'chat-input-capsule' });
+        const rows = () => root.findAllByType(ChatBubbleReveal);
+        const sendButton = () => root.findAllByType(TouchableOpacity).find(button =>
+            /^(发送|Send)$/.test(button.props.accessibilityLabel) && typeof button.props.onPress === 'function')!;
+        const bubbleText = () => rows()[0].findByType(ChatBubbleText);
+        const bubbleBody = () => bubbleText().findAllByType(Text).find(node => typeof node.props.onTextLayout === 'function')!;
+        const bubbleClock = () => bubbleText().findByProps({ testID: 'inline-bubble-time' });
+
+        await ReactTestRenderer.act(async () => {
+            list().props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 0 } } });
+            capsule().props.onLayout({ nativeEvent: { layout: { height: 48 } } });
+        });
+        await ReactTestRenderer.act(async () => {
+            root.findByType(TextInput).props.onChangeText('第一行\n第二行');
+        });
+        await ReactTestRenderer.act(async () => {
+            capsule().props.onLayout({ nativeEvent: { layout: { height: 96 } } });
+        });
+        await ReactTestRenderer.act(async () => {
+            sendButton().props.onPress();
+        });
+        expect(StyleSheet.flatten(capsule().props.style)).toMatchObject({ minHeight: 96 });
+        expect(rows()[0].props.entrancePending).toBe(true);
+
+        // 测量完成前用户立即开始输入新内容：解除高度冻结并作废待应用的回缩差值。
+        await ReactTestRenderer.act(async () => {
+            root.findByType(TextInput).props.onChangeText('新');
+        });
+        expect(StyleSheet.flatten(capsule().props.style)?.minHeight).toBeUndefined();
+
+        const lines = [
+            { x: 0, y: 0, width: 120, height: 22 },
+            { x: 0, y: 22, width: 120, height: 22 },
+        ];
+        await ReactTestRenderer.act(async () => {
+            bubbleBody().props.onTextLayout({ nativeEvent: { lines } });
+        });
+        await ReactTestRenderer.act(async () => {
+            bubbleText().findByType(View).props.onLayout({ nativeEvent: { layout: { width: 120 } } });
+        });
+        await ReactTestRenderer.act(async () => {
+            bubbleBody().props.onTextLayout({ nativeEvent: { lines } });
+            bubbleClock().props.onLayout({ nativeEvent: { layout: { width: 32, height: 14 } } });
+        });
+
+        expect(rows()[0].props.entrancePending).toBe(false);
+        const cells = root.findAllByType(ChatMessageCell);
+        expect(cells[0].findAllByType(View)[0].props.layout({ currentHeight: 0, targetHeight: 110, targetOriginY: 0 })).toEqual({
+            initialValues: { height: 110, originY: -110 },
+            animations: { originY: 0 },
+        });
+        expect(cells[1].findAllByType(View)[0].props.layout({ currentOriginY: 0, targetHeight: 48, targetOriginY: 110 })).toEqual({
+            initialValues: { height: 48, originY: 0 },
+            animations: { originY: 110 },
+        });
     });
 
     it.each(['processing', 'queued', 'error', 'disconnected'] as const)('在线发送保持箭头底色，按实际状态 %s 恢复操作', async (outcome) => {
