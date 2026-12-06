@@ -12,6 +12,7 @@ import { fsService, isValidRecordingTitle, type LocalRecording } from '../servic
 import { forgetRecordingDuration } from '../services/recordingDuration';
 import { deleteRecordingFromApp } from '../services/recordingWebDav';
 import type { RootStackParamList } from '../types/navigation';
+import { recordingToolbarTitle } from '../utils/recordingPresentation';
 import { theme } from '../utils/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'RecordingDetail'>;
@@ -224,7 +225,7 @@ const styles = StyleSheet.create({
     },
     toolbarButton: { width: 48, height: 48, justifyContent: 'center', alignItems: 'center', borderRadius: 24 },
     heading: { flex: 1, paddingLeft: 4 },
-    title: { fontSize: 16, fontWeight: '600', color: theme.colors.text },
+    title: { ...recordingToolbarTitle, color: theme.colors.text },
     date: { fontSize: 11, color: theme.colors.textSecondary },
     content: { flexGrow: 1 },
     menu: {

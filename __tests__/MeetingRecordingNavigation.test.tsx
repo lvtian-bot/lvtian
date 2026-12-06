@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, PermissionsAndroid, Platform, Text, TextInput } from 'react-native';
+import { Alert, AppState, PermissionsAndroid, Platform, StyleSheet, Text, TextInput } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -17,6 +17,7 @@ import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { TabNavigator } from '../src/navigation/TabNavigator';
 import { SettingsFieldInput, SettingsGroup, SettingsRow, SettingsSheet } from '../src/components/settings';
+import { FabButton } from '../src/components/FabButton';
 import { RecordingClock } from '../src/components/RecordingClock';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
@@ -233,6 +234,33 @@ describe('从闪念开录并从「我」管理录音', () => {
         });
         jest.restoreAllMocks();
         jest.useRealTimers();
+    });
+
+    it('闪念录音入口与录音主键共用鲜红色，两页顶栏字号一致且录音主键更大', async () => {
+        const mic = renderer.root.findAllByType(FabButton).find(node => node.props.icon === 'mic');
+        expect(mic?.props).toMatchObject({ backgroundColor: '#FF3030', color: '#FFFFFF', iconSize: 30 });
+        const titleStyle = (title: string) => StyleSheet.flatten(renderer.root.findAllByType(Text)
+            .find(node => node.props.children === title)?.props.style);
+        const button = (label: string) => renderer.root.findAll(node =>
+            node.props.accessibilityLabel === label && typeof node.props.onResponderGrant === 'function',
+        ).at(-1)!;
+        const buttonStyle = (label: string) => StyleSheet.flatten(button(label).props.style);
+
+        await longPressMic();
+        expect(titleStyle('录音')).toMatchObject({ fontSize: 20, fontWeight: '500' });
+        expect(buttonStyle('开始录音')).toMatchObject({ width: 112, height: 112, backgroundColor: '#FF3030' });
+        const markStyle = (label: string) => StyleSheet.flatten(button(label).findAll(node =>
+            StyleSheet.flatten(node.props.style)?.backgroundColor === '#FFFFFF',
+        ).at(-1)?.props.style);
+        expect(markStyle('开始录音')).toMatchObject({ width: 42, height: 42, borderRadius: 21 });
+
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        expect(markStyle('结束录音')).toMatchObject({ width: 38, height: 38, borderRadius: 5 });
+        await press('结束录音');
+        await press(saved[0].title);
+        expect(titleStyle(saved[0].title)).toMatchObject({ fontSize: 20, fontWeight: '500' });
+        expect(buttonStyle('播放录音')).toMatchObject({ width: 82, height: 82 });
     });
 
     it('授权后自动开录、显示实际电平、离页保留同一会话、暂停继续并保存到历史', async () => {

@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { RecordingClock } from '../components/RecordingClock';
 import { meetingRecorder, useMeetingRecorder, waveformWindowMillis, type MeterReading } from '../services/meetingRecorder';
 import type { RootStackParamList } from '../types/navigation';
+import { recordingAccent, recordingToolbarTitle, recordingVerticalSpacing, recordingWaveformHeight } from '../utils/recordingPresentation';
 import { formatRecordingTime } from '../utils/recordingTime';
 import { theme } from '../utils/theme';
 
@@ -30,7 +31,7 @@ function LiveWaveform({ duration, readings }: { duration: number; readings: Mete
     return (
         <View
             importantForAccessibility="no-hide-descendants"
-            style={[styles.waveform, { height: Math.min(220, Math.max(140, height * 0.24)) }]}
+            style={[styles.waveform, { height: recordingWaveformHeight(height) }]}
         >
             <View style={styles.ruler}>
                 {labeledTicks.map(at => (
@@ -51,7 +52,7 @@ function LiveWaveform({ duration, readings }: { duration: number; readings: Mete
                 ))}
                 {readings.map(({ at, decibels }) => {
                     if (at < start || at > duration) return null;
-                    const barHeight = Math.max(1, Math.min(116, (decibels + 60) * 2));
+                    const barHeight = Math.max(1, Math.min(132, (decibels + 60) * 2.3));
                     return (
                         <View
                             key={at}
@@ -70,6 +71,7 @@ type Props = NativeStackScreenProps<RootStackParamList, 'RecordMeeting'>;
 export function RecordMeetingScreen({ navigation, route }: Props) {
     const { t } = useTranslation();
     const { top, bottom } = useSafeAreaInsets();
+    const { height } = useWindowDimensions();
     const attempted = useRef(false);
     const { phase, durationMillis, notice, notificationDenied, waveform, lastSaved } = useMeetingRecorder();
     const previousRecordingId = useRef(lastSaved?.id);
@@ -99,6 +101,9 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
     const awaitingStart = phase === 'idle' && (!savedRecording || interruptedWithAudio);
     const showSettings = notice === 'microphoneDenied' && showNotice;
     const showRetry = phase === 'saveFailed';
+    const showTransport = capturing || awaitingStart;
+    const waveformPadding = recordingVerticalSpacing(height, 16, 4);
+    const controlsInset = Math.max(bottom, 24) + (showTransport ? recordingVerticalSpacing(height, 60, 42) : 16);
 
     return (
         <View style={[styles.screen, { paddingTop: top }]}>
@@ -135,7 +140,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                 />
 
                 {(awaitingStart || capturing || phase === 'starting' || phase === 'saving') && (
-                    <View style={styles.waveformSpace}>
+                    <View style={[styles.waveformSpace, { paddingVertical: waveformPadding }]}>
                         <LiveWaveform duration={awaitingStart ? 0 : durationMillis} readings={capturing ? waveform : []} />
                     </View>
                 )}
@@ -144,22 +149,18 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                     <Text style={styles.notice}>{t('recordings.notificationDenied')}</Text>
                 )}
 
-                {(capturing || awaitingStart || showSettings || showRetry) && (
-                    <View style={[styles.controls, { paddingBottom: Math.max(bottom, 24) + 16 }]}>
-                        {(capturing || awaitingStart) && (
+                {(showTransport || showSettings || showRetry) && (
+                    <View style={[styles.controls, { paddingBottom: controlsInset }]}>
+                        {showTransport && (
                             <View style={styles.transport}>
                                 <View style={styles.sideSlot} importantForAccessibility="no-hide-descendants" />
                                 <Pressable
                                     accessibilityRole="button"
                                     accessibilityLabel={t(capturing ? 'recordings.finish' : 'recordings.start')}
                                     onPress={capturing ? () => meetingRecorder.stop() : start}
-                                    style={({ pressed }) => [styles.record, !capturing && styles.recordReady, pressed && styles.pressed]}
+                                    style={({ pressed }) => [styles.record, pressed && styles.pressed]}
                                 >
-                                    {capturing ? (
-                                        <Icon name="stop" size={44} color={theme.colors.white} />
-                                    ) : (
-                                        <View style={styles.recordDot} />
-                                    )}
+                                    <View style={[styles.recordMark, capturing && styles.stopMark]} />
                                 </Pressable>
                                 <View style={styles.sideSlot}>
                                     {capturing && (
@@ -199,41 +200,41 @@ const styles = StyleSheet.create({
         borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border,
     },
     toolbarButton: { width: 48, height: 48, justifyContent: 'center', alignItems: 'center', borderRadius: 24 },
-    toolbarTitle: { flex: 1, paddingLeft: 4, fontSize: 16, fontWeight: '600', color: theme.colors.text },
+    toolbarTitle: { ...recordingToolbarTitle, flex: 1, paddingLeft: 4, color: theme.colors.text },
     toolbarPressed: { backgroundColor: theme.colors.bgPressed },
     body: { flex: 1 },
     content: { flexGrow: 1 },
-    waveformSpace: { flexGrow: 1, justifyContent: 'center', paddingVertical: 20 },
+    waveformSpace: { flexGrow: 1, justifyContent: 'center' },
     waveform: { marginHorizontal: 16, overflow: 'hidden' },
     plot: { flex: 1, overflow: 'hidden' },
     baseline: { position: 'absolute', top: '50%', height: StyleSheet.hairlineWidth, width: '100%', backgroundColor: theme.colors.border },
     grid: { position: 'absolute', height: '100%', width: StyleSheet.hairlineWidth, backgroundColor: theme.colors.border },
     minorGrid: { height: '12%' },
     bar: { position: 'absolute', top: '50%', width: 2, backgroundColor: theme.colors.primaryDark, borderRadius: 1 },
-    cursor: { position: 'absolute', top: 0, bottom: 0, left: '50%', width: 1, backgroundColor: theme.colors.dangerStrong },
+    cursor: { position: 'absolute', top: 0, bottom: 0, left: '50%', width: 1, backgroundColor: recordingAccent },
     ruler: { height: 24 },
     tickSlot: { position: 'absolute', width: 52, marginLeft: -26 },
     tick: { color: theme.colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'], textAlign: 'center' },
     notice: { marginHorizontal: 20, marginBottom: 12, color: theme.colors.textSecondary, textAlign: 'center' },
     controls: {
-        marginTop: 'auto', marginHorizontal: 16, paddingHorizontal: 20, paddingTop: 12,
+        marginTop: 'auto', marginHorizontal: 16,
         gap: 12,
     },
-    transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 28 },
+    transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 20 },
     sideSlot: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
     record: {
-        width: 88, height: 88, borderRadius: 44, alignItems: 'center', justifyContent: 'center',
-        backgroundColor: theme.colors.dangerStrong,
+        width: 112, height: 112, borderRadius: 56, alignItems: 'center', justifyContent: 'center',
+        backgroundColor: recordingAccent,
     },
-    recordReady: { backgroundColor: theme.colors.surface, borderWidth: 3, borderColor: theme.colors.dangerStrong },
-    recordDot: { width: 36, height: 36, borderRadius: 18, backgroundColor: theme.colors.dangerStrong },
+    recordMark: { width: 42, height: 42, borderRadius: 21, backgroundColor: theme.colors.white },
+    stopMark: { width: 38, height: 38, borderRadius: 5 },
     pause: {
         width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center',
         backgroundColor: theme.colors.surface,
     },
     pressed: { opacity: 0.72 },
     button: {
-        minHeight: 58, padding: 12, flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
+        minHeight: 58, padding: 12, marginHorizontal: 20, flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
         flexGrow: 1, gap: 7, borderRadius: 16, backgroundColor: theme.colors.surface,
     },
     buttonText: { color: theme.colors.text, fontWeight: '600', fontSize: 16, textAlign: 'center' },

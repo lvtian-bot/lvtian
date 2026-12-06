@@ -3,6 +3,7 @@ import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 
 import { formatRecordingTime } from '../utils/recordingTime';
+import { recordingWaveformHeight } from '../utils/recordingPresentation';
 import { theme } from '../utils/theme';
 
 interface NativeWaveform {
@@ -50,7 +51,7 @@ export function PlaybackWaveform({ uri, duration, progress }: { uri?: string; du
     return (
         <View
             importantForAccessibility="no-hide-descendants"
-            style={[styles.waveform, { height: Math.min(246, Math.max(130, height * 0.26)) }]}
+            style={[styles.waveform, { height: recordingWaveformHeight(height) }]}
         >
             <View style={styles.labels}>
                 {fractions.map(fraction => (
@@ -65,7 +66,7 @@ export function PlaybackWaveform({ uri, duration, progress }: { uri?: string; du
                 {peaks?.map((peak, index) => {
                     if (!Number.isFinite(peak) || peak <= 0) return null;
                     const mark = (index + 0.5) / peaks.length;
-                    const barHeight = Math.max(1, 102 * Math.sqrt(peak));
+                    const barHeight = Math.max(1, 116 * Math.sqrt(peak));
                     return (
                         <View
                             key={index}
