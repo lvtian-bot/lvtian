@@ -14,11 +14,11 @@ const page = () => chatSelectionDocument({ id: 'm', rowKey: 'r', key: 'b', user:
 // jsdom cannot measure a wrapped line. Linux CI has Chrome; other hosts can set CHROME_BIN.
 const chrome = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium'].find(path => path && existsSync(path));
 
-(chrome ? it : it.skip)('手柄跟随列表末字和折行后的选区，复制内容与选区一致', () => {
+(chrome ? it : it.skip)('聊天全选及拖动只使用一对蓝色手柄，普通与兼容高亮均按实际范围复制', () => {
     const directory = mkdtempSync(join(tmpdir(), 'chat-selection-'));
     try {
         const html = join(directory, 'geometry.html');
-        // Use the shipped document, including its own selectionchange and copy handlers.
+        // Use the shipped document, including its own hit-testing and copy handlers.
         const check = `<script>
         function verify() {
             const result = document.createElement('output');
@@ -30,7 +30,20 @@ const chrome = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chro
             };
             try {
                 const root = document.querySelector('article');
-                const initial = window.getSelection().toString();
+                let copied;
+                window.ReactNativeWebView = { postMessage: data => { copied = JSON.parse(data).text; } };
+                const copyText = () => { document.getElementById('copy').click(); return copied; };
+                const initial = copyText();
+                const native = window.getSelection();
+                const assertSelection = () => {
+                    if (!native.isCollapsed || getComputedStyle(root).userSelect !== 'none' ||
+                        document.dispatchEvent(new Event('selectstart', {cancelable:true})))
+                        throw new Error('system selection active');
+                    if (!document.querySelector('#range-paint i') && !window.CSS?.highlights?.get('chat-selection')?.size)
+                        throw new Error('missing painted range');
+                };
+                assertSelection();
+                if (!initial.includes('\\n') || !initial.includes('• 收件箱：')) throw new Error('lost formatting');
                 if (!initial.startsWith('巡检摘要 20:00') || !initial.endsWith('尾。') || initial.includes('**'))
                     throw new Error('initial selection');
                 const panel = document.getElementById('spotlight'), bar = document.querySelector('nav');
@@ -52,34 +65,39 @@ const chrome = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chro
                 };
                 const firstBox = box(root.querySelector('strong').firstChild, 0);
                 const lastBox = box(last, last.length - 1);
-                checkNear('start', firstBox.left, firstBox.top);
+                checkNear('start', firstBox.left, firstBox.bottom);
                 checkNear('end', lastBox.right, lastBox.bottom);
                 // The caret at a soft wrap is shared by the previous line and the next one.
                 let offset = 1;
                 while (offset < last.length && box(last, offset).top === box(last, 0).top) offset++;
                 if (offset === last.length) throw new Error('fixture did not wrap');
-                const partial = document.createRange();
-                partial.setStart(last, offset); partial.setEnd(last, last.length);
-                const selection = window.getSelection();
-                selection.removeAllRanges(); selection.addRange(partial);
-                document.dispatchEvent(new Event('selectionchange'));
                 const nextLine = box(last, offset);
-                checkNear('start', nextLine.left, nextLine.top);
+                drag = { start: true, x: nextLine.left+1, y: (nextLine.top+nextLine.bottom)/2 };
+                moveEdge();
+                drag = null; updateHandles();
+                checkNear('start', nextLine.left, nextLine.bottom);
                 checkNear('end', lastBox.right, lastBox.bottom);
-                let copied;
-                window.ReactNativeWebView = { postMessage: data => { copied = JSON.parse(data).text; } };
-                document.getElementById('copy').click();
-                if (copied !== last.data.slice(offset)) throw new Error('copied different text');
+                assertSelection();
+                if (copyText() !== last.data.slice(offset)) throw new Error('copied different text');
+                document.dispatchEvent(new KeyboardEvent('keydown', {key:'a', ctrlKey:true, cancelable:true}));
+                if (copyText() !== initial) throw new Error('keyboard select all');
+                const clipboard = new DataTransfer();
+                document.dispatchEvent(new ClipboardEvent('copy', {clipboardData:clipboard, cancelable:true}));
+                if (clipboard.getData('text/plain') !== initial) throw new Error('keyboard copy');
+                assertSelection();
                 result.textContent = 'pass';
             } catch (e) { result.textContent = e.message; }
         }
         window.addEventListener('load', verify);
         </script>`;
-        writeFileSync(html, page().replace('</body>', check + '</body>'));
-        const dom = execFileSync(chrome!, ['--headless', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
-            '--no-first-run', '--user-data-dir=' + join(directory, 'profile'), '--window-size=390,760', '--dump-dom',
-            pathToFileURL(html).href], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
-        expect(dom.match(/<output>([^<]*)<\/output>/)?.[1]).toBe('pass');
+        for (const legacy of [false, true]) {
+            const source = legacy ? page().replace('<script>', '<script>window.Highlight = undefined;</script><script>') : page();
+            writeFileSync(html, source.replace('</body>', check + '</body>'));
+            const dom = execFileSync(chrome!, ['--headless', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
+                '--no-first-run', '--user-data-dir=' + join(directory, 'profile'), '--window-size=390,760', '--dump-dom',
+                pathToFileURL(html).href], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+            expect(dom.match(/<output>([^<]*)<\/output>/)?.[1]).toBe('pass');
+        }
     } finally {
         rmSync(directory, { recursive: true, force: true });
     }
