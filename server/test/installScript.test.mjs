@@ -1,0 +1,403 @@
+import assert from 'node:assert/strict';
+import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
+import fs from 'node:fs';
+import {
+    chmod,
+    copyFile,
+    mkdir,
+    mkdtemp,
+    readFile,
+    readlink,
+    rm,
+    stat,
+    writeFile,
+} from 'node:fs/promises';
+import net from 'node:net';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import { gzipSync } from 'node:zlib';
+import { packageServerRelease } from '../scripts/package-release.mjs';
+
+const exec = promisify(execFile);
+const INSTALL_SCRIPT = new URL('../scripts/install.sh', import.meta.url).pathname;
+const UPGRADE_NOTIFY_SCRIPT = new URL('../scripts/upgrade-notify.mjs', import.meta.url).pathname;
+const SYSTEMD_UNIT_TEMPLATE = new URL('../scripts/lvtian-server.service', import.meta.url).pathname;
+
+async function findFreePort() {
+    return new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.unref();
+        srv.on('error', reject);
+        srv.listen(0, '127.0.0.1', () => {
+            const address = srv.address();
+            if (!address || typeof address === 'string') {
+                srv.close(() => reject(new Error('无法分配测试端口')));
+                return;
+            }
+            const { port } = address;
+            srv.close(() => resolve(port));
+        });
+    });
+}
+
+function makeStubIndexSource(version, crashOnStart = false) {
+    if (crashOnStart) {
+        return 'console.error("simulated crash");\nprocess.exit(1);\n';
+    }
+    return `
+import fs from 'node:fs';
+import http from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+
+if (process.argv.includes('--show-token')) {
+    console.log('Token:      stub-token');
+    process.exit(0);
+}
+
+const configDir = process.env.LVTIAN_CONFIG_DIR || path.join(os.homedir(), '.config', 'lvtian');
+const configPath = path.join(configDir, 'config.json');
+let port = Number(process.env.LVTIAN_DEFAULT_PORT || 1999);
+let host = '127.0.0.1';
+if (fs.existsSync(configPath)) {
+    const cfg = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+    if (Number.isInteger(cfg.port)) port = cfg.port;
+    if (typeof cfg.host === 'string' && cfg.host) host = cfg.host;
+} else {
+    fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
+    fs.writeFileSync(configPath, JSON.stringify({ host, port, token: 'generated-test-token' }, null, 2), { mode: 0o600 });
+}
+
+const server = http.createServer((req, res) => {
+    if (req.url === '/health') {
+        res.setHeader('X-Lvtian-Upgrade-Drain', '1; pid=' + process.pid);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ status: 'ok', version: '${version}', assistantName: '绿天' }));
+        return;
+    }
+    res.writeHead(404).end();
+});
+
+process.on('SIGUSR1', () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+});
+process.on('SIGTERM', () => {
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 1000).unref();
+});
+
+server.listen(port, host);
+`;
+}
+
+async function createReleaseTarball(root, { version, sha, crashOnStart = false }) {
+    const serverDir = path.join(root, `src-${version}-${sha.slice(0, 6)}`);
+    await mkdir(path.join(serverDir, 'dist'), { recursive: true });
+    await mkdir(path.join(serverDir, 'prompts', 'openclaw', 'templates'), { recursive: true });
+    await mkdir(path.join(serverDir, 'skills', 'lvtian-google-workspace'), { recursive: true });
+    await mkdir(path.join(serverDir, 'scripts'), { recursive: true });
+
+    await writeFile(path.join(serverDir, 'dist', 'index.js'), makeStubIndexSource(version, crashOnStart));
+    await writeFile(path.join(serverDir, 'dist', 'build-version.json'), JSON.stringify({ version }) + '\n');
+    await writeFile(path.join(serverDir, 'prompts', 'context_consolidation.md'), '# consolidate\n');
+    await writeFile(path.join(serverDir, 'prompts', 'openclaw', 'templates', 'AGENTS.md'), '# agents\n');
+    await writeFile(path.join(serverDir, 'skills', 'lvtian-google-workspace', 'SKILL.md'), '# skill\n');
+    await copyFile(UPGRADE_NOTIFY_SCRIPT, path.join(serverDir, 'scripts', 'upgrade-notify.mjs'));
+    await copyFile(SYSTEMD_UNIT_TEMPLATE, path.join(serverDir, 'scripts', 'lvtian-server.service'));
+    await copyFile(INSTALL_SCRIPT, path.join(serverDir, 'scripts', 'install.sh'));
+    await chmod(path.join(serverDir, 'scripts', 'upgrade-notify.mjs'), 0o755);
+    await chmod(path.join(serverDir, 'scripts', 'install.sh'), 0o755);
+
+    await writeFile(path.join(serverDir, 'package.json'), JSON.stringify({
+        name: 'lvtian-server',
+        version,
+        type: 'module',
+    }, null, 2));
+    await writeFile(path.join(serverDir, 'package-lock.json'), JSON.stringify({
+        name: 'lvtian-server',
+        version,
+        lockfileVersion: 3,
+        packages: { '': { name: 'lvtian-server', version } },
+    }, null, 2));
+
+    const tarPath = path.join(root, 'artifacts', `lvtian-server-${version}.tar.gz`);
+    packageServerRelease({ serverDir, sha, outPath: tarPath });
+    const digest = createHash('sha256').update(await readFile(tarPath)).digest('hex');
+    const shaPath = `${tarPath}.sha256`;
+    await writeFile(shaPath, `${digest}  ${path.basename(tarPath)}\n`);
+    return { tarPath, shaPath, digest };
+}
+
+async function createMockToolchain(mockBinDir, stateDir) {
+    await mkdir(mockBinDir, { recursive: true });
+    await mkdir(stateDir, { recursive: true });
+
+    const mockNpm = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+if (!process.argv.includes('ci')) process.exit(1);
+fs.mkdirSync(path.join(process.cwd(), 'node_modules'), { recursive: true });
+fs.writeFileSync(path.join(process.cwd(), 'node_modules', '.installed'), 'ok\\n');
+`;
+    await writeFile(path.join(mockBinDir, 'npm'), mockNpm, { mode: 0o755 });
+
+    const mockJournalctl = `#!/usr/bin/env node
+import fs from 'node:fs';
+import path from 'node:path';
+const logFile = path.join(process.env.MOCK_STATE_DIR, 'service.log');
+if (fs.existsSync(logFile)) process.stdout.write(fs.readFileSync(logFile, 'utf8'));
+`;
+    await writeFile(path.join(mockBinDir, 'journalctl'), mockJournalctl, { mode: 0o755 });
+
+    const mockLoginctl = `#!/usr/bin/env bash
+if [ "$1" = "show-user" ]; then
+    echo "no"
+fi
+`;
+    await writeFile(path.join(mockBinDir, 'loginctl'), mockLoginctl, { mode: 0o755 });
+
+    const mockSystemctl = `#!/usr/bin/env node
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const args = process.argv.slice(2);
+if (!args.includes('--user')) {
+    // 模拟系统级 lvtian-server@$USER.service 未启用
+    process.exit(1);
+}
+
+const filtered = args.filter(a => a !== '--user');
+const cmd = filtered[0];
+const unit = filtered[1];
+const stateDir = process.env.MOCK_STATE_DIR;
+const stateFile = path.join(stateDir, 'state.json');
+const logFile = path.join(stateDir, 'service.log');
+const home = process.env.HOME;
+const unitFile = path.join(home, '.config', 'systemd', 'user', unit || 'lvtian-server.service');
+
+function isAlive(pid) {
+    if (!Number.isInteger(pid) || pid <= 1) return false;
+    try { process.kill(pid, 0); return true; } catch { return false; }
+}
+
+function readState() {
+    if (!fs.existsSync(stateFile)) return { enabled: false, pid: 0 };
+    return JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+}
+
+function writeState(next) {
+    fs.writeFileSync(stateFile, JSON.stringify(next, null, 2));
+}
+
+function parseUnit() {
+    if (!fs.existsSync(unitFile)) return null;
+    const text = fs.readFileSync(unitFile, 'utf8');
+    const workdir = /^WorkingDirectory=(.+)$/m.exec(text)?.[1]?.trim() || '';
+    const execStart = /^ExecStart=(.+)$/m.exec(text)?.[1]?.trim() || '';
+    const parts = execStart.split(/\\s+/).filter(Boolean);
+    return { workdir, execNode: parts[0] || process.execPath, execArgs: parts.slice(1) };
+}
+
+async function stopProcess(state) {
+    if (isAlive(state.pid)) {
+        try { process.kill(state.pid, 'SIGTERM'); } catch {}
+        for (let i = 0; i < 20; i++) {
+            if (!isAlive(state.pid)) break;
+            await new Promise(r => setTimeout(r, 100));
+        }
+        if (isAlive(state.pid)) {
+            try { process.kill(state.pid, 'SIGKILL'); } catch {}
+        }
+    }
+    state.pid = 0;
+    writeState(state);
+}
+
+function startProcess(state) {
+    if (isAlive(state.pid)) return;
+    const parsed = parseUnit();
+    if (!parsed) process.exit(1);
+    const out = fs.openSync(logFile, 'a');
+    // 显式仅保留标准流，避免测试守护进程继承安装脚本的 flock 描述符
+    const child = spawn(parsed.execNode, parsed.execArgs, {
+        cwd: parsed.workdir,
+        detached: true,
+        stdio: ['ignore', out, out],
+        env: process.env,
+    });
+    fs.closeSync(out);
+    child.unref();
+    state.pid = child.pid || 0;
+    writeState(state);
+}
+
+const state = readState();
+if (cmd === 'daemon-reload') {
+    process.exit(0);
+} else if (cmd === 'enable') {
+    state.enabled = true;
+    writeState(state);
+    process.exit(0);
+} else if (cmd === 'show') {
+    const parsed = parseUnit();
+    if (!parsed) {
+        if (filtered.includes('LoadState')) {
+            console.log('not-found');
+            process.exit(0);
+        }
+        console.log('');
+        process.exit(0);
+    }
+    const propIdx = filtered.indexOf('-p');
+    const prop = propIdx >= 0 ? filtered[propIdx + 1] : '';
+    const alive = isAlive(state.pid);
+    if (prop === 'LoadState') console.log('loaded');
+    else if (prop === 'WorkingDirectory') console.log(parsed.workdir);
+    else if (prop === 'ExecStart') console.log(\`{ path=\${parsed.execNode} ; argv[]=\${parsed.execNode} \${parsed.execArgs.join(' ')} ; }\`);
+    else if (prop === 'MainPID') console.log(alive ? String(state.pid) : '0');
+    else if (prop === 'ActiveState') console.log(alive ? 'active' : 'inactive');
+    process.exit(0);
+} else if (cmd === 'start') {
+    startProcess(state);
+    process.exit(0);
+} else if (cmd === 'stop') {
+    await stopProcess(state);
+    process.exit(0);
+} else if (cmd === 'restart') {
+    await stopProcess(state);
+    startProcess(state);
+    process.exit(0);
+} else if (cmd === 'status') {
+    const alive = isAlive(state.pid);
+    console.log(\`ActiveState=\${alive ? 'active' : 'inactive'} MainPID=\${alive ? state.pid : 0}\`);
+    process.exit(alive ? 0 : 3);
+}
+`;
+    await writeFile(path.join(mockBinDir, 'systemctl'), mockSystemctl, { mode: 0o755 });
+}
+
+test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、故障回滚、校验和路径穿越拦截', { skip: process.platform !== 'linux' }, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-install-e2e-'));
+    const homeDir = path.join(root, 'home');
+    const mockBinDir = path.join(root, 'mock-bin');
+    const stateDir = path.join(root, 'mock-state');
+    const port = await findFreePort();
+
+    await mkdir(homeDir, { recursive: true });
+    await createMockToolchain(mockBinDir, stateDir);
+
+    const env = {
+        ...process.env,
+        HOME: homeDir,
+        PATH: `${mockBinDir}:${process.env.PATH}`,
+        MOCK_STATE_DIR: stateDir,
+        LVTIAN_DEFAULT_PORT: String(port),
+        LVTIAN_CONFIG_DIR: path.join(homeDir, '.config', 'lvtian'),
+        LVTIAN_HEALTH_MAX_ATTEMPTS: '8',
+        LVTIAN_HEALTH_INTERVAL_SEC: '1',
+    };
+
+    try {
+        const v1 = await createReleaseTarball(root, { version: '0.4.1', sha: '1'.repeat(40) });
+        const v2 = await createReleaseTarball(root, { version: '0.4.2', sha: '2'.repeat(40) });
+        const v3Bad = await createReleaseTarball(root, { version: '0.4.3', sha: '3'.repeat(40), crashOnStart: true });
+
+        // 1. 首次安装
+        const installRes = await exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], { env, timeout: 30_000 });
+        assert.match(installRes.stdout, /安装完成/);
+        assert.match(installRes.stdout, /sudo loginctl enable-linger/);
+
+        const deployRoot = path.join(homeDir, '.local', 'opt', 'lvtian-server');
+        const currentLink = path.join(deployRoot, 'current');
+        const envFile = path.join(homeDir, '.config', 'lvtian', 'env');
+        const configFile = path.join(homeDir, '.config', 'lvtian', 'config.json');
+        const cliPath = path.join(homeDir, '.local', 'bin', 'lvtian-server');
+        const unitPath = path.join(homeDir, '.config', 'systemd', 'user', 'lvtian-server.service');
+
+        assert.equal((await readlink(currentLink)).includes('v0.4.1-'), true);
+        assert.equal(fs.existsSync(unitPath), true);
+        assert.equal((await stat(envFile)).mode & 0o777, 0o600);
+        assert.equal((await stat(cliPath)).mode & 0o111, 0o111);
+        assert.equal(fs.existsSync(configFile), true);
+
+        const health1 = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+        assert.equal(health1.version, '0.4.1');
+
+        const statusCli = await exec(cliPath, ['status'], { env, timeout: 10_000 });
+        assert.match(statusCli.stdout, /ActiveState=active/);
+
+        // 2. 同版本重复运行应幂等跳过，PID 不变
+        const stateBeforeIdempotent = JSON.parse(await readFile(path.join(stateDir, 'state.json'), 'utf8'));
+        const idempotentRes = await exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], { env, timeout: 20_000 });
+        assert.match(idempotentRes.stdout, /无需重复升级/);
+        const stateAfterIdempotent = JSON.parse(await readFile(path.join(stateDir, 'state.json'), 'utf8'));
+        assert.equal(stateAfterIdempotent.pid, stateBeforeIdempotent.pid);
+
+        // 3. 写入自定义配置与 env 后升级到 0.4.2（通过 lvtian-server upgrade）
+        const customEnv = 'DEEPSEEK_API_KEY=sk-test-keep\n';
+        await writeFile(envFile, customEnv, { mode: 0o600 });
+        const customCfg = JSON.stringify({ host: '127.0.0.1', port, token: 'keep-this-token' }, null, 2);
+        await writeFile(configFile, customCfg, { mode: 0o600 });
+
+        const upgradeRes = await exec(cliPath, ['upgrade', '--tarball', v2.tarPath], { env, timeout: 30_000 });
+        assert.match(upgradeRes.stdout, /已升级至 v0\.4\.2/);
+        assert.equal(await readFile(envFile, 'utf8'), customEnv);
+        assert.equal(await readFile(configFile, 'utf8'), customCfg);
+        assert.equal((await readlink(currentLink)).includes('v0.4.2-'), true);
+
+        const health2 = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+        assert.equal(health2.version, '0.4.2');
+
+        // 4. 安装启动即崩溃的 0.4.3 应触发自动回滚到 0.4.2
+        await assert.rejects(
+            exec(cliPath, ['upgrade', '--tarball', v3Bad.tarPath], { env, timeout: 30_000 }),
+            err => err.code === 1 && err.stderr.includes('正在自动回滚至上一版本'),
+        );
+        assert.equal((await readlink(currentLink)).includes('v0.4.2-'), true);
+        const healthAfterRollback = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+        assert.equal(healthAfterRollback.version, '0.4.2');
+
+        // 5. SHA-256 篡改应被拦截
+        await assert.rejects(
+            exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath, '--sha256', '0'.repeat(64)], { env, timeout: 15_000 }),
+            err => err.code === 1 && err.stderr.includes('SHA-256 校验失败'),
+        );
+        assert.equal((await readlink(currentLink)).includes('v0.4.2-'), true);
+
+        // 6. 含路径穿越条目的恶意归档应在解压前被拦截（直接构造标准 ustar 头避免本地 tar 自动规范化）
+        const tarBlock = Buffer.alloc(1536);
+        tarBlock.write('../escape.txt', 0, 'utf8');
+        tarBlock.write('0000644\0', 100, 'ascii');
+        tarBlock.write('0000000\0', 108, 'ascii');
+        tarBlock.write('0000000\0', 116, 'ascii');
+        tarBlock.write('00000000000\0', 124, 'ascii');
+        tarBlock.write('00000000000\0', 136, 'ascii');
+        tarBlock.fill(' ', 148, 156, 'ascii');
+        tarBlock[156] = 48; // '0' regular file
+        tarBlock.write('ustar\0', 257, 'ascii');
+        tarBlock.write('00', 263, 'ascii');
+        let sum = 0;
+        for (let i = 0; i < 512; i++) sum += tarBlock[i];
+        tarBlock.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 'ascii');
+        const evilTar = path.join(root, 'evil.tar.gz');
+        await writeFile(evilTar, gzipSync(tarBlock));
+        await assert.rejects(
+            exec('bash', [INSTALL_SCRIPT, '--tarball', evilTar], { env, timeout: 15_000 }),
+            err => err.code === 1 && err.stderr.includes('不安全路径'),
+        );
+    } finally {
+        const stateFile = path.join(stateDir, 'state.json');
+        if (fs.existsSync(stateFile)) {
+            try {
+                const { pid } = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+                if (Number.isInteger(pid) && pid > 1) process.kill(pid, 'SIGKILL');
+            } catch {}
+        }
+        await rm(root, { recursive: true, force: true });
+    }
+});

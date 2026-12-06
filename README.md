@@ -37,7 +37,7 @@ npm install
 # 配置大模型 API Key（以 DeepSeek 为例）
 export DEEPSEEK_API_KEY="your-deepseek-api-key"
 
-# 编译并启动
+# 启动（默认仅监听本机回环 127.0.0.1:1999；如需局域网直连请追加 --host 0.0.0.0）
 npm run build
 node dist/index.js
 ```
@@ -59,12 +59,15 @@ npx expo run:android    # 构建并部署到真机或模拟器（调试运行零
 
 ## 服务端生产部署与公网安全
 
-### 生产部署
+### 生产部署与一键安装升级
 
-- 生产环境经 GitHub Actions「服务端优雅自动部署」发布：合并进 `main` 且 `server/` 有变更时，CI 构建精简发布包并上传，服务器不编译、不留源码。
-- VPS 侧使用 `~/.local/opt/lvtian-server/{current,releases,deps}`：`current` 原子切换，健康检查失败自动回滚。
-- 修改 `.github/` 下 CI 或部署定义的 PR 不自动部署，需人工核对后手动触发。
-- 完整门禁、切换与回滚流程见 [服务端优雅升级与自动部署设计](docs/运维与排障/服务端优雅升级与自动部署设计.md)。
+- **Linux VPS 首次安装与单机升级（推荐）**：支持从 GitHub Release 拉取精简发布包并校验 SHA-256，自动完成安装或原地优雅升级（保留配置并支持失败回滚），完整步骤见 [服务端初次部署与升级指南](docs/运维与排障/服务端初次部署与升级指南.md)：
+  ```bash
+  curl -fsSL https://raw.githubusercontent.com/lvtian-bot/lvtian/main/server/scripts/install.sh | bash
+  ```
+- **开发阶段自动推送部署**：主仓库合并进 `main` 且 `server/` 有变更时，GitHub Actions「服务端优雅自动部署」自动构建精简发布包并推送到已接入的生产机（修改 `.github/` 下 CI 或部署定义的 PR 不自动部署，需人工核对后手动触发）。
+- VPS 侧统一使用 `~/.local/opt/lvtian-server/{current,releases,deps}`：`current` 原子切换，健康检查失败自动回滚。
+- 完整自动部署门禁、切换与回滚流程见 [服务端优雅升级与自动部署设计](docs/运维与排障/服务端优雅升级与自动部署设计.md)。
 
 ### 公网安全与 HTTPS / WSS 加密配置
 

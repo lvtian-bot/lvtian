@@ -33,6 +33,8 @@ async function createMockServerDir(root) {
     await writeFile(path.join(serverDir, 'prompts', 'openclaw', '来源说明.md'), '# doc only\n');
 
     await writeFile(path.join(serverDir, 'scripts', 'upgrade-notify.mjs'), '#!/usr/bin/env node\nconsole.log("ok");\n');
+    await writeFile(path.join(serverDir, 'scripts', 'lvtian-server.service'), '[Unit]\nDescription=Test\n');
+    await writeFile(path.join(serverDir, 'scripts', 'install.sh'), '#!/usr/bin/env bash\necho ok\n');
     await writeFile(path.join(serverDir, 'scripts', 'start.sh'), '#!/usr/bin/env bash\n');
     await writeFile(path.join(serverDir, 'skills', 'lvtian-google-workspace', 'SKILL.md'), '# fixture skill\n');
     await writeFile(path.join(serverDir, 'src', 'index.ts'), 'export {};\n');
@@ -72,6 +74,8 @@ test('packageServerRelease 打包干净的服务端运行产物并排除开发�
             'prompts/openclaw/LICENSE',
             'prompts/openclaw/templates/AGENTS.md',
             'scripts/upgrade-notify.mjs',
+            'scripts/lvtian-server.service',
+            'scripts/install.sh',
             'skills/lvtian-google-workspace/SKILL.md',
             'package.json',
             'package-lock.json',
@@ -82,6 +86,8 @@ test('packageServerRelease 打包干净的服务端运行产物并排除开发�
 
         const upgradeStat = await stat(path.join(extractedDir, 'scripts', 'upgrade-notify.mjs'));
         assert.notEqual(upgradeStat.mode & 0o111, 0, 'upgrade-notify.mjs 应保留可执行权限');
+        const installStat = await stat(path.join(extractedDir, 'scripts', 'install.sh'));
+        assert.notEqual(installStat.mode & 0o111, 0, 'install.sh 应保留可执行权限');
 
         const meta = JSON.parse(await readFile(path.join(extractedDir, 'release-meta.json'), 'utf8'));
         assert.equal(meta.name, 'lvtian-server');
