@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Animated, StyleSheet, View } from 'react-native';
+import { Animated, StyleSheet } from 'react-native';
 import { TypingIndicator } from '../src/components/TypingIndicator';
 import { colors } from '../src/utils/theme';
 
@@ -13,7 +13,7 @@ describe('TypingIndicator 等待气泡', () => {
         jest.restoreAllMocks();
     });
 
-    it('保持正常消息气泡的高度与内边距，三个点居中且不拦截操作', async () => {
+    it('使用白色气泡，保持消息气泡的高度与内边距，三个点居中且不拦截操作', async () => {
         await ReactTestRenderer.act(async () => {
             renderer = ReactTestRenderer.create(<TypingIndicator />);
         });
@@ -22,10 +22,10 @@ describe('TypingIndicator 等待气泡', () => {
         expect(StyleSheet.flatten(row.props.style)).toMatchObject({
             flexDirection: 'row', justifyContent: 'flex-start',
         });
-        const bubble = row.findAllByType(View).find((node) =>
-            StyleSheet.flatten(node.props.style)?.backgroundColor === colors.inputBg)!;
+        const bubble = row.findByProps({ testID: 'chat-typing-indicator-bubble' });
         const style = StyleSheet.flatten(bubble.props.style);
         expect(style).toMatchObject({
+            backgroundColor: colors.surface,
             minHeight: 48, paddingHorizontal: 16, paddingVertical: 12,
             borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 5,
         });

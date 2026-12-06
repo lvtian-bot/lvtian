@@ -26,7 +26,7 @@ export const TypingIndicator: React.FC<{ testID?: string }> = ({ testID = 'chat-
 
     return (
         <View style={styles.row} testID={testID} pointerEvents="none">
-            <View style={styles.bubble}>
+            <View style={styles.bubble} testID={`${testID}-bubble`}>
                 {dots.map((dot, index) => (
                     <Animated.View key={index} style={[styles.dot, { opacity: dot }]} />
                 ))}
