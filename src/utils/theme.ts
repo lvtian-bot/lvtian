@@ -1,9 +1,11 @@
+import selectionColors from '../../assets/selection-colors.json';
+
 export const colors = {
     background: '#F5F5F7',
     surface: '#FFFFFF',
-    primary: '#60A5FA',
+    primary: selectionColors.primary,
     primaryLight: '#EBF5FF',
-    primaryDark: '#3B82F6',
+    primaryDark: selectionColors.primaryDark,
     secondary: '#FF9F1C',
     text: '#1F2933',
     textSecondary: '#6B7280',

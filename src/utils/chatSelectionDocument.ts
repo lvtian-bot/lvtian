@@ -3,7 +3,7 @@ import type { BubbleBody, BubbleRect } from '../components/ChatBubbleSurface';
 import type { FontSizeMetrics } from './fontSize';
 import { chatSelectionColor } from './chatSelection';
 import { chatTableMinColumnWidth } from './chatTableLayout';
-import { colors } from './theme';
+import { colors, textInputColors } from './theme';
 
 const markdown = createChatMarkdown();
 const escape = markdown.utils.escapeHtml;
@@ -29,10 +29,10 @@ export function chatSelectionDocument(body: BubbleBody, metrics: FontSizeMetrics
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <style>
-*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:transparent}body{color:${colors.text};font-family:system-ui,sans-serif}
+*{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:transparent}body{-webkit-user-select:none;user-select:none;color:${colors.text};font-family:system-ui,sans-serif}
 #backdrop{position:fixed;inset:0}#spotlight{position:fixed;overflow:hidden;border-radius:20px;box-shadow:0 0 0 200vmax rgba(0,0,0,.46);pointer-events:none}
 main{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;pointer-events:auto;background:${body.user ? '#D9EAFD' : colors.surface}}
-article{padding:12px 16px;overflow-wrap:anywhere;font-size:${metrics.chatBody * fontScale}px;line-height:${metrics.chatLineHeight * fontScale}px}
+article{position:relative;padding:12px 16px;overflow-wrap:anywhere;font-size:${metrics.chatBody * fontScale}px;line-height:${metrics.chatLineHeight * fontScale}px}
 .literal,pre{white-space:pre-wrap}p,ul,ol{margin:0 0 8px}ul,ol{padding-left:1.6em}li>span:first-child+p{display:inline}
 h1,h2,h3,h4,h5,h6{line-height:1.3;margin:12px 0 8px}h1{font-size:${metrics.chatHeading1 * fontScale}px}h2{font-size:${metrics.chatHeading2 * fontScale}px}h3{font-size:${metrics.chatHeading3 * fontScale}px}
 article>:first-child{margin-top:0}article>:last-child{margin-bottom:0}pre{padding:10px;border-radius:8px;background:#8080800d}code{background:#1f293314;font:0.9em monospace}pre code{background:transparent}
@@ -40,15 +40,16 @@ blockquote{margin:8px 0;padding-left:12px;border-left:4px solid ${colors.border}
 .table-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;margin:8px 0}
 table{width:100%;min-width:calc(${minColumnWidth}px * var(--columns,1) + 2px);table-layout:fixed;border-collapse:collapse}
 td,th{padding:8px;border:1px solid ${colors.border}}th{text-align:start;background:${colors.inputBg}}
-.link{color:${colors.primaryDark};text-decoration:underline}::selection{background:${chatSelectionColor};color:${colors.text}}
+.link{color:${colors.primaryDark};text-decoration:underline}::highlight(chat-selection){background:${chatSelectionColor};color:${colors.text}}
+#range-paint{position:absolute;z-index:1;mix-blend-mode:multiply;top:0;left:0;pointer-events:none}#range-paint i{position:absolute;background:${chatSelectionColor}}
 nav{position:fixed;z-index:2;display:flex;align-items:center;max-width:calc(100% - 16px);background:${colors.surface};border-radius:24px;box-shadow:0 3px 12px #0003;user-select:none}
 nav[hidden]{display:none}button{border:0;background:transparent;color:${colors.text};font:inherit;min-height:44px;padding:0 16px;cursor:pointer}
 button+button{position:relative}button+button::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:1px;background:${colors.border}}button:disabled{opacity:.4}
 .handle{position:fixed;z-index:1;width:48px;height:48px;touch-action:none;user-select:none;cursor:grab;transform:translate(-44px,-50%)}
 #end{transform:translate(-4px,-50%)}
-.handle::after{content:'';position:absolute;top:50%;width:18px;height:18px;background:${colors.primaryDark}}
+.handle::after{content:'';position:absolute;top:50%;width:18px;height:18px;background:${textInputColors.selectionHandleColor}}
 #start::after{right:4px;border-radius:50% 0 50% 50%}#end::after{left:4px;border-radius:0 50% 50% 50%}
-</style></head><body><div id="backdrop" aria-hidden="true"></div><div id="spotlight"><main><article class="${body.markdown ? '' : 'literal'}">${markup}</article></main></div>
+</style></head><body><div id="backdrop" aria-hidden="true"></div><div id="spotlight"><main><div id="range-paint" aria-hidden="true"></div><article class="${body.markdown ? '' : 'literal'}">${markup}</article></main></div>
 <div class="handle" id="start" aria-hidden="true"></div><div class="handle" id="end" aria-hidden="true"></div>
 <nav><button id="copy">${escape(copy)}</button><button id="close">${escape(close)}</button></nav>
 <script>
@@ -68,18 +69,18 @@ for (const list of article.querySelectorAll('ol,ul')) {
         item.prepend(marker);
     }
 }
-const selection = window.getSelection();
+// Keep the range independent of the OS selection controller, which adds a second pair of handles.
+const range = document.createRange();
+const highlight = window.Highlight && window.CSS?.highlights ? new Highlight(range) : null;
+if (highlight) CSS.highlights.set('chat-selection', highlight);
+document.addEventListener('selectstart', e => e.preventDefault());
+document.addEventListener('contextmenu', e => e.preventDefault());
 const copy = document.getElementById('copy');
 const handles = [document.getElementById('start'), document.getElementById('end')];
 function send(payload) {
     const data = JSON.stringify(payload);
     if (window.ReactNativeWebView) window.ReactNativeWebView.postMessage(data);
     else window.parent.postMessage(data, '*');
-}
-function selected() {
-    if (!selection.rangeCount || selection.isCollapsed) return null;
-    const range = selection.getRangeAt(0);
-    return article.contains(range.commonAncestorContainer) ? range : null;
 }
 function clamp(value, low, high) { return Math.max(low, Math.min(value, high)); }
 // Coordinates are in window pixels, shared by the transparent modal and the measured chat viewport.
@@ -161,26 +162,74 @@ function selectedEdge(range, start) {
     }
     return null;
 }
+// Older WebViews can paint the same text fragments over the rendered content without invoking native selection.
+function paintRange() {
+    if (highlight) return;
+    const layer = document.getElementById('range-paint'), origin = layer.getBoundingClientRect();
+    const boxes = document.createDocumentFragment(), fragment = document.createRange();
+    for (const node of textNodes) {
+        if (!range.intersectsNode(node)) continue;
+        fragment.setStart(node, node === range.startContainer ? range.startOffset : 0);
+        fragment.setEnd(node, node === range.endContainer ? range.endOffset : node.length);
+        const clip = node.parentElement.closest('.table-scroll')?.getBoundingClientRect();
+        for (const rect of fragment.getClientRects()) {
+            const left = clip ? Math.max(rect.left, clip.left) : rect.left;
+            const right = clip ? Math.min(rect.right, clip.right) : rect.right;
+            if (right <= left || !rect.height) continue;
+            const box = document.createElement('i');
+            Object.assign(box.style, { left: (left-origin.left)+'px', top: (rect.top-origin.top)+'px',
+                width: (right-left)+'px', height: rect.height+'px' });
+            boxes.append(box);
+        }
+    }
+    layer.replaceChildren(boxes);
+}
+function copiedText() {
+    if (!${body.markdown}) return range.toString();
+    // innerText retains rendered paragraph breaks, list markers, table tabs and preformatted code.
+    const common = range.commonAncestorContainer;
+    const parent = common.nodeType === Node.TEXT_NODE ? common.parentElement : common;
+    const excerpt = parent.cloneNode(false);
+    excerpt.style.whiteSpace = getComputedStyle(parent).whiteSpace;
+    const contents = range.cloneContents();
+    // Preserve spaces at an inline boundary when measuring the excerpt on its own.
+    const leaves = document.createTreeWalker(contents, NodeFilter.SHOW_TEXT);
+    const first = leaves.firstChild();
+    if (!first) return '';
+    leaves.currentNode = contents;
+    const last = leaves.lastChild();
+    const guardStart = /^[ \t]/.test(first.data), guardEnd = /[ \t]$/.test(last.data);
+    if (guardStart) first.insertData(0, '\u200b');
+    if (guardEnd) last.appendData('\u200b');
+    excerpt.append(contents);
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;left:-100000px;top:0;pointer-events:none';
+    host.setAttribute('aria-hidden','true');
+    host.append(excerpt);
+    document.body.append(host);
+    try {
+        const text = excerpt.innerText;
+        return text.slice(guardStart ? text.indexOf('\u200b') + 1 : 0, guardEnd ? text.lastIndexOf('\u200b') : text.length);
+    } finally { host.remove(); }
+}
 function updateHandles() {
-    const range = selected(), bounds = viewport.getBoundingClientRect();
-    copy.disabled = !range;
+    const bounds = viewport.getBoundingClientRect();
+    copy.disabled = range.collapsed;
     let toolbarEdge;
     handles.forEach((handle, index) => {
         const start = index === 0;
-        const edge = range && selectedEdge(range, start);
+        const edge = !range.collapsed && selectedEdge(range, start);
         handle.hidden = !edge;
         if (!edge) return;
         const x = edge.bottom <= bounds.top ? bounds.left + 16 : edge.top >= bounds.bottom ? bounds.right - 16 : edge.x;
-        const y = start ? edge.top : edge.bottom;
         handle.style.left = clamp(x, start ? 18 : 0, innerWidth - (start ? 0 : 18)) + 'px';
-        handle.style.top = clamp(y, bounds.top, Math.min(bounds.bottom, innerHeight - 18)) + 'px';
+        handle.style.top = clamp(edge.bottom, bounds.top, Math.min(bounds.bottom, innerHeight - 18)) + 'px';
         if (index === adjustedHandle) toolbarEdge = { ...edge, x };
     });
     placeToolbar(bounds, toolbarEdge);
 }
 function moveEdge() {
-    const range = selected();
-    if (!drag || !range) return;
+    if (!drag || range.collapsed) return;
     const bounds = viewport.getBoundingClientRect();
     const speed = drag.y < bounds.top + 24 ? -8 : drag.y > bounds.bottom - 24 ? 8 : 0;
     const before = viewport.scrollTop;
@@ -199,12 +248,13 @@ function moveEdge() {
     } else if (document.caretRangeFromPoint) caret = document.caretRangeFromPoint(x, y);
     handles.forEach(h => h.style.pointerEvents = '');
     if (caret && article.contains(caret.startContainer)) {
-        const order = range.comparePoint(caret.startContainer, caret.startOffset);
-        if (drag.start ? order <= 0 : order >= 0) {
-            const next = range.cloneRange();
-            if (drag.start) next.setStart(caret.startContainer, caret.startOffset);
-            else next.setEnd(caret.startContainer, caret.startOffset);
-            if (!next.collapsed) { selection.removeAllRanges(); selection.addRange(next); }
+        const fixed = range.cloneRange();
+        fixed.collapse(!drag.start);
+        const side = fixed.comparePoint(caret.startContainer, caret.startOffset);
+        if (drag.start ? side < 0 : side > 0) {
+            if (drag.start) range.setStart(caret.startContainer, caret.startOffset);
+            else range.setEnd(caret.startContainer, caret.startOffset);
+            paintRange();
         }
     }
     updateHandles();
@@ -236,27 +286,35 @@ function actionButton(button, run) {
     // Keyboard and assistive technology can activate buttons without a pointer.
     button.onclick = e => { if (e.detail === 0) run(); };
 }
-actionButton(copy, () => { if (selected()) send({ action: 'copy', text: selection.toString() }); });
+actionButton(copy, () => { if (!range.collapsed) send({ action: 'copy', text: copiedText() }); });
 actionButton(document.getElementById('close'), () => send({ action: 'close' }));
 actionButton(document.getElementById('backdrop'), () => send({ action: 'close' }));
-document.addEventListener('keydown', e => { if (e.key === 'Escape') send({ action: 'close' }); });
-document.addEventListener('selectionchange', updateHandles);
+document.addEventListener('keydown', e => {
+    if (e.key === 'Escape') send({ action: 'close' });
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'a') { e.preventDefault(); selectAll(); }
+});
+document.addEventListener('copy', e => {
+    if (!range.collapsed && e.clipboardData) { e.preventDefault(); e.clipboardData.setData('text/plain', copiedText()); }
+});
+function refreshLayout() { paintRange(); updateHandles(); }
 viewport.addEventListener('scroll', updateHandles);
-article.addEventListener('scroll', updateHandles, true); // Also track table scrolls, which do not bubble.
-window.addEventListener('resize', () => { placeBubble(); updateHandles(); });
+article.addEventListener('scroll', refreshLayout, true); // Nested table scrolls do not bubble.
+window.addEventListener('resize', () => { placeBubble(); refreshLayout(); });
 if (window.ResizeObserver) {
-    const layout = new ResizeObserver(updateHandles);
+    const layout = new ResizeObserver(refreshLayout);
     layout.observe(article);
     layout.observe(viewport);
 }
-document.fonts?.ready.then(updateHandles);
-const initialFraction = placeBubble();
-if (textNodes.length) {
+document.fonts?.ready.then(refreshLayout);
+function selectAll() {
+    if (!textNodes.length) return;
+    adjustedHandle = null;
     const last = textNodes[textNodes.length - 1];
-    const range = document.createRange();
     range.setStart(textNodes[0], 0); range.setEnd(last, last.length);
-    selection.removeAllRanges(); selection.addRange(range);
+    refreshLayout();
 }
+const initialFraction = placeBubble();
+selectAll();
 viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) * initialFraction;
 updateHandles();
 </script></body></html>`;

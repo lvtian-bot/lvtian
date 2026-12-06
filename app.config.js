@@ -1,5 +1,6 @@
-const { withAppBuildGradle, withAndroidManifest, withGradleProperties, withInfoPlist, withPlugins, AndroidConfig } = require('@expo/config-plugins');
+const { withAppBuildGradle, withAndroidManifest, withAndroidStyles, withGradleProperties, withInfoPlist, withPlugins, AndroidConfig } = require('@expo/config-plugins');
 const pkg = require('./package.json');
+const selectionColors = require('./assets/selection-colors.json');
 const androidArchitecture = process.env.LVTIAN_ANDROID_EMULATOR_TEST === '1' ? 'x86_64' : 'arm64-v8a';
 
 // =====================================================================
@@ -27,6 +28,22 @@ const withDisablePredictiveBack = (config) => {
         return modConfig;
     });
 };
+
+// Android TextView, rich inputs and WebViews use themed system handle drawables.
+const withSelectionColors = config => withAndroidStyles(config, mod => {
+    const parent = AndroidConfig.Styles.getAppThemeGroup();
+    const values = {
+        colorAccent: selectionColors.primaryDark,
+        'android:colorAccent': selectionColors.primaryDark,
+        colorControlActivated: selectionColors.primaryDark,
+        'android:colorControlActivated': selectionColors.primaryDark,
+        'android:textColorHighlight': '#66' + selectionColors.primary.slice(1),
+    };
+    for (const [name, value] of Object.entries(values)) {
+        mod.modResults = AndroidConfig.Styles.assignStylesValue(mod.modResults, { add: true, parent, name, value });
+    }
+    return mod;
+});
 
 /**
  * Plugin 2: Deeply Custom Build.gradle
@@ -232,6 +249,7 @@ module.exports = {
             "expo-status-bar",
             // Referencing plugins defined above
             withDisablePredictiveBack,
+            withSelectionColors,
             withCustomBuildGradle,
             withCustomGradleProperties,
             // Custom Share Plugin
