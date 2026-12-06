@@ -1,11 +1,13 @@
 import React from 'react';
-import { SectionList, Text } from 'react-native';
+import { SectionList, StyleSheet, Text, type TextStyle } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 
 import { WorkRecordDetail, WorkRecordsScreen } from '../src/screens/WorkRecordsScreen';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { AssistantMessage } from '../src/types/assistantProtocol';
 import { buildChatTurns } from '../src/utils/chatTurns';
+import { getFontSizeMetrics } from '../src/utils/fontSize';
 import i18n from '../src/i18n';
 
 jest.mock('react-native-safe-area-context', () => ({
@@ -26,6 +28,7 @@ const texts = (renderer: ReactTestRenderer.ReactTestRenderer) =>
 describe('工作记录页面', () => {
     let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
     beforeEach(() => {
+        useSettingsStore.setState({ fontSize: 'standard' });
         const now = Date.now();
         useAssistantStore.setState({
             messages: [
@@ -72,6 +75,46 @@ describe('工作记录页面', () => {
         expect(texts(row!)).toContain('整理发票');
         expect(texts(row!)).toContain('已整理 3 张发票，合计 286 元。');
         await ReactTestRenderer.act(async () => { row?.unmount(); });
+    });
+
+    it('字号变化时同步调整工作记录列表和详情的主要文字', async () => {
+        const question = '整理发票';
+        const turn = buildChatTurns(useAssistantStore.getState().messages).find(item => item.title === question)!;
+        await ReactTestRenderer.act(async () => {
+            renderer = ReactTestRenderer.create(<>
+                <WorkRecordsScreen />
+                <WorkRecordDetail turn={turn} onClose={jest.fn()} />
+            </>);
+        });
+
+        const renderedSize = (root: ReactTestRenderer.ReactTestInstance, value: string) => {
+            const node = root.findAllByType(Text).find(text => text.props.children === value);
+            return StyleSheet.flatten<TextStyle>(node?.props.style)?.fontSize;
+        };
+        const detail = () => renderer!.root.findByType(WorkRecordDetail);
+        const list = () => renderer!.root.findByType(SectionList);
+        const summary = '已整理 3 张发票，合计 286 元。';
+        const assertSizes = (fontSize: 'standard' | 'large') => {
+            const metrics = getFontSizeMetrics(fontSize);
+            expect(renderedSize(detail(), question)).toBe(metrics.chatHeading1);
+            expect(renderedSize(detail(), summary)).toBe(metrics.chatBody);
+        };
+        assertSizes('standard');
+
+        let row: ReactTestRenderer.ReactTestRenderer | undefined;
+        try {
+            await ReactTestRenderer.act(async () => {
+                row = ReactTestRenderer.create(list().props.renderItem({ item: turn }));
+            });
+            expect(renderedSize(row!.root, question)).toBe(getFontSizeMetrics('standard').chatHeading3);
+            await ReactTestRenderer.act(async () => { useSettingsStore.setState({ fontSize: 'large' }); });
+            await ReactTestRenderer.act(async () => { row!.update(list().props.renderItem({ item: turn })); });
+            assertSizes('large');
+            expect(renderedSize(row!.root, question)).toBe(getFontSizeMetrics('large').chatHeading3);
+            expect(renderedSize(row!.root, summary)).toBe(getFontSizeMetrics('large').chatBody);
+        } finally {
+            await ReactTestRenderer.act(async () => row?.unmount());
+        }
     });
 
     it('详情依次给出工作过程、工具流水和完整结论', async () => {

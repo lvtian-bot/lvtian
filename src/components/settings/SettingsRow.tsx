@@ -58,7 +58,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
                     accessibilityLabel={title}
                     value={toggle.value}
                     disabled={busy}
-                    trackColor={{ false: theme.colors.border, true: theme.colors.textSecondary }}
+                    trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
                     thumbColor={Platform.OS === 'android' ? theme.colors.white : undefined}
                     ios_backgroundColor={theme.colors.border}
                     onValueChange={toggle.onChange}

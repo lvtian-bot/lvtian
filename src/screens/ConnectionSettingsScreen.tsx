@@ -231,8 +231,8 @@ export function ConnectionSettingsScreen() {
     return (
         <View style={styles.container}>
             <ScrollView contentContainerStyle={styles.content}>
-                <View>
-                    <SettingsGroupLabel>{t('settings.serverConfig')}</SettingsGroupLabel>
+                <View style={styles.section}>
+                    <SettingsGroupLabel plain>{t('settings.serverConfig')}</SettingsGroupLabel>
                     <SettingsGroup>
                         {credentialsStatus === 'error' ? (
                             <SettingsRow icon="alert-circle-outline" title={t(connectionErrorKey(credentialsError))}
@@ -242,24 +242,24 @@ export function ConnectionSettingsScreen() {
                             onPress={() => openServerEdit('url')} />
                         <SettingsRow icon="key-outline" title={serverFields.token.label} value={serverConnection.token ? maskedCredential : undefined}
                             onPress={() => openServerEdit('token')} />
-                        <SettingsRow icon="content-paste" title={t('assistant.pasteConfigBar')} busy={readingClipboard} onPress={pasteConnection} last />
+                        <SettingsRow icon="content-paste" title={t('assistant.pasteConfigBar')} busy={readingClipboard} onPress={pasteConnection} />
+                        <SettingsPrimaryButton appearance="row" icon="check-circle-outline" label={t('settings.verifyConnection')}
+                            onPress={verifyServer} disabled={blocked || credentialsStatus === 'loading'} loading={verifying === 'server'} />
                     </SettingsGroup>
-                    <SettingsPrimaryButton label={t('settings.verifyConnection')} onPress={verifyServer}
-                        disabled={blocked || credentialsStatus === 'loading'} loading={verifying === 'server'} />
                     {errors.server ? <Text accessibilityRole="alert" style={styles.error}>{errors.server}</Text> : null}
                 </View>
-                <View>
-                    <SettingsGroupLabel>{t('settings.cloudRepoConfig')}</SettingsGroupLabel>
+                <View style={styles.section}>
+                    <SettingsGroupLabel plain>{t('settings.cloudRepoConfig')}</SettingsGroupLabel>
                     <SettingsGroup>
                         <SettingsRow icon="web" title={cloudFields.server.label} value={cloudConnection.server}
                             onPress={() => openCloudEdit('server')} />
                         <SettingsRow icon="account-outline" title={cloudFields.username.label} value={cloudConnection.username}
                             onPress={() => openCloudEdit('username')} />
                         <SettingsRow icon="lock-outline" title={cloudFields.password.label} value={cloudConnection.password ? maskedCredential : undefined}
-                            busy={storedPassword === null} onPress={() => openCloudEdit('password')} last />
+                            busy={storedPassword === null} onPress={() => openCloudEdit('password')} />
+                        <SettingsPrimaryButton appearance="row" icon="check-circle-outline" label={t('settings.verifyConnection')}
+                            onPress={verifyCloud} disabled={blocked || storedPassword === null} loading={verifying === 'cloud'} />
                     </SettingsGroup>
-                    <SettingsPrimaryButton label={t('settings.verifyConnection')} onPress={verifyCloud}
-                        disabled={blocked || storedPassword === null} loading={verifying === 'cloud'} />
                     {errors.cloud ? <Text accessibilityRole="alert" style={styles.error}>{errors.cloud}</Text> : null}
                 </View>
             </ScrollView>
@@ -284,7 +284,8 @@ export function ConnectionSettingsScreen() {
 
 const styles = StyleSheet.create({
     container: { flex: 1, backgroundColor: theme.colors.background },
-    content: { padding: 16, gap: 16 },
+    content: { paddingHorizontal: 16, paddingVertical: 20, gap: 20 },
+    section: { gap: 8 },
     warning: { color: theme.colors.text, fontSize: auxFontSizes.secondary },
-    error: { color: theme.colors.dangerText, fontSize: auxFontSizes.secondary, marginTop: 8 },
+    error: { color: theme.colors.dangerText, fontSize: auxFontSizes.secondary },
 });

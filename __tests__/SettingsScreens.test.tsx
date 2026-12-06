@@ -6,6 +6,7 @@ import * as diagnosticLog from '../src/services/diagnosticLog';
 import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
 import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
 import { AboutScreen } from '../src/screens/AboutScreen';
+import { PermissionInfoScreen } from '../src/screens/PermissionInfoScreen';
 import { MeScreen } from '../src/screens/MeScreen';
 import { AppSettingsScreen } from '../src/screens/AppSettingsScreen';
 import { FlashNoteConfigScreen } from '../src/screens/FlashNoteConfigScreen';
@@ -177,9 +178,8 @@ describe('设置页面', () => {
         const [enabled, preview] = notificationGroup.findAllByType(Switch);
         expect([enabled.props.accessibilityLabel, preview.props.accessibilityLabel]).toEqual(['消息通知', '显示消息预览']);
         expect([enabled.props.value, preview.props.value]).toEqual([false, true]);
-        expect([enabled.props.trackColor.true, preview.props.trackColor.true]).toEqual([
-            theme.colors.textSecondary, theme.colors.textSecondary,
-        ]);
+        const switchColors = { false: theme.colors.border, true: theme.colors.primary };
+        expect([enabled.props.trackColor, preview.props.trackColor]).toEqual([switchColors, switchColors]);
         await ReactTestRenderer.act(async () => enabled.props.onValueChange(true));
         expect(setChatNotificationPermission).toHaveBeenCalledWith(true);
         await ReactTestRenderer.act(async () => preview.props.onValueChange(false));
@@ -206,6 +206,25 @@ describe('设置页面', () => {
         const about = rows.find(row => row.props.title === '关于');
         expect(about).toBeDefined();
         expect(about!.props.last).toBe(true);
+    });
+
+    it.each([
+        { language: 'zh', titles: ['网络访问', '本地文件', '麦克风', '通知'], retired: /缓存管理/ },
+        { language: 'en', titles: ['Network access', 'Local files', 'Microphone', 'Notifications'], retired: /Cache Manager/ },
+    ])('权限说明以 $language 显示四项现有用途，不再指向缓存管理', async ({ language, titles, retired }) => {
+        await i18n.changeLanguage(language);
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(<PermissionInfoScreen />);
+        });
+
+        const texts = currentRenderer!.root.findAllByType(Text).map(node => node.props.children);
+        expect(texts.filter(text => titles.includes(text))).toEqual(titles);
+        for (const key of ['network', 'files', 'microphone', 'notifications']) {
+            const descriptionKey = `about.permissions.${key}.description`;
+            expect(i18n.exists(descriptionKey, { lng: language, fallbackLng: false })).toBe(true);
+            expect(texts).toContain(i18n.t(descriptionKey));
+        }
+        expect(texts.join(' ')).not.toMatch(retired);
     });
 
     it('AboutScreen 在应用信息下方提供导出诊断日志，直接保存本地存储并展示反馈', async () => {
