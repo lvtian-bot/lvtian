@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { chatNotificationsAvailable, setChatNotificationPermission } from '../services/chatNotifications';
+import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { useSettingsStore, type FontSizePreference } from '../store/useSettingsStore';
 import { markdownThemes, type MarkdownThemeKey } from '../utils/markdownThemes';
@@ -156,7 +157,7 @@ const styles = StyleSheet.create({
         flex: 1,
         backgroundColor: theme.colors.background,
     },
-    content: { paddingHorizontal: 16, paddingVertical: 20, gap: 20 },
+    content: { ...pageCardStyles.pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
     choices: {
         paddingHorizontal: 12,

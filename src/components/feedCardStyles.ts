@@ -1,5 +1,6 @@
 import { StyleSheet } from 'react-native';
 import { theme } from '../utils/theme';
+import { pageCardStyles } from './pageCardStyles';
 
 export const feedCardStyles = StyleSheet.create({
     page: {
@@ -7,18 +8,13 @@ export const feedCardStyles = StyleSheet.create({
         backgroundColor: theme.colors.background,
     },
     list: {
-        paddingHorizontal: theme.spacing.sm,
+        ...pageCardStyles.pageInset,
         paddingTop: theme.spacing.sm,
     },
     card: {
-        backgroundColor: theme.colors.surface,
-        borderRadius: theme.radius.sm,
-        padding: theme.spacing.md,
+        ...pageCardStyles.surface,
+        ...pageCardStyles.contentInset,
+        paddingVertical: theme.spacing.md,
         marginBottom: theme.spacing.sm,
-        shadowColor: theme.colors.black,
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.03,
-        shadowRadius: 4,
-        elevation: 0.5,
     },
 });

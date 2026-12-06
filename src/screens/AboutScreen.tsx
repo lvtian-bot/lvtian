@@ -15,6 +15,7 @@ import * as Clipboard from 'expo-clipboard';
 import Constants from 'expo-constants';
 import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 
+import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { SettingsToast, useSettingsFont, useSettingsToast } from '../components/settings';
 import { auxFontSizes } from '../utils/fontSize';
@@ -210,17 +211,11 @@ const styles = StyleSheet.create({
         flex: 1,
         backgroundColor: theme.colors.background,
         paddingTop: theme.spacing.m,
-        paddingHorizontal: theme.spacing.s,
+        ...pageCardStyles.pageInset,
     },
     group: {
-        backgroundColor: theme.colors.surface,
-        borderRadius: theme.radius.sm,
+        ...pageCardStyles.surface,
         marginBottom: theme.spacing.m,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.03,
-        shadowRadius: 4,
-        elevation: 0.5,
         overflow: 'hidden',
     },
     row: {
@@ -228,7 +223,7 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'space-between',
         paddingVertical: 12,
-        paddingHorizontal: theme.spacing.m,
+        ...pageCardStyles.contentInset,
         minHeight: 52,
     },
     rowLeft: {
@@ -256,6 +251,6 @@ const styles = StyleSheet.create({
     separator: {
         height: StyleSheet.hairlineWidth,
         backgroundColor: theme.colors.border,
-        marginLeft: theme.spacing.m + 24 + theme.spacing.m,
+        marginLeft: pageCardStyles.contentInset.paddingHorizontal + 24 + theme.spacing.m,
     },
 });

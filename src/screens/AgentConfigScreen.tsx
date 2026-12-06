@@ -4,6 +4,7 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
 import { useAssistantStore } from '../store/useAssistantStore';
@@ -337,7 +338,7 @@ const styles = StyleSheet.create({
         flex: 1,
         backgroundColor: theme.colors.background,
     },
-    content: { paddingHorizontal: 16, paddingVertical: 20, gap: 20 },
+    content: { ...pageCardStyles.pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
     headerButton: {
         width: 34,

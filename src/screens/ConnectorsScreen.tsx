@@ -2,6 +2,7 @@ import React from 'react';
 import { RefreshControl, ScrollView, StyleSheet } from 'react-native';
 import { GoogleWorkspaceConnectorSection } from '../components/connectors/GoogleWorkspaceConnectorSection';
 import { useGoogleConnector } from '../hooks/useGoogleConnector';
+import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 
 export function ConnectorsScreen() {
@@ -22,5 +23,5 @@ export function ConnectorsScreen() {
 
 const styles = StyleSheet.create({
     container: { flex: 1, backgroundColor: theme.colors.background },
-    content: { padding: 16, gap: 12 },
+    content: { ...pageCardStyles.pageInset, paddingVertical: 16, gap: 12 },
 });

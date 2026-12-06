@@ -10,6 +10,7 @@ import * as ImagePicker from 'expo-image-picker';
 import { fsService } from '../services/FileSystemService';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAssistantStore } from '../store/useAssistantStore';
+import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
 import { RootStackParamList } from '../types/navigation';
@@ -312,7 +313,7 @@ const styles = StyleSheet.create({
         flexShrink: 1,
     },
     cardWrapper: {
-        paddingHorizontal: theme.spacing.m,
+        ...pageCardStyles.pageInset,
         marginBottom: theme.spacing.s,
     },
 });
