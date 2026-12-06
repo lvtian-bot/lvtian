@@ -39,6 +39,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({
                 serverUrl: 'http://localhost:8080',
+                serverToken: 'test-token',
                 connectionState: 'connected',
                 messages: [],
                 taskState: 'idle',

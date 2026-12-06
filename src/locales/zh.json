@@ -366,6 +366,7 @@
     }
   },
   "settings": {
+    "verifyConnection": "验证",
     "confirmEdit": "确定",
     "save": "保存",
     "saveAndValidate": "验证并保存配置",
