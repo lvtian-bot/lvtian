@@ -67,11 +67,19 @@
       "title": "权限说明",
       "network": {
         "title": "网络访问",
-        "description": "用于同步闪念数据到你配置的 WebDAV 云端。"
+        "description": "用于连接你的绿天服务端，以及访问和同步你配置的云盘。"
       },
-      "storage": {
-        "title": "存储空间",
-        "description": "用于在本地缓存笔记与图片，加快打开速度；缓存可随时在“缓存管理”中清理。"
+      "files": {
+        "title": "本地文件",
+        "description": "录音保存在本机。导出文件时，由你选择保存位置。"
+      },
+      "microphone": {
+        "title": "麦克风",
+        "description": "开始录音时申请，用于录制音频。"
+      },
+      "notifications": {
+        "title": "通知",
+        "description": "用于提醒你有新消息，以及在通知栏显示录音状态。开启「消息通知」或开始录音时，如果系统需要，绿天会请求通知权限。"
       }
     },
     "developer": {

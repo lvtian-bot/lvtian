@@ -6,6 +6,13 @@ import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 import { theme } from '../utils/theme';
 import { useSettingsFont } from '../components/settings';
 
+const permissions = [
+    { key: 'network', icon: 'wifi' },
+    { key: 'files', icon: 'folder-outline' },
+    { key: 'microphone', icon: 'microphone-outline' },
+    { key: 'notifications', icon: 'bell-outline' },
+] as const;
+
 const PermissionItem: React.FC<{
     icon: ComponentProps<typeof Icon>['name'];
     title: string;
@@ -13,13 +20,13 @@ const PermissionItem: React.FC<{
 }> = ({ icon, title, description }) => {
     const font = useSettingsFont();
     return (
-    <View style={styles.item}>
-        <Icon name={icon} size={22} color={theme.colors.textSecondary} style={styles.icon} />
-        <View style={styles.textContainer}>
-            <Text style={[styles.title, { fontSize: font.chatBody }]}>{title}</Text>
-            <Text style={[styles.description, { fontSize: font.chatBody }]}>{description}</Text>
+        <View style={styles.item}>
+            <Icon name={icon} size={22} color={theme.colors.textSecondary} style={styles.icon} />
+            <View style={styles.textContainer}>
+                <Text style={[styles.title, { fontSize: font.chatBody }]}>{title}</Text>
+                <Text style={[styles.description, { fontSize: font.chatBody }]}>{description}</Text>
+            </View>
         </View>
-    </View>
     );
 };
 
@@ -29,17 +36,16 @@ export const PermissionInfoScreen = () => {
     return (
         <ScrollView style={styles.container}>
             <View style={styles.group}>
-                <PermissionItem
-                    icon="wifi"
-                    title={t('about.permissions.network.title')}
-                    description={t('about.permissions.network.description')}
-                />
-                <View style={styles.separator} />
-                <PermissionItem
-                    icon="folder-outline"
-                    title={t('about.permissions.storage.title')}
-                    description={t('about.permissions.storage.description')}
-                />
+                {permissions.map(({ key, icon }, index) => (
+                    <React.Fragment key={key}>
+                        {index > 0 && <View style={styles.separator} />}
+                        <PermissionItem
+                            icon={icon}
+                            title={t(`about.permissions.${key}.title`)}
+                            description={t(`about.permissions.${key}.description`)}
+                        />
+                    </React.Fragment>
+                ))}
             </View>
         </ScrollView>
     );
