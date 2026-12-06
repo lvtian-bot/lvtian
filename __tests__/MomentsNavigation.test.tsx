@@ -198,7 +198,7 @@ describe('从绿天底栏进入动态', () => {
         expect(row('消息通知')?.props.toggle).toBeDefined();
         expect(row('显示消息预览')?.props.toggle).toBeDefined();
         await act(async () => { navigation.goBack(); });
-        expect(navigation.getRootState().routes.map(route => route.name)).toEqual(['MainTabs']);
+        expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
         expect(row('消息通知')).toBeUndefined();
     });
 
