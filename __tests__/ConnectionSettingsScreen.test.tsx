@@ -1,7 +1,7 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import * as Clipboard from 'expo-clipboard';
-import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow } from '../src/components/settings';
+import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsPrimaryButton, SettingsRow } from '../src/components/settings';
 import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
 import i18n from '../src/i18n';
 import { ConnectionSettingsScreen } from '../src/screens/ConnectionSettingsScreen';
@@ -129,6 +129,20 @@ describe('绿天连接设置', () => {
         await render();
         await pressRow('assistant.token');
         expect(input('assistant.token').props.value).toBe('replacement-token');
+    });
+
+    it('两组各有一个卡片内的验证操作，分组标题采用深色样式', async () => {
+        await render();
+        const labels = renderer.root.findAllByType(SettingsGroupLabel);
+        expect(labels.map(label => [label.props.children, label.props.plain])).toEqual([
+            ['服务端连接', true], ['云端同步', true],
+        ]);
+        const groups = renderer.root.findAllByType(SettingsGroup);
+        expect(groups).toHaveLength(2);
+        expect(groups.map(group => {
+            const action = group.findByType(SettingsPrimaryButton);
+            return [action.props.label, action.props.appearance];
+        })).toEqual([['验证', 'row'], ['验证', 'row']]);
     });
 
     it('验证服务端和云端的已保存配置，无需重复保存或重连', async () => {

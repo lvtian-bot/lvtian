@@ -11,6 +11,7 @@ interface SettingsPrimaryButtonProps {
     loading?: boolean;
     disabled?: boolean;
     icon?: ComponentProps<typeof MaterialCommunityIcons>['name'];
+    appearance?: 'filled' | 'row';
 }
 
 export const SettingsPrimaryButton: React.FC<SettingsPrimaryButtonProps> = ({
@@ -19,28 +20,36 @@ export const SettingsPrimaryButton: React.FC<SettingsPrimaryButtonProps> = ({
     loading,
     disabled,
     icon,
+    appearance = 'filled',
 }) => {
     const font = useSettingsFont();
+    const isRow = appearance === 'row';
+    const isDisabled = Boolean(loading || disabled);
+    const color = isRow ? theme.colors.primaryDark : theme.colors.white;
     return (
         <TouchableOpacity
-            style={[styles.button, (loading || disabled) && styles.buttonDisabled]}
+            style={[styles.button, isRow ? styles.row : styles.filled, isDisabled && styles.buttonDisabled]}
+            accessibilityRole="button"
+            accessibilityLabel={label}
+            accessibilityState={{ disabled: isDisabled, busy: Boolean(loading) }}
             onPress={onPress}
             activeOpacity={0.8}
-            disabled={loading || disabled}
+            disabled={isDisabled}
         >
-            {loading ? (
-                <ActivityIndicator size="small" color={theme.colors.white} />
+            {loading && !isRow ? (
+                <ActivityIndicator size="small" color={color} />
             ) : (
                 <>
                     {icon ? (
                         <MaterialCommunityIcons
                             name={icon}
-                            size={17}
-                            color={theme.colors.white}
-                            style={styles.icon}
+                            size={isRow ? 22 : 17}
+                            color={color}
+                            style={isRow ? undefined : styles.icon}
                         />
                     ) : null}
-                    <Text style={[styles.text, { fontSize: font.chatBody }]}>{label}</Text>
+                    <Text style={[styles.text, isRow && styles.rowText, { color, fontSize: font.chatBody }]}>{label}</Text>
+                    {loading && <ActivityIndicator size="small" color={color} />}
                 </>
             )}
         </TouchableOpacity>
@@ -51,6 +60,8 @@ const styles = StyleSheet.create({
     button: {
         flexDirection: 'row',
         alignItems: 'center',
+    },
+    filled: {
         justifyContent: 'center',
         backgroundColor: theme.colors.primaryDark,
         borderRadius: 13,
@@ -62,6 +73,12 @@ const styles = StyleSheet.create({
         shadowRadius: 12,
         elevation: 4,
     },
+    row: {
+        gap: 14,
+        paddingHorizontal: 15,
+        paddingVertical: 12,
+        minHeight: 54,
+    },
     buttonDisabled: {
         opacity: 0.55,
     },
@@ -70,6 +87,8 @@ const styles = StyleSheet.create({
     },
     text: {
         fontWeight: '600',
-        color: theme.colors.white,
+    },
+    rowText: {
+        flex: 1,
     },
 });

@@ -178,9 +178,8 @@ describe('设置页面', () => {
         const [enabled, preview] = notificationGroup.findAllByType(Switch);
         expect([enabled.props.accessibilityLabel, preview.props.accessibilityLabel]).toEqual(['消息通知', '显示消息预览']);
         expect([enabled.props.value, preview.props.value]).toEqual([false, true]);
-        expect([enabled.props.trackColor.true, preview.props.trackColor.true]).toEqual([
-            theme.colors.textSecondary, theme.colors.textSecondary,
-        ]);
+        const switchColors = { false: theme.colors.border, true: theme.colors.primary };
+        expect([enabled.props.trackColor, preview.props.trackColor]).toEqual([switchColors, switchColors]);
         await ReactTestRenderer.act(async () => enabled.props.onValueChange(true));
         expect(setChatNotificationPermission).toHaveBeenCalledWith(true);
         await ReactTestRenderer.act(async () => preview.props.onValueChange(false));
