@@ -1,5 +1,6 @@
 import { AssistantHttpError, requestAssistantJson, type AssistantHttpConnection } from './assistantHttpClient';
 import { startHttpReadDiagnostic } from './operationDiagnostics';
+import { createServerDisplayCache } from './serverDisplayCache';
 
 export class ConnectorRequestError extends Error {
     constructor(message: string, readonly httpStatus?: number) {
@@ -25,6 +26,21 @@ export type ConnectorConnection = AssistantHttpConnection;
 function isStatus(value: unknown): value is ConnectorStatus {
     return statuses.some(status => status === value);
 }
+
+export const googleConnectorDisplayCache = createServerDisplayCache<GoogleWorkspaceSnapshot>(
+    'lvtian-google-connector-display-v1',
+    value => {
+        if (!value || typeof value !== 'object' || !('status' in value) || !isStatus(value.status)
+            || value.status === 'authorizing' || !('services' in value) || !value.services
+            || typeof value.services !== 'object') return;
+        const services = value.services as Record<string, unknown>;
+        const { gmail, drive, calendar, tasks } = services;
+        if (!isStatus(gmail) || !isStatus(drive) || !isStatus(calendar) || !isStatus(tasks)
+            || [gmail, drive, calendar, tasks].includes('authorizing')) return;
+        // Preserve the service states without persisting the account email.
+        return { status: value.status, services: { gmail, drive, calendar, tasks } };
+    },
+);
 
 function parseWorkspaceStatus(data: unknown): GoogleWorkspaceSnapshot {
     const { status, account, services, products } = data && typeof data === 'object' ? data as Record<string, unknown> : {};

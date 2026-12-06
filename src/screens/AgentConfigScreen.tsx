@@ -8,6 +8,7 @@ import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { AssistantClient } from '../services/AssistantClient';
+import { modelDisplayCache, permissionDisplayCache } from '../services/agentSettingsDisplayCache';
 import { type AgentModelOption } from '../types/assistantProtocol';
 import { RootStackParamList } from '../types/navigation';
 import { useAgentRemoteSetting } from '../hooks/useAgentRemoteSetting';
@@ -124,9 +125,8 @@ export const AgentConfigScreen = () => {
         return selection.model;
     };
 
-    // 权限与模型共用同一套远程设置状态机：本地缓存秒显、连接后核对、切换与超时核对
     const permissionSetting = useAgentRemoteSetting<PermissionMode>({
-        readLocal: () => useAssistantStore.getState().permissionMode,
+        cache: permissionDisplayCache,
         writeLocal: setPermissionMode,
         fetchRemote: AssistantClient.fetchPermissionMode,
         applyRemote: (url, token, mode) => AssistantClient.updatePermissionMode(url, token, mode),
@@ -167,12 +167,13 @@ export const AgentConfigScreen = () => {
     });
 
     const modelSetting = useAgentRemoteSetting<ModelSelection>({
-        readLocal: () => useAssistantStore.getState().agentModelSelection,
+        cache: modelDisplayCache,
         writeLocal: (selection) => useAssistantStore.getState().setAgentModelSelection(selection),
         fetchRemote: async (url, token) => {
             const data = await AssistantClient.fetchModelSelection(url, token);
-            if (!data) return null;
-            useAssistantStore.getState().setAgentModelOptions(data.options);
+            const current = useAssistantStore.getState();
+            if (!data || current.serverUrl !== url || current.serverToken !== token) return null;
+            current.setAgentModelOptions(data.options);
             return { provider: data.provider, model: data.model };
         },
         applyRemote: (url, token, selection) =>
@@ -226,11 +227,9 @@ export const AgentConfigScreen = () => {
 
     const modelValueText = modelSetting.value
         ? modelLabel(modelSetting.value)
-        : agentModelOptions.length === 0
-        ? t('assistant.remoteValuePending', { defaultValue: '读取中…' })
-        : '—';
-
-    const permissionSelected = permissionSetting.value ?? 'workspace-write';
+        : isConnected && agentModelOptions.length === 0
+            ? t('assistant.remoteValuePending', { defaultValue: '读取中…' })
+            : '—';
 
     return (
         <ScrollView style={styles.container} contentContainerStyle={styles.content}>
@@ -278,7 +277,7 @@ export const AgentConfigScreen = () => {
                             title={permissionLabel(mode)}
                             badge={mode === 'workspace-write' ? t('common.recommended') : undefined}
                             danger={mode === 'danger-full-access'}
-                            selected={permissionSelected === mode}
+                            selected={permissionSetting.value === mode}
                             onPress={() => {
                                 setActivePicker(null);
                                 permissionSetting.switchTo(mode);

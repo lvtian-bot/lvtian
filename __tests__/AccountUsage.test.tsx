@@ -17,6 +17,7 @@ import { AgentConfigScreen } from '../src/screens/AgentConfigScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { accountUsageIdentity, useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import { displayCacheIdentity } from '../src/services/serverDisplayCache';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 const mockNavigation = { setOptions: jest.fn() };
@@ -315,6 +316,41 @@ describe('AI 智能体页离线快照', () => {
         expect(texts()).toContain('¥12.34');
         expect(texts()).not.toContain('待刷新');
         expect(accountUsageRequests()).toHaveLength(2);
+    });
+
+    it('离线重开显示上次确认的执行权限与模型，重连后更新', async () => {
+        const settingsConnection = { ...connection, serverToken: 'settings-cache-test' };
+        const identity = displayCacheIdentity(settingsConnection.serverUrl, settingsConnection.serverToken);
+        await AsyncStorage.setItem('lvtian-agent-permission-display-v1', JSON.stringify({
+            identity, value: 'danger-full-access',
+        }));
+        await AsyncStorage.setItem('lvtian-agent-model-display-v1', JSON.stringify({
+            identity, value: { provider: 'openai-codex', model: 'gpt-6.2-sol' },
+        }));
+        mockFetchResponse(makeSnapshot());
+        jest.mocked(AssistantClient.fetchPermissionMode).mockResolvedValue('workspace-write');
+        jest.mocked(AssistantClient.fetchModelSelection).mockResolvedValue({
+            provider: 'deepseek-official', model: 'deepseek-flash', options: [],
+        });
+        useAssistantStore.setState({ ...settingsConnection, connectionState: 'disconnected' });
+        await act(async () => {
+            renderer = ReactTestRenderer.create(
+                <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                    <AgentConfigScreen />
+                </SafeAreaInsetsContext.Provider>,
+            );
+        });
+        const values = () => renderer!.root.findAllByType(SettingsRow).slice(0, 2).map(row => row.props.value);
+        expect(values()).toEqual(['完全权限模式', 'GPT-6.2-Sol']);
+        expect(AssistantClient.fetchPermissionMode).not.toHaveBeenCalled();
+
+        await act(async () => { useAssistantStore.setState({ connectionState: 'connected' }); });
+        expect(values()).toEqual(['安全工作区模式', 'DeepSeek V4.1-Flash']);
+
+        await act(async () => {
+            useAssistantStore.setState({ serverToken: 'different-settings-identity', connectionState: 'disconnected' });
+        });
+        expect(values()).toEqual([undefined, '—']);
     });
 
     it('单家服务读取失败时保留该家的缓存，并刷新另一家的数据', async () => {

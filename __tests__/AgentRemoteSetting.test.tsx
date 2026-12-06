@@ -3,6 +3,7 @@ import ReactTestRenderer, { act } from 'react-test-renderer';
 import { Text } from 'react-native';
 import { useAgentRemoteSetting } from '../src/hooks/useAgentRemoteSetting';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import { modelDisplayCache } from '../src/services/agentSettingsDisplayCache';
 
 describe('useAgentRemoteSetting 核对稳定性', () => {
     test('definition 含每次渲染重建的内联回调时，连接后仅核对一次，不因响应写入进入请求循环', async () => {
@@ -25,7 +26,7 @@ describe('useAgentRemoteSetting 核对稳定性', () => {
         // 故意每次渲染重建 definition 全部回调与文案对象（真实页面的写法）
         const Probe = () => {
             const setting = useAgentRemoteSetting<{ provider: string; model: string }>({
-                readLocal: () => useAssistantStore.getState().agentModelSelection,
+                cache: modelDisplayCache,
                 writeLocal: (selection) => useAssistantStore.getState().setAgentModelSelection(selection),
                 fetchRemote: fetchModel,
                 applyRemote: async () => ({ success: true }),
