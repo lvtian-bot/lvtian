@@ -1,14 +1,14 @@
 import React, { useCallback, useState } from 'react';
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
-import { createNativeStackNavigator, type NativeStackNavigationOptions } from '@react-navigation/native-stack';
+import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChatScreen } from '../screens/ChatScreen';
 import { ChatHeader } from '../components/ChatHeader';
-import { TabHomeTitle } from '../components/TabHomeTitle';
+import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { WorkRecordsScreen } from '../screens/WorkRecordsScreen';
 import { FlashScreen } from '../screens/FlashScreen';
 import { TodoScreen } from '../screens/TodoScreen';
@@ -31,12 +31,18 @@ const baseStackScreenOptions = {
     headerTitleAlign: 'center' as const,
 };
 
-const tabHomeStackOptions = {
-    ...baseStackScreenOptions,
-    headerTransparent: false,
-    headerLeftBackgroundVisible: false,
-    headerTitle: ({ children }) => <TabHomeTitle label={children} />,
-} satisfies NativeStackNavigationOptions;
+const tabHomeStackOptions = { ...baseStackScreenOptions, headerShown: false };
+
+function ChatHome({ route, navigation }: NativeStackScreenProps<ChatStackParamList, 'ChatScreen'>) {
+    const [identityHeight, setIdentityHeight] = useState(0);
+    return (
+        <View style={styles.home}>
+            <ChatScreen route={route} identityHeight={identityHeight} />
+            <HomeStatusBarShade />
+            <ChatHeader onHeightChange={setIdentityHeight} onOpenWorkRecords={() => navigation.navigate('WorkRecords')} />
+        </View>
+    );
+}
 
 const getMainChatId = () => 'main-chat';
 
@@ -47,12 +53,8 @@ const ChatStackScreen = () => {
             <ChatStack.Screen
                 name="ChatScreen"
                 getId={getMainChatId}
-                component={ChatScreen}
-                options={({ navigation }) => ({
-                    title: t('tabs.chat'),
-                    // eslint-disable-next-line react/no-unstable-nested-components -- header 是导航渲染回调
-                    header: () => <ChatHeader onOpenWorkRecords={() => navigation.navigate('WorkRecords')} />,
-                })}
+                component={ChatHome}
+                options={{ title: t('tabs.chat'), headerShown: false }}
             />
             <ChatStack.Screen
                 name="WorkRecords"
@@ -229,6 +231,7 @@ export const TabNavigator = () => {
 };
 
 const styles = StyleSheet.create({
+    home: { flex: 1 },
     tabBarContainer: {
         paddingHorizontal: theme.spacing.m,
         backgroundColor: theme.colors.background,

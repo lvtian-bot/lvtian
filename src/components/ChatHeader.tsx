@@ -33,10 +33,12 @@ function getHeaderStatusText(
 
 interface ChatHeaderProps {
     onOpenWorkRecords: () => void;
+    onHeightChange?: (height: number) => void;
 }
 
-export function ChatHeader({ onOpenWorkRecords }: ChatHeaderProps) {
+export function ChatHeader({ onOpenWorkRecords, onHeightChange }: ChatHeaderProps) {
     const { t } = useTranslation();
+    const size = useSettingsStore(state => state.chatAvatarSize);
     const avatarFilename = useSettingsStore(state => state.userAvatar);
     const { headerMode } = useChatConnectionPresentation();
     const reduceMotion = useReducedMotion();
@@ -77,37 +79,29 @@ export function ChatHeader({ onOpenWorkRecords }: ChatHeaderProps) {
     const status = isStatus ? getHeaderStatusText(headerMode, t) : undefined;
 
     return (
-        <SafeAreaView edges={['top', 'left', 'right']} style={styles.container}>
+        <SafeAreaView edges={['top', 'left', 'right']} style={styles.container} pointerEvents="box-none"
+            onLayout={event => onHeightChange?.(event.nativeEvent.layout.height)}>
             <Pressable
                 onPress={onOpenWorkRecords}
                 style={({ pressed }) => [styles.identity, pressed && styles.identityPressed]}
                 accessibilityRole="button"
                 accessibilityLabel={name}
+                accessibilityValue={status ? { text: status } : undefined}
                 accessibilityHint={t('workRecords.title', '工作记录')}
                 testID="chat-work-records-entry"
             >
-                <AssistantAvatar filename={avatarFilename} style={styles.avatar} />
+                <AssistantAvatar filename={avatarFilename} style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]} />
                 <Text style={styles.name} numberOfLines={1}>{name}</Text>
-            </Pressable>
-            <Animated.View
-                style={[styles.status, animatedStyle]}
-                accessibilityLiveRegion="polite"
-                accessibilityElementsHidden={!isStatus}
-                importantForAccessibility={isStatus ? 'auto' : 'no-hide-descendants'}
-                testID="chat-header-status"
-            >
                 {isStatus && (
-                    <View style={styles.spinnerSlot}>
-                        <ActivityIndicator
-                            size={Platform.OS === 'android' ? 12 : 'small'}
-                            color={theme.colors.textSecondary}
-                            style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined}
-                        />
-                    </View>
+                    <Animated.View style={[styles.status, animatedStyle]} accessibilityLiveRegion="polite" testID="chat-header-status">
+                        <View style={styles.spinnerSlot}>
+                            <ActivityIndicator size={Platform.OS === 'android' ? 12 : 'small'}
+                                color={theme.colors.textSecondary} style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined} />
+                        </View>
+                        <Text style={styles.statusText} numberOfLines={1}>{status}</Text>
+                    </Animated.View>
                 )}
-                {/* 显隐提示时保留同字号的一行高度，消息区不随状态跳动。 */}
-                <Text style={styles.statusText} numberOfLines={1}>{status ?? ' '}</Text>
-            </Animated.View>
+            </Pressable>
         </SafeAreaView>
     );
 }
@@ -115,7 +109,7 @@ export function ChatHeader({ onOpenWorkRecords }: ChatHeaderProps) {
 const styles = StyleSheet.create({
     container: {
         alignItems: 'center',
-        backgroundColor: theme.colors.background,
+        position: 'absolute', left: 0, right: 0, top: 0, zIndex: 2,
     },
     identity: {
         alignItems: 'center',
@@ -129,12 +123,11 @@ const styles = StyleSheet.create({
         opacity: 0.65,
     },
     avatar: {
-        width: 32,
-        height: 32,
-        borderRadius: 16,
+        borderWidth: 2, borderColor: theme.colors.surface,
         backgroundColor: theme.colors.surface,
     },
     name: {
+        paddingHorizontal: 8, borderRadius: 8, backgroundColor: theme.colors.surface,
         color: theme.colors.text,
         fontSize: 14,
         lineHeight: 18,
@@ -144,7 +137,7 @@ const styles = StyleSheet.create({
     status: {
         alignItems: 'center',
         flexDirection: 'row',
-        minHeight: 16,
+        minHeight: 16, borderRadius: 8, backgroundColor: theme.colors.surface,
         maxWidth: '100%',
         paddingHorizontal: theme.spacing.m,
     },

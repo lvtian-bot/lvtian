@@ -6,6 +6,7 @@ import { PreviewScreen } from '../screens/PreviewScreen';
 import { EditorScreen } from '../screens/EditorScreen';
 import { ServerFileScreen } from '../screens/ServerFileScreen';
 import { CloudNoteScreen } from '../screens/CloudNoteScreen';
+import { FlashSearchScreen } from '../screens/FlashSearchScreen';
 import { FlashNoteConfigScreen } from '../screens/FlashNoteConfigScreen';
 import { AboutScreen } from '../screens/AboutScreen';
 import { PermissionInfoScreen } from '../screens/PermissionInfoScreen';
@@ -49,6 +50,7 @@ export const AppNavigator = () => {
             )}
             <Stack.Screen name="Preview" component={PreviewScreen} options={{ headerShown: false }} />
             <Stack.Screen name="Editor" component={EditorScreen} options={{ headerShown: false }} />
+            <Stack.Screen name="FlashSearch" component={FlashSearchScreen} options={{ headerShown: false }} />
             <Stack.Screen name="FlashNoteEditor" component={EditorScreen} options={{ headerShown: false }} />
             {/* 闪念笔记设置二级页面 */}
             <Stack.Screen

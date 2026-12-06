@@ -5,7 +5,12 @@ import { MarkdownThemeKey } from '../utils/markdownThemes';
 
 export type FontSizePreference = 'small' | 'standard' | 'large';
 
+export const chatAvatarSizes = [48, 52, 56] as const;
+export type ChatAvatarSize = typeof chatAvatarSizes[number];
+
 interface SettingsState {
+    chatAvatarSize: ChatAvatarSize;
+    setChatAvatarSize: (size: ChatAvatarSize) => void;
     themeMode: 'light' | 'dark' | 'system';
     setThemeMode: (mode: 'light' | 'dark' | 'system') => void;
     fontSize: FontSizePreference;
@@ -48,6 +53,8 @@ interface SettingsState {
 export const useSettingsStore = create<SettingsState>()(
     persist(
         (set) => ({
+            chatAvatarSize: 52,
+            setChatAvatarSize: size => set({ chatAvatarSize: size }),
             themeMode: 'system',
             setThemeMode: (mode) => set({ themeMode: mode }),
             fontSize: 'standard',

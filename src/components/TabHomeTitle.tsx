@@ -5,8 +5,8 @@ import { theme } from '../utils/theme';
 export function TabHomeTitle({ label, leading }: { label: string; leading?: React.ReactNode }) {
     return (
         <View style={styles.container} accessibilityRole="header">
-            {leading}
             <Text style={styles.title} numberOfLines={1} ellipsizeMode="tail">{label}</Text>
+            {leading}
         </View>
     );
 }
@@ -14,13 +14,14 @@ export function TabHomeTitle({ label, leading }: { label: string; leading?: Reac
 const styles = StyleSheet.create({
     container: {
         minHeight: 28,
-        maxWidth: 220,
+        gap: theme.spacing.sm,
+        marginBottom: theme.spacing.md,
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'center',
+
     },
     title: {
-        fontSize: 17,
+        fontSize: 24,
         fontWeight: '600',
         color: theme.colors.text,
         includeFontPadding: false,

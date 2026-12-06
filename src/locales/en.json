@@ -274,6 +274,9 @@
     "goToConfig": "Configure Cloud Drive"
   },
   "timeline": {
+    "search": "Search flash notes",
+    "clearSearch": "Clear search",
+    "noSearchResults": "No matching flash notes",
     "add": "Add",
     "placeholder": "What's on your mind?",
     "updateAvailable": "New version available. Tap to update.",
@@ -378,6 +381,8 @@
     }
   },
   "settings": {
+    "chatAvatarSize": "Chat avatar size",
+    "dpSize": "{{size}} dp",
     "verifyConnection": "Verify",
     "confirmEdit": "OK",
     "save": "Save",

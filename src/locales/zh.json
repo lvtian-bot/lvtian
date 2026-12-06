@@ -271,6 +271,9 @@
     "goToConfig": "前往配置网盘"
   },
   "timeline": {
+    "search": "搜索闪念",
+    "clearSearch": "清空关键词",
+    "noSearchResults": "没有找到相关闪念",
     "add": "添加",
     "placeholder": "有什么想法？",
     "updateAvailable": "云端有新版本，点击更新",
@@ -375,6 +378,8 @@
     }
   },
   "settings": {
+    "chatAvatarSize": "主聊天头像大小",
+    "dpSize": "{{size}} dp",
     "verifyConnection": "验证",
     "confirmEdit": "确定",
     "save": "保存",

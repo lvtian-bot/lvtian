@@ -1,8 +1,9 @@
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { ActivityIndicator, AppState, FlatList, StyleSheet, Text, TouchableOpacity } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
-import { createNativeStackNavigator, type NativeStackNavigationOptions } from '@react-navigation/native-stack';
+import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { TodoScreen } from '../src/screens/TodoScreen';
 import { TaskDetailScreen } from '../src/screens/TaskDetailScreen';
 import { AutomaticTaskCatalogProvider } from '../src/components/AutomaticTaskCatalogProvider';
@@ -14,8 +15,6 @@ import type { AutomaticTask, AutomaticTaskResult, AutomaticTaskResponse } from '
 import type { RootStackParamList } from '../src/types/navigation';
 
 type TestStackParamList = Pick<RootStackParamList, 'TaskDetail'> & { TodoHome: undefined; Outside: undefined };
-let mockHomeOptions: NativeStackNavigationOptions | undefined;
-const headerLeft = () => mockHomeOptions?.headerLeft;
 const navigation = createNavigationContainerRef<TestStackParamList>();
 const Stack = createNativeStackNavigator<TestStackParamList>();
 const Outside = () => null;
@@ -26,7 +25,6 @@ jest.mock('@react-navigation/native-stack', () => {
     const { createNavigatorFactory, useNavigationBuilder, StackRouter } = jest.requireActual('@react-navigation/native');
     function NativeStack(props: object) {
         const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
-        mockHomeOptions = descriptors[state.routes[0].key].options;
         return ReactModule.createElement(NavigationContent, null, state.routes.map((route: { key: string }) =>
             ReactModule.createElement(ReactModule.Fragment, { key: route.key }, descriptors[route.key].render()),
         ));
@@ -66,24 +64,24 @@ describe('TodoScreen 服务器只读自动任务', () => {
     const press = async (label: string, index = 0) => {
         await act(async () => { renderer.root.findAllByType(TouchableOpacity).filter(node => node.props.accessibilityLabel === label)[index].props.onPress(); });
     };
+    const refreshVisible = () => renderer.root.findAllByProps({ testID: 'tab-refresh-indicator' }).length > 0;
     const homeRefreshControl = () => renderer.root.findAllByType(FlatList)[0].props.refreshControl;
     const pullHome = async () => { await act(async () => { homeRefreshControl().props.onRefresh(); }); };
     const leave = async () => { await act(async () => { navigation.navigate('Outside'); }); };
     const back = async () => { await act(async () => { navigation.goBack(); }); };
     const mount = async () => {
         await act(async () => {
-            renderer = Renderer.create(<NavigationContainer ref={navigation}>
+            renderer = Renderer.create(<SafeAreaProvider initialMetrics={{ frame: { x: 0, y: 0, width: 360, height: 800 }, insets: { top: 24, left: 0, right: 0, bottom: 16 } }}><NavigationContainer ref={navigation}>
                 <Stack.Navigator layout={AutomaticTaskCatalogProvider}>
                     <Stack.Screen name="TodoHome" component={TodoScreen} />
                     <Stack.Screen name="TaskDetail" component={TaskDetailScreen} />
                     <Stack.Screen name="Outside" component={Outside} />
                 </Stack.Navigator>
-            </NavigationContainer>);
+            </NavigationContainer></SafeAreaProvider>);
         });
     };
     beforeEach(async () => {
         await AsyncStorage.clear();
-        mockHomeOptions = undefined;
         jest.clearAllMocks();
         Object.defineProperty(service, 'generation', { configurable: true, value: 0 });
         useAssistantStore.setState({ serverUrl: 'http://server-a', serverToken: 'a', credentialsStatus: 'ready', credentialsError: null,
@@ -97,7 +95,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
     it('标题与标签统一为任务，只显示开启任务且不提供管理操作', async () => {
         catalog.mockResolvedValue({ tasks: [task, { ...task, id: 'b', title: '已结束排程', status: 'inactive' }], generation: 0 });
         await mount();
-        expect(mockHomeOptions?.title).toBe('任务');
+        expect(StyleSheet.flatten(renderer.root.findByType(FlatList).props.contentContainerStyle).paddingTop).toBe(24 + 24);
         expect(texts()).toContain('服务器任务');
         expect(texts()).toContain('每天 09:00 · 中国标准时间');
         expect(texts()).toContain('下次执行：2026年11月1日 09:00');
@@ -127,11 +125,11 @@ describe('TodoScreen 服务器只读自动任务', () => {
         const pending = deferred<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>>();
         catalog.mockReturnValueOnce(pending.promise);
         await mount();
-        expect(headerLeft()).toEqual(expect.any(Function));
+        expect(refreshVisible()).toBe(true);
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
         expect(texts()).not.toContain('暂无开启的任务');
         await act(async () => { pending.resolve({ tasks: [], generation: 0 }); });
-        expect(headerLeft()).toBeUndefined();
+        expect(refreshVisible()).toBe(false);
         expect(texts()).toContain('暂无开启的任务');
     });
 
@@ -509,25 +507,25 @@ describe('TodoScreen 服务器只读自动任务', () => {
         catalog.mockReturnValueOnce(pending.promise);
         await mount();
         const signal = catalog.mock.calls[0][0]!.signal!;
-        expect(headerLeft()).toEqual(expect.any(Function));
+        expect(refreshVisible()).toBe(true);
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
         expect(homeRefreshControl().props.refreshing).toBe(false);
         await pullHome();
         expect(catalog).toHaveBeenCalledTimes(1);
         expect(signal.aborted).toBe(false);
-        expect(headerLeft()).toEqual(expect.any(Function));
+        expect(refreshVisible()).toBe(true);
         await act(async () => { pending.resolve({ tasks: [task], generation: 0 }); });
-        expect(headerLeft()).toBeUndefined();
+        expect(refreshVisible()).toBe(false);
 
         const manual = deferred<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>>();
         catalog.mockReturnValueOnce(manual.promise);
         await pullHome();
         await pullHome();
         expect(catalog).toHaveBeenCalledTimes(2);
-        expect(headerLeft()).toEqual(expect.any(Function));
+        expect(refreshVisible()).toBe(true);
         expect(homeRefreshControl().props.refreshing).toBe(false);
         await act(async () => { manual.resolve({ tasks: [{ ...task, title: '下拉更新任务' }], generation: 0 }); });
-        expect(headerLeft()).toBeUndefined();
+        expect(refreshVisible()).toBe(false);
         expect(texts()).toContain('下拉更新任务');
     });
 
@@ -540,7 +538,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         await leave(); await back();
         expect(catalog).toHaveBeenCalledTimes(1);
         expect(texts()).toContain(content);
-        expect(headerLeft()).toBeUndefined();
+        expect(refreshVisible()).toBe(false);
         now += TASK_CACHE_TTL_MS + 1;
         const pending = deferred<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>>();
         catalog.mockReturnValueOnce(pending.promise);

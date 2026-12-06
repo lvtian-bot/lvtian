@@ -129,6 +129,19 @@ class FlashNoteService {
         }
     }
 
+    async readLocalNotesForSearch(signal: AbortSignal): Promise<FlashNote[]> {
+        const paths = await this.getSortedFilePaths();
+        const notes: FlashNote[] = [];
+        for (const path of paths) {
+            if (signal.aborted) break;
+            if (await fsService.exists(path)) {
+                const parsed = this.parseNotes(await fsService.readFile(path), path);
+                for (const note of parsed) notes.push(note);
+            }
+        }
+        return notes.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
+    }
+
     private async ensureDirectoryExists(filePath: string): Promise<void> {
         const lastSlashIndex = filePath.lastIndexOf('/');
         if (lastSlashIndex > 0) {

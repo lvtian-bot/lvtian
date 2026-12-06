@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { chatNotificationsAvailable, setChatNotificationPermission } from '../services/chatNotifications';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
-import { useSettingsStore, type FontSizePreference } from '../store/useSettingsStore';
+import { useSettingsStore, chatAvatarSizes, type FontSizePreference } from '../store/useSettingsStore';
 import { markdownThemes, type MarkdownThemeKey } from '../utils/markdownThemes';
 import { getFontSizeMetrics } from '../utils/fontSize';
 import {
@@ -18,11 +18,11 @@ import {
 export const AppSettingsScreen = () => {
     const { t } = useTranslation();
     const {
-        fontSize, setFontSize, markdownTheme, setMarkdownTheme,
+        chatAvatarSize, setChatAvatarSize, fontSize, setFontSize, markdownTheme, setMarkdownTheme,
         chatNotificationsEnabled, chatNotificationPreview, setChatNotificationPreview,
     } = useSettingsStore();
 
-    const [openSheet, setOpenSheet] = useState<'font' | 'theme' | null>(null);
+    const [openSheet, setOpenSheet] = useState<'font' | 'theme' | 'avatar' | null>(null);
     const [notificationBusy, setNotificationBusy] = useState(false);
 
     async function changeNotifications(enabled: boolean): Promise<void> {
@@ -71,6 +71,12 @@ export const AppSettingsScreen = () => {
                             title={t('settings.markdownStyle', 'Markdown 样式')}
                             value={t(`settings.themes.${markdownTheme}`)}
                             onPress={() => setOpenSheet('theme')}
+                        />
+                        <SettingsRow
+                            icon="account-circle-outline"
+                            title={t('settings.chatAvatarSize')}
+                            value={t('settings.dpSize', { size: chatAvatarSize })}
+                            onPress={() => setOpenSheet('avatar')}
                             last
                         />
                     </SettingsGroup>
@@ -97,6 +103,14 @@ export const AppSettingsScreen = () => {
                 )}
             </ScrollView>
 
+            <SettingsSheet visible={openSheet === 'avatar'} title={t('settings.chatAvatarSize')} onClose={() => setOpenSheet(null)}>
+                <View style={styles.choices}>
+                    {chatAvatarSizes.map(size => (
+                        <SettingsChoice key={size} title={t('settings.dpSize', { size })} selected={size === chatAvatarSize}
+                            onPress={() => setChatAvatarSize(size)} />
+                    ))}
+                </View>
+            </SettingsSheet>
             <SettingsSheet
                 visible={openSheet === 'font'}
                 title={t('settings.fontSize', '字体大小')}
