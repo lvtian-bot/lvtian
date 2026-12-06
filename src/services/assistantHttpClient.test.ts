@@ -4,8 +4,6 @@ import { AssistantHttpError, requestAssistantJson } from './assistantHttpClient'
 import { readOperationReports, resetOperationDiagnosticsState, startHttpReadDiagnostic } from './operationDiagnostics';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
-jest.mock('./AssistantClient', () => ({ AssistantClient: { toHttpUrl: (url: string) => url.trim()
-    .replace(/\/+$/, '').replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://') } }));
 
 const mockFetch = jest.mocked(fetch);
 const connection = { serverUrl: 'wss://example.com:8443/gateway/lvtian/', serverToken: ' client-credential ' };
