@@ -333,6 +333,8 @@ describe('从闪念开录并从「我」管理录音', () => {
     });
 
     it('删除临时文件失败时停留重试，不把原录音改为保存', async () => {
+        const previousRoute = navigation.getRootState()?.routes.at(-1)?.key;
+        expect(previousRoute).toBeDefined();
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
         jest.spyOn(console, 'warn').mockImplementation(() => undefined);
         const discard = jest.spyOn(fsService, 'discardRecordingSource')
@@ -347,7 +349,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(fsService.saveRecording).not.toHaveBeenCalled();
         await press('重试');
         expect(discard).toHaveBeenCalledTimes(2);
-        expect(navigation.getCurrentRoute()?.name).toBe('MainTabs');
+        expect(navigation.getRootState()?.routes.at(-1)?.key).toBe(previousRoute);
         expect(saved).toHaveLength(0);
     });
 
