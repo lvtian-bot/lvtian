@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, AppState, FlatList, Text, TouchableOpacity } from 'react-native';
+import { ActivityIndicator, AppState, FlatList, StyleSheet, Text, TouchableOpacity } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import { TodoScreen } from '../src/screens/TodoScreen';
@@ -105,8 +105,10 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(texts()).not.toContain('已结束排程');
         expect(texts()).not.toContain('排程已结束（不代表执行完成）');
         expect(texts()).not.toContain('已完成');
-        expect(renderer.root.findAllByType(TouchableOpacity).map(node => node.props.accessibilityLabel))
-            .toEqual([task.title]);
+        const cards = renderer.root.findAllByType(TouchableOpacity);
+        expect(cards.map(node => node.props.accessibilityLabel)).toEqual([task.title]);
+        expect(StyleSheet.flatten(renderer.root.findAllByType(FlatList)[0].props.contentContainerStyle)).toMatchObject({ paddingHorizontal: 12 });
+        expect(StyleSheet.flatten(cards[0].props.style)).toMatchObject({ borderRadius: 12, paddingHorizontal: 12 });
         expect(homeRefreshControl().props.onRefresh).toEqual(expect.any(Function));
         expect(history).not.toHaveBeenCalled(); expect(result).not.toHaveBeenCalled();
         expect(Object.keys(service)).toEqual(expect.arrayContaining(['catalog', 'history', 'getResult']));

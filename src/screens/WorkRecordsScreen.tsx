@@ -22,7 +22,8 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { buildChatTurns, groupTurnsByDay, type ChatTurn } from '../utils/chatTurns';
 import { formatChatDate, formatChatTime } from '../utils/chatDate';
 import { auxFontSizes, getFontSizeMetrics } from '../utils/fontSize';
-import { colors, radius, spacing } from '../utils/theme';
+import { pageCardStyles } from '../components/pageCardStyles';
+import { colors, spacing } from '../utils/theme';
 
 const turnTime = (turn: ChatTurn, language: string) => formatChatTime(
     turn.status === 'running' ? turn.startedAt : turn.completedAt,
@@ -208,23 +209,21 @@ export const WorkRecordsScreen: React.FC = () => {
 
 const styles = StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background },
-    listContent: { paddingBottom: spacing.xl },
+    listContent: pageCardStyles.pageInset,
     sectionTitle: {
         fontSize: auxFontSizes.secondary,
         fontWeight: '600',
         color: colors.textSecondary,
-        paddingHorizontal: spacing.md,
         paddingTop: spacing.md,
         paddingBottom: spacing.sm,
     },
     row: {
         flexDirection: 'row',
         alignItems: 'flex-start',
-        backgroundColor: colors.surface,
-        marginHorizontal: spacing.md,
+        ...pageCardStyles.surface,
+        ...pageCardStyles.contentInset,
         marginBottom: spacing.sm,
-        borderRadius: radius.md,
-        padding: spacing.md,
+        paddingVertical: spacing.md,
     },
     rowPressed: { opacity: 0.75 },
     iconWrap: {

@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Alert, Switch, Text, TouchableOpacity } from 'react-native';
+import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import i18n from '../src/i18n';
 import * as diagnosticLog from '../src/services/diagnosticLog';
 import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
@@ -95,6 +95,10 @@ describe('设置页面', () => {
         expect(labels.map(label => label.props.children)).toEqual(['存储', '格式']);
         expect(labels.every(label => label.props.plain)).toBe(true);
         const [storageGroup, formatGroup] = root.findAllByType(SettingsGroup);
+        expect(StyleSheet.flatten(root.findByType(ScrollView).props.contentContainerStyle)).toMatchObject({ paddingHorizontal: 12 });
+        expect(StyleSheet.flatten(storageGroup.findAllByType(View)[0].props.style)).toMatchObject({ borderRadius: 12 });
+        const firstSetting = storageGroup.findAllByType(SettingsRow)[0];
+        expect(StyleSheet.flatten(firstSetting.findAllByType(View)[0].props.style)).toMatchObject({ paddingHorizontal: 12 });
         expect(storageGroup.findAllByType(SettingsRow).map(row => [row.props.title, row.props.value])).toEqual([
             ['存储位置', 'notes/flash_notes.md'],
             ['归档目录', 'archive'],

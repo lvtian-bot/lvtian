@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { View, StyleSheet, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
+import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { normalizePath } from '../utils/pathUtils';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -217,7 +218,7 @@ const styles = StyleSheet.create({
         flex: 1,
         backgroundColor: theme.colors.background,
     },
-    content: { paddingHorizontal: 16, paddingVertical: 20, gap: 20 },
+    content: { ...pageCardStyles.pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
     choices: {
         paddingHorizontal: 12,
