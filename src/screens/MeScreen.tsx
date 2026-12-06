@@ -241,7 +241,7 @@ const styles = StyleSheet.create({
     userProfileCard: {
         backgroundColor: theme.colors.background,
         paddingHorizontal: theme.spacing.m,
-        paddingTop: theme.spacing.m * 1.5,
+        paddingTop: theme.spacing.sm,
         paddingBottom: theme.spacing.m,
         flexDirection: 'row',
         alignItems: 'center',

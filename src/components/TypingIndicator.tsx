@@ -40,7 +40,7 @@ const styles = StyleSheet.create({
     bubble: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: colors.inputBg,
+        backgroundColor: colors.surface,
         borderRadius: 20,
         minHeight: 48,
         paddingHorizontal: 16,

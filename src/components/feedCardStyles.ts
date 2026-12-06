@@ -8,7 +8,7 @@ export const feedCardStyles = StyleSheet.create({
     },
     list: {
         paddingHorizontal: theme.spacing.sm,
-        paddingTop: theme.spacing.md,
+        paddingTop: theme.spacing.sm,
     },
     card: {
         backgroundColor: theme.colors.surface,

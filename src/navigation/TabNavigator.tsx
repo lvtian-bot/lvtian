@@ -18,6 +18,7 @@ import { ChatStackParamList, MainTabParamList } from '../types/navigation';
 
 import { theme } from '../utils/theme';
 import { TabBarHeightContext } from './TabBarHeightContext';
+import { pageHeaderOptions } from './pageHeaderOptions';
 
 const ChatStack = createNativeStackNavigator<ChatStackParamList>();
 const FlashStack = createNativeStackNavigator();
@@ -39,9 +40,8 @@ const WorkRecordsHeaderButton: React.FC<{ label: string; onPress: () => void }> 
 );
 
 const baseStackScreenOptions = {
+    ...pageHeaderOptions,
     headerTitleAlign: 'center' as const,
-    headerShadowVisible: false,
-    headerStyle: { backgroundColor: theme.colors.background },
 };
 
 const tabHomeStackOptions = {

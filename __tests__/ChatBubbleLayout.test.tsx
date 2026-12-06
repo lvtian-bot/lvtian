@@ -11,6 +11,7 @@ import { useAssistantStore } from '../src/store/useAssistantStore';
 import { getAssistantDisplayParts } from '../src/utils/assistantMessageParts';
 import { formatChatDate, formatChatTime, isPlainChatText, localDayKey, startsChatDay } from '../src/utils/chatDate';
 import type { AssistantMessage, ToolCallState } from '../src/types/assistantProtocol';
+import { theme } from '../src/utils/theme';
 import i18n from '../src/i18n';
 
 jest.mock('@react-navigation/native', () => ({
@@ -238,6 +239,21 @@ describe('bubble rendering', () => {
             expect(isPlainChatText(source)).toBe(false);
         }
         expect(isPlainChatText('中文😀 https://example.com/very-long-path\nnext line')).toBe(true);
+    });
+    it('keeps the chat background gray and both assistant bubble formats white', async () => {
+        jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [], pendingApprovals: [] });
+            renderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const screen = renderer!.root.findByType(ChatScreen);
+        expect(StyleSheet.flatten(screen.findAllByType(View)[0].props.style).backgroundColor).toBe(theme.colors.background);
+        const renderItem = screen.findByType(FlatList).props.renderItem;
+        for (const content of ['一条普通回复', '- 一条带格式的回复']) {
+            await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: message({ content }), index: 0 })));
+            const bubble = renderer!.root.findAllByType(View).find(node => node.props.testID === 'assistant-prose-reply-text-0');
+            expect(StyleSheet.flatten(bubble?.props.style)?.backgroundColor).toBe(theme.colors.surface);
+        }
     });
     it('routes indented code and entities through the existing Markdown renderer in chat cells', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});

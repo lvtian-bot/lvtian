@@ -8,6 +8,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics } from '../utils/fontSize';
 import { taskDateTime, taskFrequency, taskResultStatus, taskTimeZone } from '../utils/automaticTaskPresentation';
 import { theme } from '../utils/theme';
+import { PageTopBar } from './PageTopBar';
 
 type HistoryPage = Exclude<AutomaticTaskHistory, { code: string }>;
 type Receipt = AutomaticTaskDelivery & { readonly prompt?: string };
@@ -125,14 +126,14 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
     // Nonempty native history remains authoritative: a stale catalog receipt must not be prepended.
     const records = history?.records.length ? history.records : (task.lastDelivery ? [task.lastDelivery] : []);
     const zone = taskTimeZone(task);
-    return <SafeAreaView style={styles.container}>
-        <View style={styles.header}>
+    return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.container}>
+        <PageTopBar>
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.back')} style={styles.back} onPress={onClose}>
                 <Text style={[body, styles.link]}>{t('automaticTasks.back')}</Text>
             </TouchableOpacity>
             <Text accessibilityRole="header" style={[body, styles.headerTitle]}>{t('automaticTasks.detail')}</Text>
             <View style={styles.headerBalance} />
-        </View>
+        </PageTopBar>
         <FlatList data={records} keyExtractor={row => row.messageId} style={styles.container}
             contentContainerStyle={styles.content} refreshing={catalogRefreshing} onRefresh={onRefreshCatalog}
             ListHeaderComponent={<View>
@@ -177,7 +178,6 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
 
 const styles = StyleSheet.create({
     container: { flex: 1, backgroundColor: theme.colors.surface },
-    header: { flexDirection: 'row', alignItems: 'center', borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.divider, paddingHorizontal: theme.spacing.sm },
     back: { minWidth: 64, minHeight: 48, justifyContent: 'center', paddingHorizontal: theme.spacing.sm },
     headerTitle: { flex: 1, textAlign: 'center', fontWeight: '600', color: theme.colors.text },
     headerBalance: { width: 64 },

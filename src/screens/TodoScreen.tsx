@@ -198,7 +198,7 @@ export const TodoScreen = () => {
                 </View>
                 <Icon accessible={false} name="chevron-right" size={20} color={theme.colors.textTertiary} />
             </TouchableOpacity>} />
-        <Modal visible={!!selected} animationType="slide" onRequestClose={closeDetail}>
+        <Modal visible={!!selected} animationType="slide" statusBarTranslucent onRequestClose={closeDetail}>
             {selected && <AutomaticTaskDetail key={`${service.generation}:${selected.id}`} task={selected} onClose={closeDetail}
                 catalogRevision={catalogRevision} catalogRefreshing={manualRefreshing} catalogError={error} onRefreshCatalog={() => { refresh('detail'); }} />}
         </Modal>

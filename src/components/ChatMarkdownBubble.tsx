@@ -203,7 +203,7 @@ const layoutStyles = StyleSheet.create({
         borderRadius: 20,
         paddingHorizontal: 16,
         paddingVertical: 12,
-        backgroundColor: theme.colors.background,
+        backgroundColor: theme.colors.surface,
     },
     time: { alignSelf: 'flex-end', flexShrink: 0, fontSize: auxFontSizes.badge, color: theme.colors.textSecondary, marginTop: 2 },
 });
