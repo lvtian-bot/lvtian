@@ -2,6 +2,7 @@ import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import { Text } from 'react-native';
 import { fetch } from 'expo/fetch';
+import AsyncStorage from '@react-native-async-storage/async-storage';
 import i18n from '../src/i18n';
 import {
     AccountUsageError,
@@ -12,9 +13,15 @@ import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet }
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { AccountUsageGroups } from '../src/components/settings/AccountUsageGroups';
 import type { AccountUsageSnapshot } from '../src/types/accountUsage';
+import { AgentConfigScreen } from '../src/screens/AgentConfigScreen';
+import { AssistantClient } from '../src/services/AssistantClient';
+import { accountUsageIdentity, useAccountUsageStore } from '../src/store/useAccountUsageStore';
+import { useAssistantStore } from '../src/store/useAssistantStore';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+const mockNavigation = { setOptions: jest.fn() };
 jest.mock('@react-navigation/native', () => ({
+    useNavigation: () => mockNavigation,
     useFocusEffect: (effect: React.EffectCallback) => jest.requireActual<typeof React>('react').useEffect(effect, [effect]),
 }));
 
@@ -235,5 +242,123 @@ describe('AccountUsageGroups 渲染', () => {
         const row = renderer!.root.findAllByType(SettingsRow).find(item => item.props.value === '重试')!;
         row.props.onPress();
         expect(onRetry).toHaveBeenCalled();
+    });
+});
+
+
+describe('AI 智能体页离线快照', () => {
+    const usage = useAccountUsageStore.getState();
+    const initialConnection = useAssistantStore.getInitialState();
+    const accountUsageRequests = () => mockFetch.mock.calls.filter(([url]) => String(url).includes('/api/account-usage'));
+    let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
+
+    beforeEach(async () => {
+        usage.invalidate();
+        await usage.loadCached(accountUsageIdentity(connection));
+        usage.clear();
+        mockFetch.mockReset();
+        jest.spyOn(AssistantClient, 'fetchPermissionMode').mockResolvedValue(null);
+        jest.spyOn(AssistantClient, 'fetchModelSelection').mockResolvedValue(null);
+        await i18n.changeLanguage('zh');
+    });
+
+    afterEach(async () => {
+        await act(async () => { renderer?.unmount(); });
+        renderer = undefined;
+        usage.clear();
+        useAssistantStore.setState({
+            serverUrl: initialConnection.serverUrl,
+            serverToken: initialConnection.serverToken,
+            connectionState: initialConnection.connectionState,
+        });
+        jest.restoreAllMocks();
+    });
+
+    it('连接断开、离线重新进入以及恢复连接时保留可用结果', async () => {
+        let response = makeSnapshot();
+        mockFetch.mockImplementation(async url => ({
+            ok: true,
+            status: 200,
+            json: async () => String(url).includes('/api/account-usage')
+                ? response
+                : { chatgptConfigured: true, deepseekConfigured: true },
+        } as Awaited<ReturnType<typeof fetch>>));
+        const mount = async () => {
+            await act(async () => {
+                renderer = ReactTestRenderer.create(
+                    <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                        <AgentConfigScreen />
+                    </SafeAreaInsetsContext.Provider>,
+                );
+            });
+        };
+        const texts = () => renderer!.root.findAllByType(Text).flatMap(node => node.props.children);
+
+        useAssistantStore.setState({ ...connection, connectionState: 'connected' });
+        await mount();
+        expect(texts()).toEqual(expect.arrayContaining(['剩余 63%', '¥29.73']));
+        expect(accountUsageRequests()).toHaveLength(1);
+
+        await act(async () => { useAssistantStore.setState({ connectionState: 'disconnected' }); });
+        expect(texts()).toEqual(expect.arrayContaining(['剩余 63%', '¥29.73', '待刷新']));
+
+        await act(async () => { renderer!.unmount(); });
+        usage.clear(); // 模拟 App 重启后内存快照丢失。
+        await mount();
+        expect(texts()).toEqual(expect.arrayContaining(['剩余 63%', '¥29.73', '待刷新']));
+        expect(accountUsageRequests()).toHaveLength(1);
+
+        response = makeSnapshot({ deepseek: { status: 'ok', isAvailable: true, balances: [
+            { currency: 'CNY', totalBalance: '12.34', grantedBalance: '0.00', toppedUpBalance: '12.34' },
+        ] } });
+        await act(async () => { useAssistantStore.setState({ connectionState: 'connected' }); });
+        expect(texts()).toContain('¥12.34');
+        expect(texts()).not.toContain('待刷新');
+        expect(accountUsageRequests()).toHaveLength(2);
+    });
+
+    it('单家服务读取失败时保留该家的缓存，并刷新另一家的数据', async () => {
+        const snapshot = makeSnapshot();
+        mockFetchResponse(snapshot);
+        await usage.refresh(connection);
+        usage.clear();
+
+        const updated = makeSnapshot({
+            chatgpt: { status: 'error', planType: 'prolite', windows: [], credits: null },
+            deepseek: { status: 'ok', isAvailable: false, balances: [] },
+        });
+        mockFetchResponse(updated);
+        await usage.refresh(connection);
+        expect(useAccountUsageStore.getState()).toMatchObject({
+            snapshot: { chatgpt: snapshot.chatgpt, deepseek: updated.deepseek },
+            errorCode: 'request_failed',
+        });
+
+        mockFetch.mockRejectedValueOnce(new Error('offline'));
+        await usage.refresh(connection);
+        expect(useAccountUsageStore.getState().snapshot).toMatchObject({
+            chatgpt: snapshot.chatgpt, deepseek: updated.deepseek,
+        });
+    });
+
+    it('磁盘快照按连接身份隔离，更新模型凭据后清除旧快照', async () => {
+        const snapshot = makeSnapshot();
+        mockFetchResponse({ ...snapshot, serverToken: connection.serverToken, chatgpt: {
+            ...snapshot.chatgpt, accessToken: 'fixture-access',
+        } });
+        await usage.refresh(connection);
+        usage.clear();
+
+        await usage.loadCached(accountUsageIdentity({ ...connection, serverToken: 'second-test-token' }));
+        expect(useAccountUsageStore.getState().snapshot).toBeNull();
+        await usage.loadCached(accountUsageIdentity(connection));
+        expect(useAccountUsageStore.getState().snapshot).toEqual(snapshot);
+        const cached = jest.mocked(AsyncStorage.setItem).mock.calls.filter(([key]) => key.includes('account-usage')).at(-1);
+        expect(cached?.[1]).not.toContain(connection.serverToken);
+        expect(cached?.[1]).not.toContain('fixture-access');
+
+        usage.invalidate();
+        await usage.loadCached(accountUsageIdentity(connection));
+        expect(useAccountUsageStore.getState().snapshot).toBeNull();
     });
 });
