@@ -22,11 +22,15 @@ jest.mock('../src/hooks/useGoogleConnector', () => ({ useGoogleConnector: () => 
 test('each service has a direct connection action and its own status', async () => {
     await i18n.changeLanguage('zh');
     const connect = jest.fn();
+    const disconnect = jest.fn();
+    const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+    const account = 'workspace@example.com';
     const services = { gmail: 'connected', calendar: 'disconnected', drive: 'disconnected', tasks: 'disconnected' } as const;
     mockWorkspaceView = {
         availability: 'ready',
-        snapshot: { status: 'connected', account: 'workspace@example.com', services },
+        snapshot: { status: 'connected', account, services },
         connect,
+        disconnect,
     };
     let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
     try {
@@ -34,20 +38,28 @@ test('each service has a direct connection action and its own status', async () 
         const root = renderer!.root;
         const rows = () => root.findAllByType(SettingsRow);
         expect(rows().map(row => row.props.title)).toEqual(['Gmail', 'Google 云端硬盘', 'Google 日历', 'Google 待办事项']);
-        expect(rows()[0].props.value).toBe('workspace@example.com');
+        expect(rows()[0].props.value).toBe('已授权');
         expect(rows()[2].props.value).toBe('未连接');
+        await ReactTestRenderer.act(async () => { rows()[0].props.onPress(); });
+        expect(alert.mock.calls[0]?.[1]).toContain(account);
+        expect(alert.mock.calls[0]?.[1]).toContain(i18n.t('connectors.workspace.disconnectDescription'));
+        expect(disconnect).not.toHaveBeenCalled();
+        const confirm = alert.mock.calls[0]?.[2]?.find(button => button.style === 'destructive');
+        await ReactTestRenderer.act(async () => { confirm?.onPress?.(); });
+        expect(disconnect).toHaveBeenCalledWith('gmail');
         await ReactTestRenderer.act(async () => { rows()[2].props.onPress(); });
         expect(connect).toHaveBeenCalledWith('calendar');
         expect(root.findAllByType(SettingsSheet)).toHaveLength(0);
 
         mockWorkspaceView = {
             ...mockWorkspaceView,
-            snapshot: { status: 'authorizing', account: 'workspace@example.com', services: { ...services, calendar: 'authorizing' } },
+            snapshot: { status: 'authorizing', account, services: { ...services, calendar: 'authorizing' } },
         };
         await ReactTestRenderer.act(async () => { renderer!.update(<ConnectorsScreen />); });
-        expect(rows()[0].props.value).toBe('workspace@example.com');
+        expect(rows()[0].props.value).toBe('已授权');
         expect(rows()[2].props.value).toBe('授权中');
     } finally {
+        alert.mockRestore();
         await ReactTestRenderer.act(async () => { renderer?.unmount(); });
     }
 });
@@ -93,6 +105,7 @@ test('an expired or temporarily unverified service can still be disconnected dir
         for (const row of [gmail, drive]) {
             alert.mockClear();
             await ReactTestRenderer.act(async () => { row.props.onPress(); });
+            expect(alert.mock.calls[0]?.[1]).toBe('workspace@example.com');
             const buttons = alert.mock.calls[0]?.[2] ?? [];
             expect(buttons.map(button => button.text)).toEqual(['取消', '重新授权', '断开连接']);
         }
@@ -142,7 +155,7 @@ test('连接器离线保留已知状态，重新联网核对后才恢复连接�
 
         const account = 'workspace@example.com';
         await ReactTestRenderer.act(async () => { complete({ status: 'connected', account, services }); });
-        expect(gmail().value).toBe(account);
+        expect(gmail().value).toBe(i18n.t('connectors.workspace.authorized'));
         expect(gmail().onPress).toEqual(expect.any(Function));
         const stored = await AsyncStorage.getItem('lvtian-google-connector-display-v1');
         expect(stored).not.toContain(account);
