@@ -484,3 +484,63 @@ test('install.sh 支持监听 ::1 的 IPv6 服务安装与原地升级', { skip:
         await rm(root, { recursive: true, force: true });
     }
 });
+
+test('使用自定义 LVTIAN_DEPLOY_ROOT 与 LVTIAN_BIN_DIR 安装后，无环境变量执行 lvtian-server upgrade 仍沿用原部署根目录', { skip: process.platform !== 'linux' }, async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-install-custom-root-'));
+    const homeDir = path.join(root, 'home');
+    const customDeployRoot = path.join(root, 'opt', 'custom-lvtian');
+    const customBinDir = path.join(root, 'custom-bin');
+    const mockBinDir = path.join(root, 'mock-bin');
+    const stateDir = path.join(root, 'mock-state');
+    const port = await findFreePort();
+
+    await mkdir(homeDir, { recursive: true });
+    await createMockToolchain(mockBinDir, stateDir);
+
+    const baseEnv = {
+        ...process.env,
+        HOME: homeDir,
+        PATH: `${mockBinDir}:${process.env.PATH}`,
+        MOCK_STATE_DIR: stateDir,
+        LVTIAN_DEFAULT_PORT: String(port),
+        LVTIAN_HEALTH_MAX_ATTEMPTS: '8',
+        LVTIAN_HEALTH_INTERVAL_SEC: '1',
+    };
+    delete baseEnv.LVTIAN_CONFIG_DIR;
+    delete baseEnv.LVTIAN_DEPLOY_ROOT;
+    delete baseEnv.LVTIAN_BIN_DIR;
+    delete baseEnv.LVTIAN_SYSTEMD_USER_DIR;
+
+    try {
+        const v1 = await createReleaseTarball(root, { version: '0.4.1', sha: '6'.repeat(40) });
+        const v2 = await createReleaseTarball(root, { version: '0.4.2', sha: '7'.repeat(40) });
+
+        await exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], {
+            env: {
+                ...baseEnv,
+                LVTIAN_DEPLOY_ROOT: customDeployRoot,
+                LVTIAN_BIN_DIR: customBinDir,
+            },
+            timeout: 30_000,
+        });
+
+        const cliPath = path.join(customBinDir, 'lvtian-server');
+        // 不再传入 LVTIAN_DEPLOY_ROOT / LVTIAN_BIN_DIR，验证包装命令自动沿用安装时记录的路径
+        const upgradeRes = await exec(cliPath, ['upgrade', '--tarball', v2.tarPath], { env: baseEnv, timeout: 30_000 });
+        assert.match(upgradeRes.stdout, /已升级至 v0\.4\.2/);
+        assert.equal((await readlink(path.join(customDeployRoot, 'current'))).includes('v0.4.2-'), true);
+        assert.equal(fs.existsSync(path.join(homeDir, '.local', 'opt', 'lvtian-server', 'current')), false);
+
+        const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
+        assert.equal(health.version, '0.4.2');
+    } finally {
+        const stateFile = path.join(stateDir, 'state.json');
+        if (fs.existsSync(stateFile)) {
+            try {
+                const { pid } = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+                if (Number.isInteger(pid) && pid > 1) process.kill(pid, 'SIGKILL');
+            } catch {}
+        }
+        await rm(root, { recursive: true, force: true });
+    }
+});

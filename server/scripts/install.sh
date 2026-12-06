@@ -462,13 +462,15 @@ install_cli_wrapper() {
     local cli_tmp="${BIN_DIR}/.lvtian-server.$$.tmp"
     "${SERVICE_NODE}" -e '
 const fs = require("node:fs");
-const [dest, deployRoot, configDir, unit, defaultNode] = process.argv.slice(1);
+const [dest, deployRoot, configDir, binDir, systemdUserDir, unit, defaultNode] = process.argv.slice(1);
 const q = value => `\x27${String(value).replace(/\x27/g, "\x27\\\x27\x27")}\x27`;
 const content = `#!/usr/bin/env bash
 set -euo pipefail
 
 DEPLOY_ROOT=${q(deployRoot)}
 CONFIG_DIR=${q(configDir)}
+BIN_DIR=${q(binDir)}
+SYSTEMD_USER_DIR=${q(systemdUserDir)}
 UNIT=${q(unit)}
 DEFAULT_NODE=${q(defaultNode)}
 CURRENT_LINK="\${DEPLOY_ROOT}/current"
@@ -495,7 +497,11 @@ case "\${cmd}" in
             echo "未找到当前安装目录下的升级脚本: \${CURRENT_LINK}/scripts/install.sh" >&2
             exit 1
         }
-        exec "\${CURRENT_LINK}/scripts/install.sh" "$@"
+        exec env \\
+            LVTIAN_DEPLOY_ROOT="\${DEPLOY_ROOT}" \\
+            LVTIAN_BIN_DIR="\${BIN_DIR}" \\
+            LVTIAN_SYSTEMD_USER_DIR="\${SYSTEMD_USER_DIR}" \\
+            "\${CURRENT_LINK}/scripts/install.sh" "$@"
         ;;
     status)
         systemctl --user status "\${UNIT}" --no-pager || true
@@ -540,7 +546,7 @@ esac
 `;
 fs.writeFileSync(dest, content, { encoding: "utf8", mode: 0o755 });
 fs.chmodSync(dest, 0o755);
-' "${cli_tmp}" "${DEPLOY_ROOT}" "${CONFIG_DIR}" "${UNIT}" "${SERVICE_NODE}"
+' "${cli_tmp}" "${DEPLOY_ROOT}" "${CONFIG_DIR}" "${BIN_DIR}" "${SYSTEMD_USER_DIR}" "${UNIT}" "${SERVICE_NODE}"
     mv -f "${cli_tmp}" "${BIN_DIR}/lvtian-server"
 }
 
