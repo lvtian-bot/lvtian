@@ -20,14 +20,14 @@ image.sysdir.1=system-images/android-36/google_apis/x86_64/
 tag.id=google_apis
 hw.cpu.arch=x86_64
 hw.cpu.ncore=4
-hw.ramSize=4096
+hw.ramSize=3072
 hw.lcd.width=540
 hw.lcd.height=960
 hw.lcd.density=220
 hw.gpu.enabled=yes
 hw.gpu.mode=swiftshader
 hw.keyboard=yes
-disk.dataPartition.size=4096M
+disk.dataPartition.size=2048M
 PlayStore.enabled=false
 CONFIG
 emulator -list-avds | grep -Fx lvtian-chat-table
