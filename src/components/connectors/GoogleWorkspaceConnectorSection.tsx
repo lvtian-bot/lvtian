@@ -25,7 +25,9 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
 
     const confirmDisconnect = (product: GoogleWorkspaceProduct) => {
         if (!disconnect) return;
-        Alert.alert(t(`connectors.workspace.products.${product}`), t('connectors.workspace.disconnectDescription'), [
+        const description = t('connectors.workspace.disconnectDescription');
+        const message = snapshot?.account ? `${snapshot.account}\n\n${description}` : description;
+        Alert.alert(t(`connectors.workspace.products.${product}`), message, [
             { text: t('common.cancel'), style: 'cancel' },
             { text: t('connectors.workspace.disconnect'), style: 'destructive', onPress: () => disconnect(product) },
         ]);
@@ -43,7 +45,7 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
             return;
         }
         if (status === 'needs_reauth' || status === 'verification_unavailable') {
-            Alert.alert(t(`connectors.workspace.products.${product}`), undefined, [
+            Alert.alert(t(`connectors.workspace.products.${product}`), snapshot?.account, [
                 { text: t('common.cancel'), style: 'cancel' },
                 { text: t('connectors.reauthorize'), onPress: () => connect?.(product) },
                 { text: t('connectors.workspace.disconnect'), style: 'destructive', onPress: () => disconnect?.(product) },
@@ -59,7 +61,7 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
                 {GOOGLE_WORKSPACE_PRODUCTS.map((product, index) => {
                     const status = snapshot?.services[product];
                     const connected = status === 'connected';
-                    const value = connected ? snapshot?.account ?? t('connectors.workspace.authorized')
+                    const value = connected ? t('connectors.workspace.authorized')
                         : status && status !== 'verification_unavailable' ? t(`connectors.status.${status}`)
                             : status || failure ? t('connectors.status.unknown') : t('connectors.connect');
                     const productBusy = busyProduct === product && (busy === 'connect' || busy === 'disconnect');
