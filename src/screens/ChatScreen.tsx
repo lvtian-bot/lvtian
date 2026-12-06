@@ -6,7 +6,6 @@ import {
     StyleSheet,
     TextInput,
     TouchableOpacity,
-    Pressable,
     BackHandler,
     FlatList,
     ScrollView,
@@ -60,7 +59,9 @@ import { AssistantMessage, ChatAttachment } from '../types/assistantProtocol';
 import { getAssistantDisplayParts } from '../utils/assistantMessageParts';
 import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
-import { ChatMessageMenu, ChatSelectionHint, type MessageAction, type MessageMenuAnchor } from '../components/ChatMessageMenu';
+import { ChatMessageMenu, type MessageAction, type MessageMenuAnchor } from '../components/ChatMessageMenu';
+import { ChatBubbleSelection } from '../components/ChatBubbleSelection';
+import { ChatBubbleSurface, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
 import { ChatBubbleText } from '../components/ChatBubbleText';
 import { formatChatDate, formatChatTime, isPlainChatText, startsChatDay } from '../utils/chatDate';
 import { ChatStackParamList, RootStackParamList } from '../types/navigation';
@@ -71,6 +72,10 @@ import { useChatConnectionPresentation } from '../hooks/useChatConnectionPresent
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { chatServerIdentity, readNotificationReply } from '../services/chatNotifications';
 import { ConnectionConfigError } from '../services/connectionConfig';
+
+function BubbleImageButton(props: React.ComponentProps<typeof TouchableOpacity>) {
+    return <TouchableOpacity {...props} onLongPress={useBubblePress()} />;
+}
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 const TYPING_INDICATOR_DELAY_MS = 1000;
@@ -449,10 +454,9 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     const [renderedCount, setRenderedCount] = useState(INITIAL_WINDOW_SIZE);
 
     const [menu, setMenu] = useState<MessageMenuAnchor>();
-    const [selecting, setSelecting] = useState<string>();
+    const [selecting, setSelecting] = useState<MessageMenuAnchor>();
     const viewportRef = useRef<ComponentRef<typeof View>>(null);
-    const viewportFrame = useRef({ left: 0, top: 0, height: 0 });
-    const [hintAtTop, setHintAtTop] = useState(false);
+    const viewportFrame = useRef({ left: 0, top: 0 });
     const rememberViewport = useCallback(() => {
         viewportRef.current?.measure((_x, _y, _w, _h, left, top) => {
             viewportFrame.current.left = left;
@@ -465,12 +469,12 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     }, []);
     const listenToChatNavigation = navigation.addListener;
     useEffect(() => listenToChatNavigation?.('blur', closeSelection), [listenToChatNavigation, closeSelection]);
-    const openMessageMenu = useCallback((id: string, pageX: number, pageY: number, rowKey = id) => {
-        const { left, top, height } = viewportFrame.current;
-        const y = pageY - top;
+    const openMessageMenu = useCallback((body: BubbleBody, pageX: number, pageY: number, rect?: BubbleRect) => {
+        const { left, top } = viewportRef.current?.getBoundingClientRect?.() ?? viewportFrame.current;
         setSelecting(undefined);
-        setHintAtTop(y > height / 2);
-        setMenu({ id, rowKey, x: pageX - left, y });
+        setMenu({ body, x: pageX - left, y: pageY - top, rect: rect && {
+            left: rect.left - left, top: rect.top - top, width: rect.width, height: rect.height,
+        } });
     }, []);
     const pendingById = useMemo(() => new Map(pendingSendQueue.map(item => [item.messageId, item])), [pendingSendQueue]);
     useEffect(() => {
@@ -530,26 +534,30 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
         return reversedMessages.slice(0, renderedCount);
     }, [reversedMessages, renderedCount]);
 
-    const interactionRow = menu?.rowKey ?? selecting;
+    const interactionRow = menu?.body.rowKey ?? selecting?.body.rowKey;
     useEffect(() => {
         if (interactionRow && !displayMessages.some(message => (message.timelineKey ?? message.id) === interactionRow)) {
             closeSelection();
         }
     }, [interactionRow, displayMessages, closeSelection]);
 
-    const menuMessage = menu && (messages.find(message => message.id === menu.id)
-        ?? (extraReply?.id === menu.id ? extraReply : undefined));
+    const menuMessage = menu && (messages.find(message => message.id === menu.body.id)
+        ?? (extraReply?.id === menu.body.id ? extraReply : undefined));
+    const copyText = (text: string, selection?: MessageMenuAnchor) => {
+        void Clipboard.setStringAsync(text).then(copied => {
+            if (copied) {
+                if (selection) setSelecting(current => current === selection ? undefined : current);
+                showToast(t('common.copiedToClipboard'));
+            } else Alert.alert(t('chat.copyError'));
+        }).catch(() => Alert.alert(t('chat.copyError')));
+    };
     const chooseMessageAction = (action: MessageAction) => {
-        closeSelection();
-        if (!menuMessage) return;
-        if (action === 'copy') {
-            const text = getBackgroundRecoveryText(menuMessage, t) ?? menuMessage.content;
-            void Clipboard.setStringAsync(text).then(copied => {
-                if (copied) showToast(t('common.copiedToClipboard'));
-                else Alert.alert(t('chat.copyError'));
-            }).catch(() => Alert.alert(t('chat.copyError')));
-        } else if (action === 'select') setSelecting(menu?.rowKey);
-        else AssistantClient.getInstance().withdrawPending(menuMessage.id, action);
+        setMenu(undefined);
+        if (!menuMessage || !menu) return;
+        if (action === 'copy') copyText(getBackgroundRecoveryText(menuMessage, t) ?? menuMessage.content);
+        else if (action === 'select') {
+            if (menu.body.text.trim()) setSelecting(menu);
+        } else AssistantClient.getInstance().withdrawPending(menuMessage.id, action);
     };
 
     const targetIndex = notificationTarget
@@ -1043,7 +1051,13 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                     const dimUserBubble = isUser && pendingItem && !pendingItem.submittedOnline && !pendingItem.attempted;
                     const sendFailed = isUser && Boolean(pendingItem?.failed);
                     const rowKey = item.timelineKey ?? item.id;
-                    const selectingHere = selecting === rowKey;
+                    const actions = (key: string, text: string, markdown = false) => ({
+                        open: openMessageMenu, body: { id: item.id, rowKey, key, text, markdown, user: isUser },
+                    });
+                    const outlined = (key: string) => menu?.body.rowKey === rowKey && menu.body.key === key;
+                    const statusText = item.status === 'error' && item.errorMessage ? translateErrorMessage(item.errorMessage)
+                        : item.status === 'done' && item.stopReason && item.stopReason !== 'end_turn'
+                            ? t('assistant.replyTruncated', '回复因达到最大长度被截断') : '';
                     // Data is newest-first, while each cell remains top-to-bottom.
                     const showDate = startsChatDay(item.timelineTimestamp ?? item.timestamp, displayMessages[index + 1]?.timelineTimestamp ?? displayMessages[index + 1]?.timestamp);
                     const hasProseBubble = isUser || Boolean(item.attachments?.length ||
@@ -1051,47 +1065,37 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                     // 纯工具消息已移出聊天：不保留空行，只在跨天时保留日期分隔。
                     const hasVisibleRow = isUser || assistantParts.length > 0 || hasProseBubble;
                     const bubblePressable = hasVisibleRow ? (
-                        <Pressable accessible={false} disabled={selectingHere}
-                            onPress={() => setSelecting(undefined)}
-                            onLongPress={e => openMessageMenu(item.id, e.nativeEvent.pageX, e.nativeEvent.pageY, rowKey)}
-                            onPointerDown={e => { if (!selectingHere && e.nativeEvent.button === 2) openMessageMenu(item.id, e.nativeEvent.pageX, e.nativeEvent.pageY, rowKey); }}
-                            {...(Platform.OS === 'web' && !selectingHere ? { onContextMenu: (e: { preventDefault(): void; clientX: number; clientY: number }) => {
-                                e.preventDefault();
-                                openMessageMenu(item.id, e.clientX, e.clientY, rowKey);
-                            } } : {})}
-                            style={[isUser ? styles.userBubblePressable : styles.assistantMessageGroup, dimUserBubble && styles.pendingBubble,
-                                (selectingHere || menu?.rowKey === rowKey) && styles.selectionOutline]}>
+                        <View style={isUser ? styles.userBubblePressable : styles.assistantMessageGroup}>
                             {!isUser && assistantParts.map((part) => {
                                 const partTime = part.type === 'text' && part.key === lastTextPartKey && item.completedAt
                                     ? formatChatTime(item.completedAt, chatI18n.language)
                                     : time;
                                 return isPlainChatText(part.text) ? (
-                                    <View
+                                    <ChatBubbleSurface actions={actions(part.key, part.text)}
                                         key={part.key}
                                         testID={`assistant-prose-${item.id}-${part.key}`}
-                                        style={[styles.bubble, styles.assistantBubble]}
+                                        style={[styles.bubble, styles.assistantBubble, outlined(part.key) && styles.selectionOutline]}
                                     >
-                                        <ChatBubbleText selectable={selectingHere} text={part.text} time={partTime}
+                                        <ChatBubbleText selectable={false} text={part.text} time={partTime}
                                             textStyle={[styles.userText, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]} />
-                                    </View>
+                                    </ChatBubbleSurface>
                                 ) : (
-                                    <ChatMarkdownBubble selectable={selectingHere} messageId={item.id} menuRowKey={rowKey} onOpenMenu={openMessageMenu} key={part.key} text={part.text} time={partTime} metrics={metrics}
+                                    <ChatMarkdownBubble selectable={false} actions={actions(part.key, part.text, true)} outlined={outlined(part.key)} key={part.key} text={part.text} time={partTime} metrics={metrics}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
                                 );
                             })}
-                            {hasProseBubble && <View
+                            {hasProseBubble && <ChatBubbleSurface actions={actions('body', isUser ? item.content : statusText)}
                                 testID={isUser ? `user-bubble-${item.id}` : `assistant-prose-${item.id}`}
-                                style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble]}
+                                style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble, dimUserBubble && styles.pendingBubble, outlined('body') && styles.selectionOutline]}
                             >
                                 {item.attachments && item.attachments.map((att, idx) => {
                                     const imageUri = att.type === 'image'
                                         ? (att.data ? `data:${att.mimeType || 'image/jpeg'};base64,${att.data}` : att.uri)
                                         : undefined;
                                     return imageUri ? (
-                                        <TouchableOpacity
+                                        <BubbleImageButton
                                             key={idx}
                                             activeOpacity={0.85}
-                                            onLongPress={selectingHere ? undefined : e => openMessageMenu(item.id, e.nativeEvent.pageX, e.nativeEvent.pageY, rowKey)}
                                             onPress={() => setPreviewImageUri(imageUri)}
                                             accessibilityRole="button"
                                             accessibilityLabel={`${t('chat.previewImage', '预览图片')} ${att.name || ''}`}
@@ -1101,7 +1105,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                                                 style={styles.attachmentImage}
                                                 resizeMode="cover"
                                             />
-                                        </TouchableOpacity>
+                                        </BubbleImageButton>
                                     ) : (
                                         <View
                                             key={idx}
@@ -1131,7 +1135,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
 
                                 {isUser ? (
                                     <View>
-                                        {inlineUserTime ? <ChatBubbleText text={item.content} time={time} selectable={selectingHere}
+                                        {inlineUserTime ? <ChatBubbleText text={item.content} time={time} selectable={false}
                                             textStyle={[styles.userText, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]} /> : <Text
                                             style={[
                                                 styles.userText,
@@ -1140,7 +1144,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                                                     lineHeight: metrics.chatLineHeight,
                                                 },
                                             ]}
-                                            selectable={selectingHere}
+                                            selectable={false}
                                             selectionColor={chatSelectionColor}
                                         >
                                             {item.content}
@@ -1170,8 +1174,8 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                                         {!isUser && item.completedAt ? formatChatTime(item.completedAt, chatI18n.language) : time}
                                     </Text>
                                 </View>}
-                            </View>}
-                        </Pressable>
+                            </ChatBubbleSurface>}
+                        </View>
                     ) : null;
                     const dateSeparator = showDate ? (
                         <View style={styles.dateSeparator} testID={`chat-date-${item.id}`}>
@@ -1218,12 +1222,12 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                 }}
             />
             </ChatSendSlideContext.Provider>
-            <Animated.View onLayout={event => { viewportFrame.current.height = event.nativeEvent.layout.height; }}
+            <Animated.View
                 pointerEvents={menu || selecting ? 'box-none' : 'none'}
                 style={[StyleSheet.absoluteFill, selectionViewportStyle]}>
-                {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.id)}
+                {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.body.id)}
                     close={closeSelection} choose={chooseMessageAction} />}
-                {selecting && <ChatSelectionHint atTop={hintAtTop} close={closeSelection} />}
+                {selecting && <ChatBubbleSelection anchor={selecting} metrics={metrics} copy={text => copyText(text, selecting)} close={closeSelection} />}
             </Animated.View>
             </View>
 

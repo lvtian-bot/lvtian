@@ -6,7 +6,8 @@ import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
 import { ChatBubbleText } from '../src/components/ChatBubbleText';
 import { ChatMessageCell } from '../src/components/ChatMessageCell';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
-import { ChatMessageMenu, ChatSelectionHint } from '../src/components/ChatMessageMenu';
+import { ChatBubbleSelection } from '../src/components/ChatBubbleSelection';
+import { ChatMessageMenu } from '../src/components/ChatMessageMenu';
 import { TypingIndicator } from '../src/components/TypingIndicator';
 import * as Clipboard from 'expo-clipboard';
 import { ChatScreen } from '../src/screens/ChatScreen';
@@ -112,7 +113,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await press();
         await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('select'));
         await ReactTestRenderer.act(async () => row.update(renderRow()));
-        expect(row.root.findAllByType(Text).some(node => node.props.selectable && node.props.children === older.content)).toBe(true);
+        expect(root.findByType(ChatBubbleSelection).props.anchor.body.text).toBe(older.content);
         await ReactTestRenderer.act(async () => row.unmount());
     });
 
@@ -210,11 +211,11 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await open();
         await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('select'));
         await ReactTestRenderer.act(async () => row.update(renderRow()));
-        expect(row.root.findAllByType(Text).filter(node => node.props.selectable && node.props.children === content)).toHaveLength(1);
+        expect(root.findByType(ChatBubbleSelection).props.anchor.body).toMatchObject({ text: content, markdown: false, user: true });
         await ReactTestRenderer.act(async () => row.unmount());
     });
 
-    it('选择保留原 Markdown 节点、链接样式与时间，并将选词手势交给系统', async () => {
+    it('选择文本打开一个包含整个富文本正文的选区，保留原消息节点和时钟', async () => {
         const content = ['# 标题', '一段**加粗文字**', '- 列表项', '```js\nvalue\n```', '[链接](https://example.com)'].join('\n\n');
         const item = { id: 'rich-select', seq: 1, role: 'assistant', status: 'done', content, timestamp: 1 } as const;
         const copy = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true);
@@ -243,19 +244,46 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.update(renderRow()));
 
         expect(root.findAllByType(ChatMessageMenu)).toHaveLength(0);
-        expect(row.root.findAll(node => typeof node.props.onPointerDown === 'function')[0].props.disabled).toBe(true);
-        for (const leaf of leaves) {
-            expect(textNodes()).toContain(leaf);
-            expect(leaf.props.selectable).toBe(true);
-        }
-        expect(link.props.onLongPress).toBeUndefined();
-        expect(link.props.onPress).toBeUndefined();
+        for (const leaf of leaves) expect(textNodes()).toContain(leaf);
         expect(row.root.findByProps({ testID: 'markdown-bubble-time' })).toBe(clock);
         expect(clock.props.selectable).toBe(false);
-        const hint = root.findByType(ChatSelectionHint);
-        expect(hint.findAllByType(Text).map(node => node.props.children)).toContain(i18n.t('chat.selectionHint'));
-        await ReactTestRenderer.act(async () => hint.props.close());
-        expect(root.findAllByType(ChatSelectionHint)).toHaveLength(0);
+        const selection = root.findByType(ChatBubbleSelection);
+        expect(selection.props.anchor.body).toMatchObject({ text: content, markdown: true, key: 'text-0' });
+        await ReactTestRenderer.act(async () => selection.props.close());
+        expect(root.findAllByType(ChatBubbleSelection)).toHaveLength(0);
+        await ReactTestRenderer.act(async () => row.unmount());
+    });
+
+    it('工具调用前后的气泡独立选择，整条复制仍包含完整回复', async () => {
+        const first = '我先检查。', second = '检查完毕，文件是 `demo.ts`。';
+        const item = { id: 'split', seq: 1, role: 'assistant' as const, status: 'done' as const, timestamp: 1,
+            content: first + second, toolCalls: [{ id: 'tool', name: 'read', status: 'done' as const }],
+            toolCallPositions: [{ toolCallId: 'tool', textOffset: first.length }] };
+        const copy = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true);
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ messages: [item] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        let row!: ReactTestRenderer.ReactTestRenderer;
+        await ReactTestRenderer.act(async () => {
+            row = ReactTestRenderer.create(root.findByType(FlatList).props.renderItem({ item, index: 0 }));
+        });
+        const open = (offset: number) => ReactTestRenderer.act(async () => {
+            const bubble = row.root.findByProps({ testID: `assistant-prose-split-text-${offset}` });
+            bubble.findAll(node => typeof node.props.onLongPress === 'function')[0]
+                .props.onLongPress({ nativeEvent: { pageX: 50, pageY: 75 } });
+        });
+        for (const [offset, expected] of [[0, first], [first.length, second]] as const) {
+            await open(offset);
+            await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('select'));
+            const selection = root.findByType(ChatBubbleSelection);
+            expect(selection.props.anchor.body.text).toBe(expected);
+            await ReactTestRenderer.act(async () => selection.props.close());
+        }
+        await open(first.length);
+        await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('copy'));
+        expect(copy).toHaveBeenCalledWith(first + second);
         await ReactTestRenderer.act(async () => row.unmount());
     });
 
