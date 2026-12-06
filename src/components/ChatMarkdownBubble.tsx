@@ -1,9 +1,10 @@
-import React, { createContext, useContext, useMemo, type ComponentProps, type ReactNode } from 'react';
-import { Platform, Pressable, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
+import React, { createContext, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native';
 import Markdown, { openUrl, type ASTNode } from 'react-native-markdown-display';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
 import { createChatMarkdown } from '../utils/chatMarkdown';
 import { chatSelectionColor } from '../utils/chatSelection';
+import { chatTableMinColumnWidth } from '../utils/chatTableLayout';
 import { theme } from '../utils/theme';
 import { ChatBubbleSurface, useBubblePress, type BubbleActions } from './ChatBubbleSurface';
 import { ChatBubbleText } from './ChatBubbleText';
@@ -23,7 +24,7 @@ interface ChatMarkdownBubbleProps {
 
 type RuleStyles = Record<string, TextStyle & ViewStyle>;
 
-// Match preview's safe common syntax, without HTML, plugins or a second scroll host.
+// Keep the safe common syntax. Only tables wider than the bubble can scroll sideways.
 // Keep the parser stable across streaming updates; code contents remain untouched.
 const chatMarkdown = createChatMarkdown();
 
@@ -46,6 +47,28 @@ function MarkdownBlockLink(props: ComponentProps<typeof Pressable>) {
 
 function TerminalMarkdownText(props: ComponentProps<typeof ChatBubbleText>) {
     return <ChatBubbleText {...props} selectable={useContext(MarkdownSelection)} />;
+}
+
+function MarkdownTable({ columns, fontSize, style, children }: {
+    columns: number; fontSize: number; style: ViewStyle; children: ReactNode;
+}) {
+    const { fontScale } = useWindowDimensions();
+    const [viewportWidth, setViewportWidth] = useState(0);
+    const minWidth = columns * chatTableMinColumnWidth(fontSize, fontScale) + 2;
+    const canScroll = viewportWidth > 0 && minWidth > viewportWidth;
+    return (
+        <ScrollView
+            testID="chat-markdown-table-scroll"
+            horizontal nestedScrollEnabled directionalLockEnabled
+            style={layoutStyles.tableViewport}
+            onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}
+            scrollEnabled={canScroll}
+            showsHorizontalScrollIndicator={canScroll}
+            keyboardShouldPersistTaps="handled"
+        >
+            <View style={[style, { width: Math.max(viewportWidth, minWidth) }]}>{children}</View>
+        </ScrollView>
+    );
 }
 
 /** Keep the library's inline Text tree (including bold/link inheritance) selectable. */
@@ -105,6 +128,12 @@ export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false,
 function createClockRules(text: string, time: string | undefined, metrics: FontSizeMetrics, streaming: boolean, hasMenu: boolean) {
     return {
         ...markdownRules,
+        table: (node: ASTNode, children: ReactNode[], _parents: ASTNode[], styles: RuleStyles) => {
+            const columns = node.children.find(section => section.type === 'thead')?.children[0]?.children.length || 1;
+            // The parser regenerates keys on every streamed chunk; keep the scroll host for this block.
+            return <MarkdownTable key={`table-${node.index}`} columns={columns}
+                fontSize={metrics.chatBody} style={styles._VIEW_SAFE_table}>{children}</MarkdownTable>;
+        },
         ...(hasMenu ? {
             link: (node: ASTNode, children: ReactNode[], _parents: ASTNode[], styles: RuleStyles) => (
                 <MarkdownText key={node.key} style={styles.link}
@@ -116,7 +145,7 @@ function createClockRules(text: string, time: string | undefined, metrics: FontS
             ),
         } : {}),
         body: (node: ASTNode, children: ReactNode[], _parent: ASTNode[], styles: RuleStyles) => (
-            <View key={node.key} style={styles._VIEW_SAFE_body}>
+            <View style={styles._VIEW_SAFE_body}>
                 {children}
                 {time && !streaming && !terminalTextGroup(node) ? <Text testID="markdown-bubble-time"
                     style={layoutStyles.time} selectable={false} accessible={false}>{time}</Text> : null}
@@ -175,9 +204,7 @@ const getMarkdownStyles = (metrics: FontSizeMetrics) => StyleSheet.create({
         fontSize: metrics.chatCode, lineHeight: Math.ceil(metrics.chatCode * 1.5), fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
         color: theme.colors.text, marginVertical: 8, borderWidth: 1, borderColor: 'rgba(128, 128, 128, 0.2)',
     },
-    // Keep tables in normal flow with wrapping cells, rather than nesting a horizontal
-    // ScrollView inside chat. Preview's wide-table scrolling is intentionally not copied.
-    table: { borderWidth: 1, borderColor: theme.colors.border, borderRadius: 6, marginVertical: 8 },
+    table: { borderWidth: 1, borderColor: theme.colors.border, borderRadius: 6, overflow: 'hidden' },
     thead: { backgroundColor: theme.colors.inputBg },
     th: { padding: 8, borderRightWidth: 1, borderColor: theme.colors.border, fontWeight: '700' },
     tr: { borderBottomWidth: 1, borderColor: theme.colors.border },
@@ -188,6 +215,7 @@ const getMarkdownStyles = (metrics: FontSizeMetrics) => StyleSheet.create({
 });
 
 const layoutStyles = StyleSheet.create({
+    tableViewport: { maxWidth: '100%', flexGrow: 0, flexShrink: 0, marginVertical: 8 },
     plain: {
         width: '100%',
         maxWidth: '100%',

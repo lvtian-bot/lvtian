@@ -7,19 +7,31 @@ import { chatSelectionDocument } from '../src/utils/chatSelectionDocument';
 import { FONT_SIZE_METRICS } from '../src/utils/fontSize';
 
 const source = '**巡检摘要 20:00**\n\n- **收件箱：**还有三份记录。\n- **后台：**' + '已经核对本次更新。'.repeat(14) + '尾。';
-const page = () => chatSelectionDocument({ id: 'm', rowKey: 'r', key: 'b', user: false, markdown: true, text: source },
+const page = (text = source) => chatSelectionDocument({ id: 'm', rowKey: 'r', key: 'b', user: false, markdown: true, text },
     FONT_SIZE_METRICS.standard, 1, '复制', '关闭', { viewport: { left: 0, top: 56, width: 390, height: 600 },
         bubble: { left: 16, top: 164, width: 320, height: 370 }, x: 82, y: 208 });
 
 // jsdom cannot measure a wrapped line. Linux CI has Chrome; other hosts can set CHROME_BIN.
 const chrome = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium'].find(path => path && existsSync(path));
 
-(chrome ? it : it.skip)('手柄跟随列表末字和折行后的选区，复制内容与选区一致', () => {
+const browserTest = chrome ? it : it.skip;
+function verifyInBrowser(markup: string, check: string) {
     const directory = mkdtempSync(join(tmpdir(), 'chat-selection-'));
     try {
         const html = join(directory, 'geometry.html');
-        // Use the shipped document, including its own selectionchange and copy handlers.
-        const check = `<script>
+        writeFileSync(html, markup.replace('</body>', check + '</body>'));
+        const dom = execFileSync(chrome!, ['--headless', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
+            '--no-first-run', '--user-data-dir=' + join(directory, 'profile'), '--window-size=390,760', '--dump-dom',
+            pathToFileURL(html).href], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+        expect(dom.match(/<output>([^<]*)<\/output>/)?.[1]).toBe('pass');
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+}
+
+browserTest('手柄跟随列表末字和折行后的选区，复制内容与选区一致', () => {
+    // Use the shipped document, including its own selectionchange and copy handlers.
+    const check = `<script>
         function verify() {
             const result = document.createElement('output');
             document.body.append(result);
@@ -75,12 +87,36 @@ const chrome = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chro
         }
         window.addEventListener('load', verify);
         </script>`;
-        writeFileSync(html, page().replace('</body>', check + '</body>'));
-        const dom = execFileSync(chrome!, ['--headless', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
-            '--no-first-run', '--user-data-dir=' + join(directory, 'profile'), '--window-size=390,760', '--dump-dom',
-            pathToFileURL(html).href], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
-        expect(dom.match(/<output>([^<]*)<\/output>/)?.[1]).toBe('pass');
-    } finally {
-        rmSync(directory, { recursive: true, force: true });
-    }
+    verifyInBrowser(page(), check);
+}, 25000);
+
+browserTest('宽表仅在表格内横向滚动，末端手柄和复制不丢失屏外列', () => {
+    const table = '| 地区 | 项目 | 预算 | 状态 |\n| --- | --- | --- | --- |\n| 华南 | 建设 | 一百 | 已通过 |';
+    verifyInBrowser(page(table), `<script>
+    window.addEventListener('load', () => {
+        const result = document.body.appendChild(document.createElement('output'));
+        try {
+            const viewport = document.querySelector('main');
+            const clip = document.querySelector('.table-scroll');
+            const right = clip.getBoundingClientRect().right;
+            const last = clip.querySelector('tbody td:last-child');
+            const handle = document.getElementById('end');
+            if (clip.scrollWidth <= clip.clientWidth || viewport.scrollWidth !== viewport.clientWidth ||
+                last.getBoundingClientRect().right < right + 10)
+                throw new Error('expected horizontal overflow confined to the table');
+            if (handle.getBoundingClientRect().left + 4 > right + 2)
+                throw new Error('end handle escaped the table viewport');
+            clip.scrollLeft = clip.scrollWidth;
+            clip.dispatchEvent(new Event('scroll'));
+            if (clip.scrollLeft === 0 || last.getBoundingClientRect().right > right + 2)
+                throw new Error('final column cannot be brought into view');
+            let copied;
+            window.ReactNativeWebView = { postMessage: data => { copied = JSON.parse(data).text; } };
+            document.getElementById('copy').click();
+            if (!copied?.includes('华南') || !copied.includes('已通过'))
+                throw new Error('selection lost the offscreen columns');
+            result.textContent = 'pass';
+        } catch (e) { result.textContent = e.message; }
+    });
+    </script>`);
 }, 25000);

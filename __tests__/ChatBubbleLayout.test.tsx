@@ -284,7 +284,7 @@ describe('bubble rendering', () => {
         const content = '明白，调整方案：\n\n- **英文模板原文全部保留**，只调整中文部分。\n- 保留 `AGENTS.md`、Skill 的约定。\n- 最后一个完整列表段落。';
         await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: message({ content }), index: 0 })));
         const richBubble = renderer!.root.findByType(ChatMarkdownBubble);
-        expect(StyleSheet.flatten(richBubble.parent!.props.style)).toMatchObject({ width: '92%', alignItems: 'flex-start' });
+        expect(StyleSheet.flatten(richBubble.parent!.props.style)).toMatchObject({ width: '93%', alignItems: 'flex-start' });
         expect(StyleSheet.flatten(richBubble.findAllByType(View)[0].props.style)).toMatchObject({ width: '100%', flexShrink: 0 });
         expect(renderer!.root.findByType(ChatBubbleText).props.fullWidth).toBe(true);
         expect(renderer!.root.findByProps({ testID: 'markdown-bubble-time' }).props.children).toBe('12:05');
