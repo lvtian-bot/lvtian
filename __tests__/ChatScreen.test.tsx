@@ -525,9 +525,22 @@ describe('ChatScreen 输入区与操作菜单', () => {
             initialValues: { height: 60, originY: -60 },
             animations: { originY: 0 },
         });
-        expect(cells()[1].findAllByType(View)[0].props.layout({ currentOriginY: 0, targetHeight: 160, targetOriginY: 60 })).toEqual({
+        expect(cells()[1].findAllByType(View)[0].props.layout({
+            currentHeight: 160,
+            currentOriginY: 0,
+            targetHeight: 160,
+            targetOriginY: 60,
+        })).toEqual({
             initialValues: { height: 160, originY: 0 },
             animations: { originY: 60 },
+        });
+        expect(cells()[2].findAllByType(View)[0].props.layout({
+            currentOriginY: 160,
+            targetHeight: 48,
+            targetOriginY: 220,
+        })).toEqual({
+            initialValues: { height: 48, originY: 160 },
+            animations: { originY: 220 },
         });
     });
 
