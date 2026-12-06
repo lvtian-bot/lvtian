@@ -451,31 +451,27 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     const [menu, setMenu] = useState<MessageMenuAnchor>();
     const [selecting, setSelecting] = useState<string>();
     const viewportRef = useRef<ComponentRef<typeof View>>(null);
-    const menuRequest = useRef(0);
-    const nextMenuRequest = useCallback(() => ++menuRequest.current, []);
+    const viewportFrame = useRef({ left: 0, top: 0, height: 0 });
     const [hintAtTop, setHintAtTop] = useState(false);
+    const rememberViewport = useCallback(() => {
+        viewportRef.current?.measure((_x, _y, _w, _h, left, top) => {
+            viewportFrame.current.left = left;
+            viewportFrame.current.top = top;
+        });
+    }, []);
     const closeSelection = useCallback(() => {
-        nextMenuRequest();
         setMenu(undefined);
         setSelecting(undefined);
-    }, [nextMenuRequest]);
+    }, []);
     const listenToChatNavigation = navigation.addListener;
-    useEffect(() => {
-        const unsubscribe = listenToChatNavigation?.('blur', closeSelection);
-        return () => { unsubscribe?.(); nextMenuRequest(); };
-    }, [listenToChatNavigation, closeSelection, nextMenuRequest]);
+    useEffect(() => listenToChatNavigation?.('blur', closeSelection), [listenToChatNavigation, closeSelection]);
     const openMessageMenu = useCallback((id: string, pageX: number, pageY: number, rowKey = id) => {
-        const request = nextMenuRequest();
+        const { left, top, height } = viewportFrame.current;
+        const y = pageY - top;
         setSelecting(undefined);
-        const viewport = viewportRef.current;
-        if (!viewport) { setMenu({ id, rowKey, x: pageX, y: pageY }); return; }
-        viewport.measure((_x, _y, _w, height, left, top) => {
-            if (request !== menuRequest.current) return;
-            const y = pageY - top;
-            setHintAtTop(y > height / 2);
-            setMenu({ id, rowKey, x: pageX - left, y });
-        });
-    }, [nextMenuRequest]);
+        setHintAtTop(y > height / 2);
+        setMenu({ id, rowKey, x: pageX - left, y });
+    }, []);
     const pendingById = useMemo(() => new Map(pendingSendQueue.map(item => [item.messageId, item])), [pendingSendQueue]);
     useEffect(() => {
         if (!menu && !selecting) return;
@@ -1001,7 +997,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
               倒序列表的 ListHeaderComponent 落在视觉最底部，正好承载“正在工作”指示：
               它随列表滚动、不进消息数据、不参与排序，直到整轮工作结束才消失。
             */}
-            <View style={styles.chatViewport}>
+            <View style={styles.chatViewport} ref={viewportRef} collapsable={false} onLayout={rememberViewport}>
             <ChatSendSlideContext.Provider value={sendSlideContext}>
             <FlatList
                 ref={flatListRef}
@@ -1222,7 +1218,8 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                 }}
             />
             </ChatSendSlideContext.Provider>
-            <Animated.View ref={viewportRef} collapsable={false} pointerEvents={menu || selecting ? 'box-none' : 'none'}
+            <Animated.View onLayout={event => { viewportFrame.current.height = event.nativeEvent.layout.height; }}
+                pointerEvents={menu || selecting ? 'box-none' : 'none'}
                 style={[StyleSheet.absoluteFill, selectionViewportStyle]}>
                 {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.id)}
                     close={closeSelection} choose={chooseMessageAction} />}
