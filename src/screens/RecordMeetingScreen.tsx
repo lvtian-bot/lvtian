@@ -74,9 +74,10 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
     const { top, bottom } = useSafeAreaInsets();
     const { height } = useWindowDimensions();
     const attempted = useRef(false);
+    const visitingList = useRef(false);
     const { phase, durationMillis, notice, notificationDenied, waveform, lastSaved } = useMeetingRecorder();
     const previousRecordingId = useRef(lastSaved?.id);
-    const savedRecording = lastSaved?.id !== previousRecordingId.current ? lastSaved : null;
+    const savedRecording = !visitingList.current && lastSaved?.id !== previousRecordingId.current ? lastSaved : null;
     const previousNotice = useRef(notice);
     const showNotice = attempted.current || phase !== 'idle' || notice !== previousNotice.current;
     const start = useCallback(() => {
@@ -98,11 +99,18 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
         } else if (replace) {
             navigation.replace('Recordings');
         } else {
+            visitingList.current = true;
             navigation.navigate('Recordings');
         }
     }, [navigation]);
 
     useFocusEffect(useCallback(() => {
+        if (visitingList.current) {
+            // A new recording started from the list belongs to its own screen.
+            visitingList.current = false;
+            previousRecordingId.current = useMeetingRecorder.getState().lastSaved?.id;
+            return;
+        }
         if (savedRecording && !interruptedWithAudio) openList(true);
     }, [savedRecording, interruptedWithAudio, openList]));
 

@@ -98,6 +98,7 @@ jest.mock('../src/hooks/useFlashNoteList', () => ({
 jest.mock('../src/screens/ChatScreen', () => ({ ChatScreen: () => null }));
 jest.mock('../src/screens/TodoScreen', () => ({ TodoScreen: () => null }));
 jest.mock('../src/screens/MomentsScreen', () => ({ MomentsScreen: () => null }));
+let mockKeepStackScreensMounted = false;
 jest.mock('@react-navigation/native-stack', () => {
     const ReactModule = require('react');
     const { Text: NativeText } = require('react-native');
@@ -107,7 +108,11 @@ jest.mock('@react-navigation/native-stack', () => {
         const descriptor = descriptors[state.routes[state.index].key];
         const { title, headerShown, headerRight } = descriptor.options as NativeStackNavigationOptions;
         const headerTitle = headerShown !== false && title ? ReactModule.createElement(NativeText, null, title) : null;
-        return ReactModule.createElement(NavigationContent, null, headerTitle, headerRight?.({ canGoBack: state.index > 0 }) ?? null, descriptor.render());
+        const screens = mockKeepStackScreensMounted
+            ? state.routes.map((route: { key: string }) =>
+                ReactModule.createElement(ReactModule.Fragment, { key: route.key }, descriptors[route.key].render()))
+            : descriptor.render();
+        return ReactModule.createElement(NavigationContent, null, headerTitle, headerRight?.({ canGoBack: state.index > 0 }) ?? null, screens);
     }
     return { createNativeStackNavigator: createNavigatorFactory(NativeStack) };
 });
@@ -237,6 +242,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         });
         jest.restoreAllMocks();
         jest.useRealTimers();
+        mockKeepStackScreensMounted = false;
     });
 
     it('录音按本地年月分组，同月录音和月份都按录制时间倒序排列', async () => {
@@ -271,9 +277,24 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('正在录音');
         await press('结束录音');
         expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
-        expect(navigation.getRootState().routes.map(route => route.name)).toEqual(['MainTabs', 'Recordings']);
+        expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs', 'Recordings']);
         expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
         expect(texts()).toContain(saved[0].title);
+    });
+
+    it('从待机页打开录音文件再开录，返回既有的待机页不会重新跳回列表', async () => {
+        mockKeepStackScreensMounted = true;
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await longPressMic();
+        const idleRoute = navigation.getCurrentRoute()?.key;
+        await press('录音列表');
+        const listRoute = navigation.getCurrentRoute()?.key;
+        await press('开始录音');
+        await press('结束录音');
+        expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
+        await act(async () => navigation.goBack());
+        expect(navigation.getCurrentRoute()).toMatchObject({ key: idleRoute, name: 'RecordMeeting', params: { autoStart: false } });
+        expect(texts()).toContain('准备录音');
     });
 
     it('录音操作只显示图标，取消后仍录音，确认后只删除本次临时文件', async () => {
