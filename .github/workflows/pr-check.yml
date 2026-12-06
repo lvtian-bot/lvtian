@@ -237,6 +237,10 @@ jobs:
       actions: read
     steps:
       - uses: actions/checkout@v7
+      - name: 为模拟器释放云端运行器磁盘
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /opt/hostedtoolcache/CodeQL
+          df -h .
       - uses: actions/setup-node@v7
         with:
           node-version: 24
