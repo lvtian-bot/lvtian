@@ -13,6 +13,8 @@ import { ConnectionSettingsScreen } from '../screens/ConnectionSettingsScreen';
 import { AgentConfigScreen } from '../screens/AgentConfigScreen';
 import { AppSettingsScreen } from '../screens/AppSettingsScreen';
 import { ConnectorsScreen } from '../screens/ConnectorsScreen';
+import { TaskDetailScreen } from '../screens/TaskDetailScreen';
+import { AutomaticTaskCatalogProvider } from '../components/AutomaticTaskCatalogProvider';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
 import { pageHeaderOptions } from './pageHeaderOptions';
@@ -23,11 +25,16 @@ export const AppNavigator = () => {
     const { t } = useTranslation();
 
     return (
-        <Stack.Navigator screenOptions={pageHeaderOptions}>
+        <Stack.Navigator screenOptions={pageHeaderOptions} layout={AutomaticTaskCatalogProvider}>
             <Stack.Screen name="MainTabs" component={TabNavigator} options={{ headerShown: false }} />
+            <Stack.Screen name="TaskDetail" component={TaskDetailScreen} options={{ headerShown: false }} />
             {Platform.OS === 'android' && (
-                <Stack.Group screenOptions={{ title: t('recordings.title') }}>
-                    <Stack.Screen name="Recordings" getComponent={() => require('../screens/RecordingsScreen').RecordingsScreen} />
+                <Stack.Group>
+                    <Stack.Screen
+                        name="Recordings"
+                        getComponent={() => require('../screens/RecordingsScreen').RecordingsScreen}
+                        options={{ title: t('recordings.filesTitle') }}
+                    />
                     <Stack.Screen
                         name="RecordMeeting"
                         getComponent={() => require('../screens/RecordMeetingScreen').RecordMeetingScreen}

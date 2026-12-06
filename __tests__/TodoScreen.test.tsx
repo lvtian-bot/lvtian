@@ -1,29 +1,38 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { ActivityIndicator, AppState, FlatList, Text, TouchableOpacity } from 'react-native';
-import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
+import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
+import { createNativeStackNavigator, type NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import { TodoScreen } from '../src/screens/TodoScreen';
+import { TaskDetailScreen } from '../src/screens/TaskDetailScreen';
+import { AutomaticTaskCatalogProvider } from '../src/components/AutomaticTaskCatalogProvider';
 import { automaticTaskService as service, AutomaticTaskError } from '../src/services/AutomaticTaskService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { automaticTaskCache, TASK_CACHE_TTL_MS } from '../src/services/AutomaticTaskCache';
 import type { AutomaticTask, AutomaticTaskResult, AutomaticTaskResponse } from '../src/types/automaticTasks';
+import type { RootStackParamList } from '../src/types/navigation';
 
-const mockNavigation = { setOptions: jest.fn<void, [NativeStackNavigationOptions]>() };
-const headerLeft = () => mockNavigation.setOptions.mock.calls.findLast(([options]) => 'headerLeft' in options)?.[0].headerLeft;
-const mockFocus = { current: undefined as (() => (() => void)) | undefined, cleanup: undefined as (() => void) | undefined };
+type TestStackParamList = Pick<RootStackParamList, 'TaskDetail'> & { TodoHome: undefined; Outside: undefined };
+let mockHomeOptions: NativeStackNavigationOptions | undefined;
+const headerLeft = () => mockHomeOptions?.headerLeft;
+const navigation = createNavigationContainerRef<TestStackParamList>();
+const Stack = createNativeStackNavigator<TestStackParamList>();
+const Outside = () => null;
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 const mockNetwork = { listener: (_state: { isConnected: boolean }) => {}, remove: jest.fn() };
-jest.mock('@react-navigation/native', () => ({
-    useNavigation: () => mockNavigation,
-    useFocusEffect: (callback: () => (() => void)) => {
-        mockFocus.current = callback;
-        require('react').useEffect(() => {
-            mockFocus.cleanup = callback();
-            return () => { mockFocus.cleanup?.(); };
-        }, [callback]);
-    },
-}));
+jest.mock('@react-navigation/native-stack', () => {
+    const ReactModule = require('react');
+    const { createNavigatorFactory, useNavigationBuilder, StackRouter } = jest.requireActual('@react-navigation/native');
+    function NativeStack(props: object) {
+        const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
+        mockHomeOptions = descriptors[state.routes[0].key].options;
+        return ReactModule.createElement(NavigationContent, null, state.routes.map((route: { key: string }) =>
+            ReactModule.createElement(ReactModule.Fragment, { key: route.key }, descriptors[route.key].render()),
+        ));
+    }
+    return { createNativeStackNavigator: createNavigatorFactory(NativeStack) };
+});
 jest.mock('expo-network', () => ({ addNetworkStateListener: (listener: typeof mockNetwork.listener) => {
     mockNetwork.listener = listener; return { remove: mockNetwork.remove };
 } }));
@@ -59,10 +68,22 @@ describe('TodoScreen 服务器只读自动任务', () => {
     };
     const homeRefreshControl = () => renderer.root.findAllByType(FlatList)[0].props.refreshControl;
     const pullHome = async () => { await act(async () => { homeRefreshControl().props.onRefresh(); }); };
-    const mount = async () => { await act(async () => { renderer = Renderer.create(<TodoScreen />); }); };
+    const leave = async () => { await act(async () => { navigation.navigate('Outside'); }); };
+    const back = async () => { await act(async () => { navigation.goBack(); }); };
+    const mount = async () => {
+        await act(async () => {
+            renderer = Renderer.create(<NavigationContainer ref={navigation}>
+                <Stack.Navigator layout={AutomaticTaskCatalogProvider}>
+                    <Stack.Screen name="TodoHome" component={TodoScreen} />
+                    <Stack.Screen name="TaskDetail" component={TaskDetailScreen} />
+                    <Stack.Screen name="Outside" component={Outside} />
+                </Stack.Navigator>
+            </NavigationContainer>);
+        });
+    };
     beforeEach(async () => {
         await AsyncStorage.clear();
-        mockFocus.current = undefined; mockFocus.cleanup = undefined;
+        mockHomeOptions = undefined;
         jest.clearAllMocks();
         Object.defineProperty(service, 'generation', { configurable: true, value: 0 });
         useAssistantStore.setState({ serverUrl: 'http://server-a', serverToken: 'a', credentialsStatus: 'ready', credentialsError: null,
@@ -76,7 +97,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
     it('标题与标签统一为任务，只显示开启任务且不提供管理操作', async () => {
         catalog.mockResolvedValue({ tasks: [task, { ...task, id: 'b', title: '已结束排程', status: 'inactive' }], generation: 0 });
         await mount();
-        expect(mockNavigation.setOptions).toHaveBeenCalledWith({ title: '任务' });
+        expect(mockHomeOptions?.title).toBe('任务');
         expect(texts()).toContain('服务器任务');
         expect(texts()).toContain('每天 09:00 · 中国标准时间');
         expect(texts()).toContain('下次执行：2026年11月1日 09:00');
@@ -147,7 +168,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
         expect(texts()).toContain('读取访问令牌失败，请重试；已保存的令牌未被清除。');
         expect(texts().some(text => text.includes('无法读取服务器任务'))).toBe(false);
-        await act(async () => { mockFocus.cleanup!(); mockFocus.cleanup = mockFocus.current!(); });
+        await leave(); await back();
         expect(load).not.toHaveBeenCalled();
         await manualRetry();
         expect(load).toHaveBeenCalledTimes(1);
@@ -262,13 +283,15 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(texts()).not.toContain('暂无开启的任务');
     });
 
-    it('关闭结果弹层取消读取，迟到结果不能重新显示', async () => {
+    it('进入二级详情后返回任务列表，取消在途结果读取', async () => {
         const pending = deferred<AutomaticTaskResponse<{ result: AutomaticTaskResult }>>();
         result.mockReturnValueOnce(pending.promise);
         history.mockResolvedValueOnce({ history: { id: task.id, records: [delivery], retention: { days: 30, records: 100 }, earlierRecordsUnavailable: false, earlierRecordsPruned: false }, generation: 0 });
         await mount(); await press(task.title);
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'TaskDetail', params: { taskId: task.id } });
         const signal = result.mock.calls[0][1]!.signal!;
-        await press('返回');
+        await back();
+        expect(navigation.getCurrentRoute()?.name).toBe('TodoHome');
         expect(signal.aborted).toBe(true);
         await act(async () => { pending.resolve({ result: { taskId: task.id, status: 'ended', endReason: 'completed', assistantText: ['过期内容'], truncated: false }, generation: 0 }); });
         expect(texts()).not.toContain('过期内容');
@@ -305,14 +328,14 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(texts().filter(text => text === '已完成')).toHaveLength(2);
     });
 
-    it('父列表刷新同一投递的新任务对象，详情重读历史和最终结果', async () => {
+    it('详情打开时连接恢复刷新同一投递的新任务对象，并重读历史和最终结果', async () => {
         const page = { id: task.id, records: [delivery], retention: { days: 30, records: 100 }, earlierRecordsUnavailable: false, earlierRecordsPruned: false };
         history.mockResolvedValue({ history: page, generation: 0 });
         await mount(); await press(task.title);
         expect(texts()).toContain('尚未确认执行结果');
         catalog.mockResolvedValueOnce({ tasks: [{ ...task }], generation: 0 });
         result.mockResolvedValue({ result: { taskId: task.id, status: 'ended', endReason: 'completed', assistantText: ['刷新完成结果'], truncated: false, delivery }, generation: 0 });
-        await pullHome();
+        await act(async () => { useAssistantStore.setState({ connectionState: 'disconnected' }); useAssistantStore.setState({ connectionState: 'connected' }); });
         expect(history).toHaveBeenCalledTimes(2);
         expect(texts()).toContain('刷新完成结果');
         expect(texts()).toContain('已完成');
@@ -512,15 +535,14 @@ describe('TodoScreen 服务器只读自动任务', () => {
         catalog.mockResolvedValue({ tasks: empty ? [] : [task], generation: 0 });
         await mount();
         const content = empty ? '暂无开启的任务' : task.title;
-        await act(async () => { mockFocus.cleanup!(); });
-        await act(async () => { mockFocus.cleanup = mockFocus.current!(); });
+        await leave(); await back();
         expect(catalog).toHaveBeenCalledTimes(1);
         expect(texts()).toContain(content);
         expect(headerLeft()).toBeUndefined();
         now += TASK_CACHE_TTL_MS + 1;
         const pending = deferred<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>>();
         catalog.mockReturnValueOnce(pending.promise);
-        await act(async () => { mockFocus.cleanup!(); mockFocus.cleanup = mockFocus.current!(); });
+        await leave(); await back();
         expect(catalog).toHaveBeenCalledTimes(2);
         expect(texts()).toContain(content);
         expect(homeRefreshControl().props.refreshing).toBe(false);
@@ -545,18 +567,18 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(texts()).toContain('新列表');
         expect(texts().some(text => text.includes('已有内容可能不是最新状态'))).toBe(true);
         // A previous denial must not be hidden by TTL on the next focus.
-        await act(async () => { mockFocus.cleanup!(); mockFocus.cleanup = mockFocus.current!(); });
+        await leave(); await back();
         expect(catalog).toHaveBeenCalledTimes(3);
     });
 
     it('失焦时切换URL或token不回显旧列表，旧缓存读取迟到也不覆盖新身份', async () => {
         await mount();
-        await act(async () => { mockFocus.cleanup!(); });
+        await leave();
         await act(async () => { useAssistantStore.setState({ serverToken: 'new-token' }); });
         expect(texts()).not.toContain(task.title);
         const cached = deferred<import('../src/services/AutomaticTaskCache').TaskCatalogSnapshot | undefined>();
         jest.spyOn(automaticTaskCache, 'read').mockReturnValueOnce(cached.promise);
-        await act(async () => { mockFocus.cleanup = mockFocus.current!(); });
+        await back();
         Object.defineProperty(service, 'generation', { configurable: true, value: 1 });
         catalog.mockResolvedValueOnce({ tasks: [{ ...task, title: '新身份任务' }], generation: 1 });
         await act(async () => { useAssistantStore.setState({ serverUrl: 'http://server-b', serverToken: 'b' }); });

@@ -1600,7 +1600,7 @@ const styles = StyleSheet.create({
         backgroundColor: theme.colors.background,
     },
     keyboardSticky: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: theme.colors.background,
         zIndex: 20,
     },
     upgradingBanner: {
@@ -1836,9 +1836,6 @@ const styles = StyleSheet.create({
     inputArea: {
         paddingHorizontal: 14,
         paddingVertical: 8,
-        backgroundColor: theme.colors.surface,
-        borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: theme.colors.border,
         position: 'relative',
         zIndex: 25,
     },
@@ -1967,7 +1964,7 @@ const styles = StyleSheet.create({
         padding: 8,
     },
     inputCapsule: {
-        backgroundColor: theme.colors.background,
+        backgroundColor: theme.colors.surface,
         borderRadius: 22,
         paddingHorizontal: 8,
         paddingTop: 6,
