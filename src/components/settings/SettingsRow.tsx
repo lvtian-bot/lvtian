@@ -24,6 +24,7 @@ interface SettingsRowProps {
     last?: boolean;
     /** 右侧当前值处的小型加载指示（如远端切换进行中） */
     busy?: boolean;
+    showChevron?: boolean;
     reserveChevron?: boolean;
     toggle?: { value: boolean; onChange: (value: boolean) => void };
 }
@@ -36,6 +37,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
     onPress,
     last,
     busy,
+    showChevron,
     reserveChevron,
     toggle,
 }) => {
@@ -64,11 +66,11 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
                     onValueChange={toggle.onChange}
                 />
             )}
-            {onPress ? (
+            {(onPress || showChevron) ? (
                 <MaterialCommunityIcons
                     name="chevron-right"
                     size={16}
-                    color={theme.colors.chevron}
+                    color={onPress ? theme.colors.chevron : theme.colors.border}
                     style={styles.rowChevron}
                 />
             ) : reserveChevron ? <View style={styles.chevronPlaceholder} /> : null}

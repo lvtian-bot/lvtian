@@ -143,28 +143,32 @@ test('连接器离线保留已知状态，重新联网核对后才恢复连接�
             serverUrl: url, serverToken: token, credentialsStatus: 'ready', connectionState: 'disconnected',
         });
         await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(<Probe />); });
-        const gmail = () => renderer!.root.findAllByType(SettingsRow)[0].props;
-        expect(gmail().value).toBe(i18n.t('connectors.workspace.authorized'));
-        expect(gmail().onPress).toBeUndefined();
+        const gmail = () => renderer!.root.findAllByType(SettingsRow)[0];
+        const chevrons = () => gmail().findAllByType(Text).filter(node => node.props.name === 'chevron-right');
+        expect(gmail().props.value).toBe(i18n.t('connectors.workspace.authorized'));
+        expect(gmail().props.onPress).toBeUndefined();
+        expect(chevrons()).toHaveLength(1);
         expect(getStatus).not.toHaveBeenCalled();
 
         await ReactTestRenderer.act(async () => { useAssistantStore.setState({ connectionState: 'connected' }); });
         expect(getStatus).toHaveBeenCalledTimes(1);
-        expect(gmail().value).toBe(i18n.t('connectors.workspace.authorized'));
-        expect(gmail().onPress).toBeUndefined();
+        expect(gmail().props.value).toBe(i18n.t('connectors.workspace.authorized'));
+        expect(gmail().props.onPress).toBeUndefined();
+        expect(chevrons()).toHaveLength(1);
 
         const account = 'workspace@example.com';
         await ReactTestRenderer.act(async () => { complete({ status: 'connected', account, services }); });
-        expect(gmail().value).toBe(i18n.t('connectors.workspace.authorized'));
-        expect(gmail().onPress).toEqual(expect.any(Function));
+        expect(gmail().props.value).toBe(i18n.t('connectors.workspace.authorized'));
+        expect(gmail().props.onPress).toEqual(expect.any(Function));
+        expect(chevrons()).toHaveLength(1);
         const stored = await AsyncStorage.getItem('lvtian-google-connector-display-v1');
         expect(stored).not.toContain(account);
 
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ connectionState: 'disconnected', serverToken: 'other-fixture' });
         });
-        expect(gmail().value).toBe(i18n.t('connectors.connect'));
-        expect(gmail().onPress).toBeUndefined();
+        expect(gmail().props.value).toBe(i18n.t('connectors.connect'));
+        expect(gmail().props.onPress).toBeUndefined();
     } finally {
         await ReactTestRenderer.act(async () => { renderer?.unmount(); });
         useAssistantStore.setState(initial);

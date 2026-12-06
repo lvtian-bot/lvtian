@@ -73,6 +73,7 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
                             title={t(`connectors.workspace.products.${product}`)}
                             value={value}
                             busy={productBusy}
+                            showChevron
                             onPress={canInteract ? () => handlePress(product) : undefined}
                             last={index === GOOGLE_WORKSPACE_PRODUCTS.length - 1}
                         />
