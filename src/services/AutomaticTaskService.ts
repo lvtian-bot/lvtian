@@ -1,6 +1,6 @@
-import { fetch as expoFetch } from 'expo/fetch';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { ConnectionConfigError } from './connectionConfig';
+import { AssistantHttpError, requestAssistantHttp, type AssistantHttpFetch } from './assistantHttpClient';
 import { startHttpReadDiagnostic, type HttpReadOutcome } from './operationDiagnostics';
 import type {
     AutomaticTask, AutomaticTaskConnection, AutomaticTaskDelivery, AutomaticTaskErrorCode,
@@ -63,10 +63,7 @@ export class AutomaticTaskError extends Error {
         this.name = 'AutomaticTaskError';
     }
 }
-export type AutomaticTaskFetch = (url: string, init: {
-    method: 'GET'; redirect: 'error'; signal: AbortSignal;
-    headers: Record<string, string>;
-}) => Promise<{ ok: boolean; status: number; redirected: boolean; json: () => Promise<unknown> }>;
+export type AutomaticTaskFetch = AssistantHttpFetch;
 export interface AutomaticTaskServiceOptions {
     connection?: () => Promise<AutomaticTaskConnection>;
     /** Must honor redirect:error before following any redirect. */
@@ -125,7 +122,7 @@ const remoteCodes: readonly AutomaticTaskErrorCode[] = ['invalid_input', 'not_fo
 
 /** Only HTTP data access. No scheduling, caches, offline queues, retries or native-host connection. */
 export class AutomaticTaskService {
-    private readonly fetcher: AutomaticTaskFetch;
+    private readonly fetcher?: AutomaticTaskFetch;
     private readonly connection: () => Promise<AutomaticTaskConnection>;
     private readonly timeoutMs: number;
     private identity?: AutomaticTaskConnection;
@@ -136,9 +133,7 @@ export class AutomaticTaskService {
     private readonly controllers = new Set<AbortController>();
 
     constructor(options: AutomaticTaskServiceOptions = {}) {
-        // RN's legacy global fetch may ignore redirect:error. Expo's native fetch
-        // disables redirects in its native HTTP client before sending another request.
-        this.fetcher = options.fetch ?? expoFetch;
+        this.fetcher = options.fetch;
         this.timeoutMs = options.timeoutMs ?? 15000;
         if (options.connection) {
             this.connection = options.connection;
@@ -187,69 +182,52 @@ export class AutomaticTaskService {
         this.identity = { ...connection };
         return this.currentGeneration;
     }
-    private endpoint(connection: AutomaticTaskConnection): string {
-        let url: URL;
-        try {
-            url = new URL(connection.serverUrl.trim().replace(/^ws:/i, 'http:').replace(/^wss:/i, 'https:'));
-        } catch { throw new AutomaticTaskError('invalid_endpoint'); }
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.search || url.hash) {
-            throw new AutomaticTaskError('invalid_endpoint');
-        }
-        if (!text(connection.token) || /[\r\n\0]/.test(connection.token)) throw new AutomaticTaskError('invalid_token');
-        return url.toString().replace(/\/+$/, '');
-    }
     private async request<T>(kind: 'task_catalog' | 'task_history' | 'task_result', path: string, parse: (body: unknown) => T,
         options: AutomaticTaskRequestOptions): Promise<AutomaticTaskResponse<T>> {
         const timeoutMs = options.timeoutMs ?? this.timeoutMs;
         if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000) throw new AutomaticTaskError('invalid_input');
         if (this.disposed) throw new AutomaticTaskError('disposed');
         if (options.signal?.aborted) throw new AutomaticTaskError('aborted');
-        const diagnostic = startHttpReadDiagnostic(kind);
+
+        const diagnostic = startHttpReadDiagnostic(kind, true);
         const controller = new AbortController();
-        this.controllers.add(controller);
-        let timedOut = false;
         const onAbort = () => controller.abort();
+        this.controllers.add(controller);
         options.signal?.addEventListener('abort', onAbort);
-        let rejectAbort: (error: AutomaticTaskError) => void = () => undefined;
-        const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
-        const abortError = () => rejectAbort(new AutomaticTaskError(this.disposed ? 'disposed' : timedOut ? 'timeout' : 'aborted'));
-        controller.signal.addEventListener('abort', abortError);
-        const timer = setTimeout(() => { timedOut = true; controller.abort(); }, timeoutMs);
+
+        let generation: number;
         try {
-            const result = await Promise.race([aborted, (async () => {
+            return await requestAssistantHttp(async signal => {
                 const connection = await this.connection();
-                if (controller.signal.aborted) throw new AutomaticTaskError('aborted');
-                const generation = this.observe(connection);
-                const baseUrl = this.endpoint(connection);
-                diagnostic.mark('response_headers');
-                const response = await this.fetcher(`${baseUrl}${path}`, {
-                    method: 'GET', redirect: 'error', signal: controller.signal,
-                    headers: { Authorization: `Bearer ${connection.token.trim()}` },
-                });
-                diagnostic.mark('response_headers', response.status);
-                // Defense in depth for injected/nonconforming transports. redirect:error prevents
-                // following redirects BEFORE credentials could leave the configured endpoint.
-                if (response.redirected || (response.status >= 300 && response.status < 400)) throw new AutomaticTaskError('redirect_blocked');
-                let data: unknown;
-                diagnostic.mark('response_body');
-                try { data = await response.json(); }
-                catch { throw new AutomaticTaskError('invalid_response', response.status); }
-                diagnostic.mark('verify_connection');
-                const current = await this.connection();
-                this.observe(current);
-                if (generation !== this.currentGeneration || this.disposed) throw new AutomaticTaskError('connection_changed');
-                diagnostic.mark('validate_response');
-                if (!response.ok) {
-                    const code = response.status === 401 ? 'unauthorized' : response.status === 403 ? 'forbidden'
-                        : object(data) ? remoteCodes.find(candidate => candidate === data.code) ?? 'http_error' : 'http_error';
-                    throw new AutomaticTaskError(code, response.status);
-                }
-                if (response.status !== 200) throw new AutomaticTaskError('invalid_response', response.status);
-                return { ...parse(data), generation };
-            })()]);
-            diagnostic.succeed();
-            return result;
+                if (signal.aborted) throw new AutomaticTaskError('aborted');
+                generation = this.observe(connection);
+                return { serverUrl: connection.serverUrl, serverToken: connection.token };
+            }, {
+                path, timeoutMs, signal: controller.signal, diagnostic, transport: this.fetcher,
+                allowHttp: true, allowEncodedSeparators: true,
+                read: async ({ status, ok }, readJson, signal) => {
+                    if (status === 304) throw new AssistantHttpError('redirect_blocked', status);
+                    const data = await readJson();
+                    diagnostic.mark('verify_connection');
+                    const current = await this.connection();
+                    if (signal.aborted) throw new AutomaticTaskError('aborted');
+                    this.observe(current);
+                    if (generation !== this.currentGeneration || this.disposed) throw new AutomaticTaskError('connection_changed');
+                    diagnostic.mark('validate_response');
+                    if (!ok) {
+                        const code = status === 401 ? 'unauthorized' : status === 403 ? 'forbidden'
+                            : object(data) ? remoteCodes.find(candidate => candidate === data.code) ?? 'http_error' : 'http_error';
+                        throw new AutomaticTaskError(code, status);
+                    }
+                    if (status !== 200) throw new AutomaticTaskError('invalid_response', status);
+                    return { ...parse(data), generation };
+                },
+            });
         } catch (error: unknown) {
+            if (error instanceof AssistantHttpError) {
+                const code = error.code === 'cancelled' ? this.disposed ? 'disposed' : 'aborted' : error.code;
+                throw new AutomaticTaskError(code, error.status);
+            }
             const taskError = error instanceof AutomaticTaskError
                 ? error
                 : error instanceof ConnectionConfigError
@@ -259,9 +237,7 @@ export class AutomaticTaskService {
             if (outcome) diagnostic.fail(outcome, error);
             throw taskError;
         } finally {
-            clearTimeout(timer);
             options.signal?.removeEventListener('abort', onAbort);
-            controller.signal.removeEventListener('abort', abortError);
             this.controllers.delete(controller);
         }
     }

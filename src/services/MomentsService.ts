@@ -1,6 +1,5 @@
-import { fetch } from 'expo/fetch';
-import { AssistantClient } from './AssistantClient';
-import { startHttpReadDiagnostic, type HttpReadOutcome } from './operationDiagnostics';
+import { requestAssistantJson, type AssistantHttpConnection } from './assistantHttpClient';
+import { startHttpReadDiagnostic } from './operationDiagnostics';
 
 export interface Moment {
     id: string;
@@ -17,10 +16,7 @@ export interface MomentsPage {
     canEditSummary: boolean;
 }
 
-export interface MomentsConnection {
-    serverUrl: string;
-    serverToken: string;
-}
+export type MomentsConnection = AssistantHttpConnection;
 
 function isMoment(value: unknown): value is Moment {
     return !!value && typeof value === 'object' && 'id' in value && typeof value.id === 'string'
@@ -36,70 +32,42 @@ export function isMomentsPage(data: unknown): data is MomentsPage {
         && 'canEditSummary' in data && typeof data.canEditSummary === 'boolean';
 }
 
-async function request(connection: MomentsConnection, endpoint: string, signal: AbortSignal, body?: object,
-    diagnostic?: ReturnType<typeof startHttpReadDiagnostic>): Promise<unknown> {
-    const controller = new AbortController();
-    const abort = () => controller.abort();
-    if (signal.aborted) abort();
-    signal.addEventListener('abort', abort);
-    // 摘要需要等待生成及上传。读取目录使用较短的超时。
-    let timedOut = false;
-    const timeout = setTimeout(() => {
-        timedOut = !controller.signal.aborted;
-        abort();
-    }, body ? 190_000 : 15_000);
-    let failure: HttpReadOutcome = 'network';
-    try {
-        diagnostic?.mark('response_headers');
-        const response = await fetch(`${AssistantClient.toHttpUrl(connection.serverUrl)}/api/moments${endpoint}`, {
-            method: body ? 'POST' : 'GET', redirect: 'error', signal: controller.signal,
-            headers: { Authorization: `Bearer ${connection.serverToken}`, ...(body ? { 'Content-Type': 'application/json' } : {}) },
-            body: body ? JSON.stringify(body) : undefined,
-        });
-        diagnostic?.mark('response_headers', response.status);
-        if (!response.ok || response.redirected) {
-            failure = response.redirected || (response.status >= 300 && response.status < 400) ? 'redirect_blocked'
-                : response.status === 401 ? 'unauthorized' : 'http_error';
-            throw new Error('moments_request_failed');
-        }
-        diagnostic?.mark('response_body');
-        failure = 'invalid_response';
-        return await response.json();
-    } catch (error: unknown) {
-        if (timedOut || !signal.aborted) diagnostic?.fail(timedOut ? 'timeout' : failure, error);
-        throw error;
-    } finally {
-        signal.removeEventListener('abort', abort);
-        clearTimeout(timeout);
-    }
-}
-
 export const momentsService = {
-    async list(connection: MomentsConnection, cursor: string | null, signal: AbortSignal): Promise<MomentsPage> {
-        const diagnostic = startHttpReadDiagnostic(cursor ? 'moments_next_page' : 'moments_first_page');
-        const data = await request(connection, cursor ? `?cursor=${encodeURIComponent(cursor)}` : '', signal, undefined, diagnostic);
-        diagnostic.mark('validate_response');
-        if (!isMomentsPage(data)) {
-            if (!signal.aborted) diagnostic.fail('invalid_response');
-            throw new Error('moments_invalid_response');
-        }
-        if (!signal.aborted) diagnostic.succeed();
-        return data;
+    list(connection: MomentsConnection, cursor: string | null, signal: AbortSignal): Promise<MomentsPage> {
+        const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
+        return requestAssistantJson(connection, {
+            path: '/api/moments' + query, signal, timeoutMs: 15_000, allowHttp: true,
+            diagnostic: startHttpReadDiagnostic(cursor ? 'moments_next_page' : 'moments_first_page', true),
+            decode(data) {
+                if (!isMomentsPage(data)) throw new Error('moments_invalid_response');
+                return data;
+            },
+        });
     },
 
-    async rewrite(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<{
+    rewrite(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<{
         item: Moment; status: 'uploaded' | 'upload_failed';
     }> {
-        const data = await request(connection, '/summary', signal, { id: item.id, revision: item.revision, action: 'regenerate' });
-        if (!data || typeof data !== 'object' || !('item' in data) || !isMoment(data.item) || data.item.id !== item.id
-            || !('status' in data) || (data.status !== 'uploaded' && data.status !== 'upload_failed')) throw new Error('moments_invalid_response');
-        return { item: data.item, status: data.status };
+        return requestAssistantJson(connection, {
+            path: '/api/moments/summary', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
+            payload: { id: item.id, revision: item.revision, action: 'regenerate' },
+            decode(data) {
+                if (!data || typeof data !== 'object' || !('item' in data) || !isMoment(data.item) || data.item.id !== item.id
+                    || !('status' in data) || (data.status !== 'uploaded' && data.status !== 'upload_failed')) throw new Error('moments_invalid_response');
+                return { item: data.item, status: data.status };
+            },
+        });
     },
 
-    async delete(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<'deleted' | 'delete_failed'> {
-        const data = await request(connection, '/delete', signal, { id: item.id, revision: item.revision });
-        if (!data || typeof data !== 'object' || !('status' in data)
-            || (data.status !== 'deleted' && data.status !== 'delete_failed')) throw new Error('moments_invalid_response');
-        return data.status;
+    delete(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<'deleted' | 'delete_failed'> {
+        return requestAssistantJson(connection, {
+            path: '/api/moments/delete', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
+            payload: { id: item.id, revision: item.revision },
+            decode(data) {
+                if (!data || typeof data !== 'object' || !('status' in data)
+                    || (data.status !== 'deleted' && data.status !== 'delete_failed')) throw new Error('moments_invalid_response');
+                return data.status;
+            },
+        });
     },
 };

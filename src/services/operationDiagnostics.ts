@@ -15,6 +15,13 @@ export type HttpReadOutcome =
     | 'other';
 
 const httpReadOperations = {
+    connection_health: 'connection_test',
+    connection_info: 'connection_test',
+    server_file_info: 'server_file',
+    server_file_list: 'server_file',
+    server_file_content: 'server_file',
+    server_file_save: 'server_file',
+    server_file_copy: 'server_file',
     task_catalog: 'automatic_task',
     task_history: 'automatic_task',
     task_result: 'automatic_task',
@@ -31,7 +38,10 @@ type HttpReadPhase = 'connection' | 'response_headers' | 'response_body' | 'veri
 const networkTypes = ['BLUETOOTH', 'CELLULAR', 'ETHERNET', 'NONE', 'OTHER', 'UNKNOWN', 'VPN', 'WIFI', 'WIMAX'] as const;
 type DiagnosticNetwork = typeof networkTypes[number];
 
+type HttpReadResult = HttpReadOutcome | 'recovered' | 'success';
+
 export type OperationReasons = {
+    connection_test: HttpReadResult;
     credentials:
         | 'connection_config_read_failed'
         | 'connection_config_invalid'
@@ -73,6 +83,7 @@ export type OperationReasons = {
         | 'smart_merge_exception'
         | 'flash_batch_sync_failed';
     server_file:
+        | HttpReadResult
         | 'unauthorized'
         | 'timeout'
         | 'network'
@@ -80,10 +91,10 @@ export type OperationReasons = {
         | 'download_timeout'
         | 'download_failed';
     download: 'backup_restore_failed';
-    automatic_task: HttpReadOutcome | 'recovered';
-    moments: HttpReadOutcome | 'recovered';
-    account_usage: HttpReadOutcome | 'recovered';
-    connector: HttpReadOutcome | 'recovered';
+    automatic_task: HttpReadResult;
+    moments: HttpReadResult;
+    account_usage: HttpReadResult;
+    connector: HttpReadResult;
 };
 
 export type OperationDiagnosticDetails = {
@@ -105,6 +116,9 @@ type HttpReadDetails = {
 const STORAGE_KEY = 'lvtian:operationDiagnostics:v1';
 const MAX_REPORTS = 50;
 const DEDUP_WINDOW_MS = 60_000;
+const SUCCESS_SAMPLE_INTERVAL_MS = 300_000;
+const SUCCESS_SAMPLES_PER_INTERVAL = 2;
+const successSamples = new Map<string, { startedAt: number; count: number }>();
 
 let writes: Promise<void> = Promise.resolve();
 let diagnosticNetwork: DiagnosticNetwork = 'UNKNOWN';
@@ -115,7 +129,7 @@ export function setOperationDiagnosticNetwork(type: unknown): void {
 }
 
 /** The caller marks observable JS milestones. No native request is started for diagnostics. */
-export function startHttpReadDiagnostic(request: HttpRead) {
+export function startHttpReadDiagnostic(request: HttpRead, sampleSuccess = false) {
     const operation = httpReadOperations[request];
     const startedAt = Date.now();
     const networkAtStart = diagnosticNetwork;
@@ -124,7 +138,7 @@ export function startHttpReadDiagnostic(request: HttpRead) {
     let httpStatus: number | undefined;
     const elapsed = () => Math.max(0, Date.now() - startedAt);
 
-    const report = (outcome: HttpReadOutcome | 'recovered', error?: unknown) => {
+    const report = (outcome: HttpReadResult, error?: unknown) => {
         const errorCategory = outcome === 'network'
             ? classifyNetworkError(error instanceof Error ? error.message : error)
             : undefined;
@@ -146,7 +160,20 @@ export function startHttpReadDiagnostic(request: HttpRead) {
         },
         succeed() {
             const previous = lastReport.get(request);
-            if (previous && previous.outcome !== 'recovered') report('recovered');
+            if (previous && previous.outcome !== 'recovered' && previous.outcome !== 'success') {
+                report('recovered');
+            } else if (sampleSuccess) {
+                const key = `${request}:${networkAtStart}:${diagnosticNetwork}`;
+                const now = Date.now();
+                const sample = successSamples.get(key);
+                if (!sample || now - sample.startedAt >= SUCCESS_SAMPLE_INTERVAL_MS) {
+                    successSamples.set(key, { startedAt: now, count: 1 });
+                    report('success');
+                } else if (sample.count < SUCCESS_SAMPLES_PER_INTERVAL) {
+                    sample.count++;
+                    report('success');
+                }
+            }
         },
     };
 }
@@ -190,6 +217,7 @@ function saveOperation<K extends keyof OperationReasons>(
     const previous = lastReport.get(key);
     const age = previous ? timestamp - previous.timestamp : Infinity;
     if (
+        outcome !== 'success' &&
         previous?.outcome === outcome &&
         previous.signature === signature &&
         age >= 0 &&
@@ -222,7 +250,7 @@ function saveOperation<K extends keyof OperationReasons>(
         });
 }
 
-/** 读取持久化的关键操作失败与恢复记录 */
+/** 读取持久化的关键操作诊断记录 */
 export async function readOperationReports(): Promise<string[]> {
     await writes;
     try {
@@ -236,6 +264,7 @@ export async function readOperationReports(): Promise<string[]> {
 /** 仅供测试清理内存去重缓存与等待中的写入队列 */
 export async function resetOperationDiagnosticsState(): Promise<void> {
     lastReport.clear();
+    successSamples.clear();
     diagnosticNetwork = 'UNKNOWN';
     await writes;
 }
