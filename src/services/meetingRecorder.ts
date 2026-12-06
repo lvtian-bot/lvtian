@@ -6,7 +6,7 @@ import { create } from 'zustand';
 import { fsService, type LocalRecording } from './FileSystemService';
 import { queueRecordingUpload } from './recordingWebDav';
 
-type Phase = 'idle' | 'starting' | 'recording' | 'paused' | 'saving' | 'saveFailed';
+type Phase = 'idle' | 'starting' | 'recording' | 'paused' | 'saving' | 'saveFailed' | 'discarding' | 'discardFailed';
 type Notice = 'microphoneDenied' | 'startFailed' | 'recordingFailed' | 'interrupted' | 'interruptedWithoutFile';
 
 export const waveformWindowMillis = 12_000;
@@ -104,8 +104,10 @@ async function save(active: Session) {
 
 async function complete(result: StopResult) {
     const active = session;
+    const { phase } = useMeetingRecorder.getState();
     // The shared recorder can deliver the preceding session's terminal event late.
-    if (!active || active.result || !result.recordingUri?.endsWith('/meeting-' + active.id + '.m4a')) return;
+    if (!active || active.result || phase === 'discarding' || phase === 'discardFailed'
+        || !result.recordingUri?.endsWith('/meeting-' + active.id + '.m4a')) return;
     active.result = { ...result, wasInterrupted: result.wasInterrupted || active.wasInterrupted };
     stopWatching();
     useMeetingRecorder.setState({ phase: 'saving' });
@@ -263,8 +265,28 @@ async function stop(wasInterrupted = false) {
     }
 }
 
+async function discard(): Promise<boolean> {
+    const active = session;
+    const { phase } = useMeetingRecorder.getState();
+    if (!recorder || !active || active.result
+        || (phase !== 'recording' && phase !== 'paused' && phase !== 'discardFailed')) return false;
+    // Claim the session before native stop can emit its normal save event.
+    useMeetingRecorder.setState({ phase: 'discarding' });
+    stopWatching();
+    try {
+        await recorder.stop();
+        fsService.discardRecordingSource(active.id);
+        reset(null);
+        return true;
+    } catch (error) {
+        console.warn('[recording discard]', error);
+        useMeetingRecorder.setState({ phase: 'discardFailed' });
+        return false;
+    }
+}
+
 function retrySave() {
     if (session && useMeetingRecorder.getState().phase === 'saveFailed') save(session);
 }
 
-export const meetingRecorder = { start, pause, resume, stop, retrySave };
+export const meetingRecorder = { start, pause, resume, stop, discard, retrySave };
