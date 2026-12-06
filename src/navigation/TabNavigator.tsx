@@ -1,5 +1,5 @@
 import React, { useCallback, useState } from 'react';
-import { Pressable, View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 import { createNativeStackNavigator, type NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChatScreen } from '../screens/ChatScreen';
-import { ChatHeaderTitle } from '../components/ChatHeaderTitle';
+import { ChatHeader } from '../components/ChatHeader';
 import { TabHomeTitle } from '../components/TabHomeTitle';
 import { WorkRecordsScreen } from '../screens/WorkRecordsScreen';
 import { FlashScreen } from '../screens/FlashScreen';
@@ -25,19 +25,6 @@ const FlashStack = createNativeStackNavigator();
 const TodoStack = createNativeStackNavigator();
 const MomentsStack = createNativeStackNavigator();
 const MeStack = createNativeStackNavigator();
-
-const WorkRecordsHeaderButton: React.FC<{ label: string; onPress: () => void }> = ({ label, onPress }) => (
-    <Pressable
-        onPress={onPress}
-        hitSlop={8}
-        accessibilityRole="button"
-        accessibilityLabel={label}
-        testID="chat-work-records-entry"
-        style={({ pressed }) => [{ paddingHorizontal: 4 }, pressed && { opacity: 0.6 }]}
-    >
-        <Icon name="history" size={22} color={theme.colors.text} />
-    </Pressable>
-);
 
 const baseStackScreenOptions = {
     ...pageHeaderOptions,
@@ -62,17 +49,9 @@ const ChatStackScreen = () => {
                 getId={getMainChatId}
                 component={ChatScreen}
                 options={({ navigation }) => ({
-                    ...tabHomeStackOptions,
                     title: t('tabs.chat'),
-                    // eslint-disable-next-line react/no-unstable-nested-components -- headerTitle 是导航渲染回调，不是组件定义
-                    headerTitle: () => <ChatHeaderTitle />,
-                    // eslint-disable-next-line react/no-unstable-nested-components -- headerRight 是导航渲染回调，不是组件定义
-                    headerRight: () => (
-                        <WorkRecordsHeaderButton
-                            label={t('workRecords.title', '工作记录')}
-                            onPress={() => navigation.navigate('WorkRecords')}
-                        />
-                    ),
+                    // eslint-disable-next-line react/no-unstable-nested-components -- header 是导航渲染回调
+                    header: () => <ChatHeader onOpenWorkRecords={() => navigation.navigate('WorkRecords')} />,
                 })}
             />
             <ChatStack.Screen
@@ -166,7 +145,7 @@ export const TabNavigator = () => {
         setTabBarHeight((current) => current === height ? current : height);
     }, []);
     const renderTabBar = useCallback((props: MaterialTopTabBarProps) => (
-        <View onLayout={handleTabBarLayout}>
+        <View onLayout={handleTabBarLayout} style={styles.tabBarContainer} testID="main-tab-bar">
             <MaterialTopTabBar {...props} />
         </View>
     ), [handleTabBarLayout]);
@@ -248,3 +227,10 @@ export const TabNavigator = () => {
         </TabBarHeightContext.Provider>
     );
 };
+
+const styles = StyleSheet.create({
+    tabBarContainer: {
+        paddingHorizontal: theme.spacing.m,
+        backgroundColor: theme.colors.background,
+    },
+});
