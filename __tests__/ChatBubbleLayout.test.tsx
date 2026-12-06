@@ -69,7 +69,10 @@ describe('bubble rendering', () => {
         });
         const lines = lineWidths.map((lineWidth, index) => ({ x: 0, y: index * 27, width: lineWidth, height: 27 }));
         await ReactTestRenderer.act(async () => { bodyText().props.onTextLayout({ nativeEvent: { lines } }); });
-        // If the native row wrapped, measure again in its unconstrained body mode.
+        // Re-measure after a native row wrap mounts the full-body container.
+        await ReactTestRenderer.act(async () => {
+            renderer!.root.findByType(View).props.onLayout({ nativeEvent: { layout: { width } } });
+        });
         await ReactTestRenderer.act(async () => {
             bodyText().props.onTextLayout({ nativeEvent: { lines } });
             clockText().props.onLayout({ nativeEvent: { layout: { width: clockWidth, height: clockHeight } } });
@@ -117,6 +120,40 @@ describe('bubble rendering', () => {
         expect(StyleSheet.flatten(clockText().props.style).position).not.toBe('absolute');
         await layoutBubble(200, [200, 80], 40, 32);
         expect(StyleSheet.flatten(clockText().props.style).position).not.toBe('absolute');
+    });
+    it('discards the provisional row width when wrapped text shrinks to body width', async () => {
+        await ReactTestRenderer.act(async () => {
+            renderer = ReactTestRenderer.create(
+                <ChatBubbleText text={'测试\n不用回复'} time="15:06" textStyle={{ fontSize: 16, lineHeight: 22 }} />,
+            );
+        });
+        const wrappedLines = [
+            { x: 0, y: 0, width: 32, height: 22 },
+            { x: 0, y: 22, width: 64, height: 22 },
+        ];
+        await ReactTestRenderer.act(async () => {
+            renderer!.root.findByType(View).props.onLayout({ nativeEvent: { layout: { width: 104 } } });
+        });
+        await ReactTestRenderer.act(async () => {
+            bodyText().props.onTextLayout({ nativeEvent: { lines: wrappedLines } });
+        });
+        expect(StyleSheet.flatten(renderer!.root.findByType(View).props.style).flexDirection).toBeUndefined();
+
+        // An early text layout before the new body container reports its shrunk width must be ignored.
+        await ReactTestRenderer.act(async () => {
+            bodyText().props.onTextLayout({ nativeEvent: { lines: wrappedLines } });
+            clockText().props.onLayout({ nativeEvent: { layout: { width: 32, height: 14 } } });
+        });
+        expect(StyleSheet.flatten(clockText().props.style)).toMatchObject({ position: 'absolute', opacity: 0 });
+
+        await ReactTestRenderer.act(async () => {
+            renderer!.root.findByType(View).props.onLayout({ nativeEvent: { layout: { width: 64 } } });
+        });
+        await ReactTestRenderer.act(async () => {
+            bodyText().props.onTextLayout({ nativeEvent: { lines: wrappedLines } });
+        });
+        expect(StyleSheet.flatten(clockText().props.style).position).toBeUndefined();
+        expect(StyleSheet.flatten(clockText().props.style).opacity).toBeUndefined();
     });
     it('falls back safely until new streamed text and clock values have been measured', async () => {
         await ReactTestRenderer.act(async () => {

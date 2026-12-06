@@ -15,27 +15,28 @@ const BubbleLayoutContext = createContext<{
  * The row keeps its horizontal constraints but takes no vertical list space until
  * every measured text has a final clock placement. Streaming rows bypass the gate.
  */
-export function ChatBubbleReveal({ children, dateSeparator, style, streaming = false, layoutKey, onEntranceReady }: {
+export function ChatBubbleReveal({ children, dateSeparator, style, streaming = false, layoutKey, entrancePending = false, onEntranceReady }: {
     children: ReactNode;
     dateSeparator?: ReactNode;
     style: StyleProp<ViewStyle>;
     streaming?: boolean;
     layoutKey: string;
+    entrancePending?: boolean;
     onEntranceReady?: () => void;
 }) {
     const { width, fontScale } = useWindowDimensions();
     return <RevealRow key={JSON.stringify([layoutKey, width, fontScale])} dateSeparator={dateSeparator}
-        style={style} streaming={streaming} onEntranceReady={onEntranceReady}>
+        style={style} streaming={streaming} entrancePending={entrancePending} onEntranceReady={onEntranceReady}>
         {children}
     </RevealRow>;
 }
 
-function RevealRow({ children, dateSeparator, style, streaming, onEntranceReady }: {
+function RevealRow({ children, dateSeparator, style, streaming, entrancePending, onEntranceReady }: {
     children: ReactNode; dateSeparator?: ReactNode; style: StyleProp<ViewStyle>;
-    streaming: boolean; onEntranceReady?: () => void;
+    streaming: boolean; entrancePending: boolean; onEntranceReady?: () => void;
 }) {
     // Keep the real body mounted when the list consumes the one-time entrance.
-    const [prepareEntrance] = useState(() => Boolean(onEntranceReady));
+    const [prepareEntrance] = useState(() => Boolean(onEntranceReady || entrancePending));
     const entranceSignaled = useRef(false);
     const [revealed, setRevealed] = useState(streaming);
     const [footerFallback, setFooterFallback] = useState(false);
@@ -64,14 +65,15 @@ function RevealRow({ children, dateSeparator, style, streaming, onEntranceReady 
         if (streaming || pending.current.size === 0) setRevealed(true);
         return () => { mounted.current = false; };
     }, [streaming]);
-    const visible = revealed || streaming;
+    const readyToReveal = revealed || streaming;
+    const visible = readyToReveal && !entrancePending;
     useLayoutEffect(() => {
-        if (!visible || !onEntranceReady || entranceSignaled.current) return;
+        if (!readyToReveal || !onEntranceReady || entranceSignaled.current) return;
         entranceSignaled.current = true;
         onEntranceReady();
-    }, [onEntranceReady, visible]);
+    }, [onEntranceReady, readyToReveal]);
     useEffect(() => {
-        if (visible) return;
+        if (readyToReveal) return;
         // A lost/zero-width native callback must never make a message disappear.
         // Latch a normal-flow footer on this row rather than later moving it again.
         const deadline = setTimeout(() => {
@@ -79,7 +81,7 @@ function RevealRow({ children, dateSeparator, style, streaming, onEntranceReady 
             setRevealed(true);
         }, CHAT_BUBBLE_MEASURE_TIMEOUT_MS);
         return () => clearTimeout(deadline);
-    }, [visible]);
+    }, [readyToReveal]);
     const context = useMemo(() => ({ registry, streaming, footerFallback }), [registry, streaming, footerFallback]);
     const content = <>
         {dateSeparator}
