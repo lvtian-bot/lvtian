@@ -94,7 +94,8 @@ export function ConnectionSettingsScreen() {
 
         try {
             if (edit.group === 'server') {
-                const { url, token } = { ...edit.config, [edit.field]: edit.value };
+                const url = edit.field === 'url' ? edit.value : edit.config.url;
+                const token = edit.field === 'token' ? edit.value : edit.config.token;
                 const addressChanged = !sameAddress(url, edit.config.url);
                 const nextToken = addressChanged && edit.config.url.trim() ? '' : token;
                 if (url !== serverUrl || nextToken !== serverToken || credentialsStatus === 'error') {
