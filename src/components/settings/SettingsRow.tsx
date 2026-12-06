@@ -47,7 +47,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
                 <Text style={[styles.rowTitle, { fontSize: font.chatBody }]}>{title}</Text>
                 {subtitle ? <Text style={styles.rowSubtitle}>{subtitle}</Text> : null}
             </View>
-            {busy ? <ActivityIndicator size="small" color={theme.colors.primary} /> : null}
+            {busy ? <ActivityIndicator size="small" color={toggle ? theme.colors.textSecondary : theme.colors.primary} /> : null}
             {value ? (
                 <Text style={styles.rowValue} numberOfLines={1}>
                     {value}
@@ -58,7 +58,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
                     accessibilityLabel={title}
                     value={toggle.value}
                     disabled={busy}
-                    trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
+                    trackColor={{ false: theme.colors.border, true: theme.colors.textSecondary }}
                     thumbColor={Platform.OS === 'android' ? theme.colors.white : undefined}
                     ios_backgroundColor={theme.colors.border}
                     onValueChange={toggle.onChange}

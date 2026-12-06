@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Alert, Text, TouchableOpacity } from 'react-native';
+import { Alert, Switch, Text, TouchableOpacity } from 'react-native';
 import i18n from '../src/i18n';
 import * as diagnosticLog from '../src/services/diagnosticLog';
 import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
@@ -9,12 +9,12 @@ import { AboutScreen } from '../src/screens/AboutScreen';
 import { MeScreen } from '../src/screens/MeScreen';
 import { AppSettingsScreen } from '../src/screens/AppSettingsScreen';
 import { FlashNoteConfigScreen } from '../src/screens/FlashNoteConfigScreen';
-import { NotificationSettingsScreen } from '../src/screens/NotificationSettingsScreen';
 import { setChatNotificationPermission } from '../src/services/chatNotifications';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import { theme } from '../src/utils/theme';
 
 const mockNavigate = jest.fn();
 let mockChatNotificationsAvailable = true;
@@ -163,36 +163,38 @@ describe('设置页面', () => {
         expect(allTexts).not.toContain('缓存管理');
     });
 
-    it('把通知入口从「我」移到 App 设置，沿用通知页的权限和预览开关', async () => {
+    it('在 App 设置中直接显示两个通知开关，使用与其他设置页一致的深色分组标题', async () => {
         await ReactTestRenderer.act(async () => {
             useSettingsStore.setState({ chatNotificationsEnabled: false, chatNotificationPreview: true });
-            currentRenderer = ReactTestRenderer.create(<MeScreen />);
+            currentRenderer = ReactTestRenderer.create(<AppSettingsScreen />);
         });
-        expect(currentRenderer!.root.findAllByType(SettingsRow).some(row => row.props.title === '通知')).toBe(false);
-        await ReactTestRenderer.act(async () => currentRenderer!.update(<AppSettingsScreen />));
-        const rows = currentRenderer!.root.findAllByType(SettingsRow);
-        const entry = rows.filter(row => row.props.title === '通知');
-        expect(entry).toHaveLength(1);
-        expect(rows.some(row => row.props.toggle)).toBe(false);
-        await ReactTestRenderer.act(async () => entry[0].props.onPress());
-        expect(mockNavigate).toHaveBeenCalledWith('NotificationSettings');
 
-        await ReactTestRenderer.act(async () => currentRenderer!.update(<NotificationSettingsScreen />));
-        const [enabled, preview] = currentRenderer!.root.findAllByType(SettingsRow);
-        expect([enabled.props.title, preview.props.title]).toEqual(['消息通知', '显示消息预览']);
-        expect([enabled.props.toggle.value, preview.props.toggle.value]).toEqual([false, true]);
-        await ReactTestRenderer.act(async () => enabled.props.toggle.onChange(true));
+        const root = currentRenderer!.root;
+        const labels = root.findAllByType(SettingsGroupLabel);
+        expect(labels.map(label => label.props.children)).toEqual(['阅读与显示', '通知']);
+        expect(labels.every(label => label.props.plain)).toBe(true);
+        const [, notificationGroup] = root.findAllByType(SettingsGroup);
+        const [enabled, preview] = notificationGroup.findAllByType(Switch);
+        expect([enabled.props.accessibilityLabel, preview.props.accessibilityLabel]).toEqual(['消息通知', '显示消息预览']);
+        expect([enabled.props.value, preview.props.value]).toEqual([false, true]);
+        expect([enabled.props.trackColor.true, preview.props.trackColor.true]).toEqual([
+            theme.colors.textSecondary, theme.colors.textSecondary,
+        ]);
+        await ReactTestRenderer.act(async () => enabled.props.onValueChange(true));
         expect(setChatNotificationPermission).toHaveBeenCalledWith(true);
-        await ReactTestRenderer.act(async () => preview.props.toggle.onChange(false));
+        await ReactTestRenderer.act(async () => preview.props.onValueChange(false));
         expect(useSettingsStore.getState().chatNotificationPreview).toBe(false);
+        expect(preview.props.value).toBe(false);
     });
 
-    it('推送模块不可用时，App 设置不显示通知入口', async () => {
+    it('推送模块不可用时，App 设置不显示通知分组或开关', async () => {
         mockChatNotificationsAvailable = false;
         await ReactTestRenderer.act(async () => {
             currentRenderer = ReactTestRenderer.create(<AppSettingsScreen />);
         });
-        expect(currentRenderer!.root.findAllByType(SettingsRow).some(row => row.props.title === '通知')).toBe(false);
+        const root = currentRenderer!.root;
+        expect(root.findByType(SettingsGroupLabel).props.children).toBe('阅读与显示');
+        expect(root.findAllByType(Switch)).toHaveLength(0);
     });
 
     it('MeScreen 不再显示日志导出入口，关于保持为卡片最后一行', async () => {
