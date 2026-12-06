@@ -275,6 +275,11 @@ jobs:
             --ks-pass "file:$RUNNER_TEMP/fixture-bundle/key-pass" \
             --out "$RUNNER_TEMP/chat-table-fixture.apk" "$RUNNER_TEMP/fixture-bundle/aligned.apk"
           apksigner verify "$RUNNER_TEMP/chat-table-fixture.apk"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: lvtian-chat-table-quick-fixture
+          path: ${{ runner.temp }}/chat-table-fixture.apk
+          if-no-files-found: error
       - name: 模拟手势对照核验宽表
         run: bash .github/diagnostics/chat-table/run.sh "$RUNNER_TEMP/chat-table-fixture.apk"
       - name: 核对失败时的模拟器输出
