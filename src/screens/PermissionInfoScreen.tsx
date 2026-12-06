@@ -3,6 +3,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 
+import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { useSettingsFont } from '../components/settings';
 
@@ -56,23 +57,17 @@ const styles = StyleSheet.create({
         flex: 1,
         backgroundColor: theme.colors.background,
         paddingTop: theme.spacing.m,
-        paddingHorizontal: theme.spacing.s,
+        ...pageCardStyles.pageInset,
     },
     group: {
-        backgroundColor: theme.colors.surface,
-        borderRadius: theme.radius.sm,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.03,
-        shadowRadius: 4,
-        elevation: 0.5,
+        ...pageCardStyles.surface,
         overflow: 'hidden',
     },
     item: {
         flexDirection: 'row',
         alignItems: 'flex-start',
         paddingVertical: theme.spacing.m,
-        paddingHorizontal: theme.spacing.m,
+        ...pageCardStyles.contentInset,
     },
     icon: {
         marginRight: theme.spacing.m,
@@ -93,6 +88,6 @@ const styles = StyleSheet.create({
     separator: {
         height: StyleSheet.hairlineWidth,
         backgroundColor: theme.colors.border,
-        marginLeft: theme.spacing.m + 22 + theme.spacing.m,
+        marginLeft: pageCardStyles.contentInset.paddingHorizontal + 22 + theme.spacing.m,
     },
 });

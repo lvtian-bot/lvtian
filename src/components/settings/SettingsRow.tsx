@@ -2,6 +2,7 @@ import React, { type ComponentProps, type PropsWithChildren } from 'react';
 import { View, Text, StyleSheet, Pressable, ActivityIndicator, Platform, Switch } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { theme } from '../../utils/theme';
+import { pageCardStyles } from '../pageCardStyles';
 import { useSettingsFont } from './useSettingsFont';
 import { auxFontSizes } from '../../utils/fontSize';
 
@@ -94,14 +95,8 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
 
 const styles = StyleSheet.create({
     group: {
-        backgroundColor: theme.colors.surface,
-        borderRadius: 16,
+        ...pageCardStyles.surface,
         overflow: 'hidden',
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 1 },
-        shadowOpacity: 0.03,
-        shadowRadius: 4,
-        elevation: 0.5,
     },
     groupLabel: {
         fontSize: auxFontSizes.secondary,
@@ -122,7 +117,7 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 14,
-        paddingHorizontal: 15,
+        ...pageCardStyles.contentInset,
         paddingVertical: 12,
         borderBottomWidth: StyleSheet.hairlineWidth,
         borderBottomColor: theme.colors.hairline,

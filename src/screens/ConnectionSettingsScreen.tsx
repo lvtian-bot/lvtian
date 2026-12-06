@@ -14,6 +14,7 @@ import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { auxFontSizes } from '../utils/fontSize';
+import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { webDavOrigin } from '../utils/webDavPaths';
 
@@ -284,7 +285,7 @@ export function ConnectionSettingsScreen() {
 
 const styles = StyleSheet.create({
     container: { flex: 1, backgroundColor: theme.colors.background },
-    content: { paddingHorizontal: 16, paddingVertical: 20, gap: 20 },
+    content: { ...pageCardStyles.pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
     warning: { color: theme.colors.text, fontSize: auxFontSizes.secondary },
     error: { color: theme.colors.dangerText, fontSize: auxFontSizes.secondary },
