@@ -22,12 +22,11 @@ import {
 import Animated, {
     useSharedValue,
     useAnimatedStyle,
+    useDerivedValue,
     useReducedMotion,
-    interpolate,
 } from 'react-native-reanimated';
 import {
     KeyboardChatScrollView,
-    KeyboardStickyView,
     useReanimatedKeyboardAnimation,
     type KeyboardChatScrollViewProps,
 } from 'react-native-keyboard-controller';
@@ -226,16 +225,21 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     }, [composerHeight]);
 
     const { height: keyboardHeight, progress: keyboardProgress } = useReanimatedKeyboardAnimation();
+    const fixedKeyboardBoundary = Platform.OS === 'android';
+    // Keep the Android composer and overlays on the same boundary as the patched chat list.
+    const keyboardTranslation = useDerivedValue(() => fixedKeyboardBoundary
+        ? Math.min(0, keyboardHeight.value + tabBarHeight)
+        : keyboardHeight.value + keyboardProgress.value * tabBarHeight,
+    );
+    const composerKeyboardStyle = useAnimatedStyle(() => ({
+        transform: [{ translateY: keyboardTranslation.value }],
+    }));
     const selectionViewportStyle = useAnimatedStyle(() => ({
-        bottom: Math.max(0, -keyboardHeight.value - keyboardProgress.value * tabBarHeight),
-    }), [tabBarHeight]);
-    const animatedScrollBottomStyle = useAnimatedStyle(() => {
-        const offset = interpolate(keyboardProgress.value, [0, 1], [0, tabBarHeight]);
-        const translateY = -(composerHeight.value + 12) + (keyboardHeight.value + offset);
-        return {
-            transform: [{ translateY }],
-        };
-    }, [tabBarHeight]);
+        bottom: Math.max(0, -keyboardTranslation.value),
+    }));
+    const animatedScrollBottomStyle = useAnimatedStyle(() => ({
+        transform: [{ translateY: keyboardTranslation.value - composerHeight.value - 12 }],
+    }));
 
     const handleContentInsetChange = useCallback(
         (insets: Parameters<NonNullable<KeyboardChatScrollViewProps['onContentInsetChange']>>[0]) => {
@@ -1246,10 +1250,10 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                 </Animated.View>
             )}
 
-            <KeyboardStickyView
-                style={styles.keyboardSticky}
+            <Animated.View
+                style={[styles.keyboardSticky, composerKeyboardStyle]}
+                testID="chat-keyboard-composer"
                 onTouchStart={menu || selecting ? closeSelection : undefined}
-                offset={{ opened: tabBarHeight }}
                 onLayout={handleComposerLayout}
             >
                 {/* 人工审批卡片：并发审批按登记顺序逐卡展示，各自独立应答 */}
@@ -1514,7 +1518,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                     </View>
                 </View>
             </View>
-            </KeyboardStickyView>
+            </Animated.View>
             <ImageViewerModal
                 visible={!!previewImageUri}
                 imageUri={previewImageUri}
