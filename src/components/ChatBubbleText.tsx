@@ -1,5 +1,6 @@
 import React, { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
+import { chatSelectionColor } from '../utils/chatSelection';
 import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
 import { useBubbleLayoutPolicy, useBubbleLayoutReady } from './ChatBubbleReveal';
@@ -86,7 +87,7 @@ function MeasuredBubbleText({ text, time, textStyle, children, fullWidth = false
                 if (row || committed.current.row) return;
                 setMeasuredWidth(event.nativeEvent.layout.width);
             }}>
-            <Text key={row ? 'row' : `measured-${width}`} style={[textStyle, row && styles.rowBody]} selectable={selectable}
+            <Text key={row ? 'row' : `measured-${width}`} style={[textStyle, row && styles.rowBody]} selectable={selectable} selectionColor={chatSelectionColor}
                 onTextLayout={(event) => {
                     if (committed.current.row !== row || committed.current.text !== text) return;
                     if (row) {

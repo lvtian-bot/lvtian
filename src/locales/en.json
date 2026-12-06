@@ -26,6 +26,10 @@
     }
   },
   "chat": {
+    "copyError": "Copy failed",
+    "copyWhole": "Copy full message",
+    "selectText": "Select text",
+    "selectionHint": "Touch and hold a word to select text",
     "placeholderTitle": "Lvtian AI Assistant",
     "placeholderDesc": "Service not connected yet. Once connected to your server, you can chat, assign tasks, and track progress here.",
     "addAttachment": "Add Content",

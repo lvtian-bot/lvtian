@@ -6,7 +6,7 @@ import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
 import { ChatBubbleText } from '../src/components/ChatBubbleText';
 import { ChatMessageCell } from '../src/components/ChatMessageCell';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
-import { ChatMessageMenu } from '../src/components/ChatMessageMenu';
+import { ChatMessageMenu, ChatSelectionHint } from '../src/components/ChatMessageMenu';
 import { TypingIndicator } from '../src/components/TypingIndicator';
 import * as Clipboard from 'expo-clipboard';
 import { ChatScreen } from '../src/screens/ChatScreen';
@@ -183,7 +183,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const bubbleOpacity = () => StyleSheet.flatten(row.root.findAll(node => typeof node.props.onLongPress === 'function')[0].props.style).opacity;
         expect(bubbleOpacity()).toBe(0.5);
         await open();
-        expect(actions()).toEqual(['copy', 'select', 'cancel', 'edit'].map(key => i18n.t('common.' + key)));
+        expect(actions()).toEqual(['chat.copyWhole', 'chat.selectText', 'common.cancel', 'common.edit'].map(key => i18n.t(key)));
         await ReactTestRenderer.act(async () => {
             useAssistantStore.getState().setConnectionState('connected');
         });
@@ -204,7 +204,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
             useAssistantStore.getState().removeFromPendingSendQueue(outgoing.id);
             useAssistantStore.getState().addOrUpdateMessage({ ...outgoing, status: 'sent' });
         });
-        expect(actions()).toEqual(['copy', 'select'].map(key => i18n.t('common.' + key)));
+        expect(actions()).toEqual(['chat.copyWhole', 'chat.selectText'].map(key => i18n.t(key)));
         await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('copy'));
         expect(copy).toHaveBeenCalledWith(content);
         await open();
@@ -252,6 +252,10 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(link.props.onPress).toBeUndefined();
         expect(row.root.findByProps({ testID: 'markdown-bubble-time' })).toBe(clock);
         expect(clock.props.selectable).toBe(false);
+        const hint = root.findByType(ChatSelectionHint);
+        expect(hint.findAllByType(Text).map(node => node.props.children)).toContain(i18n.t('chat.selectionHint'));
+        await ReactTestRenderer.act(async () => hint.props.close());
+        expect(root.findAllByType(ChatSelectionHint)).toHaveLength(0);
         await ReactTestRenderer.act(async () => row.unmount());
     });
 
@@ -1071,7 +1075,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
             pressable.props.onLongPress({ nativeEvent: { pageX: 40, pageY: 80 } });
         });
         const menuLabels = root.findByType(ChatMessageMenu).findAllByType(Text).map(node => node.props.children);
-        expect(menuLabels).toEqual(['copy', 'select', 'cancel', 'edit'].map(key => i18n.t(`common.${key}`)));
+        expect(menuLabels).toEqual(['chat.copyWhole', 'chat.selectText', 'common.cancel', 'common.edit'].map(key => i18n.t(key)));
         await ReactTestRenderer.act(async () => {
             root.findByType(ChatMessageMenu).props.close();
         });

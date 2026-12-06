@@ -26,6 +26,10 @@
     }
   },
   "chat": {
+    "copyError": "复制失败",
+    "copyWhole": "复制整条",
+    "selectText": "选择文本",
+    "selectionHint": "长按文字可局部复制",
     "placeholderTitle": "绿天个人助理",
     "placeholderDesc": "服务待连接。接通独立服务端后，您可在此持续与助理交流、安排事项并跟进任务进展。",
     "addAttachment": "添加内容",

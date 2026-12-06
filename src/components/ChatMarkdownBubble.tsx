@@ -2,6 +2,7 @@ import React, { createContext, useContext, useMemo, type ComponentProps, type Re
 import { Platform, Pressable, StyleSheet, Text, View, type GestureResponderEvent, type TextStyle, type ViewStyle } from 'react-native';
 import Markdown, { MarkdownIt, openUrl, type ASTNode } from 'react-native-markdown-display';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
+import { chatSelectionColor } from '../utils/chatSelection';
 import { theme } from '../utils/theme';
 import { ChatBubbleText } from './ChatBubbleText';
 import { useBubbleLayoutPolicy } from './ChatBubbleReveal';
@@ -16,7 +17,8 @@ interface ChatMarkdownBubbleProps {
     plain?: boolean;
     selectable?: boolean;
     messageId?: string;
-    onOpenMenu?: (id: string, x: number, y: number) => void;
+    menuRowKey?: string;
+    onOpenMenu?: (id: string, x: number, y: number, rowKey?: string) => void;
 }
 
 type RuleStyles = Record<string, TextStyle & ViewStyle>;
@@ -31,7 +33,7 @@ const MarkdownSelection = createContext(true);
 
 function MarkdownText(props: ComponentProps<typeof Text>) {
     const selectable = useContext(MarkdownSelection);
-    return <Text {...props} selectable={selectable}
+    return <Text {...props} selectable={selectable} selectionColor={chatSelectionColor}
         onPress={selectable ? undefined : props.onPress}
         onLongPress={selectable ? undefined : props.onLongPress} />;
 }
@@ -84,12 +86,12 @@ function terminalTextGroup(node: ASTNode): ASTNode | undefined {
 /** Rich text needs a definite width before Yoga measures paragraphs and list rows.
  * Do not nest this inside the shrink-to-content plain-text bubble.
  */
-export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, messageId, onOpenMenu }: ChatMarkdownBubbleProps) {
+export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, messageId, menuRowKey, onOpenMenu }: ChatMarkdownBubbleProps) {
     const { streaming } = useBubbleLayoutPolicy();
     const markdownStyles = useMemo(() => getMarkdownStyles(metrics), [metrics]);
     const onLongPress = useMemo(() => messageId && onOpenMenu
-        ? (event: GestureResponderEvent) => onOpenMenu(messageId, event.nativeEvent.pageX, event.nativeEvent.pageY)
-        : undefined, [messageId, onOpenMenu]);
+        ? (event: GestureResponderEvent) => onOpenMenu(messageId, event.nativeEvent.pageX, event.nativeEvent.pageY, menuRowKey)
+        : undefined, [messageId, menuRowKey, onOpenMenu]);
     const rules = useMemo(() => createClockRules(text, time, metrics, streaming, onLongPress), [text, time, metrics, streaming, onLongPress]);
     return (
         <View testID={testID} style={plain ? layoutStyles.plain : layoutStyles.bubble}>
@@ -158,7 +160,8 @@ const getMarkdownStyles = (metrics: FontSizeMetrics) => StyleSheet.create({
         marginLeft: 0, marginVertical: 8, paddingHorizontal: 12, color: theme.colors.textSecondary,
     },
     code_inline: {
-        color: theme.colors.text, backgroundColor: theme.colors.border, borderRadius: 4,
+        // A translucent gray lets the Android system selection show through the inline span.
+        color: theme.colors.text, backgroundColor: 'rgba(31,41,55,0.08)', borderRadius: 4,
         borderWidth: 0, padding: 0, paddingHorizontal: 4, paddingVertical: 2, fontSize: metrics.chatCode,
         fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
     },
