@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, FlatList, Linking, StyleSheet, type AppStateStatus } from 'react-native';
+import { Alert, AppState, FlatList, Linking, StyleSheet, TextInput, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -12,6 +12,8 @@ import { I18nextProvider } from 'react-i18next';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
 import { SettingsRow } from '../src/components/settings';
+import { MomentsScreen } from '../src/screens/MomentsScreen';
+import { TodoScreen } from '../src/screens/TodoScreen';
 import { FlashScreen } from '../src/screens/FlashScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { automaticTaskService } from '../src/services/AutomaticTaskService';
@@ -119,9 +121,9 @@ describe('从绿天底栏进入动态', () => {
         await act(async () => { tab.props.onPress(); });
     };
     const feed = () => renderer.root.findAllByType(FlatList).find(node => node.props.testID === 'moments-feed')!;
-    const header = (name: string) => renderer.root.findAllByProps({ testID: `header-${name}Screen` })[0]!;
-    const refreshIndicators = (name: string) => header(name).findAll(node =>
-        String(node.type) === 'View' && node.props.testID === 'tab-refresh-indicator');
+    const refreshIndicators = (name: 'Todo' | 'Flash' | 'Moments') => renderer.root
+        .findByType({ Todo: TodoScreen, Flash: FlashScreen, Moments: MomentsScreen }[name])
+        .findAll(node => String(node.type) === 'View' && node.props.testID === 'tab-refresh-indicator');
     const onPull = async (tab: 'Moments' | 'Flash' = 'Moments') => {
         const list = tab === 'Moments' ? feed() : renderer.root.findByType(FlashScreen).findByType(FlatList);
         const control = list.props.refreshControl;
@@ -162,6 +164,29 @@ describe('从绿天底栏进入动态', () => {
         });
     };
 
+    it('闪念从当前位置进入搜索，按正文筛选，关闭后回到原列表', async () => {
+        const item = { id: '1', timestamp: '2026-12-06 08:00', filePath: 'archive/11.md', content: '河边观察' };
+        const read = jest.spyOn(flashNoteService, 'readLocalNotesForSearch').mockResolvedValue([
+            item, { ...item, id: '2', content: '访谈记录' },
+        ]);
+        await mount();
+        await tapTab('Flash');
+        const list = renderer.root.findByType(FlashScreen).findByType(FlatList);
+        await press('搜索闪念');
+        const input = renderer.root.findByType(TextInput);
+        expect(read).not.toHaveBeenCalled();
+        await act(async () => input.props.onChangeText('河边'));
+        const results = renderer.root.findAllByType(FlatList).find(node => node.props.keyboardDismissMode === 'on-drag')!;
+        expect(results.props.data).toEqual([item]);
+        await act(async () => input.props.onChangeText('不存在'));
+        expect(texts()).toContain('没有找到相关闪念');
+        expect(read).toHaveBeenCalledTimes(1);
+        await press('清空关键词');
+        expect(input.props.value).toBe('');
+        await press('关闭');
+        expect(renderer.root.findByType(FlashScreen).findByType(FlatList)).toBe(list);
+    });
+
     it('底栏五项向内留白且闪念居中，主聊天显示助理形象，「我」恢复头像区留白', async () => {
         await mount();
         const names = ['Chat', 'Todo', 'Flash', 'Moments', 'Me'];
@@ -171,13 +196,15 @@ describe('从绿天底栏进入动态', () => {
         expect(texts()).toEqual(expect.arrayContaining(['主聊天', '任务', '闪念', '动态', '我']));
         const tabBar = renderer.root.findAllByProps({ testID: 'main-tab-bar' })[0]!;
         expect(StyleSheet.flatten(tabBar.props.style).paddingHorizontal).toBe(16);
-        const identity = header('Chat').findAllByProps({ testID: 'chat-work-records-entry' })
+        const identity = renderer.root.findAllByProps({ testID: 'chat-work-records-entry' })
             .filter(node => typeof node.props.onPress === 'function');
         expect(identity).toHaveLength(1);
         expect(identity[0].props.accessibilityLabel).toBe('绿天');
-        expect(names.slice(1, 4).map(name => header(name).findByType(TabHomeTitle).props.label)).toEqual(['任务', '闪念', '动态']);
-        expect(names.slice(0, 4).map(name => StyleSheet.flatten(header(name).props.style).backgroundColor))
-            .toEqual(Array(4).fill(theme.colors.background));
+        for (const name of names.slice(0, 4)) {
+            await tapTab(name);
+            expect(renderer.root.findAllByProps({ testID: `header-${name}Screen` })).toHaveLength(0);
+        }
+        expect(feed().props.ListHeaderComponent).toBeTruthy();
         await tapTab('Me');
         expect(texts()).toContain('绿天');
         expect(renderer.root.findAllByProps({ testID: 'header-MeScreen' })).toHaveLength(0);
@@ -371,7 +398,7 @@ describe('从绿天底栏进入动态', () => {
         await mount();
         expect(mockFetch).not.toHaveBeenCalled();
         await tapTab();
-        expect(header('Moments').findByType(TabHomeTitle).props.label).toBe('动态');
+        expect(renderer.root.findByType(MomentsScreen).findByType(TabHomeTitle).props.label).toBe('动态');
         expect(texts().filter(value => value === '摘要标题')).toHaveLength(1);
         expect(texts()).not.toContain('最近剪藏');
         expect(texts()).toEqual(expect.arrayContaining(['发布时间：2025-10-01', '完整摘要末尾', '刚刚']));
@@ -401,7 +428,7 @@ describe('从绿天底栏进入动态', () => {
         expect(texts()).toContain('历史摘要标题');
         expect(alert).toHaveBeenCalledWith('错误', '工作区文件已删除，坚果云文件删除失败。');
         await act(async () => { await i18n.changeLanguage('en'); });
-        expect(header('Moments').findByType(TabHomeTitle).props.label).toBe('Moments');
+        expect(renderer.root.findByType(MomentsScreen).findByType(TabHomeTitle).props.label).toBe('Moments');
         await act(async () => renderer.unmount());
         await mount();
         await tapTab();

@@ -1,7 +1,5 @@
-import React, { useEffect, useLayoutEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Animated, Easing, Platform, RefreshControl, StyleSheet, View } from 'react-native';
-import { useNavigation, type ParamListBase } from '@react-navigation/native';
-import { type NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useTranslation } from 'react-i18next';
 import { theme } from '../utils/theme';
@@ -44,17 +42,9 @@ function TabRefreshIndicator({ label }: { label: string }) {
 }
 
 export function useTabRefreshControl(visible: boolean, onRefresh: () => void) {
-    const navigation = useNavigation<NativeStackNavigationProp<ParamListBase>>();
     const { t } = useTranslation();
-    const label = t('assistant.remoteValuePending');
-
-    useLayoutEffect(() => {
-        if (!visible) return;
-        navigation.setOptions({ headerLeft: () => <TabRefreshIndicator label={label} /> });
-        return () => navigation.setOptions({ headerLeft: undefined });
-    }, [label, navigation, visible]);
-
-    return (
+    const indicator = visible ? <TabRefreshIndicator label={t('assistant.remoteValuePending')} /> : null;
+    const refreshControl = (
         <RefreshControl
             refreshing={false}
             onRefresh={onRefresh}
@@ -65,6 +55,7 @@ export function useTabRefreshControl(visible: boolean, onRefresh: () => void) {
             progressViewOffset={Platform.OS === 'android' ? -160 : undefined}
         />
     );
+    return { refreshControl, indicator };
 }
 
 const styles = StyleSheet.create({

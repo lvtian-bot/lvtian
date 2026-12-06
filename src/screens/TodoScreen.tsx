@@ -1,4 +1,6 @@
-import React, { useLayoutEffect } from 'react';
+import React from 'react';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useNavigation } from '@react-navigation/native';
@@ -20,13 +22,11 @@ export const TodoScreen = () => {
     const body = { fontSize: metrics.flashBody, lineHeight: metrics.flashLineHeight };
     const metadata = { fontSize: metrics.flashBody - 2, lineHeight: metrics.flashLineHeight - 2 };
     const { tasks, connectionKey, hasSnapshot, catalogRefreshing, manualRefreshing, error, refresh } = useAutomaticTaskCatalog();
-    const title = t('tabs.todo');
-
-    useLayoutEffect(() => { navigation.setOptions({ title }); }, [navigation, title]);
-    const refreshControl = useTabRefreshControl(catalogRefreshing && !manualRefreshing, () => { refresh('pull'); });
+    const { top } = useSafeAreaInsets();
+    const { refreshControl, indicator } = useTabRefreshControl(catalogRefreshing && !manualRefreshing, () => { refresh('pull'); });
 
     return <View style={feedCardStyles.page}>
-        <FlatList data={tasks} keyExtractor={task => task.id} contentContainerStyle={[feedCardStyles.list, styles.content]}
+        <FlatList data={tasks} keyExtractor={task => task.id} contentContainerStyle={[feedCardStyles.list, styles.content, { paddingTop: top + theme.spacing.lg }]}
             refreshControl={refreshControl}
             ListHeaderComponent={error ? (
                 <View style={styles.notice}>
@@ -56,10 +56,13 @@ export const TodoScreen = () => {
                 </View>
                 <Icon accessible={false} name="chevron-right" size={20} color={theme.colors.textTertiary} />
             </TouchableOpacity>} />
+        <HomeStatusBarShade />
+        {indicator && <View pointerEvents="none" style={[styles.refreshSlot, { top }]}>{indicator}</View>}
     </View>;
 };
 
 const styles = StyleSheet.create({
+    refreshSlot: { position: 'absolute', right: 12, zIndex: 1 },
     content: { paddingBottom: theme.spacing.xl, flexGrow: 1 },
     row: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm },
     rowContent: { flex: 1, minWidth: 0, gap: theme.spacing.xs },

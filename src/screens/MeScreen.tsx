@@ -1,3 +1,4 @@
+import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import React from 'react';
 import { View, Text, StyleSheet, Platform, Pressable, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -200,6 +201,7 @@ export const MeScreen = () => {
                     </SettingsGroup>
                 </View>
             </ScrollView>
+            <HomeStatusBarShade />
         </View>
     );
 };

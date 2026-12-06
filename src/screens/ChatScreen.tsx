@@ -117,7 +117,7 @@ const ChatScrollView = forwardRef<
 });
 ChatScrollView.displayName = 'ChatScrollView';
 
-export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'ChatScreen'> } = {}) => {
+export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<ChatStackParamList, 'ChatScreen'>; identityHeight?: number } = {}) => {
     const { t, i18n: chatI18n } = useTranslation();
     const [dateNow, setDateNow] = useState(Date.now);
     useEffect(() => {
@@ -958,9 +958,9 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
     // 2. 正常聊天界面
     // 聊天消息列表与输入区分别使用库提供的聊天滚动视图和键盘粘附视图
     return (
-        <View style={styles.chatContainer}>
+        <View style={[styles.chatContainer, banner.kind !== 'none' && { paddingTop: identityHeight }]}>
             {toastMessage && (
-                <View style={styles.toastContainer} pointerEvents="none">
+                <View style={[styles.toastContainer, { top: identityHeight + theme.spacing.xs }]} pointerEvents="none">
                     <View style={styles.toastPill}>
                         <Icon name="check-circle" size={18} color={theme.colors.white} style={styles.toastIcon} />
                         <Text style={styles.toastText}>{toastMessage}</Text>
@@ -1015,7 +1015,7 @@ export const ChatScreen = ({ route }: { route?: RouteProp<ChatStackParamList, 'C
                 CellRendererComponent={ChatMessageCell}
                 inverted={true}
                 keyExtractor={(item) => item.timelineKey ?? item.id}
-                contentContainerStyle={styles.messageList}
+                contentContainerStyle={[styles.messageList, banner.kind === 'none' && { paddingBottom: identityHeight + theme.spacing.md }]}
                 keyboardShouldPersistTaps="handled"
                 onScrollBeginDrag={handleScrollBeginDrag}
                 onScrollEndDrag={handleScrollEndDrag}

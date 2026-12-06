@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, AppState, Image, Text, TouchableOpacity, type AppStateStatus } from 'react-native';
+import { ActivityIndicator, AppState, Image, StyleSheet, Text, TouchableOpacity, type AppStateStatus } from 'react-native';
 import { ChatHeader } from '../src/components/ChatHeader';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
@@ -34,7 +34,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
 
     const headerStatusTexts = () =>
         headerRenderer!.root.findAllByProps({ testID: 'chat-header-status' })[0]
-            .findAllByType(Text).map((node) => node.props.children).filter((value: string) => value.trim());
+            ?.findAllByType(Text).map((node) => node.props.children).filter((value: string) => value.trim()) ?? [];
     const hasHeaderSpinner = () =>
         headerRenderer!.root.findAllByType(ActivityIndicator).length > 0;
     const screenTexts = () =>
@@ -82,6 +82,18 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         jest.restoreAllMocks();
         AppState.currentState = defaultAppState;
         jest.useRealTimers();
+    });
+
+    it('主聊天默认使用 52 dp，修改偏好后悬浮头像随之调整', async () => {
+        const previous = useSettingsStore.getState().chatAvatarSize;
+        try {
+            expect(previous).toBe(52);
+            await act(async () => { headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />); });
+            for (const size of [48, 56] as const) {
+                await act(async () => { useSettingsStore.getState().setChatAvatarSize(size); });
+                expect(StyleSheet.flatten(headerRenderer!.root.findByType(Image).props.style)).toMatchObject({ width: size, height: size });
+            }
+        } finally { await act(async () => { useSettingsStore.getState().setChatAvatarSize(previous); }); }
     });
 
     it('用「我」页设置的头像，图片打不开时显示默认头像，更换后读取新图', async () => {

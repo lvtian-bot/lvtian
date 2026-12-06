@@ -26,6 +26,7 @@ export type RootStackParamList = {
     RecordingDetail: { recordingId: string };
     Preview: { filePath: string; source?: 'server' | 'webdav' | 'local'; title?: string };
     Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number; expectedEtag?: string };
+    FlashSearch: undefined;
     FlashNoteEditor: { flashNoteId: string; noteFilePath?: string; initialContent?: string; fromShare?: boolean };
     FlashNoteConfig: undefined; // 闪念笔记设置页面
     About: undefined; // 关于页面
