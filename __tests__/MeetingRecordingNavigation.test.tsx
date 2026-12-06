@@ -261,6 +261,75 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'b' } });
     });
 
+    it('从录音文件的悬浮入口直接开录，保存后回到同一个列表', async () => {
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await act(async () => navigation.navigate('Recordings'));
+        const listRoute = navigation.getCurrentRoute()?.key;
+        expect(texts()).not.toContain('开始录音');
+        await press('开始录音');
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordMeeting', params: { autoStart: true } });
+        expect(texts()).toContain('正在录音');
+        await press('结束录音');
+        expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
+        expect(navigation.getRootState().routes.map(route => route.name)).toEqual(['MainTabs', 'Recordings']);
+        expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
+        expect(texts()).toContain(saved[0].title);
+    });
+
+    it('录音操作只显示图标，取消后仍录音，确认后只删除本次临时文件', async () => {
+        const previous = { id: 'existing', title: '旧录音', startedAt: 1, uri: 'file:///existing.m4a' };
+        saved = [previous];
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+        const discard = jest.spyOn(fsService, 'discardRecordingSource').mockImplementation(() => undefined);
+        const nativeStops = nativeRecorder.stop.mock.calls.length;
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await act(async () => navigation.navigate('Recordings'));
+        const listRoute = navigation.getCurrentRoute()?.key;
+        await press('开始录音');
+        for (const label of ['删除', '暂停', '结束录音', '结束并保存']) expect(texts()).not.toContain(label);
+
+        await press('删除');
+        expect(alert.mock.lastCall?.[0]).toBe('放弃这段录音？');
+        expect(alert.mock.lastCall?.[3]?.cancelable).toBe(true);
+        const buttons = alert.mock.lastCall?.[2];
+        expect(buttons?.map(button => button.text)).toEqual(['退出并删除', '取消']);
+        expect(buttons?.[1].style).toBe('cancel');
+        await act(async () => buttons?.[1].onPress?.());
+        expect(nativeRecorder.stop).toHaveBeenCalledTimes(nativeStops);
+        expect(discard).not.toHaveBeenCalled();
+        expect(useMeetingRecorder.getState().phase).toBe('recording');
+
+        await press('暂停');
+        expect(texts()).not.toContain('继续');
+        await press('删除');
+        await act(async () => alert.mock.lastCall?.[2]?.[0].onPress?.());
+        expect(nativeRecorder.stop).toHaveBeenCalledTimes(nativeStops + 1);
+        expect(discard).toHaveBeenCalledWith(recorderUri.split('/').at(-1)?.slice(8, -4));
+        await act(async () => { if (stopResult) onTerminal?.(stopResult); });
+        expect(fsService.saveRecording).not.toHaveBeenCalled();
+        expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
+        expect(saved).toEqual([previous]);
+    });
+
+    it('删除临时文件失败时停留重试，不把原录音改为保存', async () => {
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+        jest.spyOn(console, 'warn').mockImplementation(() => undefined);
+        const discard = jest.spyOn(fsService, 'discardRecordingSource')
+            .mockImplementation(() => undefined).mockImplementationOnce(() => { throw new Error('File still busy'); });
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        await press('删除');
+        await act(async () => alert.mock.lastCall?.[2]?.[0].onPress?.());
+        expect(navigation.getCurrentRoute()?.name).toBe('RecordMeeting');
+        expect(texts()).toContain('无法删除录音。');
+        await act(async () => { if (stopResult) onTerminal?.(stopResult); });
+        expect(fsService.saveRecording).not.toHaveBeenCalled();
+        await press('重试');
+        expect(discard).toHaveBeenCalledTimes(2);
+        expect(navigation.getCurrentRoute()?.name).toBe('MainTabs');
+        expect(saved).toHaveLength(0);
+    });
+
     it('闪念录音入口与录音主键共用鲜红色，两页顶栏字号一致且录音主键更大', async () => {
         const mic = renderer.root.findAllByType(FabButton).find(node => node.props.icon === 'mic');
         expect(mic?.props).toMatchObject({ backgroundColor: '#FF3030', color: '#FFFFFF', iconSize: 30 });
@@ -282,6 +351,8 @@ describe('从闪念开录并从「我」管理录音', () => {
         mockPermission.mockResolvedValueOnce(permission(true));
         await press('开始录音');
         expect(markStyle('结束录音')).toMatchObject({ width: 38, height: 38, borderRadius: 5 });
+        expect(buttonStyle('删除')).toMatchObject({ width: 60, height: 60 });
+        expect(buttonStyle('暂停')).toMatchObject({ width: 60, height: 60 });
         await press('结束录音');
         await press(saved[0].title);
         expect(titleStyle(saved[0].title)).toMatchObject({ fontSize: 20, fontWeight: '500' });

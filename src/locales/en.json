@@ -773,6 +773,9 @@
     "exportFailed": "Could not export. Choose a writable local folder and try again.",
     "confirmDelete": "Delete recording?",
     "confirmDeleteMessage": "“{{title}}” will be removed from this device.",
+    "discardTitle": "Discard this recording?",
+    "discardMessage": "This recording will be deleted when you exit.",
+    "discardConfirm": "Exit and delete",
     "deleteFailed": "Could not delete the recording.",
     "openSettings": "Open system settings"
   }

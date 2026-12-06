@@ -768,6 +768,9 @@
     "exportFailed": "无法导出。请选择可写入的本地文件夹后重试。",
     "confirmDelete": "删除录音？",
     "confirmDeleteMessage": "将从此设备删除「{{title}}」。",
+    "discardTitle": "放弃这段录音？",
+    "discardMessage": "退出后将删除本次录音。",
+    "discardConfirm": "退出并删除",
     "deleteFailed": "无法删除录音。",
     "openSettings": "打开系统设置"
   }

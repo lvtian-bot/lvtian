@@ -1,5 +1,5 @@
 import React, { useCallback, useRef } from 'react';
-import { Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import { Alert, Linking, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -16,6 +16,7 @@ import { theme } from '../utils/theme';
 const tickMillis = 2000;
 const minorTickMillis = tickMillis / 2;
 const toolbarHeight = 56;
+const sideButtonSize = 60;
 
 function LiveWaveform({ duration, readings }: { duration: number; readings: MeterReading[] }) {
     const { height } = useWindowDimensions();
@@ -90,20 +91,45 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
     }, [route.params?.autoStart, start]));
 
     const interruptedWithAudio = Boolean(savedRecording && notice === 'interrupted');
+    const openList = useCallback((replace: boolean) => {
+        const { index, routes } = navigation.getState();
+        if (routes[index - 1]?.name === 'Recordings') {
+            navigation.goBack();
+        } else if (replace) {
+            navigation.replace('Recordings');
+        } else {
+            navigation.navigate('Recordings');
+        }
+    }, [navigation]);
 
     useFocusEffect(useCallback(() => {
-        if (savedRecording && !interruptedWithAudio) navigation.replace('Recordings');
-    }, [savedRecording, interruptedWithAudio, navigation]));
+        if (savedRecording && !interruptedWithAudio) openList(true);
+    }, [savedRecording, interruptedWithAudio, openList]));
 
     const capturing = phase === 'recording' || phase === 'paused';
     const canOpenList = phase === 'idle' || phase === 'saveFailed';
     const status = phase === 'idle' && savedRecording && !interruptedWithAudio ? 'saved' : phase;
+    const statusText = status === 'discarding' ? '' : t(status === 'discardFailed' ? 'recordings.deleteFailed' : `recordings.${status}`);
     const awaitingStart = phase === 'idle' && (!savedRecording || interruptedWithAudio);
     const showSettings = notice === 'microphoneDenied' && showNotice;
     const showRetry = phase === 'saveFailed';
+    const showDiscardRetry = phase === 'discardFailed';
     const showTransport = capturing || awaitingStart;
     const waveformPadding = recordingVerticalSpacing(height, 16, 4);
     const controlsInset = Math.max(bottom, 24) + (showTransport ? recordingVerticalSpacing(height, 60, 42) : 16);
+
+    const discardAndExit = async () => {
+        if (navigation.isFocused() && await meetingRecorder.discard() && navigation.isFocused()) {
+            navigation.goBack();
+        }
+    };
+    const confirmDiscard = () => {
+        Alert.alert(t('recordings.discardTitle'), t('recordings.discardMessage'), [
+            { text: t('recordings.discardConfirm'), onPress: discardAndExit, style: 'destructive' },
+            // Android places the last action in the positive slot; keep Cancel there.
+            { text: t('common.cancel'), style: 'cancel' },
+        ], { cancelable: true });
+    };
 
     return (
         <View style={[styles.screen, { paddingTop: top }]}>
@@ -121,7 +147,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                     <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={t('recordings.openList')}
-                        onPress={() => navigation.navigate('Recordings')}
+                        onPress={() => openList(false)}
                         style={({ pressed }) => [styles.toolbarButton, pressed && styles.toolbarPressed]}
                     >
                         <Icon name="list" size={24} color={theme.colors.text} />
@@ -136,7 +162,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
             >
                 <RecordingClock
                     milliseconds={phase === 'idle' && savedRecording && !interruptedWithAudio ? undefined : awaitingStart ? 0 : durationMillis}
-                    status={t(`recordings.${status}`)}
+                    status={statusText}
                 />
 
                 {(awaitingStart || capturing || phase === 'starting' || phase === 'saving') && (
@@ -149,11 +175,22 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                     <Text style={styles.notice}>{t('recordings.notificationDenied')}</Text>
                 )}
 
-                {(showTransport || showSettings || showRetry) && (
+                {(showTransport || showSettings || showRetry || showDiscardRetry) && (
                     <View style={[styles.controls, { paddingBottom: controlsInset }]}>
                         {showTransport && (
                             <View style={styles.transport}>
-                                <View style={styles.sideSlot} importantForAccessibility="no-hide-descendants" />
+                                <View style={styles.sideSlot}>
+                                    {capturing && (
+                                        <Pressable
+                                            accessibilityRole="button"
+                                            accessibilityLabel={t('common.delete')}
+                                            onPress={confirmDiscard}
+                                            style={({ pressed }) => [styles.sideButton, pressed && styles.pressed]}
+                                        >
+                                            <Icon name="delete-outline" size={28} color={theme.colors.dangerText} />
+                                        </Pressable>
+                                    )}
+                                </View>
                                 <Pressable
                                     accessibilityRole="button"
                                     accessibilityLabel={t(capturing ? 'recordings.finish' : 'recordings.start')}
@@ -168,7 +205,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                                             accessibilityRole="button"
                                             accessibilityLabel={t(phase === 'paused' ? 'recordings.resume' : 'recordings.pause')}
                                             onPress={phase === 'paused' ? meetingRecorder.resume : meetingRecorder.pause}
-                                            style={({ pressed }) => [styles.pause, pressed && styles.pressed]}
+                                            style={({ pressed }) => [styles.sideButton, pressed && styles.pressed]}
                                         >
                                             <Icon name={phase === 'paused' ? 'play-arrow' : 'pause'} size={26} color={theme.colors.text} />
                                         </Pressable>
@@ -184,6 +221,11 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                         {showRetry && (
                             <Pressable accessibilityRole="button" style={styles.button} onPress={meetingRecorder.retrySave}>
                                 <Text style={styles.buttonText}>{t('recordings.retrySave')}</Text>
+                            </Pressable>
+                        )}
+                        {showDiscardRetry && (
+                            <Pressable accessibilityRole="button" style={styles.button} onPress={discardAndExit}>
+                                <Text style={styles.buttonText}>{t('common.retry')}</Text>
                             </Pressable>
                         )}
                     </View>
@@ -221,15 +263,16 @@ const styles = StyleSheet.create({
         gap: 12,
     },
     transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 20 },
-    sideSlot: { width: 52, height: 52, alignItems: 'center', justifyContent: 'center' },
+    sideSlot: { width: sideButtonSize, height: sideButtonSize, alignItems: 'center', justifyContent: 'center' },
     record: {
         width: 112, height: 112, borderRadius: 56, alignItems: 'center', justifyContent: 'center',
         backgroundColor: recordingAccent,
     },
     recordMark: { width: 42, height: 42, borderRadius: 21, backgroundColor: theme.colors.white },
     stopMark: { width: 38, height: 38, borderRadius: 5 },
-    pause: {
-        width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center',
+    sideButton: {
+        width: sideButtonSize, height: sideButtonSize, borderRadius: sideButtonSize / 2,
+        alignItems: 'center', justifyContent: 'center',
         backgroundColor: theme.colors.surface,
     },
     pressed: { opacity: 0.72 },

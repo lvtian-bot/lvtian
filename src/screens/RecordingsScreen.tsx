@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -14,12 +14,16 @@ import { useMeetingRecorder } from '../services/meetingRecorder';
 import { getRecordingDuration } from '../services/recordingDuration';
 import type { RootStackParamList } from '../types/navigation';
 import { auxFontSizes } from '../utils/fontSize';
+import { recordingAccent } from '../utils/recordingPresentation';
 import { formatRecordingTime } from '../utils/recordingTime';
 import { theme } from '../utils/theme';
+
+const startButtonHeight = 48;
 
 export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStackParamList, 'Recordings'>) {
     const { t, i18n } = useTranslation();
     const { bottom } = useSafeAreaInsets();
+    const startButtonBottom = bottom + theme.spacing.md;
     const font = useSettingsFont();
     const isFocused = useIsFocused();
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
@@ -111,7 +115,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
             <SectionList
                 sections={sections}
                 keyExtractor={item => item.id}
-                contentContainerStyle={[feedCardStyles.list, { paddingBottom: Math.max(bottom, theme.spacing.md) }]}
+                contentContainerStyle={[feedCardStyles.list, { paddingBottom: startButtonBottom + startButtonHeight + theme.spacing.md }]}
                 stickySectionHeadersEnabled={false}
                 renderSectionHeader={({ section }) => (
                     <Text accessibilityRole="header" style={styles.sectionTitle}>{section.title}</Text>
@@ -139,6 +143,16 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                 refreshing={false}
                 ListEmptyComponent={<Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text>}
             />
+            <View pointerEvents="box-none" style={[styles.startPosition, { bottom: startButtonBottom }]}>
+                <Pressable
+                    accessibilityRole="button"
+                    accessibilityLabel={t('recordings.start')}
+                    onPress={() => navigation.navigate('RecordMeeting', { autoStart: true })}
+                    style={({ pressed }) => [styles.startButton, pressed && styles.startPressed]}
+                >
+                    <Icon name="graphic-eq" size={30} color={theme.colors.white} />
+                </Pressable>
+            </View>
             {folderOpen && <WebDavFolderEditor field="recordingFolder" onClose={() => setFolderOpen(false)} />}
         </View>
     );
@@ -146,6 +160,13 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
 
 const styles = StyleSheet.create({
     settings: { padding: 8 },
+    startPosition: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
+    startButton: {
+        width: 84, height: startButtonHeight, borderRadius: startButtonHeight / 2,
+        alignItems: 'center', justifyContent: 'center', backgroundColor: recordingAccent,
+        borderWidth: 2, borderColor: theme.colors.surface, elevation: 4,
+    },
+    startPressed: { opacity: 0.72 },
     sectionTitle: {
         color: theme.colors.textSecondary,
         fontSize: auxFontSizes.secondary,

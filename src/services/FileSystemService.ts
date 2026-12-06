@@ -487,6 +487,12 @@ class FileSystemService {
         return await androidRecordingStorage()?.pendingRecording() ?? null;
     }
 
+    discardRecordingSource(id: string): void {
+        if (!recordingIdPattern.test(id)) throw new Error('Invalid recording ID');
+        const source = new File(Paths.document, 'Audio', 'meeting-' + id + recordingExtension);
+        if (source.exists) source.delete();
+    }
+
     getRecordingPlaybackUri(uri: string): string {
         const file = new File(uri);
         if (!file.exists) throw new Error('Recording file is missing');
