@@ -369,6 +369,7 @@
     }
   },
   "settings": {
+    "confirmEdit": "OK",
     "save": "Save",
     "saveAndValidate": "Validate and Save",
     "success": "Configuration validated and saved successfully!",
@@ -717,6 +718,7 @@
     "unlimited": "Unlimited"
   },
   "recordings": {
+    "settings": "Recording Settings",
     "title": "Recordings",
     "start": "Start recording",
     "idle": "Ready to record",

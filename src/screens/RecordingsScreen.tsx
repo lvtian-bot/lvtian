@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
@@ -7,6 +7,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { useSettingsFont } from '../components/settings';
+import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { useMeetingRecorder } from '../services/meetingRecorder';
 import { getRecordingDuration } from '../services/recordingDuration';
@@ -38,6 +39,23 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
             if (request.current === current) setListError(true);
         }
     }, []);
+    const [folderOpen, setFolderOpen] = useState(false);
+
+    useLayoutEffect(() => {
+        navigation.setOptions({
+            headerRight: () => (
+                <TouchableOpacity
+                    accessibilityRole="button"
+                    accessibilityLabel={t('recordings.settings')}
+                    hitSlop={8}
+                    style={styles.settings}
+                    onPress={() => setFolderOpen(true)}
+                >
+                    <Icon name="settings" size={24} color={theme.colors.textSecondary} />
+                </TouchableOpacity>
+            ),
+        });
+    }, [navigation, t]);
 
     useFocusEffect(useCallback(() => {
         reload();
@@ -100,6 +118,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                 refreshing={false}
                 ListEmptyComponent={<Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text>}
             />
+            {folderOpen && <WebDavFolderEditor field="recordingFolder" onClose={() => setFolderOpen(false)} />}
         </View>
     );
 }
@@ -107,6 +126,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
 const styles = StyleSheet.create({
     screen: { flex: 1, backgroundColor: theme.colors.background },
     content: { paddingVertical: 4 },
+    settings: { padding: 8 },
     item: {
         flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12,
         backgroundColor: theme.colors.surface, borderBottomWidth: 1, borderBottomColor: theme.colors.skeleton,

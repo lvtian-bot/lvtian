@@ -5,6 +5,7 @@ import { theme } from '../utils/theme';
 import { normalizePath } from '../utils/pathUtils';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { flashNoteService } from '../services/FlashNoteService';
+import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import {
     SettingsChoice,
     SettingsFieldInput,
@@ -24,6 +25,8 @@ export const FlashNoteConfigScreen = () => {
     const { t } = useTranslation();
     const { flashNoteConfig, setFlashNoteConfig } = useSettingsStore();
     const { toast, showToast } = useSettingsToast();
+    const flashNoteFolder = useSettingsStore(state => state.webDavConfig.flashNoteFolder);
+    const [folderOpen, setFolderOpen] = useState(false);
 
     const fullPathValue = flashNoteConfig.path
         ? `${flashNoteConfig.path}/${flashNoteConfig.filename}`
@@ -158,6 +161,16 @@ export const FlashNoteConfigScreen = () => {
                     </View>
                 </SettingsGroup>
 
+                <SettingsGroup>
+                    <SettingsRow
+                        icon="cloud-outline"
+                        title={t('settings.cloudProvider.webdav.flashNoteFolder')}
+                        value={flashNoteFolder}
+                        onPress={() => setFolderOpen(true)}
+                        last
+                    />
+                </SettingsGroup>
+
                 <SettingsGroupLabel>{t('flashNoteConfigScreen.formatGroup', '格式')}</SettingsGroupLabel>
                 <SettingsGroup>
                     <SettingsRow
@@ -204,6 +217,7 @@ export const FlashNoteConfigScreen = () => {
                 />
             </SettingsSheet>
 
+            {folderOpen && <WebDavFolderEditor field="flashNoteFolder" onClose={() => setFolderOpen(false)} />}
             <SettingsToast message={toast} />
         </View>
     );

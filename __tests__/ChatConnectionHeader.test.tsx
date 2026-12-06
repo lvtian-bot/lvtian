@@ -297,7 +297,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         await act(async () => {
             settingsBtn!.props.onPress();
         });
-        expect(mockNavigate).toHaveBeenCalledWith('AssistantConfig');
+        expect(mockNavigate).toHaveBeenCalledWith('ConnectionSettings');
     });
 
     it('服务端升级中顶栏保持标题不转圈，聊天区仅显示升级横幅', async () => {

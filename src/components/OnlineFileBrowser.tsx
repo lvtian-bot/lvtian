@@ -231,7 +231,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                 </Text>
                 <TouchableOpacity
                     style={styles.primaryButton}
-                    onPress={() => source === 'server' ? navigation.navigate('AssistantConfig') : navigation.navigate('CloudRepoConfig')}
+                    onPress={() => navigation.navigate('ConnectionSettings')}
                     activeOpacity={0.7}
                 >
                     <Text style={[styles.primaryButtonText, { fontSize: font.chatBody }]}>{t(source === 'server' ? 'assistant.goToConfig' : 'browser.goToConfig')}</Text>

@@ -59,7 +59,7 @@ export const StatusBannerContainer: React.FC<StatusBannerContainerProps> = ({
                     visible={true}
                     message={t('statusBanner.unconfigured')}
                     type="info"
-                    onPress={() => navigation.navigate('CloudRepoConfig')}
+                    onPress={() => navigation.navigate('ConnectionSettings')}
                 />
             </View>
         );

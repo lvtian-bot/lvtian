@@ -86,7 +86,7 @@ describe('MeScreen 与 AppSettingsScreen', () => {
         expect(allTexts).toContain('绿天');
         expect(allTexts).toContain('AI 智能体');
         expect(allTexts).toContain('App 设置');
-        expect(allTexts).toContain('云端同步');
+        expect(allTexts).not.toContain('云端同步');
 
         // 验证缓存管理已被彻底移除
         expect(allTexts).not.toContain('本地缓存管理');
@@ -235,7 +235,7 @@ describe('MeScreen 与 AppSettingsScreen', () => {
         await ReactTestRenderer.act(async () => {
             serverConfigItem!.props.onPress();
         });
-        expect(mockNavigate).toHaveBeenCalledWith('AssistantConfig');
+        expect(mockNavigate).toHaveBeenCalledWith('ConnectionSettings');
     });
 
     it('MeScreen 不再单列「订阅与余额」，也不在进入时请求用量', async () => {

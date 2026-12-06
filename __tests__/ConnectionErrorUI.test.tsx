@@ -1,10 +1,10 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, Alert, Text, TextInput, TouchableOpacity } from 'react-native';
+import { ActivityIndicator, Alert, Text, TextInput } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { ConnectionConfigError } from '../src/services/connectionConfig';
 import { ChatScreen } from '../src/screens/ChatScreen';
-import { AssistantConfigScreen } from '../src/screens/AssistantConfigScreen';
+import { ConnectionSettingsScreen } from '../src/screens/ConnectionSettingsScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { connectionErrorKey } from '../src/utils/connectionErrorPresentation';
@@ -27,8 +27,8 @@ describe('connection storage failure presentation', () => {
     let connect: jest.SpyInstance;
     const texts = () => renderer!.root.findAllByType(Text).map(node => node.props.children);
     const press = async (label: string) => {
-        const button = renderer!.root.findAllByType(TouchableOpacity).find(node =>
-            node.findAllByType(Text).some(text => text.props.children === label));
+        const button = renderer!.root.findAll(node => typeof node.props.onPress === 'function'
+            && node.findAllByType(Text).some(text => text.props.children === label)).at(-1);
         expect(button).toBeDefined();
         await act(async () => { await button!.props.onPress(); });
     };
@@ -113,7 +113,7 @@ describe('connection storage failure presentation', () => {
             return { url: 'https://saved.test', token: 'saved' };
         });
         useAssistantStore.setState({ credentialsStatus: 'error', credentialsError: code, loadSavedCredentials: load });
-        await act(async () => { renderer = ReactTestRenderer.create(<AssistantConfigScreen />); });
+        await act(async () => { renderer = ReactTestRenderer.create(<ConnectionSettingsScreen />); });
         expect(texts()).toContain(message);
         expect(texts()).not.toContain('未配置服务地址');
         await press('重试');

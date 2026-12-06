@@ -6,11 +6,10 @@ import { PreviewScreen } from '../screens/PreviewScreen';
 import { EditorScreen } from '../screens/EditorScreen';
 import { ServerFileScreen } from '../screens/ServerFileScreen';
 import { CloudNoteScreen } from '../screens/CloudNoteScreen';
-import { CloudRepoConfigScreen } from '../screens/CloudRepoConfigScreen'; // 新增
 import { FlashNoteConfigScreen } from '../screens/FlashNoteConfigScreen';
 import { AboutScreen } from '../screens/AboutScreen';
 import { PermissionInfoScreen } from '../screens/PermissionInfoScreen';
-import { AssistantConfigScreen } from '../screens/AssistantConfigScreen';
+import { ConnectionSettingsScreen } from '../screens/ConnectionSettingsScreen';
 import { AgentConfigScreen } from '../screens/AgentConfigScreen';
 import { AppSettingsScreen } from '../screens/AppSettingsScreen';
 import { NotificationSettingsScreen } from '../screens/NotificationSettingsScreen';
@@ -44,15 +43,6 @@ export const AppNavigator = () => {
             <Stack.Screen name="Preview" component={PreviewScreen} options={{ headerShown: false }} />
             <Stack.Screen name="Editor" component={EditorScreen} options={{ headerShown: false }} />
             <Stack.Screen name="FlashNoteEditor" component={EditorScreen} options={{ headerShown: false }} />
-            {/* 云端仓库配置二级页面 */}
-            <Stack.Screen
-                name="CloudRepoConfig"
-                component={CloudRepoConfigScreen}
-                options={{
-                    headerShown: true,
-                    title: t('settings.cloudRepoConfig')
-                }}
-            />
             {/* 闪念笔记设置二级页面 */}
             <Stack.Screen
                 name="FlashNoteConfig"
@@ -112,14 +102,10 @@ export const AppNavigator = () => {
                     title: t('browser.cloudFiles', { defaultValue: '云盘文件' })
                 }}
             />
-            {/* 服务端连接配置页面 */}
             <Stack.Screen
-                name="AssistantConfig"
-                component={AssistantConfigScreen}
-                options={{
-                    headerShown: true,
-                    title: t('settings.serverConfig', '服务端连接配置')
-                }}
+                name="ConnectionSettings"
+                component={ConnectionSettingsScreen}
+                options={{ title: t('about.appName') }}
             />
             {/* AI 智能体配置页面 */}
             <Stack.Screen

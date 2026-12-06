@@ -366,6 +366,7 @@
     }
   },
   "settings": {
+    "confirmEdit": "确定",
     "save": "保存",
     "saveAndValidate": "验证并保存配置",
     "success": "配置验证通过并已保存！",
@@ -712,6 +713,7 @@
     "unlimited": "不限量"
   },
   "recordings": {
+    "settings": "录音设置",
     "title": "录音",
     "start": "开始录音",
     "idle": "准备录音",
