@@ -20,6 +20,14 @@ describe('chat Markdown lightweight preview alignment', () => {
     const markdown = () => renderer.root.find((node) => Boolean(node.props.markdownit && node.props.rules?.fence));
     const leaf = (value: string) => renderer.root.findAllByType(Text).find((node) => node.props.children === value)!;
 
+    it('紧跟中文正文的加粗标签在气泡中正常显示，代码保留星号', async () => {
+        await render('- **Inbox：**共三份记录。\n- **后台：**还有一项。\n\n`**后台：**例如`');
+        for (const label of ['Inbox：', '后台：']) {
+            expect(StyleSheet.flatten(leaf(label).props.style)).toMatchObject({ fontWeight: '700' });
+        }
+        expect(leaf('**后台：**例如')).toBeDefined();
+    });
+
     it.each(['small', 'standard', 'large'] as const)('keeps %s chat typography while aligning headings, quote, code and table styles', async (size) => {
         await render('# Heading\n\n> quote\n\n```ts\nconst n = 1;\n```\n\n| Title | Value |\n| --- | --- |\n| a | b |', size);
         const styles = markdown().props.style;

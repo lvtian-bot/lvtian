@@ -1,0 +1,74 @@
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { chatSelectionDocument } from '../src/utils/chatSelectionDocument';
+import { FONT_SIZE_METRICS } from '../src/utils/fontSize';
+
+const source = '**巡检摘要**\n\n- **收件箱：**还有三份记录。\n- **后台：**' + '已经核对本次更新。'.repeat(14) + '尾。';
+const page = () => chatSelectionDocument({ id: 'm', rowKey: 'r', key: 'b', user: false, markdown: true, text: source },
+    FONT_SIZE_METRICS.standard, 1, 0, '复制', '关闭');
+
+// jsdom cannot measure a wrapped line. Linux CI has Chrome; other hosts can set CHROME_BIN.
+const chrome = [process.env.CHROME_BIN, '/usr/bin/google-chrome', '/usr/bin/chromium'].find(path => path && existsSync(path));
+
+(chrome ? it : it.skip)('手柄跟随列表末字和折行后的选区，复制内容与选区一致', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'chat-selection-'));
+    try {
+        const html = join(directory, 'geometry.html');
+        // Use the shipped document, including its own selectionchange and copy handlers.
+        const check = `<script>
+        function verify() {
+            const result = document.createElement('output');
+            document.body.append(result);
+            const checkNear = (handle, x, y) => {
+                const r = document.getElementById(handle).getBoundingClientRect();
+                if (Math.abs(r.left + r.width / 2 - x) > 2 || Math.abs(r.top + r.height / 2 - y) > 12)
+                    throw new Error(handle + ' handle missed selected glyph');
+            };
+            try {
+                const root = document.querySelector('article');
+                const initial = window.getSelection().toString();
+                if (!initial.startsWith('巡检摘要') || !initial.endsWith('尾。') || initial.includes('**'))
+                    throw new Error('initial selection');
+                const last = root.querySelector('li:last-child').lastChild;
+                const glyph = document.createRange();
+                const box = (node, offset) => {
+                    glyph.setStart(node, offset); glyph.setEnd(node, offset + 1);
+                    return glyph.getBoundingClientRect();
+                };
+                const firstBox = box(root.querySelector('strong').firstChild, 0);
+                const lastBox = box(last, last.length - 1);
+                checkNear('start', firstBox.left, firstBox.top);
+                checkNear('end', lastBox.right, lastBox.bottom);
+                // The caret at a soft wrap is shared by the previous line and the next one.
+                let offset = 1;
+                while (offset < last.length && box(last, offset).top === box(last, 0).top) offset++;
+                if (offset === last.length) throw new Error('fixture did not wrap');
+                const partial = document.createRange();
+                partial.setStart(last, offset); partial.setEnd(last, last.length);
+                const selection = window.getSelection();
+                selection.removeAllRanges(); selection.addRange(partial);
+                document.dispatchEvent(new Event('selectionchange'));
+                const nextLine = box(last, offset);
+                checkNear('start', nextLine.left, nextLine.top);
+                checkNear('end', lastBox.right, lastBox.bottom);
+                let copied;
+                window.ReactNativeWebView = { postMessage: data => { copied = JSON.parse(data).text; } };
+                document.getElementById('copy').click();
+                if (copied !== last.data.slice(offset)) throw new Error('copied different text');
+                result.textContent = 'pass';
+            } catch (e) { result.textContent = e.message; }
+        }
+        window.addEventListener('load', verify);
+        </script>`;
+        writeFileSync(html, page().replace('</body>', check + '</body>'));
+        const dom = execFileSync(chrome!, ['--headless', '--disable-gpu', '--no-sandbox', '--disable-dev-shm-usage',
+            '--no-first-run', '--user-data-dir=' + join(directory, 'profile'), '--window-size=390,760', '--dump-dom',
+            pathToFileURL(html).href], { encoding: 'utf8', timeout: 20000, stdio: ['ignore', 'pipe', 'pipe'] });
+        expect(dom.match(/<output>([^<]*)<\/output>/)?.[1]).toBe('pass');
+    } finally {
+        rmSync(directory, { recursive: true, force: true });
+    }
+}, 25000);

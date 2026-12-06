@@ -1,10 +1,10 @@
-import { MarkdownIt } from 'react-native-markdown-display';
+import { createChatMarkdown } from './chatMarkdown';
 import type { BubbleBody } from '../components/ChatBubbleSurface';
 import type { FontSizeMetrics } from './fontSize';
 import { chatSelectionColor } from './chatSelection';
 import { colors } from './theme';
 
-const markdown = new MarkdownIt({ html: false, breaks: true, linkify: true, typographer: true });
+const markdown = createChatMarkdown();
 const escape = markdown.utils.escapeHtml;
 // This document only selects text. No message can navigate, run markup or load remote media.
 markdown.renderer.rules.link_open = () => '<span class="link">';
@@ -57,18 +57,57 @@ function selected() {
     return article.contains(range.commonAncestorContainer) ? range : null;
 }
 function clamp(value, low, high) { return Math.max(low, Math.min(value, high)); }
+// Only text fragments correspond to painted selection. A list can end in an
+// invisible formatting newline, and a caret at a soft wrap can lie on either line.
+const walker = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
+const textNodes = [], textIndex = new WeakMap();
+for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+    textIndex.set(node, textNodes.length);
+    textNodes.push(node);
+}
+function selectedEdge(range, start) {
+    const boundary = start ? range.startContainer : range.endContainer;
+    let index = textIndex.get(boundary) ?? (start ? 0 : textNodes.length - 1);
+    const probe = document.createRange();
+    for (; index >= 0 && index < textNodes.length; index += start ? 1 : -1) {
+        const node = textNodes[index];
+        if (!range.intersectsNode(node)) continue;
+        const from = node === range.startContainer ? range.startOffset : 0;
+        const to = node === range.endContainer ? range.endOffset : node.length;
+        if (from >= to) continue;
+        probe.setStart(node, start ? from : to - 1);
+        probe.setEnd(node, start ? from + 1 : to);
+        let rect = probe.getBoundingClientRect();
+        if (!rect.width || !rect.height) {
+            probe.setStart(node, from);
+            probe.setEnd(node, to);
+            const fragments = Array.from(probe.getClientRects()).filter(r => r.width && r.height);
+            if (!fragments.length) continue;
+            rect = fragments[start ? 0 : fragments.length - 1];
+        }
+        probe.collapse(start);
+        const caret = probe.getBoundingClientRect();
+        // Keep the browser's bidi caret when it belongs to the selected line.
+        const rtl = getComputedStyle(node.parentElement).direction === 'rtl';
+        const x = caret.height && Math.abs(caret.top - rect.top) < 1 &&
+            (Math.abs(caret.left - rect.left) < 1 || Math.abs(caret.left - rect.right) < 1)
+            ? caret.left : start !== rtl ? rect.left : rect.right;
+        return { x, top: rect.top, bottom: rect.bottom };
+    }
+    return null;
+}
 function updateHandles() {
     const range = selected(), bounds = viewport.getBoundingClientRect();
     copy.disabled = !range;
     handles.forEach((handle, index) => {
-        handle.hidden = !range;
-        if (!range) return;
-        const edge = range.cloneRange();
-        edge.collapse(index === 0);
-        const rect = edge.getBoundingClientRect();
-        const x = rect.bottom <= bounds.top ? 16 : rect.top >= bounds.bottom ? bounds.right - 16 : rect.left;
+        const start = index === 0;
+        const edge = range && selectedEdge(range, start);
+        handle.hidden = !edge;
+        if (!edge) return;
+        const x = edge.bottom <= bounds.top ? 16 : edge.top >= bounds.bottom ? bounds.right - 16 : edge.x;
+        const y = start ? edge.top - 5 : edge.bottom + 5;
         handle.style.left = clamp(x, 16, bounds.right - 16) + 'px';
-        handle.style.top = clamp(rect.bottom + 5, bounds.top + 10, bounds.bottom - 10) + 'px';
+        handle.style.top = clamp(y, bounds.top + 10, bounds.bottom - 10) + 'px';
     });
 }
 let drag = null, frame = 0;
@@ -133,14 +172,16 @@ actionButton(document.getElementById('close'), () => send({ action: 'close' }));
 document.addEventListener('selectionchange', updateHandles);
 viewport.addEventListener('scroll', updateHandles);
 window.addEventListener('resize', updateHandles);
-// Use text endpoints so a collapsed range has a measurable caret on both ends.
-const nodes = document.createTreeWalker(article, NodeFilter.SHOW_TEXT);
-const first = nodes.nextNode();
-if (first) {
-    let last = first;
-    while (nodes.nextNode()) last = nodes.currentNode;
+if (window.ResizeObserver) {
+    const layout = new ResizeObserver(updateHandles);
+    layout.observe(article);
+    layout.observe(viewport);
+}
+document.fonts?.ready.then(updateHandles);
+if (textNodes.length) {
+    const last = textNodes[textNodes.length - 1];
     const range = document.createRange();
-    range.setStart(first, 0); range.setEnd(last, last.length);
+    range.setStart(textNodes[0], 0); range.setEnd(last, last.length);
     selection.removeAllRanges(); selection.addRange(range);
 }
 viewport.scrollTop = (viewport.scrollHeight - viewport.clientHeight) * ${scrollFraction};

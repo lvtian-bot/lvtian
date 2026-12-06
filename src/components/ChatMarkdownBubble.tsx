@@ -1,7 +1,8 @@
 import React, { createContext, useContext, useMemo, type ComponentProps, type ReactNode } from 'react';
 import { Platform, Pressable, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
-import Markdown, { MarkdownIt, openUrl, type ASTNode } from 'react-native-markdown-display';
+import Markdown, { openUrl, type ASTNode } from 'react-native-markdown-display';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
+import { createChatMarkdown } from '../utils/chatMarkdown';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { theme } from '../utils/theme';
 import { ChatBubbleSurface, useBubblePress, type BubbleActions } from './ChatBubbleSurface';
@@ -25,7 +26,7 @@ type RuleStyles = Record<string, TextStyle & ViewStyle>;
 
 // Match preview's safe common syntax, without HTML, plugins or a second scroll host.
 // Keep the parser stable across streaming updates; code contents remain untouched.
-const chatMarkdown = MarkdownIt({ html: false, breaks: true, linkify: true, typographer: true });
+const chatMarkdown = createChatMarkdown();
 
 // markdown-display gives parsed nodes fresh keys on each render. Toggle native
 // selection through context so the existing paragraphs and clock stay mounted.
