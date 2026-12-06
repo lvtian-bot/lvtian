@@ -193,7 +193,7 @@ export const MeScreen = () => {
                         />
                         {Platform.OS === 'android' && (
                             <SettingsRow
-                                title={t('recordings.title')}
+                                title={t('recordings.filesTitle')}
                                 icon="microphone-outline"
                                 onPress={() => navigation.navigate('Recordings')}
                                 last

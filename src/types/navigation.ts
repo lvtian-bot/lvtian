@@ -20,6 +20,7 @@ export type ChatStackParamList = {
 
 export type RootStackParamList = {
     MainTabs: NavigatorScreenParams<MainTabParamList>;
+    TaskDetail: { taskId: string; connectionKey: string };
     Recordings: undefined;
     RecordMeeting: { autoStart: boolean };
     RecordingDetail: { recordingId: string };

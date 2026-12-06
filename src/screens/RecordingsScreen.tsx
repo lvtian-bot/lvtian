@@ -1,11 +1,12 @@
-import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
+import { feedCardStyles } from '../components/feedCardStyles';
 import { useSettingsFont } from '../components/settings';
 import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
@@ -85,19 +86,39 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
     }, [recordings]);
 
     const resolvedLanguage = i18n.resolvedLanguage ?? i18n.language;
+    const sections = useMemo(() => {
+        const monthFormatter = new Intl.DateTimeFormat(resolvedLanguage, { year: 'numeric', month: 'long' });
+        const months = new Map<string, { key: string; title: string; data: LocalRecording[] }>();
+        // The storage service already returns recordings in descending start-time order.
+        for (const recording of recordings) {
+            const date = new Date(recording.startedAt);
+            const key = `${date.getFullYear()}-${date.getMonth() + 1}`;
+            const section = months.get(key);
+            if (section) {
+                section.data.push(recording);
+            } else {
+                months.set(key, { key, title: monthFormatter.format(date), data: [recording] });
+            }
+        }
+        return Array.from(months.values());
+    }, [recordings, resolvedLanguage]);
     const dateText = (recording: LocalRecording) => new Date(recording.startedAt).toLocaleString(
         resolvedLanguage, { dateStyle: 'medium', timeStyle: 'medium' },
     );
 
     return (
-        <View style={styles.screen}>
-            <FlatList
-                data={recordings}
+        <View style={feedCardStyles.page}>
+            <SectionList
+                sections={sections}
                 keyExtractor={item => item.id}
-                contentContainerStyle={[styles.content, { paddingBottom: Math.max(bottom, 16) }]}
+                contentContainerStyle={[feedCardStyles.list, { paddingBottom: Math.max(bottom, theme.spacing.md) }]}
+                stickySectionHeadersEnabled={false}
+                renderSectionHeader={({ section }) => (
+                    <Text accessibilityRole="header" style={styles.sectionTitle}>{section.title}</Text>
+                )}
                 renderItem={({ item }) => (
                     <TouchableOpacity
-                        style={styles.item}
+                        style={[feedCardStyles.card, styles.item]}
                         activeOpacity={0.65}
                         onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}
                     >
@@ -124,12 +145,16 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
 }
 
 const styles = StyleSheet.create({
-    screen: { flex: 1, backgroundColor: theme.colors.background },
-    content: { paddingVertical: 4 },
     settings: { padding: 8 },
+    sectionTitle: {
+        color: theme.colors.textSecondary,
+        fontSize: auxFontSizes.secondary,
+        fontWeight: '600',
+        paddingHorizontal: theme.spacing.sm,
+        paddingVertical: theme.spacing.sm,
+    },
     item: {
-        flexDirection: 'row', alignItems: 'center', paddingHorizontal: 16, paddingVertical: 12,
-        backgroundColor: theme.colors.surface, borderBottomWidth: 1, borderBottomColor: theme.colors.skeleton,
+        flexDirection: 'row', alignItems: 'center', paddingVertical: 12,
     },
     iconBox: { marginRight: 12, width: 32, alignItems: 'center' },
     main: { flex: 1 },

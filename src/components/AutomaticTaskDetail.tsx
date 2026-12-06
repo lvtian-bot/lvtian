@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { useIsFocused } from '@react-navigation/native';
 import { ActivityIndicator, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
@@ -8,12 +9,22 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics } from '../utils/fontSize';
 import { taskDateTime, taskFrequency, taskResultStatus, taskTimeZone } from '../utils/automaticTaskPresentation';
 import { theme } from '../utils/theme';
+import { feedCardStyles } from './feedCardStyles';
 import { PageTopBar } from './PageTopBar';
 
 type HistoryPage = Exclude<AutomaticTaskHistory, { code: string }>;
 type Receipt = AutomaticTaskDelivery & { readonly prompt?: string };
 
-function ActivityRow({ task, receipt, latest, revision }: { task: AutomaticTask; receipt: Receipt; latest: boolean; revision: number }) {
+interface ActivityRowProps {
+    task: AutomaticTask;
+    receipt: Receipt;
+    latest: boolean;
+    hasNextRecord: boolean;
+    focused: boolean;
+    revision: number;
+}
+
+function ActivityRow({ task, receipt, latest, hasNextRecord, focused, revision }: ActivityRowProps) {
     const { t, i18n } = useTranslation();
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.flashBody, lineHeight: metrics.flashLineHeight };
@@ -42,15 +53,16 @@ function ActivityRow({ task, receipt, latest, revision }: { task: AutomaticTask;
         }
     }, [task.id, receipt.messageId]);
     useEffect(() => {
+        if (!focused) return;
         if (latest || requested.current) load();
         return () => { request.current?.abort(); };
-    }, [latest, load, revision]);
+    }, [focused, latest, load, revision]);
     const status = result ? taskResultStatus(result) : 'triggered';
     const text = result?.assistantText.filter(part => part.trim()).join('\n\n');
     return <View style={styles.event}>
         <View style={styles.track} accessible={false}>
             <View style={[styles.dot, status === 'completed' && styles.successDot, status === 'failed' && styles.failedDot]} />
-            <View style={styles.line} />
+            {hasNextRecord && <View style={styles.line} />}
         </View>
         <View style={styles.eventBody}>
             <Text style={[body, styles.eventTitle]}>{t(`automaticTasks.${status}`)}</Text>
@@ -86,6 +98,7 @@ interface TaskDetailProps {
 
 export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRevision, catalogRefreshing, catalogError }: TaskDetailProps) {
     const { t, i18n } = useTranslation();
+    const focused = useIsFocused();
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.flashBody, lineHeight: metrics.flashLineHeight };
     const [history, setHistory] = useState<HistoryPage>();
@@ -119,14 +132,15 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
         }
     }, [task.id]);
     useEffect(() => {
+        if (!focused) return;
         load();
         return () => { request.current?.abort(); };
-    }, [load, task, catalogRevision]);
+    }, [focused, load, task, catalogRevision]);
     // Some retained/legacy catalogs still have a latest receipt after history becomes empty.
     // Nonempty native history remains authoritative: a stale catalog receipt must not be prepended.
     const records = history?.records.length ? history.records : (task.lastDelivery ? [task.lastDelivery] : []);
     const zone = taskTimeZone(task);
-    return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.container}>
+    return <SafeAreaView edges={['bottom', 'left', 'right']} style={feedCardStyles.page}>
         <PageTopBar>
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.back')} style={styles.back} onPress={onClose}>
                 <Text style={[body, styles.link]}>{t('automaticTasks.back')}</Text>
@@ -134,8 +148,8 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
             <Text accessibilityRole="header" style={[body, styles.headerTitle]}>{t('automaticTasks.detail')}</Text>
             <View style={styles.headerBalance} />
         </PageTopBar>
-        <FlatList data={records} keyExtractor={row => row.messageId} style={styles.container}
-            contentContainerStyle={styles.content} refreshing={catalogRefreshing} onRefresh={onRefreshCatalog}
+        <FlatList data={records} keyExtractor={row => row.messageId}
+            contentContainerStyle={[feedCardStyles.list, styles.content]} refreshing={catalogRefreshing} onRefresh={onRefreshCatalog}
             ListHeaderComponent={<View>
                 {catalogError && <View style={styles.notice}>
                     <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(catalogError)}</Text>
@@ -143,30 +157,35 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
                         <Text style={[body, styles.link]}>{t('automaticTasks.retry')}</Text>
                     </TouchableOpacity>
                 </View>}
-                <Text accessibilityRole="header" style={[body, styles.taskTitle]}>{task.title}</Text>
-                <Text accessibilityRole="header" style={[body, styles.sectionTitle]}>{t('automaticTasks.instruction')}</Text>
-                <Text selectable style={[body, styles.text]}>{task.prompt}</Text>
-                <View style={styles.schedule}>
-                    <Text accessibilityRole="header" style={[body, styles.sectionTitle]}>{t('automaticTasks.schedule')}</Text>
-                    <Text style={[body, styles.text]}>{taskFrequency(task, t)}</Text>
-                    <Text style={[body, styles.secondary]}>{t('automaticTasks.nextRun', { time: taskDateTime(task.scheduledAt, i18n.language, zone) })}</Text>
-                    <Text style={[body, styles.secondary]}>{zone ? t('automaticTasks.timeZone', { zone }) : t('automaticTasks.deviceTimeZone')}</Text>
-                    {task.kind === 'cron' && <Text selectable style={[body, styles.secondary]}>{t('automaticTasks.ruleCron', { expression: task.expression })}</Text>}
-                    {task.kind === 'rrule' && <Text selectable style={[body, styles.secondary]}>{task.rrule}</Text>}
+                <View style={feedCardStyles.card}>
+                    <Text accessibilityRole="header" style={[styles.taskTitle, { fontSize: metrics.chatHeading1 }]}>{task.title}</Text>
+                    <Text accessibilityRole="header" style={[body, styles.sectionTitle]}>{t('automaticTasks.instruction')}</Text>
+                    <Text selectable style={[body, styles.text]}>{task.prompt}</Text>
+                    <View style={styles.schedule}>
+                        <Text accessibilityRole="header" style={[body, styles.sectionTitle]}>{t('automaticTasks.schedule')}</Text>
+                        <Text style={[body, styles.text]}>{taskFrequency(task, t)}</Text>
+                        <Text style={[body, styles.secondary]}>{t('automaticTasks.nextRun', { time: taskDateTime(task.scheduledAt, i18n.language, zone) })}</Text>
+                        <Text style={[body, styles.secondary]}>{zone ? t('automaticTasks.timeZone', { zone }) : t('automaticTasks.deviceTimeZone')}</Text>
+                        {task.kind === 'cron' && <Text selectable style={[body, styles.secondary]}>{t('automaticTasks.ruleCron', { expression: task.expression })}</Text>}
+                        {task.kind === 'rrule' && <Text selectable style={[body, styles.secondary]}>{task.rrule}</Text>}
+                    </View>
                 </View>
-                <Text accessibilityRole="header" style={[body, styles.sectionTitle]}>{t('automaticTasks.activity')}</Text>
-                {error && <View style={styles.notice}>
-                    <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(error)}</Text>
-                    <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.retryHistory')} style={styles.action}
-                        onPress={() => { load(failedCursor.current); }}>
-                        <Text style={[body, styles.link]}>{t('automaticTasks.retryHistory')}</Text>
-                    </TouchableOpacity>
-                </View>}
-                {loading && !history && !catalogRefreshing && <ActivityIndicator accessibilityLabel={t('automaticTasks.loadingHistory')} color={theme.colors.primaryDark} />}
+                <View style={styles.historyInset}>
+                    <Text accessibilityRole="header" style={[body, styles.sectionTitle]}>{t('automaticTasks.activity')}</Text>
+                    {error && <View style={styles.notice}>
+                        <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(error)}</Text>
+                        <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.retryHistory')} style={styles.action}
+                            onPress={() => { load(failedCursor.current); }}>
+                            <Text style={[body, styles.link]}>{t('automaticTasks.retryHistory')}</Text>
+                        </TouchableOpacity>
+                    </View>}
+                    {loading && !history && !catalogRefreshing && <ActivityIndicator accessibilityLabel={t('automaticTasks.loadingHistory')} color={theme.colors.primaryDark} />}
+                </View>
             </View>}
-            ListEmptyComponent={!loading && !error ? <Text style={[body, styles.secondary]}>{t('automaticTasks.noHistory')}</Text> : undefined}
-            renderItem={({ item, index }) => <ActivityRow key={item.messageId} task={task} receipt={item} latest={index === 0} revision={revision} />}
-            ListFooterComponent={<View>
+            ListEmptyComponent={!loading && !error ? <Text style={[body, styles.secondary, styles.historyInset]}>{t('automaticTasks.noHistory')}</Text> : undefined}
+            renderItem={({ item, index }) => <ActivityRow task={task} receipt={item} latest={index === 0}
+                hasNextRecord={index + 1 < records.length} focused={focused} revision={revision} />}
+            ListFooterComponent={<View style={styles.historyInset}>
                 {history?.nextBefore && !error && <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.loadMore')}
                     accessibilityState={{ disabled: loading }} disabled={loading} style={styles.action} onPress={() => { load(history.nextBefore); }}>
                     <Text style={[body, styles.link]}>{t('automaticTasks.loadMore')}</Text>
@@ -177,17 +196,17 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: theme.colors.surface },
     back: { minWidth: 64, minHeight: 48, justifyContent: 'center', paddingHorizontal: theme.spacing.sm },
     headerTitle: { flex: 1, textAlign: 'center', fontWeight: '600', color: theme.colors.text },
     headerBalance: { width: 64 },
-    content: { padding: theme.spacing.lg, paddingBottom: theme.spacing.xxl, flexGrow: 1 },
-    taskTitle: { fontWeight: '700', fontSize: 26, lineHeight: 36, color: theme.colors.text, marginBottom: theme.spacing.lg },
-    sectionTitle: { fontWeight: '600', color: theme.colors.text, marginBottom: theme.spacing.sm },
+    content: { paddingBottom: theme.spacing.xxl, flexGrow: 1 },
+    taskTitle: { fontWeight: '600', color: theme.colors.text, marginBottom: theme.spacing.md },
+    sectionTitle: { fontWeight: '600', color: theme.colors.text, marginBottom: theme.spacing.xs },
     text: { color: theme.colors.text },
     secondary: { color: theme.colors.textSecondary },
-    schedule: { paddingVertical: theme.spacing.lg, marginVertical: theme.spacing.lg, borderTopWidth: StyleSheet.hairlineWidth, borderBottomWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.divider, gap: theme.spacing.xs },
-    event: { flexDirection: 'row' },
+    schedule: { paddingTop: theme.spacing.sm, marginTop: theme.spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.divider },
+    historyInset: { paddingHorizontal: theme.spacing.sm },
+    event: { flexDirection: 'row', paddingHorizontal: theme.spacing.sm },
     track: { width: 24, alignItems: 'center', paddingTop: 7 },
     dot: { height: 10, width: 10, borderRadius: 5, backgroundColor: theme.colors.border },
     successDot: { backgroundColor: theme.colors.success },

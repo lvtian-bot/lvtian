@@ -186,10 +186,9 @@ export const TabNavigator = () => {
                 tabBarShowLabel: true,
                 tabBarIndicatorStyle: { height: 0 },
                 tabBarStyle: {
-                    backgroundColor: theme.colors.surface,
-                    borderTopWidth: 1,
-                    borderTopColor: theme.colors.border,
-                    elevation: 8,
+                    backgroundColor: theme.colors.background,
+                    elevation: 0,
+                    shadowOpacity: 0,
                     paddingBottom: insets.bottom,
                     paddingTop: 0,
                 },

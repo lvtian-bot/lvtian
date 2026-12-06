@@ -84,7 +84,9 @@ jest.mock('@react-navigation/native-stack', () => {
                 headerLeft?.({}),
                 typeof headerTitle === 'function' ? headerTitle({ children: title }) : ReactModule.createElement(Label, null, title),
                 headerRight?.({}),
-            ), descriptor.render());
+            ), state.routes.map((route: { key: string }) => ReactModule.createElement(
+                ReactModule.Fragment, { key: route.key }, descriptors[route.key].render(),
+            )));
     }
     return { createNativeStackNavigator: createNavigatorFactory(NativeStack) };
 });
@@ -218,6 +220,34 @@ describe('从绿天底栏进入动态', () => {
         await tapTab('Chat');
         expect(signal?.aborted).toBe(true);
         expect(refreshIndicators('Todo')).toHaveLength(0);
+    });
+
+    it('点击任务进入根导航的二级详情，返回后回到任务标签', async () => {
+        const task = {
+            id: 'weekly-review', sessionId: 'weekly-session', title: '整理周报', prompt: '汇总本周进展',
+            kind: 'daily', time: '09:00:00', timeZone: 'Asia/Shanghai',
+            scheduledAt: '2026-12-07T09:00:00+08:00', status: 'active',
+        } as const;
+        const catalog = jest.spyOn(automaticTaskService, 'catalog').mockResolvedValue({
+            tasks: [task], generation: automaticTaskService.generation,
+        });
+        const history = jest.spyOn(automaticTaskService, 'history').mockResolvedValue({
+            history: { id: task.id, records: [], retention: { days: 30, records: 100 },
+                earlierRecordsUnavailable: false, earlierRecordsPruned: false },
+            generation: automaticTaskService.generation,
+        });
+
+        await mount();
+        await tapTab('Todo');
+        await press(task.title);
+        expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs', 'TaskDetail']);
+        expect(texts()).toEqual(expect.arrayContaining(['任务详情', task.prompt, '执行动态']));
+        expect(history).toHaveBeenCalledWith(task.id, expect.objectContaining({ limit: 20 }), expect.anything());
+
+        await press('返回');
+        expect(navigation.getCurrentRoute()?.name).toBe('TodoScreen');
+        expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
+        expect(catalog).toHaveBeenCalledTimes(1);
     });
 
     it('闪念跟踪真实批量同步，复用进行中的请求并保留冷却和冲突提示', async () => {

@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, PermissionsAndroid, Platform, StyleSheet, Text, TextInput } from 'react-native';
+import { Alert, AppState, PermissionsAndroid, Platform, SectionList, StyleSheet, Text, TextInput } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -10,6 +10,7 @@ import { fetch as expoFetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import * as SecureStore from 'expo-secure-store';
 import { readFileSync } from 'node:fs';
+import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import { request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
@@ -99,12 +100,14 @@ jest.mock('../src/screens/TodoScreen', () => ({ TodoScreen: () => null }));
 jest.mock('../src/screens/MomentsScreen', () => ({ MomentsScreen: () => null }));
 jest.mock('@react-navigation/native-stack', () => {
     const ReactModule = require('react');
+    const { Text: NativeText } = require('react-native');
     const { createNavigatorFactory, useNavigationBuilder, StackRouter } = jest.requireActual('@react-navigation/native');
     function NativeStack(props: object) {
         const { state, descriptors, NavigationContent } = useNavigationBuilder(StackRouter, props);
         const descriptor = descriptors[state.routes[state.index].key];
-        const headerRight = (descriptor.options as { headerRight?: () => React.ReactNode }).headerRight?.();
-        return ReactModule.createElement(NavigationContent, null, headerRight ?? null, descriptor.render());
+        const { title, headerShown, headerRight } = descriptor.options as NativeStackNavigationOptions;
+        const headerTitle = headerShown !== false && title ? ReactModule.createElement(NativeText, null, title) : null;
+        return ReactModule.createElement(NavigationContent, null, headerTitle, headerRight?.({ canGoBack: state.index > 0 }) ?? null, descriptor.render());
     }
     return { createNativeStackNavigator: createNavigatorFactory(NativeStack) };
 });
@@ -236,6 +239,28 @@ describe('从闪念开录并从「我」管理录音', () => {
         jest.useRealTimers();
     });
 
+    it('录音按本地年月分组，同月录音和月份都按录制时间倒序排列', async () => {
+        saved = [
+            { id: 'a', title: '一月中旬', startedAt: new Date(2026, 0, 15).getTime(), uri: 'file:///a.m4a' },
+            { id: 'b', title: '一月首日', startedAt: new Date(2026, 0, 1).getTime(), uri: 'file:///b.m4a' },
+            { id: 'c', title: '十二月末', startedAt: new Date(2025, 11, 31, 23, 59).getTime(), uri: 'file:///c.m4a' },
+            { id: 'd', title: '去年一月', startedAt: new Date(2025, 0, 15).getTime(), uri: 'file:///d.m4a' },
+        ];
+
+        await act(async () => navigation.navigate('Recordings'));
+        const list = renderer.root.findByType(SectionList);
+        expect(list.props.sections.map(({ title, data }: { title: string; data: LocalRecording[] }) => ({
+            title, ids: data.map(recording => recording.id),
+        }))).toEqual([
+            { title: '2026年1月', ids: ['a', 'b'] },
+            { title: '2025年12月', ids: ['c'] },
+            { title: '2025年1月', ids: ['d'] },
+        ]);
+        expect(texts()).toContain('2026年1月');
+        await press('一月首日');
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'b' } });
+    });
+
     it('闪念录音入口与录音主键共用鲜红色，两页顶栏字号一致且录音主键更大', async () => {
         const mic = renderer.root.findAllByType(FabButton).find(node => node.props.icon === 'mic');
         expect(mic?.props).toMatchObject({ backgroundColor: '#FF3030', color: '#FFFFFF', iconSize: 30 });
@@ -297,13 +322,14 @@ describe('从闪念开录并从「我」管理录音', () => {
         await selectTab('Me');
         const groups = renderer.root.findAllByType(SettingsGroup);
         expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            '云盘文件', '闪念设置', '录音',
+            '云盘文件', '闪念设置', '录音文件',
         ]);
         expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
             'App 设置', '关于',
         ]);
-        await press('录音');
+        await press('录音文件');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
+        expect(texts()).toContain('录音文件');
         await press(saved[0].title);
         expect(navigation.getCurrentRoute()?.name).toBe('RecordingDetail');
         const detailPlayer = currentPlayer();
@@ -366,7 +392,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         });
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
         await selectTab('Me');
-        await press('录音');
+        await press('录音文件');
         await press(recording.title);
         const player = currentPlayer();
         await act(async () => player.publish({ duration: 120, currentTime: 0 }));
@@ -481,7 +507,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         const remove = jest.spyOn(fsService, 'deleteRecording').mockResolvedValue(undefined);
         jest.spyOn(console, 'warn').mockImplementation(() => {});
         await selectTab('Me');
-        await press('录音');
+        await press('录音文件');
         await press(recording.title);
         const player = currentPlayer();
         await act(async () => {
