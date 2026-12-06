@@ -19,8 +19,27 @@ UNIT="lvtian-server.service"
 HEALTH_MAX_ATTEMPTS="${LVTIAN_HEALTH_MAX_ATTEMPTS:-30}"
 HEALTH_INTERVAL_SEC="${LVTIAN_HEALTH_INTERVAL_SEC:-2}"
 
+resolve_cli_lang() {
+    local loc="${LC_ALL:-${LC_MESSAGES:-${LANG:-en}}}"
+    if [[ "${loc,,}" =~ ^zh($|[-_.@]) ]]; then
+        printf 'zh'
+    else
+        printf 'en'
+    fi
+}
+CLI_LANG="$(resolve_cli_lang)"
+
+msg() {
+    if [ "${CLI_LANG}" = "zh" ]; then
+        printf '%s' "$1"
+    else
+        printf '%s' "$2"
+    fi
+}
+
 usage() {
-    cat <<'EOF'
+    if [ "${CLI_LANG}" = "zh" ]; then
+        cat <<'EOF'
 用法: install.sh [选项]
 
 面向 Linux VPS 的绿天独立服务端安装与原地升级脚本（自动识别首次安装或升级）。
@@ -34,45 +53,69 @@ usage() {
   --force                即使当前已是目标版本也强制重新安装并切换
   -h, --help             显示此帮助信息
 EOF
+    else
+        cat <<'EOF'
+Usage: install.sh [options]
+
+Installer and in-place upgrader for Lvtian Server on Linux VPS (auto-detects fresh install or upgrade).
+
+Options:
+  --version <version>    Target version to install or upgrade (e.g. v0.4.1 or 0.4.1; defaults to latest release)
+  --repo <owner/repo>    GitHub repository (default: lvtian-bot/lvtian)
+  --tarball <path>       Use a local .tar.gz release archive for offline install or upgrade
+  --sha256 <64-hex>      Expected SHA-256 digest when using --tarball
+  --sha256-file <path>   Path to a .sha256 checksum file when using --tarball
+  --force                Reinstall and switch even if already on the target version
+  -h, --help             Show this help message
+EOF
+    fi
 }
 
 log_info() {
-    printf '[Lvtian] %s\n' "$*"
+    printf '[Lvtian] %s\n' "$(msg "$1" "$2")"
 }
 
 log_warn() {
-    printf '[Lvtian][警告] %s\n' "$*" >&2
+    if [ "${CLI_LANG}" = "zh" ]; then
+        printf '[Lvtian][警告] %s\n' "$1" >&2
+    else
+        printf '[Lvtian][WARN] %s\n' "$2" >&2
+    fi
 }
 
 die() {
-    printf '[Lvtian][错误] %s\n' "$*" >&2
+    if [ "${CLI_LANG}" = "zh" ]; then
+        printf '[Lvtian][错误] %s\n' "$1" >&2
+    else
+        printf '[Lvtian][ERROR] %s\n' "$2" >&2
+    fi
     exit 1
 }
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --version)
-            [ "$#" -ge 2 ] || die "--version 缺少参数"
+            [ "$#" -ge 2 ] || die "--version 缺少参数" "--version requires an argument"
             TARGET_VERSION="${2#v}"
             shift 2
             ;;
         --repo)
-            [ "$#" -ge 2 ] || die "--repo 缺少参数"
+            [ "$#" -ge 2 ] || die "--repo 缺少参数" "--repo requires an argument"
             REPO="$2"
             shift 2
             ;;
         --tarball)
-            [ "$#" -ge 2 ] || die "--tarball 缺少参数"
+            [ "$#" -ge 2 ] || die "--tarball 缺少参数" "--tarball requires an argument"
             LOCAL_TARBALL="$2"
             shift 2
             ;;
         --sha256)
-            [ "$#" -ge 2 ] || die "--sha256 缺少参数"
+            [ "$#" -ge 2 ] || die "--sha256 缺少参数" "--sha256 requires an argument"
             EXPLICIT_SHA256="$2"
             shift 2
             ;;
         --sha256-file)
-            [ "$#" -ge 2 ] || die "--sha256-file 缺少参数"
+            [ "$#" -ge 2 ] || die "--sha256-file 缺少参数" "--sha256-file requires an argument"
             SHA256_FILE="$2"
             shift 2
             ;;
@@ -85,50 +128,53 @@ while [ "$#" -gt 0 ]; do
             exit 0
             ;;
         *)
-            die "未知参数: $1（使用 --help 查看用法）"
+            die "未知参数: $1（使用 --help 查看用法）" "Unknown option: $1 (use --help for usage)"
             ;;
     esac
 done
 
 # 1. 基础环境与参数校验
 if [ "$(uname -s)" != "Linux" ]; then
-    die "本脚本仅支持 Linux 环境。"
+    die "本脚本仅支持 Linux 环境。" "This script only supports Linux."
 fi
 if [ "$(id -u)" -eq 0 ]; then
-    die "请勿使用 root 运行本脚本；请以普通运行用户执行（服务以 systemd 用户级守护运行）。"
+    die "请勿使用 root 运行本脚本；请以普通运行用户执行（服务以 systemd 用户级守护运行）。" "Do not run this script as root; run it as a non-root user (the service runs as a user systemd unit)."
 fi
 if [ -n "${LVTIAN_CONFIG_DIR:-}" ] && [ "${LVTIAN_CONFIG_DIR}" != "${CONFIG_DIR}" ]; then
-    die "不支持通过 LVTIAN_CONFIG_DIR 自定义配置目录，服务端固定读取 ${CONFIG_DIR}（如需隔离环境请设置 HOME）。"
+    die "不支持通过 LVTIAN_CONFIG_DIR 自定义配置目录，服务端固定读取 ${CONFIG_DIR}（如需隔离环境请设置 HOME）。" "Customizing configuration directory via LVTIAN_CONFIG_DIR is not supported; the server always reads ${CONFIG_DIR} (set HOME to isolate environments)."
 fi
 if ! [[ "${REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
-    die "仓库名称格式无效: ${REPO}"
+    die "仓库名称格式无效: ${REPO}" "Invalid repository name format: ${REPO}"
 fi
 if [ -n "${TARGET_VERSION}" ] && ! [[ "${TARGET_VERSION}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
-    die "版本号格式无效，应为 X.Y.Z（例如 0.4.1）: ${TARGET_VERSION}"
+    die "版本号格式无效，应为 X.Y.Z（例如 0.4.1）: ${TARGET_VERSION}" "Invalid version format, expected X.Y.Z (e.g. 0.4.1): ${TARGET_VERSION}"
 fi
 if [ -n "${EXPLICIT_SHA256}" ] && ! [[ "${EXPLICIT_SHA256}" =~ ^[0-9a-fA-F]{64}$ ]]; then
-    die "--sha256 必须是 64 位十六进制字符串"
+    die "--sha256 必须是 64 位十六进制字符串" "--sha256 must be a 64-character hexadecimal string"
 fi
 if ! [[ "${HEALTH_MAX_ATTEMPTS}" =~ ^[1-9][0-9]*$ ]]; then
-    die "LVTIAN_HEALTH_MAX_ATTEMPTS 必须是正整数: ${HEALTH_MAX_ATTEMPTS}"
+    die "LVTIAN_HEALTH_MAX_ATTEMPTS 必须是正整数: ${HEALTH_MAX_ATTEMPTS}" "LVTIAN_HEALTH_MAX_ATTEMPTS must be a positive integer: ${HEALTH_MAX_ATTEMPTS}"
 fi
 if ! [[ "${HEALTH_INTERVAL_SEC}" =~ ^[1-9][0-9]*$ ]]; then
-    die "LVTIAN_HEALTH_INTERVAL_SEC 必须是正整数: ${HEALTH_INTERVAL_SEC}"
+    die "LVTIAN_HEALTH_INTERVAL_SEC 必须是正整数: ${HEALTH_INTERVAL_SEC}" "LVTIAN_HEALTH_INTERVAL_SEC must be a positive integer: ${HEALTH_INTERVAL_SEC}"
 fi
 
 for cmd in node npm tar sha256sum systemctl curl; do
-    command -v "${cmd}" >/dev/null 2>&1 || die "缺少必需命令: ${cmd}"
+    command -v "${cmd}" >/dev/null 2>&1 || die "缺少必需命令: ${cmd}" "Missing required command: ${cmd}"
 done
 
 NODE_BIN="$(command -v node)"
 if ! [[ "${NODE_BIN}" =~ ^/[a-zA-Z0-9._/+@-]+$ ]] || [ ! -x "${NODE_BIN}" ]; then
-    die "Node 可执行文件路径无效或不可执行: ${NODE_BIN}"
+    die "Node 可执行文件路径无效或不可执行: ${NODE_BIN}" "Node executable path is invalid or not executable: ${NODE_BIN}"
 fi
 
-"${NODE_BIN}" -e '
+CLI_LANG="${CLI_LANG}" "${NODE_BIN}" -e '
 const [major, minor] = process.versions.node.split(".").map(Number);
 if (major < 22 || (major === 22 && minor < 19)) {
-    console.error(`需要 Node.js >= 22.19.0，当前版本为 ${process.versions.node}`);
+    const text = process.env.CLI_LANG === "zh"
+        ? `需要 Node.js >= 22.19.0，当前版本为 ${process.versions.node}`
+        : `Node.js >= 22.19.0 is required, found ${process.versions.node}`;
+    console.error(text);
     process.exit(1);
 }
 ' || exit 1
@@ -147,7 +193,7 @@ chmod 700 "${INCOMING_DIR}"
 
 if command -v flock >/dev/null 2>&1; then
     exec 9>"${LOCK_FILE}"
-    flock -n 9 || die "检测到另一个绿天安装或升级进程正在运行，请稍后再试。"
+    flock -n 9 || die "检测到另一个绿天安装或升级进程正在运行，请稍后再试。" "Another Lvtian install or upgrade process is already running; please try again later."
 fi
 
 INCOMING_TAR=""
@@ -178,14 +224,14 @@ if [ -L "${CURRENT_LINK}" ]; then
     PREVIOUS_TARGET="$(readlink "${CURRENT_LINK}")"
     PREVIOUS_REAL="$(readlink -f "${CURRENT_LINK}" || true)"
 elif [ -e "${CURRENT_LINK}" ]; then
-    die "${CURRENT_LINK} 已存在且不是软链接，拒绝覆盖。请先手动检查并清理。"
+    die "${CURRENT_LINK} 已存在且不是软链接，拒绝覆盖。请先手动检查并清理。" "${CURRENT_LINK} already exists and is not a symlink; refusing to overwrite. Please inspect and clean it up manually."
 fi
 
 UNIT_LOAD_STATE="$(systemctl --user show "${UNIT}" -p LoadState --value 2>/dev/null || true)"
 if [ "${UNIT_LOAD_STATE}" != "loaded" ]; then
     SYSTEM_UNIT="lvtian-server@${USER}.service"
     if systemctl is-active --quiet "${SYSTEM_UNIT}" 2>/dev/null; then
-        die "检测到系统级单元 ${SYSTEM_UNIT} 正在运行，请先停止并迁移至用户级单元 ${UNIT}。"
+        die "检测到系统级单元 ${SYSTEM_UNIT} 正在运行，请先停止并迁移至用户级单元 ${UNIT}。" "System unit ${SYSTEM_UNIT} is running; stop it first and migrate to user unit ${UNIT}."
     fi
 fi
 
@@ -197,7 +243,7 @@ if [ "${UNIT_LOAD_STATE}" = "loaded" ]; then
     UNIT_WORKDIR="$(systemctl --user show "${UNIT}" -p WorkingDirectory --value 2>/dev/null || true)"
     UNIT_WORKDIR="${UNIT_WORKDIR%/}"
     if [ "${UNIT_WORKDIR}" != "${CURRENT_LINK}" ]; then
-        die "systemd 单元 ${UNIT} 的 WorkingDirectory 为 '${UNIT_WORKDIR}'，与 '${CURRENT_LINK}' 不一致；请先修正或清理旧单元后再继续。"
+        die "systemd 单元 ${UNIT} 的 WorkingDirectory 为 '${UNIT_WORKDIR}'，与 '${CURRENT_LINK}' 不一致；请先修正或清理旧单元后再继续。" "systemd unit ${UNIT} WorkingDirectory '${UNIT_WORKDIR}' does not match '${CURRENT_LINK}'; fix or remove the old unit before continuing."
     fi
 
     EXEC_START_RAW="$(systemctl --user show "${UNIT}" -p ExecStart --value 2>/dev/null || true)"
@@ -238,7 +284,7 @@ case "${HOST_DETECTED}" in
         PROBE_URL_HOST="[::1]"
         ;;
     *)
-        die "当前配置监听地址为 '${HOST_DETECTED}'，健康探针仅支持本机回环或通配监听地址（127.0.0.1 / 0.0.0.0 / ::1 / ::）。"
+        die "当前配置监听地址为 '${HOST_DETECTED}'，健康探针仅支持本机回环或通配监听地址（127.0.0.1 / 0.0.0.0 / ::1 / ::）。" "Configured listen host '${HOST_DETECTED}' is unsupported; health probe only supports loopback or wildcard hosts (127.0.0.1 / 0.0.0.0 / ::1 / ::)."
         ;;
 esac
 
@@ -255,10 +301,10 @@ probe_health() {
 
 if [[ "${OLD_PID}" =~ ^[1-9][0-9]*$ ]]; then
     if ! probe_health "${OLD_PID}"; then
-        die "当前运行进程 (PID=${OLD_PID}) 未通过回环升级排空探针校验，暂缓操作（绝不强杀运行中的进程）。"
+        die "当前运行进程 (PID=${OLD_PID}) 未通过回环升级排空探针校验，暂缓操作（绝不强杀运行中的进程）。" "Running process (PID=${OLD_PID}) failed loopback upgrade-drain probe; aborting (never force-killing a live process)."
     fi
 elif [ "${OLD_PID}" != "0" ] || { [ "${ACTIVE_STATE}" != "inactive" ] && [ "${ACTIVE_STATE}" != "failed" ]; }; then
-    die "无法确认旧服务状态（PID=${OLD_PID}, ActiveState=${ACTIVE_STATE}），暂缓安装或升级。"
+    die "无法确认旧服务状态（PID=${OLD_PID}, ActiveState=${ACTIVE_STATE}），暂缓安装或升级。" "Unable to verify existing service state (PID=${OLD_PID}, ActiveState=${ACTIVE_STATE}); aborting install/upgrade."
 fi
 
 # 3. 获取并校验发布包
@@ -278,34 +324,37 @@ verify_sha256_against_file() {
     local expected_name="$2"
     local sha_file="$3"
     local parsed_hash
-    parsed_hash="$("${SERVICE_NODE}" -e '
+    parsed_hash="$(CLI_LANG="${CLI_LANG}" "${SERVICE_NODE}" -e '
 const fs = require("node:fs");
 const path = require("node:path");
+const isZh = process.env.CLI_LANG === "zh";
 const content = fs.readFileSync(process.argv[1], "utf8").trim();
 const expectedBase = process.argv[2];
 const lines = content.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
-if (lines.length !== 1) throw new Error("校验文件格式无效，必须仅含单行 SHA-256");
+if (lines.length !== 1) throw new Error(isZh ? "校验文件格式无效，必须仅含单行 SHA-256" : "Invalid checksum file format; expected a single SHA-256 line");
 const match = /^([0-9a-fA-F]{64})(?:\s+\*?(.+))?$/.exec(lines[0]);
-if (!match) throw new Error("无法从校验文件中解析出 64 位 SHA-256");
+if (!match) throw new Error(isZh ? "无法从校验文件中解析出 64 位 SHA-256" : "Unable to parse a 64-character SHA-256 from checksum file");
 const hash = match[1].toLowerCase();
 const fileRef = match[2]?.trim();
 if (fileRef && path.basename(fileRef) !== expectedBase) {
-    throw new Error(`校验文件目标文件名不匹配: expected=${expectedBase}, actual=${path.basename(fileRef)}`);
+    throw new Error(isZh
+        ? `校验文件目标文件名不匹配: expected=${expectedBase}, actual=${path.basename(fileRef)}`
+        : `Checksum target filename mismatch: expected=${expectedBase}, actual=${path.basename(fileRef)}`);
 }
 console.log(hash);
-' "${sha_file}" "${expected_name}")" || die "SHA-256 校验文件解析失败: ${sha_file}"
+' "${sha_file}" "${expected_name}")" || die "SHA-256 校验文件解析失败: ${sha_file}" "Failed to parse SHA-256 file: ${sha_file}"
 
     local actual_hash
     actual_hash="$(sha256sum "${tar_path}" | awk '{print tolower($1)}')"
-    [ "${actual_hash}" = "${parsed_hash}" ] || die "发布包 SHA-256 校验失败: expected=${parsed_hash}, actual=${actual_hash}"
-    log_info "SHA-256 校验通过 (${actual_hash:0:12}...)"
+    [ "${actual_hash}" = "${parsed_hash}" ] || die "发布包 SHA-256 校验失败: expected=${parsed_hash}, actual=${actual_hash}" "Release archive SHA-256 mismatch: expected=${parsed_hash}, actual=${actual_hash}"
+    log_info "SHA-256 校验通过 (${actual_hash:0:12}...)" "SHA-256 verified (${actual_hash:0:12}...)"
 }
 
 INCOMING_TAR="${INCOMING_DIR}/lvtian-server-$$.tar.gz"
 INCOMING_SHA_FILE="${INCOMING_DIR}/lvtian-server-$$.tar.gz.sha256"
 
 if [ -n "${LOCAL_TARBALL}" ]; then
-    [ -f "${LOCAL_TARBALL}" ] || die "找不到本地发布包: ${LOCAL_TARBALL}"
+    [ -f "${LOCAL_TARBALL}" ] || die "找不到本地发布包: ${LOCAL_TARBALL}" "Local tarball not found: ${LOCAL_TARBALL}"
     cp -f "${LOCAL_TARBALL}" "${INCOMING_TAR}"
     TAR_BASENAME="$(basename "${LOCAL_TARBALL}")"
 
@@ -313,12 +362,12 @@ if [ -n "${LOCAL_TARBALL}" ]; then
         printf '%s  %s\n' "${EXPLICIT_SHA256,,}" "${TAR_BASENAME}" > "${INCOMING_SHA_FILE}"
         verify_sha256_against_file "${INCOMING_TAR}" "${TAR_BASENAME}" "${INCOMING_SHA_FILE}"
     elif [ -n "${SHA256_FILE}" ]; then
-        [ -f "${SHA256_FILE}" ] || die "找不到校验文件: ${SHA256_FILE}"
+        [ -f "${SHA256_FILE}" ] || die "找不到校验文件: ${SHA256_FILE}" "Checksum file not found: ${SHA256_FILE}"
         verify_sha256_against_file "${INCOMING_TAR}" "${TAR_BASENAME}" "${SHA256_FILE}"
     elif [ -f "${LOCAL_TARBALL}.sha256" ]; then
         verify_sha256_against_file "${INCOMING_TAR}" "${TAR_BASENAME}" "${LOCAL_TARBALL}.sha256"
     else
-        log_warn "未提供 --sha256 / --sha256-file，且未发现 ${LOCAL_TARBALL}.sha256，跳过哈希校验。"
+        log_warn "未提供 --sha256 / --sha256-file，且未发现 ${LOCAL_TARBALL}.sha256，跳过哈希校验。" "Neither --sha256 nor --sha256-file was provided and ${LOCAL_TARBALL}.sha256 was not found; skipping checksum verification."
     fi
 else
     TAR_URL=""
@@ -326,16 +375,17 @@ else
     TAR_BASENAME=""
 
     if [ -z "${TARGET_VERSION}" ]; then
-        log_info "正在从 GitHub (${REPO}) 查询最新正式版本..."
+        log_info "正在从 GitHub (${REPO}) 查询最新正式版本..." "Fetching latest release from GitHub (${REPO})..."
         RELEASE_JSON="$(curl_fetch -H "Accept: application/vnd.github+json" "https://api.github.com/repos/${REPO}/releases/latest")" \
-            || die "查询 GitHub 最新 Release 失败，请检查网络或仓库 ${REPO} 是否存在已发布版本。"
+            || die "查询 GitHub 最新 Release 失败，请检查网络或仓库 ${REPO} 是否存在已发布版本。" "Failed to query latest GitHub release; check network access or verify repository ${REPO} has published releases."
 
-        read -r TARGET_VERSION TAR_URL SHA_URL TAR_BASENAME < <("${SERVICE_NODE}" -e '
+        read -r TARGET_VERSION TAR_URL SHA_URL TAR_BASENAME < <(CLI_LANG="${CLI_LANG}" "${SERVICE_NODE}" -e '
+const isZh = process.env.CLI_LANG === "zh";
 const data = JSON.parse(process.argv[1]);
 const tag = typeof data?.tag_name === "string" ? data.tag_name.trim() : "";
 const verMatch = /^v?(\d+\.\d+\.\d+)$/.exec(tag);
 if (!verMatch) {
-    console.error(`最新 Release 标签格式不受支持: ${tag}`);
+    console.error(isZh ? `最新 Release 标签格式不受支持: ${tag}` : `Unsupported latest release tag format: ${tag}`);
     process.exit(1);
 }
 const version = verMatch[1];
@@ -345,48 +395,49 @@ const assets = Array.isArray(data?.assets) ? data.assets : [];
 const tarAsset = assets.find(a => a && a.name === tarName);
 const shaAsset = assets.find(a => a && a.name === shaName);
 if (!tarAsset || typeof tarAsset.browser_download_url !== "string" || !tarAsset.browser_download_url.startsWith("https://")) {
-    console.error(`Release ${tag} 尚未包含服务端发布包 (${tarName})`);
+    console.error(isZh ? `Release ${tag} 尚未包含服务端发布包 (${tarName})` : `Release ${tag} does not include server tarball (${tarName})`);
     process.exit(1);
 }
 if (!shaAsset || typeof shaAsset.browser_download_url !== "string" || !shaAsset.browser_download_url.startsWith("https://")) {
-    console.error(`Release ${tag} 缺少服务端校验文件 (${shaName})`);
+    console.error(isZh ? `Release ${tag} 缺少服务端校验文件 (${shaName})` : `Release ${tag} is missing checksum file (${shaName})`);
     process.exit(1);
 }
 console.log(`${version} ${tarAsset.browser_download_url} ${shaAsset.browser_download_url} ${tarName}`);
-' "${RELEASE_JSON}") || die "解析最新 Release 元数据失败"
+' "${RELEASE_JSON}") || die "解析最新 Release 元数据失败" "Failed to parse latest release metadata"
     else
         TAR_BASENAME="lvtian-server-${TARGET_VERSION}.tar.gz"
         TAR_URL="https://github.com/${REPO}/releases/download/v${TARGET_VERSION}/${TAR_BASENAME}"
         SHA_URL="${TAR_URL}.sha256"
     fi
 
-    log_info "正在下载绿天服务端 v${TARGET_VERSION}..."
-    curl_fetch -o "${INCOMING_TAR}" "${TAR_URL}" || die "下载服务端发布包失败: ${TAR_URL}"
+    log_info "正在下载绿天服务端 v${TARGET_VERSION}..." "Downloading Lvtian Server v${TARGET_VERSION}..."
+    curl_fetch -o "${INCOMING_TAR}" "${TAR_URL}" || die "下载服务端发布包失败: ${TAR_URL}" "Failed to download server tarball: ${TAR_URL}"
     if [ -n "${EXPLICIT_SHA256}" ]; then
         printf '%s  %s\n' "${EXPLICIT_SHA256,,}" "${TAR_BASENAME}" > "${INCOMING_SHA_FILE}"
         verify_sha256_against_file "${INCOMING_TAR}" "${TAR_BASENAME}" "${INCOMING_SHA_FILE}"
     else
-        curl_fetch -o "${INCOMING_SHA_FILE}" "${SHA_URL}" || die "下载校验文件失败: ${SHA_URL}"
+        curl_fetch -o "${INCOMING_SHA_FILE}" "${SHA_URL}" || die "下载校验文件失败: ${SHA_URL}" "Failed to download checksum file: ${SHA_URL}"
         verify_sha256_against_file "${INCOMING_TAR}" "${TAR_BASENAME}" "${INCOMING_SHA_FILE}"
     fi
 fi
 
 # 4. 解压前进行严格归档路径安全检查，防止路径穿越
-ARCHIVE_LIST="$(tar -tzf "${INCOMING_TAR}")" || die "发布包格式无效，无法读取归档列表"
-"${SERVICE_NODE}" -e '
+ARCHIVE_LIST="$(tar -tzf "${INCOMING_TAR}")" || die "发布包格式无效，无法读取归档列表" "Invalid release archive; unable to list tar entries"
+CLI_LANG="${CLI_LANG}" "${SERVICE_NODE}" -e '
+const isZh = process.env.CLI_LANG === "zh";
 const entries = process.argv[1].split(/\r?\n/).filter(Boolean);
 if (entries.length === 0) {
-    console.error("发布包为空");
+    console.error(isZh ? "发布包为空" : "Release archive is empty");
     process.exit(1);
 }
 for (const raw of entries) {
     if (raw.includes("\0")) {
-        console.error("发布包包含非法空字符路径");
+        console.error(isZh ? "发布包包含非法空字符路径" : "Release archive contains NUL byte in path");
         process.exit(1);
     }
     const clean = raw.replace(/^\.\//, "");
     if (clean.startsWith("/") || clean.split("/").some(seg => seg === "..")) {
-        console.error(`发布包包含不安全路径: ${raw}`);
+        console.error(isZh ? `发布包包含不安全路径: ${raw}` : `Release archive contains unsafe path: ${raw}`);
         process.exit(1);
     }
 }
@@ -397,9 +448,10 @@ mkdir -p "${STAGE_RELEASE}"
 tar -xzf "${INCOMING_TAR}" -C "${STAGE_RELEASE}"
 
 # 校验解压后不含指向目录外的符号链接，且包含全部必需文件
-"${SERVICE_NODE}" -e '
+CLI_LANG="${CLI_LANG}" "${SERVICE_NODE}" -e '
 const fs = require("node:fs");
 const path = require("node:path");
+const isZh = process.env.CLI_LANG === "zh";
 const root = fs.realpathSync(process.argv[1]);
 const stack = [root];
 while (stack.length > 0) {
@@ -409,7 +461,9 @@ while (stack.length > 0) {
         if (entry.isSymbolicLink()) {
             const target = fs.realpathSync(full);
             if (target !== root && !target.startsWith(root + path.sep)) {
-                console.error(`发布包包含越界符号链接: ${full} -> ${target}`);
+                console.error(isZh
+                    ? `发布包包含越界符号链接: ${full} -> ${target}`
+                    : `Release archive contains symlink escaping release root: ${full} -> ${target}`);
                 process.exit(1);
             }
         } else if (entry.isDirectory()) {
@@ -428,32 +482,37 @@ for req_file in \
     package.json \
     package-lock.json \
     release-meta.json; do
-    [ -f "${STAGE_RELEASE}/${req_file}" ] || die "发布包缺少必需文件: ${req_file}"
+    [ -f "${STAGE_RELEASE}/${req_file}" ] || die "发布包缺少必需文件: ${req_file}" "Release archive is missing required file: ${req_file}"
 done
-[ -d "${STAGE_RELEASE}/prompts" ] || die "发布包缺少必需目录: prompts"
+[ -d "${STAGE_RELEASE}/prompts" ] || die "发布包缺少必需目录: prompts" "Release archive is missing required directory: prompts"
 
-read -r PKG_VERSION PKG_SHA < <("${SERVICE_NODE}" -e '
+read -r PKG_VERSION PKG_SHA < <(CLI_LANG="${CLI_LANG}" "${SERVICE_NODE}" -e '
 const fs = require("node:fs");
 const path = require("node:path");
+const isZh = process.env.CLI_LANG === "zh";
 const stage = process.argv[1];
 const expectedVersion = process.argv[2];
 const meta = JSON.parse(fs.readFileSync(path.join(stage, "release-meta.json"), "utf8"));
 const build = JSON.parse(fs.readFileSync(path.join(stage, "dist/build-version.json"), "utf8"));
-if (meta.name !== "lvtian-server") throw new Error("release-meta.json name 无效");
+if (meta.name !== "lvtian-server") throw new Error(isZh ? "release-meta.json name 无效" : "Invalid release-meta.json name");
 if (typeof meta.version !== "string" || !/^\d+\.\d+\.\d+$/.test(meta.version)) {
-    throw new Error(`release-meta.json 版本号无效: ${String(meta.version)}`);
+    throw new Error(isZh ? `release-meta.json 版本号无效: ${String(meta.version)}` : `Invalid version in release-meta.json: ${String(meta.version)}`);
 }
 if (build.version !== meta.version) {
-    throw new Error(`release-meta.json (${meta.version}) 与 build-version.json (${build.version}) 不一致`);
+    throw new Error(isZh
+        ? `release-meta.json (${meta.version}) 与 build-version.json (${build.version}) 不一致`
+        : `Version mismatch between release-meta.json (${meta.version}) and build-version.json (${build.version})`);
 }
 if (expectedVersion && meta.version !== expectedVersion) {
-    throw new Error(`发布包版本 (${meta.version}) 与请求版本 (${expectedVersion}) 不一致`);
+    throw new Error(isZh
+        ? `发布包版本 (${meta.version}) 与请求版本 (${expectedVersion}) 不一致`
+        : `Archive version (${meta.version}) does not match requested version (${expectedVersion})`);
 }
 if (typeof meta.sha !== "string" || !/^[0-9a-f]{40}$/i.test(meta.sha)) {
-    throw new Error("release-meta.json sha 无效");
+    throw new Error(isZh ? "release-meta.json sha 无效" : "Invalid sha in release-meta.json");
 }
 console.log(`${meta.version} ${meta.sha.toLowerCase()}`);
-' "${STAGE_RELEASE}" "${TARGET_VERSION}") || die "发布包元数据校验失败"
+' "${STAGE_RELEASE}" "${TARGET_VERSION}") || die "发布包元数据校验失败" "Release metadata verification failed"
 
 # 若本机已在运行完全相同的版本且未指定 --force，幂等跳过（确保 CLI 存在）
 install_cli_wrapper() {
@@ -476,6 +535,13 @@ DEFAULT_NODE=${q(defaultNode)}
 RELEASE_REPO=${q(releaseRepo)}
 CURRENT_LINK="\${DEPLOY_ROOT}/current"
 
+CLI_LOCALE="\${LC_ALL:-\${LC_MESSAGES:-\${LANG:-en}}}"
+if [[ "\${CLI_LOCALE,,}" =~ ^zh($|[-_.@]) ]]; then
+    CLI_LANG="zh"
+else
+    CLI_LANG="en"
+fi
+
 resolve_node() {
     local exec_raw parsed
     exec_raw="$(systemctl --user show "\${UNIT}" -p ExecStart --value 2>/dev/null || true)"
@@ -495,7 +561,11 @@ cmd="\${1:-help}"
 case "\${cmd}" in
     upgrade)
         [ -x "\${CURRENT_LINK}/scripts/install.sh" ] || {
-            echo "未找到当前安装目录下的升级脚本: \${CURRENT_LINK}/scripts/install.sh" >&2
+            if [ "\${CLI_LANG}" = "zh" ]; then
+                echo "未找到当前安装目录下的升级脚本: \${CURRENT_LINK}/scripts/install.sh" >&2
+            else
+                echo "Upgrade script not found in current installation: \${CURRENT_LINK}/scripts/install.sh" >&2
+            fi
             exit 1
         }
         exec env \\
@@ -508,7 +578,11 @@ case "\${cmd}" in
     status)
         systemctl --user status "\${UNIT}" --no-pager || true
         if [ -f "\${CURRENT_LINK}/release-meta.json" ]; then
-            echo "--- 安装版本 ---"
+            if [ "\${CLI_LANG}" = "zh" ]; then
+                echo "--- 安装版本 ---"
+            else
+                echo "--- Installed Version ---"
+            fi
             cat "\${CURRENT_LINK}/release-meta.json"
         fi
         ;;
@@ -526,7 +600,8 @@ case "\${cmd}" in
         exec systemctl --user "\${cmd}" "\${UNIT}"
         ;;
     help|--help|-h)
-        cat <<\x27HELP\x27
+        if [ "\${CLI_LANG}" = "zh" ]; then
+            cat <<\x27HELP\x27
 绿天服务端 (lvtian-server) 管理命令
 
 用法: lvtian-server <子命令> [参数]
@@ -539,9 +614,28 @@ case "\${cmd}" in
   start|stop|restart  启动、停止或重启用户级 systemd 服务
   help             显示此帮助信息
 HELP
+        else
+            cat <<\x27HELP\x27
+Lvtian Server (lvtian-server) management CLI
+
+Usage: lvtian-server <subcommand> [options]
+
+Subcommands:
+  upgrade [options]   Upgrade server (forwards --version / --repo / --tarball / --force, etc.)
+  status              Show service status and installed release metadata
+  token               Show access token and connection instructions
+  logs [args]         Show service logs (default: last 50 lines; supports -f to follow)
+  start|stop|restart  Start, stop, or restart the user systemd service
+  help                Show this help message
+HELP
+        fi
         ;;
     *)
-        echo "未知子命令: \${cmd}（运行 lvtian-server help 查看用法）" >&2
+        if [ "\${CLI_LANG}" = "zh" ]; then
+            echo "未知子命令: \${cmd}（运行 lvtian-server help 查看用法）" >&2
+        else
+            echo "Unknown subcommand: \${cmd} (run lvtian-server help for usage)" >&2
+        fi
         exit 1
         ;;
 esac
@@ -565,7 +659,7 @@ try {
 
     if [ "${SAME_TARGET}" = "1" ] && [[ "${OLD_PID}" =~ ^[1-9][0-9]*$ ]] && probe_health "${OLD_PID}"; then
         install_cli_wrapper
-        log_info "当前已是目标版本 v${PKG_VERSION} (${PKG_SHA:0:7}) 且运行健康，无需重复升级（如需强装可传 --force）。"
+        log_info "当前已是目标版本 v${PKG_VERSION} (${PKG_SHA:0:7}) 且运行健康，无需重复升级（如需强装可传 --force）。" "Already running target version v${PKG_VERSION} (${PKG_SHA:0:7}) and healthy; no upgrade needed (pass --force to reinstall)."
         exit 0
     fi
 fi
@@ -583,7 +677,7 @@ console.log(h.digest("hex").slice(0, 16));
 TARGET_DEPS_DIR="${DEPS_DIR}/${DEPS_HASH}"
 
 if [ ! -d "${TARGET_DEPS_DIR}/node_modules" ]; then
-    log_info "正在安装生产依赖 (${DEPS_HASH}, ${NODE_TAG})..."
+    log_info "正在安装生产依赖 (${DEPS_HASH}, ${NODE_TAG})..." "Installing production dependencies (${DEPS_HASH}, ${NODE_TAG})..."
     STAGE_DEPS="${DEPS_DIR}/.staging-${DEPS_HASH}-$$"
     mkdir -p "${STAGE_DEPS}"
     cp "${STAGE_RELEASE}/package.json" "${STAGE_DEPS}/package.json"
@@ -600,7 +694,7 @@ if [ ! -d "${TARGET_DEPS_DIR}/node_modules" ]; then
     fi
     STAGE_DEPS=""
 else
-    log_info "复用已有生产依赖 (${DEPS_HASH}, ${NODE_TAG})"
+    log_info "复用已有生产依赖 (${DEPS_HASH}, ${NODE_TAG})" "Reusing cached production dependencies (${DEPS_HASH}, ${NODE_TAG})"
 fi
 
 ln -s "../../deps/${DEPS_HASH}/node_modules" "${STAGE_RELEASE}/node_modules"
@@ -621,15 +715,20 @@ chmod 700 "${CONFIG_DIR}"
 
 if [ ! -f "${ENV_FILE}" ]; then
     ENV_TMP="${ENV_FILE}.$$.tmp"
-    cat > "${ENV_TMP}" <<'EOF'
-# 绿天服务端环境变量配置（按需取消注释并填写）
+    if [ "${CLI_LANG}" = "zh" ]; then
+        ENV_HEADER="# 绿天服务端环境变量配置（按需取消注释并填写）"
+    else
+        ENV_HEADER="# Lvtian Server environment variables (uncomment and configure as needed)"
+    fi
+    cat > "${ENV_TMP}" <<EOF
+${ENV_HEADER}
 # DEEPSEEK_API_KEY=sk-...
 # LVTIAN_CHAT_SYNC_FIREBASE_PROJECT=
 # GOOGLE_APPLICATION_CREDENTIALS=
 EOF
     chmod 600 "${ENV_TMP}"
     mv "${ENV_TMP}" "${ENV_FILE}"
-    log_info "已创建环境变量模板: ${ENV_FILE} (权限 0600)"
+    log_info "已创建环境变量模板: ${ENV_FILE} (权限 0600)" "Created environment template: ${ENV_FILE} (mode 0600)"
 fi
 
 if [ ! -f "${UNIT_PATH}" ]; then
@@ -648,7 +747,7 @@ fs.writeFileSync(dest, content, { encoding: "utf8", mode: 0o644 });
     mv "${UNIT_TMP}" "${UNIT_PATH}"
     systemctl --user daemon-reload
     systemctl --user enable "${UNIT}"
-    log_info "已安装并启用 systemd 用户级单元: ${UNIT_PATH}"
+    log_info "已安装并启用 systemd 用户级单元: ${UNIT_PATH}" "Installed and enabled systemd user unit: ${UNIT_PATH}"
 fi
 
 # 7. 原子切换 current、优雅排空旧进程、启动探活与回滚保护
@@ -683,7 +782,7 @@ wait_for_health() {
                     continue
                 fi
             fi
-            log_info "健康检查通过 (PID=${pid}, 版本 v${PKG_VERSION})。"
+            log_info "健康检查通过 (PID=${pid}, 版本 v${PKG_VERSION})。" "Health check passed (PID=${pid}, version v${PKG_VERSION})."
             return 0
         fi
         sleep "${HEALTH_INTERVAL_SEC}"
@@ -694,15 +793,15 @@ wait_for_health() {
 rollback_after_failure() {
     journalctl --user -u "${UNIT}" -n 50 --no-pager 2>/dev/null || true
     if [ "${IS_UPGRADE}" -eq 1 ] && [ -n "${PREVIOUS_TARGET}" ] && [ -n "${PREVIOUS_REAL}" ] && [ -d "${PREVIOUS_REAL}" ]; then
-        log_warn "新版本健康检查失败，正在自动回滚至上一版本 (${PREVIOUS_TARGET})..."
+        log_warn "新版本健康检查失败，正在自动回滚至上一版本 (${PREVIOUS_TARGET})..." "Health check failed for new version; rolling back to previous version (${PREVIOUS_TARGET})..."
         restore_previous_link
         if systemctl --user restart "${UNIT}" && wait_for_health "${PREVIOUS_REAL}" "0"; then
-            log_warn "已自动回滚并恢复上一版本运行；本次升级失败。"
+            log_warn "已自动回滚并恢复上一版本运行；本次升级失败。" "Rolled back and restored previous version; upgrade failed."
         else
-            log_warn "自动回滚重启未在预期时间内通过健康检查，请执行 lvtian-server logs 排查。"
+            log_warn "自动回滚重启未在预期时间内通过健康检查，请执行 lvtian-server logs 排查。" "Rollback restart did not become healthy in time; run 'lvtian-server logs' to inspect."
         fi
     else
-        log_warn "首次安装健康检查失败，正在清理未就绪版本..."
+        log_warn "首次安装健康检查失败，正在清理未就绪版本..." "Initial install health check failed; cleaning up unready release..."
         systemctl --user stop "${UNIT}" 2>/dev/null || true
         rm -f "${CURRENT_LINK}"
         rm -rf "${RELEASE_DIR}"
@@ -713,22 +812,22 @@ if [[ "${OLD_PID}" =~ ^[1-9][0-9]*$ ]]; then
     CURRENT_MAIN_PID="$(systemctl --user show "${UNIT}" -p MainPID --value 2>/dev/null || echo 0)"
     if [ "${CURRENT_MAIN_PID}" != "${OLD_PID}" ]; then
         rm -rf "${RELEASE_DIR}"
-        die "准备切换期间旧进程已变动 (原 PID=${OLD_PID}, 当前 PID=${CURRENT_MAIN_PID})，已取消本次升级。"
+        die "准备切换期间旧进程已变动 (原 PID=${OLD_PID}, 当前 PID=${CURRENT_MAIN_PID})，已取消本次升级。" "Running process changed during preparation (was PID=${OLD_PID}, now PID=${CURRENT_MAIN_PID}); upgrade canceled."
     fi
 fi
 
-log_info "正在切换版本到 releases/${RELEASE_ID}..."
+log_info "正在切换版本到 releases/${RELEASE_ID}..." "Switching current release to releases/${RELEASE_ID}..."
 switch_current_link "releases/${RELEASE_ID}"
 
 if [[ "${OLD_PID}" =~ ^[1-9][0-9]*$ ]]; then
-    log_info "正在通知旧进程 (PID=${OLD_PID}) 安全排空..."
+    log_info "正在通知旧进程 (PID=${OLD_PID}) 安全排空..." "Requesting graceful drain of existing process (PID=${OLD_PID})..."
     if ! LVTIAN_UPGRADE_PID="${OLD_PID}" \
         LVTIAN_UPGRADE_HOST="${PROBE_HOST}" \
         LVTIAN_UPGRADE_PORT="${PORT_DETECTED}" \
         LVTIAN_UPGRADE_SERVER_DIR="${CURRENT_LINK}" \
         LVTIAN_UPGRADE_PREVIOUS_DIR="${PREVIOUS_REAL}" \
         "${SERVICE_NODE}" "${RELEASE_DIR}/scripts/upgrade-notify.mjs"; then
-        log_warn "旧进程未在排空窗口内退出，已恢复版本指向原目录。"
+        log_warn "旧进程未在排空窗口内退出，已恢复版本指向原目录。" "Existing process did not drain within the window; restored symlink to previous release."
         restore_previous_link
         AFTER_PID="$(systemctl --user show "${UNIT}" -p MainPID --value 2>/dev/null || echo 0)"
         if [ "${AFTER_PID}" = "${OLD_PID}" ]; then
@@ -740,12 +839,12 @@ fi
 
 if ! systemctl --user start "${UNIT}"; then
     rollback_after_failure
-    die "启动服务端单元 (${UNIT}) 失败"
+    die "启动服务端单元 (${UNIT}) 失败" "Failed to start service unit (${UNIT})"
 fi
 
 if ! wait_for_health "${RELEASE_DIR}" "${OLD_PID}"; then
     rollback_after_failure
-    die "新版本在健康检查窗口内未就绪"
+    die "新版本在健康检查窗口内未就绪" "New version failed to pass health check within timeout"
 fi
 
 # 8. 安装 CLI 快捷命令并清理过旧版本与无用依赖
@@ -809,33 +908,65 @@ fi
 
 echo ""
 echo "===================================================="
-if [ "${IS_UPGRADE}" -eq 1 ]; then
-    echo "🎉 绿天服务端已升级至 v${PKG_VERSION} (${PKG_SHA:0:7})"
+if [ "${CLI_LANG}" = "zh" ]; then
+    if [ "${IS_UPGRADE}" -eq 1 ]; then
+        echo "🎉 绿天服务端已升级至 v${PKG_VERSION} (${PKG_SHA:0:7})"
+    else
+        echo "🎉 绿天服务端 v${PKG_VERSION} (${PKG_SHA:0:7}) 安装完成"
+    fi
+    echo "===================================================="
+    echo "安装目录:   ${CURRENT_LINK} -> releases/${RELEASE_ID}"
+    echo "配置目录:   ${CONFIG_DIR}"
+    echo "本地监听:   http://${DISPLAY_HOST}:${PORT_DETECTED}"
+    echo "管理命令:   ${BIN_DIR}/lvtian-server"
+
+    case ":${PATH}:" in
+        *":${BIN_DIR}:"*) ;;
+        *)
+            echo "提示: 请将 ${BIN_DIR} 加入 PATH（例如在 ~/.bashrc 追加 export PATH=\"${BIN_DIR}:\$PATH\"）"
+            ;;
+    esac
+
+    if [ "${IS_UPGRADE}" -eq 0 ]; then
+        LINGER_STATE="$(loginctl show-user "${USER}" -p Linger --value 2>/dev/null || true)"
+        echo ""
+        echo "首次安装后续步骤:"
+        echo "1. 查看访问令牌:   ${BIN_DIR}/lvtian-server token"
+        echo "2. 配置大模型密钥: 编辑 ${ENV_FILE} 填入 DEEPSEEK_API_KEY（或启动后在手机 App 内授权）并执行 lvtian-server restart"
+        echo "3. 配置公网 HTTPS: 使用 Caddy 等反向代理将域名转发到 ${PROBE_URL_HOST}:${PORT_DETECTED}，云防火墙仅放行 22/80/443"
+        if [ "${LINGER_STATE}" != "yes" ]; then
+            echo "4. 开启退出不掉线: 请使用 sudo 执行: sudo loginctl enable-linger ${USER}"
+        fi
+    fi
 else
-    echo "🎉 绿天服务端 v${PKG_VERSION} (${PKG_SHA:0:7}) 安装完成"
-fi
-echo "===================================================="
-echo "安装目录:   ${CURRENT_LINK} -> releases/${RELEASE_ID}"
-echo "配置目录:   ${CONFIG_DIR}"
-echo "本地监听:   http://${DISPLAY_HOST}:${PORT_DETECTED}"
-echo "管理命令:   ${BIN_DIR}/lvtian-server"
+    if [ "${IS_UPGRADE}" -eq 1 ]; then
+        echo "🎉 Lvtian Server upgraded to v${PKG_VERSION} (${PKG_SHA:0:7})"
+    else
+        echo "🎉 Lvtian Server v${PKG_VERSION} (${PKG_SHA:0:7}) installation complete"
+    fi
+    echo "===================================================="
+    echo "Install dir:   ${CURRENT_LINK} -> releases/${RELEASE_ID}"
+    echo "Config dir:    ${CONFIG_DIR}"
+    echo "Local listen:  http://${DISPLAY_HOST}:${PORT_DETECTED}"
+    echo "CLI command:   ${BIN_DIR}/lvtian-server"
 
-case ":${PATH}:" in
-    *":${BIN_DIR}:"*) ;;
-    *)
-        echo "提示: 请将 ${BIN_DIR} 加入 PATH（例如在 ~/.bashrc 追加 export PATH=\"${BIN_DIR}:\$PATH\"）"
-        ;;
-esac
+    case ":${PATH}:" in
+        *":${BIN_DIR}:"*) ;;
+        *)
+            echo "Note: Add ${BIN_DIR} to PATH (e.g. append 'export PATH=\"${BIN_DIR}:\$PATH\"' to ~/.bashrc)"
+            ;;
+    esac
 
-if [ "${IS_UPGRADE}" -eq 0 ]; then
-    LINGER_STATE="$(loginctl show-user "${USER}" -p Linger --value 2>/dev/null || true)"
-    echo ""
-    echo "首次安装后续步骤:"
-    echo "1. 查看访问令牌:   ${BIN_DIR}/lvtian-server token"
-    echo "2. 配置大模型密钥: 编辑 ${ENV_FILE} 填入 DEEPSEEK_API_KEY（或启动后在手机 App 内授权）并执行 lvtian-server restart"
-    echo "3. 配置公网 HTTPS: 使用 Caddy 等反向代理将域名转发到 ${PROBE_URL_HOST}:${PORT_DETECTED}，云防火墙仅放行 22/80/443"
-    if [ "${LINGER_STATE}" != "yes" ]; then
-        echo "4. 开启退出不掉线: 请使用 sudo 执行: sudo loginctl enable-linger ${USER}"
+    if [ "${IS_UPGRADE}" -eq 0 ]; then
+        LINGER_STATE="$(loginctl show-user "${USER}" -p Linger --value 2>/dev/null || true)"
+        echo ""
+        echo "Next steps after initial install:"
+        echo "1. View access token:  ${BIN_DIR}/lvtian-server token"
+        echo "2. Set model API key:  Edit ${ENV_FILE} to add DEEPSEEK_API_KEY (or authorize in the mobile app), then run lvtian-server restart"
+        echo "3. Public HTTPS proxy: Forward your domain to ${PROBE_URL_HOST}:${PORT_DETECTED} via Caddy or another reverse proxy, allowing only ports 22/80/443 in the firewall"
+        if [ "${LINGER_STATE}" != "yes" ]; then
+            echo "4. Keep running after SSH logout: Run with sudo: sudo loginctl enable-linger ${USER}"
+        fi
     fi
 fi
 echo "===================================================="

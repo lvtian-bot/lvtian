@@ -297,6 +297,7 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
 
     const env = {
         ...process.env,
+        LC_ALL: 'zh_CN.UTF-8',
         HOME: homeDir,
         PATH: `${mockBinDir}:${process.env.PATH}`,
         MOCK_STATE_DIR: stateDir,
@@ -334,6 +335,29 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
 
         const statusCli = await exec(cliPath, ['status'], { env, timeout: 10_000 });
         assert.match(statusCli.stdout, /ActiveState=active/);
+        assert.match(statusCli.stdout, /--- 安装版本 ---/);
+
+        const enEnv = { ...env, LC_ALL: 'en_US.UTF-8' };
+        const helpZh = await exec('bash', [INSTALL_SCRIPT, '--help'], { env, timeout: 10_000 });
+        assert.match(helpZh.stdout, /用法: install\.sh/);
+        const helpEn = await exec('bash', [INSTALL_SCRIPT, '--help'], { env: enEnv, timeout: 10_000 });
+        assert.match(helpEn.stdout, /Usage: install\.sh/);
+        assert.equal(/[\u4e00-\u9fff]/.test(helpEn.stdout), false);
+
+        const cliHelpZh = await exec(cliPath, ['help'], { env, timeout: 10_000 });
+        assert.match(cliHelpZh.stdout, /绿天服务端 \(lvtian-server\) 管理命令/);
+        const cliHelpEn = await exec(cliPath, ['help'], { env: enEnv, timeout: 10_000 });
+        assert.match(cliHelpEn.stdout, /Lvtian Server \(lvtian-server\) management CLI/);
+        assert.equal(/[\u4e00-\u9fff]/.test(cliHelpEn.stdout), false);
+
+        const statusEn = await exec(cliPath, ['status'], { env: enEnv, timeout: 10_000 });
+        assert.match(statusEn.stdout, /--- Installed Version ---/);
+        assert.equal(/[\u4e00-\u9fff]/.test(statusEn.stdout), false);
+
+        await assert.rejects(
+            exec(cliPath, ['badcmd'], { env: enEnv, timeout: 10_000 }),
+            err => err.code === 1 && err.stderr.includes('Unknown subcommand: badcmd') && !/[\u4e00-\u9fff]/.test(err.stderr),
+        );
 
         // 2. 同版本重复运行应幂等跳过，PID 不变
         const stateBeforeIdempotent = JSON.parse(await readFile(path.join(stateDir, 'state.json'), 'utf8'));
@@ -512,6 +536,7 @@ test('install.sh 支持监听 ::1 的 IPv6 服务安装与原地升级', { skip:
 
     const env = {
         ...process.env,
+        LC_ALL: 'en_US.UTF-8',
         HOME: homeDir,
         PATH: `${mockBinDir}:${process.env.PATH}`,
         MOCK_STATE_DIR: stateDir,
@@ -525,11 +550,28 @@ test('install.sh 支持监听 ::1 的 IPv6 服务安装与原地升级', { skip:
         const v2 = await createReleaseTarball(root, { version: '0.4.2', sha: '5'.repeat(40) });
 
         const installRes = await exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], { env, timeout: 30_000 });
-        assert.match(installRes.stdout, /安装完成/);
+        assert.match(installRes.stdout, /installation complete/);
         assert.match(installRes.stdout, new RegExp(`http://\\[::1\\]:${port}`));
+        assert.equal(/[\u4e00-\u9fff]/.test(installRes.stdout), false);
+        assert.equal(/[\u4e00-\u9fff]/.test(installRes.stderr), false);
 
         const upgradeRes = await exec('bash', [INSTALL_SCRIPT, '--tarball', v2.tarPath], { env, timeout: 30_000 });
-        assert.match(upgradeRes.stdout, /已升级至 v0\.4\.2/);
+        assert.match(upgradeRes.stdout, /upgraded to v0\.4\.2/);
+        assert.equal(/[\u4e00-\u9fff]/.test(upgradeRes.stdout), false);
+
+        await assert.rejects(
+            exec('bash', [INSTALL_SCRIPT, '--version', 'bad'], { env, timeout: 10_000 }),
+            err => err.code === 1 && err.stderr.includes('Invalid version format') && !/[\u4e00-\u9fff]/.test(err.stderr),
+        );
+        await assert.rejects(
+            exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], {
+                env: { ...env, LVTIAN_CONFIG_DIR: path.join(root, 'custom-cfg') },
+                timeout: 10_000,
+            }),
+            err => err.code === 1
+                && err.stderr.includes('Customizing configuration directory via LVTIAN_CONFIG_DIR is not supported')
+                && !/[\u4e00-\u9fff]/.test(err.stderr),
+        );
 
         const health = await (await fetch(`http://[::1]:${port}/health`)).json();
         assert.equal(health.version, '0.4.2');
@@ -559,6 +601,7 @@ test('使用自定义 LVTIAN_DEPLOY_ROOT 与 LVTIAN_BIN_DIR 安装后，无环�
 
     const baseEnv = {
         ...process.env,
+        LC_ALL: 'zh_CN.UTF-8',
         HOME: homeDir,
         PATH: `${mockBinDir}:${process.env.PATH}`,
         MOCK_STATE_DIR: stateDir,
@@ -602,6 +645,14 @@ test('使用自定义 LVTIAN_DEPLOY_ROOT 与 LVTIAN_BIN_DIR 安装后，无环�
         );
         assert.match(overrideRepoRes.stdout, /无需重复升级/);
         assert.match(await readFile(cliPath, 'utf8'), /RELEASE_REPO='example\/lvtian-other'/);
+
+        const idempotentEn = await exec(
+            cliPath,
+            ['upgrade', '--tarball', v2.tarPath],
+            { env: { ...baseEnv, LC_ALL: 'en_US.UTF-8' }, timeout: 30_000 },
+        );
+        assert.match(idempotentEn.stdout, /Already running target version/);
+        assert.equal(/[\u4e00-\u9fff]/.test(idempotentEn.stdout), false);
 
         const health = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
         assert.equal(health.version, '0.4.2');
