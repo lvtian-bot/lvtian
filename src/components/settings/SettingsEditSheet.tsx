@@ -10,11 +10,12 @@ interface Props extends PropsWithChildren {
     title: string;
     onClose: () => void;
     onConfirm: () => void;
+    confirmLabel?: string;
     busy?: boolean;
     error?: string;
 }
 
-export function SettingsEditSheet({ title, onClose, onConfirm, busy, error, children }: Props) {
+export function SettingsEditSheet({ title, onClose, onConfirm, confirmLabel, busy, error, children }: Props) {
     const { t } = useTranslation();
     const font = useSettingsFont();
 
@@ -26,7 +27,11 @@ export function SettingsEditSheet({ title, onClose, onConfirm, busy, error, chil
             dismissable={!busy}
             footer={
                 <>
-                    <SettingsPrimaryButton label={t('settings.confirmEdit')} onPress={onConfirm} loading={busy} />
+                    <SettingsPrimaryButton
+                        label={confirmLabel ?? t('settings.confirmEdit')}
+                        onPress={onConfirm}
+                        loading={busy}
+                    />
                     <Pressable accessibilityRole="button" onPress={onClose} disabled={busy} style={styles.cancel}>
                         <Text style={[styles.cancelText, { fontSize: font.chatBody }]}>{t('common.cancel')}</Text>
                     </Pressable>
