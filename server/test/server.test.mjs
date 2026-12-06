@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import http from 'node:http';
+import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import * as acp from '@agentclientprotocol/sdk';
@@ -1837,6 +1839,62 @@ test('LvtianServer supports /api/session/reset and WS reset_session', async () =
     } finally {
         await server.stop();
         fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+});
+
+test('LvtianServer returns X-Lvtian-Upgrade-Drain only for matching loopback requests (IPv4 and IPv6)', async () => {
+    let ipv6Supported = true;
+    try {
+        await new Promise((resolve, reject) => {
+            const probe = net.createServer();
+            probe.once('error', reject);
+            probe.listen(0, '::1', () => probe.close(resolve));
+        });
+    } catch {
+        ipv6Supported = false;
+    }
+
+    const requestHealth = (host, port, headers = {}) => new Promise((resolve, reject) => {
+        const req = http.request({ host, port, path: '/health', method: 'GET', headers }, (res) => {
+            res.resume();
+            res.on('end', () => resolve({ status: res.statusCode, drain: res.headers['x-lvtian-upgrade-drain'] }));
+        });
+        req.on('error', reject);
+        req.end();
+    });
+
+    for (const host of ipv6Supported ? ['127.0.0.1', '::1'] : ['127.0.0.1']) {
+        const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-health-drain-'));
+        const sm = new SessionManager(tmpDir);
+        const mm = new MemoryManager(tmpDir);
+        const engine = new AcpEngineManager(tmpDir, mm, sm, {
+            connectEngine: async () => {
+                throw new Error('不启动真实引擎');
+            },
+        });
+        const server = new LvtianServer({
+            port: 0,
+            host,
+            token: 'test-token-health-drain-1234567890',
+            workspace: tmpDir,
+            dataDir: tmpDir,
+            assistantName: 'TestBot',
+        }, sm, mm, engine);
+        await server.start();
+        const port = server.httpServer.address().port;
+
+        try {
+            const direct = await requestHealth(host, port);
+            assert.equal(direct.status, 200);
+            assert.equal(direct.drain, `1; pid=${process.pid}`);
+
+            const proxied = await requestHealth(host, port, { Host: 'lt.example.com' });
+            assert.equal(proxied.status, 200);
+            assert.equal(proxied.drain, undefined);
+        } finally {
+            await server.stop();
+            fs.rmSync(tmpDir, { recursive: true, force: true });
+        }
     }
 });
 

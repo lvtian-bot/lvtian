@@ -11,7 +11,7 @@ SHA256_FILE=""
 FORCE=0
 
 DEPLOY_ROOT="${LVTIAN_DEPLOY_ROOT:-${HOME}/.local/opt/lvtian-server}"
-CONFIG_DIR="${LVTIAN_CONFIG_DIR:-${HOME}/.config/lvtian}"
+CONFIG_DIR="${HOME}/.config/lvtian"
 BIN_DIR="${LVTIAN_BIN_DIR:-${HOME}/.local/bin}"
 SYSTEMD_USER_DIR="${LVTIAN_SYSTEMD_USER_DIR:-${HOME}/.config/systemd/user}"
 UNIT="lvtian-server.service"
@@ -96,6 +96,9 @@ if [ "$(uname -s)" != "Linux" ]; then
 fi
 if [ "$(id -u)" -eq 0 ]; then
     die "请勿使用 root 运行本脚本；请以普通运行用户执行（服务以 systemd 用户级守护运行）。"
+fi
+if [ -n "${LVTIAN_CONFIG_DIR:-}" ] && [ "${LVTIAN_CONFIG_DIR}" != "${CONFIG_DIR}" ]; then
+    die "不支持通过 LVTIAN_CONFIG_DIR 自定义配置目录，服务端固定读取 ${CONFIG_DIR}（如需隔离环境请设置 HOME）。"
 fi
 if ! [[ "${REPO}" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]; then
     die "仓库名称格式无效: ${REPO}"
@@ -226,17 +229,23 @@ try {
 fi
 
 case "${HOST_DETECTED}" in
-    127.0.0.1|0.0.0.0|::|localhost|::1)
+    127.0.0.1|0.0.0.0)
+        PROBE_HOST="127.0.0.1"
+        PROBE_URL_HOST="127.0.0.1"
+        ;;
+    ::1|::)
+        PROBE_HOST="::1"
+        PROBE_URL_HOST="[::1]"
         ;;
     *)
-        die "当前配置监听地址为 '${HOST_DETECTED}'，健康探针需要本机回环可达（127.0.0.1 / 0.0.0.0 / :: / ::1）。"
+        die "当前配置监听地址为 '${HOST_DETECTED}'，健康探针仅支持本机回环或通配监听地址（127.0.0.1 / 0.0.0.0 / ::1 / ::）。"
         ;;
 esac
 
 probe_health() {
     local expected_pid="${1:-}"
     local headers
-    headers="$(curl --noproxy '*' -fsS --max-time 5 -D - -o /dev/null "http://127.0.0.1:${PORT_DETECTED}/health" 2>/dev/null | tr -d '\r')" || return 1
+    headers="$(curl -g --noproxy '*' -fsS --max-time 5 -D - -o /dev/null "http://${PROBE_URL_HOST}:${PORT_DETECTED}/health" 2>/dev/null | tr -d '\r')" || return 1
     if [ -n "${expected_pid}" ]; then
         printf '%s\n' "${headers}" | grep -Fxi "X-Lvtian-Upgrade-Drain: 1; pid=${expected_pid}" >/dev/null
         return $?
@@ -706,6 +715,7 @@ switch_current_link "releases/${RELEASE_ID}"
 if [[ "${OLD_PID}" =~ ^[1-9][0-9]*$ ]]; then
     log_info "正在通知旧进程 (PID=${OLD_PID}) 安全排空..."
     if ! LVTIAN_UPGRADE_PID="${OLD_PID}" \
+        LVTIAN_UPGRADE_HOST="${PROBE_HOST}" \
         LVTIAN_UPGRADE_PORT="${PORT_DETECTED}" \
         LVTIAN_UPGRADE_SERVER_DIR="${CURRENT_LINK}" \
         LVTIAN_UPGRADE_PREVIOUS_DIR="${PREVIOUS_REAL}" \
@@ -815,7 +825,7 @@ if [ "${IS_UPGRADE}" -eq 0 ]; then
     echo "首次安装后续步骤:"
     echo "1. 查看访问令牌:   ${BIN_DIR}/lvtian-server token"
     echo "2. 配置大模型密钥: 编辑 ${ENV_FILE} 填入 DEEPSEEK_API_KEY（或启动后在手机 App 内授权）并执行 lvtian-server restart"
-    echo "3. 配置公网 HTTPS: 使用 Caddy 等反向代理将域名转发到 127.0.0.1:${PORT_DETECTED}，云防火墙仅放行 22/80/443"
+    echo "3. 配置公网 HTTPS: 使用 Caddy 等反向代理将域名转发到 ${PROBE_URL_HOST}:${PORT_DETECTED}，云防火墙仅放行 22/80/443"
     if [ "${LINGER_STATE}" != "yes" ]; then
         echo "4. 开启退出不掉线: 请使用 sudo 执行: sudo loginctl enable-linger ${USER}"
     fi

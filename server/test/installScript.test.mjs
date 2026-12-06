@@ -58,7 +58,7 @@ if (process.argv.includes('--show-token')) {
     process.exit(0);
 }
 
-const configDir = process.env.LVTIAN_CONFIG_DIR || path.join(os.homedir(), '.config', 'lvtian');
+const configDir = path.join(os.homedir(), '.config', 'lvtian');
 const configPath = path.join(configDir, 'config.json');
 let port = Number(process.env.LVTIAN_DEFAULT_PORT || 1999);
 let host = '127.0.0.1';
@@ -73,7 +73,11 @@ if (fs.existsSync(configPath)) {
 
 const server = http.createServer((req, res) => {
     if (req.url === '/health') {
-        res.setHeader('X-Lvtian-Upgrade-Drain', '1; pid=' + process.pid);
+        const remote = req.socket.remoteAddress;
+        const hostHeader = req.headers.host;
+        const isIpv4Loopback = (remote === '127.0.0.1' || remote === '::ffff:127.0.0.1') && Boolean(hostHeader?.startsWith('127.0.0.1:'));
+        const isIpv6Loopback = remote === '::1' && Boolean(hostHeader?.startsWith('[::1]:'));
+        if (isIpv4Loopback || isIpv6Loopback) res.setHeader('X-Lvtian-Upgrade-Drain', '1; pid=' + process.pid);
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ status: 'ok', version: '${version}', assistantName: '绿天' }));
         return;
@@ -297,10 +301,10 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
         PATH: `${mockBinDir}:${process.env.PATH}`,
         MOCK_STATE_DIR: stateDir,
         LVTIAN_DEFAULT_PORT: String(port),
-        LVTIAN_CONFIG_DIR: path.join(homeDir, '.config', 'lvtian'),
         LVTIAN_HEALTH_MAX_ATTEMPTS: '8',
         LVTIAN_HEALTH_INTERVAL_SEC: '1',
     };
+    delete env.LVTIAN_CONFIG_DIR;
 
     try {
         const v1 = await createReleaseTarball(root, { version: '0.4.1', sha: '1'.repeat(40) });
@@ -390,6 +394,85 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
             exec('bash', [INSTALL_SCRIPT, '--tarball', evilTar], { env, timeout: 15_000 }),
             err => err.code === 1 && err.stderr.includes('不安全路径'),
         );
+
+        // 7. 传入不支持的 LVTIAN_CONFIG_DIR 覆盖应被明确拒绝
+        await assert.rejects(
+            exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], {
+                env: { ...env, LVTIAN_CONFIG_DIR: path.join(root, 'custom-cfg') },
+                timeout: 15_000,
+            }),
+            err => err.code === 1 && err.stderr.includes('不支持通过 LVTIAN_CONFIG_DIR 自定义配置目录'),
+        );
+    } finally {
+        const stateFile = path.join(stateDir, 'state.json');
+        if (fs.existsSync(stateFile)) {
+            try {
+                const { pid } = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+                if (Number.isInteger(pid) && pid > 1) process.kill(pid, 'SIGKILL');
+            } catch {}
+        }
+        await rm(root, { recursive: true, force: true });
+    }
+});
+
+test('install.sh 支持监听 ::1 的 IPv6 服务安装与原地升级', { skip: process.platform !== 'linux' }, async (t) => {
+    let port;
+    try {
+        port = await new Promise((resolve, reject) => {
+            const srv = net.createServer();
+            srv.unref();
+            srv.on('error', reject);
+            srv.listen(0, '::1', () => {
+                const address = srv.address();
+                if (!address || typeof address === 'string') {
+                    srv.close(() => reject(new Error('无法分配 IPv6 测试端口')));
+                    return;
+                }
+                const assigned = address.port;
+                srv.close(() => resolve(assigned));
+            });
+        });
+    } catch (error) {
+        t.skip(`环境不支持 IPv6 ::1 监听 (${error.code || error.message})`);
+        return;
+    }
+
+    const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-install-ipv6-'));
+    const homeDir = path.join(root, 'home');
+    const mockBinDir = path.join(root, 'mock-bin');
+    const stateDir = path.join(root, 'mock-state');
+
+    await mkdir(path.join(homeDir, '.config', 'lvtian'), { recursive: true, mode: 0o700 });
+    await writeFile(
+        path.join(homeDir, '.config', 'lvtian', 'config.json'),
+        JSON.stringify({ host: '::1', port, token: 'ipv6-test-token' }, null, 2),
+        { mode: 0o600 },
+    );
+    await createMockToolchain(mockBinDir, stateDir);
+
+    const env = {
+        ...process.env,
+        HOME: homeDir,
+        PATH: `${mockBinDir}:${process.env.PATH}`,
+        MOCK_STATE_DIR: stateDir,
+        LVTIAN_HEALTH_MAX_ATTEMPTS: '8',
+        LVTIAN_HEALTH_INTERVAL_SEC: '1',
+    };
+    delete env.LVTIAN_CONFIG_DIR;
+
+    try {
+        const v1 = await createReleaseTarball(root, { version: '0.4.1', sha: '4'.repeat(40) });
+        const v2 = await createReleaseTarball(root, { version: '0.4.2', sha: '5'.repeat(40) });
+
+        const installRes = await exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], { env, timeout: 30_000 });
+        assert.match(installRes.stdout, /安装完成/);
+        assert.match(installRes.stdout, new RegExp(`http://\\[::1\\]:${port}`));
+
+        const upgradeRes = await exec('bash', [INSTALL_SCRIPT, '--tarball', v2.tarPath], { env, timeout: 30_000 });
+        assert.match(upgradeRes.stdout, /已升级至 v0\.4\.2/);
+
+        const health = await (await fetch(`http://[::1]:${port}/health`)).json();
+        assert.equal(health.version, '0.4.2');
     } finally {
         const stateFile = path.join(stateDir, 'state.json');
         if (fs.existsSync(stateFile)) {

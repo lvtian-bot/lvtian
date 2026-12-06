@@ -108,15 +108,21 @@ function findServerPid() {
 }
 
 async function main() {
+    const rawHost = process.env.LVTIAN_UPGRADE_HOST?.trim() || '127.0.0.1';
+    let probeHost;
+    if (rawHost === '127.0.0.1') probeHost = '127.0.0.1';
+    else if (rawHost === '::1' || rawHost === '[::1]') probeHost = '[::1]';
+    else throw new Error('升级探针主机地址无效');
+    const port = process.env.LVTIAN_UPGRADE_PORT ?? '1999';
+    if (!/^\d{1,5}$/.test(port)) throw new Error('升级探针端口无效');
+
     console.log('[UpgradeNotify] 正在检测运行中的绿天服务端进程...');
     const expectedPid = process.env.LVTIAN_UPGRADE_PID;
     const pid = expectedPid === undefined ? findServerPid() : Number(expectedPid);
     if (!Number.isSafeInteger(pid) || pid <= 1 || !isCurrentServerProcess(pid)) {
         throw new Error('无法确认运行中的服务端进程，暂缓升级');
     }
-    const port = process.env.LVTIAN_UPGRADE_PORT ?? '1999';
-    if (!/^\d{1,5}$/.test(port)) throw new Error('升级探针端口无效');
-    const response = await fetch(`http://127.0.0.1:${port}/health`, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
+    const response = await fetch(`http://${probeHost}:${port}/health`, { redirect: 'error', signal: AbortSignal.timeout(5_000) });
     if (!response.ok || response.headers.get('X-Lvtian-Upgrade-Drain') !== `1; pid=${pid}` || !isCurrentServerProcess(pid)) {
         throw new Error('当前进程没有确认安全停机能力；首次升级需安排维护窗口');
     }
