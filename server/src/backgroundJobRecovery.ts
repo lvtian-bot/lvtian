@@ -74,6 +74,8 @@ export function collectBackgroundRecovery(
     sessionId: string, events: readonly SessionEvent[], since: number, before: number,
 ): BackgroundRecoveryJob[] {
     const jobs = new Map<string, BackgroundRecoveryJob>();
+    const attachedBashCalls = new Map<string, { step: number; jobIds: string[] }>();
+    const attachedBashResults = new Set<string>();
     const reads = new Map<string, string>();
     const inbox = { 'next-step': [] as string[], 'next-turn': [] as string[] };
     let turn: {
@@ -90,6 +92,9 @@ export function collectBackgroundRecovery(
             case 'job/registered':
                 if (event.data.owner === sessionId && event.time >= since) {
                     jobs.set(event.data.jobId, { jobId: event.data.jobId, settled: false, reportTurns: [] });
+                    if (event.data.kind === 'bash' && event.data.toolCall) {
+                        attachedBashCalls.get(event.data.toolCall.callId)?.jobIds.push(event.data.jobId);
+                    }
                 }
                 break;
             case 'job/settled': {
@@ -104,6 +109,7 @@ export function collectBackgroundRecovery(
                     foregroundReads: new Set(),
                 };
                 reads.clear();
+                attachedBashCalls.clear();
                 break;
             case 'agent/inbox/spliced': {
                 const { target, start, removedCount, inserted, outcome } = event.data;
@@ -123,10 +129,15 @@ export function collectBackgroundRecovery(
                 break;
             }
             case 'tool/call':
-                if (turn?.number === event.data.turn && event.data.name === 'job_output') {
+                if (turn?.number === event.data.turn && (event.data.name === 'job_output' || event.data.name === 'bash')) {
                     try {
                         const args: unknown = JSON.parse(event.data.arguments);
-                        if (args && typeof args === 'object' && 'job_id' in args && typeof args.job_id === 'string') {
+                        if (!args || typeof args !== 'object') break;
+                        if (event.data.name === 'bash') {
+                            if (!('run_in_background' in args) || args.run_in_background === false) {
+                                attachedBashCalls.set(event.data.callId, { step: event.data.step, jobIds: [] });
+                            }
+                        } else if ('job_id' in args && typeof args.job_id === 'string') {
                             reads.set(event.data.callId, args.job_id);
                         }
                     } catch { /* Not a usable job reference. */ }
@@ -134,7 +145,17 @@ export function collectBackgroundRecovery(
                 break;
             case 'tool/result': {
                 if (turn?.number !== event.data.turn || event.data.message.isError) break;
-                const id = reads.get(event.data.message.toolCallId);
+                const { toolCallId } = event.data.message;
+                const bash = attachedBashCalls.get(toolCallId);
+                const output = event.data.message.content?.[0];
+                if (bash && bash.step === event.data.step && bash.jobIds.length && output?.type === 'text') {
+                    // rc.5 registers attached commands as jobs too. The only detached result for a
+                    // call that started attached is the native promotion footer with the exact job ID.
+                    const promotedId = /(?:^|\n)\[still running after [\d.e+-]+ms; moved to background job ([\w-]+)\]$/
+                        .exec(output.text.trimEnd())?.[1];
+                    for (const jobId of bash.jobIds) if (jobId !== promotedId) attachedBashResults.add(jobId);
+                }
+                const id = reads.get(toolCallId);
                 if (id && jobs.get(id)?.settled) turn?.foregroundReads.add(id);
                 break;
             }
@@ -165,7 +186,7 @@ export function collectBackgroundRecovery(
         }
     }
     retainReceiptCandidates();
-    return [...jobs.values()];
+    return [...jobs.values()].filter(job => !job.settled || !attachedBashResults.has(job.jobId));
 }
 
 const RECOVERY_TIMEOUT = 5000;
