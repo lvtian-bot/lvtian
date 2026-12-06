@@ -266,6 +266,7 @@ lvtian/
 *   **Android 构建配置 (Expo Prebuild)**：项目使用了高度定制的 `app.config.js`，包含“禁用预测性返回手势”、“Keystore 注入”等内联插件以及 `plugins/withAndroidShare.js`、`modules/`、`patches/`。**严禁直接修改 `android/` 目录下的代码！** 任何原生层面的修改必须通过 Config Plugin、本地原生模块或补丁实现，否则每次运行 `npx expo prebuild` 都会导致修改丢失。
 *   **编辑器与预览调试构建**：WebView 编辑器与预览运行在独立环境中，修改 `src/editor-web/` 或 `src/preview-web/` 源码后必须执行 `npm run build:editor` / `npm run build:preview`（或 `npm run build:web`）重新打包注入；调试时需通过 Bridge 的小写 `log` 消息关注 WebView 控制台输出。
 *   **本地编译前版本同步门禁**：执行本地构建或真机部署（`npx expo run:android`、`eas build --local`、Gradle 直接打包）前，必须先核对 `app.config.js` 的 `version`/`android.versionCode` 与 `android/app/build.gradle` 的 `versionName`/`versionCode` 是否一致；不一致时必须先执行 `npx expo prebuild --clean` 再编译，否则会打出旧版本号安装包导致无法覆盖安装。发版递增版本号后、下次本地编译前同样适用。
+*   未经用户同意，不得手动在GitHub上面启动APK的编译。
 
 ### 3.3 服务与数据约束
 

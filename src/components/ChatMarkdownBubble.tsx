@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native';
+import { ScrollView as GestureScrollView } from 'react-native-gesture-handler';
 import Markdown, { openUrl, type ASTNode } from 'react-native-markdown-display';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
 import { createChatMarkdown } from '../utils/chatMarkdown';
@@ -49,25 +50,30 @@ function TerminalMarkdownText(props: ComponentProps<typeof ChatBubbleText>) {
     return <ChatBubbleText {...props} selectable={useContext(MarkdownSelection)} />;
 }
 
-function MarkdownTable({ columns, fontSize, style, children }: {
-    columns: number; fontSize: number; style: ViewStyle; children: ReactNode;
+function MarkdownTable({ columns, fontSize, style, children, insideChat }: {
+    columns: number; fontSize: number; style: ViewStyle; children: ReactNode; insideChat: boolean;
 }) {
     const { fontScale } = useWindowDimensions();
     const [viewportWidth, setViewportWidth] = useState(0);
     const minWidth = columns * chatTableMinColumnWidth(fontSize, fontScale) + 2;
-    const canScroll = viewportWidth > 0 && minWidth > viewportWidth;
+    const tableWidth = Math.max(viewportWidth, minWidth);
+    // The main chat has a gesture root. Read-only surfaces may be hosted in an Android modal.
+    const TableScroller = Platform.OS === 'android' && insideChat ? GestureScrollView : ScrollView;
     return (
-        <ScrollView
-            testID="chat-markdown-table-scroll"
-            horizontal nestedScrollEnabled directionalLockEnabled
-            style={layoutStyles.tableViewport}
-            onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}
-            scrollEnabled={canScroll}
-            showsHorizontalScrollIndicator={canScroll}
-            keyboardShouldPersistTaps="handled"
-        >
-            <View style={[style, { width: Math.max(viewportWidth, minWidth) }]}>{children}</View>
-        </ScrollView>
+        <View style={layoutStyles.tableViewport} onLayout={event => setViewportWidth(event.nativeEvent.layout.width)}
+            testID="chat-markdown-table-viewport">
+            <TableScroller
+                testID="chat-markdown-table-scroll"
+                horizontal nestedScrollEnabled directionalLockEnabled alwaysBounceHorizontal={false}
+                showsHorizontalScrollIndicator={tableWidth > viewportWidth}
+                persistentScrollbar={viewportWidth > 0 && tableWidth > viewportWidth}
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={{ width: tableWidth }}
+                style={layoutStyles.tableScroll}
+            >
+                <View style={[style, layoutStyles.tableContent]}>{children}</View>
+            </TableScroller>
+        </View>
     );
 }
 
@@ -131,7 +137,7 @@ function createClockRules(text: string, time: string | undefined, metrics: FontS
         table: (node: ASTNode, children: ReactNode[], _parents: ASTNode[], styles: RuleStyles) => {
             const columns = node.children.find(section => section.type === 'thead')?.children[0]?.children.length || 1;
             // The parser regenerates keys on every streamed chunk; keep the scroll host for this block.
-            return <MarkdownTable key={`table-${node.index}`} columns={columns}
+            return <MarkdownTable key={`table-${node.index}`} columns={columns} insideChat={hasMenu}
                 fontSize={metrics.chatBody} style={styles._VIEW_SAFE_table}>{children}</MarkdownTable>;
         },
         ...(hasMenu ? {
@@ -215,7 +221,9 @@ const getMarkdownStyles = (metrics: FontSizeMetrics) => StyleSheet.create({
 });
 
 const layoutStyles = StyleSheet.create({
-    tableViewport: { maxWidth: '100%', flexGrow: 0, flexShrink: 0, marginVertical: 8 },
+    tableViewport: { width: '100%', maxWidth: '100%', marginVertical: 8 },
+    tableScroll: { width: '100%', flexGrow: 0, flexShrink: 0 },
+    tableContent: { width: '100%', flexShrink: 0 },
     plain: {
         width: '100%',
         maxWidth: '100%',

@@ -1,5 +1,6 @@
 import React from 'react';
-import { ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
+import { GestureHandlerRootView, ScrollView as GestureScrollView } from 'react-native-gesture-handler';
 import ReactTestRenderer from 'react-test-renderer';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
 import { ChatBubbleText } from '../src/components/ChatBubbleText';
@@ -8,6 +9,13 @@ import { FONT_SIZE_METRICS } from '../src/utils/fontSize';
 // Expo's mocked Image.getSize does not support FitImage's Promise API.
 // Keep parsing/image AST rules real; only replace remote image sizing.
 jest.mock('react-native-fit-image', () => 'FitImage');
+// Assert which host is chosen. Native gesture dispatch is verified in the Android emulator.
+jest.mock('react-native-gesture-handler', () => ({
+    ...jest.requireActual('react-native-gesture-handler'),
+    ScrollView: function AndroidTableScrollMock(props: React.ComponentProps<typeof ScrollView>) {
+        return require('react').createElement(require('react-native').ScrollView, props);
+    },
+}));
 
 // Exercise the actual markdown-display parser/rules, not a text-only Markdown mock.
 // ReactTestRenderer does not run Yoga: these are layout-contract regressions, not device measurements.
@@ -126,14 +134,17 @@ describe('ChatMarkdownBubble', () => {
 
     it('fills the bubble for narrow tables and scrolls wide tables without remounting the scroll view on new rows', async () => {
         const table = () => renderer.root.findByType(ScrollView);
+        const viewport = () => renderer.root.findAllByType(View).find(node => node.props.testID === 'chat-markdown-table-viewport')!;
         const layout = (width: number) => ReactTestRenderer.act(async () => {
-            table().props.onLayout({ nativeEvent: { layout: { width } } });
+            viewport().props.onLayout({ nativeEvent: { layout: { width } } });
         });
-        const tableWidth = () => StyleSheet.flatten(table().props.children.props.style).width;
+        const tableWidth = () => StyleSheet.flatten(table().props.contentContainerStyle).width;
         const source = '| 标题 | 进度 | 日期 | 状态 |\n| --- | --- | --- | --- |\n| **朗读** | `进行中` | 今天 | 待复核 |';
         await render(source);
         await layout(300);
-        expect(table().props).toMatchObject({ horizontal: true, nestedScrollEnabled: true, scrollEnabled: true, showsHorizontalScrollIndicator: true });
+        expect(StyleSheet.flatten(viewport().props.style)).toMatchObject({ width: '100%' });
+        expect(table().props).toMatchObject({ horizontal: true, nestedScrollEnabled: true, showsHorizontalScrollIndicator: true });
+        expect(table().props.scrollEnabled).not.toBe(false);
         const minimumWidth = Number(tableWidth());
         expect(minimumWidth).toBeGreaterThan(300);
         expect(leaf('朗读').props.selectable).toBe(true);
@@ -146,7 +157,37 @@ describe('ChatMarkdownBubble', () => {
         expect(table()).toBe(originalScroll);
         expect(leaf('已复核')).toBeDefined();
         await layout(minimumWidth + 64);
-        expect(table().props).toMatchObject({ scrollEnabled: false, showsHorizontalScrollIndicator: false });
+        expect(table().props).toMatchObject({ showsHorizontalScrollIndicator: false, alwaysBounceHorizontal: false });
         expect(tableWidth()).toBe(minimumWidth + 64);
+    });
+
+    it('uses the native gesture wrapper on Android without blocking scrolling while measuring', async () => {
+        const platform = jest.replaceProperty(Platform, 'OS', 'android');
+        try {
+            const text = '| Head | Other |\n| --- | --- |\n| cell | value |';
+            const actions = { open: jest.fn(), body: { id: 'm', rowKey: 'm', key: 'b', text, markdown: true, user: false } };
+            await ReactTestRenderer.act(async () => {
+                renderer = ReactTestRenderer.create(<GestureHandlerRootView>
+                    <ChatMarkdownBubble text={text} metrics={FONT_SIZE_METRICS.standard} actions={actions} />
+                </GestureHandlerRootView>);
+            });
+            const scroll = renderer.root.findByType(GestureScrollView);
+            expect(scroll.props).toMatchObject({ horizontal: true, nestedScrollEnabled: true });
+            expect(scroll.props.scrollEnabled).not.toBe(false);
+            expect(StyleSheet.flatten(scroll.props.contentContainerStyle).width).toBeGreaterThan(0);
+        } finally {
+            platform.restore();
+        }
+    });
+
+    it('does not require a gesture root for Android read-only Markdown surfaces', async () => {
+        const platform = jest.replaceProperty(Platform, 'OS', 'android');
+        try {
+            await render('| Head | Other |\n| --- | --- |\n| cell | value |');
+            expect(renderer.root.findAllByType(GestureScrollView)).toHaveLength(0);
+            expect(renderer.root.findByType(ScrollView).props.horizontal).toBe(true);
+        } finally {
+            platform.restore();
+        }
     });
 });
