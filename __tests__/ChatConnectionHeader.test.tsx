@@ -413,6 +413,8 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
 
         await act(async () => {
             useAssistantStore.getState().setConnectionState('reconnecting');
+        });
+        await act(async () => {
             jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS);
         });
         expect(headerStatusTexts()).toEqual(['服务端升级中…']);
@@ -473,6 +475,8 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
 
         await act(async () => {
             useAssistantStore.getState().setIsServerUpgrading(false);
+        });
+        await act(async () => {
             jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS);
         });
         expect(headerStatusTexts()).toEqual(['Unable to connect']);
