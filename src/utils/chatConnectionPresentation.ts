@@ -2,15 +2,16 @@ import type { ConnectionErrorKind, ConnectionPhase, ConnectionState } from '../t
 
 export const CONNECTING_GRACE_MS = 2000;
 export const MIN_STATUS_VISIBLE_MS = 600;
-export const UNREACHABLE_BANNER_DELAY_MS = 8000;
+export const UNREACHABLE_STATUS_DELAY_MS = 8000;
 
-export type ChatHeaderConnectionMode = 'title' | 'connecting' | 'updating' | 'waiting_network';
-
-export type ChatConnectionBanner =
-    | { kind: 'none' }
-    | { kind: 'upgrading' }
-    | { kind: 'auth_error'; message: string | null }
-    | { kind: 'unreachable' };
+export type ChatHeaderConnectionMode =
+    | 'title'
+    | 'connecting'
+    | 'updating'
+    | 'waiting_network'
+    | 'upgrading'
+    | 'unreachable'
+    | 'auth_error';
 
 export interface HeaderModeInput {
     hasServerConfig: boolean;
@@ -33,16 +34,20 @@ export function isAuthConnectionError(
 }
 
 /**
- * 推导非静默期下顶栏应展示的目标连接模式（未考虑 2s 宽限与 0.6s 最小停留）。
+ * 推导非静默期下顶栏应展示的目标连接模式（未考虑 2s 宽限、0.6s 最小停留与 8s 不可达切换）。
  */
 export function deriveTargetHeaderMode(input: HeaderModeInput): ChatHeaderConnectionMode {
-    if (
-        !input.hasServerConfig
-        || !input.credentialsReady
-        || input.isServerUpgrading
-        || isAuthConnectionError(input.connectionState, input.connectionErrorKind)
-        || input.connectionState === 'connected'
-    ) {
+    if (!input.hasServerConfig || !input.credentialsReady) {
+        return 'title';
+    }
+    // 升级预告可能在连接尚未断开前到达，优先于 connected 判定。
+    if (input.isServerUpgrading) {
+        return 'upgrading';
+    }
+    if (isAuthConnectionError(input.connectionState, input.connectionErrorKind)) {
+        return 'auth_error';
+    }
+    if (input.connectionState === 'connected') {
         return 'title';
     }
     if (input.isNetworkOffline) {

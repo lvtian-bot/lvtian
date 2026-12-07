@@ -8,6 +8,7 @@ import Animated, {
     withTiming,
 } from 'react-native-reanimated';
 import { useTranslation } from 'react-i18next';
+import Icon from '@expo/vector-icons/MaterialIcons';
 import { useChatConnectionPresentation } from '../hooks/useChatConnectionPresentation';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { type ChatHeaderConnectionMode } from '../utils/chatConnectionPresentation';
@@ -17,18 +18,57 @@ import { floatingSurfaceShadow } from './surfaceShadows';
 
 const STATUS_TRANSITION_MS = 180;
 
-function getHeaderStatusText(
+type HeaderStatusTone = 'neutral' | 'warn' | 'danger';
+type HeaderStatusIndicator = 'spinner' | 'cloud-off' | 'error-outline';
+
+interface HeaderStatusPresentation {
+    text: string;
+    tone: HeaderStatusTone;
+    indicator: HeaderStatusIndicator;
+}
+
+function getHeaderStatusPresentation(
     mode: Exclude<ChatHeaderConnectionMode, 'title'>,
     t: (key: string, defaultValue: string) => string,
-): string {
+): HeaderStatusPresentation {
     switch (mode) {
         case 'waiting_network':
-            return t('assistant.headerWaitingNetwork', '等待网络…');
+            return {
+                text: t('assistant.headerWaitingNetwork', '等待网络…'),
+                tone: 'neutral',
+                indicator: 'spinner',
+            };
         case 'updating':
-            return t('assistant.headerUpdating', '更新中…');
+            return {
+                text: t('assistant.headerUpdating', '更新中…'),
+                tone: 'neutral',
+                indicator: 'spinner',
+            };
+        case 'upgrading':
+            return {
+                text: t('assistant.headerUpgrading', '服务端升级中…'),
+                tone: 'neutral',
+                indicator: 'spinner',
+            };
+        case 'unreachable':
+            return {
+                text: t('assistant.headerUnreachable', '暂时无法连接'),
+                tone: 'warn',
+                indicator: 'cloud-off',
+            };
+        case 'auth_error':
+            return {
+                text: t('assistant.headerAuthError', '访问令牌已失效'),
+                tone: 'danger',
+                indicator: 'error-outline',
+            };
         case 'connecting':
         default:
-            return t('assistant.headerConnecting', '连接中…');
+            return {
+                text: t('assistant.headerConnecting', '连接中…'),
+                tone: 'neutral',
+                indicator: 'spinner',
+            };
     }
 }
 
@@ -79,7 +119,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onCapsuleTopChan
 
     const isStatus = headerMode !== 'title';
     const name = displayName ?? t('about.appName');
-    const status = isStatus ? getHeaderStatusText(headerMode, t) : undefined;
+    const status = isStatus ? getHeaderStatusPresentation(headerMode, t) : undefined;
 
     return (
         <SafeAreaView edges={['top', 'left', 'right']} style={styles.container} pointerEvents="box-none"
@@ -89,7 +129,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onCapsuleTopChan
                 style={({ pressed }) => [styles.identity, pressed && styles.identityPressed]}
                 accessibilityRole="button"
                 accessibilityLabel={name}
-                accessibilityValue={status ? { text: status } : undefined}
+                accessibilityValue={status ? { text: status.text } : undefined}
                 accessibilityHint={t('workRecords.title', '工作记录')}
                 testID="chat-work-records-entry"
             >
@@ -97,13 +137,31 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onCapsuleTopChan
                 <View style={styles.capsule} testID="chat-identity-capsule"
                     onLayout={event => onCapsuleTopChange?.(event.nativeEvent.layout.y)}>
                     <Text style={styles.name} numberOfLines={1}>{name}</Text>
-                    {isStatus && (
+                    {status && (
                         <Animated.View style={[styles.status, animatedStyle]} accessibilityLiveRegion="polite" testID="chat-header-status">
                             <View style={styles.spinnerSlot}>
-                                <ActivityIndicator size={Platform.OS === 'android' ? 12 : 'small'}
-                                    color={theme.colors.textSecondary} style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined} />
+                                {status.indicator === 'spinner' ? (
+                                    <ActivityIndicator size={Platform.OS === 'android' ? 12 : 'small'}
+                                        color={theme.colors.textSecondary} style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined} />
+                                ) : (
+                                    <Icon
+                                        name={status.indicator}
+                                        size={13}
+                                        color={status.tone === 'danger' ? theme.colors.dangerText : theme.colors.warnText}
+                                    />
+                                )}
                             </View>
-                            <Text style={styles.statusText} numberOfLines={1}>{status}</Text>
+                            <Text
+                                testID="chat-header-status-text"
+                                style={[
+                                    styles.statusText,
+                                    status.tone === 'warn' && styles.statusTextWarn,
+                                    status.tone === 'danger' && styles.statusTextDanger,
+                                ]}
+                                numberOfLines={1}
+                            >
+                                {status.text}
+                            </Text>
                         </Animated.View>
                     )}
                 </View>
@@ -158,6 +216,12 @@ const styles = StyleSheet.create({
         lineHeight: 16,
         includeFontPadding: false,
         flexShrink: 1,
+    },
+    statusTextWarn: {
+        color: theme.colors.warnText,
+    },
+    statusTextDanger: {
+        color: theme.colors.dangerText,
     },
     spinnerSlot: {
         width: 14,

@@ -68,7 +68,6 @@ import { ChatStackParamList, RootStackParamList } from '../types/navigation';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics, auxFontSizes } from '../utils/fontSize';
 import i18n from '../i18n';
-import { useChatConnectionPresentation } from '../hooks/useChatConnectionPresentation';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { chatServerIdentity, readNotificationReply } from '../services/chatNotifications';
 import { ConnectionConfigError } from '../services/connectionConfig';
@@ -274,7 +273,6 @@ export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<Ch
         skills,
         setServerConfig,
     } = useAssistantStore();
-    const { banner, retryConnection } = useChatConnectionPresentation();
 
     const [inputContent, setInputContent] = useState('');
     const [retryingStorage, setRetryingStorage] = useState(false);
@@ -959,7 +957,7 @@ export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<Ch
     // 2. 正常聊天界面
     // 聊天消息列表与输入区分别使用库提供的聊天滚动视图和键盘粘附视图
     return (
-        <View style={[styles.chatContainer, banner.kind !== 'none' && { paddingTop: identityHeight }]}>
+        <View style={styles.chatContainer}>
             {toastMessage && (
                 <View style={[styles.toastContainer, { top: identityHeight + theme.spacing.xs }]} pointerEvents="none">
                     <View style={styles.toastPill}>
@@ -968,40 +966,6 @@ export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<Ch
                     </View>
                 </View>
             )}
-            {/* 顶部异常状态横幅：日常建连由顶栏静默/轻量承载，仅在升级、鉴权失败或长时间无法连通时展开 */}
-            {banner.kind === 'upgrading' ? (
-                <View style={styles.upgradingBanner}>
-                    <Text style={styles.upgradingBannerText}>
-                        {t('assistant.serverUpgradingBanner', '⚡ 服务端正在升级新版本，稍候数秒自动恢复')}
-                    </Text>
-                </View>
-            ) : banner.kind === 'auth_error' ? (
-                <View style={styles.authErrorBanner} testID="chat-auth-error-banner">
-                    <Icon name="error-outline" size={16} color={theme.colors.dangerText} style={styles.bannerIcon} />
-                    <Text style={styles.authErrorBannerText}>
-                        {banner.message || t('assistant.authTokenInvalid', '访问令牌已失效，请重新配置')}
-                    </Text>
-                    <TouchableOpacity
-                        style={styles.authSettingsBtn}
-                        onPress={() => navigation.navigate('ConnectionSettings')}
-                    >
-                        <Text style={styles.authSettingsBtnText}>{t('assistant.goToSettings', '去设置')}</Text>
-                    </TouchableOpacity>
-                </View>
-            ) : banner.kind === 'unreachable' ? (
-                <View style={styles.statusBar} testID="chat-unreachable-banner">
-                    <Icon name="cloud-off" size={16} color={theme.colors.warnText} style={styles.bannerIcon} />
-                    <Text style={styles.statusText}>
-                        {t('assistant.statusUnreachable', '暂时无法连接服务')}
-                    </Text>
-                    <TouchableOpacity
-                        style={styles.reconnectBtn}
-                        onPress={retryConnection}
-                    >
-                        <Text style={styles.reconnectBtnText}>{t('browser.retry', '重试')}</Text>
-                    </TouchableOpacity>
-                </View>
-            ) : null}
 
             {/*
               消息流列表：倒序模型 (inverted)，最新消息处于视口物理原点 0，冷启动无需滚动即在最新。
@@ -1016,7 +980,7 @@ export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<Ch
                 CellRendererComponent={ChatMessageCell}
                 inverted={true}
                 keyExtractor={(item) => item.timelineKey ?? item.id}
-                contentContainerStyle={[styles.messageList, banner.kind === 'none' && { paddingBottom: identityHeight + theme.spacing.md }]}
+                contentContainerStyle={[styles.messageList, { paddingBottom: identityHeight + theme.spacing.md }]}
                 keyboardShouldPersistTaps="handled"
                 onScrollBeginDrag={handleScrollBeginDrag}
                 onScrollEndDrag={handleScrollEndDrag}
@@ -1605,77 +1569,6 @@ const styles = StyleSheet.create({
     keyboardSticky: {
         backgroundColor: theme.colors.background,
         zIndex: 20,
-    },
-    upgradingBanner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: theme.colors.warnBgStrong,
-        paddingHorizontal: 16,
-        paddingVertical: 9,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.warnBorder,
-    },
-    upgradingBannerText: {
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.warnText,
-        fontWeight: '500',
-    },
-    statusBar: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: theme.colors.warnBg,
-        paddingHorizontal: 16,
-        paddingVertical: 8,
-        borderBottomWidth: 1,
-        borderBottomColor: theme.colors.warnBorder,
-    },
-    authErrorBanner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: theme.colors.dangerBg,
-        paddingHorizontal: 16,
-        paddingVertical: 8,
-        borderBottomWidth: 1,
-        borderBottomColor: '#FFCDD2',
-    },
-    bannerIcon: {
-        marginRight: 8,
-    },
-    authErrorBannerText: {
-        fontSize: auxFontSizes.caption,
-        color: theme.colors.dangerText,
-        flex: 1,
-    },
-    authSettingsBtn: {
-        paddingHorizontal: 10,
-        paddingVertical: 4,
-        backgroundColor: theme.colors.surface,
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: '#FFCDD2',
-    },
-    authSettingsBtnText: {
-        fontSize: auxFontSizes.caption,
-        color: theme.colors.dangerText,
-        fontWeight: '600',
-    },
-    statusText: {
-        fontSize: auxFontSizes.caption,
-        color: theme.colors.textSecondary,
-        flex: 1,
-    },
-    reconnectBtn: {
-        paddingHorizontal: 10,
-        paddingVertical: 4,
-        backgroundColor: theme.colors.surface,
-        borderRadius: 12,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-    },
-    reconnectBtnText: {
-        fontSize: auxFontSizes.caption,
-        color: theme.colors.text,
     },
     messageList: {
         paddingHorizontal: 12,

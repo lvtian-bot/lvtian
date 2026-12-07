@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, AppState, Image, StyleSheet, Text, TouchableOpacity, type AppStateStatus } from 'react-native';
+import { ActivityIndicator, AppState, Image, StyleSheet, Text, type AppStateStatus } from 'react-native';
 import { ChatHeader } from '../src/components/ChatHeader';
 import { floatingSurfaceShadow } from '../src/components/surfaceShadows';
 import { ChatScreen } from '../src/screens/ChatScreen';
@@ -10,21 +10,20 @@ import { useSettingsStore } from '../src/store/useSettingsStore';
 import {
     CONNECTING_GRACE_MS,
     MIN_STATUS_VISIBLE_MS,
-    UNREACHABLE_BANNER_DELAY_MS,
+    UNREACHABLE_STATUS_DELAY_MS,
 } from '../src/utils/chatConnectionPresentation';
+import { theme } from '../src/utils/theme';
 import i18n from '../src/i18n';
-
-const mockNavigate = jest.fn();
-const mockSetOptions = jest.fn();
 
 jest.mock('@react-navigation/native', () => {
     const actual = jest.requireActual('@react-navigation/native');
+    const navigation = {
+        setOptions: jest.fn(),
+        navigate: jest.fn(),
+    };
     return {
         ...actual,
-        useNavigation: () => ({
-            setOptions: mockSetOptions,
-            navigate: mockNavigate,
-        }),
+        useNavigation: () => navigation,
     };
 });
 
@@ -33,13 +32,38 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
     let headerRenderer: ReactTestRenderer.ReactTestRenderer | undefined;
     let screenRenderer: ReactTestRenderer.ReactTestRenderer | undefined;
 
+    const headerStatusContainer = () =>
+        headerRenderer!.root.findAllByProps({ testID: 'chat-header-status' })[0];
+    const headerStatusTextNodes = () =>
+        headerStatusContainer()
+            ?.findAllByType(Text)
+            .filter((node) => node.props.testID === 'chat-header-status-text') ?? [];
     const headerStatusTexts = () =>
-        headerRenderer!.root.findAllByProps({ testID: 'chat-header-status' })[0]
-            ?.findAllByType(Text).map((node) => node.props.children).filter((value: string) => value.trim()) ?? [];
+        headerStatusTextNodes()
+            .map((node) => node.props.children)
+            .filter((value: string) => value.trim());
+    const headerStatusIcons = () =>
+        headerStatusContainer()
+            ?.findAllByType(Text)
+            .filter((node) => node.props.testID !== 'chat-header-status-text')
+            .map((node) => node.props.children) ?? [];
+    const headerStatusTextColor = () => {
+        const textNode = headerStatusTextNodes()[0];
+        return textNode ? StyleSheet.flatten(textNode.props.style).color : undefined;
+    };
     const hasHeaderSpinner = () =>
         headerRenderer!.root.findAllByType(ActivityIndicator).length > 0;
     const screenTexts = () =>
         screenRenderer!.root.findAllByType(Text).map((node) => node.props.children);
+    const pressWorkRecordsEntry = async () => {
+        const entry = headerRenderer!.root
+            .findAllByProps({ testID: 'chat-work-records-entry' })
+            .find((node) => typeof node.props.onPress === 'function');
+        expect(entry).toBeDefined();
+        await act(async () => {
+            entry!.props.onPress();
+        });
+    };
 
     beforeEach(async () => {
         jest.useFakeTimers();
@@ -213,49 +237,55 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         expect(capsule.findAllByType(Text).map(node => node.props.children)).toEqual(['绿天', '等待网络…']);
 
         await act(async () => {
-            jest.advanceTimersByTime(UNREACHABLE_BANNER_DELAY_MS + 1000);
+            jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS + 1000);
         });
+        expect(headerStatusTexts()).toEqual(['等待网络…']);
         expect(screenRenderer!.root.findAllByProps({ testID: 'chat-unreachable-banner' })).toHaveLength(0);
         expect(screenRenderer!.root.findAllByProps({ testID: 'chat-auth-error-banner' })).toHaveLength(0);
     });
 
-    it('有网但持续连不上满 8 秒时展示重连横幅，点击重试收起横幅并保持顶栏连接中', async () => {
-        const connectSpy = jest.spyOn(AssistantClient.getInstance(), 'connect').mockResolvedValue(undefined);
+    it('有网但持续连不上满 8 秒时胶囊内直接切换为暂时无法连接，聊天区无横幅且点击仍进工作记录', async () => {
+        const onOpenWorkRecords = jest.fn();
         await act(async () => {
             useAssistantStore.setState({ connectionState: 'reconnecting', connectionPhase: 'handshake' });
-            headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />);
+            headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={onOpenWorkRecords} />);
             screenRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
 
         await act(async () => {
-            jest.advanceTimersByTime(UNREACHABLE_BANNER_DELAY_MS - 1);
+            jest.advanceTimersByTime(CONNECTING_GRACE_MS);
         });
-        expect(screenRenderer!.root.findAllByProps({ testID: 'chat-unreachable-banner' })).toHaveLength(0);
+        expect(headerStatusTexts()).toEqual(['连接中…']);
+        expect(hasHeaderSpinner()).toBe(true);
+        expect(headerStatusIcons()).toEqual([]);
+
+        await act(async () => {
+            jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS - CONNECTING_GRACE_MS - 1);
+        });
+        expect(headerStatusTexts()).toEqual(['连接中…']);
+        expect(hasHeaderSpinner()).toBe(true);
 
         await act(async () => {
             jest.advanceTimersByTime(1);
         });
-        expect(headerStatusTexts()).toEqual(['连接中…']);
-        expect(screenTexts()).toContain('暂时无法连接服务');
-        expect(screenTexts()).toContain('重试');
-
-        const retryBtn = screenRenderer!.root.findAllByType(TouchableOpacity).find((node) =>
-            node.findAllByType(Text).some((t) => t.props.children === '重试'));
-        expect(retryBtn).toBeDefined();
-
-        await act(async () => {
-            retryBtn!.props.onPress();
-        });
-        expect(connectSpy).toHaveBeenCalledWith(true);
+        expect(headerStatusTexts()).toEqual(['暂时无法连接']);
+        expect(headerStatusIcons()).toEqual(['cloud-off']);
+        expect(hasHeaderSpinner()).toBe(false);
+        expect(headerStatusTextColor()).toBe(theme.colors.warnText);
         expect(screenRenderer!.root.findAllByProps({ testID: 'chat-unreachable-banner' })).toHaveLength(0);
-        expect(headerStatusTexts()).toEqual(['连接中…']);
+        expect(screenTexts()).not.toContain('暂时无法连接');
+        expect(screenTexts()).not.toContain('暂时无法连接服务');
+        expect(screenTexts()).not.toContain('重试');
 
-        // 若仍连不上，再满 8 秒后重新提示
+        await pressWorkRecordsEntry();
+        expect(onOpenWorkRecords).toHaveBeenCalledTimes(1);
+
         await act(async () => {
-            jest.advanceTimersByTime(UNREACHABLE_BANNER_DELAY_MS);
+            useAssistantStore.getState().setConnectionState('connected');
         });
-        expect(screenTexts()).toContain('暂时无法连接服务');
-        expect(screenTexts()).toContain('重试');
+        expect(headerStatusTexts()).toEqual([]);
+        expect(headerStatusIcons()).toEqual([]);
+        expect(hasHeaderSpinner()).toBe(false);
     });
 
     it.each([
@@ -296,7 +326,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
                 useAssistantStore.getState().setConnectionState('connected');
             });
             await act(async () => {
-                jest.advanceTimersByTime(UNREACHABLE_BANNER_DELAY_MS);
+                jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS);
             });
             expect(headerStatusTexts()).toEqual([]);
             expect(unreachableBanners()).toHaveLength(0);
@@ -312,58 +342,92 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         });
         expect(headerStatusTexts()).toEqual(['连接中…']);
         await act(async () => {
-            jest.advanceTimersByTime(UNREACHABLE_BANNER_DELAY_MS - CONNECTING_GRACE_MS - 1);
+            jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS - CONNECTING_GRACE_MS - 1);
         });
-        expect(unreachableBanners()).toHaveLength(0);
+        expect(headerStatusTexts()).toEqual(['连接中…']);
         await act(async () => {
             jest.advanceTimersByTime(1);
         });
-        expect(screenTexts()).toContain('暂时无法连接服务');
+        expect(headerStatusTexts()).toEqual(['暂时无法连接']);
+        expect(headerStatusIcons()).toEqual(['cloud-off']);
+        expect(unreachableBanners()).toHaveLength(0);
+        expect(screenTexts()).not.toContain('暂时无法连接服务');
     });
 
-    it('认证失败时头像下不显示状态，立即展示错误横幅并提供去设置跳转', async () => {
+    it('认证失败时立即在胶囊内提示访问令牌已失效，聊天区无横幅且点击仍进工作记录', async () => {
+        const onOpenWorkRecords = jest.fn();
         await act(async () => {
             useAssistantStore.setState({
                 connectionState: 'error',
-                connectionError: null,
+                connectionError: 'invalid token',
                 connectionErrorKind: 'auth',
             });
-            headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />);
+            headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={onOpenWorkRecords} />);
             screenRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
 
-        expect(headerStatusTexts()).toEqual([]);
+        expect(headerStatusTexts()).toEqual(['访问令牌已失效']);
+        expect(headerStatusIcons()).toEqual(['error-outline']);
         expect(hasHeaderSpinner()).toBe(false);
-        expect(screenTexts()).toContain('访问令牌已失效，请重新配置');
-        expect(screenTexts()).toContain('去设置');
-
-        const settingsBtn = screenRenderer!.root.findAllByType(TouchableOpacity).find((node) =>
-            node.findAllByType(Text).some((t) => t.props.children === '去设置'));
-        expect(settingsBtn).toBeDefined();
+        expect(headerStatusTextColor()).toBe(theme.colors.dangerText);
+        expect(screenRenderer!.root.findAllByProps({ testID: 'chat-auth-error-banner' })).toHaveLength(0);
+        expect(screenTexts()).not.toContain('访问令牌已失效');
+        expect(screenTexts()).not.toContain('访问令牌已失效，请重新配置');
+        expect(screenTexts()).not.toContain('去设置');
+        expect(screenTexts()).not.toContain('invalid token');
 
         await act(async () => {
-            settingsBtn!.props.onPress();
+            jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS);
         });
-        expect(mockNavigate).toHaveBeenCalledWith('ConnectionSettings');
+        expect(headerStatusTexts()).toEqual(['访问令牌已失效']);
+
+        await pressWorkRecordsEntry();
+        expect(onOpenWorkRecords).toHaveBeenCalledTimes(1);
+
+        await act(async () => {
+            useAssistantStore.getState().setConnectionState('connected');
+        });
+        expect(headerStatusTexts()).toEqual([]);
+        expect(headerStatusIcons()).toEqual([]);
+        expect(hasHeaderSpinner()).toBe(false);
     });
 
-    it('服务端升级中头像下不显示状态，聊天区仅显示升级横幅', async () => {
+    it('服务端升级中立即在胶囊内显示服务端升级中，聊天区无升级横幅，恢复后立即收起', async () => {
         await act(async () => {
             useAssistantStore.setState({
-                connectionState: 'reconnecting',
-                isServerUpgrading: true,
+                connectionState: 'connected',
+                isServerUpgrading: false,
             });
             headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />);
             screenRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
+        expect(headerStatusTexts()).toEqual([]);
+
+        // 升级预告可能在连接断开前到达
+        await act(async () => {
+            useAssistantStore.getState().setIsServerUpgrading(true);
+        });
+        expect(headerStatusTexts()).toEqual(['服务端升级中…']);
+        expect(hasHeaderSpinner()).toBe(true);
+        expect(headerStatusIcons()).toEqual([]);
 
         await act(async () => {
-            jest.advanceTimersByTime(UNREACHABLE_BANNER_DELAY_MS);
+            useAssistantStore.getState().setConnectionState('reconnecting');
+            jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS);
+        });
+        expect(headerStatusTexts()).toEqual(['服务端升级中…']);
+        expect(hasHeaderSpinner()).toBe(true);
+        expect(screenRenderer!.root.findAllByProps({ testID: 'chat-unreachable-banner' })).toHaveLength(0);
+        expect(screenTexts().some((t) => typeof t === 'string' && /服务端正在升级|服务端升级中/.test(t))).toBe(false);
+
+        await act(async () => {
+            useAssistantStore.setState({
+                isServerUpgrading: false,
+                connectionState: 'connected',
+            });
         });
         expect(headerStatusTexts()).toEqual([]);
         expect(hasHeaderSpinner()).toBe(false);
-        expect(screenTexts().some((t) => typeof t === 'string' && /服务端正在升级/.test(t))).toBe(true);
-        expect(screenRenderer!.root.findAllByProps({ testID: 'chat-unreachable-banner' })).toHaveLength(0);
     });
 
     it('未配置服务或凭据异常时头像下不显示状态', async () => {
@@ -371,8 +435,10 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
             useAssistantStore.setState({
                 serverUrl: '',
                 credentialsStatus: 'ready',
-                connectionState: 'disconnected',
+                connectionState: 'error',
+                connectionErrorKind: 'auth',
                 isNetworkOffline: true,
+                isServerUpgrading: true,
             });
             headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />);
         });
@@ -384,10 +450,38 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
                 serverUrl: 'https://server.test',
                 credentialsStatus: 'error',
                 credentialsError: 'credentials_read_failed',
+                connectionState: 'error',
+                connectionErrorKind: 'auth',
+                isServerUpgrading: true,
             });
             jest.advanceTimersByTime(CONNECTING_GRACE_MS + 1000);
         });
         expect(headerStatusTexts()).toEqual([]);
         expect(hasHeaderSpinner()).toBe(false);
+    });
+
+    it('英文环境下顶栏连接异常提示使用对应英文文案', async () => {
+        await i18n.changeLanguage('en');
+        await act(async () => {
+            useAssistantStore.setState({
+                connectionState: 'reconnecting',
+                isServerUpgrading: true,
+            });
+            headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />);
+        });
+        expect(headerStatusTexts()).toEqual(['Server updating...']);
+
+        await act(async () => {
+            useAssistantStore.getState().setIsServerUpgrading(false);
+            jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS);
+        });
+        expect(headerStatusTexts()).toEqual(['Unable to connect']);
+        expect(headerStatusIcons()).toEqual(['cloud-off']);
+
+        await act(async () => {
+            useAssistantStore.getState().setConnectionState('error', 'invalid', 'auth');
+        });
+        expect(headerStatusTexts()).toEqual(['Access token invalid']);
+        expect(headerStatusIcons()).toEqual(['error-outline']);
     });
 });
