@@ -93,7 +93,10 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
             for (const size of [50, 60, 70] as const) {
                 await act(async () => { useSettingsStore.getState().setChatAvatarSize(size); });
                 const avatar = StyleSheet.flatten(headerRenderer!.root.findByType(Image).props.style);
-                expect(avatar).toMatchObject({ width: size, height: size });
+                expect(avatar).toMatchObject({ width: size, height: size, borderRadius: size / 2 });
+                expect(avatar.borderWidth).toBeUndefined();
+                expect(avatar.borderColor).toBeUndefined();
+                expect(avatar.backgroundColor).toBeUndefined();
                 expect(avatar.boxShadow).toBeUndefined();
                 expect(avatar.elevation).toBeUndefined();
                 const capsule = headerRenderer!.root.findAllByProps({ testID: 'chat-identity-capsule' })[0];

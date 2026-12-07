@@ -1,16 +1,17 @@
+import { ChatScreen } from '../src/screens/ChatScreen';
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { Alert, AppState, FlatList, Linking, StyleSheet, TextInput, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
-import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { fetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
 import { AppNavigator } from '../src/navigation/AppNavigator';
-import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
+import { ScrollEdgeBlur } from '../src/components/ScrollEdgeBlur';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
 import { SettingsRow } from '../src/components/settings';
 import { MomentsScreen } from '../src/screens/MomentsScreen';
@@ -201,12 +202,6 @@ describe('从绿天底栏进入动态', () => {
             .filter(node => typeof node.props.onPress === 'function');
         expect(identity).toHaveLength(1);
         expect(identity[0].props.accessibilityLabel).toBe('绿天');
-        const solidStatusBar = renderer.root.findAllByType(HomeStatusBarShade)
-            .find(shade => shade.props.mode === 'solid')!.findByType(SafeAreaView);
-        expect(solidStatusBar.props.edges).toEqual(['top']);
-        expect(solidStatusBar.props.pointerEvents).toBe('none');
-        expect(StyleSheet.flatten(solidStatusBar.props.style)).toMatchObject({ backgroundColor: theme.colors.background });
-        expect(StyleSheet.flatten(solidStatusBar.props.style).backgroundImage).toBeUndefined();
         for (const name of names.slice(0, 4)) {
             await tapTab(name);
             expect(renderer.root.findAllByProps({ testID: `header-${name}Screen` })).toHaveLength(0);
@@ -217,6 +212,28 @@ describe('从绿天底栏进入动态', () => {
         expect(renderer.root.findAllByProps({ testID: 'header-MeScreen' })).toHaveLength(0);
         const profileCard = renderer.root.findAllByProps({ testID: 'me-profile-card' })[0]!;
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
+    });
+
+    it('主聊天和闪念按各自控件的实际边缘虚化，前景控件在虚化范围外', async () => {
+        await mount();
+        const capsule = renderer.root.findAllByProps({ testID: 'chat-identity-capsule' })[0];
+        const chatBackdrop = () => renderer.root.findAllByType(ScrollEdgeBlur)
+            .find(node => node.findAllByType(ChatScreen).length > 0)!;
+        for (const y of [58, 68, 78]) {
+            await act(async () => capsule.props.onLayout({ nativeEvent: { layout: { y } } }));
+            expect(chatBackdrop().props.edgeHeight).toBe(metrics.insets.top + y);
+        }
+        expect(chatBackdrop().findAllByProps({ testID: 'chat-work-records-entry' })).toHaveLength(0);
+
+        await tapTab('Flash');
+        const flash = renderer.root.findByType(FlashScreen);
+        const search = flash.findAll(node => node.props.accessibilityLabel === i18n.t('timeline.search')
+            && typeof node.props.onLayout === 'function')[0];
+        await act(async () => search.props.onLayout({ nativeEvent: { layout: { y: 8, height: 52 } } }));
+        const flashBackdrop = flash.findByType(ScrollEdgeBlur);
+        expect(flashBackdrop.props.edgeHeight).toBe(metrics.insets.top + 60);
+        expect(flashBackdrop.findByType(FlatList)).toBeTruthy();
+        expect(flashBackdrop.findAllByProps({ accessibilityLabel: i18n.t('timeline.search') })).toHaveLength(0);
     });
 
     it('动态和任务共用列表留白与随列表滚动的标题样式', async () => {

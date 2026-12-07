@@ -34,10 +34,11 @@ function getHeaderStatusText(
 
 interface ChatHeaderProps {
     onOpenWorkRecords: () => void;
+    onCapsuleTopChange?: (top: number) => void;
     onHeightChange?: (height: number) => void;
 }
 
-export function ChatHeader({ onOpenWorkRecords, onHeightChange }: ChatHeaderProps) {
+export function ChatHeader({ onOpenWorkRecords, onHeightChange, onCapsuleTopChange }: ChatHeaderProps) {
     const { t } = useTranslation();
     const size = useSettingsStore(state => state.chatAvatarSize);
     const avatarFilename = useSettingsStore(state => state.userAvatar);
@@ -92,8 +93,9 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange }: ChatHeaderProp
                 accessibilityHint={t('workRecords.title', '工作记录')}
                 testID="chat-work-records-entry"
             >
-                <AssistantAvatar filename={avatarFilename} style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]} />
-                <View style={styles.capsule} testID="chat-identity-capsule">
+                <AssistantAvatar filename={avatarFilename} style={{ width: size, height: size, borderRadius: size / 2 }} />
+                <View style={styles.capsule} testID="chat-identity-capsule"
+                    onLayout={event => onCapsuleTopChange?.(event.nativeEvent.layout.y)}>
                     <Text style={styles.name} numberOfLines={1}>{name}</Text>
                     {isStatus && (
                         <Animated.View style={[styles.status, animatedStyle]} accessibilityLiveRegion="polite" testID="chat-header-status">
@@ -126,10 +128,6 @@ const styles = StyleSheet.create({
     },
     identityPressed: {
         opacity: 0.65,
-    },
-    avatar: {
-        borderWidth: 2, borderColor: theme.colors.surface,
-        backgroundColor: theme.colors.surface,
     },
     capsule: {
         ...floatingSurfaceShadow,
