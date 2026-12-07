@@ -1,6 +1,6 @@
 # PR 检查流程
 #
-# - PR 阶段自动跑 JS 检查，确认只涉及客户端时跳过服务端检查。
+# - PR 阶段自动跑 JS 检查，排除文档后确认只涉及客户端时跳过服务端检查。
 # - 原生编译不自动跑：需要验证依赖升级、原生配置或构建链时，在 Actions 页面
 #   手动触发（Run workflow，可选分支），或由助手用 gh workflow run 触发。
 #   编译为调试变体，全程零凭据（无 Expo 令牌、无签名文件），调试密钥由
@@ -13,7 +13,8 @@ on:
     branches:
       - main
     paths-ignore:
-      - "**.md"
+      - "AGENTS.md"
+      - "README.md"
       - "docs/**"
   workflow_dispatch:
     inputs:
@@ -63,6 +64,7 @@ jobs:
           fi
           while IFS= read -r -d '' file; do
             case "$file" in
+              docs/*|AGENTS.md|README.md) continue ;;
               src/*|__tests__/*|assets/*|config-locales/*|modules/*|plugins/*|patches/*|android/*|ios/*) ;;
               App.tsx|index.js|app.config.js|babel.config.js|metro.config.js|jest.config.js|jest.setup.js|eas.json) ;;
               *) exit 0 ;;
