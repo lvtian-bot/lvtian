@@ -1,6 +1,6 @@
 # PR 检查流程
 #
-# - PR 阶段自动跑：TypeScript 类型检查 + Lint + 测试 + Expo 版本核对（约 2 分钟，零凭据）
+# - PR 阶段自动跑 JS 检查，确认只涉及客户端时跳过服务端检查。
 # - 原生编译不自动跑：需要验证依赖升级、原生配置或构建链时，在 Actions 页面
 #   手动触发（Run workflow，可选分支），或由助手用 gh workflow run 触发。
 #   编译为调试变体，全程零凭据（无 Expo 令牌、无签名文件），调试密钥由
@@ -29,7 +29,47 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: pr-check-${{ github.event_name }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  changed-paths:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      app_only: ${{ steps.paths.outputs.app_only }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          sparse-checkout: .github/workflows
+          persist-credentials: false
+      - id: paths
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          # 按本次 PR 快照的三点差异判定。重命名同时检查旧路径和新路径。
+          if ! merge_base=$(git merge-base --all "$PR_BASE_SHA" "$PR_HEAD_SHA") ||
+             [[ ! "$merge_base" =~ ^[0-9a-f]{40}$ ]] ||
+             ! git diff --no-ext-diff --no-renames --name-only -z "$merge_base" "$PR_HEAD_SHA" > "$RUNNER_TEMP/pr-check-paths"; then
+            exit 0
+          fi
+
+          if [[ ! -s "$RUNNER_TEMP/pr-check-paths" ]]; then
+            exit 0
+          fi
+          while IFS= read -r -d '' file; do
+            case "$file" in
+              src/*|__tests__/*|assets/*|config-locales/*|modules/*|plugins/*|patches/*|android/*|ios/*) ;;
+              App.tsx|index.js|app.config.js|babel.config.js|metro.config.js|jest.config.js|jest.setup.js|eas.json) ;;
+              *) exit 0 ;;
+            esac
+          done < "$RUNNER_TEMP/pr-check-paths"
+          echo 'app_only=true' >> "$GITHUB_OUTPUT"
+
   js-check:
     name: JS 检查（类型/Lint/测试）
     runs-on: ubuntu-latest
@@ -62,6 +102,8 @@ jobs:
 
   server-check:
     name: 服务端检查（类型/测试）
+    needs: changed-paths
+    if: ${{ !cancelled() && needs.changed-paths.outputs.app_only != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     defaults:

@@ -182,12 +182,14 @@ test('a fake workflow identity or attempt cannot borrow successful job names', a
     await assert.rejects(verifyServerDeploy(pushInput, fetchImpl), /没有同时通过客户端与服务端检查/);
 });
 
-test('failed or duplicate same-name jobs are rejected for the exact run attempt', async () => {
+test('failed, skipped or duplicate required jobs are rejected for the exact run attempt', async () => {
     const jobPath = `${jobsPath}&page=1`;
     const failed = jobs().map(job => job.name === '服务端检查（类型/测试）'
         ? { ...job, conclusion: 'failure' } : job);
+    const skipped = jobs().map(job => job.name === '服务端检查（类型/测试）'
+        ? { ...job, conclusion: 'skipped' } : job);
     const duplicate = [...jobs(), { ...jobs()[0], conclusion: 'failure' }];
-    for (const invalid of [failed, duplicate]) {
+    for (const invalid of [failed, skipped, duplicate]) {
         const { fetchImpl } = fixture({ [jobPath]: jobsPage(invalid) });
         await assert.rejects(verifyServerDeploy(pushInput, fetchImpl), /没有同时通过客户端与服务端检查/);
     }
