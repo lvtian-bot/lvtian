@@ -59,6 +59,7 @@ import { getAssistantDisplayParts } from '../utils/assistantMessageParts';
 import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import { ChatMessageMenu, type MessageAction, type MessageMenuAnchor } from '../components/ChatMessageMenu';
+import { ChatApprovalCard } from '../components/ChatApprovalCard';
 import { ChatBubbleSelection } from '../components/ChatBubbleSelection';
 import { ChatBubbleSurface, ChatBubbleTextArea, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
 import { ChatBubbleText } from '../components/ChatBubbleText';
@@ -1221,48 +1222,8 @@ export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<Ch
                 onTouchStart={menu || selecting ? closeSelection : undefined}
                 onLayout={handleComposerLayout}
             >
-                {/* 人工审批卡片：并发审批按登记顺序逐卡展示，各自独立应答 */}
-            {pendingApprovals.map((approval) => (
-                <View key={approval.approvalId} style={styles.approvalCard}>
-                    <View style={styles.approvalHeader}>
-                        <Icon name="warning" size={20} color={theme.colors.warnText} />
-                        <Text style={[styles.approvalTitle, { fontSize: metrics.chatBody }]}>{t('assistant.approvalRequired', '需要人工审批')}</Text>
-                    </View>
-                    <Text style={styles.approvalPrompt}>{approval.prompt}</Text>
-                    {approval.toolName && (
-                        <Text style={styles.approvalSub}>
-                            {t('assistant.toolRequested', '请求调用的工具')}: {approval.toolName}
-                        </Text>
-                    )}
-                    <View style={styles.approvalBtnRow}>
-                        <TouchableOpacity
-                            style={[styles.approvalBtn, styles.rejectBtn]}
-                            onPress={() => handleApproval(approval.approvalId, false)}
-                        >
-                            <Text style={styles.rejectBtnText}>{t('assistant.reject', '拒绝')}</Text>
-                        </TouchableOpacity>
-                        <TouchableOpacity
-                            style={[styles.approvalBtn, styles.approveBtn]}
-                            onPress={() => handleApproval(approval.approvalId, true)}
-                        >
-                            <Text style={styles.approveBtnText}>{t('assistant.approve', '同意执行')}</Text>
-                        </TouchableOpacity>
-                    </View>
-                    {!!approval.choices?.length && (
-                        <View style={styles.approvalChoices}>
-                            {approval.choices.map(choice => (
-                                <TouchableOpacity
-                                    key={choice.id}
-                                    style={[styles.approvalBtn, styles.rejectBtn]}
-                                    onPress={() => handleApproval(approval.approvalId, true, choice.id)}
-                                >
-                                    <Text style={styles.rejectBtnText}>{choice.label}</Text>
-                                </TouchableOpacity>
-                            ))}
-                        </View>
-                    )}
-                </View>
-            ))}
+                {/* 人工审批卡片：并发审批单卡分页展示，各自独立应答 */}
+                <ChatApprovalCard approvals={pendingApprovals} metrics={metrics} onRespond={handleApproval} />
 
             {/* 底部输入区 */}
             <View style={styles.inputArea}>
@@ -1667,67 +1628,6 @@ const styles = StyleSheet.create({
     },
     assistantTime: {
         color: theme.colors.textTertiary,
-    },
-    approvalCard: {
-        backgroundColor: theme.colors.warnBgStrong,
-        borderRadius: 16,
-        padding: 14,
-        marginHorizontal: 16,
-        marginBottom: 8,
-        borderWidth: 1,
-        borderColor: theme.colors.warnBorder,
-    },
-    approvalHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        marginBottom: 6,
-    },
-    approvalTitle: {
-        fontWeight: 'bold',
-        color: theme.colors.warnText,
-        marginLeft: 6,
-    },
-    approvalPrompt: {
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.text,
-        lineHeight: 18,
-        marginBottom: 4,
-    },
-    approvalSub: {
-        fontSize: auxFontSizes.caption,
-        color: theme.colors.textSecondary,
-        marginBottom: 10,
-    },
-    approvalBtnRow: {
-        flexDirection: 'row',
-        justifyContent: 'flex-end',
-        gap: 10,
-    },
-    approvalChoices: {
-        marginTop: 8,
-        gap: 6,
-    },
-    approvalBtn: {
-        paddingHorizontal: 14,
-        paddingVertical: 7,
-        borderRadius: 6,
-    },
-    rejectBtn: {
-        backgroundColor: theme.colors.surface,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-    },
-    rejectBtnText: {
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.textSecondary,
-    },
-    approveBtn: {
-        backgroundColor: theme.colors.successText,
-    },
-    approveBtnText: {
-        fontSize: auxFontSizes.secondary,
-        color: theme.colors.white,
-        fontWeight: 'bold',
     },
     inputArea: {
         paddingHorizontal: 14,
