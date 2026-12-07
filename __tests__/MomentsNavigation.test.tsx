@@ -212,6 +212,22 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
+    it('动态和任务共用列表留白与随列表滚动的标题样式', async () => {
+        jest.spyOn(automaticTaskService, 'catalog').mockResolvedValue({ tasks: [], generation: automaticTaskService.generation });
+        mockFetch.mockResolvedValue(response(page));
+        await mount();
+        await tapTab('Todo');
+        const tasks = renderer.root.findByType(TodoScreen).findByType(FlatList);
+        const taskTitle = tasks.findByType(TabHomeTitle);
+        expect(taskTitle.props.label).toBe('任务');
+        await tapTab('Moments');
+        const moments = feed();
+        expect(moments.findByType(TabHomeTitle).props.label).toBe('动态');
+        const momentsStyle = StyleSheet.flatten(moments.props.contentContainerStyle);
+        expect(momentsStyle.paddingTop).toBe(metrics.insets.top + 20);
+        expect(StyleSheet.flatten(tasks.props.contentContainerStyle)).toEqual(momentsStyle);
+    });
+
     it('从底栏进入「我」不请求余额，点进「AI 智能体」后才请求', async () => {
         useAssistantStore.setState({ connectionState: 'connected' });
         mockFetch.mockResolvedValue(response({ activeProvider: 'openai-codex', activeModel: 'gpt-6.2-sol',
@@ -247,13 +263,14 @@ describe('从绿天底栏进入动态', () => {
         expect(row('消息通知')).toBeUndefined();
     });
 
-    it('从底栏进入任务，左侧进度在切走取消请求时收起', async () => {
+    it('从底栏进入任务，标题旁的进度在切走取消请求时收起', async () => {
         const catalog = jest.spyOn(automaticTaskService, 'catalog').mockImplementation(() => new Promise(() => {}));
         await mount();
         expect(catalog).not.toHaveBeenCalled();
         await tapTab('Todo');
         expect(catalog).toHaveBeenCalledTimes(1);
         expect(refreshIndicators('Todo')).toHaveLength(1);
+        expect(renderer.root.findByType(TodoScreen).findByType(TabHomeTitle).props.leading).toBeTruthy();
         const signal = catalog.mock.calls[0][0]?.signal;
         await tapTab('Chat');
         expect(signal?.aborted).toBe(true);
