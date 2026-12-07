@@ -92,6 +92,7 @@ export function ChatApprovalCard({ approvals, metrics, onRespond }: ChatApproval
             </View>
 
             <ScrollView
+                key={currentApproval.approvalId}
                 style={styles.promptScroll}
                 contentContainerStyle={styles.promptContent}
                 nestedScrollEnabled

@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { ChatApprovalCard } from '../src/components/ChatApprovalCard';
 import { floatingSurfaceShadow } from '../src/components/surfaceShadows';
 import type { ApprovalRequest } from '../src/types/assistantProtocol';
@@ -126,6 +126,7 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
 
         // 每次仅展示 1 张卡片
         expect(renderer!.root.findAllByType(View).filter((v) => v.props.testID === 'chat-approval-card')).toHaveLength(1);
+        const promptScroll1 = renderer!.root.findByType(ScrollView);
         expect(findText('approval-queue-counter')?.props.children).toBe('1 / 3');
         expect(findText('approval-prompt-text')?.props.children).toBe('Prompt 1');
         expect(findButton('approval-prev-btn')!.props.disabled).toBe(true);
@@ -134,6 +135,8 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
         await act(async () => {
             findButton('approval-next-btn')!.props.onPress();
         });
+        const promptScroll2 = renderer!.root.findByType(ScrollView);
+        expect(promptScroll2).not.toBe(promptScroll1);
         expect(findText('approval-queue-counter')?.props.children).toBe('2 / 3');
         expect(findText('approval-prompt-text')?.props.children).toBe('Prompt 2');
         expect(findButton('approval-prev-btn')!.props.disabled).toBe(false);
@@ -149,24 +152,27 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
         await act(async () => {
             findButton('approval-prev-btn')!.props.onPress();
         });
+        const promptScroll2Again = renderer!.root.findByType(ScrollView);
         expect(findText('approval-queue-counter')?.props.children).toBe('2 / 3');
         expect(findText('approval-prompt-text')?.props.children).toBe('Prompt 2');
 
-        // 第 1 条从队列移除时，仍锚定在 apr-2
+        // 第 1 条从队列移除时，仍锚定在 apr-2，保持同实例
         await act(async () => {
             renderer!.update(
                 <ChatApprovalCard approvals={[apr2, apr3]} metrics={metrics} onRespond={onRespond} />,
             );
         });
+        expect(renderer!.root.findByType(ScrollView)).toBe(promptScroll2Again);
         expect(findText('approval-queue-counter')?.props.children).toBe('1 / 2');
         expect(findText('approval-prompt-text')?.props.children).toBe('Prompt 2');
 
-        // 当前选中的 apr-2 被移除后，安全回退到剩余首项 apr-3
+        // 当前选中的 apr-2 被移除后，安全回退到剩余首项 apr-3 并重新挂载滚动视图
         await act(async () => {
             renderer!.update(
                 <ChatApprovalCard approvals={[apr3]} metrics={metrics} onRespond={onRespond} />,
             );
         });
+        expect(renderer!.root.findByType(ScrollView)).not.toBe(promptScroll2Again);
         expect(findText('approval-queue-counter')).toBeUndefined();
         expect(findText('approval-prompt-text')?.props.children).toBe('Prompt 3');
     });
