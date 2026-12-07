@@ -75,9 +75,10 @@ function getHeaderStatusPresentation(
 interface ChatHeaderProps {
     onOpenWorkRecords: () => void;
     onHeightChange?: (height: number) => void;
+    onAvatarBottomChange?: (bottom: number) => void;
 }
 
-export function ChatHeader({ onOpenWorkRecords, onHeightChange }: ChatHeaderProps) {
+export function ChatHeader({ onOpenWorkRecords, onHeightChange, onAvatarBottomChange }: ChatHeaderProps) {
     const { t } = useTranslation();
     const size = useSettingsStore(state => state.chatAvatarSize);
     const avatarFilename = useSettingsStore(state => state.userAvatar);
@@ -132,7 +133,9 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange }: ChatHeaderProp
                 accessibilityHint={t('workRecords.title', '工作记录')}
                 testID="chat-work-records-entry"
             >
-                <AssistantAvatar filename={avatarFilename} style={{ width: size, height: size, borderRadius: size / 2 }} />
+                <View onLayout={({ nativeEvent: { layout } }) => onAvatarBottomChange?.(layout.y + layout.height)}>
+                    <AssistantAvatar filename={avatarFilename} style={{ width: size, height: size, borderRadius: size / 2 }} />
+                </View>
                 <View style={styles.capsule} testID="chat-identity-capsule">
                     <Text style={styles.name} numberOfLines={1}>{name}</Text>
                     {status && (
