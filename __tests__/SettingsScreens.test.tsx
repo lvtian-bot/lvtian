@@ -5,7 +5,6 @@ import i18n from '../src/i18n';
 import * as diagnosticLog from '../src/services/diagnosticLog';
 import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
 import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
-import { ChatHeader } from '../src/components/ChatHeader';
 import { AboutScreen } from '../src/screens/AboutScreen';
 import { PermissionInfoScreen } from '../src/screens/PermissionInfoScreen';
 import { MeScreen } from '../src/screens/MeScreen';
@@ -169,41 +168,6 @@ describe('设置页面', () => {
         // 验证缓存管理已被彻底移除
         expect(allTexts).not.toContain('本地缓存管理');
         expect(allTexts).not.toContain('缓存管理');
-    });
-
-    it('点击「我」页名字即可重命名，取消保留原名，保存同步主聊天，保存空白恢复默认', async () => {
-        const openWorkRecords = jest.fn();
-        await ReactTestRenderer.act(async () => {
-            currentRenderer = ReactTestRenderer.create(<><MeScreen /><ChatHeader onOpenWorkRecords={openWorkRecords} /></>);
-        });
-        const root = currentRenderer!.root;
-        const entry = (testID: string) => root.findAllByProps({ testID }).find(node => typeof node.props.onPress === 'function')!;
-        const meName = () => entry('me-assistant-name').props.accessibilityLabel;
-        const chatName = () => entry('chat-work-records-entry').props.accessibilityLabel;
-        const sheet = () => root.findByType(SettingsEditSheet);
-        const input = () => sheet().findByType(SettingsFieldInput);
-        const open = () => ReactTestRenderer.act(async () => entry('me-assistant-name').props.onPress());
-
-        expect([meName(), chatName()]).toEqual(['绿天', '绿天']);
-        await open();
-        expect(input().props.placeholder).toBe('绿天');
-        await ReactTestRenderer.act(async () => input().props.onChangeText('未保存'));
-        await ReactTestRenderer.act(async () => sheet().props.onClose());
-        expect([meName(), chatName()]).toEqual(['绿天', '绿天']);
-
-        await open();
-        await ReactTestRenderer.act(async () => input().props.onChangeText('  青鸟  '));
-        await ReactTestRenderer.act(async () => sheet().props.onConfirm());
-        expect(root.findAllByType(SettingsEditSheet)).toHaveLength(0);
-        expect([meName(), chatName()]).toEqual(['青鸟', '青鸟']);
-        await ReactTestRenderer.act(async () => entry('chat-work-records-entry').props.onPress());
-        expect(openWorkRecords).toHaveBeenCalledTimes(1);
-
-        await open();
-        expect(input().props.value).toBe('青鸟');
-        await ReactTestRenderer.act(async () => input().props.onChangeText('  '));
-        await ReactTestRenderer.act(async () => sheet().props.onConfirm());
-        expect([meName(), chatName()]).toEqual(['绿天', '绿天']);
     });
 
     it('头像大小只提供 50、60、70 dp，点选任意档位后立刻收起弹窗', async () => {
@@ -373,14 +337,16 @@ describe('设置页面', () => {
         });
         expect(mockNavigate).toHaveBeenCalledWith('AgentConfig');
 
-        // 点击名称下方的服务端连接状态
-        const serverConfigItem = pressables.find(p => p.props.testID === 'me-connection-settings');
+        // 「我」页保持整块名称与状态一起进入绿天详情，不在本页弹出改名。
+        const serverConfigItem = pressables.find(p => p.findAllByType(Text).some(node => node.props.children === '绿天'));
+        expect(root.findAllByType(SettingsEditSheet)).toHaveLength(0);
         expect(serverConfigItem).toBeDefined();
 
         await ReactTestRenderer.act(async () => {
             serverConfigItem!.props.onPress();
         });
         expect(mockNavigate).toHaveBeenCalledWith('ConnectionSettings');
+        expect(root.findAllByType(SettingsEditSheet)).toHaveLength(0);
     });
 
     it('MeScreen 不再单列「订阅与余额」，也不在进入时请求用量', async () => {
