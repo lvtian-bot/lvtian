@@ -1,4 +1,5 @@
 import { StyleSheet } from 'react-native';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { theme } from '../utils/theme';
 import { pageCardStyles } from './pageCardStyles';
 
@@ -18,3 +19,12 @@ export const feedCardStyles = StyleSheet.create({
         marginBottom: theme.spacing.sm,
     },
 });
+
+const tabFeedStyles = StyleSheet.create({
+    list: { flexGrow: 1, paddingBottom: theme.spacing.md },
+});
+
+export function useTabFeedListStyle() {
+    const { top } = useSafeAreaInsets();
+    return [feedCardStyles.list, tabFeedStyles.list, { paddingTop: top + theme.spacing.md + theme.spacing.xs }];
+}

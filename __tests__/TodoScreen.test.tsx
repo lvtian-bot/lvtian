@@ -95,7 +95,8 @@ describe('TodoScreen 服务器只读自动任务', () => {
     it('标题与标签统一为任务，只显示开启任务且不提供管理操作', async () => {
         catalog.mockResolvedValue({ tasks: [task, { ...task, id: 'b', title: '已结束排程', status: 'inactive' }], generation: 0 });
         await mount();
-        expect(StyleSheet.flatten(renderer.root.findByType(FlatList).props.contentContainerStyle).paddingTop).toBe(24 + 24);
+        expect(StyleSheet.flatten(renderer.root.findByType(FlatList).props.contentContainerStyle).paddingTop).toBe(24 + 20);
+        expect(texts()).toContain('任务');
         expect(texts()).toContain('服务器任务');
         expect(texts()).toContain('每天 09:00 · 中国标准时间');
         expect(texts()).toContain('下次执行：2026年11月1日 09:00');
