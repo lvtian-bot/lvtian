@@ -27,6 +27,8 @@ export const TodoScreen = () => {
 
     return <View style={feedCardStyles.page}>
         <FlatList data={tasks} keyExtractor={task => task.id} contentContainerStyle={listStyle}
+            automaticallyAdjustContentInsets={false}
+            contentInsetAdjustmentBehavior="never"
             refreshControl={refreshControl}
             ListHeaderComponent={<View>
                 <TabHomeTitle label={t('tabs.todo')} leading={indicator} />

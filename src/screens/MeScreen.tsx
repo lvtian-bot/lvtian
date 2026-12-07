@@ -91,6 +91,8 @@ export const MeScreen = () => {
             <ScrollView
                 style={styles.scroll}
                 contentContainerStyle={styles.contentContainer}
+                automaticallyAdjustContentInsets={false}
+                contentInsetAdjustmentBehavior="never"
                 showsVerticalScrollIndicator={false}
                 keyboardShouldPersistTaps="handled"
             >

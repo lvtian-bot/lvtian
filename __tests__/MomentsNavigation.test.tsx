@@ -1,22 +1,24 @@
 import { ChatScreen } from '../src/screens/ChatScreen';
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, FlatList, Linking, StyleSheet, TextInput, type AppStateStatus } from 'react-native';
+import { Alert, AppState, FlatList, Linking, ScrollView, StyleSheet, TextInput, View, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
 import { AppNavigator } from '../src/navigation/AppNavigator';
-import { ScrollEdgeBlur } from '../src/components/ScrollEdgeBlur';
+import { ChatHeader } from '../src/components/ChatHeader';
+import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
 import { SettingsRow } from '../src/components/settings';
 import { MomentsScreen } from '../src/screens/MomentsScreen';
 import { TodoScreen } from '../src/screens/TodoScreen';
 import { FlashScreen } from '../src/screens/FlashScreen';
+import { MeScreen } from '../src/screens/MeScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { automaticTaskService } from '../src/services/AutomaticTaskService';
 import { cloudService } from '../src/services/CloudService';
@@ -158,9 +160,9 @@ describe('从绿天底栏进入动态', () => {
         jest.restoreAllMocks();
     });
 
-    const mount = async () => {
+    const mount = async (initialMetrics = metrics) => {
         await act(async () => {
-            renderer = Renderer.create(<I18nextProvider i18n={i18n}><SafeAreaProvider initialMetrics={metrics}>
+            renderer = Renderer.create(<I18nextProvider i18n={i18n}><SafeAreaProvider initialMetrics={initialMetrics}>
                 <NavigationContainer ref={navigation}><AppNavigator /></NavigationContainer>
             </SafeAreaProvider></I18nextProvider>);
         });
@@ -214,31 +216,61 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
-    it('主聊天和闪念按各自控件的实际边缘虚化，前景控件在虚化范围外', async () => {
-        await mount();
-        const capsule = renderer.root.findAllByProps({ testID: 'chat-identity-capsule' })[0];
-        const chatBackdrop = () => renderer.root.findAllByType(ScrollEdgeBlur)
-            .find(node => node.findAllByType(ChatScreen).length > 0)!;
-        for (const y of [58, 68, 78]) {
-            await act(async () => capsule.props.onLayout({ nativeEvent: { layout: { y } } }));
-            expect(chatBackdrop().props.edgeHeight).toBe(metrics.insets.top + y);
-            expect(chatBackdrop().props.androidStatusBarShade).toEqual({
-                color: theme.colors.background,
-                height: metrics.insets.top,
-            });
+    it('五个首页共用跨过状态栏下沿的渐变，顶部留白由可滚动内容管理', async () => {
+        const top = 28;
+        await mount({ ...metrics, insets: { ...metrics.insets, top } });
+        const overlay = (screenRoot: Renderer.ReactTestInstance) => {
+            const view = screenRoot.findByType(HomeStatusBarShade).findByType(View);
+            const style = StyleSheet.flatten(view.props.style);
+            expect(view.props.pointerEvents).toBe('none');
+            expect(style).toMatchObject({ position: 'absolute', top: 0, height: top + theme.spacing.md });
+            expect(style.backgroundImage).toContain('linear-gradient(to bottom');
+            expect(style.backgroundImage).toContain(`${theme.colors.background}00`);
+            return style;
+        };
+        const expectScrollInsets = (list: Renderer.ReactTestInstance) => {
+            expect(list.props.automaticallyAdjustContentInsets).toBe(false);
+            expect(list.props.contentInsetAdjustmentBehavior).toBe('never');
+            expect(StyleSheet.flatten(list.props.style)?.paddingTop).toBeUndefined();
+        };
+
+        const chat = renderer.root.findByType(ChatScreen);
+        const chatPage = chat.parent!;
+        const chatShade = overlay(chatPage);
+        const header = chatPage.findByType(ChatHeader).findByType(SafeAreaView);
+        expect(StyleSheet.flatten(header.props.style).zIndex).toBeGreaterThan(chatShade.zIndex);
+        for (const height of [90, 100, 110]) {
+            await act(async () => header.props.onLayout({ nativeEvent: { layout: { height } } }));
+            expect(chat.props.identityHeight).toBe(height);
+            expect(overlay(chatPage)).toEqual(chatShade);
         }
-        expect(chatBackdrop().findAllByProps({ testID: 'chat-work-records-entry' })).toHaveLength(0);
 
         await tapTab('Flash');
         const flash = renderer.root.findByType(FlashScreen);
-        const search = flash.findAll(node => node.props.accessibilityLabel === i18n.t('timeline.search')
-            && typeof node.props.onLayout === 'function')[0];
-        await act(async () => search.props.onLayout({ nativeEvent: { layout: { y: 8, height: 52 } } }));
-        const flashBackdrop = flash.findByType(ScrollEdgeBlur);
-        expect(flashBackdrop.props.edgeHeight).toBe(metrics.insets.top + 60);
-        expect(flashBackdrop.props.androidStatusBarShade).toBeUndefined();
-        expect(flashBackdrop.findByType(FlatList)).toBeTruthy();
-        expect(flashBackdrop.findAllByProps({ accessibilityLabel: i18n.t('timeline.search') })).toHaveLength(0);
+        const flashList = flash.findByType(FlatList);
+        const flashTools = flash.findAllByType(View).find(node => node.props.pointerEvents === 'box-none'
+            && typeof node.props.onLayout === 'function')!;
+        await act(async () => flashTools.props.onLayout({ nativeEvent: { layout: { height: 64 } } }));
+        expect(overlay(flash)).toEqual(chatShade);
+        expect(StyleSheet.flatten(flashTools.props.style).zIndex).toBeGreaterThan(chatShade.zIndex);
+        expectScrollInsets(flashList);
+        expect(StyleSheet.flatten(flashList.props.contentContainerStyle).paddingTop).toBe(top + 64 + theme.spacing.sm);
+
+        for (const [tab, screen] of [['Todo', TodoScreen], ['Moments', MomentsScreen]] as const) {
+            await tapTab(tab);
+            const tabScreen = renderer.root.findByType(screen);
+            const list = tabScreen.findByType(FlatList);
+            expect(overlay(tabScreen)).toEqual(chatShade);
+            expectScrollInsets(list);
+            expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(top + 20);
+        }
+
+        await tapTab('Me');
+        const me = renderer.root.findByType(MeScreen);
+        const meScroll = me.findByType(ScrollView);
+        expect(overlay(me)).toEqual(chatShade);
+        expectScrollInsets(meScroll);
+        expect(meScroll.findByType(SafeAreaView).props.edges).toEqual(['top']);
     });
 
     it('动态和任务共用列表留白与随列表滚动的标题样式', async () => {
