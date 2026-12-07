@@ -10,6 +10,10 @@ const supported = !process.version.includes('-') && (
     || (major === 26 && (minor > 13 || (minor === 13 && patch >= 1))) || major > 26
 );
 if (!supported) {
-    console.error(`Node.js ${engines.node} required. Service runtime: ${process.version} (${process.execPath})`);
+    const locale = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || 'en';
+    const runtime = `${process.version} (${process.execPath})`;
+    console.error(/^zh($|[-_.@])/i.test(locale)
+        ? `需要 Node.js ${engines.node}，当前服务使用 ${runtime}`
+        : `Node.js ${engines.node} required. Service runtime: ${runtime}`);
     process.exitCode = 1;
 }
