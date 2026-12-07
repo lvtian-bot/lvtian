@@ -257,6 +257,8 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                 ref={listRef}
                 testID="moments-feed"
                 contentContainerStyle={listStyle}
+                automaticallyAdjustContentInsets={false}
+                contentInsetAdjustmentBehavior="never"
                 data={page?.items ?? []}
                 keyExtractor={item => item.id}
                 renderItem={renderItem}
@@ -293,7 +295,8 @@ export function MomentsScreen() {
     const identity = useMemo(() => momentsIdentity(connection), [connection]);
     if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) {
         return <View style={feedCardStyles.page}>
-            <ScrollView contentContainerStyle={listStyle}>
+            <ScrollView contentContainerStyle={listStyle} automaticallyAdjustContentInsets={false}
+                contentInsetAdjustmentBehavior="never">
                 <TabHomeTitle label={t('tabs.moments')} />
                 {credentialsStatus !== 'loading' && <EmptyState text={t('assistant.notConnectedTitle')} />}
             </ScrollView>

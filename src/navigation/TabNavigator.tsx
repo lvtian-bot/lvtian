@@ -8,7 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChatScreen } from '../screens/ChatScreen';
 import { ChatHeader } from '../components/ChatHeader';
-import { ScrollEdgeBlur } from '../components/ScrollEdgeBlur';
+import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { WorkRecordsScreen } from '../screens/WorkRecordsScreen';
 import { FlashScreen } from '../screens/FlashScreen';
 import { TodoScreen } from '../screens/TodoScreen';
@@ -34,18 +34,12 @@ const baseStackScreenOptions = {
 const tabHomeStackOptions = { ...baseStackScreenOptions, headerShown: false };
 
 function ChatHome({ route, navigation }: NativeStackScreenProps<ChatStackParamList, 'ChatScreen'>) {
-    const { top } = useSafeAreaInsets();
     const [identityHeight, setIdentityHeight] = useState(0);
-    const [capsuleTop, setCapsuleTop] = useState(0);
     return (
         <View style={styles.home}>
-            <ScrollEdgeBlur
-                edgeHeight={top + capsuleTop}
-                androidStatusBarShade={{ color: theme.colors.background, height: top }}
-            >
-                <ChatScreen route={route} identityHeight={identityHeight} />
-            </ScrollEdgeBlur>
-            <ChatHeader onCapsuleTopChange={setCapsuleTop} onHeightChange={setIdentityHeight} onOpenWorkRecords={() => navigation.navigate('WorkRecords')} />
+            <ChatScreen route={route} identityHeight={identityHeight} />
+            <HomeStatusBarShade />
+            <ChatHeader onHeightChange={setIdentityHeight} onOpenWorkRecords={() => navigation.navigate('WorkRecords')} />
         </View>
     );
 }

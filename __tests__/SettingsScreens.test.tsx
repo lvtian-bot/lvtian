@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
 import i18n from '../src/i18n';
 import * as diagnosticLog from '../src/services/diagnosticLog';
 import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
@@ -44,6 +45,14 @@ jest.mock('../src/services/chatNotifications', () => ({
 
 describe('设置页面', () => {
     let currentRenderer: ReactTestRenderer.ReactTestRenderer | undefined;
+    const renderMeScreen = () => ReactTestRenderer.create(
+        <SafeAreaProvider initialMetrics={{
+            frame: { x: 0, y: 0, width: 400, height: 800 },
+            insets: { top: 28, right: 0, bottom: 0, left: 0 },
+        }}>
+            <MeScreen />
+        </SafeAreaProvider>
+    );
 
     beforeEach(async () => {
         jest.clearAllMocks();
@@ -153,7 +162,7 @@ describe('设置页面', () => {
 
     it('MeScreen 渲染绿天助理形象卡片、AI 智能体配置与 APP 设置，不渲染缓存管理', async () => {
         await ReactTestRenderer.act(async () => {
-            currentRenderer = ReactTestRenderer.create(<MeScreen />);
+            currentRenderer = renderMeScreen();
         });
 
         const root = currentRenderer!.root;
@@ -220,7 +229,7 @@ describe('设置页面', () => {
 
     it('MeScreen 不再显示日志导出入口，关于保持为卡片最后一行', async () => {
         await ReactTestRenderer.act(async () => {
-            currentRenderer = ReactTestRenderer.create(<MeScreen />);
+            currentRenderer = renderMeScreen();
         });
         const rows = currentRenderer!.root.findAllByType(SettingsRow);
         expect(rows.some(row => row.props.title === '导出连接日志' || row.props.title === '导出诊断日志')).toBe(false);
@@ -307,7 +316,7 @@ describe('设置页面', () => {
 
     it('MeScreen 点击各选项能正确导航至对应二级页面', async () => {
         await ReactTestRenderer.act(async () => {
-            currentRenderer = ReactTestRenderer.create(<MeScreen />);
+            currentRenderer = renderMeScreen();
         });
 
         const root = currentRenderer!.root;
@@ -357,7 +366,7 @@ describe('设置页面', () => {
                 serverToken: 'test-token',
                 connectionState: 'connected',
             });
-            currentRenderer = ReactTestRenderer.create(<MeScreen />);
+            currentRenderer = renderMeScreen();
         });
         expect(mockExpoFetch).not.toHaveBeenCalled();
         const titles = currentRenderer!.root.findAllByType(SettingsRow).map(row => row.props.title);
