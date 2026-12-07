@@ -107,7 +107,10 @@ export const AppSettingsScreen = () => {
                 <View style={styles.choices}>
                     {chatAvatarSizes.map(size => (
                         <SettingsChoice key={size} title={t('settings.dpSize', { size })} selected={size === chatAvatarSize}
-                            onPress={() => setChatAvatarSize(size)} />
+                            onPress={() => {
+                                setChatAvatarSize(size);
+                                setOpenSheet(null);
+                            }} />
                     ))}
                 </View>
             </SettingsSheet>

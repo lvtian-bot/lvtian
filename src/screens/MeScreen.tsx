@@ -1,5 +1,5 @@
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
-import React from 'react';
+import React, { useState } from 'react';
 import { View, Text, StyleSheet, Platform, Pressable, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
@@ -16,7 +16,8 @@ import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
 import { RootStackParamList } from '../types/navigation';
-import { SettingsGroup, SettingsRow, useSettingsFont } from '../components/settings';
+import { SettingsFieldInput, SettingsGroup, SettingsRow, useSettingsFont } from '../components/settings';
+import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 
 type SettingsScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
@@ -25,8 +26,11 @@ export const MeScreen = () => {
     const { t } = useTranslation();
     const navigation = useNavigation<SettingsScreenNavigationProp>();
 
-    const { userAvatar, setUserAvatar } = useSettingsStore();
+    const { userAvatar, setUserAvatar, assistantDisplayName, setAssistantDisplayName } = useSettingsStore();
     const { serverUrl, connectionState } = useAssistantStore();
+    const [draftName, setDraftName] = useState<string | null>(null);
+    const defaultName = t('about.appName');
+    const name = assistantDisplayName ?? defaultName;
 
     const isConnected = connectionState === 'connected';
 
@@ -111,29 +115,35 @@ export const MeScreen = () => {
                             </View>
                         </Pressable>
 
-                        <Pressable
-                            style={({ pressed }) => [
-                                styles.userInfoPressable,
-                                pressed && styles.userInfoPressed,
-                            ]}
-                            android_ripple={{ color: theme.colors.border }}
-                            onPress={() => navigation.navigate('ConnectionSettings')}
-                        >
-                            <View style={styles.userInfo}>
-                                <Text style={[styles.userName, { fontSize: font.chatHeading2 }]}>{t('about.appName')}</Text>
+                        <View style={styles.userInfo}>
+                            <Pressable
+                                style={({ pressed }) => [styles.profileRow, pressed && styles.userInfoPressed]}
+                                accessibilityRole="button"
+                                accessibilityLabel={name}
+                                accessibilityHint={t('common.rename')}
+                                onPress={() => setDraftName(assistantDisplayName ?? '')}
+                                testID="me-assistant-name"
+                            >
+                                <Text style={[styles.userName, { fontSize: font.chatHeading2 }]} numberOfLines={1}>{name}</Text>
+                                <MaterialCommunityIcons name="pencil-outline" size={16} color={theme.colors.textSecondary} />
+                            </Pressable>
+                            <Pressable
+                                style={({ pressed }) => [styles.profileRow, pressed && styles.userInfoPressed]}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('settings.serverConfig')}
+                                accessibilityValue={{ text: statusText }}
+                                onPress={() => navigation.navigate('ConnectionSettings')}
+                                testID="me-connection-settings"
+                            >
                                 <View style={styles.statusRow}>
                                     <View style={[styles.statusDot, isConnected && styles.connectedDot]} />
                                     <Text style={styles.userSyncStatus} numberOfLines={1}>
                                         {statusText}
                                     </Text>
                                 </View>
-                            </View>
-                            <MaterialCommunityIcons
-                                name="chevron-right"
-                                size={20}
-                                color={theme.colors.chevron}
-                            />
-                        </Pressable>
+                                <MaterialCommunityIcons name="chevron-right" size={20} color={theme.colors.chevron} />
+                            </Pressable>
+                        </View>
                     </View>
                 </SafeAreaView>
 
@@ -202,6 +212,20 @@ export const MeScreen = () => {
                 </View>
             </ScrollView>
             <HomeStatusBarShade />
+            {draftName !== null && (
+                <SettingsEditSheet
+                    title={t('common.rename')}
+                    onClose={() => setDraftName(null)}
+                    onConfirm={() => {
+                        setAssistantDisplayName(draftName);
+                        setDraftName(null);
+                    }}
+                    confirmLabel={t('common.save')}
+                >
+                    <SettingsFieldInput label={t('common.enterNewName')} placeholder={defaultName}
+                        autoFocus maxLength={20} value={draftName} onChangeText={setDraftName} />
+                </SettingsEditSheet>
+            )}
         </View>
     );
 };
@@ -254,28 +278,27 @@ const styles = StyleSheet.create({
         height: '100%',
         borderRadius: 12,
     },
-    userInfoPressable: {
+    userInfo: {
         flex: 1,
+    },
+    profileRow: {
         flexDirection: 'row',
         alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingVertical: 8,
+        gap: theme.spacing.s,
+        minHeight: 44,
         paddingHorizontal: 8,
         borderRadius: 8,
     },
     userInfoPressed: {
         backgroundColor: theme.colors.inputBg,
     },
-    userInfo: {
-        flex: 1,
-        marginRight: theme.spacing.s,
-    },
     userName: {
+        flexShrink: 1,
         fontWeight: '700',
         color: theme.colors.text,
-        marginBottom: 6,
     },
     statusRow: {
+        flex: 1,
         flexDirection: 'row',
         alignItems: 'center',
     },

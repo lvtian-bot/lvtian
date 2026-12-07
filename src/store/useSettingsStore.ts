@@ -5,12 +5,21 @@ import { MarkdownThemeKey } from '../utils/markdownThemes';
 
 export type FontSizePreference = 'small' | 'standard' | 'large';
 
-export const chatAvatarSizes = [48, 52, 56] as const;
+export const chatAvatarSizes = [50, 60, 70] as const;
 export type ChatAvatarSize = typeof chatAvatarSizes[number];
+const defaultChatAvatarSize: ChatAvatarSize = 60;
+
+function restoreChatAvatarSize(size: unknown): ChatAvatarSize {
+    if (size === 48 || size === 50) return 50;
+    if (size === 56 || size === 70) return 70;
+    return defaultChatAvatarSize;
+}
 
 interface SettingsState {
     chatAvatarSize: ChatAvatarSize;
     setChatAvatarSize: (size: ChatAvatarSize) => void;
+    assistantDisplayName?: string;
+    setAssistantDisplayName: (name: string) => void;
     themeMode: 'light' | 'dark' | 'system';
     setThemeMode: (mode: 'light' | 'dark' | 'system') => void;
     fontSize: FontSizePreference;
@@ -53,8 +62,10 @@ interface SettingsState {
 export const useSettingsStore = create<SettingsState>()(
     persist(
         (set) => ({
-            chatAvatarSize: 52,
+            chatAvatarSize: defaultChatAvatarSize,
             setChatAvatarSize: size => set({ chatAvatarSize: size }),
+            assistantDisplayName: undefined,
+            setAssistantDisplayName: name => set({ assistantDisplayName: name.trim() || undefined }),
             themeMode: 'system',
             setThemeMode: (mode) => set({ themeMode: mode }),
             fontSize: 'standard',
@@ -93,6 +104,10 @@ export const useSettingsStore = create<SettingsState>()(
         {
             name: 'settings-storage',
             storage: createJSONStorage(() => AsyncStorage),
+            merge: (persisted, current) => {
+                const settings = persisted as Partial<Omit<SettingsState, 'chatAvatarSize'>> & { chatAvatarSize?: unknown } | undefined;
+                return { ...current, ...settings, chatAvatarSize: restoreChatAvatarSize(settings?.chatAvatarSize) };
+            },
             onRehydrateStorage: () => (state) => {
                 const { setHasHydrated, setCloudProvider } = useSettingsStore.getState();
                 setHasHydrated(true);
