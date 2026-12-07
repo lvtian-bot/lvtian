@@ -32,6 +32,17 @@ const httpReadOperations = {
     google_workspace_status: 'connector',
     google_workspace_connect: 'connector',
     google_workspace_disconnect: 'connector',
+    remote_permission_read: 'remote_setting',
+    remote_permission_update: 'remote_setting',
+    remote_model_read: 'remote_setting',
+    remote_model_update: 'remote_setting',
+    chat_skills: 'chat_http',
+    chat_history: 'chat_http',
+    chat_tool_detail: 'chat_http',
+    chat_background_sync: 'chat_http',
+    chat_session_reset: 'chat_http',
+    chat_sync_device: 'chat_http',
+    chat_notification_reply: 'chat_http',
 } as const;
 type HttpRead = keyof typeof httpReadOperations;
 type HttpReadPhase = 'connection' | 'response_headers' | 'response_body' | 'verify_connection' | 'validate_response';
@@ -67,12 +78,14 @@ export type OperationReasons = {
         | 'server_rejected'
         | 'message_too_big';
     remote_setting:
+        | HttpReadResult
         | 'permission_unconfirmed'
         | 'permission_network_error'
         | 'permission_rejected'
         | 'model_unconfirmed'
         | 'model_network_error'
         | 'model_rejected';
+    chat_http: HttpReadResult;
     cloud_sync:
         | 'upload_conflict'
         | 'upload_failed'
@@ -111,6 +124,7 @@ type HttpReadDetails = {
     networkAtEnd: DiagnosticNetwork;
     headersElapsedMs?: number;
     errorCategory?: ReturnType<typeof classifyNetworkError>;
+    retried?: true;
 };
 
 const STORAGE_KEY = 'lvtian:operationDiagnostics:v1';
@@ -136,6 +150,7 @@ export function startHttpReadDiagnostic(request: HttpRead, sampleSuccess = false
     let phase: HttpReadPhase = 'connection';
     let headersElapsedMs: number | undefined;
     let httpStatus: number | undefined;
+    let retried = false;
     const elapsed = () => Math.max(0, Date.now() - startedAt);
 
     const report = (outcome: HttpReadResult, error?: unknown) => {
@@ -144,6 +159,7 @@ export function startHttpReadDiagnostic(request: HttpRead, sampleSuccess = false
             : undefined;
         saveOperation(operation, outcome, { httpStatus, elapsedMs: elapsed() }, {
             request, phase, startedAt, networkAtStart, networkAtEnd: diagnosticNetwork, headersElapsedMs, errorCategory,
+            ...(retried ? { retried: true as const } : {}),
         });
     };
 
@@ -154,6 +170,9 @@ export function startHttpReadDiagnostic(request: HttpRead, sampleSuccess = false
                 httpStatus = status;
                 headersElapsedMs = elapsed();
             }
+        },
+        markRetried() {
+            retried = true;
         },
         fail(outcome: HttpReadOutcome, error?: unknown) {
             report(outcome, error);
@@ -212,7 +231,7 @@ function saveOperation<K extends keyof OperationReasons>(
 
     const key = http?.request ?? operation;
     const signature = JSON.stringify([
-        normalizedHttpStatus, http?.phase, http?.networkAtStart, http?.networkAtEnd, http?.errorCategory,
+        normalizedHttpStatus, http?.phase, http?.networkAtStart, http?.networkAtEnd, http?.errorCategory, http?.retried,
     ]);
     const previous = lastReport.get(key);
     const age = previous ? timestamp - previous.timestamp : Infinity;

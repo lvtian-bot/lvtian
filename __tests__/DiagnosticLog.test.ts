@@ -178,16 +178,14 @@ describe('综合诊断日志与关键操作失败记录', () => {
         useAssistantStore.setState({ serverUrl, serverToken: token });
         setOperationDiagnosticNetwork('WIFI');
 
-        mockFetch.mockResolvedValueOnce(reply({ version: '1' })).mockResolvedValueOnce(reply({ permissionMode: 'workspace-write' }));
+        mockFetch.mockResolvedValueOnce(reply({ version: '1', permissionMode: 'workspace-write' }));
         await expect(AssistantClient.testConnection(serverUrl, token)).resolves.toMatchObject({
             success: true, version: '1', permissionMode: 'workspace-write',
         });
-        expect(mockFetch).toHaveBeenNthCalledWith(1, 'http://secret.example.com:8443/lvtian/health',
-            expect.objectContaining({ headers: {}, redirect: 'error' }));
-        expect(mockFetch).toHaveBeenNthCalledWith(2, 'http://secret.example.com:8443/lvtian/api/info',
+        expect(mockFetch).toHaveBeenNthCalledWith(1, 'http://secret.example.com:8443/lvtian/api/info',
             expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, redirect: 'error' }));
 
-        mockFetch.mockResolvedValueOnce(reply({})).mockResolvedValueOnce(reply({}, 401));
+        mockFetch.mockResolvedValueOnce(reply({}, 401));
         await expect(AssistantClient.testConnection(serverUrl, token)).resolves.toMatchObject({ success: false });
 
         const directory = { path: '/private-dir', files: [] };
@@ -195,15 +193,15 @@ describe('综合诊断日志与关键操作失败记录', () => {
             mockFetch.mockResolvedValueOnce(reply(directory));
             await expect(serverFileService.listDirectory(directory.path)).resolves.toEqual(directory);
         }
-        expect(mockFetch).toHaveBeenNthCalledWith(5, 'http://secret.example.com:8443/lvtian/api/files/list?path=%2Fprivate-dir',
+        expect(mockFetch).toHaveBeenNthCalledWith(3, 'http://secret.example.com:8443/lvtian/api/files/list?path=%2Fprivate-dir',
             expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, redirect: 'error' }));
 
         mockFetch.mockResolvedValueOnce(reply({ code: 'CONFLICT', error: 'File changed' }, 409));
         await expect(serverFileService.saveFileContent('/private-dir/a.md', 'private-body', 7)).rejects
             .toMatchObject({ code: 'CONFLICT', status: 409 });
-        expect(mockFetch).toHaveBeenNthCalledWith(8, 'http://secret.example.com:8443/lvtian/api/files/content',
+        expect(mockFetch).toHaveBeenNthCalledWith(6, 'http://secret.example.com:8443/lvtian/api/files/content',
             expect.objectContaining({ method: 'POST', body: JSON.stringify({ path: '/private-dir/a.md', content: 'private-body', expectedMtime: 7 }) }));
-        expect(mockFetch).toHaveBeenCalledTimes(8);
+        expect(mockFetch).toHaveBeenCalledTimes(6);
 
         const log = await readOperationReports();
         const reports = log.map(line => JSON.parse(line));
@@ -340,5 +338,41 @@ describe('综合诊断日志与关键操作失败记录', () => {
         const rawText = JSON.stringify(reports);
         expect(rawText).not.toContain('private-note.md');
         expect(rawText).not.toContain('secret-doc.pdf');
+    });
+
+    it('统一后的聊天 HTTP 接口会记入对应操作诊断且不泄露地址、凭据或正文', async () => {
+        const mockFetch = jest.mocked(fetch);
+        const reply = (body: unknown, status = 200) => ({
+            status, ok: status >= 200 && status < 300, redirected: false, json: async () => body,
+        } as Awaited<ReturnType<typeof fetch>>);
+        const serverUrl = 'https://secret.example.com:8443/lvtian';
+        const token = 'super-secret-token-xyz';
+        useAssistantStore.setState({
+            serverUrl,
+            serverToken: token,
+            credentialsStatus: 'ready',
+            chatSyncCursor: { epoch: 'ep1', seq: 10 },
+            chatHistoryBefore: { epoch: 'ep1', order: 2, timestamp: 1234 },
+        });
+        setOperationDiagnosticNetwork('WIFI');
+
+        const client = AssistantClient.getInstance();
+        mockFetch.mockResolvedValueOnce(reply({ skills: [{ name: 'private-skill', description: '内部技能说明' }] }));
+        await client.fetchSkills();
+
+        mockFetch.mockResolvedValueOnce(reply({ messages: [], historyBefore: null }));
+        await client.loadEarlierChat();
+
+        mockFetch.mockResolvedValueOnce(reply({}, 500));
+        await expect(client.loadToolDetail('msg-secret', 'tool-secret')).resolves.toBeUndefined();
+
+        const reports = (await readOperationReports()).map(line => JSON.parse(line));
+        expect(reports).toEqual(expect.arrayContaining([
+            expect.objectContaining({ operation: 'chat_http', request: 'chat_skills', outcome: 'success', httpStatus: 200 }),
+            expect.objectContaining({ operation: 'chat_http', request: 'chat_history', outcome: 'success', httpStatus: 200 }),
+            expect.objectContaining({ operation: 'chat_http', request: 'chat_tool_detail', outcome: 'http_error', httpStatus: 500 }),
+        ]));
+        const rawText = JSON.stringify(reports);
+        expect(rawText).not.toMatch(/secret\.example\.com|super-secret-token-xyz|private-skill|内部技能说明|msg-secret|tool-secret/);
     });
 });

@@ -1,5 +1,6 @@
 import { CHAT_PAGE_BYTES, chatHistoryPage, compactChatMessage, compactChatTool } from './chatHistory.js';
 import http from 'node:http';
+import { sendJson } from './httpJson.js';
 import { SERVER_VERSION } from './buildVersion.js';
 import { randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
@@ -285,6 +286,8 @@ export class LvtianServer {
                 }
             });
         });
+        this.httpServer.keepAliveTimeout = 65_000;
+        this.httpServer.headersTimeout = 66_000;
 
         this.wss = new WS.Server({
             server: this.httpServer,
@@ -333,15 +336,13 @@ export class LvtianServer {
         });
     }
 
-    private sendFileManagerError(res: http.ServerResponse, err: unknown): void {
+    private async sendFileManagerError(req: http.IncomingMessage, res: http.ServerResponse, err: unknown): Promise<void> {
         if (err instanceof FileManagerError) {
-            res.writeHead(err.statusCode, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: err.message, code: err.code }));
+            await sendJson(req, res, err.statusCode, { error: err.message, code: err.code });
             return;
         }
         const message = (err as Error)?.message || '服务器内部错误';
-        res.writeHead(500, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: message, code: 'UNKNOWN_ERROR' }));
+        await sendJson(req, res, 500, { error: message, code: 'UNKNOWN_ERROR' });
     }
 
     private chatSync(
@@ -372,8 +373,7 @@ export class LvtianServer {
         try {
             urlObj = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
         } catch {
-            res.writeHead(400, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ error: '无效请求或主机头格式错误 (Bad Request)' }));
+            await sendJson(req, res, 400, { error: '无效请求或主机头格式错误 (Bad Request)' });
             return;
         }
 
@@ -402,23 +402,21 @@ export class LvtianServer {
             const isIpv4Loopback = (remote === '127.0.0.1' || remote === '::ffff:127.0.0.1')
                 && Boolean(hostHeader?.startsWith('127.0.0.1:'));
             const isIpv6Loopback = remote === '::1' && Boolean(hostHeader?.startsWith('[::1]:'));
-            if (isIpv4Loopback || isIpv6Loopback) res.setHeader('X-Lvtian-Upgrade-Drain', `1; pid=${process.pid}`);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(
-                JSON.stringify({
-                    status: 'ok',
-                    version: SERVER_VERSION,
-                    assistantName: this.config.assistantName,
-                })
-            );
+            const headers: http.OutgoingHttpHeaders | undefined = (isIpv4Loopback || isIpv6Loopback)
+                ? { 'X-Lvtian-Upgrade-Drain': `1; pid=${process.pid}` }
+                : undefined;
+            await sendJson(req, res, 200, {
+                status: 'ok',
+                version: SERVER_VERSION,
+                assistantName: this.config.assistantName,
+            }, headers);
             return;
         }
 
         // 统一鉴权拦截：所有 /api/* 均需要 Bearer Token
         if (pathname.startsWith('/api/')) {
             if (!this.isAuthorized(req)) {
-                res.writeHead(401, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: '无效的访问令牌（Unauthorized）' }));
+                await sendJson(req, res, 401, { error: '无效的访问令牌（Unauthorized）' });
                 return;
             }
         }
@@ -454,8 +452,7 @@ export class LvtianServer {
             const compact = urlObj.searchParams.get('historyVersion') === '1';
             const hasWindow = !compact || urlObj.searchParams.get('hasHistoryWindow') === '1';
             const snapshot = this.chatSync('main', clearedSeq, epoch && hasWindow ? { epoch, seq } : undefined, compact);
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify(snapshot));
+            await sendJson(req, res, 200, snapshot, { 'Cache-Control': 'no-store' });
             return;
         }
 
@@ -476,8 +473,7 @@ export class LvtianServer {
             }
             const session = this.sessionManager.getOrCreateSession('main');
             const page = chatHistoryPage(session, clearedSeq, epoch, { epoch, timestamp, order });
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify(page));
+            await sendJson(req, res, 200, page, { 'Cache-Control': 'no-store' });
             return;
         }
 
@@ -490,8 +486,7 @@ export class LvtianServer {
                 res.writeHead(404).end();
                 return;
             }
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify({ input: tool.input, output: tool.output }));
+            await sendJson(req, res, 200, { input: tool.input, output: tool.output }, { 'Cache-Control': 'no-store' });
             return;
         }
 
@@ -503,8 +498,7 @@ export class LvtianServer {
                 res.writeHead(404).end();
                 return;
             }
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify(message));
+            await sendJson(req, res, 200, message, { 'Cache-Control': 'no-store' });
             return;
         }
 
@@ -533,16 +527,13 @@ export class LvtianServer {
 
         // 实例连接信息验证
         if (pathname === '/api/info' && req.method === 'GET') {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(
-                JSON.stringify({
-                    status: 'authenticated',
-                    assistantName: this.config.assistantName,
-                    version: SERVER_VERSION,
-                    workspace: this.config.workspace,
-                    permissionMode: getDshPermissionMode(this.config.dshProfileDir),
-                })
-            );
+            await sendJson(req, res, 200, {
+                status: 'authenticated',
+                assistantName: this.config.assistantName,
+                version: SERVER_VERSION,
+                workspace: this.config.workspace,
+                permissionMode: getDshPermissionMode(this.config.dshProfileDir),
+            });
             return;
         }
 
@@ -551,16 +542,16 @@ export class LvtianServer {
             const nativeTasks = this.nativeTasks
                 ? await this.nativeTasks.status?.() ?? { enabled: true, available: false }
                 : { enabled: false, available: false };
-            res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-            res.end(JSON.stringify({ version: SERVER_VERSION, dshVersion: DSH_RUNTIME_VERSION, nativeTasks }));
+            await sendJson(req, res, 200, { version: SERVER_VERSION, dshVersion: DSH_RUNTIME_VERSION, nativeTasks }, {
+                'Cache-Control': 'no-store',
+            });
             return;
         }
 
         // 查询当前 DSH 权限模式
         if (pathname === '/api/permission' && req.method === 'GET') {
             const mode = getDshPermissionMode(this.config.dshProfileDir);
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ permissionMode: mode }));
+            await sendJson(req, res, 200, { permissionMode: mode });
             return;
         }
 
@@ -570,13 +561,10 @@ export class LvtianServer {
                 const body = await this.readJsonBody<{ permissionMode?: string }>(req, 1024);
                 const targetMode = body.permissionMode;
                 if (targetMode !== 'workspace-write' && targetMode !== 'danger-full-access') {
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
-                    res.end(
-                        JSON.stringify({
-                            error: '无效的 permissionMode，必须为 workspace-write 或 danger-full-access',
-                            code: 'PARAM_INVALID',
-                        })
-                    );
+                    await sendJson(req, res, 400, {
+                        error: '无效的 permissionMode，必须为 workspace-write 或 danger-full-access',
+                        code: 'PARAM_INVALID',
+                    });
                     return;
                 }
 
@@ -584,13 +572,10 @@ export class LvtianServer {
                 const willChange = willDshPermissionChange(targetMode as DshPermissionMode, this.config.dshProfileDir);
                 if (willChange && (this.isDraining || this.acpEngine.isRunning('main')
                     || !await this.acpEngine.waitForSafeReclaim(5000) || this.isDraining || this.acpEngine.hasActiveTasks())) {
-                    res.writeHead(409, { 'Content-Type': 'application/json' });
-                    res.end(
-                        JSON.stringify({
-                            error: '当前有正在执行的任务，请先停止任务后再切换权限模式',
-                            code: 'TASK_RUNNING',
-                        })
-                    );
+                    await sendJson(req, res, 409, {
+                        error: '当前有正在执行的任务，请先停止任务后再切换权限模式',
+                        code: 'TASK_RUNNING',
+                    });
                     return;
                 }
 
@@ -605,15 +590,11 @@ export class LvtianServer {
                 // 3. 交接窗口内被任务运行门禁排队的聊天消息，须在交接结束后显式唤醒队列推进（对齐 /api/session/reset）
                 this.scheduleProcessQueue('main');
 
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ success: true, permissionMode: targetMode, changed }));
+                await sendJson(req, res, 200, { success: true, permissionMode: targetMode, changed });
             } catch (err: unknown) {
-                res.writeHead(500, { 'Content-Type': 'application/json' });
-                res.end(
-                    JSON.stringify({
-                        error: `修改权限模式失败: ${err instanceof Error ? err.message : String(err)}`,
-                    })
-                );
+                await sendJson(req, res, 500, {
+                    error: `修改权限模式失败: ${err instanceof Error ? err.message : String(err)}`,
+                });
             }
             return;
         }
@@ -621,8 +602,7 @@ export class LvtianServer {
         // 查询当前助理模型与可选项（DSH 补丁未记录选择时呈现默认选项）
         if (pathname === '/api/model' && req.method === 'GET') {
             const current = readDshModelSelection(resolveDshProfilePatchPath(this.config.dshProfileDir)) ?? DEFAULT_MODEL_OPTION;
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify({ provider: current.provider, model: current.model, options: MODEL_OPTIONS }));
+            await sendJson(req, res, 200, { provider: current.provider, model: current.model, options: MODEL_OPTIONS });
             return;
         }
 
@@ -645,27 +625,20 @@ export class LvtianServer {
                     (option) => option.provider === body.provider && option.model === body.model
                 );
                 if (!target) {
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
-                    res.end(
-                        JSON.stringify({
-                            error: '无效的模型选择，provider 与 model 必须来自服务端下发的可选项',
-                            code: 'PARAM_INVALID',
-                        })
-                    );
+                    await sendJson(req, res, 400, {
+                        error: '无效的模型选择，provider 与 model 必须来自服务端下发的可选项',
+                        code: 'PARAM_INVALID',
+                    });
                     return;
                 }
 
                 const changed = await this.acpEngine.setMainModel(target);
 
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ success: true, provider: target.provider, model: target.model, changed }));
+                await sendJson(req, res, 200, { success: true, provider: target.provider, model: target.model, changed });
             } catch (err: unknown) {
-                res.writeHead(500, { 'Content-Type': 'application/json' });
-                res.end(
-                    JSON.stringify({
-                        error: `修改助理模型失败: ${err instanceof Error ? err.message : String(err)}`,
-                    })
-                );
+                await sendJson(req, res, 500, {
+                    error: `修改助理模型失败: ${err instanceof Error ? err.message : String(err)}`,
+                });
             }
             return;
         }
@@ -676,7 +649,7 @@ export class LvtianServer {
             try {
                 if (this.isDraining) throw new Error('chat_skills_unavailable');
                 const skills = await this.acpEngine.listMainChatSkills();
-                res.writeHead(200, { 'Content-Type': 'application/json' }).end(JSON.stringify({ skills }));
+                await sendJson(req, res, 200, { skills }, { 'Cache-Control': 'no-store' });
             } catch {
                 res.writeHead(503).end();
             }
@@ -689,30 +662,24 @@ export class LvtianServer {
                 const body = await this.readJsonBody<{ sessionId?: string }>(req, 1024);
                 const targetSessionId = body?.sessionId || 'main';
                 if (!/^[a-zA-Z0-9_-]+$/.test(targetSessionId)) {
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ error: '非法 sessionId', code: 'PARAM_INVALID' }));
+                    await sendJson(req, res, 400, { error: '非法 sessionId', code: 'PARAM_INVALID' });
                     return;
                 }
                 await this.acpEngine.triggerHandover(targetSessionId, 'manual_new_session');
                 this.scheduleProcessQueue(targetSessionId);
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ success: true, sessionId: targetSessionId }));
+                await sendJson(req, res, 200, { success: true, sessionId: targetSessionId });
             } catch (err: unknown) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(
-                    JSON.stringify({
-                        error: `重置会话请求无效: ${err instanceof Error ? err.message : String(err)}`,
-                        code: 'BAD_REQUEST',
-                    })
-                );
+                await sendJson(req, res, 400, {
+                    error: `重置会话请求无效: ${err instanceof Error ? err.message : String(err)}`,
+                    code: 'BAD_REQUEST',
+                });
             }
             return;
         }
 
         // 获取文件系统与环境信息
         if (pathname === '/api/files/info' && req.method === 'GET') {
-            res.writeHead(200, { 'Content-Type': 'application/json' });
-            res.end(JSON.stringify(this.fileManager.getSystemInfo()));
+            await sendJson(req, res, 200, this.fileManager.getSystemInfo());
             return;
         }
 
@@ -721,10 +688,9 @@ export class LvtianServer {
             const targetPath = urlObj.searchParams.get('path') || undefined;
             try {
                 const listing = await this.fileManager.listDirectory(targetPath);
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(listing));
+                await sendJson(req, res, 200, listing);
             } catch (err: unknown) {
-                this.sendFileManagerError(res, err);
+                await this.sendFileManagerError(req, res, err);
             }
             return;
         }
@@ -733,16 +699,14 @@ export class LvtianServer {
         if (pathname === '/api/files/content' && req.method === 'GET') {
             const targetPath = urlObj.searchParams.get('path');
             if (!targetPath) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: '缺少 path 参数', code: 'PARAM_MISSING' }));
+                await sendJson(req, res, 400, { error: '缺少 path 参数', code: 'PARAM_MISSING' });
                 return;
             }
             try {
                 const result = await this.fileManager.readFileContent(targetPath);
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(result));
+                await sendJson(req, res, 200, result);
             } catch (err: unknown) {
-                this.sendFileManagerError(res, err);
+                await this.sendFileManagerError(req, res, err);
             }
             return;
         }
@@ -752,21 +716,18 @@ export class LvtianServer {
             try {
                 const body = await this.readJsonBody<{ path?: string; content?: string; expectedMtime?: number }>(req, SAVE_BODY_MAX_BYTES);
                 if (!body.path || typeof body.content !== 'string') {
-                    res.writeHead(400, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ error: '缺少 path 或 content 参数', code: 'PARAM_MISSING' }));
+                    await sendJson(req, res, 400, { error: '缺少 path 或 content 参数', code: 'PARAM_MISSING' });
                     return;
                 }
                 if (pathname === '/api/files/copy') {
                     await this.fileManager.saveContentCopy(body.path, body.content);
-                    res.writeHead(201, { 'Content-Type': 'application/json' });
-                    res.end(JSON.stringify({ success: true }));
+                    await sendJson(req, res, 201, { success: true });
                     return;
                 }
                 const result = await this.fileManager.saveFileContent(body.path, body.content, body.expectedMtime);
-                res.writeHead(200, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify(result));
+                await sendJson(req, res, 200, result);
             } catch (err: unknown) {
-                this.sendFileManagerError(res, err);
+                await this.sendFileManagerError(req, res, err);
             }
             return;
         }
@@ -775,8 +736,7 @@ export class LvtianServer {
         if (pathname === '/api/files/download' && req.method === 'GET') {
             const targetPath = urlObj.searchParams.get('path');
             if (!targetPath) {
-                res.writeHead(400, { 'Content-Type': 'application/json' });
-                res.end(JSON.stringify({ error: '缺少 path 参数', code: 'PARAM_MISSING' }));
+                await sendJson(req, res, 400, { error: '缺少 path 参数', code: 'PARAM_MISSING' });
                 return;
             }
             try {
@@ -789,8 +749,7 @@ export class LvtianServer {
                 } catch (openErr: unknown) {
                     const nodeErr = openErr as NodeJS.ErrnoException;
                     if (nodeErr.code === 'EACCES' || nodeErr.code === 'EPERM') {
-                        res.writeHead(403, { 'Content-Type': 'application/json' });
-                        res.end(JSON.stringify({ error: `无权限读取该文件: ${targetPath}`, code: 'EACCES' }));
+                        await sendJson(req, res, 403, { error: `无权限读取该文件: ${targetPath}`, code: 'EACCES' });
                         return;
                     }
                     throw openErr;
@@ -813,13 +772,12 @@ export class LvtianServer {
                 });
                 stream.pipe(res);
             } catch (err: unknown) {
-                this.sendFileManagerError(res, err);
+                await this.sendFileManagerError(req, res, err);
             }
             return;
         }
 
-        res.writeHead(404, { 'Content-Type': 'application/json' });
-        res.end(JSON.stringify({ error: '未找到接口' }));
+        await sendJson(req, res, 404, { error: '未找到接口' });
     }
 
     private setupWebSocket(): void {
@@ -1764,17 +1722,33 @@ export class LvtianServer {
         });
 
         return new Promise((resolve) => {
-            const forceTimeout = setTimeout(() => {
+            let settled = false;
+            let httpClosing = false;
+            const finish = () => {
+                if (settled) return;
+                settled = true;
+                resolve();
+            };
+            const closeHttp = () => {
+                if (httpClosing) return;
+                httpClosing = true;
+                const httpForceTimer = setTimeout(() => {
+                    this.httpServer.closeAllConnections();
+                    finish();
+                }, 5_000);
                 this.httpServer.close(() => {
-                    resolve();
+                    clearTimeout(httpForceTimer);
+                    finish();
                 });
-            }, 3000);
+                // 保持 65s keep-alive 期间，停机时立即释放空闲长连接避免升级/单测阻塞
+                this.httpServer.closeIdleConnections();
+            };
+
+            const forceTimeout = setTimeout(closeHttp, 3000);
 
             this.wss.close(() => {
                 clearTimeout(forceTimeout);
-                this.httpServer.close(() => {
-                    resolve();
-                });
+                closeHttp();
             });
         });
     }

@@ -10,7 +10,6 @@ import { auxFontSizes } from '../utils/fontSize';
 import { RootStackParamList } from '../types/navigation';
 import { useSettingsFont } from './settings';
 import { downloadOnlineFile, listOnlineDirectory, previewMode, type OnlineFileItem, type OnlineSource } from '../services/onlineFiles';
-import { serverFileService } from '../services/ServerFileService';
 
 interface Props {
     source: OnlineSource;
@@ -26,7 +25,6 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     const { currentPath, parentPath = null, items = [], truncated: listingTruncated } = directory ?? {};
     const current = useRef(directory);
     const requestedPath = useRef(initialPath);
-    const homeDir = useRef<string | undefined>(undefined);
     const requestId = useRef(0);
     const focused = useRef(false);
     const downloadInProgress = useRef(false);
@@ -45,12 +43,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
         setRefreshing(refresh);
         setErrorMessage(null);
         try {
-            if (source === 'server' && path === undefined && !homeDir.current) {
-                const info = await serverFileService.getSystemInfo();
-                if (id !== requestId.current) return;
-                homeDir.current = info.homeDir;
-            }
-            const result = await listOnlineDirectory(source, path ?? homeDir.current ?? '');
+            const result = await listOnlineDirectory(source, path ?? '');
             if (id !== requestId.current) return;
             current.current = result;
             setDirectory(result);

@@ -1,5 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { fetch } from 'expo/fetch';
 import { AssistantClient } from '../src/services/AssistantClient';
+
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 import { readOutbox, writeOutbox } from '../src/services/chatOutbox';
 import { fsService } from '../src/services/FileSystemService';
 import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
@@ -966,13 +969,14 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
         });
 
         // 模拟旧服务器响应延迟返回
-        let resolveFetch: (val: unknown) => void;
-        const fetchPromise = new Promise((resolve) => {
+        type FetchResponse = Awaited<ReturnType<typeof fetch>>;
+        let resolveFetch: (val: FetchResponse) => void;
+        const fetchPromise = new Promise<FetchResponse>((resolve) => {
             resolveFetch = resolve;
         });
 
-        const originalFetch = global.fetch;
-        global.fetch = jest.fn().mockReturnValue(fetchPromise);
+        const fetchMock = jest.mocked(fetch);
+        fetchMock.mockReset().mockReturnValueOnce(fetchPromise);
 
         try {
             const fetchSkillsPromise = client.fetchSkills();
@@ -986,43 +990,46 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
 
             // 旧请求返回
             resolveFetch!({
+                status: 200,
                 ok: true,
+                redirected: false,
                 json: async () => ({ skills: [{ name: 'stale-skill', description: '旧服务器技能' }] }),
-            });
+            } as unknown as FetchResponse);
 
             const result = await fetchSkillsPromise;
             expect(result).toEqual([]);
             expect(useAssistantStore.getState().skills).toEqual([]);
         } finally {
-            global.fetch = originalFetch;
+            fetchMock.mockReset();
         }
     });
 
     test('斜杠菜单的技能响应不会被同一服务器的旧响应覆盖', async () => {
         useAssistantStore.setState({ serverUrl: 'https://server.example.com', serverToken: 'token', skills: [] });
-        let resolveEarlier!: (response: Response) => void;
-        const earlier = new Promise<Response>(resolve => { resolveEarlier = resolve; });
+        type FetchResponse = Awaited<ReturnType<typeof fetch>>;
+        let resolveEarlier!: (response: FetchResponse) => void;
+        const earlier = new Promise<FetchResponse>(resolve => { resolveEarlier = resolve; });
         const currentSkills = [{ name: 'current-skill', description: '当前工作区技能' }];
-        const fetchSpy = jest.spyOn(global, 'fetch')
+        const fetchSpy = jest.mocked(fetch)
+            .mockReset()
             .mockReturnValueOnce(earlier)
-            .mockResolvedValueOnce({ ok: true, json: async () => ({ skills: currentSkills }) } as Response);
+            .mockResolvedValueOnce({ status: 200, ok: true, redirected: false, json: async () => ({ skills: currentSkills }) } as unknown as FetchResponse);
         try {
             const earlierRequest = client.fetchSkills();
             await expect(client.fetchSkills()).resolves.toEqual(currentSkills);
-            resolveEarlier({ ok: true, json: async () => ({ skills: [{ name: 'old-skill', description: '旧目录技能' }] }) } as Response);
+            resolveEarlier({ status: 200, ok: true, redirected: false, json: async () => ({ skills: [{ name: 'old-skill', description: '旧目录技能' }] }) } as unknown as FetchResponse);
             await expect(earlierRequest).resolves.toEqual([]);
             expect(useAssistantStore.getState().skills).toEqual(currentSkills);
         } finally {
-            fetchSpy.mockRestore();
+            fetchSpy.mockReset();
         }
     });
 
     test('resetSession 在 WS 已连接时仅通过 WS 等待回执，超时不发起二次 HTTP 请求', async () => {
         jest.useFakeTimers();
         const sendRawSpy = jest.spyOn(client as unknown as { sendRaw: (msg: unknown) => boolean }, 'sendRaw').mockReturnValue(true);
-        const originalFetch = global.fetch;
-        const fetchSpy = jest.fn();
-        global.fetch = fetchSpy;
+        const fetchSpy = jest.mocked(fetch);
+        fetchSpy.mockReset();
 
         // 模拟 ws 为 OPEN
         (client as unknown as { ws: { readyState: number } }).ws = {
@@ -1046,7 +1053,7 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
         } finally {
             (client as unknown as { ws: null }).ws = null;
             sendRawSpy.mockRestore();
-            global.fetch = originalFetch;
+            fetchSpy.mockReset();
             jest.useRealTimers();
         }
     });

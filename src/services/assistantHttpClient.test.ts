@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetch } from 'expo/fetch';
-import { AssistantHttpError, requestAssistantJson } from './assistantHttpClient';
+import { AssistantHttpError, requestAssistantHttp, requestAssistantJson } from './assistantHttpClient';
 import { readOperationReports, resetOperationDiagnosticsState, startHttpReadDiagnostic } from './operationDiagnostics';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
@@ -175,4 +175,128 @@ test('differentiates malformed JSON from schema errors in diagnostics and report
         expect.objectContaining({ outcome: 'invalid_response', phase: 'response_body' }),
     ]);
     expect((await readOperationReports()).join()).not.toMatch(/sensitive response text|private payload/);
+});
+
+test('retries a stalled GET header wait once with a fresh signal, records retried, and preserves deadline', async () => {
+    jest.useFakeTimers();
+    const diagnostic = startHttpReadDiagnostic('task_catalog', true);
+    let abortFirst!: (response: Response) => void;
+    mockFetch
+        .mockImplementationOnce(() => new Promise(resolve => { abortFirst = resolve; }))
+        .mockResolvedValueOnce({ status: 200, ok: true, redirected: false, json: async () => ({ ok: true }) } as unknown as Response);
+
+    const pending = requestAssistantJson(connection, {
+        ...options,
+        timeoutMs: 2000,
+        stalledHeadersRetryMs: 500,
+        diagnostic,
+    });
+    await jest.advanceTimersByTimeAsync(499);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    expect(mockFetch.mock.calls[0][1]?.signal?.aborted).toBe(false);
+
+    await jest.advanceTimersByTimeAsync(1);
+    await Promise.resolve();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(mockFetch.mock.calls[1][1]?.signal?.aborted).toBe(false);
+    await expect(pending).resolves.toEqual({ ok: true });
+    abortFirst({ status: 200, ok: true, redirected: false, json: async () => ({ stale: true }) } as unknown as Response);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(await reports()).toEqual([expect.objectContaining({
+        operation: 'automatic_task',
+        request: 'task_catalog',
+        outcome: 'success',
+        retried: true,
+    })]);
+
+    // Total deadline bounds the retried attempt as well.
+    mockFetch.mockReset();
+    mockFetch
+        .mockImplementationOnce(() => new Promise(() => undefined))
+        .mockImplementationOnce(() => new Promise(() => undefined));
+    const timeoutDiag = startHttpReadDiagnostic('task_catalog', true);
+    const failed = requestAssistantJson(connection, {
+        ...options,
+        timeoutMs: 1200,
+        stalledHeadersRetryMs: 400,
+        diagnostic: timeoutDiag,
+    }).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(400);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    await jest.advanceTimersByTimeAsync(800);
+    await expect(failed).resolves.toMatchObject({ code: 'timeout' });
+    expect(mockFetch.mock.calls[1][1]?.signal?.aborted).toBe(true);
+    expect(jest.getTimerCount()).toBe(0);
+    expect(await reports()).toEqual(expect.arrayContaining([
+        expect.objectContaining({ outcome: 'timeout', phase: 'response_headers', retried: true }),
+    ]));
+});
+
+test('does not replay stalled headers for slow body, immediate errors, POST, or stalledHeadersRetryMs >= timeoutMs', async () => {
+    jest.useFakeTimers();
+
+    // 1. Headers arrive before stall threshold, body stays pending beyond stall threshold -> no retry
+    let finishBody!: (value: unknown) => void;
+    mockFetch.mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        redirected: false,
+        json: () => new Promise(resolve => { finishBody = resolve; }),
+    } as unknown as Response);
+    const bodySlow = requestAssistantJson(connection, { ...options, timeoutMs: 2000, stalledHeadersRetryMs: 300 });
+    await jest.advanceTimersByTimeAsync(600);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    finishBody({ done: true });
+    await expect(bodySlow).resolves.toEqual({ done: true });
+
+    // 2. Immediate network error -> no retry
+    mockFetch.mockReset();
+    mockFetch.mockRejectedValueOnce(new Error('Request timed out'));
+    await expect(requestAssistantJson(connection, { ...options, timeoutMs: 2000, stalledHeadersRetryMs: 300 }))
+        .rejects.toMatchObject({ code: 'network', category: 'timeout' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // 3. POST request -> never retried on stalled headers
+    mockFetch.mockReset();
+    mockFetch.mockImplementationOnce(() => new Promise(() => undefined));
+    const postErr = requestAssistantJson(connection, {
+        ...options,
+        method: 'POST',
+        timeoutMs: 1000,
+        stalledHeadersRetryMs: 200,
+    }).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(1000);
+    await expect(postErr).resolves.toMatchObject({ code: 'timeout' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+
+    // 4. stalledHeadersRetryMs >= timeoutMs -> disabled
+    mockFetch.mockReset();
+    mockFetch.mockImplementationOnce(() => new Promise(() => undefined));
+    const disabledErr = requestAssistantJson(connection, {
+        ...options,
+        timeoutMs: 500,
+        stalledHeadersRetryMs: 500,
+    }).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(500);
+    await expect(disabledErr).resolves.toMatchObject({ code: 'timeout' });
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+});
+
+test('forwards response headers to custom readers', async () => {
+    mockFetch.mockResolvedValueOnce({
+        status: 204,
+        ok: true,
+        redirected: false,
+        headers: { get: (name: string) => (name === 'X-Lvtian-System-Notification' ? '2' : null) },
+        json: async () => null,
+    } as unknown as Response);
+    const result = await requestAssistantHttp(connection, {
+        path: '/api/chat/sync-device',
+        method: 'POST',
+        payload: { token: 't' },
+        timeoutMs: 1000,
+        read: ({ status, headers }) => ({ status, scope: headers?.get('X-Lvtian-System-Notification') }),
+    });
+    expect(result).toEqual({ status: 204, scope: '2' });
 });

@@ -1,4 +1,5 @@
 import { fetch } from 'expo/fetch';
+import { classifyNetworkError } from '../utils/networkErrorCategory';
 import type { startHttpReadDiagnostic } from './operationDiagnostics';
 
 export interface AssistantHttpConnection {
@@ -10,7 +11,11 @@ type AssistantHttpErrorCode = 'invalid_endpoint' | 'invalid_token' | 'cancelled'
     | 'redirect_blocked' | 'unauthorized' | 'http_error' | 'invalid_response' | 'network';
 
 export class AssistantHttpError extends Error {
-    constructor(readonly code: AssistantHttpErrorCode, readonly status?: number) {
+    constructor(
+        readonly code: AssistantHttpErrorCode,
+        readonly status?: number,
+        readonly category?: ReturnType<typeof classifyNetworkError>,
+    ) {
         super(code);
         this.name = 'AssistantHttpError';
     }
@@ -28,6 +33,7 @@ interface AssistantHttpResponse {
     status: number;
     ok: boolean;
     redirected: boolean;
+    headers?: { get(name: string): string | null };
     json(): Promise<unknown>;
 }
 
@@ -40,6 +46,7 @@ interface HttpRequestOptions {
     method?: 'GET' | 'POST';
     payload?: object;
     timeoutMs: number;
+    stalledHeadersRetryMs?: number;
     signal?: AbortSignal;
     diagnostic?: Diagnostic;
     allowHttp?: boolean;
@@ -79,15 +86,17 @@ function buildEndpoint(serverUrl: string, path: string, allowHttp: boolean, allo
 
 export async function requestAssistantHttp<T>(
     connection: HttpConnection | ((signal: AbortSignal) => Promise<HttpConnection>),
-    { path, method = 'GET', payload, timeoutMs, signal, diagnostic, allowHttp = false, allowEncodedSeparators = false, transport = fetch, read }: HttpRequestOptions & {
+    { path, method = 'GET', payload, timeoutMs, stalledHeadersRetryMs, signal, diagnostic, allowHttp = false, allowEncodedSeparators = false, transport = fetch, read }: HttpRequestOptions & {
         allowEncodedSeparators?: boolean;
         transport?: AssistantHttpFetch;
-        read: (response: Pick<AssistantHttpResponse, 'ok' | 'status'>, readJson: () => Promise<unknown>, signal: AbortSignal) => T | Promise<T>;
+        read: (response: Pick<AssistantHttpResponse, 'ok' | 'status' | 'headers'>, readJson: () => Promise<unknown>, signal: AbortSignal) => T | Promise<T>;
     },
 ): Promise<T> {
     if (signal?.aborted) throw new AssistantHttpError('cancelled');
 
     const controller = new AbortController();
+    let activeAttemptController: AbortController | undefined;
+    let stallTimer: ReturnType<typeof setTimeout> | undefined;
     const deadline = Date.now() + timeoutMs;
     let status: number | undefined;
     let networkError: unknown;
@@ -98,7 +107,8 @@ export async function requestAssistantHttp<T>(
             if (interruption) return;
             interruption = new AssistantHttpError(code, status);
             reject(interruption);
-            controller.abort();
+            if (!controller.signal.aborted) controller.abort();
+            if (activeAttemptController && !activeAttemptController.signal.aborted) activeAttemptController.abort();
         };
     });
     const cancel = () => interrupt('cancelled');
@@ -121,23 +131,71 @@ export async function requestAssistantHttp<T>(
                 throw new AssistantHttpError('invalid_token');
             }
             diagnostic?.mark('response_headers');
+            const headers: Record<string, string> = {
+                ...(token ? { Authorization: `Bearer ${token}` } : {}),
+                ...(payload ? { 'Content-Type': 'application/json' } : {}),
+            };
+            const bodyText = payload ? JSON.stringify(payload) : undefined;
+            const sendAttempt = (attemptSignal: AbortSignal) => transport(endpoint, {
+                method,
+                headers,
+                ...(bodyText !== undefined ? { body: bodyText } : {}),
+                redirect: 'error',
+                signal: attemptSignal,
+            });
+            const canRetryStalledHeaders = method === 'GET'
+                && typeof stalledHeadersRetryMs === 'number'
+                && Number.isFinite(stalledHeadersRetryMs)
+                && stalledHeadersRetryMs > 0
+                && stalledHeadersRetryMs < timeoutMs;
+
             let response: AssistantHttpResponse;
             try {
                 // Expo refuses redirects before replaying the request.
-                response = await transport(endpoint, {
-                    method,
-                    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(payload ? { 'Content-Type': 'application/json' } : {}) },
-                    ...(payload ? { body: JSON.stringify(payload) } : {}),
-                    redirect: 'error',
-                    signal: controller.signal,
-                });
+                const attempt1 = new AbortController();
+                activeAttemptController = attempt1;
+                const attempt1Promise = sendAttempt(attempt1.signal);
+                const remainingMs = deadline - Date.now();
+                if (canRetryStalledHeaders && stalledHeadersRetryMs < remainingMs) {
+                    const stalledToken = Symbol('stalled');
+                    let resolveStalled!: (value: typeof stalledToken) => void;
+                    const stalledPromise = new Promise<typeof stalledToken>(resolve => { resolveStalled = resolve; });
+                    stallTimer = setTimeout(() => resolveStalled(stalledToken), stalledHeadersRetryMs);
+                    let firstOutcome: AssistantHttpResponse | typeof stalledToken;
+                    try {
+                        firstOutcome = await Promise.race([attempt1Promise, stalledPromise]);
+                    } finally {
+                        if (stallTimer !== undefined) {
+                            clearTimeout(stallTimer);
+                            stallTimer = undefined;
+                        }
+                    }
+                    if (firstOutcome === stalledToken) {
+                        attempt1Promise.catch(() => undefined);
+                        if (!attempt1.signal.aborted) attempt1.abort();
+                        checkActive();
+                        diagnostic?.markRetried();
+                        const attempt2 = new AbortController();
+                        activeAttemptController = attempt2;
+                        response = await sendAttempt(attempt2.signal);
+                    } else {
+                        response = firstOutcome;
+                    }
+                } else {
+                    response = await attempt1Promise;
+                }
             } catch (error: unknown) {
                 checkActive();
+                if (error instanceof AssistantHttpError) throw error;
                 if (error instanceof Error && error.message.includes("Redirect is not allowed when redirect mode is 'error'")) {
                     throw new AssistantHttpError('redirect_blocked');
                 }
                 networkError = error;
-                throw new AssistantHttpError('network');
+                throw new AssistantHttpError(
+                    'network',
+                    undefined,
+                    classifyNetworkError(error instanceof Error ? error.message : error),
+                );
             }
             checkActive();
             status = response.status;
@@ -173,9 +231,11 @@ export async function requestAssistantHttp<T>(
         }
         // Release an unread response body and pending native I/O.
         if (!controller.signal.aborted) controller.abort();
+        if (activeAttemptController && !activeAttemptController.signal.aborted) activeAttemptController.abort();
         throw failure;
     } finally {
         clearTimeout(timer);
+        if (stallTimer !== undefined) clearTimeout(stallTimer);
         signal?.removeEventListener('abort', cancel);
     }
 }

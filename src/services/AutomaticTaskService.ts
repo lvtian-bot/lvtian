@@ -203,7 +203,7 @@ export class AutomaticTaskService {
                 generation = this.observe(connection);
                 return { serverUrl: connection.serverUrl, serverToken: connection.token };
             }, {
-                path, timeoutMs, signal: controller.signal, diagnostic, transport: this.fetcher,
+                path, timeoutMs, stalledHeadersRetryMs: 5_000, signal: controller.signal, diagnostic, transport: this.fetcher,
                 allowHttp: true, allowEncodedSeparators: true,
                 read: async ({ status, ok }, readJson, signal) => {
                     if (status === 304) throw new AssistantHttpError('redirect_blocked', status);

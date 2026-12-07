@@ -36,7 +36,7 @@ export const momentsService = {
     list(connection: MomentsConnection, cursor: string | null, signal: AbortSignal): Promise<MomentsPage> {
         const query = cursor ? `?cursor=${encodeURIComponent(cursor)}` : '';
         return requestAssistantJson(connection, {
-            path: '/api/moments' + query, signal, timeoutMs: 15_000, allowHttp: true,
+            path: '/api/moments' + query, signal, timeoutMs: 15_000, stalledHeadersRetryMs: 5_000, allowHttp: true,
             diagnostic: startHttpReadDiagnostic(cursor ? 'moments_next_page' : 'moments_first_page', true),
             decode(data) {
                 if (!isMomentsPage(data)) throw new Error('moments_invalid_response');

@@ -1,10 +1,12 @@
 import { AppState, type AppStateStatus } from 'react-native';
+import { fetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { fsService } from '../src/services/FileSystemService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { ServerMessage } from '../src/types/assistantProtocol';
 
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-network', () => ({ addNetworkStateListener: jest.fn() }));
 
 class TestSocket {
@@ -57,6 +59,7 @@ describe('AssistantClient connection recovery', () => {
 
     beforeEach(() => {
         jest.useFakeTimers();
+        jest.mocked(fetch).mockReset();
         client.disconnect();
         networkChange(wifi);
         appChange('background');
@@ -113,13 +116,17 @@ describe('AssistantClient connection recovery', () => {
         appChange('background');
         const reply = { id: 'finished', role: 'assistant' as const, status: 'done' as const,
             content: 'result from the server', timestamp: 2, seq: 11 };
-        const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({
-            ok: true, json: async () => ({ ...sync, replaceCache: false, syncEpoch: 'epoch', currentSeq: 12, messages: [reply] }),
-        } as Response);
+        const fetchMock = jest.mocked(fetch);
+        fetchMock.mockResolvedValueOnce({
+            status: 200,
+            ok: true,
+            redirected: false,
+            json: async () => ({ ...sync, replaceCache: false, syncEpoch: 'epoch', currentSeq: 12, messages: [reply] }),
+        } as unknown as Awaited<ReturnType<typeof fetch>>);
 
         await expect(client.syncInBackground()).resolves.toBe(true);
-        expect(fetch).toHaveBeenCalledWith('https://server.test/api/chat/sync?clearedSeq=0&historyVersion=1&epoch=epoch&seq=10',
-            expect.objectContaining({ headers: { Authorization: 'Bearer private-token' } }));
+        expect(fetchMock).toHaveBeenCalledWith('https://server.test/api/chat/sync?clearedSeq=0&historyVersion=1&epoch=epoch&seq=10',
+            expect.objectContaining({ headers: { Authorization: 'Bearer private-token' }, redirect: 'error' }));
         expect(useAssistantStore.getState().messages).toEqual([reply]);
         expect(ws.close).toHaveBeenCalledTimes(1);
 
@@ -158,18 +165,19 @@ describe('AssistantClient connection recovery', () => {
         const older = { ...newest, id: 'old', timestamp: 2, seq: 2, content: 'old' };
         ws.receive({ ...sync, messages: [newest], replaceCache: true, syncEpoch: 'epoch', currentSeq: 12,
             historyBefore: { epoch: 'epoch', order: 3, timestamp: newest.timestamp } });
-        let finish!: (response: Response) => void;
-        const fetch = jest.spyOn(global, 'fetch').mockReturnValue(new Promise(resolve => { finish = resolve; }));
+        type FetchResponse = Awaited<ReturnType<typeof fetch>>;
+        let finish!: (response: FetchResponse) => void;
+        const fetchMock = jest.mocked(fetch).mockReturnValueOnce(new Promise(resolve => { finish = resolve; }));
 
         const request = client.loadEarlierChat();
         expect(client.loadEarlierChat()).toBe(request);
         ws.receive({ type: 'event_chunk', sessionId: 'main', seq: 13, messageId: newest.id, status: 'running_tool' });
         ws.receive({ type: 'message_deleted', sessionId: 'main', messageId: 'deleted' });
-        finish({ ok: true, json: async () => ({
+        finish({ status: 200, ok: true, redirected: false, json: async () => ({
             messages: [older, newest, { ...older, id: 'deleted', seq: 4 }], historyBefore: null,
-        }) } as Response);
+        }) } as unknown as FetchResponse);
         await expect(request).resolves.toBe(1);
-        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(useAssistantStore.getState().messages).toEqual([older, newest]);
         expect(useAssistantStore.getState().currentSeq).toBe(13);
         expect(useAssistantStore.getState().chatSyncCursor).toEqual({ epoch: 'epoch', seq: 12 });
@@ -180,18 +188,19 @@ describe('AssistantClient connection recovery', () => {
         const ws = await ready();
         ws.receive({ ...sync, replaceCache: true, syncEpoch: 'epoch', currentSeq: 10 });
         appChange('background');
-        let finish!: (response: Response) => void;
-        const request = new Promise<Response>(resolve => { finish = resolve; });
-        const fetch = jest.spyOn(global, 'fetch').mockReturnValue(request);
+        type FetchResponse = Awaited<ReturnType<typeof fetch>>;
+        let finish!: (response: FetchResponse) => void;
+        const request = new Promise<FetchResponse>(resolve => { finish = resolve; });
+        const fetchMock = jest.mocked(fetch).mockReturnValueOnce(request);
         const pulling = client.syncInBackground();
         await jest.advanceTimersByTimeAsync(0);
-        expect(fetch).toHaveBeenCalledTimes(1);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
 
         appChange('active');
         ws.receive({ ...sync, syncEpoch: 'epoch', replaceCache: false, currentSeq: 13 });
-        finish({ ok: true, json: async () => ({
+        finish({ status: 200, ok: true, redirected: false, json: async () => ({
             ...sync, syncEpoch: 'epoch', replaceCache: false, currentSeq: 12,
-        }) } as Response);
+        }) } as unknown as FetchResponse);
         await expect(pulling).resolves.toBe(false);
         expect(useAssistantStore.getState().chatSyncCursor?.seq).toBe(13);
         expect(ws.close).not.toHaveBeenCalled();

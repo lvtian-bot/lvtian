@@ -4,6 +4,8 @@ import i18n from '../i18n';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { AssistantClient } from './AssistantClient';
+import { AssistantHttpError, requestAssistantHttp } from './assistantHttpClient';
+import { startHttpReadDiagnostic } from './operationDiagnostics';
 import { pushModules } from './chatPushModules';
 import {
     CHAT_NOTIFICATION_CHANNEL, chatServerIdentity, ensureChatNotificationChannel,
@@ -34,22 +36,30 @@ interface Registration {
     taskNotification?: { routeId: string; language: 'zh' | 'en'; scope: 'chat'; preview: boolean; channelId: string };
 }
 
-async function updateDevice(registration: Registration, remove = false): Promise<Response | undefined> {
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
+async function updateDevice(registration: Registration, remove = false): Promise<{
+    systemNotificationScope: string | null;
+    notificationChannel: string | null;
+} | undefined> {
     try {
         const { token, taskNotification } = registration;
-        const res = await fetch(`${AssistantClient.toHttpUrl(registration.url)}/api/chat/sync-device`, {
+        return await requestAssistantHttp({ serverUrl: registration.url, serverToken: registration.auth }, {
+            path: '/api/chat/sync-device',
             method: 'POST',
-            headers: { Authorization: `Bearer ${registration.auth}`, 'Content-Type': 'application/json' },
-            body: JSON.stringify({ token, remove, taskNotification: remove ? undefined : taskNotification }),
-            signal: controller.signal,
+            payload: { token, remove, taskNotification: remove ? undefined : taskNotification },
+            timeoutMs: 5000,
+            allowHttp: true,
+            diagnostic: startHttpReadDiagnostic('chat_sync_device'),
+            async read({ ok, status, headers }) {
+                if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                if (!ok) throw new AssistantHttpError('http_error', status);
+                return {
+                    systemNotificationScope: headers?.get(SYSTEM_NOTIFICATION_HEADER) ?? null,
+                    notificationChannel: headers?.get(NOTIFICATION_CHANNEL_HEADER) ?? null,
+                };
+            },
         });
-        return res.ok ? res : undefined;
     } catch {
         return undefined;
-    } finally {
-        clearTimeout(timeout);
     }
 }
 
@@ -117,10 +127,10 @@ export function startChatBackgroundPush(): (() => void) | undefined {
             const next = { url: serverUrl, auth: serverToken, token: deviceToken, taskNotification };
             const response = await updateDevice(next);
             if (response) {
-                const scope = taskNotification && response.headers.get(SYSTEM_NOTIFICATION_HEADER);
+                const scope = taskNotification && response.systemNotificationScope;
                 systemNotificationsAccepted = scope === '2';
                 await setSystemNotificationEnrollment(identity, scope === '2' || scope === '1' ? scope : undefined);
-                if (taskNotification && response.headers.get(NOTIFICATION_CHANNEL_HEADER) === CHAT_NOTIFICATION_CHANNEL) {
+                if (taskNotification && response.notificationChannel === CHAT_NOTIFICATION_CHANNEL) {
                     await removeLegacyChatNotificationChannel();
                 }
                 registration = next;

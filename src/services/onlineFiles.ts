@@ -93,7 +93,7 @@ function cloudDirectoryItems(files: CloudFileItem[], prefix: string): OnlineFile
 }
 
 export async function listOnlineDirectory(source: OnlineSource, path: string): Promise<OnlineDirectory> {
-    if (source === 'server') return serverFileService.listDirectory(path);
+    if (source === 'server') return serverFileService.listDirectory(path || undefined);
     const clean = path.replace(/\/+$/, '');
     const prefix = clean ? clean + '/' : '';
     const { files, truncated } = await configuredCloud().listDirectory(prefix);

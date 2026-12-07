@@ -5,7 +5,7 @@ import { NavigationContext } from '@react-navigation/native';
 import { ServerFileScreen } from '../src/screens/ServerFileScreen';
 import { serverFileService } from '../src/services/ServerFileService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
-import type { FileSystemInfo, ServerDirectoryListing, ServerFileItem } from '../src/types/assistantProtocol';
+import type { ServerDirectoryListing, ServerFileItem } from '../src/types/assistantProtocol';
 
 jest.mock('../src/services/ServerFileService', () => ({
     serverFileService: { getSystemInfo: jest.fn(), listDirectory: jest.fn(), downloadFile: jest.fn() },
@@ -25,7 +25,6 @@ function deferred<T>() {
     const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail; });
     return { promise, resolve, reject };
 }
-const info = (homeDir: string): FileSystemInfo => ({ homeDir, workspaceDir: `${homeDir}/workspace`, separator: '/', platform: 'linux' });
 const item = (name: string, path: string, isDirectory = false): ServerFileItem => ({ name, path, isDirectory, extension: '.txt', size: 12, mtime: 0 });
 const listing = (currentPath: string, name = 'file', parentPath: string | null = null): ServerDirectoryListing => ({
     currentPath, parentPath, items: [item(name, `${currentPath}/${name}`)],
@@ -78,7 +77,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
             navigate: jest.fn(),
         } as unknown as React.ContextType<typeof NavigationContext>;
         useAssistantStore.setState({ serverUrl: 'http://server-a', serverToken: 'token-a', credentialsStatus: 'ready' });
-        getInfo.mockReset().mockResolvedValue(info('/home/a'));
+        getInfo.mockReset();
         list.mockReset().mockImplementation(async path => listing(path || '/home/a'));
     });
     afterEach(async () => {
@@ -90,33 +89,35 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         useAssistantStore.setState({ serverUrl: '', serverToken: '', credentialsStatus: 'loading' });
         await mount();
         expect(getInfo).not.toHaveBeenCalled();
+        expect(list).not.toHaveBeenCalled();
         expect(texts()).toContain('assistant.unconfiguredTitle');
         await act(async () => {
             useAssistantStore.setState({ serverUrl: 'http://server-a', serverToken: 'token-a', credentialsStatus: 'ready' });
         });
-        expect(getInfo).toHaveBeenCalledTimes(1);
-        expect(list.mock.calls).toEqual([['/home/a']]);
+        expect(getInfo).not.toHaveBeenCalled();
+        expect(list.mock.calls).toEqual([[undefined]]);
         expect(texts()).toContain('/home/a');
         expect(loading()).toBe(0);
         await focus(true); // Duplicate initial focus events do not issue another request.
-        expect(getInfo).toHaveBeenCalledTimes(1);
+        expect(getInfo).not.toHaveBeenCalled();
         expect(list).toHaveBeenCalledTimes(1);
     });
 
-    it.each(['token', 'URL'] as const)('%s switch during first system-info request starts the new HOME and ignores stale info/finally', async kind => {
-        const oldInfo = deferred<FileSystemInfo>();
-        const newInfo = deferred<FileSystemInfo>();
-        getInfo.mockReturnValueOnce(oldInfo.promise).mockReturnValueOnce(newInfo.promise);
+    it.each(['token', 'URL'] as const)('%s switch during first HOME request starts the new HOME and ignores stale resolve/finally', async kind => {
+        const oldListing = deferred<ServerDirectoryListing>();
+        const newListing = deferred<ServerDirectoryListing>();
+        list.mockReturnValueOnce(oldListing.promise).mockReturnValueOnce(newListing.promise);
         await mount();
         expect(loading()).toBe(1);
         await switchIdentity(kind === 'token' ? { serverToken: 'token-b' } : { serverUrl: 'http://server-b' });
-        expect(getInfo).toHaveBeenCalledTimes(2);
-        await act(async () => { oldInfo.resolve(info('/stale-home')); });
-        expect(list).not.toHaveBeenCalled();
+        expect(getInfo).not.toHaveBeenCalled();
+        expect(list.mock.calls).toEqual([[undefined], [undefined]]);
+        await act(async () => { oldListing.resolve(listing('/stale-home', 'stale-file')); });
         expect(texts()).not.toContain('/stale-home');
+        expect(texts()).not.toContain('stale-file');
         expect(loading()).toBe(1); // Old finally must not clear the new request's loading state.
-        await act(async () => { newInfo.resolve(info('/home/b')); });
-        expect(list.mock.calls).toEqual([['/home/b']]);
+        await act(async () => { newListing.resolve(listing('/home/b', 'new-file')); });
+        expect(texts()).toContain('new-file');
         expect(texts()).toContain('/home/b');
         expect(loading()).toBe(0);
     });
@@ -126,10 +127,9 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         const newListing = deferred<ServerDirectoryListing>();
         list.mockReturnValueOnce(oldListing.promise).mockReturnValueOnce(newListing.promise);
         await mount();
-        getInfo.mockResolvedValueOnce(info('/home/b'));
         await switchIdentity({ serverToken: 'token-b' });
-        expect(getInfo).toHaveBeenCalledTimes(2);
-        expect(list.mock.calls).toEqual([['/home/a'], ['/home/b']]);
+        expect(getInfo).not.toHaveBeenCalled();
+        expect(list.mock.calls).toEqual([[undefined], [undefined]]);
         await act(async () => {
             if (outcome === 'resolve') oldListing.resolve(listing('/stale-dir', 'stale-file'));
             else oldListing.reject(new Error('stale failure'));
@@ -150,17 +150,17 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await press('subdir');
         expect(texts()).toContain('/home/a/subdir');
         expect(texts()).toContain('browser.directoryTruncated');
-        const pending = deferred<FileSystemInfo>();
-        getInfo.mockReturnValueOnce(pending.promise);
+        const pending = deferred<ServerDirectoryListing>();
+        list.mockReturnValueOnce(pending.promise);
         await switchIdentity({ serverUrl: 'http://server-b' });
-        expect(getInfo).toHaveBeenCalledTimes(2);
+        expect(getInfo).not.toHaveBeenCalled();
+        expect(list).toHaveBeenLastCalledWith(undefined);
         expect(texts()).toContain('/');
         expect(texts()).not.toContain('/home/a/subdir');
         expect(texts()).not.toContain('old-file');
         expect(texts()).not.toContain('browser.directoryTruncated');
         expect(renderer!.root.findAllByType(TouchableOpacity)[0].props.disabled).toBe(true);
-        await act(async () => { pending.resolve(info('/home/b')); });
-        expect(list).toHaveBeenLastCalledWith('/home/b');
+        await act(async () => { pending.resolve(listing('/home/b')); });
         expect(texts()).toContain('/home/b');
     });
 
@@ -171,30 +171,32 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         expect(texts()).toContain('old error');
         await focus(false);
         await switchIdentity({ serverToken: 'token-b' });
-        expect(getInfo).toHaveBeenCalledTimes(1);
+        expect(getInfo).not.toHaveBeenCalled();
         expect(list).toHaveBeenCalledTimes(2);
         expect(texts()).not.toContain('old error');
         expect(texts()).not.toContain('file');
         expect(texts()).toContain('/');
         expect(loading()).toBe(0);
-        getInfo.mockResolvedValueOnce(info('/home/b'));
+        list.mockResolvedValueOnce(listing('/home/b'));
         await focus(true);
-        expect(getInfo).toHaveBeenCalledTimes(2);
-        expect(list).toHaveBeenLastCalledWith('/home/b');
+        expect(getInfo).not.toHaveBeenCalled();
+        expect(list).toHaveBeenLastCalledWith(undefined);
         expect(texts()).toContain('/home/b');
     });
 
     it('unfocused identity invalidation clears both loading and refreshing even when old requests settle later', async () => {
-        const initial = deferred<FileSystemInfo>();
-        getInfo.mockReturnValueOnce(initial.promise);
+        const initial = deferred<ServerDirectoryListing>();
+        list.mockReturnValueOnce(initial.promise);
         await mount();
         await focus(false);
         await switchIdentity({ serverToken: 'token-b' });
-        expect(getInfo).toHaveBeenCalledTimes(1);
+        expect(getInfo).not.toHaveBeenCalled();
+        expect(list).toHaveBeenCalledTimes(1);
         expect(loading()).toBe(0);
         expect(renderer!.root.findByType(FlatList).props.refreshControl.props.refreshing).toBe(false);
         await act(async () => { initial.reject(new Error('stale initial error')); });
         expect(texts()).not.toContain('stale initial error');
+        list.mockResolvedValueOnce(listing('/home/b'));
         await focus(true);
         const refresh = deferred<ServerDirectoryListing>();
         list.mockReturnValueOnce(refresh.promise);
@@ -203,13 +205,14 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await focus(false);
         await switchIdentity({ serverToken: 'token-c' });
         expect(renderer!.root.findByType(FlatList).props.refreshControl.props.refreshing).toBe(false);
-        expect(getInfo).toHaveBeenCalledTimes(2);
+        expect(list).toHaveBeenCalledTimes(3);
         await act(async () => { refresh.resolve(listing('/stale-refresh', 'stale-file')); });
         expect(texts()).not.toContain('stale-file');
         expect(texts()).not.toContain('/stale-refresh');
-        getInfo.mockResolvedValueOnce(info('/home/c'));
+        list.mockResolvedValueOnce(listing('/home/c'));
         await focus(true);
-        expect(list).toHaveBeenLastCalledWith('/home/c');
+        expect(list).toHaveBeenLastCalledWith(undefined);
+        expect(texts()).toContain('/home/c');
     });
 
     it.each(['hardware', 'button'])('loading a child then going back with %s keeps the original folder', async method => {
@@ -237,7 +240,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         }
     });
 
-    it('regular return refreshes the current subdirectory without reloading system info', async () => {
+    it('regular return refreshes the current subdirectory without requesting system info', async () => {
         list.mockResolvedValueOnce({ currentPath: '/home/a', parentPath: null, items: [item('subdir', '/home/a/subdir', true)] });
         await mount();
         await press('subdir');
@@ -247,24 +250,21 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await focus(true);
         expect(list).toHaveBeenCalledTimes(3);
         expect(list).toHaveBeenLastCalledWith('/home/a/subdir');
-        expect(getInfo).toHaveBeenCalledTimes(1);
+        expect(getInfo).not.toHaveBeenCalled();
         expect(texts()).toContain('externally-added');
     });
 
-    it.each(['info', 'listing'] as const)('new identity %s errors finish loading and recover on return', async stage => {
+    it('new identity listing errors finish loading and recover on return', async () => {
         await mount();
-        if (stage === 'info') getInfo.mockRejectedValueOnce(new Error('new identity error'));
-        else {
-            getInfo.mockResolvedValueOnce(info('/home/b'));
-            list.mockRejectedValueOnce(new Error('new identity error'));
-        }
+        list.mockRejectedValueOnce(new Error('new identity error'));
         await switchIdentity({ serverToken: 'token-b' });
         expect(texts()).toContain('new identity error');
         expect(loading()).toBe(0);
         expect(texts()).not.toContain('file');
-        getInfo.mockResolvedValue(info('/home/b'));
+        list.mockResolvedValueOnce(listing('/home/b'));
         await focus(false);
         await focus(true);
+        expect(getInfo).not.toHaveBeenCalled();
         expect(texts()).not.toContain('new identity error');
         expect(texts()).toContain('/home/b');
         expect(texts()).toContain('file');

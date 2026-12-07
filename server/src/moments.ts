@@ -101,25 +101,62 @@ function decodeCursor(encoded: string): Cursor | null {
     return null;
 }
 
+interface CachedMomentEntry {
+    mtimeMs: number;
+    ctimeMs: number;
+    size: number;
+    ino: number;
+    moment: Moment | null;
+}
+
 export class MomentsArchive {
     private readonly files: FileManager;
     private readonly root: string;
+    private readonly cache = new Map<string, CachedMomentEntry>();
 
     constructor(workspace: string) {
         this.files = new FileManager(workspace, workspace);
         this.root = path.join(this.files.getSystemInfo().workspaceDir, 'moments');
     }
 
-    async read(id: string): Promise<Moment | null> {
+    invalidate(id: string): void {
+        this.cache.delete(id);
+    }
+
+    async read(id: string, options?: { useCache?: boolean }): Promise<Moment | null> {
         if (!isMomentId(id)) return null;
         const filename = path.join(this.root, ...id.split('/'));
         try {
             const stats = await lstat(filename);
-            if (!stats.isFile() || await realpath(filename) !== filename) return null;
+            if (!stats.isFile() || await realpath(filename) !== filename) {
+                this.cache.delete(id);
+                return null;
+            }
+            if (options?.useCache) {
+                const cached = this.cache.get(id);
+                if (cached
+                    && cached.mtimeMs === stats.mtimeMs
+                    && cached.ctimeMs === stats.ctimeMs
+                    && cached.size === stats.size
+                    && cached.ino === stats.ino) {
+                    return cached.moment;
+                }
+            }
             const { content } = await this.files.readFileContent(filename);
-            return parseMoment(id, content, stats.birthtimeMs || stats.mtimeMs);
+            const moment = parseMoment(id, content, stats.birthtimeMs || stats.mtimeMs);
+            this.cache.set(id, {
+                mtimeMs: stats.mtimeMs,
+                ctimeMs: stats.ctimeMs,
+                size: stats.size,
+                ino: stats.ino,
+                moment,
+            });
+            return moment;
         } catch (error) {
-            if (isMissing(error) || (error instanceof FileManagerError && ['ENOENT', 'LIMIT_EXCEEDED'].includes(error.code))) return null;
+            if (isMissing(error) || (error instanceof FileManagerError && ['ENOENT', 'LIMIT_EXCEEDED'].includes(error.code))) {
+                this.cache.delete(id);
+                return null;
+            }
             throw error;
         }
     }
@@ -128,11 +165,18 @@ export class MomentsArchive {
         const cursor = encoded === null ? null : decodeCursor(encoded);
         if (encoded !== null && !cursor) return null;
         try {
-            if (!(await lstat(this.root)).isDirectory() || await realpath(this.root) !== this.root) return { items: [], nextCursor: null };
+            if (!(await lstat(this.root)).isDirectory() || await realpath(this.root) !== this.root) {
+                this.cache.clear();
+                return { items: [], nextCursor: null };
+            }
         } catch (error) {
-            if (isMissing(error)) return { items: [], nextCursor: null };
+            if (isMissing(error)) {
+                this.cache.clear();
+                return { items: [], nextCursor: null };
+            }
             throw error;
         }
+        const seenIds = new Set<string>();
         let items: Moment[] = [];
         for (const year of await directories(this.root, yearPattern)) {
             const yearDir = path.join(this.root, year);
@@ -144,15 +188,19 @@ export class MomentsArchive {
                     if (isMissing(error)) return [];
                     throw error;
                 })).filter(entry => entry.isFile()).map(entry => `${folder}/${entry.name}`).filter(isMomentId);
+                for (const id of ids) seenIds.add(id);
                 // 缺少 created 的文件可能在归档月份之外创建。逐批比较真实排序键，
                 // 保留当前页和下一条，避免按目录剪枝造成漏项。
-                for (let start = 0; start < ids.length; start += 8) {
-                    for (const clip of await Promise.all(ids.slice(start, start + 8).map(id => this.read(id)))) {
+                for (let start = 0; start < ids.length; start += 16) {
+                    for (const clip of await Promise.all(ids.slice(start, start + 16).map(id => this.read(id, { useCache: true })))) {
                         if (clip && (!cursor || compare(clip, cursor) > 0)) items.push(clip);
                     }
                     items = items.sort(compare).slice(0, pageSize + 1);
                 }
             }
+        }
+        for (const cachedId of this.cache.keys()) {
+            if (!seenIds.has(cachedId)) this.cache.delete(cachedId);
         }
         const hasMore = items.length > pageSize;
         if (hasMore) items.pop();

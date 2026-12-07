@@ -3,7 +3,9 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
-import { mkdir, mkdtemp, readFile, rm, symlink, unlink, writeFile } from 'node:fs/promises';
+import zlib from 'node:zlib';
+import { mkdir, mkdtemp, readFile, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
+import { MomentsArchive } from '../dist/moments.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
@@ -59,7 +61,7 @@ async function fixture(t, companionHandler) {
         await writeFile(file, contents);
         return file;
     };
-    return { root, request, create };
+    return { root, origin, request, create };
 }
 
 test('动态列表使用实际工作区和剪藏时间，保留完整摘要并分页读取历史', async t => {
@@ -193,4 +195,73 @@ test('整篇删除通过配对接口提交准确归档和版本，远端失败�
         url: '/api/moments/delete', authorization: 'Bearer clipper-test-token', body,
     })));
     assert.equal(await readFile(other, 'utf8'), markdown('2026-10-28', '其他月份同名'));
+});
+
+test('MomentsArchive 复用 stat 缓存、外部修改/删除后失效，且列表支持 gzip 响应压缩', async t => {
+    const { root, origin, request, create } = await fixture(t);
+    const archive = new MomentsArchive(root);
+    const origReadFile = archive.files.readFileContent.bind(archive.files);
+    let diskReads = 0;
+    archive.files.readFileContent = async (...args) => {
+        diskReads += 1;
+        return origReadFile(...args);
+    };
+
+    const fileA = await create('2026/02/条目A.md', markdown('2026-02-01T10:00:00Z', '初始摘要A'));
+    const fileB = await create('2026/02/条目B.md', markdown('2026-02-02T10:00:00Z', '初始摘要B'));
+
+    const firstScan = await archive.list(null);
+    assert.equal(firstScan.items.length, 2);
+    assert.equal(diskReads, 2);
+
+    const secondScan = await archive.list(null);
+    assert.equal(secondScan.items.length, 2);
+    assert.equal(diskReads, 2);
+
+    // 外部修改 fileA 的内容与 mtime 后，仅重新读取被改动的文件
+    await writeFile(fileA, markdown('2026-02-01T10:00:00Z', '外部修改后的摘要A（更长文本触发大小与时间变化）'));
+    const bumped = new Date(Date.now() + 5_000);
+    await utimes(fileA, bumped, bumped);
+    const afterEdit = await archive.list(null);
+    assert.equal(diskReads, 3);
+    assert.equal(afterEdit.items.find(item => item.id === '2026/02/条目A.md')?.summary, '外部修改后的摘要A（更长文本触发大小与时间变化）');
+
+    // 外部删除 fileB 后列表立即移除，且再次创建同路径文件会重新读取
+    await unlink(fileB);
+    const afterDelete = await archive.list(null);
+    assert.deepEqual(afterDelete.items.map(item => item.id), ['2026/02/条目A.md']);
+    await create('2026/02/条目B.md', markdown('2026-02-03T10:00:00Z', '重建后的摘要B'));
+    const afterRecreate = await archive.list(null);
+    assert.equal(diskReads, 4);
+    assert.equal(afterRecreate.items.find(item => item.id === '2026/02/条目B.md')?.summary, '重建后的摘要B');
+
+    // 构造超过 1 KiB 的响应并校验 gzip 响应头与解压内容
+    for (let i = 0; i < 8; i++) {
+        await create(`2026/03/批量-${i}.md`, markdown(`2026-03-0${i + 1}T12:00:00Z`, '这是用于验证 gzip 压缩的长摘要内容'.repeat(4)));
+    }
+    const plain = await (await request()).json();
+    const rawRes = await new Promise((resolve, reject) => {
+        const req = http.request(`${origin}/api/moments`, {
+            method: 'GET',
+            headers: {
+                Authorization: 'Bearer green-test-token',
+                'Accept-Encoding': 'gzip',
+            },
+        }, res => {
+            const chunks = [];
+            res.on('data', chunk => chunks.push(chunk));
+            res.on('end', () => resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                body: Buffer.concat(chunks),
+            }));
+        });
+        req.on('error', reject);
+        req.end();
+    });
+    assert.equal(rawRes.status, 200);
+    assert.equal(rawRes.headers['content-encoding'], 'gzip');
+    assert.equal(rawRes.headers.vary, 'Accept-Encoding');
+    const decompressed = JSON.parse(zlib.gunzipSync(rawRes.body).toString('utf8'));
+    assert.deepEqual(decompressed, plain);
 });

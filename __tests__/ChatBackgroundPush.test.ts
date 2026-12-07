@@ -3,6 +3,7 @@ import type { NotificationTaskPayload } from 'expo-notifications';
 const TASK = 'lvtian-chat-background-sync';
 
 jest.mock('expo', () => ({ requireOptionalNativeModule: jest.fn() }));
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-localization', () => ({ getLocales: () => [{ languageCode: 'zh' }] }));
 jest.mock('expo-notifications', () => ({
     getDevicePushTokenAsync: jest.fn(),
@@ -57,9 +58,11 @@ function mockAndroid(hasModules: boolean) {
     }>('../src/services/chatNotifications');
     const { useSettingsStore } = require('../src/store/useSettingsStore') as typeof import('../src/store/useSettingsStore');
     useSettingsStore.setState({ hasHydrated: true, chatNotificationsEnabled: false, chatNotificationPreview: true });
+    const { fetch } = require('expo/fetch') as { fetch: jest.Mock };
+    fetch.mockReset();
     const { startChatBackgroundPush } = require('../src/services/chatBackgroundPush') as
         typeof import('../src/services/chatBackgroundPush');
-    return { startChatBackgroundPush, tasks, notifications, client, notificationsService, useSettingsStore };
+    return { startChatBackgroundPush, fetch, tasks, notifications, client, notificationsService, useSettingsStore };
 }
 
 const flush = async () => {
@@ -70,17 +73,18 @@ describe('Android chat background synchronization', () => {
     afterEach(() => jest.restoreAllMocks());
 
     it('keeps using the installed Firebase setup with no capability flag in the update', async () => {
-        const { startChatBackgroundPush, notifications, tasks, client } = mockAndroid(true);
+        const { startChatBackgroundPush, fetch, notifications, tasks, client } = mockAndroid(true);
         const syncInBackground = jest.fn().mockResolvedValue(true);
         client.AssistantClient.getInstance.mockReturnValue({ syncInBackground });
         notifications.getDevicePushTokenAsync.mockResolvedValue({ type: 'android', data: 'test-device-token' });
-        const fetch = jest.spyOn(global, 'fetch').mockResolvedValue({ ok: true } as Response);
+        fetch.mockResolvedValue({ status: 204, ok: true, redirected: false });
         const stop = startChatBackgroundPush();
 
         await flush();
         expect(notifications.registerTaskAsync).toHaveBeenCalledWith(TASK);
         expect(fetch).toHaveBeenCalledWith('https://server.test/api/chat/sync-device', expect.objectContaining({
             body: JSON.stringify({ token: 'test-device-token', remove: false }),
+            redirect: 'error',
         }));
         expect(tasks.defineTask).toHaveBeenCalledWith(TASK, expect.any(Function));
         const [, runTask] = tasks.defineTask.mock.calls[0] as [string, (event: {
@@ -92,15 +96,17 @@ describe('Android chat background synchronization', () => {
     });
 
     it('registers system chat notifications when enabled and updates preview preference without stopping silent sync', async () => {
-        const { startChatBackgroundPush, notifications, notificationsService, useSettingsStore } = mockAndroid(true);
+        const { startChatBackgroundPush, fetch, notifications, notificationsService, useSettingsStore } = mockAndroid(true);
         notifications.getDevicePushTokenAsync.mockResolvedValue({ type: 'android', data: 'test-device-token' });
         notifications.registerTaskAsync.mockRejectedValueOnce(new Error('Background task registration failed'));
         useSettingsStore.setState({ chatNotificationsEnabled: true, chatNotificationPreview: true });
         let channelConfirmed = false;
-        const fetch = jest.spyOn(global, 'fetch').mockImplementation(async (_url, init) => {
+        fetch.mockImplementation(async (_url: string, init?: { body?: string }) => {
             const { taskNotification } = JSON.parse(String(init?.body));
             return {
+                status: 204,
                 ok: true,
+                redirected: false,
                 headers: {
                     get: (name: string) => {
                         if (!taskNotification) return null;
@@ -110,7 +116,7 @@ describe('Android chat background synchronization', () => {
                         return '2';
                     },
                 },
-            } as unknown as Response;
+            };
         });
         const stop = startChatBackgroundPush();
         try {
@@ -156,9 +162,8 @@ describe('Android chat background synchronization', () => {
     });
 
     it('leaves an APK without Firebase registration on foreground synchronization', async () => {
-        const { startChatBackgroundPush, notifications } = mockAndroid(true);
+        const { startChatBackgroundPush, fetch, notifications } = mockAndroid(true);
         notifications.getDevicePushTokenAsync.mockRejectedValue(new Error('Firebase is not initialized'));
-        const fetch = jest.spyOn(global, 'fetch');
         const stop = startChatBackgroundPush();
         await flush();
         expect(notifications.registerTaskAsync).not.toHaveBeenCalled();
