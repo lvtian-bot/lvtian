@@ -39,7 +39,10 @@ function ChatHome({ route, navigation }: NativeStackScreenProps<ChatStackParamLi
     const [capsuleTop, setCapsuleTop] = useState(0);
     return (
         <View style={styles.home}>
-            <ScrollEdgeBlur edgeHeight={top + capsuleTop}>
+            <ScrollEdgeBlur
+                edgeHeight={top + capsuleTop}
+                androidStatusBarShade={{ color: theme.colors.background, height: top }}
+            >
                 <ChatScreen route={route} identityHeight={identityHeight} />
             </ScrollEdgeBlur>
             <ChatHeader onCapsuleTopChange={setCapsuleTop} onHeightChange={setIdentityHeight} onOpenWorkRecords={() => navigation.navigate('WorkRecords')} />
