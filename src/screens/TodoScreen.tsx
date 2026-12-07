@@ -1,5 +1,4 @@
 import React from 'react';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
@@ -7,7 +6,8 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import { useAutomaticTaskCatalog } from '../components/AutomaticTaskCatalogProvider';
-import { feedCardStyles } from '../components/feedCardStyles';
+import { feedCardStyles, useTabFeedListStyle } from '../components/feedCardStyles';
+import { TabHomeTitle } from '../components/TabHomeTitle';
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import type { RootStackParamList } from '../types/navigation';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -22,20 +22,21 @@ export const TodoScreen = () => {
     const body = { fontSize: metrics.flashBody, lineHeight: metrics.flashLineHeight };
     const metadata = { fontSize: metrics.flashBody - 2, lineHeight: metrics.flashLineHeight - 2 };
     const { tasks, connectionKey, hasSnapshot, catalogRefreshing, manualRefreshing, error, refresh } = useAutomaticTaskCatalog();
-    const { top } = useSafeAreaInsets();
+    const listStyle = useTabFeedListStyle();
     const { refreshControl, indicator } = useTabRefreshControl(catalogRefreshing && !manualRefreshing, () => { refresh('pull'); });
 
     return <View style={feedCardStyles.page}>
-        <FlatList data={tasks} keyExtractor={task => task.id} contentContainerStyle={[feedCardStyles.list, styles.content, { paddingTop: top + theme.spacing.lg }]}
+        <FlatList data={tasks} keyExtractor={task => task.id} contentContainerStyle={listStyle}
             refreshControl={refreshControl}
-            ListHeaderComponent={error ? (
-                <View style={styles.notice}>
+            ListHeaderComponent={<View>
+                <TabHomeTitle label={t('tabs.todo')} leading={indicator} />
+                {error ? <View style={styles.notice}>
                     <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(error)}</Text>
                     <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.retry')} style={styles.action} onPress={() => { refresh('force'); }}>
                         <Text style={[body, styles.link]}>{t('automaticTasks.retry')}</Text>
                     </TouchableOpacity>
-                </View>
-            ) : undefined}
+                </View> : null}
+            </View>}
             ListEmptyComponent={hasSnapshot && !error ? <View style={styles.empty}>
                 <Text style={[body, styles.title]}>{t('automaticTasks.empty')}</Text>
                 <Text style={[body, styles.secondary, styles.emptyHint]}>{t('automaticTasks.emptyHint')}</Text>
@@ -57,13 +58,10 @@ export const TodoScreen = () => {
                 <Icon accessible={false} name="chevron-right" size={20} color={theme.colors.textTertiary} />
             </TouchableOpacity>} />
         <HomeStatusBarShade />
-        {indicator && <View pointerEvents="none" style={[styles.refreshSlot, { top }]}>{indicator}</View>}
     </View>;
 };
 
 const styles = StyleSheet.create({
-    refreshSlot: { position: 'absolute', right: 12, zIndex: 1 },
-    content: { paddingBottom: theme.spacing.xl, flexGrow: 1 },
     row: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm },
     rowContent: { flex: 1, minWidth: 0, gap: theme.spacing.xs },
     title: { color: theme.colors.text, fontWeight: '600' },

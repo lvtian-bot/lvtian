@@ -4,11 +4,10 @@ import { ActivityIndicator, Alert, AppState, FlatList, Linking, Pressable, Scrol
 import { useTranslation } from 'react-i18next';
 
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { TabHomeTitle } from '../components/TabHomeTitle';
 import { EmptyState } from '../components/EmptyState';
-import { feedCardStyles } from '../components/feedCardStyles';
+import { feedCardStyles, useTabFeedListStyle } from '../components/feedCardStyles';
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
 import { MOMENTS_REFRESH_INTERVAL, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
@@ -48,7 +47,7 @@ type ReadRequest = { cursor: string | null; controller: AbortController };
 
 function Feed({ connection, identity }: { connection: MomentsConnection; identity: string }) {
     const { t } = useTranslation();
-    const { top } = useSafeAreaInsets();
+    const listStyle = useTabFeedListStyle();
     const metrics = useSettingsFont();
     const listRef = useRef<FlatList<Moment>>(null);
     useScrollToTop(listRef);
@@ -257,7 +256,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             <FlatList
                 ref={listRef}
                 testID="moments-feed"
-                contentContainerStyle={[feedCardStyles.list, styles.list, { paddingTop: top + spacing.md }]}
+                contentContainerStyle={listStyle}
                 data={page?.items ?? []}
                 keyExtractor={item => item.id}
                 renderItem={renderItem}
@@ -286,7 +285,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
 
 export function MomentsScreen() {
     const { t } = useTranslation();
-    const { top } = useSafeAreaInsets();
+    const listStyle = useTabFeedListStyle();
     const serverUrl = useAssistantStore(state => state.serverUrl);
     const serverToken = useAssistantStore(state => state.serverToken);
     const credentialsStatus = useAssistantStore(state => state.credentialsStatus);
@@ -294,7 +293,7 @@ export function MomentsScreen() {
     const identity = useMemo(() => momentsIdentity(connection), [connection]);
     if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) {
         return <View style={feedCardStyles.page}>
-            <ScrollView contentContainerStyle={[feedCardStyles.list, styles.list, { paddingTop: top + spacing.md }]}>
+            <ScrollView contentContainerStyle={listStyle}>
                 <TabHomeTitle label={t('tabs.moments')} />
                 {credentialsStatus !== 'loading' && <EmptyState text={t('assistant.notConnectedTitle')} />}
             </ScrollView>
@@ -305,7 +304,6 @@ export function MomentsScreen() {
 }
 
 const styles = StyleSheet.create({
-    list: { flexGrow: 1, paddingBottom: spacing.md },
     cardContent: { gap: spacing.sm },
     notice: { marginBottom: spacing.sm },
     title: { color: colors.text, fontWeight: '700' },
