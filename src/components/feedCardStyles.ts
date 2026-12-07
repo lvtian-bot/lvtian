@@ -24,7 +24,9 @@ const tabFeedStyles = StyleSheet.create({
     list: { flexGrow: 1, paddingBottom: theme.spacing.md },
 });
 
+export const tabFeedTopSpacing = theme.spacing.md + theme.spacing.xs;
+
 export function useTabFeedListStyle() {
     const { top } = useSafeAreaInsets();
-    return [feedCardStyles.list, tabFeedStyles.list, { paddingTop: top + theme.spacing.md + theme.spacing.xs }];
+    return [feedCardStyles.list, tabFeedStyles.list, { paddingTop: top + tabFeedTopSpacing }];
 }

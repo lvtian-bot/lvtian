@@ -7,7 +7,7 @@ import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { TabHomeTitle } from '../components/TabHomeTitle';
 import { EmptyState } from '../components/EmptyState';
-import { feedCardStyles, useTabFeedListStyle } from '../components/feedCardStyles';
+import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../components/feedCardStyles';
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
 import { MOMENTS_REFRESH_INTERVAL, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
@@ -280,7 +280,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                     : loading === 'more' ? <ActivityIndicator color={colors.primaryDark} />
                         : page?.nextCursor ? <Action label={t('common.loadMore')} metrics={metrics} disabled={!!editing || !!loading} onPress={loadMore} /> : undefined}
             />
-            <HomeStatusBarShade />
+            <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
         </View>
     );
 }
@@ -300,7 +300,7 @@ export function MomentsScreen() {
                 <TabHomeTitle label={t('tabs.moments')} />
                 {credentialsStatus !== 'loading' && <EmptyState text={t('assistant.notConnectedTitle')} />}
             </ScrollView>
-            <HomeStatusBarShade />
+            <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
         </View>;
     }
     return <Feed key={identity} connection={connection} identity={identity} />;

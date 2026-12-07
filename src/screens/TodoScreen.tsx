@@ -6,7 +6,7 @@ import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import { useAutomaticTaskCatalog } from '../components/AutomaticTaskCatalogProvider';
-import { feedCardStyles, useTabFeedListStyle } from '../components/feedCardStyles';
+import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../components/feedCardStyles';
 import { TabHomeTitle } from '../components/TabHomeTitle';
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import type { RootStackParamList } from '../types/navigation';
@@ -59,7 +59,7 @@ export const TodoScreen = () => {
                 </View>
                 <Icon accessible={false} name="chevron-right" size={20} color={theme.colors.textTertiary} />
             </TouchableOpacity>} />
-        <HomeStatusBarShade />
+        <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
     </View>;
 };
 
