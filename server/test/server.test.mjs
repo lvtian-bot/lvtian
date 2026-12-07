@@ -1908,6 +1908,7 @@ test('LvtianServer sets 65s keepAliveTimeout / 66s headersTimeout and gzips JSON
             throw new Error('不启动真实引擎');
         },
     });
+    const fm = new FileManager(tmpDir, tmpDir);
     const token = 'test-token-gzip-keepalive-1234567890';
     const server = new LvtianServer({
         port: 0,
@@ -1916,7 +1917,7 @@ test('LvtianServer sets 65s keepAliveTimeout / 66s headersTimeout and gzips JSON
         workspace: tmpDir,
         dataDir: tmpDir,
         assistantName: 'GzipTestBot',
-    }, sm, mm, engine);
+    }, sm, mm, engine, fm);
 
     assert.equal(server.httpServer.keepAliveTimeout, 65_000);
     assert.equal(server.httpServer.headersTimeout, 66_000);
@@ -1951,9 +1952,10 @@ test('LvtianServer sets 65s keepAliveTimeout / 66s headersTimeout and gzips JSON
         req.end();
     });
 
+    const listPath = `/api/files/list?path=${encodeURIComponent(tmpDir)}`;
     try {
         // 大于 1 KiB 且接受 gzip：自动启用 gzip 压缩
-        const compressed = await rawGet('/api/files/list', { 'Accept-Encoding': 'br, gzip' });
+        const compressed = await rawGet(listPath, { 'Accept-Encoding': 'br, gzip' });
         assert.equal(compressed.status, 200);
         assert.equal(compressed.headers['content-encoding'], 'gzip');
         assert.equal(compressed.headers.vary, 'Accept-Encoding');
@@ -1962,7 +1964,7 @@ test('LvtianServer sets 65s keepAliveTimeout / 66s headersTimeout and gzips JSON
 
         // 明确不接受 gzip（identity 或 gzip;q=0, *）：返回未压缩 JSON
         for (const acceptEncoding of ['identity', 'gzip;q=0, *']) {
-            const plain = await rawGet('/api/files/list', { 'Accept-Encoding': acceptEncoding });
+            const plain = await rawGet(listPath, { 'Accept-Encoding': acceptEncoding });
             assert.equal(plain.status, 200);
             assert.equal(plain.headers['content-encoding'], undefined);
             assert.deepEqual(JSON.parse(plain.body.toString('utf8')), listData);
