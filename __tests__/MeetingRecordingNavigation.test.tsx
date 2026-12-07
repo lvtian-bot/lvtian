@@ -768,7 +768,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         const stop = startRecordingWebDav();
         try {
             await selectTab('Me');
-            await press('绿天');
+            await press('服务端连接');
             expect(navigation.getCurrentRoute()?.name).toBe('ConnectionSettings');
             const setField = async (label: string, value: string) => {
                 const field = renderer.root.findAllByType(SettingsFieldInput).find(input => input.props.label === label);

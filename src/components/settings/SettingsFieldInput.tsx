@@ -14,6 +14,7 @@ interface SettingsFieldInputProps {
     allowReveal?: boolean;
     editable?: boolean;
     autoFocus?: boolean;
+    maxLength?: number;
     hint?: string;
 }
 
@@ -26,6 +27,7 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
     allowReveal = true,
     editable = true,
     autoFocus,
+    maxLength,
     hint,
 }) => {
     const [focused, setFocused] = useState(false);
@@ -52,6 +54,7 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
                     accessibilityLabel={label}
                     editable={editable}
                     autoFocus={autoFocus}
+                    maxLength={maxLength}
                     autoComplete={secure && !allowReveal ? 'off' : undefined}
                     importantForAutofill={secure && !allowReveal ? 'no' : undefined}
                     autoCapitalize="none"

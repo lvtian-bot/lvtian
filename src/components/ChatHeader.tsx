@@ -40,6 +40,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange }: ChatHeaderProp
     const { t } = useTranslation();
     const size = useSettingsStore(state => state.chatAvatarSize);
     const avatarFilename = useSettingsStore(state => state.userAvatar);
+    const displayName = useSettingsStore(state => state.assistantDisplayName);
     const { headerMode } = useChatConnectionPresentation();
     const reduceMotion = useReducedMotion();
     const hasMountedRef = useRef(false);
@@ -75,71 +76,99 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange }: ChatHeaderProp
     }));
 
     const isStatus = headerMode !== 'title';
-    const name = t('about.appName');
+    const name = displayName ?? t('about.appName');
     const status = isStatus ? getHeaderStatusText(headerMode, t) : undefined;
 
     return (
         <SafeAreaView edges={['top', 'left', 'right']} style={styles.container} pointerEvents="box-none"
             onLayout={event => onHeightChange?.(event.nativeEvent.layout.height)}>
-            <Pressable
-                onPress={onOpenWorkRecords}
-                style={({ pressed }) => [styles.identity, pressed && styles.identityPressed]}
-                accessibilityRole="button"
-                accessibilityLabel={name}
-                accessibilityValue={status ? { text: status } : undefined}
-                accessibilityHint={t('workRecords.title', '工作记录')}
-                testID="chat-work-records-entry"
-            >
-                <AssistantAvatar filename={avatarFilename} style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]} />
-                <Text style={styles.name} numberOfLines={1}>{name}</Text>
-                {isStatus && (
-                    <Animated.View style={[styles.status, animatedStyle]} accessibilityLiveRegion="polite" testID="chat-header-status">
-                        <View style={styles.spinnerSlot}>
-                            <ActivityIndicator size={Platform.OS === 'android' ? 12 : 'small'}
-                                color={theme.colors.textSecondary} style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined} />
-                        </View>
-                        <Text style={styles.statusText} numberOfLines={1}>{status}</Text>
-                    </Animated.View>
-                )}
-            </Pressable>
+            <View pointerEvents="box-none" style={styles.identityLayer}>
+                <View pointerEvents="none" accessible={false} testID="chat-identity-shade"
+                    style={[styles.shade, { top: theme.spacing.xs + size / 2 }]} />
+                <Pressable
+                    onPress={onOpenWorkRecords}
+                    style={({ pressed }) => [styles.identity, pressed && styles.identityPressed]}
+                    accessibilityRole="button"
+                    accessibilityLabel={name}
+                    accessibilityValue={status ? { text: status } : undefined}
+                    accessibilityHint={t('workRecords.title', '工作记录')}
+                    testID="chat-work-records-entry"
+                >
+                    <View style={[styles.avatarShadow, { borderRadius: size / 2 }]}>
+                        <AssistantAvatar filename={avatarFilename} style={[styles.avatar, { width: size, height: size, borderRadius: size / 2 }]} />
+                    </View>
+                    <View style={styles.capsule} testID="chat-identity-capsule">
+                        <Text style={styles.name} numberOfLines={1}>{name}</Text>
+                        {isStatus && (
+                            <Animated.View style={[styles.status, animatedStyle]} accessibilityLiveRegion="polite" testID="chat-header-status">
+                                <View style={styles.spinnerSlot}>
+                                    <ActivityIndicator size={Platform.OS === 'android' ? 12 : 'small'}
+                                        color={theme.colors.textSecondary} style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined} />
+                                </View>
+                                <Text style={styles.statusText} numberOfLines={1}>{status}</Text>
+                            </Animated.View>
+                        )}
+                    </View>
+                </Pressable>
+            </View>
         </SafeAreaView>
     );
 }
 
 const styles = StyleSheet.create({
     container: {
-        alignItems: 'center',
         position: 'absolute', left: 0, right: 0, top: 0, zIndex: 2,
+    },
+    identityLayer: { alignItems: 'center' },
+    shade: {
+        position: 'absolute', left: 0, right: 0, bottom: -16,
+        backgroundImage: 'linear-gradient(to bottom, rgba(245,245,247,0) 0%, rgba(245,245,247,0.45) 30%, rgba(245,245,247,0.94) 64%, rgba(245,245,247,0.88) 78%, rgba(245,245,247,0) 100%)',
     },
     identity: {
         alignItems: 'center',
         minWidth: 56,
         minHeight: 56,
+        maxWidth: '100%',
         paddingTop: theme.spacing.xs,
         paddingHorizontal: theme.spacing.s,
-        rowGap: 2,
+        rowGap: 4,
     },
     identityPressed: {
         opacity: 0.65,
+    },
+    avatarShadow: {
+        backgroundColor: theme.colors.surface,
+        shadowColor: theme.colors.black,
+        shadowOpacity: 0.2,
+        shadowOffset: { width: 0, height: 3 },
+        shadowRadius: 6,
+        elevation: 5,
     },
     avatar: {
         borderWidth: 2, borderColor: theme.colors.surface,
         backgroundColor: theme.colors.surface,
     },
+    capsule: {
+        alignItems: 'center',
+        maxWidth: '100%',
+        paddingHorizontal: 12,
+        paddingVertical: 3,
+        borderRadius: 24,
+        backgroundColor: theme.colors.surface,
+    },
     name: {
-        paddingHorizontal: 8, borderRadius: 8, backgroundColor: theme.colors.surface,
+        textAlign: 'center',
         color: theme.colors.text,
-        fontSize: 14,
-        lineHeight: 18,
+        fontSize: 16,
+        lineHeight: 20,
         fontWeight: '600',
         includeFontPadding: false,
     },
     status: {
         alignItems: 'center',
         flexDirection: 'row',
-        minHeight: 16, borderRadius: 8, backgroundColor: theme.colors.surface,
+        minHeight: 16,
         maxWidth: '100%',
-        paddingHorizontal: theme.spacing.m,
     },
     statusText: {
         color: theme.colors.textSecondary,

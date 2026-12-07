@@ -3,8 +3,9 @@ import ReactTestRenderer from 'react-test-renderer';
 import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import i18n from '../src/i18n';
 import * as diagnosticLog from '../src/services/diagnosticLog';
-import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
+import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
 import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
+import { ChatHeader } from '../src/components/ChatHeader';
 import { AboutScreen } from '../src/screens/AboutScreen';
 import { PermissionInfoScreen } from '../src/screens/PermissionInfoScreen';
 import { MeScreen } from '../src/screens/MeScreen';
@@ -54,6 +55,8 @@ describe('设置页面', () => {
             useAccountUsageStore.getState().clear();
             useSettingsStore.setState({
                 fontSize: 'standard',
+                chatAvatarSize: 60,
+                assistantDisplayName: undefined,
                 markdownTheme: 'default',
                 cloudProvider: 'none',
                 webDavConfig: { server: '', username: '' },
@@ -166,6 +169,56 @@ describe('设置页面', () => {
         // 验证缓存管理已被彻底移除
         expect(allTexts).not.toContain('本地缓存管理');
         expect(allTexts).not.toContain('缓存管理');
+    });
+
+    it('点击「我」页名字即可重命名，取消保留原名，保存同步主聊天，保存空白恢复默认', async () => {
+        const openWorkRecords = jest.fn();
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(<><MeScreen /><ChatHeader onOpenWorkRecords={openWorkRecords} /></>);
+        });
+        const root = currentRenderer!.root;
+        const entry = (testID: string) => root.findAllByProps({ testID }).find(node => typeof node.props.onPress === 'function')!;
+        const meName = () => entry('me-assistant-name').props.accessibilityLabel;
+        const chatName = () => entry('chat-work-records-entry').props.accessibilityLabel;
+        const sheet = () => root.findByType(SettingsEditSheet);
+        const input = () => sheet().findByType(SettingsFieldInput);
+        const open = () => ReactTestRenderer.act(async () => entry('me-assistant-name').props.onPress());
+
+        expect([meName(), chatName()]).toEqual(['绿天', '绿天']);
+        await open();
+        expect(input().props.placeholder).toBe('绿天');
+        await ReactTestRenderer.act(async () => input().props.onChangeText('未保存'));
+        await ReactTestRenderer.act(async () => sheet().props.onClose());
+        expect([meName(), chatName()]).toEqual(['绿天', '绿天']);
+
+        await open();
+        await ReactTestRenderer.act(async () => input().props.onChangeText('  青鸟  '));
+        await ReactTestRenderer.act(async () => sheet().props.onConfirm());
+        expect(root.findAllByType(SettingsEditSheet)).toHaveLength(0);
+        expect([meName(), chatName()]).toEqual(['青鸟', '青鸟']);
+        await ReactTestRenderer.act(async () => entry('chat-work-records-entry').props.onPress());
+        expect(openWorkRecords).toHaveBeenCalledTimes(1);
+
+        await open();
+        expect(input().props.value).toBe('青鸟');
+        await ReactTestRenderer.act(async () => input().props.onChangeText('  '));
+        await ReactTestRenderer.act(async () => sheet().props.onConfirm());
+        expect([meName(), chatName()]).toEqual(['绿天', '绿天']);
+    });
+
+    it('头像大小只提供 50、60、70 dp，点选任意档位后立刻收起弹窗', async () => {
+        await ReactTestRenderer.act(async () => { currentRenderer = ReactTestRenderer.create(<AppSettingsScreen />); });
+        const root = currentRenderer!.root;
+        const avatarRow = () => root.findAllByType(SettingsRow).find(node => node.props.title === '主聊天头像大小')!;
+        const choices = () => root.findAllByType(SettingsChoice);
+        for (const size of [60, 70, 50]) {
+            await ReactTestRenderer.act(async () => avatarRow().props.onPress());
+            expect(choices().map(node => node.props.title)).toEqual(['50 dp', '60 dp', '70 dp']);
+            expect(choices().find(node => node.props.selected)?.props.title).toBe(avatarRow().props.value);
+            await ReactTestRenderer.act(async () => choices().find(node => node.props.title === `${size} dp`)!.props.onPress());
+            expect(choices()).toHaveLength(0);
+            expect(avatarRow().props.value).toBe(`${size} dp`);
+        }
     });
 
     it('在 App 设置中直接显示两个通知开关，使用与其他设置页一致的深色分组标题', async () => {
@@ -320,11 +373,8 @@ describe('设置页面', () => {
         });
         expect(mockNavigate).toHaveBeenCalledWith('AgentConfig');
 
-        // 点击绿天服务端配置区域
-        const serverConfigItem = pressables.find((p) => {
-            const texts = p.findAllByType(Text).flatMap((n) => n.props.children);
-            return texts.some((t) => typeof t === 'string' && t.includes('绿天'));
-        });
+        // 点击名称下方的服务端连接状态
+        const serverConfigItem = pressables.find(p => p.props.testID === 'me-connection-settings');
         expect(serverConfigItem).toBeDefined();
 
         await ReactTestRenderer.act(async () => {
