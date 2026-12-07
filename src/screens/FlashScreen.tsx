@@ -3,7 +3,7 @@ import { View, StyleSheet, FlatList, Pressable, Platform, Text, Alert, Clipboard
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
+import { ScrollEdgeBlur } from '../components/ScrollEdgeBlur';
 import { FlashNoteCard } from '../components/FlashNoteCard';
 import { flashSearchStyles } from '../components/flashSearchStyles';
 import { theme } from '../utils/theme';
@@ -29,6 +29,7 @@ type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 export const FlashScreen = () => {
     const { top } = useSafeAreaInsets();
     const [toolsHeight, setToolsHeight] = useState(56);
+    const [searchBottom, setSearchBottom] = useState(0);
     const navigation = useNavigation<FlashScreenNavigationProp>();
     const { t } = useTranslation();
 
@@ -168,22 +169,24 @@ export const FlashScreen = () => {
 
     return (
         <NoteListContainer>
-            <FlatList
-                data={notes}
-                renderItem={renderItem}
-                keyExtractor={(item, index) => `${item.id}-${index}`}
-                contentContainerStyle={[feedCardStyles.list, styles.list, { paddingTop: top + toolsHeight + theme.spacing.sm }]}
-                onEndReached={handleLoadMore}
-                onEndReachedThreshold={0.5}
-                ListFooterComponent={<ListFooter loading={loading} hasMore={hasMore} textEnd="-- End of Timeline --" />}
-                refreshControl={refreshControl}
-            />
-
-            <HomeStatusBarShade />
+            <ScrollEdgeBlur edgeHeight={top + searchBottom}>
+                <FlatList
+                    style={feedCardStyles.page}
+                    data={notes}
+                    renderItem={renderItem}
+                    keyExtractor={(item, index) => `${item.id}-${index}`}
+                    contentContainerStyle={[feedCardStyles.list, styles.list, { paddingTop: top + toolsHeight + theme.spacing.sm }]}
+                    onEndReached={handleLoadMore}
+                    onEndReachedThreshold={0.5}
+                    ListFooterComponent={<ListFooter loading={loading} hasMore={hasMore} textEnd="-- End of Timeline --" />}
+                    refreshControl={refreshControl}
+                />
+            </ScrollEdgeBlur>
             <View pointerEvents="box-none" style={[styles.tools, { top }]}
                 onLayout={event => setToolsHeight(event.nativeEvent.layout.height)}>
                 <View style={flashSearchStyles.row} pointerEvents="box-none">
                     <Pressable accessibilityRole="button" accessibilityLabel={t('timeline.search')}
+                        onLayout={({ nativeEvent: { layout } }) => setSearchBottom(layout.y + layout.height)}
                         onPress={() => navigation.navigate('FlashSearch')} style={flashSearchStyles.pill}>
                         <Icon name="search" size={20} color={theme.colors.mutedText} />
                         <Text style={flashSearchStyles.placeholder}>{t('timeline.search')}</Text>
