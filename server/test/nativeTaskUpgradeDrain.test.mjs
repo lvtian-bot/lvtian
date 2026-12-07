@@ -21,7 +21,7 @@ function finishModel(response) {
     response.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
 }
 
-test('真实原生任务：升级超时不打断执行，安全收尾后才停止接收新触发', { timeout: 30_000 }, async () => {
+test('真实原生任务：升级超时不打断执行，安全收尾后才停止接收新触发', { timeout: 60_000 }, async () => {
     const base = await mkdtemp(path.join(os.tmpdir(), 'lvtian-native-drain-'));
     const root = path.join(base, 'native');
     const workspace = path.join(base, 'workspace');

@@ -4,12 +4,14 @@ import AgentRegistry from '@deepseek-ai/dsh-agent';
 import AgentLoop from '@deepseek-ai/dsh-agent-loop';
 import LocalJobRegistry from '@deepseek-ai/dsh-jobs-local';
 import LlmRuntime, { LlmAdapter, createUserMessage } from '@deepseek-ai/dsh-llm';
-import SessionStore, { SessionId } from '@deepseek-ai/dsh-session';
+import { SessionId } from '@deepseek-ai/dsh-session';
+import SessionStore from '@deepseek-ai/dsh-session-store';
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted';
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection';
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt';
 import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs';
 import ToolRuntime from '@deepseek-ai/dsh-tools';
-import * as NativeToolExecutor from '@deepseek-ai/dsh-tool-executor-native';
+import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import { apply } from '../../dist/autonomousJobReplyPlugin.js';
 
 function* block(index, value) {
@@ -37,8 +39,8 @@ class LocalAdapter extends LlmAdapter {
 const text = (text) => ({ type: 'text', text });
 const stop = { type: 'finish', reason: { kind: 'stop' } };
 const ctx = new Context();
-for (const plugin of [LlmRuntime, SessionStore, SessionProjectionRegistry, SystemPrompt, ToolRuntime,
-    NativeToolExecutor, AgentRegistry, LocalJobRegistry, ToolJobs]) await ctx.plugin(plugin);
+for (const plugin of [LlmRuntime, SessionStore, PersistedSessionDataService, SessionProjectionRegistry, SystemPrompt, ToolRuntime,
+    NativeToolRegistry, AgentRegistry, LocalJobRegistry, ToolJobs]) await ctx.plugin(plugin);
 await ctx.plugin(AgentLoop, { agents: [] });
 const dispose = apply(ctx);
 try {
