@@ -45,6 +45,9 @@ export function ConnectionSettingsScreen() {
     const { toast, showToast } = useSettingsToast();
     const { serverUrl, serverToken, credentialsStatus, credentialsError, loadSavedCredentials, setServerConfig } = useAssistantStore();
     const webDavConfig = useSettingsStore(state => state.webDavConfig);
+    const displayName = useSettingsStore(state => state.assistantDisplayName);
+    const setDisplayName = useSettingsStore(state => state.setAssistantDisplayName);
+    const [draftName, setDraftName] = useState<string | null>(null);
     const [storedPassword, setStoredPassword] = useState<string | null>(null);
     const [edit, setEdit] = useState<ConnectionEdit>();
     const [verifying, setVerifying] = useState<ConnectionGroup>();
@@ -57,6 +60,7 @@ export function ConnectionSettingsScreen() {
     const serverConnection = { url: serverUrl, token: serverToken };
     const cloudConnection = { server: webDavConfig.server, username: webDavConfig.username, password: storedPassword ?? '' };
     const blocked = saving || !!verifying || readingClipboard;
+    const defaultName = t('about.appName');
 
     useEffect(() => {
         let active = true;
@@ -232,6 +236,10 @@ export function ConnectionSettingsScreen() {
     return (
         <View style={styles.container}>
             <ScrollView contentContainerStyle={styles.content}>
+                <SettingsGroup>
+                    <SettingsRow icon="account-edit-outline" title={t('common.rename')}
+                        value={displayName ?? defaultName} onPress={() => setDraftName(displayName ?? '')} last />
+                </SettingsGroup>
                 <View style={styles.section}>
                     <SettingsGroupLabel plain>{t('settings.serverConfig')}</SettingsGroupLabel>
                     <SettingsGroup>
@@ -264,6 +272,16 @@ export function ConnectionSettingsScreen() {
                     {errors.cloud ? <Text accessibilityRole="alert" style={styles.error}>{errors.cloud}</Text> : null}
                 </View>
             </ScrollView>
+            {draftName !== null && (
+                <SettingsEditSheet title={t('common.rename')} onClose={() => setDraftName(null)}
+                    onConfirm={() => {
+                        setDisplayName(draftName);
+                        setDraftName(null);
+                    }} confirmLabel={t('common.save')}>
+                    <SettingsFieldInput label={t('common.enterNewName')} placeholder={defaultName}
+                        autoFocus maxLength={20} value={draftName} onChangeText={setDraftName} />
+                </SettingsEditSheet>
+            )}
             {edit && field && !switchWarning ? (
                 <SettingsEditSheet title={t(edit.group === 'server' ? 'settings.serverConfig' : 'settings.cloudRepoConfig')}
                     onClose={() => setEdit(undefined)} onConfirm={confirmEdit} busy={saving} error={saveError}>

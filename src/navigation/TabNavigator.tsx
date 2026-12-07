@@ -8,6 +8,7 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChatScreen } from '../screens/ChatScreen';
 import { ChatHeader } from '../components/ChatHeader';
+import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { WorkRecordsScreen } from '../screens/WorkRecordsScreen';
 import { FlashScreen } from '../screens/FlashScreen';
 import { TodoScreen } from '../screens/TodoScreen';
@@ -37,6 +38,7 @@ function ChatHome({ route, navigation }: NativeStackScreenProps<ChatStackParamLi
     return (
         <View style={styles.home}>
             <ChatScreen route={route} identityHeight={identityHeight} />
+            <HomeStatusBarShade mode="solid" />
             <ChatHeader onHeightChange={setIdentityHeight} onOpenWorkRecords={() => navigation.navigate('WorkRecords')} />
         </View>
     );

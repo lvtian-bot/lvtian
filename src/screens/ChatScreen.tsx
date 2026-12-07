@@ -62,6 +62,7 @@ import { ChatMessageMenu, type MessageAction, type MessageMenuAnchor } from '../
 import { ChatBubbleSelection } from '../components/ChatBubbleSelection';
 import { ChatBubbleSurface, ChatBubbleTextArea, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
 import { ChatBubbleText } from '../components/ChatBubbleText';
+import { floatingSurfaceShadow } from '../components/surfaceShadows';
 import { formatChatDate, formatChatTime, isPlainChatText, startsChatDay } from '../utils/chatDate';
 import { ChatStackParamList, RootStackParamList } from '../types/navigation';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -2072,17 +2073,13 @@ const styles = StyleSheet.create({
         zIndex: 10,
     },
     scrollBottomBtn: {
+        ...floatingSurfaceShadow,
         width: 36,
         height: 36,
         borderRadius: 18,
         backgroundColor: '#D9EAFD',
         justifyContent: 'center',
         alignItems: 'center',
-        elevation: 4,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 2 },
-        shadowOpacity: 0.15,
-        shadowRadius: 4,
     },
     toastContainer: {
         position: 'absolute',

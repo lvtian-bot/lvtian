@@ -3,13 +3,14 @@ import Renderer, { act } from 'react-test-renderer';
 import { Alert, AppState, FlatList, Linking, StyleSheet, TextInput, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
-import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
 import { AppNavigator } from '../src/navigation/AppNavigator';
+import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
 import { SettingsRow } from '../src/components/settings';
 import { MomentsScreen } from '../src/screens/MomentsScreen';
@@ -200,6 +201,12 @@ describe('从绿天底栏进入动态', () => {
             .filter(node => typeof node.props.onPress === 'function');
         expect(identity).toHaveLength(1);
         expect(identity[0].props.accessibilityLabel).toBe('绿天');
+        const solidStatusBar = renderer.root.findAllByType(HomeStatusBarShade)
+            .find(shade => shade.props.mode === 'solid')!.findByType(SafeAreaView);
+        expect(solidStatusBar.props.edges).toEqual(['top']);
+        expect(solidStatusBar.props.pointerEvents).toBe('none');
+        expect(StyleSheet.flatten(solidStatusBar.props.style)).toMatchObject({ backgroundColor: theme.colors.background });
+        expect(StyleSheet.flatten(solidStatusBar.props.style).backgroundImage).toBeUndefined();
         for (const name of names.slice(0, 4)) {
             await tapTab(name);
             expect(renderer.root.findAllByProps({ testID: `header-${name}Screen` })).toHaveLength(0);
@@ -228,6 +235,20 @@ describe('从绿天底栏进入动态', () => {
         expect(mockFetch).toHaveBeenCalledWith('https://lvtian.example/api/account-usage', expect.objectContaining({ method: 'GET' }));
         await act(async () => { navigation.goBack(); });
         expect(usageCalls()).toHaveLength(1);
+    });
+
+    it('「我」页点绿天先进入详情，详情卡片才提供重命名入口', async () => {
+        await mount();
+        await tapTab('Me');
+        expect(texts()).not.toContain('重命名');
+        const profile = renderer.root.findAllByProps({ testID: 'me-profile-card' })[0];
+        const entry = profile.findAll(node => typeof node.props.onPress === 'function')
+            .find(node => node.findAll(child => String(child.type) === 'Text' && child.props.children === '绿天').length > 0);
+        expect(entry).toBeDefined();
+        await act(async () => entry!.props.onPress());
+        expect(navigation.getCurrentRoute()?.name).toBe('ConnectionSettings');
+        const card = renderer.root.findAllByType(SettingsRow).find(row => row.props.title === '重命名');
+        expect(card?.props.value).toBe('绿天');
     });
 
     it('从「我」打开 App 设置即可看到通知开关，返回一次退出设置', async () => {

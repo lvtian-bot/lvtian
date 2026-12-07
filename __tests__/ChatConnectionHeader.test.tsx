@@ -2,6 +2,7 @@ import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import { ActivityIndicator, AppState, Image, StyleSheet, Text, TouchableOpacity, type AppStateStatus } from 'react-native';
 import { ChatHeader } from '../src/components/ChatHeader';
+import { floatingSurfaceShadow } from '../src/components/surfaceShadows';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -84,17 +85,20 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         jest.useRealTimers();
     });
 
-    it('主聊天默认使用 60 dp，调整头像时渐变始终从头像下半部开始且不拦触摸', async () => {
+    it('主聊天默认使用 60 dp，改变档位后投影仍只挂在名称胶囊上', async () => {
         const previous = useSettingsStore.getState().chatAvatarSize;
         try {
             expect(previous).toBe(60);
             await act(async () => { headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />); });
             for (const size of [50, 60, 70] as const) {
                 await act(async () => { useSettingsStore.getState().setChatAvatarSize(size); });
-                expect(StyleSheet.flatten(headerRenderer!.root.findByType(Image).props.style)).toMatchObject({ width: size, height: size });
-                const shade = headerRenderer!.root.findAllByProps({ testID: 'chat-identity-shade' })[0];
-                expect(shade.props.pointerEvents).toBe('none');
-                expect(StyleSheet.flatten(shade.props.style).top).toBe(4 + size / 2);
+                const avatar = StyleSheet.flatten(headerRenderer!.root.findByType(Image).props.style);
+                expect(avatar).toMatchObject({ width: size, height: size });
+                expect(avatar.boxShadow).toBeUndefined();
+                expect(avatar.elevation).toBeUndefined();
+                const capsule = headerRenderer!.root.findAllByProps({ testID: 'chat-identity-capsule' })[0];
+                expect(StyleSheet.flatten(capsule.props.style)).toMatchObject(floatingSurfaceShadow);
+                expect(headerRenderer!.root.findAllByProps({ testID: 'chat-identity-shade' })).toHaveLength(0);
             }
         } finally { await act(async () => { useSettingsStore.getState().setChatAvatarSize(previous); }); }
     });

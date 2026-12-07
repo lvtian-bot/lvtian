@@ -3,6 +3,7 @@ import ReactTestRenderer, { act } from 'react-test-renderer';
 import * as Clipboard from 'expo-clipboard';
 import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsPrimaryButton, SettingsRow } from '../src/components/settings';
 import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
+import { ChatHeader } from '../src/components/ChatHeader';
 import i18n from '../src/i18n';
 import { ConnectionSettingsScreen } from '../src/screens/ConnectionSettingsScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
@@ -33,9 +34,9 @@ describe('绿天连接设置', () => {
     });
     const connect = jest.fn();
 
-    const render = async () => {
+    const render = async (companion?: React.ReactNode) => {
         await act(async () => {
-            renderer = ReactTestRenderer.create(<ConnectionSettingsScreen />);
+            renderer = ReactTestRenderer.create(<><ConnectionSettingsScreen />{companion}</>);
         });
     };
     const pressRow = async (label: string) => {
@@ -81,6 +82,7 @@ describe('绿天连接设置', () => {
             setServerConfig,
         });
         useSettingsStore.setState({
+            assistantDisplayName: undefined,
             cloudProvider: 'webdav',
             webDavConfig: { server: cloudAddress, username: 'test-account' },
         });
@@ -131,18 +133,48 @@ describe('绿天连接设置', () => {
         expect(input('assistant.token').props.value).toBe('replacement-token');
     });
 
-    it('两组各有一个卡片内的验证操作，分组标题采用深色样式', async () => {
+    it('改名独立成卡片，服务端和云端两组仍各有一个验证操作', async () => {
         await render();
         const labels = renderer.root.findAllByType(SettingsGroupLabel);
         expect(labels.map(label => [label.props.children, label.props.plain])).toEqual([
             ['服务端连接', true], ['云端同步', true],
         ]);
-        const groups = renderer.root.findAllByType(SettingsGroup);
+        const [renameGroup, ...groups] = renderer.root.findAllByType(SettingsGroup);
+        expect(renameGroup.findByType(SettingsRow).props.title).toBe('重命名');
         expect(groups).toHaveLength(2);
         expect(groups.map(group => {
             const action = group.findByType(SettingsPrimaryButton);
             return [action.props.label, action.props.appearance];
         })).toEqual([['验证', 'row'], ['验证', 'row']]);
+    });
+
+    it('详情卡片显示已有名称，取消不改名，保存立即同步主聊天且不会重连', async () => {
+        useSettingsStore.getState().setAssistantDisplayName('原来的名字');
+        await render(<ChatHeader onOpenWorkRecords={jest.fn()} />);
+        const renameRow = () => renderer.root.findAllByType(SettingsRow).find(row => row.props.title === '重命名')!;
+        const chatName = () => renderer.root.findAllByProps({ testID: 'chat-work-records-entry' })[0].props.accessibilityLabel;
+        expect(renameRow().props.value).toBe('原来的名字');
+        await pressRow('common.rename');
+        expect(input('common.enterNewName').props.value).toBe('原来的名字');
+        await enter('common.enterNewName', '未保存');
+        await act(async () => sheet().props.onClose());
+        expect(chatName()).toBe('原来的名字');
+
+        await pressRow('common.rename');
+        await enter('common.enterNewName', '  青鸟  ');
+        await confirm();
+        expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(0);
+        expect(renameRow().props.value).toBe('青鸟');
+        expect(chatName()).toBe('青鸟');
+
+        await pressRow('common.rename');
+        await enter('common.enterNewName', '   ');
+        await confirm();
+        expect(renameRow().props.value).toBe('绿天');
+        expect(chatName()).toBe('绿天');
+        expect(connect).not.toHaveBeenCalled();
+        expect(setServerConfig).not.toHaveBeenCalled();
+        expect(saveWebDavConnection).not.toHaveBeenCalled();
     });
 
     it('验证服务端和云端的已保存配置，无需重复保存或重连', async () => {
