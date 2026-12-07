@@ -187,6 +187,17 @@ test('update forwards original revision without replacing it with the latest', a
   const expected = { id: f.task.id, kind: 'weekly', title: 'old', prompt: 'old', time: '09:00:00.000', timeZone: 'UTC', weekdays: [2, 4], scheduledAt: '2098-12-01T09:00:00.000Z', updatedAt: '2026-01-01T00:00:00.000Z' };
   const result = await f.service.update(f.task.id, { expected, title: 'new' }); assert.equal(result.code, 'schedule_conflict'); assert.equal(f.calls.update[0].expectedUpdatedAt, expected.updatedAt);
 });
+test('wall-clock edits preserve short times and existing time zone aliases', async t => {
+  const f = await fixture(t);
+  await f.service.create(input);
+  const [expected] = await f.service.catalog();
+  await f.service.update(expected.id, { expected, timing: { kind: 'daily', time: '09:05', timeZone: 'GMT' } });
+  await f.service.update(expected.id, { expected, timing: { kind: 'weekly', time: '09:05:02.1', timeZone: 'GMT', weekdays: [5, 2] } });
+  assert.deepEqual(f.calls.update.map(request => request.patch.timing), [
+    { kind: 'daily', daily: { time: '09:05:00.000', time_zone: 'UTC' } },
+    { kind: 'weekly', weekly: { time: '09:05:02.100', time_zone: 'UTC', weekdays: [2, 5] } },
+  ]);
+});
 test('rejects invalid strings, time zones, wall times, weekdays and invalid absolute dates', async t => {
   const f = await fixture(t);
   const rules = [{ kind: 'daily', time: '12:00', timeZone: '+01:00' }, { kind: 'daily', time: '25:00', timeZone: 'UTC' }, { kind: 'daily', time: '12:00', timeZone: 'No/Such' }, { kind: 'weekly', time: '12:00', timeZone: 'UTC', weekdays: [0] }, { kind: 'weekly', time: '12:00', timeZone: 'UTC', weekdays: [2, 2] }, { kind: 'at', at: '2099-02-30T12:00:00Z' }];

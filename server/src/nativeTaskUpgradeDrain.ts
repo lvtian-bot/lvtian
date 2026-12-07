@@ -2,11 +2,10 @@ import type { Context } from '@deepseek-ai/cordis';
 
 export const inject = ['schedule', 'agents', 'sessions'];
 
-// DSH 0.2.2-rc.5 exposes no reversible Schedule drain. Use the same admission
+// DSH 0.2.3-alpha.4 exposes no reversible Schedule drain. Use the same admission
 // flags and FIFO barrier as its own disposal, without disposing storage or Agents.
 interface ScheduleRuntime {
     stopping: boolean;
-    clearTimer(): void;
     requestDrive(): void;
 }
 interface ScheduleLifecycle {
@@ -34,7 +33,7 @@ export function apply(ctx: Context): void {
             const agents = ctx.get('agents');
             const sessions = ctx.get('sessions');
             if (!schedule || !runtime || !agents || !sessions || schedule.stopping !== false || runtime.stopping !== false
-                || typeof runtime.clearTimer !== 'function' || typeof runtime.requestDrive !== 'function'
+                || typeof runtime.requestDrive !== 'function'
                 || typeof schedule.chain?.then !== 'function' || typeof schedule.notifications?.then !== 'function') {
                 reply(false);
                 return;
@@ -67,7 +66,7 @@ export function apply(ctx: Context): void {
                     if (schedule.runtime !== runtime || schedule.stopping || runtime.stopping) break;
                     // Same synchronous boundary: no timer or manual admission can enter after this check.
                     schedule.stopping = runtime.stopping = frozen = true;
-                    runtime.clearTimer();
+                    // Native TimeSource discards a wakeup rejected by the closed admission FIFO.
                     await schedule.notifications;
                     const flushed = await Promise.all(live.map(agent => sessions.flush(agent.session)));
                     if (held !== lease) return;

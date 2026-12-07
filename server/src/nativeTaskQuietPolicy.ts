@@ -22,7 +22,7 @@ export function matchesScheduledInput(messageId: string, expectedText: string, e
         && object(content[0]).text === expectedText;
 }
 
-// DSH 0.2.2-rc.5 bash/pwsh render these statuses in tool text without setting isError.
+// DSH bash/pwsh render these statuses in tool text without setting isError.
 // This is only a veto: neither shell output nor arbitrary error-like prose can grant silence.
 function hasNativeShellWarning(name: string, content: unknown): boolean {
     if (name !== 'bash' && name !== 'pwsh') return false;

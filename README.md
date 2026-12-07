@@ -22,7 +22,7 @@
 | 状态管理 | Zustand |
 | 导航 | React Navigation 7 |
 | 编辑器 | CodeMirror 6（WebView 托管，Vite 单文件打包） |
-| 服务端 | Node.js ≥ 22.19 · DeepSeek Harness · ACP 协议 · WebSocket |
+| 服务端 | Node.js 24.22.3 至 24.x，或 ≥ 26.13.1 · DeepSeek Harness · ACP 协议 · WebSocket |
 
 ## 快速上手
 

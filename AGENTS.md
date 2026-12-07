@@ -128,9 +128,9 @@
 
 | 类别 | 技术 | 版本/说明 |
 |-----|------|----------|
-| **运行时** | Node.js, JDK | Node.js >=22.13.0 / 24 LTS (移动端构建与 CI), Node.js >=22.19.0 (服务端守护), JDK 17 |
-| **核心框架** | React Native<br>Expo<br>React | 0.88.1<br>SDK 58 (~58.1.0 托管工作流 + 预构建插件)<br>19.3.0 |
-| **语言** | TypeScript | 6.0.3 (严格模式，严禁使用 any) |
+| **运行时** | Node.js, JDK | Node.js >=22.13.0 / 24 LTS (移动端构建与 CI), Node.js 24.22.3 至 24.x，或 26.13.1 及以上 (服务端守护), JDK 17 |
+| **核心框架** | React Native<br>Expo<br>React | 0.88.1<br>SDK 58 (~58.1.1 托管工作流 + 预构建插件)<br>19.3.0 |
+| **语言** | TypeScript | 客户端 6.0.3，服务端 7.0.2 (严格模式，严禁使用 any) |
 | **状态管理** | Zustand | 轻量级，模块化 Store (支持持久化) |
 | **导航** | React Navigation | 7 (Native Stack + Material Top Tabs，底栏定位) |
 | **国际化** | i18next | + react-i18next (启动首位加载) |

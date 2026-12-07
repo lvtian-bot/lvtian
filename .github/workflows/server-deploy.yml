@@ -233,6 +233,11 @@ jobs:
               }
             ' "${STAGE_RELEASE}/release-meta.json" "${DEPLOY_SHA}"
 
+            # Older release archives predate the runtime check.
+            if [ -f "${STAGE_RELEASE}/dist/checkNodeVersion.js" ]; then
+                "${SERVICE_NODE}" "${STAGE_RELEASE}/dist/checkNodeVersion.js" || exit 1
+            fi
+
             echo "=== 准备按锁文件与运行平台隔离的生产依赖 ==="
             NODE_TAG="$("${SERVICE_NODE}" -p '`${process.versions.node.split(".")[0]}-${process.platform}-${process.arch}`')"
             DEPS_HASH="$("${SERVICE_NODE}" -e '

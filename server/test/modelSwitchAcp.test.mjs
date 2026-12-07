@@ -1,3 +1,4 @@
+import manifest from '../package.json' with { type: 'json' };
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -90,7 +91,7 @@ test('App model API switches the same real ACP session through requests, jobs an
 
     let runtime = await start();
     const status = await fetch(runtime.origin + '/api/runtime-status', { headers: { Authorization: `Bearer ${config.token}` } });
-    assert.equal((await status.json()).dshVersion, '0.2.2-rc.5');
+    assert.equal((await status.json()).dshVersion, manifest.dependencies['@deepseek-ai/dsh']);
     await runtime.model(flash);
     const first = runtime.prompt('hold this request', flash.model);
     // Shutdown cancels the held request if a later assertion fails.

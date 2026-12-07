@@ -168,17 +168,6 @@ if ! [[ "${NODE_BIN}" =~ ^/[a-zA-Z0-9._/+@-]+$ ]] || [ ! -x "${NODE_BIN}" ]; the
     die "Node 可执行文件路径无效或不可执行: ${NODE_BIN}" "Node executable path is invalid or not executable: ${NODE_BIN}"
 fi
 
-CLI_LANG="${CLI_LANG}" "${NODE_BIN}" -e '
-const [major, minor] = process.versions.node.split(".").map(Number);
-if (major < 22 || (major === 22 && minor < 19)) {
-    const text = process.env.CLI_LANG === "zh"
-        ? `需要 Node.js >= 22.19.0，当前版本为 ${process.versions.node}`
-        : `Node.js >= 22.19.0 is required, found ${process.versions.node}`;
-    console.error(text);
-    process.exit(1);
-}
-' || exit 1
-
 RELEASES_DIR="${DEPLOY_ROOT}/releases"
 DEPS_DIR="${DEPLOY_ROOT}/deps"
 INCOMING_DIR="${DEPLOY_ROOT}/.incoming"
@@ -484,6 +473,22 @@ for req_file in \
     [ -f "${STAGE_RELEASE}/${req_file}" ] || die "发布包缺少必需文件: ${req_file}" "Release archive is missing required file: ${req_file}"
 done
 [ -d "${STAGE_RELEASE}/prompts" ] || die "发布包缺少必需目录: prompts" "Release archive is missing required directory: prompts"
+
+# Older release archives predate the runtime check.
+if [ -f "${STAGE_RELEASE}/dist/checkNodeVersion.js" ]; then
+    "${SERVICE_NODE}" "${STAGE_RELEASE}/dist/checkNodeVersion.js" || exit 1
+else
+    CLI_LANG="${CLI_LANG}" "${SERVICE_NODE}" -e '
+const [major, minor] = process.versions.node.split(".").map(Number);
+if (major < 22 || (major === 22 && minor < 19)) {
+    const text = process.env.CLI_LANG === "zh"
+        ? `需要 Node.js >= 22.19.0，当前版本为 ${process.versions.node}`
+        : `Node.js >= 22.19.0 is required, found ${process.versions.node}`;
+    console.error(text);
+    process.exit(1);
+}
+' || exit 1
+fi
 
 read -r PKG_VERSION PKG_SHA < <(CLI_LANG="${CLI_LANG}" "${SERVICE_NODE}" -e '
 const fs = require("node:fs");

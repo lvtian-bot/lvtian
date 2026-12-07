@@ -125,8 +125,8 @@ test('真实主聊天 ACP：原文、按需读日记、同会话刷新和恢复�
     let child;
     for (let attempt = 0; attempt < 50 && !child; attempt++) {
         child = (await captured()).find(request => {
-            const input = directInput(request);
-            return input && text(input).startsWith('独立子代理验证专用输入');
+            return request.some(message => message.source?.kind === 'agent-message'
+                && message.content.some(block => block.type === 'text' && block.text === '独立子代理验证专用输入'));
         });
         if (!child) await delay(100);
     }

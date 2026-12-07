@@ -31,7 +31,7 @@ export function apply(ctx: Context, { mainProfilePatch }: Config): void {
     // Apply the current ACP settings when DSH claims the reminder.
     ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
         // The Schedule package adds this source at runtime but omits its type
-        // augmentation from the public entry point in DSH 0.2.2-rc.5.
+        // augmentation from the public Schedule entry point.
         if ((message.source as { kind: string }).kind !== 'schedule') return;
         try {
             const selection = readDshModelSelection(mainProfilePatch) ?? DEEPSEEK_FLASH_ROUTE;
