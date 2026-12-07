@@ -222,6 +222,10 @@ describe('从绿天底栏进入动态', () => {
         for (const y of [58, 68, 78]) {
             await act(async () => capsule.props.onLayout({ nativeEvent: { layout: { y } } }));
             expect(chatBackdrop().props.edgeHeight).toBe(metrics.insets.top + y);
+            expect(chatBackdrop().props.androidStatusBarShade).toEqual({
+                color: theme.colors.background,
+                height: metrics.insets.top,
+            });
         }
         expect(chatBackdrop().findAllByProps({ testID: 'chat-work-records-entry' })).toHaveLength(0);
 
@@ -232,6 +236,7 @@ describe('从绿天底栏进入动态', () => {
         await act(async () => search.props.onLayout({ nativeEvent: { layout: { y: 8, height: 52 } } }));
         const flashBackdrop = flash.findByType(ScrollEdgeBlur);
         expect(flashBackdrop.props.edgeHeight).toBe(metrics.insets.top + 60);
+        expect(flashBackdrop.props.androidStatusBarShade).toBeUndefined();
         expect(flashBackdrop.findByType(FlatList)).toBeTruthy();
         expect(flashBackdrop.findAllByProps({ accessibilityLabel: i18n.t('timeline.search') })).toHaveLength(0);
     });
