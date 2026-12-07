@@ -29,6 +29,7 @@ type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 export const FlashScreen = () => {
     const { top } = useSafeAreaInsets();
     const [toolsHeight, setToolsHeight] = useState(56);
+    const listTopSpacing = toolsHeight + theme.spacing.sm;
     const navigation = useNavigation<FlashScreenNavigationProp>();
     const { t } = useTranslation();
 
@@ -173,7 +174,7 @@ export const FlashScreen = () => {
                 data={notes}
                 renderItem={renderItem}
                 keyExtractor={(item, index) => `${item.id}-${index}`}
-                contentContainerStyle={[feedCardStyles.list, styles.list, { paddingTop: top + toolsHeight + theme.spacing.sm }]}
+                contentContainerStyle={[feedCardStyles.list, styles.list, { paddingTop: top + listTopSpacing }]}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
                 onEndReached={handleLoadMore}
@@ -181,7 +182,7 @@ export const FlashScreen = () => {
                 ListFooterComponent={<ListFooter loading={loading} hasMore={hasMore} textEnd="-- End of Timeline --" />}
                 refreshControl={refreshControl}
             />
-            <HomeStatusBarShade />
+            <HomeStatusBarShade fadeHeight={listTopSpacing} />
             <View pointerEvents="box-none" style={[styles.tools, { top }]}
                 onLayout={event => setToolsHeight(event.nativeEvent.layout.height)}>
                 <View style={flashSearchStyles.row} pointerEvents="box-none">

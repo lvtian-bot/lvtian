@@ -11,6 +11,7 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
 import { AppNavigator } from '../src/navigation/AppNavigator';
+import { AssistantAvatar } from '../src/components/AssistantAvatar';
 import { ChatHeader } from '../src/components/ChatHeader';
 import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
@@ -216,16 +217,20 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
-    it('五个首页共用跨过状态栏下沿的渐变，顶部留白由可滚动内容管理', async () => {
+    it('五个首页共用近乎透明的渐隐下沿，主聊天和闪念对齐内容边界', async () => {
         const top = 28;
         await mount({ ...metrics, insets: { ...metrics.insets, top } });
-        const overlay = (screenRoot: Renderer.ReactTestInstance) => {
+        const overlay = (screenRoot: Renderer.ReactTestInstance, fadeHeight: number = theme.spacing.md) => {
             const view = screenRoot.findByType(HomeStatusBarShade).findByType(View);
             const style = StyleSheet.flatten(view.props.style);
             expect(view.props.pointerEvents).toBe('none');
-            expect(style).toMatchObject({ position: 'absolute', top: 0, height: top + theme.spacing.md });
-            expect(style.backgroundImage).toContain('linear-gradient(to bottom');
-            expect(style.backgroundImage).toContain(`${theme.colors.background}00`);
+            expect(style).toMatchObject({ position: 'absolute', top: 0, height: top + fadeHeight });
+            const gradient = String(style.backgroundImage);
+            expect(gradient).toContain('linear-gradient(to bottom');
+            const stops = [...gradient.matchAll(/#[\da-f]{6}([\da-f]{2}) ([\d.]+)%/gi)];
+            expect(stops.at(-1)?.slice(1)).toEqual(['00', '100']);
+            expect(Number.parseInt(stops.at(-2)![1], 16)).toBeLessThanOrEqual(3);
+            expect(Number(stops.at(-2)![2])).toBeGreaterThan(94);
             return style;
         };
         const expectScrollInsets = (list: Renderer.ReactTestInstance) => {
@@ -236,13 +241,15 @@ describe('从绿天底栏进入动态', () => {
 
         const chat = renderer.root.findByType(ChatScreen);
         const chatPage = chat.parent!;
-        const chatShade = overlay(chatPage);
-        const header = chatPage.findByType(ChatHeader).findByType(SafeAreaView);
-        expect(StyleSheet.flatten(header.props.style).zIndex).toBeGreaterThan(chatShade.zIndex);
-        for (const height of [90, 100, 110]) {
+        const chatHeader = chatPage.findByType(ChatHeader);
+        const header = chatHeader.findByType(SafeAreaView);
+        const avatar = chatHeader.findByType(AssistantAvatar).parent!;
+        for (const size of [50, 60, 70]) {
+            const height = top + size + 24;
+            await act(async () => avatar.props.onLayout({ nativeEvent: { layout: { y: 4, height: size } } }));
             await act(async () => header.props.onLayout({ nativeEvent: { layout: { height } } }));
             expect(chat.props.identityHeight).toBe(height);
-            expect(overlay(chatPage)).toEqual(chatShade);
+            expect(StyleSheet.flatten(header.props.style).zIndex).toBeGreaterThan(overlay(chatPage, 4 + size).zIndex);
         }
 
         await tapTab('Flash');
@@ -251,16 +258,16 @@ describe('从绿天底栏进入动态', () => {
         const flashTools = flash.findAllByType(View).find(node => node.props.pointerEvents === 'box-none'
             && typeof node.props.onLayout === 'function')!;
         await act(async () => flashTools.props.onLayout({ nativeEvent: { layout: { height: 64 } } }));
-        expect(overlay(flash)).toEqual(chatShade);
-        expect(StyleSheet.flatten(flashTools.props.style).zIndex).toBeGreaterThan(chatShade.zIndex);
+        const flashShade = overlay(flash, 64 + theme.spacing.sm);
+        expect(StyleSheet.flatten(flashTools.props.style).zIndex).toBeGreaterThan(flashShade.zIndex);
         expectScrollInsets(flashList);
-        expect(StyleSheet.flatten(flashList.props.contentContainerStyle).paddingTop).toBe(top + 64 + theme.spacing.sm);
+        expect(StyleSheet.flatten(flashList.props.contentContainerStyle).paddingTop).toBe(flashShade.height);
 
         for (const [tab, screen] of [['Todo', TodoScreen], ['Moments', MomentsScreen]] as const) {
             await tapTab(tab);
             const tabScreen = renderer.root.findByType(screen);
             const list = tabScreen.findByType(FlatList);
-            expect(overlay(tabScreen)).toEqual(chatShade);
+            overlay(tabScreen);
             expectScrollInsets(list);
             expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(top + 20);
         }
@@ -268,7 +275,7 @@ describe('从绿天底栏进入动态', () => {
         await tapTab('Me');
         const me = renderer.root.findByType(MeScreen);
         const meScroll = me.findByType(ScrollView);
-        expect(overlay(me)).toEqual(chatShade);
+        overlay(me);
         expectScrollInsets(meScroll);
         expect(meScroll.findByType(SafeAreaView).props.edges).toEqual(['top']);
     });
