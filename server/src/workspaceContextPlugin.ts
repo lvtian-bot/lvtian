@@ -1,13 +1,52 @@
 import fs from 'node:fs';
+import path from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
-import type {} from '@deepseek-ai/dsh-system-prompt';
+import type { Agent } from '@deepseek-ai/dsh-agent';
+import { loadBaselineInstructions } from '@deepseek-ai/dsh-agent-instructions';
+import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt';
+import { scopedInstructionFiles, SHARED_WORKSPACE_FILES } from './workspaceInstructionsPlugin.js';
 
 export const inject = ['systemPrompt'];
 
-/** 注册随程序发布的绿天工作区规则。 */
-export function apply(ctx: Context): void {
+const stockPersona = 'You are a coding agent powered by the {{model}} model.';
+
+/** 装配共用的绿天工作区规则；Schedule 的原生预设仍负责普通 AGENTS.md。 */
+export function apply(ctx: Context, config?: { scheduledWorkspace?: string }): void {
     const workspaceRules = fs.readFileSync(new URL('../prompts/既有工作区规则.md', import.meta.url), 'utf8');
+    const scheduledWorkspace = config?.scheduledWorkspace;
+    const scheduled = new WeakMap<Agent['session'], Agent>();
+    if (scheduledWorkspace) {
+        ctx.on('agent/inbox/claimed', ({ agent, message }) => {
+            const { cwd, origin, parentSession, delegationDepth } = agent.session.header;
+            if ((message.source as { kind: string }).kind === 'schedule' && cwd &&
+                path.resolve(cwd) === path.resolve(scheduledWorkspace) && origin !== 'subagent' &&
+                !parentSession && !delegationDepth) scheduled.set(agent.session, agent);
+        });
+    }
     ctx.systemPrompt.section({
-        name: 'lvtian:workspace-rules', order: 10300, text: workspaceRules, interpolate: false,
+        name: 'lvtian:workspace-rules', order: 10300, interpolate: false,
+        text: ({ session }) => !scheduledWorkspace || (session && scheduled.has(session)) ? workspaceRules : '',
+    });
+    ctx.on('system-prompt/assemble', async (_presentation, { session, signal }, next) => {
+        const presentation = await next();
+        const agent = session && scheduled.get(session);
+        if (scheduledWorkspace && !agent) return presentation;
+        // 绿天规则本身已有助理定位；仅移除上游通用定位，保留部署自定义值。
+        const sections = presentation.sections.filter(section =>
+            section.name !== PERSONA_PREFIX_SECTION || section.text !== stockPersona);
+        if (!scheduledWorkspace || !agent) return { ...presentation, sections };
+        // Web 预设已有原生 AGENTS.md 加载器。此处只补共享档案，避免两个原生插件
+        // 同时改写同一会话的指令基线；来源、字节预算和渲染沿用 DSH 原生加载。
+        const files = await scopedInstructionFiles(agent.ctx, scheduledWorkspace, signal, true);
+        const shared = files && await loadBaselineInstructions({
+            cwd: scheduledWorkspace, projectRoot: scheduledWorkspace, signal, maxBytes: 65_536,
+            instructionFileCandidates: [...SHARED_WORKSPACE_FILES], localInstructionFileCandidates: [],
+        }, files);
+        return {
+            ...presentation, sections,
+            contexts: shared?.text ? [...presentation.contexts, {
+                name: 'lvtian:shared-workspace-files', text: shared.text, interpolate: false,
+            }] : presentation.contexts,
+        };
     });
 }
