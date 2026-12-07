@@ -40,16 +40,16 @@
     "@deepseek-ai/dsh-util-time": "0.2.2-rc.5",
     "@modelcontextprotocol/client": "2.4.0",
     "firebase-admin": "^14.5.1",
-    "google-auth-library": "10.9.1",
-    "i18next": "^27.2.9",
+    "google-auth-library": "11.3.4",
+    "i18next": "^27.2.11",
     "qrcode-terminal": "0.12.0",
-    "ws": "^8.23.0",
+    "ws": "^8.23.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
     "@types/ws": "^8.18.2",
-    "typescript": "~6.0.3"
+    "typescript": "~7.0.2"
   },
   "overrides": {
     "@deepseek-ai/dsh-mcp-client": {

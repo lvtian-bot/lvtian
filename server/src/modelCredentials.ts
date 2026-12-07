@@ -2,13 +2,13 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { Context } from '@deepseek-ai/cordis';
 import { AuthorizationService } from '@deepseek-ai/dsh-authorization';
-import { credentialRef, type CredentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials';
+import { credentialKey, credentialRef, type CredentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials';
 import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local';
 import { LlmRuntime } from '@deepseek-ai/dsh-llm';
 import * as piAi from '@deepseek-ai/dsh-llm-pi-ai';
 import type { AccountUsageService } from './accountUsage.js';
 
-const codexKey = piAi.recordKeyFor('openai-codex');
+const codexKey = credentialKey('llm-pi-ai', 'openai-codex');
 const deepSeekRef = credentialRef('DEEPSEEK_API_KEY');
 const devicePage = 'https://auth.openai.com/codex/device';
 const attemptLifetimeMs = 15 * 60_000;

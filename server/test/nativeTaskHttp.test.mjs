@@ -1,3 +1,4 @@
+import manifest from '../package.json' with { type: 'json' };
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtemp, readFile } from 'node:fs/promises';
@@ -49,7 +50,7 @@ test('public health, HTTP info, runtime status and WebSocket auth report the pro
     const response = await request('/api/runtime-status');
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), {
-      version, dshVersion: '0.2.2-rc.5', nativeTasks: { enabled: true, available: true },
+      version, dshVersion: manifest.dependencies['@deepseek-ai/dsh'], nativeTasks: { enabled: true, available: true },
     });
     const ws = new WebSocket(`ws://127.0.0.1:${server.httpServer.address().port}`);
     try {

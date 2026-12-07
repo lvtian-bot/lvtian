@@ -24,7 +24,9 @@ async function listSkills(ctx: Context, sessionId: SessionId | undefined, signal
     let agent = sessionId === undefined ? undefined : ctx.agents.get(sessionId);
     if (sessionId !== undefined && !agent) {
         try {
-            cwd = await ctx.sessionQuery.inspectSession(sessionId, session => ctx.workingDirectory.get(session), signal);
+            using observation = await ctx.sessionQuery.observeSession(sessionId, { signal });
+            const directory = observation.projections?.values.workingDirectory;
+            cwd = typeof directory === 'string' ? directory : ctx.workingDirectory.defaultDirectory;
         } catch (error) {
             if (!(error instanceof SessionQueryError && error.code === 'SESSION_QUERY_SESSION_NOT_FOUND')) throw error;
         }

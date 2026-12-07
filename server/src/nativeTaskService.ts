@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { parseCronInput, renderRecurringReminderBatchFraming, renderReminderFraming, ScheduleInputError, type AtInput, type ScheduleCatalogEntry, type ScheduleRecord, type ScheduleTiming, type ScheduleEditResult, type ScheduleDeliveryHistoryResult, type ScheduleDeliveryReceipt, type ScheduleDeliveryRecord } from '@deepseek-ai/dsh-schedule';
+import { parseCronInput, parseWeeklyInput, weeklyTime, renderRecurringReminderBatchFraming, renderReminderFraming, ScheduleInputError, type AtInput, type ScheduleCatalogEntry, type ScheduleRecord, type ScheduleTiming, type ScheduleEditResult, type ScheduleDeliveryHistoryResult, type ScheduleDeliveryReceipt, type ScheduleDeliveryRecord } from '@deepseek-ai/dsh-schedule';
 import { canonicalClientTimeZone, formatFourDigitYearInstant, parseLocalCalendar, parseOffsetInstant, resolveLocalInstant, RRule } from '@deepseek-ai/dsh-util-time';
 import type { SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller';
 import { NativeTaskClientError, type NativeTaskClient } from './nativeTaskClient.js';
@@ -84,16 +84,21 @@ function timing(value: NativeTaskTiming): NormalizedTiming {
   }
   if (value.kind !== 'daily' && value.kind !== 'weekly') fail('invalid_input');
   const zone = text(value.timeZone, 100);
-  let timeZone: string;
-  try { timeZone = new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone; } catch { return fail('invalid_input'); }
-  // Intl also accepts bare UTC offsets, while native Schedule requires UTC/IANA.
-  if (timeZone !== 'UTC' && !timeZone.includes('/')) fail('invalid_input');
-  const input = text(value.time, 12);
-  if (!/^(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d{1,3})?)?$/.test(input)) fail('invalid_input');
-  const time = input.length === 5 ? `${input}:00.000` : input.includes('.') ? input.padEnd(12, '0') : `${input}.000`;
-  if (value.kind === 'daily') return { kind: 'daily', time, timeZone };
-  if (!Array.isArray(value.weekdays) || !value.weekdays.length || value.weekdays.length > 7 || value.weekdays.some(day => !Number.isInteger(day) || day < 1 || day > 7) || new Set(value.weekdays).size !== value.weekdays.length) fail('invalid_input');
-  return { kind: 'weekly', time, timeZone, weekdays: [...value.weekdays].sort((a, b) => a - b) };
+  const clock = text(value.time, 12);
+  // The App also accepts HH:mm. Native Schedule accepts seconds and normalizes fractions.
+  const input = /^\d{2}:\d{2}$/.test(clock) ? `${clock}:00` : clock;
+  try {
+    // Resolve legacy aliases accepted by the App before native Schedule validates the zone.
+    const timeZone = new Intl.DateTimeFormat('en', { timeZone: zone }).resolvedOptions().timeZone;
+    if (value.kind === 'weekly') {
+      return { kind: 'weekly', ...parseWeeklyInput({ time: input, time_zone: timeZone, weekdays: value.weekdays }) };
+    }
+    if (!canonicalClientTimeZone(timeZone)) return fail('invalid_input');
+    return { kind: 'daily', time: weeklyTime(input).toString({ fractionalSecondDigits: 3 }), timeZone };
+  } catch (error) {
+    if (error instanceof ScheduleInputError || error instanceof RangeError) return fail('invalid_input');
+    throw error;
+  }
 }
 function fingerprint(title: string, prompt: string, rule: NormalizedTiming): string {
   return createHash('sha256').update(JSON.stringify({ title, prompt, timing: rule })).digest('hex');
