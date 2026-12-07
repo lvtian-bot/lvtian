@@ -89,11 +89,31 @@ describe('ChatScreen 输入区与操作菜单', () => {
             });
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
-        const options = currentRenderer!.root.findAllByType(TouchableOpacity).filter(button =>
-            button.findAllByType(Text).some(label => label.props.children === choice.label));
-        expect(options).toHaveLength(1);
+        const textById = (testID: string) =>
+            currentRenderer!.root.findAllByType(Text).find(node => node.props.testID === testID)?.props.children;
+        const buttonById = (testID: string) =>
+            currentRenderer!.root.findAllByType(TouchableOpacity).find(button => button.props.testID === testID);
+
+        expect(textById('approval-prompt-text')).toBe('DSH');
+        expect(textById('approval-queue-counter')).toBe('1 / 2');
+        expect(buttonById('approval-approve-btn')?.findAllByType(Text).map(label => label.props.children))
+            .toEqual([i18n.t('assistant.approve')]);
+        expect(buttonById(`approval-choice-${choice.id}`)).toBeUndefined();
+
+        await ReactTestRenderer.act(async () => {
+            buttonById('approval-next-btn')!.props.onPress();
+        });
+        expect(textById('approval-prompt-text')).toBe('Gmail');
+        expect(textById('approval-queue-counter')).toBe('2 / 2');
+        expect(buttonById('approval-approve-btn')?.findAllByType(Text).map(label => label.props.children))
+            .toEqual([i18n.t('assistant.approveOnce')]);
+
+        const choiceButton = buttonById(`approval-choice-${choice.id}`);
+        expect(choiceButton).toBeDefined();
+        expect(choiceButton!.findAllByType(Text).some(label => label.props.children === choice.label)).toBe(true);
         expect(respond).not.toHaveBeenCalled();
-        await ReactTestRenderer.act(async () => options[0].props.onPress());
+
+        await ReactTestRenderer.act(async () => choiceButton!.props.onPress());
         expect(respond).toHaveBeenCalledWith('gmail', true, undefined, choice.id);
     });
 
