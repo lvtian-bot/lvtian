@@ -145,11 +145,13 @@ export class NativeTaskService {
   private chain: Promise<unknown> = Promise.resolve();
   private readonly inFlight = new Map<string, { fingerprint: string; promise: Promise<NativeTaskOperation> }>();
   private readonly statusReads = new Set<Promise<NativeTaskOperation>>();
+  private catalogRead?: Promise<OwnedTask[]>;
   private closing = false;
   constructor(private readonly options: NativeTaskServiceOptions) {}
   private assertOpen(): void { if (this.closing) fail('service_closed'); }
   async close(): Promise<void> {
     this.closing = true;
+    this.catalogRead = undefined;
     // No future status/create call is admitted; finish already-admitted metadata writes
     // before the runtime releases its parent-process ownership lease.
     await Promise.allSettled([...this.inFlight.values()].map(row => row.promise).concat([...this.statusReads]));
@@ -179,11 +181,13 @@ export class NativeTaskService {
     } catch { return fail('metadata_invalid'); }
   }
   private async save(data: Metadata): Promise<void> {
+    this.catalogRead = undefined;
     await fs.mkdir(path.dirname(this.options.metadataPath), { recursive: true, mode: 0o700 });
     const temp = `${this.options.metadataPath}.${randomUUID()}.tmp`;
     const file = await fs.open(temp, 'wx', 0o600);
     try { await file.writeFile(JSON.stringify(data)); await file.sync(); } finally { await file.close(); }
     await fs.rename(temp, this.options.metadataPath);
+    this.catalogRead = undefined;
   }
   private async patchUnconfirmedCreate(requestId: string, patch: Partial<Intent>): Promise<void> {
     return this.serial(async () => {
@@ -195,11 +199,26 @@ export class NativeTaskService {
       await this.save(data);
     });
   }
-  async catalog(): Promise<OwnedTask[]> {
+  private async fetchCatalog(): Promise<OwnedTask[]> {
     this.assertOpen();
     const data = await this.serial(() => this.load());
     const sessions = new Set(data.operations.flatMap(row => row.sessionId ? [row.sessionId] : []));
     return (await (await this.options.clientFactory()).catalog()).flatMap(row => row.target.kind === 'session' && sessions.has(row.target.sessionId) ? [{ ...row, sessionId: row.target.sessionId }] : []);
+  }
+  private readCatalog(): Promise<OwnedTask[]> {
+    this.assertOpen();
+    if (!this.catalogRead) {
+      const pending = this.fetchCatalog().finally(() => {
+        if (this.catalogRead === pending) {
+          this.catalogRead = undefined;
+        }
+      });
+      this.catalogRead = pending;
+    }
+    return this.catalogRead;
+  }
+  async catalog(): Promise<OwnedTask[]> {
+    return this.readCatalog();
   }
   listOwnedTasks(): Promise<OwnedTask[]> { return this.catalog(); }
 
@@ -246,6 +265,7 @@ export class NativeTaskService {
     await this.patchUnconfirmedCreate(requestId, { sessionId: session.sessionId, status: 'unknown' });
     try {
       await client.create({ title, prompt, timing: nativeTiming(rule), target: { kind: 'session', sessionId: session.sessionId } });
+      this.catalogRead = undefined;
       await this.patchUnconfirmedCreate(requestId, { status: 'pending' });
     } catch (error) {
       if (error instanceof NativeTaskClientError && error.code === 'invalid_input') {
@@ -282,18 +302,28 @@ export class NativeTaskService {
     });
   }
   private async owned(taskId: string): Promise<OwnedTask> {
-    text(taskId, 200); const row = (await this.catalog()).find(entry => entry.id === taskId); return row ?? fail('not_found');
+    text(taskId, 200); const row = (await this.fetchCatalog()).find(entry => entry.id === taskId); return row ?? fail('not_found');
+  }
+  private async ownedRead(taskId: string): Promise<OwnedTask> {
+    text(taskId, 200); const row = (await this.readCatalog()).find(entry => entry.id === taskId); return row ?? fail('not_found');
   }
   async update(taskId: string, input: NativeTaskUpdateInput): Promise<ScheduleEditResult> {
     text(taskId, 200);
-    const catalog = await this.catalog();
+    const catalog = await this.fetchCatalog();
     const row = catalog.find(entry => entry.id === taskId) ?? fail('not_found');
     if (!input || typeof input !== 'object' || !input.expected || input.expected.id !== row.id || (input.expected.updatedAt !== undefined && typeof input.expected.updatedAt !== 'string')) fail('invalid_input');
     if (input.active !== undefined && typeof input.active !== 'boolean') fail('invalid_input');
     const patch = { ...(input.title !== undefined ? { title: text(input.title, 120) } : {}), ...(input.prompt !== undefined ? { prompt: text(input.prompt, 16000) } : {}), ...(input.timing !== undefined ? { timing: nativeTiming(timing(input.timing)) } : {}), ...(input.active !== undefined ? { active: input.active } : {}) };
     if (!Object.keys(patch).length) fail('invalid_input');
     const client = await this.options.clientFactory();
-    const edit = () => client.edit({ id: row.id, action: 'update', expectedUpdatedAt: input.expected.updatedAt ?? null, patch });
+    const edit = async () => {
+      this.catalogRead = undefined;
+      try {
+        return await client.edit({ id: row.id, action: 'update', expectedUpdatedAt: input.expected.updatedAt ?? null, patch });
+      } finally {
+        this.catalogRead = undefined;
+      }
+    };
     if (patch.prompt === undefined) return edit();
     this.assertOpen();
     return this.serial(async () => {
@@ -326,10 +356,16 @@ export class NativeTaskService {
     });
   }
   async delete(taskId: string): Promise<ScheduleEditResult> {
-    const row = await this.owned(taskId); return (await this.options.clientFactory()).edit({ id: row.id, action: 'delete' });
+    const row = await this.owned(taskId);
+    this.catalogRead = undefined;
+    try {
+      return await (await this.options.clientFactory()).edit({ id: row.id, action: 'delete' });
+    } finally {
+      this.catalogRead = undefined;
+    }
   }
   async history(taskId: string, options: { limit?: number; before?: string } = {}): Promise<ScheduleDeliveryHistoryResult> {
-    const row = await this.owned(taskId); const limit = options.limit ?? 50;
+    const row = await this.ownedRead(taskId); const limit = options.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) fail('invalid_input');
     if (options.before !== undefined) text(options.before, 200);
     return (await this.options.clientFactory()).history({ id: row.id, limit, ...(options.before ? { before: options.before as NonNullable<Parameters<NativeTaskClient['history']>[0]['before']> } : {}) });
@@ -364,7 +400,7 @@ export class NativeTaskService {
     return this.readResult(taskId, messageId, true);
   }
   private async readResult(taskId: string, selectedMessageId?: string, reporting = false): Promise<NativeTaskReportResult> {
-    const row = await this.owned(taskId);
+    const row = await this.ownedRead(taskId);
     const delivery: ScheduleDeliveryRecord | undefined = selectedMessageId === undefined ? row.lastDelivery : await this.selectedDelivery(row, text(selectedMessageId, 200));
     const result: NativeTaskResult = { taskId, status: delivery ? 'unknown' : 'not_delivered', assistantText: [], truncated: false };
     if (!delivery) return { result };

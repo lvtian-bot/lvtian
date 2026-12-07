@@ -1,15 +1,19 @@
 import { AppState } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { fetch } from 'expo/fetch';
 import type { NotificationResponse } from 'expo-notifications';
 import {
     CHAT_NOTIFICATION_CHANNEL, chatServerIdentity, clearVisibleChatNotifications, getSystemNotificationRoute,
-    notifyChatReplies, notifyPushedChatReplies, pushedReplyIds, removeLegacyChatNotificationChannel,
-    setChatNotificationPermission, setSystemNotificationEnrollment, startChatNotifications,
+    notifyChatReplies, notifyPushedChatReplies, pushedReplyIds, readNotificationReply,
+    removeLegacyChatNotificationChannel, setChatNotificationPermission, setSystemNotificationEnrollment,
+    startChatNotifications,
 } from '../src/services/chatNotifications';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { AssistantMessage } from '../src/types/assistantProtocol';
 import i18n from '../src/i18n';
+
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 
 const mockSchedule = jest.fn();
 const mockGetPermissions = jest.fn();
@@ -49,6 +53,7 @@ let stop: (() => void) | undefined;
 
 beforeEach(async () => {
     jest.clearAllMocks();
+    jest.mocked(fetch).mockReset();
     await Promise.resolve();
     Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
     useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'https://server.test',
@@ -153,13 +158,9 @@ it('lets the system own all completed replies while foreground notifications can
     const report: AssistantMessage = { ...reply('task-system'), source: 'native_task_report' };
     const job: AssistantMessage = { ...reply('job-system'), source: 'autonomous_job_reply' };
     await notifyChatReplies([regular, report, job]);
-    const getReply = jest.spyOn(global, 'fetch');
-    try {
-        await notifyPushedChatReplies([regular.id, report.id, job.id]);
-        expect(getReply).not.toHaveBeenCalled();
-    } finally {
-        getReply.mockRestore();
-    }
+    const getReply = jest.mocked(fetch);
+    await notifyPushedChatReplies([regular.id, report.id, job.id]);
+    expect(getReply).not.toHaveBeenCalled();
     expect(mockSchedule).not.toHaveBeenCalled();
 
     const notification = {
@@ -320,4 +321,40 @@ it('notifies for WeChat replies on live completion and later catch-up', async ()
     expect(useAssistantStore.getState().messages.map(message => message.id)).toEqual([live.id, caughtUp.id]);
     expect(mockSchedule.mock.calls.map(([request]) => request.content.data.messageId))
         .toEqual(['weixin-live', 'weixin-caught-up', 'app-after-weixin']);
+});
+
+it('reads notification replies via native fetch and safely ignores 404 or redirects', async () => {
+    const mockFetch = jest.mocked(fetch);
+    const { serverUrl, serverToken } = useAssistantStore.getState();
+    const target = { messageId: 'reply-ok', serverIdentity: chatServerIdentity(serverUrl, serverToken) };
+    const message = reply(target.messageId);
+    type FetchResponse = Awaited<ReturnType<typeof fetch>>;
+
+    mockFetch.mockResolvedValueOnce({
+        status: 200,
+        ok: true,
+        redirected: false,
+        json: async () => message,
+    } as unknown as FetchResponse);
+    await expect(readNotificationReply(target, new AbortController().signal)).resolves.toEqual(message);
+    expect(mockFetch).toHaveBeenCalledWith(
+        'https://server.test/api/chat/reply?id=reply-ok',
+        expect.objectContaining({ headers: { Authorization: `Bearer ${serverToken}` }, redirect: 'error' }),
+    );
+
+    mockFetch.mockResolvedValueOnce({
+        status: 404,
+        ok: false,
+        redirected: false,
+        json: async () => ({}),
+    } as unknown as FetchResponse);
+    await expect(readNotificationReply(target, new AbortController().signal)).resolves.toBeUndefined();
+
+    mockFetch.mockResolvedValueOnce({
+        status: 302,
+        ok: false,
+        redirected: true,
+        json: async () => ({}),
+    } as unknown as FetchResponse);
+    await expect(readNotificationReply(target, new AbortController().signal)).resolves.toBeUndefined();
 });

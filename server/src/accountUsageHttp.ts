@@ -1,10 +1,10 @@
 import type http from 'node:http';
 import type { AccountUsageScope, AccountUsageService } from './accountUsage.js';
 import type { DshModelSelection } from './dshConfigManager.js';
+import { sendJson } from './httpJson.js';
 
-function json(res: http.ServerResponse, status: number, value: unknown): void {
-    res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
-    res.end(JSON.stringify(value));
+function json(req: http.IncomingMessage, res: http.ServerResponse, status: number, value: unknown): Promise<void> {
+    return sendJson(req, res, status, value, { 'Cache-Control': 'no-store' });
 }
 
 export async function handleAccountUsageHttp(
@@ -15,7 +15,7 @@ export async function handleAccountUsageHttp(
     getActiveModel: () => DshModelSelection,
 ): Promise<void> {
     if (req.method !== 'GET') {
-        json(res, 405, { code: 'method_not_allowed' });
+        await json(req, res, 405, { code: 'method_not_allowed' });
         return;
     }
 
@@ -26,7 +26,7 @@ export async function handleAccountUsageHttp(
     } else if (scopeParam === 'active') {
         scope = 'active';
     } else {
-        json(res, 400, { code: 'invalid_input' });
+        await json(req, res, 400, { code: 'invalid_input' });
         return;
     }
 
@@ -34,8 +34,8 @@ export async function handleAccountUsageHttp(
         const refreshParam = url.searchParams.get('refresh');
         const forceRefresh = refreshParam === '1' || refreshParam === 'true';
         const snapshot = await accountUsage.getSnapshot(getActiveModel(), { forceRefresh, scope });
-        json(res, 200, snapshot);
+        await json(req, res, 200, snapshot);
     } catch {
-        json(res, 503, { code: 'account_usage_unavailable' });
+        await json(req, res, 503, { code: 'account_usage_unavailable' });
     }
 }

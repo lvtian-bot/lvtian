@@ -31,6 +31,15 @@ const SEND_ACK_TIMEOUTS_MS = [6000, 6000, 8000, 10000] as const;
 const SEND_RETRY_DELAYS_MS = [3000, 6000, 10000] as const;
 type ChatSyncResult = Extract<ServerMessage, { type: 'sync_result' }>;
 
+class RemoteApplyRejectedError extends Error {
+    constructor(
+        readonly result: { success: boolean; changed?: boolean; code?: string; message?: string },
+        readonly httpStatus: number,
+    ) {
+        super('Remote setting rejected');
+    }
+}
+
 export class AssistantClient {
     private static instance: AssistantClient | null = null;
     private static messageSeq = 0;
@@ -326,46 +335,39 @@ export class AssistantClient {
             return { success: false, message: i18n.t('assistant.tokenRequired', '访问令牌（Token）不能为空') };
         }
 
-        let checkingToken = false;
         try {
-            const version = await requestAssistantHttp({ serverUrl, serverToken: null }, {
-                path: '/health', timeoutMs: 6000, allowHttp: true,
-                diagnostic: startHttpReadDiagnostic('connection_health', true),
-                async read({ status, ok }, readJson) {
-                    if (!ok) throw new AssistantHttpError('http_error', status);
-                    const data = await readJson();
-                    return (data as { version?: string }).version;
-                },
-            });
-
-            checkingToken = true;
-            const permissionMode = await requestAssistantHttp({ serverUrl, serverToken: token }, {
+            const info = await requestAssistantHttp({ serverUrl, serverToken: token }, {
                 path: '/api/info', timeoutMs: 6000, allowHttp: true,
                 diagnostic: startHttpReadDiagnostic('connection_info', true),
                 async read({ status, ok }, readJson) {
                     if (status === 401) throw new AssistantHttpError('unauthorized', status);
                     if (!ok) throw new AssistantHttpError('http_error', status);
                     try {
-                        const data = await readJson() as { permissionMode?: 'workspace-write' | 'danger-full-access' };
-                        return data.permissionMode;
+                        const data = await readJson() as {
+                            version?: string;
+                            permissionMode?: 'workspace-write' | 'danger-full-access';
+                        } | null;
+                        return { version: data?.version, permissionMode: data?.permissionMode };
                     } catch (error: unknown) {
                         if (!(error instanceof AssistantHttpError) || error.code !== 'invalid_response') throw error;
-                        // Older servers can verify the token without returning model settings.
-                        return undefined;
+                        // Older servers can verify the token without returning JSON settings.
+                        return { version: undefined, permissionMode: undefined };
                     }
                 },
             });
-            return { success: true, message: i18n.t('assistant.testSuccess', '连接成功'), version, permissionMode };
+            return { success: true, message: i18n.t('assistant.testSuccess', '连接成功'), ...info };
         } catch (error: unknown) {
             if (error instanceof AssistantHttpError) {
                 if (error.code === 'timeout') {
                     return { success: false, message: i18n.t('assistant.connectionTimeout', '连接超时，请检查服务是否启动或网络可达性') };
                 }
-                if (checkingToken && error.code === 'unauthorized') {
+                if (error.code === 'unauthorized') {
                     return { success: false, message: i18n.t('assistant.tokenIncorrect', '连接成功，但访问令牌（Token）不正确') };
                 }
                 if (error.code === 'http_error') {
-                    const message = checkingToken ? i18n.t('assistant.authFailed', '鉴权验证失败') : i18n.t('assistant.serverError', '服务响应异常');
+                    const message = (error.status ?? 0) >= 500
+                        ? i18n.t('assistant.serverError', '服务响应异常')
+                        : i18n.t('assistant.authFailed', '鉴权验证失败');
                     return { success: false, message: `${message} (${error.status})` };
                 }
             }
@@ -380,21 +382,19 @@ export class AssistantClient {
         serverUrl: string,
         token: string
     ): Promise<'workspace-write' | 'danger-full-access' | null> {
-        const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
-        const httpUrl = cleanUrl.replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://');
-        if (!httpUrl || !token) return null;
+        if (!AssistantClient.toHttpUrl(serverUrl) || !token.trim()) return null;
         try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 6000);
-            const res = await fetch(`${httpUrl}/api/permission`, {
-                headers: { Authorization: `Bearer ${token.trim()}` },
-                signal: controller.signal,
+            return await requestAssistantHttp({ serverUrl, serverToken: token }, {
+                path: '/api/permission', timeoutMs: 6000, allowHttp: true,
+                diagnostic: startHttpReadDiagnostic('remote_permission_read', true),
+                async read({ ok, status }, readJson) {
+                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                    if (!ok) throw new AssistantHttpError('http_error', status);
+                    const data = (await readJson()) as { permissionMode?: unknown } | null;
+                    const mode = data?.permissionMode;
+                    return mode === 'workspace-write' || mode === 'danger-full-access' ? mode : null;
+                },
             });
-            clearTimeout(timeoutId);
-            if (!res.ok) return null;
-            const data = (await res.json()) as { permissionMode?: unknown } | null;
-            const mode = data?.permissionMode;
-            return mode === 'workspace-write' || mode === 'danger-full-access' ? mode : null;
         } catch {
             return null;
         }
@@ -408,38 +408,16 @@ export class AssistantClient {
         token: string,
         mode: 'workspace-write' | 'danger-full-access'
     ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
-        const cleanUrl = serverUrl.trim().replace(/\/+$/, '');
-        const httpUrl = cleanUrl.replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://');
-        if (!httpUrl || !token) return { success: false, code: 'PARAM_INVALID' };
-        let timeoutId: ReturnType<typeof setTimeout> | undefined;
-        try {
-            const controller = new AbortController();
-            // 权限切换可能包含服务端即时提炼《心智接力备忘录》的深度大模型调用，放宽超时至 60 秒
-            timeoutId = setTimeout(() => controller.abort(), 60000);
-            const res = await fetch(`${httpUrl}/api/permission`, {
-                method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${token.trim()}`,
-                    'Content-Type': 'application/json',
-                },
-                body: JSON.stringify({ permissionMode: mode }),
-                signal: controller.signal,
-            });
-            const result = await AssistantClient.parseRemoteApplyResponse(res);
-            if (!result.success) {
-                recordOperation('remote_setting', 'permission_rejected', { httpStatus: res.status });
-            }
-            return result;
-        } catch (err: unknown) {
-            const result = AssistantClient.classifyRemoteApplyError(err);
-            recordOperation(
-                'remote_setting',
-                result.code === 'REQUEST_UNCONFIRMED' ? 'permission_unconfirmed' : 'permission_network_error'
-            );
-            return result;
-        } finally {
-            if (timeoutId !== undefined) clearTimeout(timeoutId);
-        }
+        return AssistantClient.applyRemoteSetting({
+            serverUrl,
+            token,
+            path: '/api/permission',
+            payload: { permissionMode: mode },
+            diagnosticRequest: 'remote_permission_update',
+            rejectedOutcome: 'permission_rejected',
+            unconfirmedOutcome: 'permission_unconfirmed',
+            networkOutcome: 'permission_network_error',
+        });
     }
 
     /**
@@ -449,28 +427,27 @@ export class AssistantClient {
         serverUrl: string,
         token: string
     ): Promise<{ provider: string; model: string; options: AgentModelOption[] } | null> {
-        const httpUrl = AssistantClient.toHttpUrl(serverUrl);
-        if (!httpUrl || !token) return null;
+        if (!AssistantClient.toHttpUrl(serverUrl) || !token.trim()) return null;
         try {
-            const controller = new AbortController();
-            const timeoutId = setTimeout(() => controller.abort(), 6000);
-            const res = await fetch(`${httpUrl}/api/model`, {
-                headers: { Authorization: `Bearer ${token.trim()}` },
-                signal: controller.signal,
+            return await requestAssistantHttp({ serverUrl, serverToken: token }, {
+                path: '/api/model', timeoutMs: 6000, allowHttp: true,
+                diagnostic: startHttpReadDiagnostic('remote_model_read', true),
+                async read({ ok, status }, readJson) {
+                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                    if (!ok) throw new AssistantHttpError('http_error', status);
+                    const data = (await readJson()) as {
+                        provider?: string;
+                        model?: string;
+                        options?: AgentModelOption[];
+                    } | null;
+                    if (!data?.provider || !data.model) return null;
+                    return {
+                        provider: data.provider,
+                        model: data.model,
+                        options: Array.isArray(data.options) ? data.options : [],
+                    };
+                },
             });
-            clearTimeout(timeoutId);
-            if (!res.ok) return null;
-            const data = (await res.json()) as {
-                provider?: string;
-                model?: string;
-                options?: AgentModelOption[];
-            };
-            if (!data.provider || !data.model) return null;
-            return {
-                provider: data.provider,
-                model: data.model,
-                options: Array.isArray(data.options) ? data.options : [],
-            };
         } catch {
             return null;
         }
@@ -485,69 +462,77 @@ export class AssistantClient {
         provider: string,
         model: string
     ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
-        const httpUrl = AssistantClient.toHttpUrl(serverUrl);
-        if (!httpUrl || !token) return { success: false, code: 'PARAM_INVALID' };
-        let timeoutId: ReturnType<typeof setTimeout> | undefined;
+        return AssistantClient.applyRemoteSetting({
+            serverUrl,
+            token,
+            path: '/api/model',
+            payload: { provider, model },
+            diagnosticRequest: 'remote_model_update',
+            rejectedOutcome: 'model_rejected',
+            unconfirmedOutcome: 'model_unconfirmed',
+            networkOutcome: 'model_network_error',
+            expectedModel: { provider, model },
+        });
+    }
+
+    private static async applyRemoteSetting(options: {
+        serverUrl: string;
+        token: string;
+        path: '/api/permission' | '/api/model';
+        payload: object;
+        diagnosticRequest: 'remote_permission_update' | 'remote_model_update';
+        rejectedOutcome: 'permission_rejected' | 'model_rejected';
+        unconfirmedOutcome: 'permission_unconfirmed' | 'model_unconfirmed';
+        networkOutcome: 'permission_network_error' | 'model_network_error';
+        expectedModel?: { provider: string; model: string };
+    }): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
+        const {
+            serverUrl, token, path, payload, diagnosticRequest,
+            rejectedOutcome, unconfirmedOutcome, networkOutcome, expectedModel,
+        } = options;
+        if (!AssistantClient.toHttpUrl(serverUrl) || !token.trim()) return { success: false, code: 'PARAM_INVALID' };
         try {
-            const controller = new AbortController();
-            timeoutId = setTimeout(() => controller.abort(), 60000);
-            const res = await fetch(`${httpUrl}/api/model`, {
+            return await requestAssistantHttp({ serverUrl, serverToken: token }, {
+                path,
                 method: 'POST',
-                headers: {
-                    Authorization: `Bearer ${token.trim()}`,
-                    'Content-Type': 'application/json',
+                payload,
+                // 权限切换或模型切换可能包含服务端即时提炼《心智接力备忘录》或会话交接调用，放宽超时至 60 秒
+                timeoutMs: 60_000,
+                allowHttp: true,
+                diagnostic: startHttpReadDiagnostic(diagnosticRequest),
+                async read({ ok, status }, readJson) {
+                    type RemoteSettingPayload = {
+                        success?: boolean; changed?: boolean; provider?: string; model?: string; code?: string; error?: string;
+                    };
+                    let data: RemoteSettingPayload | null = null;
+                    try {
+                        data = (await readJson()) as RemoteSettingPayload | null;
+                    } catch (error: unknown) {
+                        if (!(error instanceof AssistantHttpError) || error.code !== 'invalid_response') throw error;
+                    }
+                    if (ok) {
+                        if (expectedModel && (data?.success !== true || data.provider !== expectedModel.provider || data.model !== expectedModel.model)) {
+                            throw new RemoteApplyRejectedError({ success: false }, status);
+                        }
+                        return { success: true, changed: data?.changed };
+                    }
+                    throw new RemoteApplyRejectedError({
+                        success: false,
+                        code: data?.code,
+                        message: data?.error,
+                    }, status);
                 },
-                body: JSON.stringify({ provider, model }),
-                signal: controller.signal,
             });
-            const result = await AssistantClient.parseRemoteApplyResponse(res, { provider, model });
-            if (!result.success) {
-                recordOperation('remote_setting', 'model_rejected', { httpStatus: res.status });
-            }
-            return result;
         } catch (err: unknown) {
-            const result = AssistantClient.classifyRemoteApplyError(err);
-            recordOperation(
-                'remote_setting',
-                result.code === 'REQUEST_UNCONFIRMED' ? 'model_unconfirmed' : 'model_network_error'
-            );
-            return result;
-        } finally {
-            if (timeoutId !== undefined) clearTimeout(timeoutId);
-        }
-    }
-
-    /** 远程设置切换类 POST 的统一响应解析：成功透传 changed，失败透传服务端错误码 */
-    private static async parseRemoteApplyResponse(
-        res: Response,
-        expectedModel?: { provider: string; model: string }
-    ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
-        if (res.ok) {
-            const data = (await res.json().catch(() => null)) as {
-                success?: boolean; changed?: boolean; provider?: string; model?: string;
-            } | null;
-            if (expectedModel && (data?.success !== true || data.provider !== expectedModel.provider || data.model !== expectedModel.model)) {
-                return { success: false };
+            if (err instanceof RemoteApplyRejectedError) {
+                recordOperation('remote_setting', rejectedOutcome, { httpStatus: err.httpStatus });
+                return err.result;
             }
-            return { success: true, changed: data?.changed };
+            const isUnconfirmed = err instanceof AssistantHttpError
+                && (err.code === 'timeout' || err.code === 'cancelled' || err.category === 'timeout');
+            recordOperation('remote_setting', isUnconfirmed ? unconfirmedOutcome : networkOutcome);
+            return { success: false, code: isUnconfirmed ? 'REQUEST_UNCONFIRMED' : 'NETWORK_ERROR' };
         }
-        const data = (await res.json().catch(() => null)) as { code?: string; error?: string } | null;
-        return {
-            success: false,
-            code: data?.code,
-            message: data?.error,
-        };
-    }
-
-    /**
-     * 远程设置切换类请求的统一异常分类：超时中止返回 REQUEST_UNCONFIRMED
-     * （服务端可能在会话交接前已写入新配置，调用方须重查核对实际生效值），
-     * 其余网络异常返回 NETWORK_ERROR。
-     */
-    private static classifyRemoteApplyError(err: unknown): { success: boolean; code: string } {
-        const isAbortOrTimeout = (err instanceof Error && err.name === 'AbortError')
-            || /aborted|timeout/i.test(err instanceof Error ? err.message : String(err));
-        return { success: false, code: isAbortOrTimeout ? 'REQUEST_UNCONFIRMED' : 'NETWORK_ERROR' };
     }
 
     /**
@@ -1198,21 +1183,20 @@ export class AssistantClient {
         const token = store.serverToken;
         if (rawUrl && token) {
             try {
-                const httpUrl = AssistantClient.toHttpUrl(rawUrl);
-                const controller = new AbortController();
-                // 与修改权限模式统一放宽至 60 秒，覆盖服务端心智提炼的最大耗时
-                const timeoutId = setTimeout(() => controller.abort(), 60000);
-                const res = await fetch(`${httpUrl}/api/session/reset`, {
+                return await requestAssistantHttp({ serverUrl: rawUrl, serverToken: token }, {
+                    path: '/api/session/reset',
                     method: 'POST',
-                    headers: {
-                        Authorization: `Bearer ${token}`,
-                        'Content-Type': 'application/json',
+                    payload: { sessionId },
+                    // 与修改权限模式统一放宽至 60 秒，覆盖服务端心智提炼的最大耗时
+                    timeoutMs: 60_000,
+                    allowHttp: true,
+                    diagnostic: startHttpReadDiagnostic('chat_session_reset'),
+                    async read({ ok, status }) {
+                        if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                        if (!ok) throw new AssistantHttpError('http_error', status);
+                        return true;
                     },
-                    body: JSON.stringify({ sessionId }),
-                    signal: controller.signal,
                 });
-                clearTimeout(timeoutId);
-                return res.ok;
             } catch (err) {
                 console.warn('[AssistantClient] resetSession 异常:', err);
             }
@@ -1232,29 +1216,26 @@ export class AssistantClient {
         }
 
         const request = ++this.skillsRequest;
-        const controller = new AbortController();
-        const timeoutId = setTimeout(() => controller.abort(), 6000);
         try {
-            const httpUrl = AssistantClient.toHttpUrl(rawUrl);
-            const res = await fetch(`${httpUrl}/api/skills`, {
-                headers: {
-                    Authorization: `Bearer ${token}`,
+            const skills = await requestAssistantHttp({ serverUrl: rawUrl, serverToken: token }, {
+                path: '/api/skills',
+                timeoutMs: 6000,
+                allowHttp: true,
+                diagnostic: startHttpReadDiagnostic('chat_skills', true),
+                async read({ ok, status }, readJson) {
+                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                    if (!ok) throw new AssistantHttpError('http_error', status);
+                    const data = (await readJson()) as { skills?: AgentSkill[] } | null;
+                    return Array.isArray(data?.skills) ? data.skills : [];
                 },
-                signal: controller.signal,
             });
-            if (res.ok) {
-                const data = (await res.json()) as { skills?: AgentSkill[] };
-                const skills = data.skills || [];
-                const currentStore = useAssistantStore.getState();
-                if (request === this.skillsRequest && currentStore.serverUrl === rawUrl && currentStore.serverToken === token) {
-                    currentStore.setSkills(skills);
-                    return skills;
-                }
+            const currentStore = useAssistantStore.getState();
+            if (request === this.skillsRequest && currentStore.serverUrl === rawUrl && currentStore.serverToken === token) {
+                currentStore.setSkills(skills);
+                return skills;
             }
         } catch (err) {
             console.warn('[AssistantClient] 获取技能列表失败:', err);
-        } finally {
-            clearTimeout(timeoutId);
         }
         return [];
     }
@@ -1332,7 +1313,7 @@ export class AssistantClient {
             epoch: before.epoch, beforeTime: String(before.timestamp), beforeOrder: String(before.order),
             clearedSeq: String(previous.clearedSeq),
         });
-        const result = await this.readChatResource<ChatHistoryPage>(`history?${query}`, previous);
+        const result = await this.readChatResource<ChatHistoryPage>(`history?${query}`, previous, 'chat_history');
         if (!result) return 0;
         const current = useAssistantStore.getState();
         if (current.chatHistoryBefore !== before || current.clearedSeq !== previous.clearedSeq
@@ -1360,31 +1341,35 @@ export class AssistantClient {
     public async loadToolDetail(messageId: string, toolId: string): Promise<Pick<ToolCallState, 'input' | 'output'> | undefined> {
         const state = useAssistantStore.getState();
         const query = new URLSearchParams({ messageId, toolId });
-        return this.readChatResource(`tool-detail?${query}`, state);
+        return this.readChatResource(`tool-detail?${query}`, state, 'chat_tool_detail');
     }
 
     private async readChatResource<T>(
-        resource: string, previous: ReturnType<typeof useAssistantStore.getState>,
+        resource: string,
+        previous: ReturnType<typeof useAssistantStore.getState>,
+        kind: 'chat_history' | 'chat_tool_detail',
     ): Promise<T | undefined> {
         if (!previous.serverUrl || !previous.serverToken || previous.credentialsStatus !== 'ready') return undefined;
         const request = this.connectionRequest;
-        const controller = new AbortController();
-        const timeout = setTimeout(() => controller.abort(), 12000);
         try {
-            const response = await fetch(`${AssistantClient.toHttpUrl(previous.serverUrl)}/api/chat/${resource}`, {
-                headers: { Authorization: `Bearer ${previous.serverToken}` },
-                signal: controller.signal,
+            const result = await requestAssistantHttp({ serverUrl: previous.serverUrl, serverToken: previous.serverToken }, {
+                path: `/api/chat/${resource}`,
+                timeoutMs: 12_000,
+                stalledHeadersRetryMs: 5_000,
+                allowHttp: true,
+                diagnostic: startHttpReadDiagnostic(kind, true),
+                async read({ ok, status }, readJson) {
+                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                    if (!ok) throw new AssistantHttpError('http_error', status);
+                    return await readJson() as T;
+                },
             });
-            if (!response.ok) return undefined;
-            const result = await response.json() as T;
             const current = useAssistantStore.getState();
-            if (!controller.signal.aborted && request === this.connectionRequest && current.credentialsStatus === 'ready'
+            if (request === this.connectionRequest && current.credentialsStatus === 'ready'
                 && current.serverUrl === previous.serverUrl && current.serverToken === previous.serverToken) return result;
             return undefined;
         } catch {
             return undefined;
-        } finally {
-            clearTimeout(timeout);
         }
     }
 
@@ -1398,8 +1383,9 @@ export class AssistantClient {
     private async fetchBackgroundChat(): Promise<boolean> {
         const controller = new AbortController();
         let timer: ReturnType<typeof setTimeout> | undefined;
+        const deadlineAt = Date.now() + 12_000;
         const deadline = new Promise<false>(resolve => {
-            timer = setTimeout(() => { controller.abort(); resolve(false); }, 12000);
+            timer = setTimeout(() => { controller.abort(); resolve(false); }, 12_000);
         });
         try {
             const ready = await Promise.race([waitForChatCache().then(() => true as const), deadline]);
@@ -1417,12 +1403,20 @@ export class AssistantClient {
                 query.set('epoch', before.chatSyncCursor.epoch);
                 query.set('seq', String(before.chatSyncCursor.seq));
             }
-            const response = await fetch(`${AssistantClient.toHttpUrl(before.serverUrl)}/api/chat/sync?${query}`, {
-                headers: { Authorization: `Bearer ${before.serverToken}` },
+            const remainingMs = Math.max(1, deadlineAt - Date.now());
+            const msg = await requestAssistantHttp({ serverUrl: before.serverUrl, serverToken: before.serverToken }, {
+                path: `/api/chat/sync?${query}`,
+                timeoutMs: remainingMs,
+                stalledHeadersRetryMs: 5_000,
                 signal: controller.signal,
+                allowHttp: true,
+                diagnostic: startHttpReadDiagnostic('chat_background_sync'),
+                async read({ ok, status }, readJson) {
+                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                    if (!ok) throw new AssistantHttpError('http_error', status);
+                    return await readJson() as ChatSyncResult;
+                },
             });
-            if (!response.ok) return false;
-            const msg = await response.json() as ChatSyncResult;
             const current = useAssistantStore.getState();
             if (controller.signal.aborted || request !== this.connectionRequest || appState !== this.currentAppState
                 || current.credentialsStatus !== 'ready' || current.serverUrl !== before.serverUrl

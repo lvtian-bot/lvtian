@@ -7,7 +7,8 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import type { AssistantMessage } from '../types/assistantProtocol';
 import type { ChatNotificationTarget } from '../types/navigation';
 import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
-import { AssistantClient } from './AssistantClient';
+import { AssistantHttpError, requestAssistantHttp } from './assistantHttpClient';
+import { startHttpReadDiagnostic } from './operationDiagnostics';
 import { stableHash } from '../utils/identityHash';
 import { pushModules } from './chatPushModules';
 
@@ -181,29 +182,29 @@ export function notifyChatReplies(messages: AssistantMessage[]): Promise<void> {
 export async function readNotificationReply(target: ChatNotificationTarget, signal: AbortSignal): Promise<AssistantMessage | undefined> {
     const { serverUrl, serverToken, clearedSeq } = useAssistantStore.getState();
     if (currentChatIdentity() !== target.serverIdentity) return;
-    const timeout = new AbortController();
-    const abort = () => timeout.abort();
-    signal.addEventListener('abort', abort, { once: true });
-    const timer = setTimeout(abort, 8000);
     try {
-        if (signal.aborted) return;
-        const url = AssistantClient.toHttpUrl(serverUrl);
-        const response = await fetch(`${url}/api/chat/reply?id=${encodeURIComponent(target.messageId)}`, {
-            headers: { Authorization: `Bearer ${serverToken}` },
-            signal: timeout.signal,
+        return await requestAssistantHttp({ serverUrl, serverToken }, {
+            path: `/api/chat/reply?id=${encodeURIComponent(target.messageId)}`,
+            timeoutMs: 8000,
+            stalledHeadersRetryMs: 4_000,
+            signal,
+            allowHttp: true,
+            diagnostic: startHttpReadDiagnostic('chat_notification_reply'),
+            async read({ ok, status }, readJson, requestSignal) {
+                if (status === 404) return undefined;
+                if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                if (!ok) throw new AssistantHttpError('http_error', status);
+                const reply = await readJson() as AssistantMessage;
+                if (!requestSignal.aborted && currentChatIdentity() === target.serverIdentity
+                    && reply?.id === target.messageId && typeof reply.content === 'string'
+                    && Number.isFinite(reply.timestamp) && Number.isSafeInteger(reply.seq)
+                    && reply.seq > Math.max(clearedSeq, useAssistantStore.getState().clearedSeq)
+                    && isCompletedReply(reply)) return reply;
+                return undefined;
+            },
         });
-        if (!response.ok) return;
-        const reply = await response.json() as AssistantMessage;
-        if (!timeout.signal.aborted && currentChatIdentity() === target.serverIdentity
-            && reply?.id === target.messageId && typeof reply.content === 'string'
-            && Number.isFinite(reply.timestamp) && Number.isSafeInteger(reply.seq)
-            && reply.seq > Math.max(clearedSeq, useAssistantStore.getState().clearedSeq)
-            && isCompletedReply(reply)) return reply;
     } catch {
         return undefined;
-    } finally {
-        signal.removeEventListener('abort', abort);
-        clearTimeout(timer);
     }
 }
 

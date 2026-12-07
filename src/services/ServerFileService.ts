@@ -77,6 +77,7 @@ export class ServerFileService {
                 method: options.body ? 'POST' : 'GET',
                 payload: options.body,
                 timeoutMs: options.body ? 15_000 : 10_000,
+                ...(!options.body ? { stalledHeadersRetryMs: 5_000 } : {}),
                 async read({ ok, status }, readJson) {
                     if (status === 401) throw new AssistantHttpError('unauthorized', status);
                     if (ok) return await readJson() as T;

@@ -1,6 +1,7 @@
 import { WebDavProvider } from '../src/services/WebDavProvider';
 import { cloudService } from '../src/services/CloudService';
 import { listOnlineDirectory, previewMode } from '../src/services/onlineFiles';
+import { serverFileService } from '../src/services/ServerFileService';
 
 describe('在线文件目录与打开方式', () => {
     afterEach(() => {
@@ -46,5 +47,16 @@ describe('在线文件目录与打开方式', () => {
         expect(previewMode(item)).toBe('text');
         expect(previewMode({ ...item, size: item.size + 1 })).toBe('oversized');
         expect(previewMode({ ...item, name: 'a.pdf' })).toBe('unsupported');
+    });
+
+    it('服务端网盘空路径传 undefined 由服务端返回默认主目录，非空路径原样传递', async () => {
+        const listing = { currentPath: '/home/u', parentPath: null, items: [] };
+        const listSpy = jest.spyOn(serverFileService, 'listDirectory').mockResolvedValue(listing);
+
+        await expect(listOnlineDirectory('server', '')).resolves.toEqual(listing);
+        await expect(listOnlineDirectory('server', '/tmp')).resolves.toEqual(listing);
+
+        expect(listSpy).toHaveBeenNthCalledWith(1, undefined);
+        expect(listSpy).toHaveBeenNthCalledWith(2, '/tmp');
     });
 });

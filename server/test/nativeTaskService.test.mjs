@@ -490,3 +490,54 @@ test('only exact visible no-change with complete unambiguous terminal native fac
   setQuietDelivery(f, legacyDelivery, { prompt: optedInPrompt });
   assert.equal((await f.service.getReportResult(f.task.id, legacyDelivery.messageId)).quiet, undefined);
 });
+
+test('并发只读 catalog/history/getResult 复用单次上游读取，写操作清理并绕过单飞缓存', async t => {
+  const f = await fixture(t);
+  assert.equal((await f.service.create(input)).status, 'ready');
+
+  let catalogCalls = 0;
+  let releaseGate;
+  const originalCatalog = f.client.catalog;
+  f.client.catalog = async () => {
+    catalogCalls += 1;
+    if (releaseGate) {
+      const wait = releaseGate;
+      releaseGate = undefined;
+      await wait;
+    }
+    return originalCatalog();
+  };
+
+  let unlock;
+  releaseGate = new Promise(resolve => { unlock = resolve; });
+  const concurrent = Promise.all([
+    f.service.catalog(),
+    f.service.history(f.task.id),
+    f.service.getResult(f.task.id),
+  ]);
+  // 等待串行 metadata load 完成后再释放阻塞的 catalog 读取
+  await new Promise(resolve => setTimeout(resolve, 20));
+  unlock();
+  const [tasks, history, result] = await concurrent;
+  assert.equal(tasks.length, 1);
+  assert.equal(history.id, f.task.id);
+  assert.equal(result.taskId, f.task.id);
+  assert.equal(catalogCalls, 1);
+
+  // 单飞结束后下一次独立读取会重新发起 catalog 请求
+  await f.service.catalog();
+  assert.equal(catalogCalls, 2);
+
+  // delete 等写操作在途或完成后必须绕过并失效单飞缓存
+  let unlockMidFlight;
+  releaseGate = new Promise(resolve => { unlockMidFlight = resolve; });
+  const inFlightRead = f.service.catalog();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const deletePromise = f.service.delete(f.task.id);
+  await new Promise(resolve => setTimeout(resolve, 20));
+  const postDeleteRead = f.service.catalog();
+  await new Promise(resolve => setTimeout(resolve, 20));
+  unlockMidFlight();
+  await Promise.all([inFlightRead, deletePromise, postDeleteRead]);
+  assert.equal(catalogCalls, 5);
+});

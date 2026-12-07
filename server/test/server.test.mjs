@@ -5,6 +5,7 @@ import http from 'node:http';
 import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
+import zlib from 'node:zlib';
 import * as acp from '@agentclientprotocol/sdk';
 import { ChatSyncPush } from '../dist/chatSyncPush.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -1895,6 +1896,86 @@ test('LvtianServer returns X-Lvtian-Upgrade-Drain only for matching loopback req
             await server.stop();
             fs.rmSync(tmpDir, { recursive: true, force: true });
         }
+    }
+});
+
+test('LvtianServer sets 65s keepAliveTimeout / 66s headersTimeout and gzips JSON >= 1 KiB cleanly', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-http-gzip-'));
+    const sm = new SessionManager(tmpDir);
+    const mm = new MemoryManager(tmpDir);
+    const engine = new AcpEngineManager(tmpDir, mm, sm, {
+        connectEngine: async () => {
+            throw new Error('不启动真实引擎');
+        },
+    });
+    const token = 'test-token-gzip-keepalive-1234567890';
+    const server = new LvtianServer({
+        port: 0,
+        host: '127.0.0.1',
+        token,
+        workspace: tmpDir,
+        dataDir: tmpDir,
+        assistantName: 'GzipTestBot',
+    }, sm, mm, engine);
+
+    assert.equal(server.httpServer.keepAliveTimeout, 65_000);
+    assert.equal(server.httpServer.headersTimeout, 66_000);
+
+    for (let i = 0; i < 25; i++) {
+        fs.writeFileSync(path.join(tmpDir, `sample-file-for-gzip-threshold-${i}.txt`), 'content-' + i);
+    }
+
+    await server.start();
+    const port = server.httpServer.address().port;
+
+    const rawGet = (reqPath, headers = {}) => new Promise((resolve, reject) => {
+        const req = http.request({
+            host: '127.0.0.1',
+            port,
+            path: reqPath,
+            method: 'GET',
+            headers: {
+                Authorization: `Bearer ${token}`,
+                ...headers,
+            },
+        }, (res) => {
+            const chunks = [];
+            res.on('data', (chunk) => chunks.push(chunk));
+            res.on('end', () => resolve({
+                status: res.statusCode,
+                headers: res.headers,
+                body: Buffer.concat(chunks),
+            }));
+        });
+        req.on('error', reject);
+        req.end();
+    });
+
+    try {
+        // 大于 1 KiB 且接受 gzip：自动启用 gzip 压缩
+        const compressed = await rawGet('/api/files/list', { 'Accept-Encoding': 'br, gzip' });
+        assert.equal(compressed.status, 200);
+        assert.equal(compressed.headers['content-encoding'], 'gzip');
+        assert.equal(compressed.headers.vary, 'Accept-Encoding');
+        const listData = JSON.parse(zlib.gunzipSync(compressed.body).toString('utf8'));
+        assert.ok(listData.items.length >= 25);
+
+        // 明确不接受 gzip（identity 或 gzip;q=0, *）：返回未压缩 JSON
+        for (const acceptEncoding of ['identity', 'gzip;q=0, *']) {
+            const plain = await rawGet('/api/files/list', { 'Accept-Encoding': acceptEncoding });
+            assert.equal(plain.status, 200);
+            assert.equal(plain.headers['content-encoding'], undefined);
+            assert.deepEqual(JSON.parse(plain.body.toString('utf8')), listData);
+        }
+
+        // 小于 1 KiB 的 JSON 即使接受 gzip 也不压缩
+        const small = await rawGet('/health', { 'Accept-Encoding': 'gzip' });
+        assert.equal(small.status, 200);
+        assert.equal(small.headers['content-encoding'], undefined);
+        assert.equal(JSON.parse(small.body.toString('utf8')).status, 'ok');
+    } finally {
+        await server.stop();
+        fs.rmSync(tmpDir, { recursive: true, force: true });
     }
 });
 

@@ -1,18 +1,34 @@
+import { fetch } from 'expo/fetch';
 import { AssistantClient } from '../src/services/AssistantClient';
 
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+
+type FetchResponse = Awaited<ReturnType<typeof fetch>>;
+
+function mockResponse(body: unknown, status = 200): FetchResponse {
+    return {
+        status,
+        ok: status >= 200 && status < 300,
+        redirected: false,
+        json: async () => body,
+    } as unknown as FetchResponse;
+}
+
 describe('AssistantClient 模型切换请求的结果分类', () => {
-    const fetchMock = jest.fn();
+    const fetchMock = jest.mocked(fetch);
 
     beforeEach(() => {
-        (global as { fetch?: unknown }).fetch = fetchMock;
         fetchMock.mockReset();
     });
 
+    afterEach(() => {
+        jest.useRealTimers();
+    });
+
     test('服务端确认切换成功时返回 changed', async () => {
-        fetchMock.mockResolvedValueOnce({
-            ok: true,
-            json: async () => ({ success: true, changed: true, provider: 'deepseek-official', model: 'deepseek-flash' }),
-        });
+        fetchMock.mockResolvedValueOnce(
+            mockResponse({ success: true, changed: true, provider: 'deepseek-official', model: 'deepseek-flash' })
+        );
         const res = await AssistantClient.updateModelSelection(
             'http://127.0.0.1:3000',
             'token-a',
@@ -27,7 +43,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
     test.each([null, { success: false }, { success: true, provider: 'openai-codex', model: 'gpt-6.2-sol' }])(
         '未收到目标模型的确认时返回失败 (%p)',
         async (body) => {
-            fetchMock.mockResolvedValueOnce({ ok: true, json: async () => body });
+            fetchMock.mockResolvedValueOnce(mockResponse(body));
             const res = await AssistantClient.updateModelSelection(
                 'http://127.0.0.1:3000',
                 'token-a',
@@ -38,9 +54,25 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         }
     );
 
-    test('请求超时中止归类为 REQUEST_UNCONFIRMED 而非失败', async () => {
+    test('60秒请求超时中止归类为 REQUEST_UNCONFIRMED 而非失败', async () => {
         // 超时时服务端可能已经应用并保存新配置。
-        fetchMock.mockRejectedValueOnce(new Error('Aborted'));
+        jest.useFakeTimers();
+        fetchMock.mockImplementationOnce(() => new Promise(() => undefined));
+        const pending = AssistantClient.updateModelSelection(
+            'http://127.0.0.1:3000',
+            'token-a',
+            'openai-codex',
+            'gpt-6.1-sol'
+        );
+        await jest.advanceTimersByTimeAsync(60_000);
+        const res = await pending;
+        expect(res.success).toBe(false);
+        expect(res.code).toBe('REQUEST_UNCONFIRMED');
+        expect(fetchMock.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    });
+
+    test('底层请求超时异常同样归类为 REQUEST_UNCONFIRMED', async () => {
+        fetchMock.mockRejectedValueOnce(new Error('Request timed out'));
         const res = await AssistantClient.updateModelSelection(
             'http://127.0.0.1:3000',
             'token-a',
@@ -52,7 +84,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
     });
 
     test('权限切换请求超时中止同样归类为 REQUEST_UNCONFIRMED（与模型切换共用分类）', async () => {
-        fetchMock.mockRejectedValueOnce(new Error('Aborted'));
+        fetchMock.mockRejectedValueOnce(new Error('Request timed out'));
         const res = await AssistantClient.updatePermissionMode(
             'http://127.0.0.1:3000',
             'token-a',
@@ -75,10 +107,9 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
     });
 
     test('服务端业务拒绝时透传错误码（如 TASK_RUNNING）', async () => {
-        fetchMock.mockResolvedValueOnce({
-            ok: false,
-            json: async () => ({ code: 'TASK_RUNNING', error: '当前有正在执行的任务' }),
-        });
+        fetchMock.mockResolvedValueOnce(
+            mockResponse({ code: 'TASK_RUNNING', error: '当前有正在执行的任务' }, 409)
+        );
         const res = await AssistantClient.updateModelSelection(
             'http://127.0.0.1:3000',
             'token-a',
