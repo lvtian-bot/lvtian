@@ -203,6 +203,11 @@ describe('从绿天底栏进入动态', () => {
         expect(texts()).toEqual(expect.arrayContaining(['主聊天', '任务', '闪念', '动态', '我']));
         const tabBar = renderer.root.findAllByProps({ testID: 'main-tab-bar' })[0]!;
         expect(StyleSheet.flatten(tabBar.props.style).paddingHorizontal).toBe(16);
+        const shade = tabBar.findAllByProps({ testID: 'main-tab-bar-shade' })[0]!;
+        expect(shade.props.pointerEvents).toBe('none');
+        expect(StyleSheet.flatten(shade.props.style)).toMatchObject({
+            position: 'absolute', top: -8, left: 0, right: 0, height: 8,
+        });
         const identity = renderer.root.findAllByProps({ testID: 'chat-work-records-entry' })
             .filter(node => typeof node.props.onPress === 'function');
         expect(identity).toHaveLength(1);

@@ -3,6 +3,7 @@ import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import Icon from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -122,7 +123,7 @@ const MeStackScreen = () => {
 const Tab = createMaterialTopTabNavigator<MainTabParamList>();
 
 const ChatIcon = ({ color }: { color: string }) => (
-    <Icon name="chat" color={color} size={24} />
+    <Ionicons name="chatbubble" color={color} size={24} />
 );
 
 const FlashIcon = ({ color }: { color: string }) => (
@@ -151,6 +152,7 @@ export const TabNavigator = () => {
     }, []);
     const renderTabBar = useCallback((props: MaterialTopTabBarProps) => (
         <View onLayout={handleTabBarLayout} style={styles.tabBarContainer} testID="main-tab-bar">
+            <View pointerEvents="none" accessible={false} style={styles.tabBarShade} testID="main-tab-bar-shade" />
             <MaterialTopTabBar {...props} />
         </View>
     ), [handleTabBarLayout]);
@@ -238,5 +240,14 @@ const styles = StyleSheet.create({
     tabBarContainer: {
         paddingHorizontal: theme.spacing.m,
         backgroundColor: theme.colors.background,
+        zIndex: 1,
+    },
+    tabBarShade: {
+        position: 'absolute',
+        top: -8,
+        left: 0,
+        right: 0,
+        height: 8,
+        backgroundImage: `linear-gradient(to bottom, ${theme.colors.text}00, ${theme.colors.text}14)`,
     },
 });
