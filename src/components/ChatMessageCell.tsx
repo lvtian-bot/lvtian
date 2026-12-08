@@ -35,11 +35,8 @@ function createCellLayoutAnimations(
 ): { moveCell: LayoutAnimationFunction; slideInCell: LayoutAnimationFunction } {
     const moveCell: LayoutAnimationFunction = (layout) => {
         'worklet';
-        const shift = composerShift ? composerShift.value : undefined;
-        const delta = shift && shift.batch > appliedBatch.value ? shift.amount : 0;
-        if (shift && shift.batch > appliedBatch.value) appliedBatch.value = shift.batch;
         return {
-            initialValues: { originY: layout.currentOriginY + delta, height: layout.targetHeight },
+            initialValues: { originY: layout.currentOriginY, height: layout.targetHeight },
             animations: { originY: withTiming(layout.targetOriginY, slideTiming) },
         };
     };
@@ -49,10 +46,10 @@ function createCellLayoutAnimations(
         const shift = composerShift ? composerShift.value : undefined;
         const delta = shift && shift.batch > appliedBatch.value ? shift.amount : 0;
         if (shift && shift.batch > appliedBatch.value) appliedBatch.value = shift.batch;
-        // The list's native axis is inverted. Starting one row earlier puts the
-        // fully sized bubble below its destination on screen; adding delta compensates composer collapse.
+        // The viewport itself no longer moves, so visible cells start at their
+        // original coordinates. A hidden new row starts below the old content edge.
         const initialOriginY = (layout.currentHeight > 0 || layout.targetHeight <= 0)
-            ? layout.currentOriginY + delta
+            ? layout.currentOriginY
             : layout.targetOriginY + delta - layout.targetHeight;
         return {
             initialValues: { originY: initialOriginY, height: layout.targetHeight },

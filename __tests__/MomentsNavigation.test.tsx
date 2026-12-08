@@ -73,6 +73,7 @@ jest.mock('react-native-tab-view', () => ({
         const { Pressable: Button, Text: Label, View: Box } = require('react-native');
         return ReactModule.createElement(Box, null, navigationState.routes.map((route, index) => {
             const focused = index === navigationState.index;
+            const color = focused ? activeColor : inactiveColor;
             const { icon, labelText } = options[route.key];
             return ReactModule.createElement(Button, {
                 key: route.key, testID: `tab-${route.name}`,
@@ -81,7 +82,7 @@ jest.mock('react-native-tab-view', () => ({
                     onTabPress({ route, preventDefault: () => { prevented = true; } });
                     if (!prevented) jumpTo(route.key);
                 },
-            }, icon?.({ focused, color: focused ? activeColor : inactiveColor }), ReactModule.createElement(Label, null, labelText));
+            }, icon?.({ focused, color }), ReactModule.createElement(Label, { testID: `tab-label-${route.name}`, style: { color } }, labelText));
         }));
     },
 }));
@@ -232,7 +233,7 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
-    it('五个底部标签只有选中时使用蓝色实心图标，新建闪念保留轮廓闪电', async () => {
+    it('底部图标和文字同步着色，只有选中时使用蓝色实心图标，新建闪念保留轮廓闪电', async () => {
         const icons = [
             ['Chat', Ionicons, 'chatbubble'],
             ['Todo', MaterialCommunityIcons, 'check-circle'],
@@ -246,9 +247,12 @@ describe('从绿天底栏进入动态', () => {
             for (const [name, family, glyph] of icons) {
                 const tab = renderer.root.findAllByProps({ testID: `tab-${name}` })[0];
                 const focused = name === selected;
+                const color = focused ? theme.colors.primary : theme.colors.textSecondary;
                 expect(tab.findByType(family).props).toMatchObject({
-                    name: focused ? glyph : `${glyph}-outline`, color: focused ? theme.colors.primary : 'gray', size: 24,
+                    name: focused ? glyph : `${glyph}-outline`, color, size: 24,
                 });
+                const label = tab.findAllByProps({ testID: `tab-label-${name}` })[0];
+                expect(StyleSheet.flatten(label.props.style).color).toBe(color);
                 const pill = renderer.root.findAllByProps({ testID: `main-tab-selected-${name}` })[0];
                 if (focused) expect(StyleSheet.flatten(pill.props.style).backgroundColor).toBe(`${theme.colors.primary}29`);
                 else expect(pill).toBeUndefined();

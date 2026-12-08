@@ -11,6 +11,7 @@ import { ChatBubbleSelection } from '../src/components/ChatBubbleSelection';
 import { ChatMessageMenu } from '../src/components/ChatMessageMenu';
 import { TypingIndicator } from '../src/components/TypingIndicator';
 import * as Clipboard from 'expo-clipboard';
+import * as ImagePicker from 'expo-image-picker';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { TabBarHeightContext } from '../src/navigation/TabBarHeightContext';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -475,7 +476,9 @@ describe('ChatScreen 输入区与操作菜单', () => {
         { offset: 0, reduced: false, enter: true },
         { offset: 0, reduced: true, enter: false },
         { offset: 160, reduced: false, enter: false },
-    ])('发送过渡按当前列表位置和减少动态效果决定（%o）', async ({ offset, reduced, enter }) => {
+        { offset: -240, inset: 240, reduced: false, enter: true },
+        { offset: -80, inset: 240, reduced: false, enter: false },
+    ])('发送过渡按当前列表位置和减少动态效果决定（%o）', async ({ offset, inset = 0, reduced, enter }) => {
         jest.spyOn(Reanimated, 'useReducedMotion').mockReturnValue(reduced);
         const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
         const prev = { id: 'old', seq: 1, role: 'user', content: '上一条', status: 'sent', timestamp: Date.now() } as const;
@@ -486,6 +489,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const root = currentRenderer!.root;
         const list = () => root.findByType(FlatList);
         await ReactTestRenderer.act(async () => {
+            list().props.renderScrollComponent({}).props.onContentInsetChange({ top: inset, bottom: 0 });
             list().props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: offset } } });
             root.findByType(TextInput).props.onChangeText('好');
         });
@@ -493,8 +497,8 @@ describe('ChatScreen 输入区与操作菜单', () => {
             /^(发送|Send)$/.test(button.props.accessibilityLabel) && typeof button.props.onPress === 'function')!;
         await ReactTestRenderer.act(async () => send.props.onPress());
 
-        if (offset === 0) expect(scroll).not.toHaveBeenCalled();
-        else expect(scroll).toHaveBeenCalledWith({ offset: 0, animated: true });
+        if (offset + inset === 0) expect(scroll).not.toHaveBeenCalled();
+        else expect(scroll).toHaveBeenCalledWith({ offset: -inset || 0, animated: true });
         expect(list().props.ListHeaderComponent).toBeUndefined();
         expect(list().props.data.map((message: { content: string }) => message.content)).toEqual(['好', '上一条']);
 
@@ -563,19 +567,76 @@ describe('ChatScreen 输入区与操作菜单', () => {
             });
             const root = currentRenderer!.root;
             const composer = root.findAllByProps({ testID: 'chat-keyboard-composer' })[0];
+            const selection = root.findAllByProps({ testID: 'chat-selection-viewport' })[0];
             const list = root.findByType(FlatList);
             const scroll = list.findAllByType(KeyboardController.KeyboardChatScrollView)[0];
             const expected = platform === 'android' ? -Math.max(0, height - 60) : -height * 0.8;
             const style = StyleSheet.flatten(composer.props.style);
             expect(style.transform[0].translateY).toBeCloseTo(expected);
             expect(style.backgroundImage).toBe(
-                `linear-gradient(to bottom, ${theme.colors.background} 0%, ${theme.colors.background}1A 100%)`,
+                `linear-gradient(to bottom, ${theme.colors.background}00 0%, ${theme.colors.background}E6 100%)`,
             );
             expect(style.backgroundColor).toBeUndefined();
             expect(style.opacity).toBeUndefined();
+            expect(StyleSheet.flatten(selection.props.style).bottom).toBeCloseTo(60 - expected);
+            expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(76);
             expect(scroll.props.offset).toBe(60);
             if (listKeyboardLift) expect(-listKeyboardLift(height, 300, scroll.props.offset)).toBeCloseTo(expected);
         }
+    });
+
+    it('消息视口延伸至浮动输入区下方，附件和审批只按外层实测高度更新一次留白', async () => {
+        jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce({
+            canceled: false, assets: [{ uri: 'file:///draft.jpg', width: 32, height: 32, base64: 'aGk=' }],
+        });
+        const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(<ChatScreen identityHeight={50} />);
+        });
+        const root = currentRenderer!.root;
+        const viewport = root.findAllByProps({ testID: 'chat-message-viewport' })[0];
+        const composer = root.findAllByProps({ testID: 'chat-keyboard-composer' })[0];
+        const selection = root.findAllByProps({ testID: 'chat-selection-viewport' })[0];
+        const list = viewport.findByType(FlatList);
+        const press = async (label: string) => ReactTestRenderer.act(async () => {
+            root.findAllByType(TouchableOpacity).find(button => button.props.accessibilityLabel === label)!.props.onPress();
+        });
+        const layout = async (height: number) => ReactTestRenderer.act(async () => {
+            composer.props.onLayout({ nativeEvent: { layout: { height } } });
+        });
+        const expectPadding = (height: number) => {
+            expect(StyleSheet.flatten(list.props.contentContainerStyle)).toMatchObject({ paddingTop: height + 16, paddingBottom: 66 });
+            expect(StyleSheet.flatten(selection.props.style).bottom).toBe(height);
+        };
+
+        expect(viewport.parent).toBe(composer.parent);
+        expect(StyleSheet.flatten(viewport.props.style)).toEqual({ flex: 1 });
+        expect(StyleSheet.flatten(composer.props.style)).toMatchObject({ position: 'absolute', bottom: 0, left: 0, right: 0 });
+        expect(composer.props.pointerEvents).toBe('box-none');
+        expect(root.findByProps({ testID: 'chat-input-capsule' }).parent?.props.pointerEvents).toBe('box-none');
+        expect(list.props.inverted).toBe(true);
+        expect(list.props.renderScrollComponent({}).props.extraContentPadding).toBeUndefined();
+        await layout(64);
+        expectPadding(64);
+
+        await press(i18n.t('chat.addAttachment'));
+        await press(i18n.t('chat.pickImage'));
+        expect(root.findAllByProps({ testID: 'draft-attachment-0' }).length).toBeGreaterThan(0);
+        await layout(126);
+        expectPadding(126);
+
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({
+                pendingApprovals: [{ approvalId: 'layout-approval', prompt: '确认', status: 'pending' }],
+            });
+        });
+        expect(root.findAllByProps({ testID: 'chat-approval-card' }).length).toBeGreaterThan(0);
+        await layout(240);
+        expectPadding(240);
+        await ReactTestRenderer.act(async () => { useAssistantStore.setState({ pendingApprovals: [] }); });
+        await layout(126);
+        expectPadding(126);
+        expect(scroll).not.toHaveBeenCalled();
     });
 
     it('不向 KeyboardChatScrollView 传递 extraContentPadding，并在多行发送时同帧释放输入区高度与补偿位移', async () => {
@@ -586,7 +647,9 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
         const root = currentRenderer!.root;
         const list = () => root.findByType(FlatList);
+        const composer = root.findAllByProps({ testID: 'chat-keyboard-composer' })[0];
         const capsule = () => root.findByProps({ testID: 'chat-input-capsule' });
+        const padding = () => StyleSheet.flatten(list().props.contentContainerStyle).paddingTop;
         const rows = () => root.findAllByType(ChatBubbleReveal);
         const sendButton = () => root.findAllByType(TouchableOpacity).find(button =>
             /^(发送|Send)$/.test(button.props.accessibilityLabel) && typeof button.props.onPress === 'function')!;
@@ -600,18 +663,21 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => {
             list().props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 0 } } });
             capsule().props.onLayout({ nativeEvent: { layout: { height: 48 } } });
+            composer.props.onLayout({ nativeEvent: { layout: { height: 64 } } });
         });
         await ReactTestRenderer.act(async () => {
             root.findByType(TextInput).props.onChangeText('第一行\n第二行\n第三行\n第四行');
         });
         await ReactTestRenderer.act(async () => {
             capsule().props.onLayout({ nativeEvent: { layout: { height: 132 } } });
+            composer.props.onLayout({ nativeEvent: { layout: { height: 148 } } });
         });
         await ReactTestRenderer.act(async () => {
             sendButton().props.onPress();
         });
 
         expect(root.findByType(TextInput).props.value).toBe('');
+        expect(padding()).toBe(164);
         expect(StyleSheet.flatten(capsule().props.style)).toMatchObject({ minHeight: 132, justifyContent: 'flex-end' });
         expect(rows()[0].props.entrancePending).toBe(true);
         expect(typeof rows()[0].props.onEntranceReady).toBe('function');
@@ -645,23 +711,24 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
 
         expect(StyleSheet.flatten(capsule().props.style)?.minHeight).toBeUndefined();
+        expect(padding()).toBe(80);
         expect(rows()[0].props.entrancePending).toBe(false);
         expect(rows()[0].props.onEntranceReady).toBeUndefined();
 
         const cells = () => root.findAllByType(ChatMessageCell);
         const newCellSlide = cells()[0].findAllByType(View)[0].props.layout;
         const oldCellMove = cells()[1].findAllByType(View)[0].props.layout;
-        expect(newCellSlide({ currentHeight: 0, targetHeight: 160, targetOriginY: 0 })).toEqual({
-            initialValues: { height: 160, originY: -76 },
-            animations: { originY: 0 },
+        expect(newCellSlide({ currentHeight: 0, targetHeight: 160, targetOriginY: 80 })).toEqual({
+            initialValues: { height: 160, originY: 4 },
+            animations: { originY: 80 },
         });
-        expect(oldCellMove({ currentOriginY: 0, targetHeight: 48, targetOriginY: 160 })).toEqual({
-            initialValues: { height: 48, originY: 84 },
-            animations: { originY: 160 },
+        expect(oldCellMove({ currentOriginY: 164, targetHeight: 48, targetOriginY: 240 })).toEqual({
+            initialValues: { height: 48, originY: 164 },
+            animations: { originY: 240 },
         });
-        expect(oldCellMove({ currentOriginY: 160, targetHeight: 48, targetOriginY: 160 })).toEqual({
-            initialValues: { height: 48, originY: 160 },
-            animations: { originY: 160 },
+        expect(oldCellMove({ currentOriginY: 240, targetHeight: 48, targetOriginY: 240 })).toEqual({
+            initialValues: { height: 48, originY: 240 },
+            animations: { originY: 240 },
         });
 
         // 紧接着发送单行消息，位移补偿必须归零，不能误沿用上一条多行消息的 84。
@@ -1012,6 +1079,12 @@ describe('ChatScreen 输入区与操作菜单', () => {
             list().props.onScrollEndDrag();
         });
         expect(hasArrow()).toBe(true);
+        await ReactTestRenderer.act(async () => {
+            const composer = root.findAllByProps({ testID: 'chat-keyboard-composer' })[0];
+            composer.props.onLayout({ nativeEvent: { layout: { height: 112 } } });
+        });
+        const arrowContainer = root.findAllByProps({ testID: 'chat-scroll-bottom-container' })[0];
+        expect(StyleSheet.flatten(arrowContainer.props.style).transform[0].translateY).toBe(-124);
         await ReactTestRenderer.act(async () => {
             keyboardCallbacks.get('keyboardDidHide')?.();
             list().props.onScroll(event(200));

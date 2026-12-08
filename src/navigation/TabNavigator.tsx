@@ -189,7 +189,7 @@ export const TabNavigator = () => {
                     paddingTop: 0,
                 },
                 tabBarActiveTintColor: theme.colors.primary,
-                tabBarInactiveTintColor: 'gray',
+                tabBarInactiveTintColor: theme.colors.textSecondary,
                 tabBarItemStyle: {
                     paddingVertical: 6,
                 },
