@@ -4,6 +4,7 @@ import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBa
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -127,7 +128,7 @@ const ChatIcon = ({ color }: { color: string }) => (
 );
 
 const FlashIcon = ({ color }: { color: string }) => (
-    <Icon name="flash-on" color={color} size={24} />
+    <Ionicons name="flash-outline" color={color} size={24} />
 );
 
 const TodoIcon = ({ color }: { color: string }) => (
@@ -135,11 +136,11 @@ const TodoIcon = ({ color }: { color: string }) => (
 );
 
 const MomentsIcon = ({ color }: { color: string }) => (
-    <Icon name="dynamic-feed" color={color} size={24} />
+    <MaterialCommunityIcons name="newspaper-variant-outline" color={color} size={24} />
 );
 
-const MeIcon = ({ color }: { color: string }) => (
-    <Icon name="person" color={color} size={24} />
+const MeIcon = ({ color, focused }: { color: string; focused: boolean }) => (
+    <Ionicons name={focused ? 'person' : 'person-outline'} color={color} size={24} />
 );
 
 export const TabNavigator = () => {
@@ -152,10 +153,18 @@ export const TabNavigator = () => {
     }, []);
     const renderTabBar = useCallback((props: MaterialTopTabBarProps) => (
         <View onLayout={handleTabBarLayout} style={styles.tabBarContainer} testID="main-tab-bar">
-            <View pointerEvents="none" accessible={false} style={styles.tabBarShade} testID="main-tab-bar-shade" />
+            <View pointerEvents="none" accessible={false} style={[styles.selectionTrack, { bottom: insets.bottom }]}>
+                {props.state.routes.map((route, index) => (
+                    <View key={route.key} style={styles.selectionSlot}>
+                        {props.state.index === index && (
+                            <View style={styles.selectionPill} testID={`main-tab-selected-${route.name}`} />
+                        )}
+                    </View>
+                ))}
+            </View>
             <MaterialTopTabBar {...props} />
         </View>
-    ), [handleTabBarLayout]);
+    ), [handleTabBarLayout, insets.bottom]);
 
     return (
         <TabBarHeightContext.Provider value={tabBarHeight}>
@@ -172,7 +181,7 @@ export const TabNavigator = () => {
                 tabBarShowLabel: true,
                 tabBarIndicatorStyle: { height: 0 },
                 tabBarStyle: {
-                    backgroundColor: theme.colors.background,
+                    backgroundColor: 'transparent',
                     elevation: 0,
                     shadowOpacity: 0,
                     paddingBottom: insets.bottom,
@@ -240,14 +249,18 @@ const styles = StyleSheet.create({
     tabBarContainer: {
         paddingHorizontal: theme.spacing.m,
         backgroundColor: theme.colors.background,
-        zIndex: 1,
     },
-    tabBarShade: {
+    selectionTrack: {
         position: 'absolute',
-        top: -8,
-        left: 0,
-        right: 0,
-        height: 8,
-        backgroundImage: `linear-gradient(to bottom, ${theme.colors.text}00, ${theme.colors.text}14)`,
+        top: 0,
+        left: theme.spacing.m,
+        right: theme.spacing.m,
+        flexDirection: 'row',
+    },
+    selectionSlot: { flex: 1, paddingHorizontal: 2, paddingVertical: 1 },
+    selectionPill: {
+        flex: 1,
+        borderRadius: 999,
+        backgroundColor: `${theme.colors.primary}29`,
     },
 });
