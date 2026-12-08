@@ -260,7 +260,7 @@ function waitAbort(signal) {
     });
 }
 
-test('serializes concurrent WeChat deliveries without interleaving chunks', async t => {
+test('sends completed WeChat reply segments in order without interleaving', async t => {
     const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-serial-'));
     let pollCount = 0;
     const gate = deferred();
@@ -274,10 +274,9 @@ test('serializes concurrent WeChat deliveries without interleaving chunks', asyn
         getConfig: async () => ({ ret: 0, typing_ticket: 'ticket-1' }),
         sendTyping: async () => ({ ret: 0 }),
         sendText: async (_binding, _context, _clientId, text) => {
-            const label = text[0];
-            events.push(`start:${label}`);
+            events.push(['start', text]);
             if (events.length === 1) await gate.promise;
-            events.push(`end:${label}`);
+            events.push(['end', text]);
             return { ret: 0 };
         },
     };
@@ -286,17 +285,37 @@ test('serializes concurrent WeChat deliveries without interleaving chunks', asyn
     chat.start(() => true, [], () => {});
     await waitFor(() => pollCount >= 2);
 
-    chat.queueDelivery({ id: 'r1', role: 'assistant', content: 'A'.repeat(2500), status: 'done', timestamp: 1, seq: 1 }, () => {});
-    chat.queueDelivery({ id: 'r2', role: 'assistant', content: 'B'.repeat(2500), status: 'done', timestamp: 2, seq: 2 }, () => {});
+    const progress = '先查看资料😀';
+    const afterTool = '正在核对' + '😀'.repeat(505);
+    const whitespace = '  ';
+    const conclusion = '结果已核对。';
+    const reply = {
+        id: 'r1', role: 'assistant', content: progress + afterTool + whitespace + conclusion, timestamp: 1, seq: 1,
+        toolCalls: ['read', 'search', 'check', 'legacy'].map(id => ({ id, status: 'done' })),
+        toolCallPositions: [
+            { toolCallId: 'check', textOffset: progress.length + afterTool.length },
+            { toolCallId: 'read', textOffset: progress.length },
+            { toolCallId: 'search', textOffset: progress.length },
+        ],
+        supplementBoundaries: [
+            { messageId: 'supplement', timestamp: 2, textOffset: progress.length + afterTool.length + whitespace.length },
+        ],
+    };
+    chat.queueDelivery({ ...reply, status: 'processing' }, () => assert.fail('unfinished reply was queued'));
+    assert.deepEqual(events, []);
+    chat.queueDelivery({ ...reply, status: 'done' }, () => {});
+    chat.queueDelivery({ id: 'r2', role: 'assistant', content: '下一轮。', status: 'done', timestamp: 3, seq: 2 }, () => {});
     await waitFor(() => events.length === 1);
     await delay(30);
-    assert.deepEqual(events, ['start:A']);
+    assert.deepEqual(events, [['start', progress]]);
     gate.resolve();
-    await waitFor(() => events.length === 8);
-    assert.deepEqual(events, [
-        'start:A', 'end:A', 'start:A', 'end:A',
-        'start:B', 'end:B', 'start:B', 'end:B',
-    ]);
+
+    const longFirstPart = '正在核对' + '😀'.repeat(497);
+    const longSecondPart = '😀'.repeat(8);
+    assert.equal(Buffer.byteLength(longFirstPart), 2000);
+    const expected = [progress, longFirstPart, longSecondPart, conclusion, '下一轮。'];
+    await waitFor(() => events.length === expected.length * 2);
+    assert.deepEqual(events, expected.flatMap(text => [['start', text], ['end', text]]));
 });
 
 test('persists reply before sending to WeChat and skips sending on persist failure', async t => {
@@ -448,7 +467,9 @@ test('does not replay WeChat reply after one-shot non-abort delivery failure', a
 
     const reply = {
         id: 'asst-one-shot', role: 'assistant', channel: 'weixin', replyTo: acceptedId,
-        content: 'one-shot reply', status: 'done', timestamp: 1, seq: 1,
+        content: 'progressfinal reply', status: 'done', timestamp: 1, seq: 1,
+        toolCalls: [{ id: 'read', status: 'done' }],
+        toolCallPositions: [{ toolCallId: 'read', textOffset: 'progress'.length }],
     };
     chat.queueDelivery(reply, () => {});
     await waitFor(() => sendAttempts === 1);

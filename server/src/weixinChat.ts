@@ -15,7 +15,7 @@ function messageKey(value: unknown): string | undefined {
     if (typeof value === 'string' && value.length <= 128 && value.trim()) return value.trim();
 }
 
-function textParts(text: string): string[] {
+function splitLongText(text: string): string[] {
     // Leave room for multibyte characters and keep each code point intact.
     const parts: string[] = [];
     let part = '';
@@ -32,6 +32,33 @@ function textParts(text: string): string[] {
     }
     if (part) parts.push(part);
     return parts;
+}
+
+function replyParts(message: AssistantMessage): string[] {
+    const { content } = message;
+    const offsets = new Set([content.length]);
+    const toolOffsets = new Map(message.toolCallPositions?.map(({ toolCallId, textOffset }) => [toolCallId, textOffset]));
+    for (const tool of message.toolCalls ?? []) {
+        const offset = toolOffsets.get(tool.id);
+        if (offset !== undefined) offsets.add(offset);
+    }
+
+    let lastSupplementOffset = 0;
+    for (const { textOffset, timestamp } of message.supplementBoundaries ?? []) {
+        if (!Number.isInteger(textOffset) || textOffset < lastSupplementOffset
+            || textOffset > content.length || !Number.isFinite(timestamp)) continue;
+        offsets.add(textOffset);
+        lastSupplementOffset = textOffset;
+    }
+
+    // Use the same original text boundaries as the App, then apply WeChat's byte limit.
+    let start = 0;
+    return [...offsets].filter(offset => Number.isInteger(offset) && offset > 0 && offset <= content.length)
+        .sort((first, second) => first - second).flatMap(end => {
+            const text = content.slice(start, end);
+            start = end;
+            return text.trim() ? splitLongText(text) : [];
+        });
 }
 
 /** One personal binding. Bot credentials, reply context and cursor stay outside the public chat log. */
@@ -121,7 +148,7 @@ export class WeixinChat {
                 if (message.replyTo) {
                     this.db.prepare('UPDATE receipts SET context = NULL WHERE id = ?').run(message.replyTo);
                 }
-                const parts = textParts(message.content);
+                const parts = replyParts(message);
                 try {
                     for (let index = 0; index < parts.length; index++) {
                         signal.throwIfAborted();
