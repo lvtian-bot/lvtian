@@ -88,8 +88,16 @@ test('动态列表使用实际工作区和剪藏时间，保留完整摘要并�
     assert.equal(first.items[0].summary, completeSummary.replaceAll('\n', '\r\n'));
     assert.equal(first.items[1].summary, '');
     assert.equal(first.items[0].sourceUrl, 'https://example.com/article');
-    assert.deepEqual(Object.keys(first.items[0]).sort(), ['clippedAt', 'id', 'revision', 'sourceUrl', 'summary', 'title']);
+    assert.deepEqual(Object.keys(first.items[0]).sort(), ['clippedAt', 'filePath', 'id', 'revision', 'sourceUrl', 'summary', 'title']);
+    assert.equal(first.items[0].filePath, path.join(root, 'moments/2026/01/剪藏-20.md'));
     assert.ok(!JSON.stringify(first).includes('正文不在列表中'));
+    const content = id => '/content?id=' + encodeURIComponent(id);
+    assert.equal((await request(content(first.items[0].id), { headers: { Authorization: '' } })).status, 401);
+    assert.equal((await request(content('../unrelated.md'))).status, 400);
+    assert.equal((await request(content('2026/01/链接.md'))).status, 404);
+    assert.deepEqual(await (await request(content(first.items[0].id))).json(), {
+        content: markdown('2026-01-20T22:00:00', completeSummary, articleBody, '\r\n'),
+    });
     await create('2026/01/刚剪藏.md', markdown('2026-01-21T22:00:00', '新文章'));
     const next = await (await request('?cursor=' + first.nextCursor)).json();
     assert.deepEqual(next.items.map(item => item.title), ['最早']);
@@ -150,6 +158,33 @@ test('重写沿用摘要接口，更新卡片并保留工作区正文和时间',
     assert.notEqual(regenerated.item.revision, initial.revision);
     assert.equal(await readFile(file, 'utf8'), markdown(captured, '替换后的完整摘要'));
     assert.deepEqual(calls, [{ url: '/api/moments/summary', authorization: 'Bearer clipper-test-token', body }]);
+});
+
+test('动态评分在配对服务保存后返回新版本和最新分数', async t => {
+    const id = '2026/11/未评分剪藏.md';
+    const original = markdown('2026-11-28', completeSummary);
+    let file;
+    const calls = [];
+    const { request, create } = await fixture(t, async (req, res) => {
+        const chunks = [];
+        for await (const chunk of req) chunks.push(chunk);
+        calls.push({ url: req.url, body: JSON.parse(Buffer.concat(chunks).toString('utf8')) });
+        await writeFile(file, original.replace('\n---', '\nrating: 2.5\n---'));
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ status: 'saved' }));
+    });
+    file = await create(id, original);
+    const [initial] = (await (await request()).json()).items;
+    const rate = body => request('/rating', { method: 'POST', body: JSON.stringify(body) });
+    assert.equal(initial.rating, undefined);
+    assert.equal((await rate({ id, revision: initial.revision, direction: 'up-up' })).status, 400);
+    const payload = { id, revision: initial.revision, direction: 'down' };
+    const updated = await (await rate(payload)).json();
+    assert.deepEqual(calls, [{ url: '/api/moments/rating', body: payload }]);
+    assert.equal(updated.status, 'saved');
+    assert.equal(updated.item.rating, 2.5);
+    assert.notEqual(updated.item.revision, initial.revision);
+    assert.equal((await rate(payload)).status, 409);
 });
 
 test('整篇删除通过配对接口提交准确归档和版本，远端失败时保留本地删除结果', async t => {
