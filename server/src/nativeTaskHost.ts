@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import { googleWorkspaceSkillOverlayEntry } from './googleWorkspaceToolOverlay.js';
+import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
 
 export interface NativeTaskHostEndpoint {
     origin: string;
@@ -172,9 +173,10 @@ export class NativeTaskHost {
                     if (await fs.readFile(workspaceOverlay, 'utf8') !== content) throw new Error('native_host_workspace_overlay_conflict');
                 }
             }
+            const contextOverlay = await prepareWorkspaceContextOverlay(root, { scheduledWorkspace: path.resolve(this.options.workspace) });
             const child = spawn(process.execPath, [
                 runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay,
-                '--patch', drainOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []),
+                '--patch', drainOverlay, '--patch', contextOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []),
                 ...(workspaceOverlay ? ['--patch', workspaceOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
             ], {
                 cwd: this.options.workspace, env, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
