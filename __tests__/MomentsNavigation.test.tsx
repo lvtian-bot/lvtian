@@ -225,12 +225,9 @@ describe('从绿天底栏进入动态', () => {
             const style = StyleSheet.flatten(view.props.style);
             expect(view.props.pointerEvents).toBe('none');
             expect(style).toMatchObject({ position: 'absolute', top: 0, height: top + fadeHeight });
-            const gradient = String(style.backgroundImage);
-            expect(gradient).toContain('linear-gradient(to bottom');
-            const stops = [...gradient.matchAll(/#[\da-f]{6}([\da-f]{2}) ([\d.]+)%/gi)];
-            expect(stops.at(-1)?.slice(1)).toEqual(['00', '100']);
-            expect(Number.parseInt(stops.at(-2)![1], 16)).toBeLessThanOrEqual(3);
-            expect(Number(stops.at(-2)![2])).toBeGreaterThan(94);
+            expect(style.backgroundImage).toBe(
+                `linear-gradient(to bottom, ${theme.colors.background}E0 0%, ${theme.colors.background}00 100%)`,
+            );
             return style;
         };
         const expectScrollInsets = (list: Renderer.ReactTestInstance) => {
