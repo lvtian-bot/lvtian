@@ -65,7 +65,7 @@ import { ChatBubbleSurface, ChatBubbleTextArea, useBubblePress, type BubbleBody,
 import { ChatBubbleText } from '../components/ChatBubbleText';
 import { floatingSurfaceShadow } from '../components/surfaceShadows';
 import { formatChatDate, formatChatTime, isPlainChatText, startsChatDay } from '../utils/chatDate';
-import { ChatStackParamList, RootStackParamList } from '../types/navigation';
+import type { ChatArticleReference, ChatStackParamList, RootStackParamList } from '../types/navigation';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics, auxFontSizes } from '../utils/fontSize';
 import i18n from '../i18n';
@@ -118,7 +118,11 @@ const ChatScrollView = forwardRef<
 });
 ChatScrollView.displayName = 'ChatScrollView';
 
-export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<ChatStackParamList, 'ChatScreen'>; identityHeight?: number } = {}) => {
+export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsumed }: {
+    route?: RouteProp<ChatStackParamList, 'ChatScreen'>;
+    identityHeight?: number;
+    onArticleReferenceConsumed?: () => void;
+} = {}) => {
     const { t, i18n: chatI18n } = useTranslation();
     const [dateNow, setDateNow] = useState(Date.now);
     useEffect(() => {
@@ -278,7 +282,19 @@ export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<Ch
     const [inputContent, setInputContent] = useState('');
     const [retryingStorage, setRetryingStorage] = useState(false);
     const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
-    const isInputCapsuleIdle = !inputContent && pendingAttachments.length === 0 && !frozenComposer;
+    const [discussion, setDiscussion] = useState<ChatArticleReference>();
+    const serverIdentity = serverUrl && serverToken && credentialsStatus === 'ready'
+        ? chatServerIdentity(serverUrl, serverToken) : undefined;
+    const articleReference = discussion?.serverIdentity === serverIdentity ? discussion : undefined;
+    const incomingArticle = route?.params?.articleReference;
+    useEffect(() => {
+        if (!incomingArticle) return;
+        onArticleReferenceConsumed?.();
+        if (incomingArticle.serverIdentity !== serverIdentity) return;
+        releaseFrozenComposer();
+        setDiscussion(incomingArticle);
+    }, [incomingArticle, onArticleReferenceConsumed, releaseFrozenComposer, serverIdentity]);
+    const isInputCapsuleIdle = !inputContent && pendingAttachments.length === 0 && !articleReference && !frozenComposer;
     const isInputCapsuleIdleRef = useRef(isInputCapsuleIdle);
     useLayoutEffect(() => {
         isInputCapsuleIdleRef.current = isInputCapsuleIdle;
@@ -484,29 +500,30 @@ export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<Ch
         const back = BackHandler.addEventListener('hardwareBackPress', () => { closeSelection(); return true; });
         return () => back.remove();
     }, [menu, selecting, closeSelection]);
-    const savedDrafts = useRef<Array<{ text: string; attachments: ChatAttachment[] }>>([]);
+    const savedDrafts = useRef<Array<{ text: string; attachments: ChatAttachment[]; article?: ChatArticleReference }>>([]);
     useEffect(() => {
         const store = useAssistantStore.getState();
         const draft = store.pendingSendQueue.find(item => item.withdrawal === 'draft');
         if (!draft) return;
-        if (inputContent || pendingAttachmentsRef.current.length) {
-            savedDrafts.current.push({ text: inputContent, attachments: pendingAttachmentsRef.current });
+        if (inputContent || pendingAttachmentsRef.current.length || articleReference) {
+            savedDrafts.current.push({ text: inputContent, attachments: pendingAttachmentsRef.current, article: articleReference });
         }
         releaseFrozenComposer();
+        setDiscussion(undefined);
         setInputContent(draft.content);
         updatePendingAttachments(draft.attachments ?? []);
         store.removeMessage(draft.messageId);
-    }, [pendingSendQueue, inputContent, releaseFrozenComposer, updatePendingAttachments]);
+    }, [pendingSendQueue, inputContent, articleReference, releaseFrozenComposer, updatePendingAttachments]);
 
     const finishComposer = () => {
         const previous = savedDrafts.current.pop();
         setInputContent(previous?.text ?? '');
         updatePendingAttachments(previous?.attachments ?? []);
+        setDiscussion(previous?.article);
     };
 
     const target = route?.params?.notificationTarget;
-    const notificationTarget = target && serverUrl && serverToken && credentialsStatus === 'ready'
-        && target.serverIdentity === chatServerIdentity(serverUrl, serverToken) ? target : undefined;
+    const notificationTarget = target?.serverIdentity === serverIdentity ? target : undefined;
     const targetInChat = messages.some(message => message.id === notificationTarget?.messageId);
     const [fetchedReply, setFetchedReply] = useState<{ target: typeof target; message: AssistantMessage }>();
     useEffect(() => {
@@ -824,7 +841,9 @@ export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<Ch
             ? idleCapsuleHeightRef.current.height : 0;
         const composerCollapse = savedDrafts.current.length === 0 && idleHeight > 0
             ? Math.max(0, currentCapsuleHeightRef.current - idleHeight) : 0;
-        const messageId = AssistantClient.getInstance().sendMessage(text, attachments.length > 0 ? attachments : undefined);
+        const message = articleReference
+            ? `${t('moments.discussionFile', { path: JSON.stringify(articleReference.filePath) })}\n\n${text}` : text;
+        const messageId = AssistantClient.getInstance().sendMessage(message, attachments.length > 0 ? attachments : undefined);
         if (atBottom && !reduceMotion) {
             if (composerCollapse > 0) {
                 frozenComposerIdRef.current = messageId;
@@ -1321,6 +1340,20 @@ export const ChatScreen = ({ route, identityHeight = 0 }: { route?: RouteProp<Ch
                         frozenComposer && { minHeight: frozenComposer.height },
                     ]}
                 >
+                    {articleReference && (
+                        <View style={styles.articleReference} testID="chat-article-reference">
+                            <View style={styles.articleReferenceContent}>
+                                <Text style={styles.articleReferenceLabel}>{t('moments.discussionArticle')}</Text>
+                                <Text numberOfLines={1} style={[styles.articleReferenceTitle, { fontSize: metrics.chatBody }]}>
+                                    {articleReference.title}
+                                </Text>
+                            </View>
+                            <TouchableOpacity style={styles.removeArticleReference} accessibilityRole="button"
+                                accessibilityLabel={t('moments.removeArticleReference')} onPress={() => setDiscussion(undefined)}>
+                                <Icon name="close" size={18} color={theme.colors.textSecondary} />
+                            </TouchableOpacity>
+                        </View>
+                    )}
                     {pendingAttachments.length > 0 && (
                         <ScrollView
                             horizontal
@@ -1685,6 +1718,18 @@ const styles = StyleSheet.create({
         marginHorizontal: 8,
         marginVertical: 1,
     },
+    articleReference: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        backgroundColor: theme.colors.inputBg,
+        borderRadius: 14,
+        marginBottom: 6,
+        paddingLeft: 12,
+    },
+    articleReferenceContent: { flex: 1, paddingVertical: 6 },
+    articleReferenceLabel: { color: theme.colors.textSecondary, fontSize: auxFontSizes.caption },
+    articleReferenceTitle: { color: theme.colors.text },
+    removeArticleReference: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
     draftAttachmentsScroll: {
         marginBottom: 6,
         maxHeight: 76,

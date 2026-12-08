@@ -20,6 +20,8 @@ import { useCloudSync } from '../hooks/useCloudSync';
 import { StatusBannerContainer } from '../components/StatusBannerContainer';
 import { previewHtml } from '../preview-web/previewHtml';
 import { readOnlineFile, type OnlineFileSnapshot } from '../services/onlineFiles';
+import { momentsIdentity } from '../services/MomentsCache';
+import { momentsService } from '../services/MomentsService';
 import { serverFileService } from '../services/ServerFileService';
 import { getFontSizeMetrics } from '../utils/fontSize';
 
@@ -31,7 +33,7 @@ export const PreviewScreen = () => {
     const route = useRoute<PreviewScreenRouteProp>();
     const navigation = useNavigation<NavigationProp>();
     const { t } = useTranslation();
-    const { filePath, source = 'local', title } = route.params;
+    const { filePath, source = 'local', title, moment } = route.params;
     const { markdownTheme, fontSize } = useSettingsStore();
     const previewFontSize = getFontSizeMetrics(fontSize).chatBody;
     const fileMetadata = useFileMetadataStore(state => state.metadata[filePath]);
@@ -226,7 +228,15 @@ export const PreviewScreen = () => {
             setLoadFailed(false);
             let snapshot: OnlineFileSnapshot = { content: '' };
 
-            if (source !== 'local') {
+            if (moment) {
+                const isCurrentServer = () => {
+                    const state = useAssistantStore.getState();
+                    return state.credentialsStatus === 'ready' && momentsIdentity(state) === moment.serverIdentity;
+                };
+                if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
+                snapshot = await momentsService.read(useAssistantStore.getState(), moment.id);
+                if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
+            } else if (source !== 'local') {
                 snapshot = await readOnlineFile(source, filePath);
             } else {
                 const exists = await fsService.exists(filePath);
@@ -250,7 +260,7 @@ export const PreviewScreen = () => {
         } finally {
             setLoading(false);
         }
-    }, [filePath, source, t]);
+    }, [filePath, source, t, moment]);
 
     // Push content when WebView is ready
     useEffect(() => {
@@ -416,7 +426,7 @@ export const PreviewScreen = () => {
                     {isLocalMode && !isEffectivelySyncing && (syncStatus === 'conflict' || syncStatus === 'offline' || syncStatus === 'not-configured' || (syncStatus === 'error' && fileMetadata?.uploadState === 'failed')) && <Text style={styles.syncIcon}>⚠️</Text>}
                     {isLocalMode && !isEffectivelySyncing && syncStatus === 'error' && fileMetadata?.uploadState !== 'failed' && <Text style={styles.syncIcon}>❌</Text>}
                 </View>
-                <TouchableOpacity
+                {moment ? <View style={styles.headerButton} /> : <TouchableOpacity
                     onPress={() => navigation.navigate('Editor', {
                         filePath,
                         source,
@@ -431,7 +441,7 @@ export const PreviewScreen = () => {
                     <Text style={[styles.headerButtonText, (loading || loadFailed) && styles.headerButtonTextDisabled, { fontSize: font.chatBody }]}>
                         {t('common.edit')}
                     </Text>
-                </TouchableOpacity>
+                </TouchableOpacity>}
             </PageTopBar>
 
             {loading ? (

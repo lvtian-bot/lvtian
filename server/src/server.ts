@@ -433,7 +433,8 @@ export class LvtianServer {
             return;
         }
 
-        if (pathname === '/api/moments' || pathname === '/api/moments/summary' || pathname === '/api/moments/delete') {
+        if (pathname === '/api/moments' || pathname === '/api/moments/content' || pathname === '/api/moments/summary'
+            || pathname === '/api/moments/delete' || pathname === '/api/moments/rating') {
             await handleMomentsHttp(req, res, urlObj, this.moments, this.clipperMoments,
                 () => this.readJsonBody<unknown>(req, 8 * 1024), this.isDraining);
             return;

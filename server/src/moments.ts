@@ -12,13 +12,16 @@ const pageSize = 20;
 
 type UploadResult = 'uploaded' | 'upload_failed';
 type DeleteResult = 'deleted' | 'delete_failed';
+export type RatingDirection = 'up' | 'down';
 export interface Moment {
     id: string;
+    filePath: string;
     title: string;
     sourceUrl?: string;
     clippedAt: number;
     summary: string;
     revision: string;
+    rating?: number;
 }
 
 function publicSource(source: string): string | undefined {
@@ -47,7 +50,7 @@ function captureTime(created: unknown, fallback: number): number {
         && new Date(calendarDate).toISOString().slice(0, 10) === created.slice(0, 10) ? clippedAt : fallback;
 }
 
-function parseMoment(id: string, content: string, fallback: number): Moment | null {
+function parseMoment(id: string, filePath: string, content: string, fallback: number): Moment | null {
     const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n(?:[ \t]*\r?\n)*#[ \t]+总结提炼[ \t]*\r?\n/.exec(content);
     if (!header) return null;
     const section = content.slice(header[0].length);
@@ -58,19 +61,27 @@ function parseMoment(id: string, content: string, fallback: number): Moment | nu
     try { metadata = parse(header[1]); } catch { return null; }
     if (!metadata || typeof metadata !== 'object' || !('note_type' in metadata)
         || metadata.note_type !== '文献笔记' || !('source' in metadata) || typeof metadata.source !== 'string') return null;
+    const rawRating = 'rating' in metadata ? metadata.rating : undefined;
+    const rating = typeof rawRating === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(rawRating)
+        ? Number(rawRating) : rawRating;
     return {
-        id,
+        id, filePath,
         // 剪藏的 YAML 没有标题字段，转换器已将文章标题用于文件名。
         title: path.posix.basename(id, '.md'),
         sourceUrl: publicSource(metadata.source),
         clippedAt: captureTime('created' in metadata ? metadata.created : undefined, fallback),
         summary: section.slice(0, separator.index).trim(),
         revision: createHash('sha256').update(content).digest('hex'),
+        ...(typeof rating === 'number' && Number.isFinite(rating) ? { rating } : {}),
     };
 }
 
 function isMissing(error: unknown): boolean {
     return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+}
+
+function isUnreadableClip(error: unknown): boolean {
+    return isMissing(error) || (error instanceof FileManagerError && ['ENOENT', 'LIMIT_EXCEEDED'].includes(error.code));
 }
 
 async function directories(parent: string, pattern: RegExp): Promise<string[]> {
@@ -123,15 +134,34 @@ export class MomentsArchive {
         this.cache.delete(id);
     }
 
-    async read(id: string, options?: { useCache?: boolean }): Promise<Moment | null> {
+    private async locate(id: string) {
         if (!isMomentId(id)) return null;
         const filename = path.join(this.root, ...id.split('/'));
+        const stats = await lstat(filename);
+        return stats.isFile() && await realpath(filename) === filename ? { filename, stats } : null;
+    }
+
+    async readContent(id: string): Promise<string | null> {
         try {
-            const stats = await lstat(filename);
-            if (!stats.isFile() || await realpath(filename) !== filename) {
+            const file = await this.locate(id);
+            if (!file) return null;
+            const { filename, stats } = file;
+            const { content } = await this.files.readFileContent(filename);
+            return parseMoment(id, filename, content, stats.birthtimeMs || stats.mtimeMs) ? content : null;
+        } catch (error) {
+            if (isUnreadableClip(error)) return null;
+            throw error;
+        }
+    }
+
+    async read(id: string, options?: { useCache?: boolean }): Promise<Moment | null> {
+        try {
+            const file = await this.locate(id);
+            if (!file) {
                 this.cache.delete(id);
                 return null;
             }
+            const { filename, stats } = file;
             if (options?.useCache) {
                 const cached = this.cache.get(id);
                 if (cached
@@ -143,7 +173,7 @@ export class MomentsArchive {
                 }
             }
             const { content } = await this.files.readFileContent(filename);
-            const moment = parseMoment(id, content, stats.birthtimeMs || stats.mtimeMs);
+            const moment = parseMoment(id, filename, content, stats.birthtimeMs || stats.mtimeMs);
             this.cache.set(id, {
                 mtimeMs: stats.mtimeMs,
                 ctimeMs: stats.ctimeMs,
@@ -153,7 +183,7 @@ export class MomentsArchive {
             });
             return moment;
         } catch (error) {
-            if (isMissing(error) || (error instanceof FileManagerError && ['ENOENT', 'LIMIT_EXCEEDED'].includes(error.code))) {
+            if (isUnreadableClip(error)) {
                 this.cache.delete(id);
                 return null;
             }
@@ -253,5 +283,10 @@ export class ClipperMomentsClient {
     async delete(id: string, revision: string): Promise<DeleteResult | null> {
         const status = await this.request('/api/moments/delete', { id, revision });
         return status === 'deleted' || status === 'delete_failed' ? status : null;
+    }
+
+    async rate(id: string, revision: string, direction: RatingDirection): Promise<UploadResult | 'saved' | null> {
+        const status = await this.request('/api/moments/rating', { id, revision, direction });
+        return status === 'uploaded' || status === 'upload_failed' || status === 'saved' ? status : null;
     }
 }

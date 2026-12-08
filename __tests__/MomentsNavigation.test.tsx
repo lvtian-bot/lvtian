@@ -102,11 +102,13 @@ jest.mock('@react-navigation/native-stack', () => {
 
 const first = {
     id: '2026/11/latest.md', title: '最近剪藏', clippedAt: Date.parse('2026-11-28T09:00:00Z'),
+    filePath: '/workspace/moments/2026/11/latest.md',
     sourceUrl: 'https://example.com/article',
     summary: '## 摘要标题\n\n发布时间：2025-10-01\n\n**完整摘要末尾**', revision: 'first',
 };
 const second = {
     ...first, id: '2026/10/previous.md', title: '历史剪藏原名',
+    filePath: '/workspace/moments/2026/10/previous.md',
     clippedAt: first.clippedAt - 3 * 60 * 60_000, summary: '历史摘要标题', revision: 'second',
 };
 const page = { items: [first], nextCursor: 'next-page', canEditSummary: true };
@@ -501,7 +503,47 @@ describe('从绿天底栏进入动态', () => {
         }
     });
 
-    it('从底栏进入后只显示可点的摘要标题，翻页、重写及确认整篇删除', async () => {
+    it('分别进入只读归档预览和带文件引用的主聊天', async () => {
+        mockFetch.mockResolvedValueOnce(response({ ...page, nextCursor: null }))
+            .mockResolvedValueOnce(response({ content: '# VPS 归档正文' }));
+        const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        await mount();
+        await tapTab();
+        const title = renderer.root.findAllByProps({ accessibilityRole: 'button' })
+            .find(node => node.props.children === '摘要标题' && typeof node.props.onPress === 'function');
+        expect(title).toBeDefined();
+        await act(async () => { title?.props.onPress(); });
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'Preview', params: { filePath: first.filePath, moment: { id: first.id } } });
+        expect(mockFetch.mock.calls[1][0]).toContain('/api/moments/content?id=2026%2F11%2Flatest.md');
+        expect(open).not.toHaveBeenCalled();
+        await act(async () => navigation.goBack());
+
+        await press('讨论');
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'ChatScreen', params: {
+            articleReference: { title: '摘要标题', filePath: first.filePath },
+        } });
+        expect(open).not.toHaveBeenCalled();
+    });
+
+    it('连续评分逐次使用服务端确认的新版本', async () => {
+        let confirmFirst: (value: ReturnType<typeof response>) => void = () => {};
+        mockFetch.mockResolvedValueOnce(response({ ...page, nextCursor: null }))
+            .mockImplementationOnce(() => new Promise(resolve => { confirmFirst = resolve; }))
+            .mockResolvedValueOnce(response({ item: { ...first, rating: 3, revision: 'down' }, status: 'saved' }));
+        await mount();
+        await tapTab();
+        await press('点赞');
+        await press('差评');
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+        await act(async () => confirmFirst(response({ item: { ...first, rating: 3.5, revision: 'up' }, status: 'saved' })));
+        expect(mockFetch.mock.calls.slice(1).map(([url, options]) => [url, JSON.parse(String(options?.body))])).toEqual([
+            ['https://lvtian.example/api/moments/rating', { id: first.id, revision: 'first', direction: 'up' }],
+            ['https://lvtian.example/api/moments/rating', { id: first.id, revision: 'up', direction: 'down' }],
+        ]);
+        expect(texts()).toContain(3);
+    });
+
+    it('从底栏进入后可打开原网页、翻页、重写及确认整篇删除', async () => {
         mockFetch.mockResolvedValueOnce(response(page))
             .mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null }))
             .mockResolvedValueOnce(response({ item: { ...first, summary: '# 重写后的摘要标题\n\n新正文', revision: 'updated' }, status: 'upload_failed' }))
@@ -515,9 +557,7 @@ describe('从绿天底栏进入动态', () => {
         expect(texts().filter(value => value === '摘要标题')).toHaveLength(1);
         expect(texts()).not.toContain('最近剪藏');
         expect(texts()).toEqual(expect.arrayContaining(['发布时间：2025-10-01', '完整摘要末尾', '刚刚']));
-        const title = renderer.root.findAllByProps({ accessibilityRole: 'link' }).find(node => node.props.children === '摘要标题');
-        expect(title).toBeDefined();
-        await act(async () => { title?.props.onPress(); });
+        await press('原文');
         expect(open).toHaveBeenCalledWith(first.sourceUrl);
 
         await act(async () => { feed().props.onEndReached(); });

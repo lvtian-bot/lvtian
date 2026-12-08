@@ -3,12 +3,17 @@ import { startHttpReadDiagnostic } from './operationDiagnostics';
 
 export interface Moment {
     id: string;
+    filePath?: string;
     title: string;
     sourceUrl?: string;
     clippedAt: number;
     summary: string;
     revision: string;
+    rating?: number;
 }
+
+export type RatingDirection = 'up' | 'down';
+type UploadResult = 'uploaded' | 'upload_failed';
 
 export interface MomentsPage {
     items: Moment[];
@@ -23,6 +28,8 @@ function isMoment(value: unknown): value is Moment {
         && 'title' in value && typeof value.title === 'string' && 'summary' in value && typeof value.summary === 'string'
         && 'clippedAt' in value && typeof value.clippedAt === 'number' && Number.isFinite(value.clippedAt)
         && (!('sourceUrl' in value) || (typeof value.sourceUrl === 'string' && /^https?:\/\//i.test(value.sourceUrl)))
+        && (!('filePath' in value) || (typeof value.filePath === 'string' && value.filePath.length > 0))
+        && (!('rating' in value) || (typeof value.rating === 'number' && Number.isFinite(value.rating)))
         && 'revision' in value && typeof value.revision === 'string';
 }
 
@@ -45,8 +52,20 @@ export const momentsService = {
         });
     },
 
+    read(connection: MomentsConnection, id: string): Promise<{ content: string }> {
+        return requestAssistantJson(connection, {
+            path: `/api/moments/content?id=${encodeURIComponent(id)}`, timeoutMs: 15_000, allowHttp: true,
+            decode(data) {
+                if (!data || typeof data !== 'object' || !('content' in data) || typeof data.content !== 'string') {
+                    throw new Error('moments_invalid_response');
+                }
+                return { content: data.content };
+            },
+        });
+    },
+
     rewrite(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<{
-        item: Moment; status: 'uploaded' | 'upload_failed';
+        item: Moment; status: UploadResult;
     }> {
         return requestAssistantJson(connection, {
             path: '/api/moments/summary', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
@@ -54,6 +73,23 @@ export const momentsService = {
             decode(data) {
                 if (!data || typeof data !== 'object' || !('item' in data) || !isMoment(data.item) || data.item.id !== item.id
                     || !('status' in data) || (data.status !== 'uploaded' && data.status !== 'upload_failed')) throw new Error('moments_invalid_response');
+                return { item: data.item, status: data.status };
+            },
+        });
+    },
+
+    rate(connection: MomentsConnection, item: Moment, direction: RatingDirection, signal: AbortSignal): Promise<{
+        item: Moment; status: UploadResult | 'saved';
+    }> {
+        return requestAssistantJson(connection, {
+            path: '/api/moments/rating', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
+            payload: { id: item.id, revision: item.revision, direction },
+            decode(data) {
+                if (!data || typeof data !== 'object' || !('item' in data) || !isMoment(data.item) || data.item.id !== item.id
+                    || data.item.rating === undefined || !('status' in data)
+                    || (data.status !== 'uploaded' && data.status !== 'upload_failed' && data.status !== 'saved')) {
+                    throw new Error('moments_invalid_response');
+                }
                 return { item: data.item, status: data.status };
             },
         });

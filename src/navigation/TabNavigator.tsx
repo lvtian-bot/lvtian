@@ -36,9 +36,10 @@ const tabHomeStackOptions = { ...baseStackScreenOptions, headerShown: false };
 function ChatHome({ route, navigation }: NativeStackScreenProps<ChatStackParamList, 'ChatScreen'>) {
     const [identityHeight, setIdentityHeight] = useState(0);
     const [nameCapsuleBottom, setNameCapsuleBottom] = useState<number>();
+    const consumeArticleReference = useCallback(() => navigation.setParams({ articleReference: undefined }), [navigation]);
     return (
         <View style={styles.home}>
-            <ChatScreen route={route} identityHeight={identityHeight} />
+            <ChatScreen route={route} identityHeight={identityHeight} onArticleReferenceConsumed={consumeArticleReference} />
             <HomeStatusBarShade fadeHeight={nameCapsuleBottom} />
             <ChatHeader onHeightChange={setIdentityHeight} onNameCapsuleBottomChange={setNameCapsuleBottom}
                 onOpenWorkRecords={() => navigation.navigate('WorkRecords')} />
