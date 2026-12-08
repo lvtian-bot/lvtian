@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import Animated, {
@@ -17,6 +17,13 @@ import { AssistantAvatar } from './AssistantAvatar';
 import { floatingSurfaceShadow } from './surfaceShadows';
 
 const STATUS_TRANSITION_MS = 180;
+
+const identityLayout = {
+    topPadding: theme.spacing.xs,
+    gap: theme.spacing.xs,
+    capsulePadding: 3,
+    nameLineHeight: 20,
+};
 
 type HeaderStatusTone = 'neutral' | 'warn' | 'danger';
 type HeaderStatusIndicator = 'spinner' | 'cloud-off' | 'error-outline';
@@ -75,14 +82,15 @@ function getHeaderStatusPresentation(
 interface ChatHeaderProps {
     onOpenWorkRecords: () => void;
     onHeightChange?: (height: number) => void;
-    onAvatarBottomChange?: (bottom: number) => void;
+    onNameCapsuleBottomChange?: (bottom: number) => void;
 }
 
-export function ChatHeader({ onOpenWorkRecords, onHeightChange, onAvatarBottomChange }: ChatHeaderProps) {
+export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBottomChange }: ChatHeaderProps) {
     const { t } = useTranslation();
     const size = useSettingsStore(state => state.chatAvatarSize);
     const avatarFilename = useSettingsStore(state => state.userAvatar);
     const displayName = useSettingsStore(state => state.assistantDisplayName);
+    const [nameHeight, setNameHeight] = useState(identityLayout.nameLineHeight);
     const { headerMode } = useChatConnectionPresentation();
     const reduceMotion = useReducedMotion();
     const hasMountedRef = useRef(false);
@@ -90,6 +98,12 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onAvatarBottomCh
 
     const opacity = useSharedValue(1);
     const translateY = useSharedValue(0);
+
+    useLayoutEffect(() => {
+        const nameCapsuleBottom = identityLayout.topPadding + size + identityLayout.gap
+            + nameHeight + identityLayout.capsulePadding * 2;
+        onNameCapsuleBottomChange?.(nameCapsuleBottom);
+    }, [nameHeight, onNameCapsuleBottomChange, size]);
 
     useEffect(() => {
         if (!hasMountedRef.current) {
@@ -133,11 +147,10 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onAvatarBottomCh
                 accessibilityHint={t('workRecords.title', '工作记录')}
                 testID="chat-work-records-entry"
             >
-                <View onLayout={({ nativeEvent: { layout } }) => onAvatarBottomChange?.(layout.y + layout.height)}>
-                    <AssistantAvatar filename={avatarFilename} style={{ width: size, height: size, borderRadius: size / 2 }} />
-                </View>
+                <AssistantAvatar filename={avatarFilename} style={{ width: size, height: size, borderRadius: size / 2 }} />
                 <View style={styles.capsule} testID="chat-identity-capsule">
-                    <Text style={styles.name} numberOfLines={1}>{name}</Text>
+                    <Text style={styles.name} numberOfLines={1}
+                        onLayout={event => setNameHeight(event.nativeEvent.layout.height)}>{name}</Text>
                     {status && (
                         <Animated.View style={[styles.status, animatedStyle]} accessibilityLiveRegion="polite" testID="chat-header-status">
                             <View style={styles.spinnerSlot}>
@@ -181,9 +194,9 @@ const styles = StyleSheet.create({
         minWidth: 56,
         minHeight: 56,
         maxWidth: '100%',
-        paddingTop: theme.spacing.xs,
+        paddingTop: identityLayout.topPadding,
         paddingHorizontal: theme.spacing.s,
-        rowGap: 4,
+        rowGap: identityLayout.gap,
     },
     identityPressed: {
         opacity: 0.65,
@@ -193,7 +206,7 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         maxWidth: '100%',
         paddingHorizontal: 12,
-        paddingVertical: 3,
+        paddingVertical: identityLayout.capsulePadding,
         borderRadius: 24,
         backgroundColor: theme.colors.surface,
     },
@@ -201,7 +214,7 @@ const styles = StyleSheet.create({
         textAlign: 'center',
         color: theme.colors.text,
         fontSize: 16,
-        lineHeight: 20,
+        lineHeight: identityLayout.nameLineHeight,
         fontWeight: '600',
         includeFontPadding: false,
     },

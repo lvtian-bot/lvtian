@@ -203,7 +203,7 @@ export const MeScreen = () => {
                     </SettingsGroup>
                 </View>
             </ScrollView>
-            <HomeStatusBarShade />
+            <HomeStatusBarShade fadeHeight={theme.spacing.l} />
         </View>
     );
 };

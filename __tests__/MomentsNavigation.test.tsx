@@ -1,7 +1,7 @@
 import { ChatScreen } from '../src/screens/ChatScreen';
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, FlatList, Linking, ScrollView, StyleSheet, TextInput, View, type AppStateStatus } from 'react-native';
+import { Alert, AppState, FlatList, Linking, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -11,7 +11,6 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
 import { AppNavigator } from '../src/navigation/AppNavigator';
-import { AssistantAvatar } from '../src/components/AssistantAvatar';
 import { ChatHeader } from '../src/components/ChatHeader';
 import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
@@ -27,6 +26,7 @@ import { flashNoteService } from '../src/services/FlashNoteService';
 import { syncService } from '../src/services/SyncService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useAccountUsageStore } from '../src/store/useAccountUsageStore';
+import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
 import type { RootStackParamList } from '../src/types/navigation';
 import { theme } from '../src/utils/theme';
@@ -217,10 +217,10 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
-    it('五个首页共用近乎透明的渐隐下沿，主聊天和闪念对齐内容边界', async () => {
+    it('五个首页的渐隐下沿避开首屏内容，聊天提示不改变渐隐位置', async () => {
         const top = 28;
         await mount({ ...metrics, insets: { ...metrics.insets, top } });
-        const overlay = (screenRoot: Renderer.ReactTestInstance, fadeHeight: number = theme.spacing.md) => {
+        const overlay = (screenRoot: Renderer.ReactTestInstance, fadeHeight: number) => {
             const view = screenRoot.findByType(HomeStatusBarShade).findByType(View);
             const style = StyleSheet.flatten(view.props.style);
             expect(view.props.pointerEvents).toBe('none');
@@ -243,13 +243,30 @@ describe('从绿天底栏进入动态', () => {
         const chatPage = chat.parent!;
         const chatHeader = chatPage.findByType(ChatHeader);
         const header = chatHeader.findByType(SafeAreaView);
-        const avatar = chatHeader.findByType(AssistantAvatar).parent!;
-        for (const size of [50, 60, 70]) {
-            const height = top + size + 24;
-            await act(async () => avatar.props.onLayout({ nativeEvent: { layout: { y: 4, height: size } } }));
-            await act(async () => header.props.onLayout({ nativeEvent: { layout: { height } } }));
-            expect(chat.props.identityHeight).toBe(height);
-            expect(StyleSheet.flatten(header.props.style).zIndex).toBeGreaterThan(overlay(chatPage, 4 + size).zIndex);
+        const capsule = chatHeader.findAllByProps({ testID: 'chat-identity-capsule' })[0];
+        const originalSize = useSettingsStore.getState().chatAvatarSize;
+        const wasOffline = useAssistantStore.getState().isNetworkOffline;
+        try {
+            for (const size of [50, 60, 70] as const) {
+                await act(async () => useSettingsStore.getState().setChatAvatarSize(size));
+                expect(StyleSheet.flatten(header.props.style).zIndex).toBeGreaterThan(overlay(chatPage, size + 34).zIndex);
+            }
+            const name = capsule.findAllByType(Text)[0];
+            await act(async () => name.props.onLayout({ nativeEvent: { layout: { height: 26 } } }));
+            const normalHeight = 70 + 40;
+            overlay(chatPage, normalHeight);
+            await act(async () => {
+                useAssistantStore.setState({ isNetworkOffline: true });
+                header.props.onLayout({ nativeEvent: { layout: { height: top + normalHeight + 20 } } });
+            });
+            expect(capsule.findAllByProps({ testID: 'chat-header-status-text' }).length).toBeGreaterThan(0);
+            expect(chat.props.identityHeight).toBe(top + normalHeight + 20);
+            overlay(chatPage, normalHeight);
+        } finally {
+            await act(async () => {
+                useSettingsStore.getState().setChatAvatarSize(originalSize);
+                useAssistantStore.setState({ isNetworkOffline: wasOffline });
+            });
         }
 
         await tapTab('Flash');
@@ -267,15 +284,15 @@ describe('从绿天底栏进入动态', () => {
             await tapTab(tab);
             const tabScreen = renderer.root.findByType(screen);
             const list = tabScreen.findByType(FlatList);
-            overlay(tabScreen);
+            const shade = overlay(tabScreen, 20);
             expectScrollInsets(list);
-            expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(top + 20);
+            expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(shade.height);
         }
 
         await tapTab('Me');
         const me = renderer.root.findByType(MeScreen);
         const meScroll = me.findByType(ScrollView);
-        overlay(me);
+        overlay(me, 24);
         expectScrollInsets(meScroll);
         expect(meScroll.findByType(SafeAreaView).props.edges).toEqual(['top']);
     });
