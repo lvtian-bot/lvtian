@@ -5,6 +5,12 @@ export interface ChatNotificationTarget {
     serverIdentity: string;
 }
 
+export interface ChatArticleReference {
+    title: string;
+    filePath: string;
+    serverIdentity: string;
+}
+
 export type MainTabParamList = {
     Chat: NavigatorScreenParams<ChatStackParamList> | undefined;
     Flash: undefined;
@@ -14,7 +20,7 @@ export type MainTabParamList = {
 };
 
 export type ChatStackParamList = {
-    ChatScreen: { notificationTarget?: ChatNotificationTarget } | undefined;
+    ChatScreen: { notificationTarget?: ChatNotificationTarget; articleReference?: ChatArticleReference } | undefined;
     WorkRecords: undefined;
 };
 
@@ -24,7 +30,8 @@ export type RootStackParamList = {
     Recordings: undefined;
     RecordMeeting: { autoStart: boolean };
     RecordingDetail: { recordingId: string };
-    Preview: { filePath: string; source?: 'server' | 'webdav' | 'local'; title?: string };
+    Preview: { filePath: string; source?: 'server' | 'webdav' | 'local'; title?: string;
+        moment?: { id: string; serverIdentity: string } };
     Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number; expectedEtag?: string };
     FlashSearch: undefined;
     FlashNoteEditor: { flashNoteId: string; noteFilePath?: string; initialContent?: string; fromShare?: boolean };

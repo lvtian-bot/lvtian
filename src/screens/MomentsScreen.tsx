@@ -1,5 +1,7 @@
-import React, { useCallback, useMemo, useRef, useState } from 'react';
-import { useFocusEffect, useScrollToTop } from '@react-navigation/native';
+import React, { useCallback, useMemo, useRef, useState, type ComponentProps } from 'react';
+import { useFocusEffect, useNavigation, useScrollToTop } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import Icon from '@expo/vector-icons/MaterialIcons';
 import { ActivityIndicator, Alert, AppState, FlatList, Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
@@ -11,22 +13,32 @@ import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../compo
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
 import { MOMENTS_REFRESH_INTERVAL, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
-import { momentsService, type Moment, type MomentsConnection, type MomentsPage } from '../services/MomentsService';
+import { momentsService, type Moment, type MomentsConnection, type MomentsPage, type RatingDirection } from '../services/MomentsService';
 import { useAssistantStore } from '../store/useAssistantStore';
+import type { RootStackParamList } from '../types/navigation';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
 import { colors, spacing } from '../utils/theme';
 
-function Action({ label, onPress, metrics, disabled, destructive }: {
-    label: string; onPress: () => void; metrics: FontSizeMetrics; disabled?: boolean; destructive?: boolean;
+function Action({ label, onPress, metrics, disabled }: {
+    label: string; onPress: () => void; metrics: FontSizeMetrics; disabled?: boolean;
 }) {
     return (
         <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress} style={styles.action}>
             <Text style={[
                 styles.actionLabel,
                 { fontSize: metrics.chatBody },
-                destructive && styles.destructive,
                 disabled && styles.muted,
             ]}>{label}</Text>
+        </Pressable>
+    );
+}
+
+function CardAction({ icon, label, onPress, disabled }: {
+    icon: ComponentProps<typeof Icon>['name']; label: string; onPress: () => void; disabled?: boolean;
+}) {
+    return (
+        <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress} style={styles.cardAction}>
+            <Icon name={icon} size={20} color={disabled ? colors.textTertiary : colors.textSecondary} />
         </Pressable>
     );
 }
@@ -44,9 +56,11 @@ function splitSummary(summary: string) {
 
 const minute = 60_000;
 type ReadRequest = { cursor: string | null; controller: AbortController };
+type EditAction = 'rewrite' | 'delete' | RatingDirection;
 
 function Feed({ connection, identity }: { connection: MomentsConnection; identity: string }) {
     const { t } = useTranslation();
+    const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
     const listStyle = useTabFeedListStyle();
     const metrics = useSettingsFont();
     const listRef = useRef<FlatList<Moment>>(null);
@@ -54,12 +68,13 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const [page, setPage] = useState<MomentsPage>();
     const [loading, setLoading] = useState<'refresh' | 'more'>();
     const [failure, setFailure] = useState<{ cursor: string | null }>();
-    const [editing, setEditing] = useState<string>();
+    const [editing, setEditing] = useState<{ id: string; rating: boolean }>();
     const [now, setNow] = useState(Date.now);
     const snapshot = useRef<MomentsSnapshot | undefined>(undefined);
     const cacheRead = useRef<Promise<MomentsSnapshot | undefined> | undefined>(undefined);
     const activeRead = useRef<ReadRequest | null>(null);
     const activeEdit = useRef<AbortController | null>(null);
+    const activeRating = useRef<{ id: string; directions: RatingDirection[] } | undefined>(undefined);
     const queuedRefresh = useRef(false);
     const focused = useRef(false);
     const appState = useRef(AppState.currentState);
@@ -182,13 +197,31 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         }
     };
 
-    const edit = async (item: Moment, action: 'rewrite' | 'delete') => {
-        if (!isForeground() || !page?.canEditSummary || activeRead.current || activeEdit.current) return;
+    const edit = async (item: Moment, action: EditAction) => {
+        if (!isForeground() || !page?.canEditSummary || activeRead.current) return;
+        const rating = action === 'up' || action === 'down';
+        if (activeEdit.current) {
+            if (rating && activeRating.current?.id === item.id) activeRating.current.directions.push(action);
+            return;
+        }
         const controller = new AbortController();
         activeEdit.current = controller;
-        setEditing(item.id);
+        setEditing({ id: item.id, rating });
         try {
-            if (action === 'rewrite') {
+            if (rating) {
+                const directions: RatingDirection[] = [action];
+                activeRating.current = { id: item.id, directions };
+                let current = item;
+                let uploadFailed = false;
+                for (const direction of directions) {
+                    const result = await momentsService.rate(connection, current, direction, controller.signal);
+                    if (controller.signal.aborted || !isCurrentConnection()) return;
+                    current = result.item;
+                    uploadFailed = result.status === 'upload_failed';
+                    updateCard(item.id, current);
+                }
+                if (uploadFailed) Alert.alert(t('editor.uploadFailedTitle'), t('editor.savedSuccessfully'));
+            } else if (action === 'rewrite') {
                 const result = await momentsService.rewrite(connection, item, controller.signal);
                 if (controller.signal.aborted || !isCurrentConnection()) return;
                 updateCard(item.id, result.item);
@@ -201,11 +234,13 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             }
         } catch {
             if (!controller.signal.aborted && isCurrentConnection()) {
+                if (rating) queuedRefresh.current = true;
                 Alert.alert(t('common.error'), t(action === 'delete' ? 'browser.deleteFailed' : 'workRecords.failed'));
             }
         } finally {
             if (activeEdit.current === controller) {
                 activeEdit.current = null;
+                activeRating.current = undefined;
                 setEditing(undefined);
                 if (queuedRefresh.current) {
                     queuedRefresh.current = false;
@@ -224,26 +259,55 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     };
 
     const renderItem = ({ item }: { item: Moment }) => {
-        const { title, body } = splitSummary(item.summary);
+        const { title: summaryTitle, body } = splitSummary(item.summary);
+        const title = summaryTitle || item.title;
         const source = item.sourceUrl;
+        const filePath = item.filePath;
         const disabled = !page?.canEditSummary || !!editing || !!loading;
-        const confirmDelete = () => Alert.alert(t('common.delete'), t('browser.confirmDelete', { fileName: title || item.title }), [
+        const ratingDisabled = disabled && !(editing?.rating && editing.id === item.id);
+        const confirmDelete = () => Alert.alert(t('common.delete'), t('browser.confirmDelete', { fileName: title }), [
             { text: t('common.cancel'), style: 'cancel' },
             { text: t('common.delete'), style: 'destructive', onPress: () => { edit(item, 'delete'); } },
         ]);
         return (
             <View style={[feedCardStyles.card, styles.cardContent]} testID="moments-card">
-                {!!title && <Text accessibilityRole={source ? 'link' : 'header'}
-                    onPress={source ? () => { Linking.openURL(source).catch(() => Alert.alert(t('common.error'))); } : undefined}
-                    style={[styles.title, source && styles.titleLink, { fontSize: metrics.chatHeading2 }]}>{title}</Text>}
+                <View style={styles.cardHeading}>
+                    <Text accessibilityRole={filePath ? 'button' : 'header'}
+                        onPress={filePath ? () => navigation.navigate('Preview', {
+                            filePath, source: 'server', title, moment: { id: item.id, serverIdentity: identity },
+                        }) : undefined}
+                        style={[styles.title, filePath && styles.titleLink, { fontSize: metrics.chatHeading2 }]}>{title}</Text>
+                    <View style={styles.cardMeta}>
+                        <Text style={styles.time}>{clippedTime(item.clippedAt)}</Text>
+                        {editing?.id === item.id && <ActivityIndicator size="small" color={colors.textSecondary} />}
+                    </View>
+                </View>
                 {!!body && <ChatMarkdownBubble text={body} metrics={metrics} plain />}
                 <View style={styles.footer}>
-                    <Text style={styles.time}>{clippedTime(item.clippedAt)}</Text>
+                    {source && <Pressable accessibilityRole="link" accessibilityLabel={t('moments.original')} style={styles.sourceLink}
+                        onPress={() => { Linking.openURL(source).catch(() => Alert.alert(t('common.error'))); }}>
+                        <Text numberOfLines={1} adjustsFontSizeToFit style={styles.sourceLabel}>{t('moments.original')}</Text>
+                        <Icon name="open-in-new" size={13} color={colors.textSecondary} />
+                    </Pressable>}
                     <View style={styles.actions}>
-                        {editing === item.id && <ActivityIndicator color={colors.primaryDark} />}
-                        <Action label={t('moments.rewrite')} metrics={metrics} disabled={disabled}
+                        <CardAction icon="delete-outline" label={t('common.delete')} disabled={disabled} onPress={confirmDelete} />
+                        <CardAction icon="edit-note" label={t('moments.rewrite')} disabled={disabled}
                             onPress={() => { edit(item, 'rewrite'); }} />
-                        <Action label={t('common.delete')} metrics={metrics} disabled={disabled} destructive onPress={confirmDelete} />
+                        <CardAction icon="chat-bubble-outline" label={t('moments.discuss')} disabled={!filePath}
+                            onPress={() => {
+                                if (!filePath || !isCurrentConnection()) return;
+                                navigation.navigate('MainTabs', { screen: 'Chat', params: { screen: 'ChatScreen', params: {
+                                    articleReference: { title, filePath, serverIdentity: identity },
+                                } } });
+                            }} />
+                        <CardAction icon="thumb-down-off-alt" label={t('moments.dislike')} disabled={ratingDisabled}
+                            onPress={() => { edit(item, 'down'); }} />
+                        <Text style={styles.score} numberOfLines={1} adjustsFontSizeToFit accessibilityLiveRegion="polite"
+                            accessibilityLabel={item.rating === undefined ? t('moments.unrated') : t('moments.rating', { score: item.rating })}>
+                            {item.rating ?? '—'}
+                        </Text>
+                        <CardAction icon="thumb-up-off-alt" label={t('moments.like')} disabled={ratingDisabled}
+                            onPress={() => { edit(item, 'up'); }} />
                     </View>
                 </View>
             </View>
@@ -311,13 +375,19 @@ const styles = StyleSheet.create({
     notice: { marginBottom: spacing.sm },
     title: { color: colors.text, fontWeight: '700' },
     titleLink: { color: colors.primaryDark },
+    cardHeading: { rowGap: spacing.xs },
+    cardMeta: { flexDirection: 'row', alignItems: 'center', columnGap: spacing.sm, minHeight: 20 },
     time: { color: colors.textSecondary, fontSize: auxFontSizes.caption, flexShrink: 1 },
-    footer: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', columnGap: spacing.sm,
+    footer: { flexDirection: 'row', alignItems: 'center', marginHorizontal: -spacing.sm,
         borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: colors.border },
-    actions: { flexDirection: 'row', alignItems: 'center', columnGap: spacing.md, marginLeft: 'auto' },
+    actions: { flexDirection: 'row', alignItems: 'center', marginLeft: 'auto' },
+    cardAction: { width: 44, height: 44, justifyContent: 'center', alignItems: 'center' },
+    score: { width: 24, textAlign: 'center', fontVariant: ['tabular-nums'], fontSize: auxFontSizes.caption, color: colors.text },
+    sourceLink: { minWidth: 44, minHeight: 44, flexShrink: 1, paddingHorizontal: spacing.xs,
+        flexDirection: 'row', alignItems: 'center', columnGap: 2 },
+    sourceLabel: { color: colors.textSecondary, fontSize: auxFontSizes.caption, flexShrink: 1 },
     action: { minHeight: 44, justifyContent: 'center' },
     actionLabel: { color: colors.primaryDark, fontWeight: '600' },
-    destructive: { color: colors.dangerStrong },
     muted: { color: colors.textTertiary },
     listStatus: { alignItems: 'center' },
     status: { color: colors.textSecondary, fontSize: auxFontSizes.caption, textAlign: 'center' },

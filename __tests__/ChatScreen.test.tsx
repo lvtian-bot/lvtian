@@ -409,6 +409,30 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
+    it('文章讨论保留草稿并发送服务端文件位置，发送后关闭引用', async () => {
+        const send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('article-message');
+        const consume = jest.fn();
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ credentialsStatus: 'ready' });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const path = '/workspace/moments/2026/12/文章 标题.md';
+        const articleReference = { title: '文章标题', filePath: path,
+            serverIdentity: chatNotifications.chatServerIdentity('http://localhost:8080', 'test-token') };
+        await ReactTestRenderer.act(async () => root.findByType(TextInput).props.onChangeText('这一段怎么理解？'));
+        await ReactTestRenderer.act(async () => currentRenderer!.update(<ChatScreen onArticleReferenceConsumed={consume}
+            route={{ name: 'ChatScreen', key: 'main-chat', params: { articleReference } }} />));
+        expect(root.findAllByProps({ testID: 'chat-article-reference' }).length).toBeGreaterThan(0);
+        expect(root.findByType(TextInput).props.value).toBe('这一段怎么理解？');
+        expect(consume).toHaveBeenCalledTimes(1);
+        expect(send).not.toHaveBeenCalled();
+        await ReactTestRenderer.act(async () => root.findAllByType(TouchableOpacity).find(button =>
+            /^(发送|Send)$/.test(button.props.accessibilityLabel))!.props.onPress());
+        expect(send).toHaveBeenCalledWith(`${i18n.t('moments.discussionFile', { path: JSON.stringify(path) })}\n\n这一段怎么理解？`, undefined);
+        expect(root.findAllByProps({ testID: 'chat-article-reference' })).toHaveLength(0);
+    });
+
     it('5000字符长消息完整交给客户端，发送后恢复禁用按钮', async () => {
         const send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('long-message');
         await ReactTestRenderer.act(async () => {
