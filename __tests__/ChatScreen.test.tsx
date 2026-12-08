@@ -77,6 +77,20 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
+    it('聊天输入框使用较浅的居中柔影，不增加边框', async () => {
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const capsule = currentRenderer!.root.findByProps({ testID: 'chat-input-capsule' });
+        const style = StyleSheet.flatten(capsule.props.style);
+        expect(style).toMatchObject({
+            borderRadius: 22,
+            boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 5, color: 'rgba(15, 23, 42, 0.08)' }],
+        });
+        expect(style.borderWidth).toBeUndefined();
+        expect(style.elevation).toBeUndefined();
+    });
+
     it('把所选 Google 长期授权绑定到对应的审批卡', async () => {
         const respond = jest.spyOn(AssistantClient.getInstance(), 'respondApproval').mockReturnValue(true);
         const choice = { id: 'ALLOW_TOOL_ALWAYS', label: 'Always allow this tool' };

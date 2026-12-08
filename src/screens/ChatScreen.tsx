@@ -65,7 +65,7 @@ import { ChatApprovalCard } from '../components/ChatApprovalCard';
 import { ChatBubbleSelection } from '../components/ChatBubbleSelection';
 import { ChatBubbleSurface, ChatBubbleTextArea, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
 import { ChatBubbleText } from '../components/ChatBubbleText';
-import { floatingAvatarShadow, floatingSurfaceShadow } from '../components/surfaceShadows';
+import { chatComposerShadow, floatingSurfaceShadow } from '../components/surfaceShadows';
 import { formatChatDate, formatChatTime, isPlainChatText, startsChatDay } from '../utils/chatDate';
 import type { ChatArticleReference, ChatStackParamList, RootStackParamList } from '../types/navigation';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -1823,7 +1823,7 @@ const styles = StyleSheet.create({
     inputCapsule: {
         backgroundColor: theme.colors.surface,
         borderRadius: 22,
-        ...floatingAvatarShadow,
+        ...chatComposerShadow,
         paddingHorizontal: 8,
         paddingTop: 6,
         paddingBottom: Platform.OS === 'ios' ? 6 : 4,

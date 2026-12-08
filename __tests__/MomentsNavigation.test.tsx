@@ -7,6 +7,8 @@ import { NavigationContainer, createNavigationContainerRef } from '@react-naviga
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetch } from 'expo/fetch';
 import * as Network from 'expo-network';
+import Ionicons from '@expo/vector-icons/Ionicons';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
@@ -59,22 +61,28 @@ jest.mock('react-native-tab-view', () => ({
         return ReactModule.createElement(Box, null, renderTabBar(tabProps),
             navigationState.routes.map(route => ReactModule.createElement(Box, { key: route.key }, renderScene({ route }))));
     },
-    TabBar: ({ navigationState, options, onTabPress, jumpTo }: {
-        navigationState: { routes: { key: string; name: string }[] };
-        options: Record<string, { labelText: string }>;
+    TabBar: ({ navigationState, options, onTabPress, jumpTo, activeColor, inactiveColor }: {
+        navigationState: { index: number; routes: { key: string; name: string }[] };
+        options: Record<string, { labelText: string; icon?: (props: { focused: boolean; color: string }) => React.ReactNode }>;
         onTabPress: (event: { route: { key: string }; preventDefault: () => void }) => void;
         jumpTo: (key: string) => void;
+        activeColor: string;
+        inactiveColor: string;
     }) => {
         const ReactModule = require('react');
         const { Pressable: Button, Text: Label, View: Box } = require('react-native');
-        return ReactModule.createElement(Box, null, navigationState.routes.map(route => ReactModule.createElement(Button, {
-            key: route.key, testID: `tab-${route.name}`,
-            onPress: () => {
-                let prevented = false;
-                onTabPress({ route, preventDefault: () => { prevented = true; } });
-                if (!prevented) jumpTo(route.key);
-            },
-        }, ReactModule.createElement(Label, null, options[route.key].labelText))));
+        return ReactModule.createElement(Box, null, navigationState.routes.map((route, index) => {
+            const focused = index === navigationState.index;
+            const { icon, labelText } = options[route.key];
+            return ReactModule.createElement(Button, {
+                key: route.key, testID: `tab-${route.name}`,
+                onPress: () => {
+                    let prevented = false;
+                    onTabPress({ route, preventDefault: () => { prevented = true; } });
+                    if (!prevented) jumpTo(route.key);
+                },
+            }, icon?.({ focused, color: focused ? activeColor : inactiveColor }), ReactModule.createElement(Label, null, labelText));
+        }));
     },
 }));
 
@@ -222,6 +230,33 @@ describe('从绿天底栏进入动态', () => {
         expect(renderer.root.findAllByProps({ testID: 'header-MeScreen' })).toHaveLength(0);
         const profileCard = renderer.root.findAllByProps({ testID: 'me-profile-card' })[0]!;
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
+    });
+
+    it('五个底部标签只有选中时使用蓝色实心图标，新建闪念保留轮廓闪电', async () => {
+        const icons = [
+            ['Chat', Ionicons, 'chatbubble'],
+            ['Todo', MaterialCommunityIcons, 'check-circle'],
+            ['Flash', Ionicons, 'flash'],
+            ['Moments', MaterialCommunityIcons, 'newspaper-variant'],
+            ['Me', Ionicons, 'person'],
+        ] as const;
+        await mount();
+        for (const [selected] of icons) {
+            await tapTab(selected);
+            for (const [name, family, glyph] of icons) {
+                const tab = renderer.root.findAllByProps({ testID: `tab-${name}` })[0];
+                const focused = name === selected;
+                expect(tab.findByType(family).props).toMatchObject({
+                    name: focused ? glyph : `${glyph}-outline`, color: focused ? theme.colors.primary : 'gray', size: 24,
+                });
+                const pill = renderer.root.findAllByProps({ testID: `main-tab-selected-${name}` })[0];
+                if (focused) expect(StyleSheet.flatten(pill.props.style).backgroundColor).toBe(`${theme.colors.primary}29`);
+                else expect(pill).toBeUndefined();
+            }
+            if (selected === 'Flash') {
+                expect(renderer.root.findByType(FlashScreen).findAllByType(Ionicons).some(icon => icon.props.name === 'flash-outline')).toBe(true);
+            }
+        }
     });
 
     it('五个首页的渐隐下沿避开首屏内容，聊天提示不改变渐隐位置', async () => {
