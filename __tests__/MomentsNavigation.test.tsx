@@ -226,7 +226,7 @@ describe('从绿天底栏进入动态', () => {
             expect(view.props.pointerEvents).toBe('none');
             expect(style).toMatchObject({ position: 'absolute', top: 0, height: top + fadeHeight });
             expect(style.backgroundImage).toBe(
-                `linear-gradient(to bottom, ${theme.colors.background}E0 0%, ${theme.colors.background}00 100%)`,
+                `linear-gradient(to bottom, ${theme.colors.background}E6 0%, ${theme.colors.background}00 100%)`,
             );
             return style;
         };
