@@ -1,8 +1,9 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import { ActivityIndicator, AppState, Image, StyleSheet, Text, type AppStateStatus } from 'react-native';
+import { AssistantAvatar } from '../src/components/AssistantAvatar';
 import { ChatHeader } from '../src/components/ChatHeader';
-import { floatingSurfaceShadow } from '../src/components/surfaceShadows';
+import { floatingAvatarShadow, floatingSurfaceShadow } from '../src/components/surfaceShadows';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -109,15 +110,19 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         jest.useRealTimers();
     });
 
-    it('主聊天默认使用 60 dp，改变档位后投影仍只挂在名称胶囊上', async () => {
+    it('主聊天默认使用 60 dp，各档位保留圆形头像和外层投影', async () => {
         const previous = useSettingsStore.getState().chatAvatarSize;
         try {
             expect(previous).toBe(60);
             await act(async () => { headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />); });
             for (const size of [50, 60, 70] as const) {
                 await act(async () => { useSettingsStore.getState().setChatAvatarSize(size); });
+                const avatarShape = { width: size, height: size, borderRadius: size / 2 };
+                const avatarSurface = headerRenderer!.root.findByType(AssistantAvatar).parent;
+                expect(StyleSheet.flatten(avatarSurface?.props.style)).toMatchObject({ ...avatarShape, ...floatingAvatarShadow });
+                expect(StyleSheet.flatten(avatarSurface?.props.style).overflow).toBeUndefined();
                 const avatar = StyleSheet.flatten(headerRenderer!.root.findByType(Image).props.style);
-                expect(avatar).toMatchObject({ width: size, height: size, borderRadius: size / 2 });
+                expect(avatar).toMatchObject(avatarShape);
                 expect(avatar.borderWidth).toBeUndefined();
                 expect(avatar.borderColor).toBeUndefined();
                 expect(avatar.backgroundColor).toBeUndefined();
