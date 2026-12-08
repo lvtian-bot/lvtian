@@ -3,6 +3,7 @@ import ReactTestRenderer from 'react-test-renderer';
 import { TouchableOpacity, Image, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import { ChatScreen } from '../src/screens/ChatScreen';
+import { ChatReplyImage } from '../src/components/ChatReplyImage';
 import { ImageViewerModal } from '../src/components/ImageViewerModal';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -141,6 +142,30 @@ describe('ChatScreen 图片增强功能测试', () => {
         expect(modal.props.visible).toBe(true);
         expect(modal.props.imageUri).toContain('data:image/jpeg;base64,screen_data');
     });
+    it('从主聊天解析本地 Markdown 图片和原生回复图片，预览沿用同一份鉴权', async () => {
+        const assetId = 'a'.repeat(64);
+        const file = '/workspace/图 表 #1.png';
+        const content = '这是图表。\n\n![趋势](</workspace/图 表 %231.png>)';
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({
+                credentialsStatus: 'ready',
+                messages: [{
+                    id: 'reply-image', seq: 21, role: 'assistant', status: 'done',
+                    content, timestamp: Date.now(), replyImages: [{ id: assetId, textOffset: content.length }],
+                }],
+            });
+        });
+        const images = renderer.root.findAllByType(ChatReplyImage);
+        expect(images.map(image => image.props.reference)).toEqual([{ path: file }, { id: assetId }]);
+        const expectedHeaders = { Authorization: 'Bearer test-token' };
+        const expectedUrl = 'http://localhost:8080/api/chat/image?path=' + encodeURIComponent(file);
+        expect(images[0].findByType(Image).props.source).toEqual({ uri: expectedUrl, headers: expectedHeaders });
+        await ReactTestRenderer.act(async () => { images[0].findByType(TouchableOpacity).props.onPress(); });
+        expect(renderer.root.findByType(ImageViewerModal).props).toMatchObject({
+            imageUri: expectedUrl, imageHeaders: expectedHeaders, visible: true,
+        });
+    });
+
 });
 
 describe('ImageViewerModal 组件行为测试', () => {

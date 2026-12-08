@@ -1710,10 +1710,11 @@ export class AssistantClient {
                     store.appendDeltaToMessage(msg.messageId, msg.delta);
                 }
 
-                if (msg.supplementBoundaries) {
+                if (msg.supplementBoundaries || msg.replyImages) {
                     const current = useAssistantStore.getState().messages.find(m => m.id === msg.messageId);
                     if (current) store.addOrUpdateMessage({ ...current, seq: msg.seq,
-                        supplementBoundaries: msg.supplementBoundaries });
+                        supplementBoundaries: msg.supplementBoundaries ?? current.supplementBoundaries,
+                        replyImages: msg.replyImages ?? current.replyImages });
                 }
 
                 if (msg.toolCall) {

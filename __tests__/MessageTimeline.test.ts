@@ -8,7 +8,9 @@ const message = (extra: Partial<AssistantMessage> = {}): AssistantMessage => ({
     id: 'reply', seq: 1, role: 'assistant', content: '', timestamp: 1, status: 'processing', ...extra,
 });
 const display = (msg: AssistantMessage) => getAssistantMessageParts(msg).map((part) =>
-    part.type === 'text' ? part.text : `tool:${part.tool.id}:${part.tool.status}`);
+    part.type === 'text' ? part.text
+        : part.type === 'image' ? `image:${part.image.id}`
+            : `tool:${part.tool.id}:${part.tool.status}`);
 
 beforeEach(() => {
     useAssistantStore.setState({ messages: [], clearedSeq: 0, currentSeq: 0, pendingSendQueue: [] });
@@ -86,17 +88,19 @@ test('client streaming and reconnect reconciliation render the same ordered hist
     const client = AssistantClient.getInstance();
     const receive = (client as unknown as { handleServerMessage: (msg: ServerMessage) => void }).handleServerMessage.bind(client);
     let seq = 0;
-    const chunk = (data: { delta?: string; toolCall?: ToolCallState }) => receive({
+    const chunk = (data: Pick<Extract<ServerMessage, { type: 'event_chunk' }>, 'delta' | 'toolCall' | 'replyImages'>) => receive({
         type: 'event_chunk', sessionId: 'main', messageId: 'reply', seq: ++seq, ...data,
     });
     chunk({ delta: '先检查' });
     chunk({ toolCall: tool('first') });
+    const imageId = 'a'.repeat(64);
+    chunk({ replyImages: [{ id: imageId, textOffset: 3 }] });
     chunk({ delta: '再修改' });
     chunk({ toolCall: tool('second') });
     chunk({ delta: '完成' });
     chunk({ toolCall: tool('first', 'done') });
     const live = useAssistantStore.getState().messages[0];
-    const expected = ['先检查', 'tool:first:done', '再修改', 'tool:second:running', '完成'];
+    const expected = ['先检查', 'tool:first:done', `image:${imageId}`, '再修改', 'tool:second:running', '完成'];
     expect(display(live)).toEqual(expected);
     useAssistantStore.setState({ messages: [] });
     receive({ type: 'sync_result', sessionId: 'main', messages: [JSON.parse(JSON.stringify(live)) as AssistantMessage],
@@ -105,7 +109,7 @@ test('client streaming and reconnect reconciliation render the same ordered hist
     expect(display(useAssistantStore.getState().messages[0])).toEqual(expected);
     chunk({ toolCall: tool('second', 'done') });
     chunk({ delta: '。' });
-    expect(display(useAssistantStore.getState().messages[0])).toEqual(['先检查', 'tool:first:done', '再修改', 'tool:second:done', '完成。']);
+    expect(display(useAssistantStore.getState().messages[0])).toEqual(['先检查', 'tool:first:done', `image:${imageId}`, '再修改', 'tool:second:done', '完成。']);
 });
 
 test('assistant placeholder adopts the server creation time instead of the device clock', () => {

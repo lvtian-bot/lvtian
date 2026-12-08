@@ -1,15 +1,35 @@
+import type { ImageURISource } from 'react-native';
 import { useAssistantStore } from '../store/useAssistantStore';
 import {
     FileSystemInfo,
     ServerDirectoryListing,
 } from '../types/assistantProtocol';
 import { downloadToFile, DownloadTimeoutError } from './NativeDownloadService';
-import { AssistantHttpError, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
+import { AssistantHttpError, buildAssistantHttpEndpoint, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
 import { recordOperation, startHttpReadDiagnostic } from './operationDiagnostics';
 
 interface FileEndpoint {
     baseUrl: string;
     token: string;
+}
+
+export type ChatReplyImageReference = { id: string } | { path: string };
+
+export function getChatReplyImageSource(
+    serverUrl: string, token: string, reference: ChatReplyImageReference,
+): ImageURISource | undefined {
+    if (!token.trim() || /[\r\n\0]/.test(token)) return undefined;
+    try {
+        const query = 'id' in reference
+            ? `id=${encodeURIComponent(reference.id)}`
+            : `path=${encodeURIComponent(reference.path)}`;
+        return {
+            uri: buildAssistantHttpEndpoint(serverUrl, `/api/chat/image?${query}`, true, false),
+            headers: { Authorization: `Bearer ${token.trim()}` },
+        };
+    } catch {
+        return undefined;
+    }
 }
 
 export class ServerFileError extends Error {

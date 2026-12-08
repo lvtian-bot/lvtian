@@ -687,6 +687,25 @@ export class SessionManager {
         return msg;
     }
 
+    public appendReplyImage(sessionId: string, messageId: string, imageId: string): AssistantMessage | undefined {
+        const session = this.getOrCreateSession(sessionId);
+        const index = session.messages.findIndex(message => message.id === messageId && message.role === 'assistant');
+        if (index < 0) return undefined;
+        const previous = session.messages[index];
+        const message: AssistantMessage = {
+            ...previous,
+            seq: ++session.currentSeq,
+            replyImages: [...(previous.replyImages ?? []), { id: imageId, textOffset: previous.content.length }],
+        };
+        session.messages[index] = message;
+        if (!this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq: message.seq, m: message })) {
+            session.messages[index] = previous;
+            session.currentSeq--;
+            throw new Error('reply_image_not_persisted');
+        }
+        return message;
+    }
+
     public setWorkRecordTitle(sessionId: string, completed: AssistantMessage, title: string): AssistantMessage | undefined {
         const session = this.getOrCreateSession(sessionId);
         const index = session.messages.indexOf(completed);

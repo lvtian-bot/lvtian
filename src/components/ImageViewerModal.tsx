@@ -10,6 +10,7 @@ import {
     Platform,
     PanResponder,
     Animated,
+    type ImageURISource,
 } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -18,12 +19,14 @@ import { theme } from '../utils/theme';
 interface ImageViewerModalProps {
     visible: boolean;
     imageUri: string | null;
+    imageHeaders?: ImageURISource['headers'];
     onClose: () => void;
 }
 
 export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
     visible,
     imageUri,
+    imageHeaders,
     onClose,
 }) => {
     const { t } = useTranslation();
@@ -227,7 +230,7 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
                 <StatusBar barStyle="light-content" />
                 <View style={styles.gestureContainer} {...panResponder.panHandlers}>
                     <Animated.Image
-                        source={{ uri: imageUri }}
+                        source={{ uri: imageUri, ...(imageHeaders ? { headers: imageHeaders } : {}) }}
                         style={[
                             styles.image,
                             {

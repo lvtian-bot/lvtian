@@ -48,6 +48,12 @@ export interface ChatAttachment {
     content?: string;
 }
 
+export interface AssistantReplyImage {
+    id: string;
+    /** UTF-16 offset in the assistant reply at the moment the image arrived. */
+    textOffset: number;
+}
+
 export interface AssistantMessage {
     id: string;
     seq: number;
@@ -80,6 +86,7 @@ export interface AssistantMessage {
     /** 引擎结束原因（如 max_tokens），客户端据此本地化展示截断提示 */
     stopReason?: string;
     attachments?: ChatAttachment[];
+    replyImages?: AssistantReplyImage[];
 }
 
 // 客户端发往服务端的报文
@@ -172,6 +179,7 @@ export type ServerMessage =
       }
     | {
           type: 'event_chunk';
+          replyImages?: AssistantReplyImage[];
           channel?: AssistantMessage['channel'];
           supplementBoundaries?: AssistantMessage['supplementBoundaries'];
           replyTo?: string;

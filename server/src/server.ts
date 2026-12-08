@@ -1,5 +1,6 @@
 import { CHAT_PAGE_BYTES, chatHistoryPage, compactChatMessage, compactChatTool } from './chatHistory.js';
 import http from 'node:http';
+import { ChatReplyImages } from './chatReplyImages.js';
 import { sendJson } from './httpJson.js';
 import { SERVER_VERSION } from './buildVersion.js';
 import { randomUUID } from 'node:crypto';
@@ -195,7 +196,7 @@ export class LvtianServer {
         this.queueWeixinReply(message);
         // Only legacy device registrations limit system notifications to task reports.
         const kind = message.source === 'native_task_report' ? 'task' : 'chat';
-        this.chatSyncPush?.wakeDevices(message.id, message.content.trim() ? {
+        this.chatSyncPush?.wakeDevices(message.id, message.content.trim() || message.replyImages?.length ? {
             kind, content: message.content, ...(message.backgroundRecovery ? { backgroundRecovery: message.backgroundRecovery } : {}),
         } : undefined);
     }
@@ -203,6 +204,7 @@ export class LvtianServer {
     private memoryManager: MemoryManager;
     private acpEngine: AcpEngineManager;
     private fileManager: FileManager;
+    private readonly chatReplyImages: ChatReplyImages;
     private contextConsolidator: ContextConsolidator;
     private httpServer: http.Server;
     private wss: WebSocketServer;
@@ -243,6 +245,7 @@ export class LvtianServer {
         this.acpEngine.onAutonomousJobReply = (sessionId, reply) => this.publishAutonomousJobReply(sessionId, reply);
         this.acpEngine.onUncleanMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
         this.fileManager = fileManager || new FileManager(config.workspace);
+        this.chatReplyImages = new ChatReplyImages(config.dataDir, this.fileManager);
         this.moments = new MomentsArchive(config.workspace);
         this.contextConsolidator = contextConsolidator ?? new ContextConsolidator(sessionManager, {
             prepareModel: async () => {
@@ -454,6 +457,11 @@ export class LvtianServer {
             const hasWindow = !compact || urlObj.searchParams.get('hasHistoryWindow') === '1';
             const snapshot = this.chatSync('main', clearedSeq, epoch && hasWindow ? { epoch, seq } : undefined, compact);
             await sendJson(req, res, 200, snapshot, { 'Cache-Control': 'no-store' });
+            return;
+        }
+
+        if (pathname === '/api/chat/image' && req.method === 'GET') {
+            await this.chatReplyImages.serve(res, urlObj.searchParams);
             return;
         }
 
@@ -1185,7 +1193,7 @@ export class LvtianServer {
             state: 'processing',
         });
 
-        let receivedModelText = false;
+        let receivedModelOutput = false;
         const titleInput: WorkRecordTitleInput | undefined = sessionId === 'main' && replyTo
             ? { request: content.trim().slice(0, WORK_REQUEST_LIMIT), reply: '' }
             : undefined;
@@ -1227,7 +1235,7 @@ export class LvtianServer {
                 return { ...next, remaining };
             },
             onDelta: (delta: string) => {
-                receivedModelText ||= delta.trim().length > 0;
+                receivedModelOutput ||= delta.trim().length > 0;
                 const updated = this.sessionManager.appendDelta(sessionId, assistantMessageId, delta);
                 if (updated) {
                     this.broadcastSession(sessionId, {
@@ -1236,6 +1244,17 @@ export class LvtianServer {
                         sessionId,
                         messageId: assistantMessageId,
                         delta,
+                    });
+                }
+            },
+            onImage: image => {
+                const id = this.chatReplyImages.save(image);
+                const updated = this.sessionManager.appendReplyImage(sessionId, assistantMessageId, id);
+                if (updated) {
+                    receivedModelOutput = true;
+                    this.broadcastSession(sessionId, {
+                        type: 'event_chunk', sessionId, messageId: assistantMessageId, seq: updated.seq,
+                        replyImages: updated.replyImages,
                     });
                 }
             },
@@ -1290,7 +1309,7 @@ export class LvtianServer {
                 const completedAt = status === 'done' ? Date.now() : undefined;
                 if (sessionId === 'main' && this.taskReportStore) {
                     try {
-                        if (completedAt && receivedModelText) this.taskReportStore.confirmProviderAvailable();
+                        if (completedAt && receivedModelOutput) this.taskReportStore.confirmProviderAvailable();
                         if (payload?.failure === 'authentication' || payload?.failure === 'quota') {
                             this.taskReportStore.holdProvider(payload.failure);
                         }
