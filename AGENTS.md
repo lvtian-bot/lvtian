@@ -17,6 +17,7 @@
 
 - **【UI修改要谨慎】** 修改用户可见的界面文案（设置项名称、按钮文字、提示语等）前，先向用户展示拟修改内容并取得确认。
 - **选择实现方式**：优先采用适合本项目的行业成熟实践。先核对当前代码、配置、项目约定和模块职责；已有做法符合这一标准的，继续沿用，不符合的，应予调整。涉及接口、数据归属或跨模块行为时，先查清影响，不凭旧文档推断现状。
+- **Expo 应用优先使用成熟模块。** 没有可用模块时，先评估自建或修改本地原生模块、通过 Config Plugin 注入原生代码、取消功能这三种方案，说明取舍并给出建议，由用户确认同意后方可实施。禁止直接修改 Expo 生成的原生工程，禁止给第三方原生源码打补丁。
 - **保护已有改动**：动手前查看 Git 状态和目标文件的差异，保留已有修改，只处理本次任务范围。提交前核对暂存内容，不把无关改动一起提交；已有改动与本次修改交错、无法可靠拆分时，先说明情况，不为拆分而覆盖或回退原有内容。
 - 不为短期功能留下可避免的技术债；除非用户明确要求，不主动提出“先打临时补丁、以后再清理”式的短期方案。确需采用临时方案时，说明长期代价和退出路径，由用户决定是否接受。
 - 预构建或打包的生成产物不手工修改。需要变更时修改源码或生成配置，并按项目要求重新生成。
@@ -265,7 +266,7 @@ lvtian/
 
 ### 3.2 原生与构建约束
 
-*   **Android 构建配置 (Expo Prebuild)**：项目使用了高度定制的 `app.config.js`，包含“禁用预测性返回手势”、“Keystore 注入”等内联插件以及 `plugins/withAndroidShare.js`、`modules/`、`patches/`。**严禁直接修改 `android/` 目录下的代码！** 任何原生层面的修改必须通过 Config Plugin、本地原生模块或补丁实现，否则每次运行 `npx expo prebuild` 都会导致修改丢失。
+*   **Android 构建配置 (Expo Prebuild)**：项目使用了高度定制的 `app.config.js`，包含“禁用预测性返回手势”、“Keystore 注入”等内联插件以及 `plugins/withAndroidShare.js`、`modules/`、`patches/`。**严禁直接修改 `android/` 目录下的代码！**
 *   **编辑器与预览调试构建**：WebView 编辑器与预览运行在独立环境中，修改 `src/editor-web/` 或 `src/preview-web/` 源码后必须执行 `npm run build:editor` / `npm run build:preview`（或 `npm run build:web`）重新打包注入；调试时需通过 Bridge 的小写 `log` 消息关注 WebView 控制台输出。
 *   **本地编译前版本同步门禁**：执行本地构建或真机部署（`npx expo run:android`、`eas build --local`、Gradle 直接打包）前，必须先核对 `app.config.js` 的 `version`/`android.versionCode` 与 `android/app/build.gradle` 的 `versionName`/`versionCode` 是否一致；不一致时必须先执行 `npx expo prebuild --clean` 再编译，否则会打出旧版本号安装包导致无法覆盖安装。发版递增版本号后、下次本地编译前同样适用。
 *   未经用户同意，不得手动在GitHub上面启动APK的编译。
