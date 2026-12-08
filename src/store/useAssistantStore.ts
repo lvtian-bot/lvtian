@@ -89,7 +89,9 @@ const isMessage = (value: unknown): boolean => isRecord(value)
         && typeof position.toolCallId === 'string' && isCounter(position.textOffset))
     && validOptionalArray(value.supplementBoundaries, (boundary) => isRecord(boundary)
         && typeof boundary.messageId === 'string' && isCounter(boundary.timestamp)
-        && isCounter(boundary.textOffset) && Number.isInteger(boundary.textOffset));
+        && isCounter(boundary.textOffset) && Number.isInteger(boundary.textOffset)
+        && (boundary.replyImageCount === undefined
+            || (isCounter(boundary.replyImageCount) && Number.isInteger(boundary.replyImageCount))));
 
 /** Validate cache containers/render-critical fields, not a second protocol schema. */
 function parseChatCache(value: unknown): Partial<AssistantState> {

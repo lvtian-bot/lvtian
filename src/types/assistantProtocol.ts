@@ -84,7 +84,7 @@ export interface AssistantMessage {
     timestamp: number;
     completedAt?: number;
     /** Actual supplement consumption boundaries, independent of tool events. */
-    supplementBoundaries?: Array<{ messageId: string; timestamp: number; textOffset: number }>;
+    supplementBoundaries?: Array<{ messageId: string; timestamp: number; textOffset: number; replyImageCount?: number }>;
     status: 'sending' | 'sent' | 'queued' | 'processing' | 'done' | 'error';
     toolCalls?: ToolCallState[];
     /** 工具首次出现时在 content 中的 UTF-16 偏移；保留正文与工具的交错顺序。 */

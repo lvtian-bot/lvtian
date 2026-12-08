@@ -358,3 +358,22 @@ it('reads notification replies via native fetch and safely ignores 404 or redire
     } as unknown as FetchResponse);
     await expect(readNotificationReply(target, new AbortController().signal)).resolves.toBeUndefined();
 });
+
+
+it('finds and notifies about an older image-only reply outside the chat window', async () => {
+    const { serverUrl, serverToken } = useAssistantStore.getState();
+    const message = { ...reply('older-image'), content: '', replyImages: [{ id: 'a'.repeat(64), textOffset: 0 }] };
+    const target = { messageId: message.id, serverIdentity: chatServerIdentity(serverUrl, serverToken) };
+    jest.mocked(fetch).mockResolvedValueOnce({
+        status: 200, ok: true, redirected: false, json: async () => message,
+    } as unknown as Awaited<ReturnType<typeof fetch>>);
+
+    await expect(readNotificationReply(target, new AbortController().signal)).resolves.toEqual(message);
+    await notifyChatReplies([message]);
+    expect(mockSchedule).toHaveBeenCalledWith(expect.objectContaining({
+        content: expect.objectContaining({
+            body: i18n.t('chatNotifications.newMessage'),
+            data: expect.objectContaining(target),
+        }),
+    }));
+});

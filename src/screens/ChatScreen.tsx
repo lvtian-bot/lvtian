@@ -582,7 +582,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     };
 
     const targetIndex = notificationTarget
-        ? reversedMessages.findIndex(message => message.id === notificationTarget.messageId) : -1;
+        ? reversedMessages.findIndex(message => message.id === notificationTarget.messageId
+            && (message.content.trim() || message.replyImages?.length)) : -1;
     const openedTarget = useRef<typeof target>(undefined);
     const retryTargetScroll = useRef<((info: { index: number; averageItemLength: number }) => void) | undefined>(undefined);
     useEffect(() => {

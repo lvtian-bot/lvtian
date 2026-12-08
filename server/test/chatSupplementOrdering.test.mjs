@@ -30,6 +30,7 @@ for (const rotateBytes of [undefined, '1']) {
             acpEngine: { execute: async (_session, _id, _content, hooks) => { callbacks = hooks; } },
             broadcastSession: (_session, event) => events.push(structuredClone(event)),
             scheduleProcessQueue: () => {},
+            chatReplyImages: { save: () => 'b'.repeat(64) },
         });
         server.executeAssistantPrompt('main', 'u', undefined, 'u');
         callbacks.onDelta('already😀');
@@ -37,6 +38,7 @@ for (const rotateBytes of [undefined, '1']) {
         add('s2', 4);
         const cursor = sessions.getOrCreateSession('main').currentSeq;
         assert.equal(callbacks.takeSupplement().id, 's1');
+        callbacks.onImage({ data: '', mimeType: 'image/png' });
         assert.equal(callbacks.takeSupplement().id, 's2');
         callbacks.onDelta('middle');
         add('s3', 5);
@@ -50,8 +52,8 @@ for (const rotateBytes of [undefined, '1']) {
         const reply = session.messages.find(m => m.role === 'assistant');
         const expected = [
             { messageId: 's1', timestamp: 3, textOffset: 9 },
-            { messageId: 's2', timestamp: 4, textOffset: 9 },
-            { messageId: 's3', timestamp: 5, textOffset: 15 },
+            { messageId: 's2', timestamp: 4, textOffset: 9, replyImageCount: 1 },
+            { messageId: 's3', timestamp: 5, textOffset: 15, replyImageCount: 1 },
         ];
         assert.deepEqual(reply.supplementBoundaries, expected);
         assert.equal(reply.content, 'already😀middleanswer');
@@ -65,6 +67,7 @@ for (const rotateBytes of [undefined, '1']) {
         const reopened = new SessionManager(dir);
         const restored = reopened.getOrCreateSession('main').messages.find(m => m.id === reply.id);
         assert.deepEqual(restored.supplementBoundaries, expected);
+        assert.deepEqual(restored.replyImages, [{ id: 'b'.repeat(64), textOffset: 9 }]);
         assert.equal(restored.completedAt, reply.completedAt);
     });
 }

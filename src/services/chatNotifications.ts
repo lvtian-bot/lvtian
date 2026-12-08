@@ -37,7 +37,8 @@ function isReadingChat(): boolean {
 }
 
 function isCompletedReply(message: AssistantMessage): boolean {
-    return message.role === 'assistant' && message.status === 'done' && Boolean(message.content.trim());
+    return message.role === 'assistant' && message.status === 'done'
+        && Boolean(message.content.trim() || (Array.isArray(message.replyImages) && message.replyImages.length));
 }
 
 export function pushedReplyIds(value: unknown): string[] {

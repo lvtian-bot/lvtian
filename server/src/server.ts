@@ -1225,6 +1225,7 @@ export class LvtianServer {
                 const updated = this.sessionManager.updateMessage(sessionId, assistantMessageId, message => {
                     message.supplementBoundaries = [...(message.supplementBoundaries ?? []), {
                         messageId: next.id, timestamp: next.timestamp, textOffset: message.content.length,
+                        ...(message.replyImages?.length ? { replyImageCount: message.replyImages.length } : {}),
                     }];
                 });
                 if (updated) this.broadcastSession(sessionId, {
