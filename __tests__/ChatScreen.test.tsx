@@ -86,6 +86,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(StyleSheet.flatten(capsule.parent?.props.style)).toMatchObject({ paddingTop: 4, paddingBottom: 12 });
         const style = StyleSheet.flatten(capsule.props.style);
         expect(style).toMatchObject({
+            backgroundColor: theme.colors.surface,
             borderRadius: 22,
             boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 5, color: 'rgba(15, 23, 42, 0.08)' }],
         });
@@ -567,7 +568,11 @@ describe('ChatScreen 输入区与操作菜单', () => {
             const expected = platform === 'android' ? -Math.max(0, height - 60) : -height * 0.8;
             const style = StyleSheet.flatten(composer.props.style);
             expect(style.transform[0].translateY).toBeCloseTo(expected);
-            expect(style.backgroundColor).toBe(expected < 0 ? theme.colors.background : 'transparent');
+            expect(style.backgroundImage).toBe(
+                `linear-gradient(to bottom, ${theme.colors.background} 0%, ${theme.colors.background}1A 100%)`,
+            );
+            expect(style.backgroundColor).toBeUndefined();
+            expect(style.opacity).toBeUndefined();
             expect(scroll.props.offset).toBe(60);
             if (listKeyboardLift) expect(-listKeyboardLift(height, 300, scroll.props.offset)).toBeCloseTo(expected);
         }

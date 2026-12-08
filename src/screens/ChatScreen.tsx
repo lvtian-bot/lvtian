@@ -240,8 +240,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     );
     const composerKeyboardStyle = useAnimatedStyle(() => ({
         transform: [{ translateY: keyboardTranslation.value }],
-        // 只在输入区抬起、与消息列表重叠时遮住底下的消息。
-        backgroundColor: keyboardTranslation.value < 0 ? theme.colors.background : 'transparent',
     }));
     const selectionViewportStyle = useAnimatedStyle(() => ({
         bottom: Math.max(0, -keyboardTranslation.value),
@@ -1579,6 +1577,8 @@ const styles = StyleSheet.create({
     },
     keyboardSticky: {
         zIndex: 20,
+        // 仅背景渐隐（上 100%、下约 10% 不透明），不影响输入框和文字。
+        backgroundImage: `linear-gradient(to bottom, ${theme.colors.background} 0%, ${theme.colors.background}1A 100%)`,
     },
     messageList: {
         paddingHorizontal: 12,
