@@ -14,7 +14,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { type ChatHeaderConnectionMode } from '../utils/chatConnectionPresentation';
 import { theme } from '../utils/theme';
 import { AssistantAvatar } from './AssistantAvatar';
-import { floatingSurfaceShadow } from './surfaceShadows';
+import { floatingAvatarShadow, floatingSurfaceShadow } from './surfaceShadows';
 
 const STATUS_TRANSITION_MS = 180;
 
@@ -134,6 +134,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
     const isStatus = headerMode !== 'title';
     const name = displayName ?? t('about.appName');
     const status = isStatus ? getHeaderStatusPresentation(headerMode, t) : undefined;
+    const avatarShape = { width: size, height: size, borderRadius: size / 2 };
 
     return (
         <SafeAreaView edges={['top', 'left', 'right']} style={styles.container} pointerEvents="box-none"
@@ -147,7 +148,9 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
                 accessibilityHint={t('workRecords.title', '工作记录')}
                 testID="chat-work-records-entry"
             >
-                <AssistantAvatar filename={avatarFilename} style={{ width: size, height: size, borderRadius: size / 2 }} />
+                <View style={[styles.avatarSurface, avatarShape]}>
+                    <AssistantAvatar filename={avatarFilename} style={avatarShape} />
+                </View>
                 <View style={styles.capsule} testID="chat-identity-capsule">
                     <Text style={styles.name} numberOfLines={1}
                         onLayout={event => setNameHeight(event.nativeEvent.layout.height)}>{name}</Text>
@@ -200,6 +203,10 @@ const styles = StyleSheet.create({
     },
     identityPressed: {
         opacity: 0.65,
+    },
+    avatarSurface: {
+        ...floatingAvatarShadow,
+        backgroundColor: theme.colors.surface,
     },
     capsule: {
         ...floatingSurfaceShadow,
