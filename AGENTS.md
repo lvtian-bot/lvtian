@@ -149,6 +149,7 @@
 - **在线网盘与系统文件**：`CloudNoteScreen` 纯在线按需浏览与编辑 WebDAV 文件，`ServerFileScreen` 直连服务端文件系统浏览与下载。
 - **闪念与任务**：`FlashNoteService` 向 `flash_notes.md` 时间线流式追加写入并直接触发异步同步；全屏闪念编辑通过 `EditorScreen` 进入（默认原生富文本输入），原 `TodoParser` 与 `FlashNoteInputModal` 已移除，底部「任务」标签展示服务端原生自动任务。
 - **原生自动任务**：ACP 主聊天不迁移；独立 Harness web profile 承接 Schedule。`nativeTaskRuntime` 负责进程连接、`nativeTaskService` 负责归属及幂等关联、`nativeTaskToolBridge` 通过额外 ACP overlay 注册真实交办工具。权威规则位于 `<workspace>/.lvtian/native-tasks/storages/schedule.json`，会话/结果在同级 `sessions/`，`operations.json`、`reports.sqlite` 与宿主私有数据位于 `<dataDir>/native-tasks/`；原生为唯一调度与执行事实源。默认关闭，App 仅通过 GET 展示服务器任务、触发记录和结果，无新建/编辑/删除/完成停止或本地调度。`nativeTaskReporting` 通过官方投影流及只读恢复对账发现结果，持久化收件箱/发件箱后交固定 main ACP 主代理向主聊天报告，完整必要明细不强制摘要；主聊天忙时避让，稳定消息 ID 去重，不旁路代理、不另建任务调度器。详见 `docs/自动任务/自动任务架构与接口.md`。
+- **同一 Agent 的共享上下文**：主聊天、心跳和后台任务都是同一个绿天，共用同一份身份、规则、用户偏好和长期记忆，仅将聊天历史按会话分开。
 - **编辑器与预览**：`src/editor-web/` 为独立的 CodeMirror 6 工程（Vite 单文件打包），产物经 `editorHtml.ts` 注入 RN WebView，通过 Bridge 协议与 RN 侧通信；Markdown 预览渲染为同构的 `src/preview-web/` 工程（产物 `previewHtml.ts`）。
 - **国际化与事件**：`i18n.ts` 为国际化入口，App 启动首位加载；组件与非 React 上下文（如原生分享或服务事件）通过 `DeviceEventEmitter` 通信（如 `'onShareReceived'`）。
 

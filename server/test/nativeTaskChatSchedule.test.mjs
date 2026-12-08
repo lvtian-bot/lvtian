@@ -48,7 +48,11 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const prompt = 'Return an isolated test result.';
   const quietPrompt = '[LVTIAN_REPORT_ON_CHANGE]\nRead probe.txt, then return exactly HEARTBEAT_OK for this isolated no-change check.';
   const quietProbe = path.join(workspace, 'probe.txt');
-  const personalMarkers = ['fixture-soul-private', 'fixture-identity-private', 'fixture-user-private', 'fixture-memory-private'];
+  const sharedMarkers = ['fixture-agents-shared', 'fixture-soul-shared', 'fixture-identity-shared', 'fixture-user-shared'];
+  const mainOnlyMarkers = ['fixture-memory-private', 'fixture-bootstrap-private'];
+  const updatedPreference = 'fixture-user-updated';
+  const rules = '你是运行在 DeepSeek Harness 中的个人助理绿天';
+  const codingPersona = 'You are a coding agent powered by the ';
   const plans = new Map();
   let modelError;
   let mainSawProfile = false;
@@ -57,26 +61,37 @@ test('main chat schedules an interval and native Schedule delivers after restart
     try {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
-      const { messages, tools } = JSON.parse(Buffer.concat(chunks));
+      const { messages, system, tools } = JSON.parse(Buffer.concat(chunks));
       const last = messages.at(-1).content;
       const hasText = (blocks, value) => blocks.some(block => block.type === 'text' && block.text.includes(value));
-      const hasPersonalMarker = marker => messages.some(message => hasText(message.content, marker));
+      const requestText = JSON.stringify({ messages, system });
+      const hasMarker = marker => requestText.includes(marker);
+      const assertShared = () => {
+        for (const marker of [...sharedMarkers, rules]) {
+          assert.equal(requestText.split(marker).length - 1, 1, `expected one copy of ${marker}`);
+        }
+        for (const marker of [...mainOnlyMarkers, codingPersona, '请每 3 小时运行一次例行检查']) assert.ok(!hasMarker(marker), marker);
+      };
       if (hasText(last, '请每 3 小时运行一次例行检查')) {
-        mainSawProfile = personalMarkers.every(hasPersonalMarker);
+        mainSawProfile = [...sharedMarkers, ...mainOnlyMarkers, rules].every(hasMarker);
+        assert.ok(!hasMarker(codingPersona));
       }
       if (hasText(last, prompt)) {
         scheduleSawPrompt = true;
-        assert.ok(personalMarkers.every(marker => !hasPersonalMarker(marker)));
+        assertShared();
       }
       if (hasText(last, '"assistantText":["HEARTBEAT_OK"]')) assert.fail('A quiet native result must not reach the main model');
       const result = last.find(block => block.type === 'tool_result');
       if (result?.tool_use_id === 'quiet-check-read') {
         assert.ok(hasText(result.content, 'isolated quiet check contents'));
+        assert.ok(hasMarker(updatedPreference), 'the same scheduled session must see the latest preference');
         stream(response, { type: 'text', text: 'HEARTBEAT_OK' }, 'end_turn');
         return;
       }
       if (hasText(last, 'for this isolated no-change check.')) {
+        assertShared();
         assert.ok(tools.some(tool => tool.name === 'read'));
+        await writeFile(path.join(workspace, 'USER.md'), `# USER\n\n${updatedPreference}\n`);
         stream(response, { type: 'tool_use', name: 'read', id: 'quiet-check-read', input: { file_path: quietProbe } }, 'tool_use');
         return;
       }
@@ -101,8 +116,8 @@ test('main chat schedules an interval and native Schedule delivers after restart
   try {
     await mkdir(workspace);
     await writeFile(quietProbe, 'isolated quiet check contents\n');
-    for (const [index, name] of ['SOUL', 'IDENTITY', 'USER', 'MEMORY'].entries()) {
-      await writeFile(path.join(workspace, name + '.md'), `# ${name}\n\n${personalMarkers[index]}\n`);
+    for (const [index, name] of ['AGENTS', 'SOUL', 'IDENTITY', 'USER', 'MEMORY', 'BOOTSTRAP'].entries()) {
+      await writeFile(path.join(workspace, name + '.md'), `# ${name}\n\n${[...sharedMarkers, ...mainOnlyMarkers][index]}\n`);
     }
     models.listen(0, '127.0.0.1');
     await once(models, 'listening');

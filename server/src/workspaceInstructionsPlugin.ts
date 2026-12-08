@@ -6,24 +6,29 @@ import type { FileSystem, FsTarget } from '@deepseek-ai/dsh-fs';
 
 export const inject = ['loader'];
 
-const PERSONAL_FILES = new Set(['SOUL.md', 'IDENTITY.md', 'USER.md', 'MEMORY.md', 'BOOTSTRAP.md']);
+export const SHARED_WORKSPACE_FILES = ['SOUL.md', 'IDENTITY.md', 'USER.md'] as const;
+const PERSONAL_FILES = new Set([...SHARED_WORKSPACE_FILES, 'MEMORY.md', 'BOOTSTRAP.md']);
 
 /** 仅约束原生加载器的个人候选。普通工作区指令和文件工具仍使用原来的文件服务。 */
-async function scopePersonalFiles(ctx: Context, cwd: string, setupSignal?: AbortSignal): Promise<Context | undefined> {
+export async function scopedInstructionFiles(ctx: Context, cwd: string, setupSignal?: AbortSignal,
+    onlyShared = false): Promise<Pick<FileSystem, 'resolve' | 'stat' | 'streamText'> | undefined> {
     const fs = ctx.get('fs');
     if (!fs) return undefined;
     const workspace = path.resolve(cwd);
     const canonical = fs.processPath(await fs.resolve(workspace, { signal: setupSignal }));
     const excluded = new WeakSet<FsTarget>();
-    const limitedFs: Pick<FileSystem, 'resolve' | 'stat' | 'streamText'> = {
+    return {
         async resolve(candidate, options) {
             const target = await fs.resolve(candidate, options);
             const name = path.basename(candidate);
-            if (PERSONAL_FILES.has(name)) {
+            if (onlyShared && !SHARED_WORKSPACE_FILES.some(file => file === name)) {
+                excluded.add(target);
+            } else if (PERSONAL_FILES.has(name)) {
                 const resolved = fs.processPath(target);
                 const relative = canonical && resolved ? path.relative(canonical, resolved) : undefined;
                 if (path.relative(workspace, candidate) !== name || relative === undefined ||
-                    relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) {
+                    relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
+                    (onlyShared && relative !== name)) {
                     excluded.add(target);
                 }
             }
@@ -32,9 +37,6 @@ async function scopePersonalFiles(ctx: Context, cwd: string, setupSignal?: Abort
         stat: async (target, signal) => excluded.has(target) ? undefined : fs.stat(target, signal),
         streamText: (target, signal) => fs.streamText(target, signal),
     };
-    const loaderCtx = ctx.isolate('fs');
-    loaderCtx.provide('fs', limitedFs);
-    return loaderCtx;
 }
 
 export function apply(ctx: Context): void {
@@ -52,7 +54,9 @@ export function apply(ctx: Context): void {
         const instructionFileCandidates = [...new Set([
             ...(config.instructionFileCandidates ?? ['AGENTS.md', 'CLAUDE.md']), 'AGENTS.md', ...PERSONAL_FILES,
         ])];
-        const loaderCtx = await scopePersonalFiles(agent.ctx, header.cwd, signal);
-        await (loaderCtx ?? agent.ctx).plugin(WorkspaceInstructions, loaderCtx ? { ...config, instructionFileCandidates } : config);
+        const fs = await scopedInstructionFiles(agent.ctx, header.cwd, signal);
+        const loaderCtx = fs ? agent.ctx.isolate('fs') : agent.ctx;
+        if (fs) loaderCtx.provide('fs', fs);
+        await loaderCtx.plugin(WorkspaceInstructions, fs ? { ...config, instructionFileCandidates } : config);
     });
 }
