@@ -3,6 +3,7 @@ import { View, StyleSheet, FlatList, Pressable, Platform, Text, Alert, Clipboard
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from '@expo/vector-icons/MaterialIcons';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { FlashNoteCard } from '../components/FlashNoteCard';
 import { flashSearchStyles } from '../components/flashSearchStyles';
@@ -220,7 +221,7 @@ export const FlashScreen = () => {
                 />
             )}
             <FabButton
-                icon="flash-on"
+                renderIcon={props => <Ionicons name="flash-outline" {...props} />}
                 onPress={() => navigation.navigate('FlashNoteEditor', { flashNoteId: 'new' })}
             />
 

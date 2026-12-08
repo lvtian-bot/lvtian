@@ -200,14 +200,12 @@ describe('从绿天底栏进入动态', () => {
         const tabButtons = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
             ['tab-Chat', 'tab-Todo', 'tab-Flash', 'tab-Moments', 'tab-Me'].includes(node.props.testID));
         expect([...new Set(tabButtons.map(node => node.props.testID))]).toEqual(names.map(name => `tab-${name}`));
-        expect(texts()).toEqual(expect.arrayContaining(['主聊天', '任务', '闪念', '动态', '我']));
+        expect(texts()).toEqual(expect.arrayContaining(['聊天', '任务', '闪念', '动态', '我']));
         const tabBar = renderer.root.findAllByProps({ testID: 'main-tab-bar' })[0]!;
         expect(StyleSheet.flatten(tabBar.props.style).paddingHorizontal).toBe(16);
-        const shade = tabBar.findAllByProps({ testID: 'main-tab-bar-shade' })[0]!;
-        expect(shade.props.pointerEvents).toBe('none');
-        expect(StyleSheet.flatten(shade.props.style)).toMatchObject({
-            position: 'absolute', top: -8, left: 0, right: 0, height: 8,
-        });
+        expect(tabBar.findAllByProps({ testID: 'main-tab-bar-shade' })).toHaveLength(0);
+        const selection = () => tabBar.findAllByProps({ testID: 'main-tab-selected-Chat' })[0];
+        expect(StyleSheet.flatten(selection().props.style).borderRadius).toBe(999);
         const identity = renderer.root.findAllByProps({ testID: 'chat-work-records-entry' })
             .filter(node => typeof node.props.onPress === 'function');
         expect(identity).toHaveLength(1);
@@ -218,6 +216,8 @@ describe('从绿天底栏进入动态', () => {
         }
         expect(feed().props.ListHeaderComponent).toBeTruthy();
         await tapTab('Me');
+        expect(selection()).toBeUndefined();
+        expect(tabBar.findAllByProps({ testID: 'main-tab-selected-Me' }).length).toBeGreaterThan(0);
         expect(texts()).toContain('绿天');
         expect(renderer.root.findAllByProps({ testID: 'header-MeScreen' })).toHaveLength(0);
         const profileCard = renderer.root.findAllByProps({ testID: 'me-profile-card' })[0]!;

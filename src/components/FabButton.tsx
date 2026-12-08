@@ -7,6 +7,7 @@ interface FabButtonProps {
     onPress: () => void;
     onLongPress?: () => void;
     icon?: keyof typeof Icon.glyphMap;
+    renderIcon?: (props: { size: number; color: string }) => React.ReactNode;
     iconSize?: number;
     color?: string;
     backgroundColor?: string;
@@ -18,6 +19,7 @@ export const FabButton: React.FC<FabButtonProps> = ({
     onPress,
     onLongPress,
     icon = 'add',
+    renderIcon,
     iconSize = 24,
     color = theme.colors.white,
     backgroundColor = theme.colors.primary,
@@ -32,7 +34,7 @@ export const FabButton: React.FC<FabButtonProps> = ({
             onPress={onPress}
             onLongPress={onLongPress}
         >
-            <Icon name={icon} size={iconSize} color={color} />
+            {renderIcon ? renderIcon({ size: iconSize, color }) : <Icon name={icon} size={iconSize} color={color} />}
         </TouchableOpacity>
     );
 };
