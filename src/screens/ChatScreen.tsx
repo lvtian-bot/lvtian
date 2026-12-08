@@ -81,6 +81,7 @@ function BubbleImageButton(props: React.ComponentProps<typeof TouchableOpacity>)
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 const TYPING_INDICATOR_DELAY_MS = 1500;
+const INITIAL_COMPOSER_HEIGHT = 60;
 // Allow the reveal's native layout commit to arrive before removing cell transitions.
 const CHAT_SEND_LAYOUT_GRACE_MS = 50;
 
@@ -150,7 +151,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const pendingSlideCollapseRef = useRef(new Map<string, number>());
     const slideShiftBatchRef = useRef(0);
     const reduceMotion = useReducedMotion();
-    const composerHeight = useSharedValue(60);
+    const composerHeight = useSharedValue(INITIAL_COMPOSER_HEIGHT);
+    const [composerPadding, setComposerPadding] = useState(INITIAL_COMPOSER_HEIGHT);
     const composerShift = useSharedValue<ChatComposerShift>({ batch: 0, amount: 0 });
     const [frozenComposer, setFrozenComposer] = useState<{ messageId: string; height: number }>();
     const frozenComposerIdRef = useRef<string | undefined>(undefined);
@@ -192,6 +194,9 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         pendingSlideCollapseRef.current.delete(id);
         slideShiftBatchRef.current += 1;
         composerShift.value = { batch: slideShiftBatchRef.current, amount: collapse };
+        // Match the frozen capsule's release in this commit. The outer onLayout
+        // reconciles the full height, including any change in the approval card.
+        if (collapse > 0) setComposerPadding(height => Math.max(0, height - collapse));
         releaseFrozenComposer(id);
         setSendSlides(previous => previous.has(id) ? new Map(previous).set(id, 'sliding') : previous);
         expireSendSlide(id, CHAT_SEND_SLIDE_MS + CHAT_SEND_LAYOUT_GRACE_MS);
@@ -228,7 +233,9 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
 
     const handleComposerLayout = useCallback((event: LayoutChangeEvent) => {
-        composerHeight.value = event.nativeEvent.layout.height;
+        const { height } = event.nativeEvent.layout;
+        composerHeight.value = height;
+        setComposerPadding(height);
     }, [composerHeight]);
 
     const { height: keyboardHeight, progress: keyboardProgress } = useReanimatedKeyboardAnimation();
@@ -242,7 +249,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         transform: [{ translateY: keyboardTranslation.value }],
     }));
     const selectionViewportStyle = useAnimatedStyle(() => ({
-        bottom: Math.max(0, -keyboardTranslation.value),
+        bottom: composerHeight.value + Math.max(0, -keyboardTranslation.value),
     }));
     const animatedScrollBottomStyle = useAnimatedStyle(() => ({
         transform: [{ translateY: keyboardTranslation.value - composerHeight.value - 12 }],
@@ -978,7 +985,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     }
 
     // 2. 正常聊天界面
-    // 聊天消息列表与输入区分别使用库提供的聊天滚动视图和键盘粘附视图
+    // 倒序列表铺满聊天区，滚动内容在尾端避让实测输入区，不再缩短列表视口。
     return (
         <View style={styles.chatContainer}>
             {toastMessage && (
@@ -995,7 +1002,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
               倒序列表的 ListHeaderComponent 落在视觉最底部，正好承载“正在工作”指示：
               它随列表滚动、不进消息数据、不参与排序，直到整轮工作结束才消失。
             */}
-            <View style={styles.chatViewport}>
+            <View style={styles.chatViewport} testID="chat-message-viewport">
             <ChatSendSlideContext.Provider value={sendSlideContext}>
             <FlatList
                 ref={flatListRef}
@@ -1003,7 +1010,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 CellRendererComponent={ChatMessageCell}
                 inverted={true}
                 keyExtractor={(item) => item.timelineKey ?? item.id}
-                contentContainerStyle={[styles.messageList, { paddingBottom: identityHeight + theme.spacing.md }]}
+                contentContainerStyle={[styles.messageList, {
+                    paddingTop: composerPadding + theme.spacing.md,
+                    paddingBottom: identityHeight + theme.spacing.md,
+                }]}
                 keyboardShouldPersistTaps="handled"
                 onScrollBeginDrag={handleScrollBeginDrag}
                 onScrollEndDrag={handleScrollEndDrag}
@@ -1223,6 +1233,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             />
             </ChatSendSlideContext.Provider>
             <Animated.View
+                testID="chat-selection-viewport"
                 pointerEvents={menu || selecting ? 'box-none' : 'none'}
                 style={[StyleSheet.absoluteFill, selectionViewportStyle]}>
                 <View ref={viewportRef} collapsable={false} onLayout={rememberViewport} style={StyleSheet.absoluteFill} pointerEvents="box-none">
@@ -1236,6 +1247,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             {/* 向上滚动时出现的快速回到底部悬浮小圆钮：置于主容器内保证触摸响应边界完整，并跟随键盘与输入框高度平滑位移 */}
             {showScrollBottom && !menu && !selecting && (
                 <Animated.View
+                    testID="chat-scroll-bottom-container"
                     style={[styles.scrollBottomContainer, animatedScrollBottomStyle]}
                     pointerEvents="box-none"
                 >
@@ -1252,6 +1264,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             <Animated.View
                 style={[styles.keyboardSticky, composerKeyboardStyle]}
                 testID="chat-keyboard-composer"
+                pointerEvents="box-none"
                 onTouchStart={menu || selecting ? closeSelection : undefined}
                 onLayout={handleComposerLayout}
             >
@@ -1259,7 +1272,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 <ChatApprovalCard approvals={pendingApprovals} metrics={metrics} onRespond={handleApproval} />
 
             {/* 底部输入区 */}
-            <View style={styles.inputArea}>
+            <View style={styles.inputArea} pointerEvents="box-none">
                 {/* 附件选择轻量悬浮气泡菜单 (Popover) */}
                 {isAttachMenuVisible && (
                     <View style={styles.attachMenuPopover}>
@@ -1576,13 +1589,13 @@ const styles = StyleSheet.create({
         backgroundColor: theme.colors.background,
     },
     keyboardSticky: {
+        position: 'absolute', bottom: 0, left: 0, right: 0,
         zIndex: 20,
-        // 仅背景渐隐（上 100%、下约 10% 不透明），不影响输入框和文字。
-        backgroundImage: `linear-gradient(to bottom, ${theme.colors.background} 0%, ${theme.colors.background}1A 100%)`,
+        // 只覆盖输入区背后的消息，上缘透明，下缘约 90% 不透明。
+        backgroundImage: `linear-gradient(to bottom, ${theme.colors.background}00 0%, ${theme.colors.background}E6 100%)`,
     },
     messageList: {
         paddingHorizontal: 12,
-        paddingVertical: 16,
     },
     loadMoreContainer: {
         flexDirection: 'row',
