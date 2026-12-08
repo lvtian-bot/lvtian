@@ -43,6 +43,24 @@ test('all tool-separated prose after consumption follows the supplement, includi
     expect(getAssistantDisplayParts(rows[3]).filter(p => p.type === 'text').map(p => p.text)).toEqual(['after', 'final']);
 });
 
+test('reply images at the same text offset stay on the correct side of each supplement', () => {
+    const images = ['a', 'b', 'c'].map(value => ({ id: value.repeat(64), textOffset: 2 }));
+    const reply = answer({ content: '开场', replyImages: images, supplementBoundaries: [
+        { ...boundary('s1', 3, 2), replyImageCount: 1 },
+        { ...boundary('s2', 4, 2), replyImageCount: 2 },
+        { ...boundary('s3', 5, 2), replyImageCount: 3 },
+    ] });
+    const rows = getChatTimeline([user('u', 1), reply, user('s1', 3, 'u'), user('s2', 4, 'u'), user('s3', 5, 'u')]);
+    const visibleRows = rows.filter(row => row.content.trim() || row.replyImages?.length);
+    expect(visibleRows.map(row => row.replyImages ? row.replyImages[0].id[0] : row.id))
+        .toEqual(['u', 'a', 's1', 'b', 's2', 'c', 's3']);
+    const imageRows = visibleRows.filter(row => row.role === 'assistant');
+    expect(imageRows.map(row => row.replyImages?.[0].textOffset)).toEqual([2, 0, 0]);
+    expect(imageRows.map(row => row.completedAt)).toEqual([undefined, undefined, 10]);
+    expect(new Set(rows.filter(row => row.id === 'a').map(row => row.timelineKey)).size).toBe(4);
+    expect(reply.replyImages).toEqual(images);
+});
+
 test('ordinary and legacy records keep their identity and order regardless of completion time', () => {
     const records = [user('u', 1), answer(), user('s', 3, 'u'), user('next', 4), answer({ id: 'next-a', completedAt: 5 })];
     const rows = getChatTimeline(records);

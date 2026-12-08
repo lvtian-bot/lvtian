@@ -60,7 +60,7 @@ export function toAssistantHttpUrl(rawUrl: string): string {
     return rawUrl.trim().replace(/\/+$/, '').replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://');
 }
 
-function buildEndpoint(serverUrl: string, path: string, allowHttp: boolean, allowEncodedSeparators: boolean): string {
+export function buildAssistantHttpEndpoint(serverUrl: string, path: string, allowHttp: boolean, allowEncodedSeparators: boolean): string {
     const base = toAssistantHttpUrl(serverUrl);
     // Reject ambiguous authorities, embedded credentials and even empty query/fragment markers.
     if (!/^https?:\/\/[^/@]+(?:\/|$)/i.test(base) || /[\s\\?#]/.test(base)) {
@@ -125,7 +125,7 @@ export async function requestAssistantHttp<T>(
             checkActive();
             const { serverUrl, serverToken } = typeof connection === 'function' ? await connection(controller.signal) : connection;
             checkActive();
-            const endpoint = buildEndpoint(serverUrl, path, allowHttp, allowEncodedSeparators);
+            const endpoint = buildAssistantHttpEndpoint(serverUrl, path, allowHttp, allowEncodedSeparators);
             const token = serverToken?.trim();
             if (serverToken !== null && (!token || /[\r\n\0]/.test(serverToken))) {
                 throw new AssistantHttpError('invalid_token');

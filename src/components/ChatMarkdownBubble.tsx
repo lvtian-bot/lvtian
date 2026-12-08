@@ -1,13 +1,14 @@
 import React, { createContext, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
 import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native';
 import { ScrollView as GestureScrollView } from 'react-native-gesture-handler';
-import Markdown, { openUrl, type ASTNode } from 'react-native-markdown-display';
+import Markdown, { openUrl, renderRules, type ASTNode, type RenderImageFunction } from 'react-native-markdown-display';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
 import { createChatMarkdown } from '../utils/chatMarkdown';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { chatTableMinColumnWidth } from '../utils/chatTableLayout';
 import { theme } from '../utils/theme';
 import { ChatBubbleSurface, useBubblePress, type BubbleActions } from './ChatBubbleSurface';
+import { ChatReplyImage, type OpenChatReplyImage } from './ChatReplyImage';
 import { ChatBubbleText } from './ChatBubbleText';
 import { useBubbleLayoutPolicy } from './ChatBubbleReveal';
 
@@ -21,6 +22,7 @@ interface ChatMarkdownBubbleProps {
     plain?: boolean;
     selectable?: boolean;
     actions?: BubbleActions;
+    localImages?: { enabled: boolean; onPreview: OpenChatReplyImage };
 }
 
 type RuleStyles = Record<string, TextStyle & ViewStyle>;
@@ -117,11 +119,14 @@ function terminalTextGroup(node: ASTNode): ASTNode | undefined {
 /** Rich text needs a definite width before Yoga measures paragraphs and list rows.
  * Do not nest this inside the shrink-to-content plain-text bubble.
  */
-export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, actions }: ChatMarkdownBubbleProps) {
+export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, actions, localImages }: ChatMarkdownBubbleProps) {
     const { streaming } = useBubbleLayoutPolicy();
     const markdownStyles = useMemo(() => getMarkdownStyles(metrics), [metrics]);
     const hasMenu = Boolean(actions);
-    const rules = useMemo(() => createClockRules(text, time, metrics, streaming, hasMenu), [text, time, metrics, streaming, hasMenu]);
+    const imagePreview = localImages?.onPreview;
+    const imagesReady = localImages?.enabled;
+    const rules = useMemo(() => createClockRules(text, time, metrics, streaming, hasMenu, imagePreview, imagesReady),
+        [text, time, metrics, streaming, hasMenu, imagePreview, imagesReady]);
     return (
         <ChatBubbleSurface actions={actions} testID={testID} style={plain ? layoutStyles.plain : layoutStyles.bubble}>
             <MarkdownSelection.Provider value={selectable}>
@@ -131,9 +136,29 @@ export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false,
     );
 }
 
-function createClockRules(text: string, time: string | undefined, metrics: FontSizeMetrics, streaming: boolean, hasMenu: boolean) {
+function markdownImagePath(value: unknown): string | undefined {
+    // Drive-letter paths are local; external schemes and protocol-relative URLs use the standard renderer.
+    if (typeof value !== 'string' || !value || value.startsWith('//')
+        || (/^[a-z][a-z0-9+.-]*:/i.test(value) && !/^[a-z]:[\\/]/i.test(value))) return undefined;
+    try {
+        return decodeURIComponent(value);
+    } catch {
+        return value;
+    }
+}
+
+function createClockRules(text: string, time: string | undefined, metrics: FontSizeMetrics, streaming: boolean, hasMenu: boolean,
+    imagePreview?: OpenChatReplyImage, imagesReady?: boolean) {
+    const renderImage: RenderImageFunction = (node, children, parents, styles, handlers, defaultHandler) => {
+        const path = markdownImagePath(node.attributes.src);
+        if (!path || !imagePreview) return renderRules.image?.(node, children, parents, styles, handlers, defaultHandler);
+        if (!imagesReady) return null;
+        return <ChatReplyImage key={`${node.tokenIndex}-${path}`} reference={{ path }} onPreview={imagePreview}
+            description={typeof node.attributes.alt === 'string' ? node.attributes.alt : undefined} />;
+    };
     return {
         ...markdownRules,
+        ...(imagePreview ? { image: renderImage } : {}),
         table: (node: ASTNode, children: ReactNode[], _parents: ASTNode[], styles: RuleStyles) => {
             const columns = node.children.find(section => section.type === 'thead')?.children[0]?.children.length || 1;
             // The parser regenerates keys on every streamed chunk; keep the scroll host for this block.

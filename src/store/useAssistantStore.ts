@@ -79,6 +79,9 @@ const isMessage = (value: unknown): boolean => isRecord(value)
     && (value.seq === undefined || isCounter(value.seq))
     && ['sending', 'sent', 'queued', 'processing', 'done', 'error'].includes(String(value.status))
     && validOptionalArray(value.attachments, isAttachment)
+    && validOptionalArray(value.replyImages, (image) => isRecord(image)
+        && typeof image.id === 'string' && /^[a-f0-9]{64}$/.test(image.id)
+        && isCounter(image.textOffset) && Number.isInteger(image.textOffset))
     && validOptionalArray(value.toolCalls, (tool) => isRecord(tool)
         && typeof tool.id === 'string' && typeof tool.name === 'string'
         && ['running', 'done', 'failed'].includes(String(tool.status)))
@@ -86,7 +89,9 @@ const isMessage = (value: unknown): boolean => isRecord(value)
         && typeof position.toolCallId === 'string' && isCounter(position.textOffset))
     && validOptionalArray(value.supplementBoundaries, (boundary) => isRecord(boundary)
         && typeof boundary.messageId === 'string' && isCounter(boundary.timestamp)
-        && isCounter(boundary.textOffset) && Number.isInteger(boundary.textOffset));
+        && isCounter(boundary.textOffset) && Number.isInteger(boundary.textOffset)
+        && (boundary.replyImageCount === undefined
+            || (isCounter(boundary.replyImageCount) && Number.isInteger(boundary.replyImageCount))));
 
 /** Validate cache containers/render-critical fields, not a second protocol schema. */
 function parseChatCache(value: unknown): Partial<AssistantState> {

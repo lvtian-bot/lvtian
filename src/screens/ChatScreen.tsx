@@ -14,6 +14,7 @@ import {
     Platform,
     AppState,
     Keyboard,
+    type ImageURISource,
     type LayoutChangeEvent,
     type ScrollViewProps,
     type NativeSyntheticEvent,
@@ -39,6 +40,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import { fsService } from '../services/FileSystemService';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
+import { ChatReplyImage } from '../components/ChatReplyImage';
 import { CHAT_BUBBLE_MEASURE_TIMEOUT_MS, ChatBubbleReveal } from '../components/ChatBubbleReveal';
 import { CHAT_SEND_SLIDE_MS, ChatMessageCell, ChatSendSlideContext, type ChatComposerShift } from '../components/ChatMessageCell';
 import { ImageViewerModal } from '../components/ImageViewerModal';
@@ -330,7 +332,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             return () => clearTimeout(timer);
         }
     }, [submittedId, submittedStatus, awaitingStart]);
-    const [previewImageUri, setPreviewImageUri] = useState<string | null>(null);
+    const [previewImage, setPreviewImage] = useState<ImageURISource | null>(null);
     const pendingAttachmentsRef = useRef<ChatAttachment[]>([]);
     const updatePendingAttachments = useCallback((attachments: ChatAttachment[]) => {
         pendingAttachmentsRef.current = attachments;
@@ -580,7 +582,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     };
 
     const targetIndex = notificationTarget
-        ? reversedMessages.findIndex(message => message.id === notificationTarget.messageId) : -1;
+        ? reversedMessages.findIndex(message => message.id === notificationTarget.messageId
+            && (message.content.trim() || message.replyImages?.length)) : -1;
     const openedTarget = useRef<typeof target>(undefined);
     const retryTargetScroll = useRef<((info: { index: number; averageItemLength: number }) => void) | undefined>(undefined);
     useEffect(() => {
@@ -1025,12 +1028,12 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 renderItem={({ item, index }) => {
                     const isUser = item.role === 'user';
                     const time = formatChatTime(item.timestamp, chatI18n.language);
-                    // 工具调用已移出聊天：正文仍按锚点切段，但只渲染文字，不生成工具卡片。
+                    // 工具调用只用于划分回复段落，聊天展示正文和图片。
                     const recoveryText = getBackgroundRecoveryText(item, t);
                     const assistantParts = isUser ? [] : recoveryText !== undefined
                         ? [{ type: 'text' as const, key: 'text-0', text: recoveryText }]
-                        : getAssistantDisplayParts(item).filter((part) => part.type === 'text');
-                    const lastTextPartKey = [...assistantParts].reverse().find((part) => part.type === 'text')?.key;
+                        : getAssistantDisplayParts(item).filter((part) => part.type !== 'tools');
+                    const lastPartKey = assistantParts.at(-1)?.key;
                     // Status changes must not move the clock from a footer into
                     // the body after acknowledgement. Only actionable states need a footer.
                     const inlineUserTime = isUser && Boolean(item.content);
@@ -1053,9 +1056,19 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const bubblePressable = hasVisibleRow ? (
                         <View style={isUser ? styles.userBubblePressable : styles.assistantMessageGroup}>
                             {!isUser && assistantParts.map((part) => {
-                                const partTime = part.type === 'text' && part.key === lastTextPartKey && item.completedAt
+                                const partTime = part.key === lastPartKey && item.completedAt
                                     ? formatChatTime(item.completedAt, chatI18n.language)
                                     : time;
+                                if (part.type === 'image') {
+                                    return (
+                                        <ChatBubbleSurface key={part.key} style={[styles.bubble, styles.assistantBubble, styles.replyImageBubble]}>
+                                            <ChatReplyImage reference={{ id: part.image.id }} onPreview={setPreviewImage} />
+                                            <View style={styles.msgFooter}>
+                                                <Text style={[styles.timeText, styles.assistantTime]}>{partTime}</Text>
+                                            </View>
+                                        </ChatBubbleSurface>
+                                    );
+                                }
                                 return isPlainChatText(part.text) ? (
                                     <ChatBubbleSurface actions={actions(part.key, part.text)}
                                         key={part.key}
@@ -1067,6 +1080,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                     </ChatBubbleSurface>
                                 ) : (
                                     <ChatMarkdownBubble selectable={false} actions={actions(part.key, part.text, true)} key={part.key} text={part.text} time={partTime} metrics={metrics}
+                                        localImages={{ enabled: item.status !== 'processing', onPreview: setPreviewImage }}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
                                 );
                             })}
@@ -1082,7 +1096,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         <BubbleImageButton
                                             key={idx}
                                             activeOpacity={0.85}
-                                            onPress={() => setPreviewImageUri(imageUri)}
+                                            onPress={() => setPreviewImage({ uri: imageUri })}
                                             accessibilityRole="button"
                                             accessibilityLabel={`${t('chat.previewImage', '预览图片')} ${att.name || ''}`}
                                         >
@@ -1371,7 +1385,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         {imageUri ? (
                                             <TouchableOpacity
                                                 activeOpacity={0.8}
-                                                onPress={() => setPreviewImageUri(imageUri)}
+                                                onPress={() => setPreviewImage({ uri: imageUri })}
                                                 accessibilityRole="button"
                                                 accessibilityLabel={`${t('chat.previewImage', '预览图片')} ${attachment.name}`}
                                             >
@@ -1479,9 +1493,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             </View>
             </Animated.View>
             <ImageViewerModal
-                visible={!!previewImageUri}
-                imageUri={previewImageUri}
-                onClose={() => setPreviewImageUri(null)}
+                visible={Boolean(previewImage)}
+                imageUri={previewImage?.uri ?? null}
+                imageHeaders={previewImage?.headers}
+                onClose={() => setPreviewImage(null)}
             />
         </View>
     );
@@ -1630,6 +1645,7 @@ const styles = StyleSheet.create({
         maxWidth: '100%',
         minWidth: 48,
     },
+    replyImageBubble: { width: '100%' },
     assistantContentContainer: {
         width: '100%',
     },

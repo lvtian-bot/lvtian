@@ -9,6 +9,7 @@ import * as acp from '@agentclientprotocol/sdk';
 import { createChatSkillClient, type ChatSkill } from './chatSkillCatalog.js';
 import { MemoryManager } from './memoryManager.js';
 import { SessionManager, WORKSPACE_CONTEXT_VERSION } from './sessionManager.js';
+import type { AcpReplyImage } from './chatReplyImages.js';
 import type { ApprovalDecision, ApprovalRequest, ChatAttachment, ToolCallState } from './protocol.js';
 import type { ContextConsolidator } from './contextConsolidator.js';
 import { createContextSummaryClient, type ContextSummaryModel } from './contextSummaryModel.js';
@@ -110,6 +111,7 @@ function chatPromptBlocks(workspace: string, fullPrompt: string, attachments?: C
 export interface EngineCallbacks {
     takeSupplement?: () => { id: string; content: string; attachments?: ChatAttachment[]; remaining: number } | undefined;
     onDelta: (delta: string) => void;
+    onImage?: (image: AcpReplyImage) => void;
     onWorkRecordReply?: (excerpt: string) => void;
     onToolCall: (toolCall: ToolCallState) => void;
     onApprovalRequest?: (request: ApprovalRequest) => void;
@@ -174,6 +176,7 @@ interface SessionRuntime {
     toolSeq: number;
     toolProgress: Map<string, Record<string, unknown>>;
     latestAssistantText?: { id?: string; excerpt: string };
+    imageDeliveryError?: unknown;
     nativeReplyReceipt?: string;
 }
 
@@ -1183,6 +1186,8 @@ export class AcpEngineManager {
                 return;
             }
 
+            if (runtime.imageDeliveryError) throw runtime.imageDeliveryError;
+
             // 成功交付后清理待用提要（首次轮换、失败重试、断档接管都算交付成功），并清除交接标记
             if (needsRelay && pendingBackground) {
                 this.sessionManager.clearPendingBackground(sessionId);
@@ -1655,7 +1660,23 @@ export class AcpEngineManager {
         };
         switch (update.sessionUpdate) {
             case 'agent_message_chunk': {
-                const { content, messageId } = update as { content?: { type?: string; text?: string }; messageId?: string };
+                const { content, messageId } = update as {
+                    content?: { type?: string; text?: string; data?: string; mimeType?: string }; messageId?: string;
+                };
+                if (content?.type === 'image' && typeof content.data === 'string' && typeof content.mimeType === 'string') {
+                    if (runtime.callbacks.onImage) {
+                        try {
+                            runtime.callbacks.onImage({ data: content.data, mimeType: content.mimeType });
+                            progress();
+                            if (sessionId === 'main' && typeof messageId === 'string') {
+                                runtime.nativeReplyReceipt = engineMessageReceipt(engineSessionId, messageId);
+                            }
+                        } catch (error: unknown) {
+                            runtime.imageDeliveryError = error;
+                        }
+                    }
+                    break;
+                }
                 const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
                 if (text) {
                     if (text.trim()) {

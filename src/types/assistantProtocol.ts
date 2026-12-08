@@ -59,6 +59,12 @@ export interface BackgroundRecoveryNotice {
     jobId?: string;
 }
 
+export interface AssistantReplyImage {
+    id: string;
+    /** UTF-16 offset in the assistant reply at the moment the image arrived. */
+    textOffset: number;
+}
+
 export interface AssistantMessage {
     id: string;
     seq: number;
@@ -78,7 +84,7 @@ export interface AssistantMessage {
     timestamp: number;
     completedAt?: number;
     /** Actual supplement consumption boundaries, independent of tool events. */
-    supplementBoundaries?: Array<{ messageId: string; timestamp: number; textOffset: number }>;
+    supplementBoundaries?: Array<{ messageId: string; timestamp: number; textOffset: number; replyImageCount?: number }>;
     status: 'sending' | 'sent' | 'queued' | 'processing' | 'done' | 'error';
     toolCalls?: ToolCallState[];
     /** 工具首次出现时在 content 中的 UTF-16 偏移；保留正文与工具的交错顺序。 */
@@ -88,6 +94,7 @@ export interface AssistantMessage {
     /** 引擎结束原因（如 max_tokens），客户端据此本地化展示截断提示 */
     stopReason?: string;
     attachments?: ChatAttachment[];
+    replyImages?: AssistantReplyImage[];
 }
 
 // 客户端发往服务端的报文
@@ -180,6 +187,7 @@ export type ServerMessage =
       }
     | {
           type: 'event_chunk';
+          replyImages?: AssistantReplyImage[];
           channel?: AssistantMessage['channel'];
           supplementBoundaries?: AssistantMessage['supplementBoundaries'];
           replyTo?: string;
