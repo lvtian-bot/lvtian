@@ -8,6 +8,7 @@ export interface ICloudProvider {
     listFiles(prefix?: string): Promise<CloudFileItem[]>;
     listDirectory?(prefix: string): Promise<{ files: CloudFileItem[]; truncated: boolean }>;
     deleteFile(key: string): Promise<void>;
+    changeOnlineFile?(key: string, etag: string | undefined, destination?: string): Promise<void>;
     headFile(key: string): Promise<{ etag: string; lastModified: string } | null>;
     signIn?(): Promise<void>;
     signOut?(): Promise<void>;
@@ -146,6 +147,12 @@ class CloudService {
     async deleteFile(key: string): Promise<void> {
         if (!this.provider) throw new Error('Cloud provider not configured');
         return this.provider.deleteFile(key);
+    }
+
+    async changeOnlineFile(key: string, etag: string | undefined, destination?: string): Promise<void> {
+        const provider = this.provider;
+        if (!provider?.changeOnlineFile) throw Object.assign(new Error('Online file changes are unsupported'), { code: 'FILE_ACTION_UNSUPPORTED' });
+        await provider.changeOnlineFile(key, etag, destination);
     }
 
     async headFile(key: string): Promise<{ etag: string; lastModified: string } | null> {

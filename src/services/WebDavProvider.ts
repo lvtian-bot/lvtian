@@ -347,8 +347,8 @@ export class WebDavProvider implements ICloudProvider {
         }
     }
 
-    // Recording metadata and deletes must never follow a redirect to another path.
-    private async recordingRequest<T>(method: string, key: string, headers: Record<string, string>,
+    // Conditional mutations and their metadata reads must stay on the original resource.
+    private async requestWithoutRedirect<T>(method: string, key: string, headers: Record<string, string>,
         read: (response: Response) => Promise<T>): Promise<T> {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 15000);
@@ -366,7 +366,7 @@ export class WebDavProvider implements ICloudProvider {
     }
 
     async createRecordingFolder(folder: string): Promise<void> {
-        await this.ensureCollection(folder, key => this.recordingRequest('MKCOL', key, {}, async result => result.status));
+        await this.ensureCollection(folder, key => this.requestWithoutRedirect('MKCOL', key, {}, async result => result.status));
     }
 
     async putRecording(key: string, file: File) {
@@ -382,14 +382,20 @@ export class WebDavProvider implements ICloudProvider {
     }
 
     async getRecordingResource(key: string): Promise<{ size: number; etag?: string; isFile: boolean } | null> {
-        return this.recordingRequest('PROPFIND', key, { Depth: '0' }, async response => {
+        return this.readResource(key);
+    }
+
+    private async readResource(key: string, allowRelativeHref = false): Promise<{ size: number; etag?: string; isFile: boolean } | null> {
+        return this.requestWithoutRedirect('PROPFIND', key, { Depth: '0' }, async response => {
             if (response.status === 404) return null;
             if (response.status !== 207) throw new Error(`WebDAV PROPFIND failed (${response.status})`);
             const xml = await response.text();
             const expected = hrefPath(this.getUrl(key));
             const resource = xml.split(/<(?:[\w.-]+:)?response\b[^>]*>/i).slice(1).find(block => {
                 const href = block.match(/<(?:[\w.-]+:)?href\b[^>]*>([^<]+)</i)?.[1];
-                return href && hrefPath(href).replace(/\/$/, '') === expected;
+                if (!href) return false;
+                if (hrefPath(href).replace(/\/$/, '') === expected) return true;
+                return allowRelativeHref && this.parsePropFindResponse(`<response>${block}`, key, true).length === 1;
             });
             if (resource && !/<(?:[\w.-]+:)?propstat\b/i.test(resource)
                 && /<(?:[\w.-]+:)?status\b[^>]*>HTTP\/\S+ 404\b/i.test(resource)) return null;
@@ -398,7 +404,7 @@ export class WebDavProvider implements ICloudProvider {
             const resourceType = properties.match(/<(?:[\w.-]+:)?resourcetype\b(?:\s*\/\s*>|[^>]*>([\s\S]*?)<\/(?:[\w.-]+:)?resourcetype\s*>)/i);
             const etag = properties.match(/<(?:[\w.-]+:)?getetag\b[^>]*>([^<]+)</i)?.[1];
             const size = properties.match(/<(?:[\w.-]+:)?getcontentlength\b[^>]*>(\d+)</i)?.[1];
-            if (!resourceType) throw new Error('WebDAV did not report the recording resource type');
+            if (!resourceType) throw new Error('WebDAV did not report the resource type');
             return {
                 isFile: !resourceType[1]?.trim(),
                 etag: propertyEtag(etag),
@@ -408,7 +414,7 @@ export class WebDavProvider implements ICloudProvider {
     }
 
     async deleteRecordingResource(key: string, etag: string): Promise<void> {
-        await this.recordingRequest('DELETE', key, { 'If-Match': etag }, async response => {
+        await this.requestWithoutRedirect('DELETE', key, { 'If-Match': etag }, async response => {
             if (![200, 204, 404, 412].includes(response.status)) {
                 throw new Error(`WebDAV DELETE failed (${response.status})`);
             }
@@ -420,6 +426,33 @@ export class WebDavProvider implements ICloudProvider {
         if (!response.ok && response.status !== 404) {
             throw new Error(`WebDav Delete Failed: ${response.status}`);
         }
+    }
+
+    async changeOnlineFile(key: string, listedEtag: string | undefined, destination?: string): Promise<void> {
+        const etag = propertyEtag(listedEtag);
+        if (!etag) throw Object.assign(new Error('Missing file version'), { code: 'FILE_VERSION_REQUIRED' });
+        const current = await this.readResource(key, true);
+        if (!current) throw Object.assign(new Error('File not found'), { code: 'ENOENT' });
+        if (!current.isFile) throw Object.assign(new Error('Not a regular file'), { code: 'NOT_REGULAR_FILE' });
+        if (current.etag !== etag) throw Object.assign(new Error('File changed'), { code: 'PRECONDITION_FAILED' });
+
+        const headers: Record<string, string> = { 'If-Match': etag };
+        if (destination) {
+            headers.Destination = this.getUrl(destination);
+            headers.Overwrite = 'F';
+        }
+        const status = await this.requestWithoutRedirect(destination ? 'MOVE' : 'DELETE', key, headers,
+            async response => response.status);
+        if (destination ? status === 201 || status === 204 : status === 200 || status === 204) return;
+        if (status === 412) {
+            const latest = destination ? await this.readResource(key, true).catch(() => null) : null;
+            const code = latest?.isFile && latest.etag === etag ? 'FILE_EXISTS' : 'PRECONDITION_FAILED';
+            throw Object.assign(new Error('File change precondition failed'), { code });
+        }
+        if (status === 404) throw Object.assign(new Error('File not found'), { code: 'ENOENT' });
+        if (status === 401 || status === 403) throw Object.assign(new Error('Permission denied'), { code: 'EACCES' });
+        if (status === 405 || status === 501) throw Object.assign(new Error('File change unsupported'), { code: 'FILE_ACTION_UNSUPPORTED' });
+        throw new Error(`WebDAV file change failed (${status})`);
     }
 
     async headFile(key: string): Promise<{ etag: string; lastModified: string } | null> {

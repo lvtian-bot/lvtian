@@ -282,6 +282,7 @@ lvtian/
 *   **闪念时间格式**：`FlashNoteService` 追加写入 `flash_notes.md`，格式严守 `## YYYY-MM-DD HH:mm:ss`。
 *   **文件沙盒权限**：Android 端利用 Scoped Storage。文件操作经 `FileSystemService` 封装，通用文件读写使用 `expo-file-system`，严禁硬编码路径和直接使用第三方 RNFS。Android 公共录音的 MediaStore 写入、查询、改名和删除可以在 `FileSystemService` 的录音存储实现内使用 `react-native-fs2` 的 MediaStore API。
 *   **文件系统 API**：项目已统一使用 `expo-file-system` 的 `File`、`Directory` 与 `Paths` API；改动文件系统相关代码前先读 `docs/Expo_FileSystem迁移备忘录.md`。
+*   Android 公共下载目录的文件写入，可以在 `FileSystemService` 内使用 `react-native-fs2` 的 MediaStore API。
 
 ### 3.4 国际化强制约束
 

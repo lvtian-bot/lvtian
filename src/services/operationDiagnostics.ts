@@ -22,6 +22,8 @@ const httpReadOperations = {
     server_file_content: 'server_file',
     server_file_save: 'server_file',
     server_file_copy: 'server_file',
+    server_file_rename: 'server_file',
+    server_file_delete: 'server_file',
     task_catalog: 'automatic_task',
     task_history: 'automatic_task',
     task_result: 'automatic_task',

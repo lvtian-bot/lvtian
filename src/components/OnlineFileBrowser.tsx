@@ -4,12 +4,13 @@ import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import * as Sharing from 'expo-sharing';
 import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
 import { RootStackParamList } from '../types/navigation';
 import { useSettingsFont } from './settings';
-import { downloadOnlineFile, listOnlineDirectory, previewMode, type OnlineFileItem, type OnlineSource } from '../services/onlineFiles';
+import { deleteOnlineFile, downloadOnlineFile, listOnlineDirectory, previewMode, renameOnlineFile, type OnlineFileItem, type OnlineSource } from '../services/onlineFiles';
+import { ActionSheetModal } from './ActionSheetModal';
+import { RenameDialog } from './RenameDialog';
 
 interface Props {
     source: OnlineSource;
@@ -27,12 +28,15 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     const requestedPath = useRef(initialPath);
     const requestId = useRef(0);
     const focused = useRef(false);
-    const downloadInProgress = useRef(false);
+    const actionInProgress = useRef(false);
+    const focusGeneration = useRef(0);
     const [openingChild, setOpeningChild] = useState<string>();
     const [loading, setLoading] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
-    const [downloadingItem, setDownloadingItem] = useState<string | null>(null);
+    const [busyItem, setBusyItem] = useState<string | null>(null);
+    const [menuItem, setMenuItem] = useState<OnlineFileItem>();
+    const [renameItem, setRenameItem] = useState<OnlineFileItem>();
 
     const loadDirectory = useCallback(async (path?: string, refresh = false) => {
         if (!isConfigured) return;
@@ -63,9 +67,12 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
 
     useFocusEffect(useCallback(() => {
         focused.current = true;
+        setMenuItem(undefined);
+        setRenameItem(undefined);
         void loadDirectory(current.current?.currentPath ?? initialPath);
         return () => {
             focused.current = false;
+            focusGeneration.current++;
             requestId.current++;
         };
     }, [initialPath, loadDirectory]));
@@ -109,57 +116,81 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                 title: item.name,
             });
         } else {
-            // 非文本类型或超过 5MB 的超大文本文件提示下载并打开
-            const promptMessage = mode === 'oversized'
-                ? t('browser.oversizedPreviewPrompt', {
-                    defaultValue: '该文件体积超过 5MB 无法直接文本预览，是否下载并调起系统应用打开？',
-                })
-                : t('browser.unsupportedPreviewPrompt', {
-                    defaultValue: '该文件类型无法直接文本预览，是否下载并调起系统应用打开？',
-                });
-
+            const generation = focusGeneration.current;
+            const promptMessage = t(mode === 'oversized' ? 'browser.oversizedPreviewPrompt' : 'browser.unsupportedPreviewPrompt');
             Alert.alert(
                 item.name,
                 promptMessage,
                 [
                     { text: t('common.cancel', { defaultValue: '取消' }), style: 'cancel' },
-                    { text: t('common.download', { defaultValue: '下载并打开' }), onPress: () => handleDownloadAndOpen(item) },
+                    { text: t('common.download'), onPress: () => {
+                        if (generation === focusGeneration.current) runFileAction(item, 'download');
+                    } },
                 ]
             );
         }
     };
 
-    /**
-     * 下载文件并调起系统分享
-     */
-    const handleDownloadAndOpen = async (item: OnlineFileItem) => {
-        if (downloadInProgress.current) return;
-        downloadInProgress.current = true;
-        setDownloadingItem(item.path);
+    const runFileAction = async (item: OnlineFileItem, action: 'download' | 'delete' | 'rename', newName = '') => {
+        if (!focused.current || actionInProgress.current) return;
+        const generation = focusGeneration.current;
+        const folder = current.current?.currentPath;
+        const refreshFolder = () => {
+            if (focused.current && current.current?.currentPath === folder
+                && (requestedPath.current === undefined || requestedPath.current === folder)) {
+                loadDirectory(requestedPath.current, true);
+            }
+        };
+        actionInProgress.current = true;
+        setBusyItem(item.path);
         try {
-            const tempLocalUri = await downloadOnlineFile(source, item);
-            if (!focused.current) return;
-            const isAvailable = await Sharing.isAvailableAsync();
-            if (!focused.current) return;
-            if (isAvailable) {
-                await Sharing.shareAsync(tempLocalUri);
+            if (action === 'download') {
+                const result = await downloadOnlineFile(source, item);
+                if (result.status === 'saved' && generation === focusGeneration.current) {
+                    Alert.alert(t('common.tip'), t(result.location === 'downloads' ? 'browser.savedToDownloads' : 'browser.savedToSelectedFolder'));
+                }
             } else {
-                Alert.alert(t('common.tip', { defaultValue: '提示' }), t('browser.shareUnavailable', { defaultValue: '当前设备不支持分享打开该文件' }));
+                if (action === 'delete') await deleteOnlineFile(source, item);
+                else await renameOnlineFile(source, item, newName);
+                refreshFolder();
             }
-        } catch (err: unknown) {
-            const serverErr = err as { code?: string; message?: string };
-            const code = serverErr.code;
-            if (!focused.current) return;
-            let message = t('browser.error.DOWNLOAD_FAILED');
-            if (code) {
-                message = t(`browser.error.${code}`, { defaultValue: message });
-            }
-            Alert.alert(t('common.error', { defaultValue: '错误' }), message);
+        } catch (error: unknown) {
+            const code = (error as { code?: string } | null)?.code;
+            if (action !== 'download' && (code === 'PRECONDITION_FAILED' || code === 'ENOENT')) refreshFolder();
+            if (generation !== focusGeneration.current) return;
+            const fallback = t(action === 'download' ? 'browser.error.DOWNLOAD_FAILED'
+                : action === 'delete' ? 'browser.deleteFailed' : 'browser.renameFailed');
+            const message = code === 'PRECONDITION_FAILED' ? t('browser.fileChanged')
+                : code ? t(`browser.error.${code}`, { defaultValue: fallback }) : fallback;
+            Alert.alert(t('common.error'), message);
         } finally {
-            downloadInProgress.current = false;
-            setDownloadingItem(null);
+            actionInProgress.current = false;
+            setBusyItem(null);
         }
     };
+
+    const confirmDelete = (item: OnlineFileItem) => {
+        const generation = focusGeneration.current;
+        Alert.alert(t('common.delete'), t('browser.confirmDeleteOriginal', { fileName: item.name }), [
+            { text: t('common.cancel'), style: 'cancel' },
+            { text: t('common.delete'), style: 'destructive', onPress: () => {
+                if (generation === focusGeneration.current) runFileAction(item, 'delete');
+            } },
+        ]);
+    };
+
+    const menuGeneration = focusGeneration.current;
+    const fileMenuActions = (item: OnlineFileItem) => [
+        { label: t('common.download'), icon: 'file-download', onPress: () => {
+            if (menuGeneration === focusGeneration.current) runFileAction(item, 'download');
+        } },
+        { label: t('common.rename'), icon: 'edit', onPress: () => {
+            if (menuGeneration === focusGeneration.current) setRenameItem(item);
+        } },
+        { label: t('common.delete'), icon: 'delete-outline', destructive: true, onPress: () => {
+            if (menuGeneration === focusGeneration.current) confirmDelete(item);
+        } },
+    ];
 
     /**
      * 格式化文件修改时间
@@ -179,21 +210,19 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
         const isDir = item.isDirectory;
         const iconName = isDir ? 'folder' : 'description';
         const iconColor = isDir ? theme.colors.primary : theme.colors.textSecondary;
-        const isDownloading = downloadingItem === item.path;
+        const isBusy = busyItem === item.path;
 
         return (
             <TouchableOpacity
                 style={styles.itemContainer}
                 onPress={() => handleItemPress(item)}
-                onLongPress={() => {
-                    if (!isDir) {
-                        handleDownloadAndOpen(item);
-                    }
+                onLongPress={isDir ? undefined : () => {
+                    if (!actionInProgress.current) setMenuItem(item);
                 }}
                 activeOpacity={0.65}
             >
                 <View style={styles.iconContainer}>
-                    {isDownloading ? (
+                    {isBusy ? (
                         <ActivityIndicator size="small" color={theme.colors.primary} />
                     ) : (
                         <Icon name={iconName} size={28} color={iconColor} />
@@ -303,6 +332,10 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                     }
                 />
             )}
+            {menuItem && <ActionSheetModal visible title={menuItem.name} actions={fileMenuActions(menuItem)}
+                onCancel={() => setMenuItem(undefined)} />}
+            {renameItem && <RenameDialog visible currentName={renameItem.name}
+                onConfirm={name => { runFileAction(renameItem, 'rename', name); }} onCancel={() => setRenameItem(undefined)} />}
         </View>
     );
 }

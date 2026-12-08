@@ -45,8 +45,8 @@ export class FileManager {
     private allowedRoot: string;
     /** 家目录的物理真实路径：与 allowedRoot 同一命名空间，`~` 展开与系统信息广播保持一致 */
     private homeDirReal: string;
-    /** 按目标路径串行化保存操作：乐观锁检查与临时文件替换必须独占执行，防止并发保存互相覆盖 */
-    private saveQueues = new Map<string, Promise<unknown>>();
+    /** 同一路径的保存、重命名和删除共用队列。 */
+    private fileQueues = new Map<string, Promise<void>>();
 
     constructor(workspaceDir?: string, allowedRoot?: string) {
         // 根目录自身可能包含符号链接段（如 /home -> /var/home）：
@@ -367,28 +367,101 @@ export class FileManager {
 
         const resolvedPath = await this.resolveAndValidatePath(targetPath, false);
 
-        // 同一目标文件的保存请求串行执行：乐观锁检查（mtime 比对）与临时文件替换必须在同一独占段内完成，
-        // 防止并发保存双双通过检查后，后一次 rename 静默覆盖前一次的修改。
-        // 锁键基于最近已存在祖先的物理真实路径规范化，使根内符号链接别名（如 /allowed/link/a.md
-        // 与 /allowed/real/a.md 指向同一文件）进入同一队列串行
-        const lockKey = this.canonicalizePath(resolvedPath);
-        const previous = this.saveQueues.get(lockKey) ?? Promise.resolve();
-        let releaseSaveLock!: () => void;
-        const gate = new Promise<void>((resolve) => { releaseSaveLock = resolve; });
-        const tail = previous.then(() => gate);
-        this.saveQueues.set(lockKey, tail);
-        // 链尾自清理，避免长期运行后 Map 无限增长
-        tail.catch(() => {}).then(() => {
-            if (this.saveQueues.get(lockKey) === tail) {
-                this.saveQueues.delete(lockKey);
-            }
-        });
+        return this.withFileLocks([this.canonicalizePath(resolvedPath)],
+            () => this.performSave(resolvedPath, content, expectedMtime));
+    }
 
+    private async withFileLocks<T>(paths: string[], operation: () => Promise<T>): Promise<T> {
+        const keys = [...new Set(paths.map(file => process.platform === 'win32' ? file.toLowerCase() : file))];
+        const previous = Promise.all(keys.map(key => this.fileQueues.get(key)));
+        let release!: () => void;
+        const gate = new Promise<void>(resolve => { release = resolve; });
+        const tail = previous.then(() => gate);
+        // 在等待前一次操作之前，一次登记本次操作占用的所有路径。
+        for (const key of keys) this.fileQueues.set(key, tail);
         await previous;
         try {
-            return await this.performSave(resolvedPath, content, expectedMtime);
+            return await operation();
         } finally {
-            releaseSaveLock();
+            release();
+            for (const key of keys) {
+                if (this.fileQueues.get(key) === tail) this.fileQueues.delete(key);
+            }
+        }
+    }
+
+    public async deleteFile(targetPath: string, expectedMtime: number): Promise<void> {
+        await this.changeFile(targetPath, expectedMtime);
+    }
+
+    public async renameFile(targetPath: string, newName: string, expectedMtime: number): Promise<void> {
+        if (!newName.trim() || newName === '.' || newName === '..' || /[<>:"/\\|?*\u0000-\u001f]/.test(newName)
+            || (process.platform === 'win32' && (/[ .]$/.test(newName)
+                || /^(?:con|prn|aux|nul|(?:com|lpt)[1-9¹²³])(?:\.|$)/i.test(newName)))) {
+            throw new FileManagerError('文件名无效', 'INVALID_FILE_NAME');
+        }
+        await this.changeFile(targetPath, expectedMtime, newName);
+    }
+
+    private async changeFile(targetPath: string, expectedMtime: number, newName?: string): Promise<void> {
+        if (!path.isAbsolute(targetPath) || targetPath.includes('\0') || !Number.isFinite(expectedMtime)) {
+            throw new FileManagerError('文件路径或版本无效', 'PARAM_INVALID');
+        }
+        const normalized = path.resolve(targetPath);
+        const parentPath = path.dirname(normalized);
+        try {
+            // 只解析父目录的符号链接。最终目录项用 lstat 校验，不能操作链接指向的文件。
+            const parent = await fs.promises.realpath(await this.resolveAndValidatePath(parentPath));
+            if (!this.isPathWithinAllowedRoot(parent)) {
+                throw new FileManagerError('父目录超出允许范围', 'OUT_OF_BOUNDS', 403);
+            }
+            const source = path.join(parent, path.basename(normalized));
+            const destination = newName === undefined ? undefined : path.join(parent, newName);
+            await this.withFileLocks(destination ? [source, destination] : [source], async () => {
+                if (await fs.promises.realpath(parent) !== parent) {
+                    throw new FileManagerError('父目录已变化', 'PRECONDITION_FAILED', 409);
+                }
+                const original = await fs.promises.lstat(source);
+                if (!original.isFile()) {
+                    throw new FileManagerError('只能操作普通文件', 'NOT_REGULAR_FILE');
+                }
+                if (original.mtimeMs !== expectedMtime) {
+                    throw new FileManagerError('文件已变化', 'PRECONDITION_FAILED', 409);
+                }
+                if (!destination) await fs.promises.unlink(source);
+                else if (destination !== source) await this.renameWithoutOverwrite(source, destination, original);
+            });
+        } catch (error: unknown) {
+            if (error instanceof FileManagerError) throw error;
+            const { code } = error as NodeJS.ErrnoException;
+            if (code === 'EEXIST') throw new FileManagerError('此目录已存在同名文件', 'FILE_EXISTS', 409);
+            if (code === 'ENOENT') throw new FileManagerError('文件不存在', 'ENOENT', 404);
+            if (code === 'EACCES' || code === 'EPERM') throw new FileManagerError('无权限操作该文件', 'EACCES', 403);
+            throw new FileManagerError('文件操作失败', 'FS_ERROR', 500);
+        }
+    }
+
+    private async renameWithoutOverwrite(source: string, destination: string, original: fs.Stats): Promise<void> {
+        // Node 的 rename 会覆盖已有目标。排他创建硬链接，再移除旧名称。
+        await fs.promises.link(source, destination);
+        const sameFile = (stat: fs.Stats) => stat.dev === original.dev && stat.ino === original.ino;
+        try {
+            const current = await fs.promises.lstat(source);
+            if (!sameFile(current) || current.mtimeMs !== original.mtimeMs || current.size !== original.size
+                || !sameFile(await fs.promises.lstat(destination))) {
+                throw new FileManagerError('文件在重命名期间已变化', 'PRECONDITION_FAILED', 409);
+            }
+            await fs.promises.unlink(source);
+        } catch (error: unknown) {
+            // 只撤销本次创建、且旧名称仍可访问的链接，保留可能仅存于新名称的内容。
+            const [oldEntry, newEntry] = await Promise.all([
+                fs.promises.lstat(source).catch(() => undefined),
+                fs.promises.lstat(destination).catch(() => undefined),
+            ]);
+            if (oldEntry && newEntry && sameFile(oldEntry) && sameFile(newEntry)) {
+                await fs.promises.unlink(destination).catch(() => undefined);
+            }
+            throw error;
         }
     }
 
