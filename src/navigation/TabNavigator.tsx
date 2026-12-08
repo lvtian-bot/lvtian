@@ -137,7 +137,7 @@ const TodoIcon = ({ color, focused }: TabIconProps) => (
 );
 
 const MomentsIcon = ({ color, focused }: TabIconProps) => (
-    <MaterialCommunityIcons name={focused ? 'newspaper-variant' : 'newspaper-variant-outline'} color={color} size={24} />
+    <Ionicons name={focused ? 'reader' : 'reader-outline'} color={color} size={24} />
 );
 
 const MeIcon = ({ color, focused }: TabIconProps) => (

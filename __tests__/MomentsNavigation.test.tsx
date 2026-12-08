@@ -237,7 +237,7 @@ describe('从绿天底栏进入动态', () => {
             ['Chat', Ionicons, 'chatbubble'],
             ['Todo', MaterialCommunityIcons, 'check-circle'],
             ['Flash', Ionicons, 'flash'],
-            ['Moments', MaterialCommunityIcons, 'newspaper-variant'],
+            ['Moments', Ionicons, 'reader'],
             ['Me', Ionicons, 'person'],
         ] as const;
         await mount();

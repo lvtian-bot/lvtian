@@ -17,6 +17,7 @@ import { useAssistantStore } from '../src/store/useAssistantStore';
 import { AssistantClient } from '../src/services/AssistantClient';
 import i18n from '../src/i18n';
 import * as chatNotifications from '../src/services/chatNotifications';
+import { theme } from '../src/utils/theme';
 
 const mockSetOptions = jest.fn();
 const mockNavigate = jest.fn();
@@ -77,11 +78,12 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
-    it('聊天输入框使用较浅的居中柔影，不增加边框', async () => {
+    it('聊天输入框上移时保留原有输入区总高，使用较浅的居中柔影且不加边框', async () => {
         await ReactTestRenderer.act(async () => {
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const capsule = currentRenderer!.root.findByProps({ testID: 'chat-input-capsule' });
+        expect(StyleSheet.flatten(capsule.parent?.props.style)).toMatchObject({ paddingTop: 4, paddingBottom: 12 });
         const style = StyleSheet.flatten(capsule.props.style);
         expect(style).toMatchObject({
             borderRadius: 22,
@@ -563,7 +565,9 @@ describe('ChatScreen 输入区与操作菜单', () => {
             const list = root.findByType(FlatList);
             const scroll = list.findAllByType(KeyboardController.KeyboardChatScrollView)[0];
             const expected = platform === 'android' ? -Math.max(0, height - 60) : -height * 0.8;
-            expect(StyleSheet.flatten(composer.props.style).transform[0].translateY).toBeCloseTo(expected);
+            const style = StyleSheet.flatten(composer.props.style);
+            expect(style.transform[0].translateY).toBeCloseTo(expected);
+            expect(style.backgroundColor).toBe(expected < 0 ? theme.colors.background : 'transparent');
             expect(scroll.props.offset).toBe(60);
             if (listKeyboardLift) expect(-listKeyboardLift(height, 300, scroll.props.offset)).toBeCloseTo(expected);
         }
