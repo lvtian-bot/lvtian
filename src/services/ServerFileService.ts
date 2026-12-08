@@ -63,7 +63,8 @@ export class ServerFileService {
      */
     private async request<T>(
         path: string,
-        operation: 'server_file_info' | 'server_file_list' | 'server_file_content' | 'server_file_save' | 'server_file_copy',
+        operation: 'server_file_info' | 'server_file_list' | 'server_file_content' | 'server_file_save' | 'server_file_copy'
+            | 'server_file_rename' | 'server_file_delete',
         options: {
             body?: object;
             endpoint?: FileEndpoint;
@@ -160,8 +161,16 @@ export class ServerFileService {
         await this.request('/api/files/copy', 'server_file_copy', { body: { path, content } });
     }
 
+    public async renameFile(path: string, newName: string, expectedMtime: number): Promise<void> {
+        await this.request('/api/files/rename', 'server_file_rename', { body: { path, newName, expectedMtime } });
+    }
+
+    public async deleteFile(path: string, expectedMtime: number): Promise<void> {
+        await this.request('/api/files/delete', 'server_file_delete', { body: { path, expectedMtime } });
+    }
+
     /**
-     * 下载文件到本地沙盒临时目录（用于调起系统原生分享或查看）。
+     * 下载文件到本地沙盒临时目录。
      * 超时按「30 秒无进展」判定而非固定总时长：慢速链路上的大文件只要仍在传输就不中断。
      */
     public async downloadFile(remotePath: string, localDestUri: string): Promise<string> {

@@ -15,6 +15,10 @@ export type SaveUserFileResult =
     | { status: 'saved'; uri: string; fileName: string }
     | { status: 'cancelled' };
 
+export type SaveDownloadResult =
+    | { status: 'saved'; location: 'downloads' | 'selected' }
+    | { status: 'cancelled' };
+
 function isPickerCancelledError(error: unknown): boolean {
     if (!error || typeof error !== 'object') {
         return typeof error === 'string' && /cancel/i.test(error);
@@ -539,6 +543,23 @@ class FileSystemService {
     }
 
     async exportRecording(recording: LocalRecording): Promise<SaveUserFileResult> {
+        return this.exportBinaryFile(recording.uri, recording.title + recordingExtension, 'audio/mp4');
+    }
+
+    async saveDownload(cacheUri: string, fileName: string): Promise<SaveDownloadResult> {
+        const source = new File(cacheUri);
+        const mimeType = source.type || 'application/octet-stream';
+        if (Platform.OS === 'android' && Number(Platform.Version) >= 29) {
+            const { MediaStore } = require('react-native-fs2') as typeof import('react-native-fs2');
+            await MediaStore.copyToMediaStore({ name: fileName, mimeType, parentFolder: '' }, MediaStore.MEDIA_DOWNLOAD, source.uri);
+            return { status: 'saved', location: 'downloads' };
+        }
+
+        const exported = await this.exportBinaryFile(source.uri, fileName, mimeType);
+        return exported.status === 'saved' ? { status: 'saved', location: 'selected' } : exported;
+    }
+
+    private async exportBinaryFile(uri: string, fileName: string, mimeType: string): Promise<SaveUserFileResult> {
         let directory: Directory;
         try {
             directory = await Directory.pickDirectoryAsync();
@@ -548,11 +569,10 @@ class FileSystemService {
         }
         if (!directory?.uri) return { status: 'cancelled' };
 
-        const fileName = recording.title + recordingExtension;
-        const destination = directory.createFile(fileName, 'audio/mp4');
+        const destination = directory.createFile(fileName, mimeType);
         try {
             // Overwriting with File.copy deletes the document before opening its URI.
-            const source = new File(recording.uri).open(FileMode.ReadOnly);
+            const source = new File(uri).open(FileMode.ReadOnly);
             try {
                 const output = destination.open(FileMode.WriteOnly);
                 try {
@@ -572,7 +592,7 @@ class FileSystemService {
             try {
                 if (destination.exists) destination.delete();
             } catch (cleanupError) {
-                console.warn('[recording export cleanup]', cleanupError);
+                console.warn('[file export cleanup]', cleanupError);
             }
             throw error;
         }
@@ -647,6 +667,11 @@ class FileSystemService {
     /** 获取沙盒缓存文件路径及其缓存时效所需的文件信息。 */
     getCacheFileUri(filename: string): string {
         return new File(Paths.cache, filename).uri;
+    }
+
+    deleteCacheFile(uri: string): void {
+        const file = new File(uri);
+        if (file.exists) file.delete();
     }
 
     getCacheFileInfo(uri: string): { exists: boolean; modificationTime: number | null } {

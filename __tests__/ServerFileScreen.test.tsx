@@ -1,14 +1,15 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, BackHandler, FlatList, Text, TouchableOpacity } from 'react-native';
+import { ActivityIndicator, Alert, BackHandler, FlatList, Text, TouchableOpacity } from 'react-native';
 import { NavigationContext } from '@react-navigation/native';
 import { ServerFileScreen } from '../src/screens/ServerFileScreen';
 import { serverFileService } from '../src/services/ServerFileService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import type { ServerDirectoryListing, ServerFileItem } from '../src/types/assistantProtocol';
+import { ActionSheetModal } from '../src/components/ActionSheetModal';
 
 jest.mock('../src/services/ServerFileService', () => ({
-    serverFileService: { getSystemInfo: jest.fn(), listDirectory: jest.fn(), downloadFile: jest.fn() },
+    serverFileService: { getSystemInfo: jest.fn(), listDirectory: jest.fn(), downloadFile: jest.fn(), deleteFile: jest.fn() },
 }));
 jest.mock('../src/components/settings', () => ({
     useSettingsFont: () => ({ chatBody: 16, chatHeading2: 20 }),
@@ -101,6 +102,32 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await focus(true); // Duplicate initial focus events do not issue another request.
         expect(getInfo).not.toHaveBeenCalled();
         expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it('长按只显示文件操作，取消确认不删除，确认后刷新目录', async () => {
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        const remove = jest.mocked(serverFileService.deleteFile).mockResolvedValue(undefined);
+        try {
+            await mount();
+            const row = renderer!.root.findAllByType(TouchableOpacity).find(node => node.props.onLongPress)!;
+            await act(async () => row.props.onLongPress());
+            const menu = renderer!.root.findByType(ActionSheetModal);
+            const actions = menu.props.actions as { label: string; onPress: () => void }[];
+            expect(actions.map(action => action.label)).toEqual(['common.download', 'common.rename', 'common.delete']);
+            await act(async () => {
+                menu.props.onCancel();
+                actions[2].onPress();
+            });
+            expect(remove).not.toHaveBeenCalled();
+            expect(alert.mock.lastCall?.[1]).toBe('browser.confirmDeleteOriginal');
+            const buttons = alert.mock.lastCall?.[2];
+            expect(buttons?.[0].style).toBe('cancel');
+            await act(async () => buttons?.[1].onPress?.());
+            expect(remove).toHaveBeenCalledWith('/home/a/file', 0);
+            expect(list).toHaveBeenCalledTimes(2);
+        } finally {
+            alert.mockRestore();
+        }
     });
 
     it.each(['token', 'URL'] as const)('%s switch during first HOME request starts the new HOME and ignores stale resolve/finally', async kind => {

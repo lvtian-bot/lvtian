@@ -29,11 +29,14 @@ describe('WebDAV 下载', () => {
   it('手动下载可直接使用本地文件，即使之后查询远端属性会失败', async () => {
     const head = jest.spyOn(provider, 'headFile').mockRejectedValue(new Error('offline'));
     jest.spyOn(fsService, 'getCacheFileUri').mockReturnValue('file:///cache/example.pdf');
+    const save = jest.spyOn(fsService, 'saveDownload').mockResolvedValue({ status: 'saved', location: 'downloads' });
+    jest.spyOn(fsService, 'deleteCacheFile').mockImplementation(() => {});
     jest.mocked(downloadToFile).mockResolvedValueOnce('file:///cache/example.pdf');
     cloudService.setProvider(provider);
     try {
       await expect(downloadOnlineFile('webdav', { name: 'example.pdf', path: 'example.pdf', size: 12, mtime: 0, isDirectory: false }))
-        .resolves.toBe('file:///cache/example.pdf');
+        .resolves.toEqual({ status: 'saved', location: 'downloads' });
+      expect(save).toHaveBeenCalledWith('file:///cache/example.pdf', 'example.pdf');
       expect(head).not.toHaveBeenCalled();
     } finally {
       cloudService.setProvider(null);

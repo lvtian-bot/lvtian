@@ -733,6 +733,25 @@ export class LvtianServer {
             return;
         }
 
+        if ((pathname === '/api/files/rename' || pathname === '/api/files/delete') && req.method === 'POST') {
+            try {
+                const body = await this.readJsonBody<{ path?: unknown; expectedMtime?: unknown; newName?: unknown }>(req, 16_384);
+                if (typeof body?.path !== 'string' || typeof body.expectedMtime !== 'number') {
+                    throw new FileManagerError('缺少文件路径或版本', 'PARAM_INVALID');
+                }
+                if (pathname === '/api/files/rename') {
+                    if (typeof body.newName !== 'string') throw new FileManagerError('缺少新文件名', 'PARAM_INVALID');
+                    await this.fileManager.renameFile(body.path, body.newName, body.expectedMtime);
+                } else {
+                    await this.fileManager.deleteFile(body.path, body.expectedMtime);
+                }
+                await sendJson(req, res, 200, { success: true });
+            } catch (error: unknown) {
+                await this.sendFileManagerError(req, res, error);
+            }
+            return;
+        }
+
         // 下载文件流
         if (pathname === '/api/files/download' && req.method === 'GET') {
             const targetPath = urlObj.searchParams.get('path');

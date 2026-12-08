@@ -21,6 +21,7 @@ export interface OnlineFileItem {
     isDirectory: boolean;
     size: number;
     mtime: number;
+    etag?: string;
 }
 
 interface OnlineDirectory {
@@ -65,13 +66,41 @@ export function previewMode(item: OnlineFileItem): 'text' | 'oversized' | 'unsup
     return item.size <= 5 * 1024 * 1024 ? 'text' : 'oversized';
 }
 
-export async function downloadOnlineFile(source: OnlineSource, item: OnlineFileItem): Promise<string> {
+let downloadSequence = 0;
+
+export async function downloadOnlineFile(source: OnlineSource, item: OnlineFileItem) {
     const dot = item.name.lastIndexOf('.');
     const extension = dot < 0 ? '' : item.name.slice(dot).replace(/[^a-zA-Z0-9._-]/g, '');
-    const localUri = fsService.getCacheFileUri(`${source}_${Date.now()}_${stableHash(item.path)}${extension}`);
-    if (source === 'server') await serverFileService.downloadFile(item.path, localUri);
-    else await configuredCloud().downloadFileBytes(item.path, localUri);
-    return localUri;
+    const localUri = fsService.getCacheFileUri(`${source}_${Date.now()}_${++downloadSequence}_${stableHash(item.path)}${extension}`);
+    try {
+        if (source === 'server') await serverFileService.downloadFile(item.path, localUri);
+        else await configuredCloud().downloadFileBytes(item.path, localUri);
+        return await fsService.saveDownload(localUri, item.name);
+    } finally {
+        try {
+            fsService.deleteCacheFile(localUri);
+        } catch (error: unknown) {
+            console.warn('[file download cleanup]', error);
+        }
+    }
+}
+
+export async function renameOnlineFile(source: OnlineSource, item: OnlineFileItem, name: string): Promise<void> {
+    if (item.isDirectory) throw Object.assign(new Error('Not a regular file'), { code: 'NOT_REGULAR_FILE' });
+    if (name === item.name) return;
+    if (!name.trim() || name === '.' || name === '..' || /[<>:"/\\|?*]/.test(name)
+        || Array.from(name).some(character => character < ' ')) {
+        throw Object.assign(new Error('Invalid filename'), { code: 'INVALID_FILE_NAME' });
+    }
+    if (source === 'server') return serverFileService.renameFile(item.path, name, item.mtime);
+    const parent = item.path.slice(0, item.path.lastIndexOf('/') + 1);
+    return configuredCloud().changeOnlineFile(item.path, item.etag, parent + name);
+}
+
+export async function deleteOnlineFile(source: OnlineSource, item: OnlineFileItem): Promise<void> {
+    if (item.isDirectory) throw Object.assign(new Error('Not a regular file'), { code: 'NOT_REGULAR_FILE' });
+    if (source === 'server') return serverFileService.deleteFile(item.path, item.mtime);
+    return configuredCloud().changeOnlineFile(item.path, item.etag);
 }
 
 function cloudDirectoryItems(files: CloudFileItem[], prefix: string): OnlineFileItem[] {
@@ -86,6 +115,7 @@ function cloudDirectoryItems(files: CloudFileItem[], prefix: string): OnlineFile
         items.set(name, {
             name, isDirectory, path: prefix + name + (isDirectory ? '/' : ''),
             size: isDirectory ? 0 : file.size, mtime: Date.parse(file.lastModified),
+            ...(file.etag && !isDirectory ? { etag: file.etag } : {}),
         });
     }
     return [...items.values()].sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory)

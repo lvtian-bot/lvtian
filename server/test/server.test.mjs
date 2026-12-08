@@ -623,6 +623,22 @@ test('LvtianServer handles /api/files HTTP endpoints with token authentication',
         const dlText = await dlRes.text();
         assert.equal(dlText, '匹配时间戳的最终内容');
         assert.ok(dlRes.headers.get('content-disposition')?.includes('report.md'));
+
+        const change = (action, body, authorized = true) => fetch(`${baseUrl}/api/files/${action}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', ...(authorized ? { Authorization: `Bearer ${token}` } : {}) },
+            body: JSON.stringify(body),
+        });
+        const expectedMtime = fs.statSync(testFile).mtimeMs;
+        assert.equal((await change('delete', { path: testFile, expectedMtime }, false)).status, 401);
+        assert.equal((await change('rename', { path: testFile, newName: 'renamed.md', expectedMtime })).status, 200);
+        const renamed = path.join(tmpDir, 'renamed.md');
+        assert.equal(fs.existsSync(testFile), false);
+        assert.equal(fs.readFileSync(renamed, 'utf8'), dlText);
+        const versionConflict = await change('delete', { path: renamed, expectedMtime: expectedMtime - 1 });
+        assert.equal(versionConflict.status, 409);
+        assert.equal((await change('delete', { path: renamed, expectedMtime })).status, 200);
+        assert.equal(fs.existsSync(renamed), false);
     } finally {
         await server.stop();
         fs.rmSync(tmpDir, { recursive: true, force: true });

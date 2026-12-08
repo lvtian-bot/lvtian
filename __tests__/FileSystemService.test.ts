@@ -1,6 +1,11 @@
 import { Platform } from 'react-native';
 import { File, Directory } from 'expo-file-system';
+import { MediaStore } from 'react-native-fs2';
 import { fsService, UserStorageError } from '../src/services/FileSystemService';
+
+jest.mock('react-native-fs2', () => ({
+  MediaStore: { MEDIA_DOWNLOAD: 'Download', copyToMediaStore: jest.fn() },
+}));
 
 jest.mock('expo-file-system', () => {
   const MockDirectory = jest.fn().mockImplementation((..._args) => ({
@@ -21,6 +26,26 @@ jest.mock('expo-file-system', () => {
 
 const mockFile = jest.mocked(File);
 const mockDirectory = jest.mocked(Directory);
+
+it('Android 10 直接使用系统下载目录和原文件名', async () => {
+  const originalOS = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+  const originalVersion = Object.getOwnPropertyDescriptor(Platform, 'Version')!;
+  Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
+  Object.defineProperty(Platform, 'Version', { value: 29, configurable: true });
+  const uri = 'file:///cache/download.pdf';
+  mockFile.mockImplementationOnce(() => ({ uri, type: 'application/pdf' }) as File);
+  jest.mocked(MediaStore.copyToMediaStore).mockResolvedValueOnce('content://media/external_primary/downloads/42');
+  try {
+    await expect(fsService.saveDownload(uri, '报告.pdf')).resolves.toEqual({ status: 'saved', location: 'downloads' });
+    expect(MediaStore.copyToMediaStore).toHaveBeenCalledWith(
+      { name: '报告.pdf', parentFolder: '', mimeType: 'application/pdf' }, 'Download', uri,
+    );
+    expect(Directory.pickDirectoryAsync).not.toHaveBeenCalled();
+  } finally {
+    Object.defineProperty(Platform, 'OS', originalOS);
+    Object.defineProperty(Platform, 'Version', originalVersion);
+  }
+});
 
 it('本地闪念文件名内的特殊字符保留在 URI 路径中', () => {
   expect(fsService.getAbsolutePath('notes/闪念#100%?.md'))
