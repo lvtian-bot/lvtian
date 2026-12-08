@@ -65,7 +65,7 @@ import { ChatApprovalCard } from '../components/ChatApprovalCard';
 import { ChatBubbleSelection } from '../components/ChatBubbleSelection';
 import { ChatBubbleSurface, ChatBubbleTextArea, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
 import { ChatBubbleText } from '../components/ChatBubbleText';
-import { floatingAvatarShadow, floatingSurfaceShadow } from '../components/surfaceShadows';
+import { chatComposerShadow, floatingSurfaceShadow } from '../components/surfaceShadows';
 import { formatChatDate, formatChatTime, isPlainChatText, startsChatDay } from '../utils/chatDate';
 import type { ChatArticleReference, ChatStackParamList, RootStackParamList } from '../types/navigation';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -1576,8 +1576,9 @@ const styles = StyleSheet.create({
         backgroundColor: theme.colors.background,
     },
     keyboardSticky: {
-        backgroundColor: theme.colors.background,
         zIndex: 20,
+        // 仅背景渐隐（上 100%、下约 10% 不透明），不影响输入框和文字。
+        backgroundImage: `linear-gradient(to bottom, ${theme.colors.background} 0%, ${theme.colors.background}1A 100%)`,
     },
     messageList: {
         paddingHorizontal: 12,
@@ -1680,7 +1681,9 @@ const styles = StyleSheet.create({
     },
     inputArea: {
         paddingHorizontal: 14,
-        paddingVertical: 8,
+        // 上移输入框 4 dp，同时保留原来的输入区总高。
+        paddingTop: 4,
+        paddingBottom: 12,
         position: 'relative',
         zIndex: 25,
     },
@@ -1823,7 +1826,7 @@ const styles = StyleSheet.create({
     inputCapsule: {
         backgroundColor: theme.colors.surface,
         borderRadius: 22,
-        ...floatingAvatarShadow,
+        ...chatComposerShadow,
         paddingHorizontal: 8,
         paddingTop: 6,
         paddingBottom: Platform.OS === 'ios' ? 6 : 4,

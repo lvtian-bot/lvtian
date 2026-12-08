@@ -2,7 +2,6 @@ import React, { useCallback, useState } from 'react';
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
-import Icon from '@expo/vector-icons/MaterialIcons';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
@@ -123,23 +122,25 @@ const MeStackScreen = () => {
 
 const Tab = createMaterialTopTabNavigator<MainTabParamList>();
 
-const ChatIcon = ({ color }: { color: string }) => (
-    <Ionicons name="chatbubble" color={color} size={24} />
+type TabIconProps = { color: string; focused: boolean };
+
+const ChatIcon = ({ color, focused }: TabIconProps) => (
+    <Ionicons name={focused ? 'chatbubble' : 'chatbubble-outline'} color={color} size={24} />
 );
 
-const FlashIcon = ({ color }: { color: string }) => (
-    <Ionicons name="flash-outline" color={color} size={24} />
+const FlashIcon = ({ color, focused }: TabIconProps) => (
+    <Ionicons name={focused ? 'flash' : 'flash-outline'} color={color} size={24} />
 );
 
-const TodoIcon = ({ color }: { color: string }) => (
-    <Icon name="task-alt" color={color} size={24} />
+const TodoIcon = ({ color, focused }: TabIconProps) => (
+    <MaterialCommunityIcons name={focused ? 'check-circle' : 'check-circle-outline'} color={color} size={24} />
 );
 
-const MomentsIcon = ({ color }: { color: string }) => (
-    <MaterialCommunityIcons name="newspaper-variant-outline" color={color} size={24} />
+const MomentsIcon = ({ color, focused }: TabIconProps) => (
+    <Ionicons name={focused ? 'reader' : 'reader-outline'} color={color} size={24} />
 );
 
-const MeIcon = ({ color, focused }: { color: string; focused: boolean }) => (
+const MeIcon = ({ color, focused }: TabIconProps) => (
     <Ionicons name={focused ? 'person' : 'person-outline'} color={color} size={24} />
 );
 

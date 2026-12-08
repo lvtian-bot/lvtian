@@ -17,6 +17,7 @@ import { useAssistantStore } from '../src/store/useAssistantStore';
 import { AssistantClient } from '../src/services/AssistantClient';
 import i18n from '../src/i18n';
 import * as chatNotifications from '../src/services/chatNotifications';
+import { theme } from '../src/utils/theme';
 
 const mockSetOptions = jest.fn();
 const mockNavigate = jest.fn();
@@ -75,6 +76,22 @@ describe('ChatScreen 输入区与操作菜单', () => {
             const bubble = list.findAllByProps({ testID: id }).find(node => node.props.style);
             expect(StyleSheet.flatten(bubble?.props.style)).toMatchObject({ borderRadius: 20, paddingHorizontal: 16 });
         }
+    });
+
+    it('聊天输入框上移时保留原有输入区总高，使用较浅的居中柔影且不加边框', async () => {
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const capsule = currentRenderer!.root.findByProps({ testID: 'chat-input-capsule' });
+        expect(StyleSheet.flatten(capsule.parent?.props.style)).toMatchObject({ paddingTop: 4, paddingBottom: 12 });
+        const style = StyleSheet.flatten(capsule.props.style);
+        expect(style).toMatchObject({
+            backgroundColor: theme.colors.surface,
+            borderRadius: 22,
+            boxShadow: [{ offsetX: 0, offsetY: 0, blurRadius: 5, color: 'rgba(15, 23, 42, 0.08)' }],
+        });
+        expect(style.borderWidth).toBeUndefined();
+        expect(style.elevation).toBeUndefined();
     });
 
     it('把所选 Google 长期授权绑定到对应的审批卡', async () => {
@@ -549,7 +566,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
             const list = root.findByType(FlatList);
             const scroll = list.findAllByType(KeyboardController.KeyboardChatScrollView)[0];
             const expected = platform === 'android' ? -Math.max(0, height - 60) : -height * 0.8;
-            expect(StyleSheet.flatten(composer.props.style).transform[0].translateY).toBeCloseTo(expected);
+            const style = StyleSheet.flatten(composer.props.style);
+            expect(style.transform[0].translateY).toBeCloseTo(expected);
+            expect(style.backgroundImage).toBe(
+                `linear-gradient(to bottom, ${theme.colors.background} 0%, ${theme.colors.background}1A 100%)`,
+            );
+            expect(style.backgroundColor).toBeUndefined();
+            expect(style.opacity).toBeUndefined();
             expect(scroll.props.offset).toBe(60);
             if (listKeyboardLift) expect(-listKeyboardLift(height, 300, scroll.props.offset)).toBeCloseTo(expected);
         }
