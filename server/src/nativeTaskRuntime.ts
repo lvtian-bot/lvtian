@@ -9,7 +9,6 @@ import { NativeTaskHost, type NativeTaskHostOptions } from './nativeTaskHost.js'
 import { NativeTaskClient } from './nativeTaskClient.js';
 import { NativeTaskService } from './nativeTaskService.js';
 import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
-import { isHeartbeatWorkspaceCall, readHeartbeatWorkspace } from './nativeHeartbeatWorkspace.js';
 
 const workspaceUnavailable = JSON.stringify({ error: 'workspace_unavailable' });
 
@@ -46,7 +45,6 @@ export class NativeTaskRuntime {
     }
 
     configureWorkspaceTools(options: {
-        heartbeatSessionId?: string;
         tools: Pick<GoogleWorkspaceTools, 'call'>;
     }): void {
         this.host.configureWorkspaceTools(async (sessionId, call, signal, deliveryId) => {
@@ -58,9 +56,6 @@ export class NativeTaskRuntime {
                 || session.origin === 'subagent') return workspaceUnavailable;
             if (!await this.service.verifiesWorkspaceDelivery(client, session.sessionId, deliveryId)
                 || this.closed || signal.aborted) return workspaceUnavailable;
-            if (sessionId === options.heartbeatSessionId && isHeartbeatWorkspaceCall(call)) {
-                return readHeartbeatWorkspace(options.tools, call, signal);
-            }
             return options.tools.call(call, undefined, signal);
         });
     }

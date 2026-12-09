@@ -23,18 +23,6 @@ App 在「我 → 连接器」分别管理 Gmail、Google 日历、Google Drive 
 - **共用工具定义**。主聊天与原生任务宿主加载同一个 DSH 工具插件，通过私有进程通道调用父服务。父服务验证主聊天来自用户根会话，定时任务来自当前运行的原生 Schedule 投递。 [工具插件](../../server/src/googleWorkspaceToolPlugin.ts) · [私有进程通道](../../server/src/googleWorkspaceToolIpc.ts)
 - **专用 Skill**：[lvtian-google-workspace](../../server/skills/lvtian-google-workspace/SKILL.md) 随服务端交付，使用 DSH 原生文件系统技能提供器注册。发现 Skill 不会授予工具权限；模型按任务加载正文，邮件分析仍归 `email-process`。
 
-### 指定原生心跳的只读工具
-
-已配置的心跳任务无参数调用下列三个查询动作时，父服务按固定规则整理结果。该会话也可以调用通用连接器的其它动作。 [自动任务架构](../自动任务/自动任务架构与接口.md#指定心跳的-google-workspace-只读检查)
-
-| 只读动作 | 服务端固定范围及回传 |
-|---|---|
-| Gmail `search_threads` | 固定 `is:unread`、`THREAD_VIEW_MINIMAL`，不含垃圾箱。父进程只返回标记为未读的唯一邮件封数（`unit: unread_messages`）和 ID、主题、发件人、日期；不使用 Google 估算或会话内所有邮件总数当作未读封数。按邮件 ID 去重，同一会话的新回复可单独识别。`MINIMAL` 的 Google 响应可能附带摘要，父进程会丢弃，绝不送入任务宿主或模型；不请求正文、原始邮件或附件。 |
-| 日历 `list_events` | 只查主日历，固定从检查开始起的 24 小时（UTC）；仅回传标题及起止时间，不回传描述、参会人、会议链接或附件。 |
-| 待办 `list_tasks` | 所有列表的未完成、未删除事项；仅回传标题、安排日期与截止日期，不回传备注或附件。 |
-
-在固定心跳查询中，Google 游标由父进程保管。每次最多读取 12 页、45 秒，Gmail 每页最多 10 个会话。若搜索返回的邮件子集不足，父进程在同一限时内最多补查 6 个由此次搜索返回的会话，固定 `get_thread` 的 `messageFormat: MINIMAL` 并校验返回的会话 ID 与邮件数量。邮件子集无法补齐、游标重复、达到分页上限或 Google 明确提示省略时，返回 `complete:false`。Gmail 计数只覆盖 Google 搜索可访问的数据。
-
 ## 三、OAuth 授权与 HTTP 接口
 
 ### 3.1 授权流程与增量合并

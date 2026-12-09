@@ -267,7 +267,6 @@ export class LvtianServer {
             this.acpEngine.configureGoogleWorkspaceTools(workspaceTools, config.dataDir);
             this.nativeTasks?.configureWorkspaceTools?.({
                 tools: workspaceTools,
-                heartbeatSessionId: process.env.LVTIAN_NATIVE_HEARTBEAT_WORKSPACE_SESSION_ID || undefined,
             });
         }
 
@@ -1228,7 +1227,7 @@ export class LvtianServer {
                 if (!replyTo || this.isDraining) return;
                 if (channel === 'weixin' && !this.weixin?.owns(replyTo)) return;
                 const next = this.sessionManager.takeQueuedMessage(sessionId, replyTo, candidate =>
-                    candidate.channel !== 'weixin' || (channel === 'weixin' && this.weixin?.owns(candidate.id) === true),
+                    candidate.channel !== 'weixin' || this.weixin?.owns(candidate.id) === true,
                 );
                 if (!next) return;
                 if (titleInput && next.content.trim()) {
