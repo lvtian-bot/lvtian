@@ -1227,7 +1227,7 @@ export class LvtianServer {
                 if (!replyTo || this.isDraining) return;
                 if (channel === 'weixin' && !this.weixin?.owns(replyTo)) return;
                 const next = this.sessionManager.takeQueuedMessage(sessionId, replyTo, candidate =>
-                    candidate.channel !== 'weixin' || (channel === 'weixin' && this.weixin?.owns(candidate.id) === true),
+                    candidate.channel !== 'weixin' || this.weixin?.owns(candidate.id) === true,
                 );
                 if (!next) return;
                 if (titleInput && next.content.trim()) {

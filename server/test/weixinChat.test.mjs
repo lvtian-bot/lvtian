@@ -39,7 +39,7 @@ async function waitFor(predicate) {
     assert.fail('expected chat state did not arrive');
 }
 
-test('iLink and App share main ACP with FIFO ownership, durable replay and exclusive reply delivery', { timeout: 25_000 }, async t => {
+test('iLink and App share main ACP with bidirectional FIFO supplements, durable replay and reply delivery', { timeout: 25_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-'));
     const privateDir = path.join(root, 'private');
     const workspace = path.join(root, 'workspace');
@@ -173,7 +173,9 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     app.send({ type: 'chat', sessionId: 'main', messageId: 'app-2', content: 'App 自己补充' });
     await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.messageId === 'app-2' && p.status === 'queued'));
     await fs.writeFile(gate + '.app.released', '');
-    await waitFor(() => app.packets.filter(p => p.type === 'task_status' && p.state === 'completed').length === 3);
+    await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.content === afterApp.item_list[0].text_item.text
+        && p.status === 'sent' && p.replyTo === 'app-1' && p.channel === 'weixin'));
+    await waitFor(() => app.packets.filter(p => p.type === 'task_status' && p.state === 'completed').length === 2);
     await waitFor(() => attempts.some(a => a.context === afterApp.context_token));
 
     const history = await app.sync();
@@ -181,19 +183,19 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     assert.deepEqual(inputs.map(m => [m.content, m.channel, m.replyTo]), [
         [firstText, 'weixin', undefined], ['微信补充', 'weixin', inputs[0].id],
         ['微信再问', 'weixin', inputs[0].id], ['App 插话', undefined, inputs[0].id],
-        ['App 开轮', undefined, undefined], ['App 开轮期间的微信消息', 'weixin', undefined],
+        ['App 开轮', undefined, undefined], ['App 开轮期间的微信消息', 'weixin', 'app-1'],
         ['App 自己补充', undefined, 'app-1'],
     ]);
     const replies = history.messages.filter(m => m.role === 'assistant');
     assert.deepEqual(replies.map(m => [m.replyTo, m.channel, m.status]), [
-        [inputs[0].id, 'weixin', 'done'], ['app-1', undefined, 'done'], [inputs[5].id, 'weixin', 'done'],
+        [inputs[0].id, 'weixin', 'done'], ['app-1', undefined, 'done'],
     ]);
     assert.deepEqual(pushed, replies.map(m => m.id));
     assert.ok(app.packets.some(p => p.type === 'event_chunk' && p.replyTo === inputs[0].id && p.channel === 'weixin'));
     assert.ok(app.packets.some(p => p.type === 'message_ack' && p.messageId === 'app-cross'
         && p.replyTo === inputs[0].id && p.channel === undefined));
     assert.ok(replies[0].content.endsWith('/微信补充/微信再问/App 插话'));
-    assert.ok(replies[1].content.endsWith('/App 自己补充'));
+    assert.ok(replies[1].content.endsWith('/App 开轮/App 开轮期间的微信消息/App 自己补充'));
     assert.doesNotMatch(JSON.stringify(history), /mock-(?:bot-token|context)/u);
 
     app.engine.onAutonomousJobReply('main', { engineSessionId: 'isolated', turn: 1, text: '独立后台作业回复' });
@@ -211,16 +213,16 @@ test('iLink and App share main ACP with FIFO ownership, durable replay and exclu
     await waitFor(() => cursors.some(([run, cursor]) => run === 2 && cursor === 'replayed'));
     const restored = await app.sync();
     assert.deepEqual(restored.messages.filter(m => m.role === 'user'), inputs);
-    assert.deepEqual(restored.messages.filter(m => m.role === 'assistant').slice(0, 3), replies);
+    assert.deepEqual(restored.messages.filter(m => m.role === 'assistant').slice(0, replies.length), replies);
     assert.match(restored.messages.at(-1).source, /^autonomous_job_reply$/);
-    for (const reply of [replies[0], replies[2]]) {
+    for (const [reply, context] of [[replies[0], later.context_token], [replies[1], afterApp.context_token]]) {
         const ids = new Set(Array.from({ length: 12 }, (_, index) =>
             'lvtian-' + createHash('sha256').update(`${reply.id}:${index}`).digest('hex').slice(0, 24)));
-        assert.ok(attempts.some(a => ids.has(a.clientId)));
+        assert.ok(attempts.some(a => a.context === context && ids.has(a.clientId)));
     }
     assert.ok(attempts.length > 0);
     assert.ok(typing.includes(1) && typing.includes(2));
-    assert.equal(pushed.length, 4);
+    assert.equal(pushed.length, 3);
 });
 
 test('personal binding storage refuses to overwrite credentials or use a file root', async t => {
