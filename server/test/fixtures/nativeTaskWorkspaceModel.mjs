@@ -21,19 +21,19 @@ export function apply(ctx) {
                 throw new Error('expected all four Workspace tools');
             }
             const seen = JSON.stringify(request.messages);
-            const key = ['heartbeat', 'calendar', 'drive'].find(kind => seen.includes('fixture:' + kind));
+            const key = ['gmail', 'calendar', 'drive'].find(kind => seen.includes('fixture:' + kind));
             if (!key) throw new Error('unknown Workspace fixture');
             const count = invoked.get(key) ?? 0;
             if (count >= 1) {
-                if (key === 'heartbeat') yield* say(seen.includes('unread_messages') && seen.includes('fixture-safe-subject') && !seen.includes('fixture-private-snippet')
-                    ? 'heartbeat probe finished' : 'heartbeat projection incorrect');
+                if (key === 'gmail') yield* say(seen.includes('fixture-unread-thread') && seen.includes('fixture-gmail-page')
+                    ? 'scheduled Gmail read finished' : 'Gmail result missing');
                 else if (key === 'calendar') yield* say(seen.includes('fixture-calendar-created') ? 'scheduled calendar write finished' : 'calendar result missing');
                 else yield* say(seen.includes('fixture-drive-read') ? 'scheduled drive read finished' : 'drive result missing');
                 return;
             }
             invoked.set(key, count + 1);
             const [product, input] = {
-                heartbeat: ['gmail', { action: 'search_threads' }],
+                gmail: ['gmail', { action: 'search_threads', arguments: { query: 'is:unread', pageSize: 7, view: 'THREAD_VIEW_IDS_ONLY' } }],
                 calendar: ['calendar', { action: 'create_event', arguments: { summary: 'Fixture event' } }],
                 drive: ['drive', { action: 'get_file_metadata', arguments: { fileId: 'fixture-id' } }],
             }[key];
@@ -45,5 +45,5 @@ export function apply(ctx) {
             yield { type: 'finish', reason: { kind: 'tool-calls' } };
         }
     }
-    ctx.llm.registerAdapter(['local-heartbeat-fixture'], new LocalAdapter());
+    ctx.llm.registerAdapter(['local-workspace-fixture'], new LocalAdapter());
 }

@@ -9,8 +9,8 @@ import yaml from 'yaml';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
 
 // Tests only: real isolated web/Schedule + local model + mock connector, no Google or model traffic.
-test('DSH scheduled tasks share Workspace tools and the heartbeat summary still works', { timeout: 45_000 }, async () => {
-    const fixture = await mkdtemp(path.join(os.tmpdir(), 'lvtian-native-heartbeat-'));
+test('DSH scheduled tasks share Workspace tools and forward query arguments and results', { timeout: 45_000 }, async () => {
+    const fixture = await mkdtemp(path.join(os.tmpdir(), 'lvtian-native-workspace-'));
     const root = path.join(fixture, 'private');
     const workspace = path.join(fixture, 'workspace');
     const home = path.join(root, 'home');
@@ -23,23 +23,23 @@ test('DSH scheduled tasks share Workspace tools and the heartbeat summary still 
         await mkdir(workspace);
         await mkdir(home, { recursive: true });
         await writeFile(path.join(home, 'cordis.patch.yml'), yaml.stringify([
-            { id: 'agent-default-model', config: { provider: 'local-heartbeat-fixture', model: 'synthetic' } },
+            { id: 'agent-default-model', config: { provider: 'local-workspace-fixture', model: 'synthetic' } },
             ...['llm-deepseek', 'llm-deepseek-account', 'llm-pi-ai', 'session-title-llm'].map(id => ({ id, disabled: true })),
-            { insert: [{ id: 'local-heartbeat-fixture', name: fileURLToPath(new URL('./fixtures/nativeHeartbeatWorkspaceModel.mjs', import.meta.url)) }] },
+            { insert: [{ id: 'local-workspace-fixture', name: fileURLToPath(new URL('./fixtures/nativeTaskWorkspaceModel.mjs', import.meta.url)) }] },
         ]));
         runtime = new NativeTaskRuntime(options);
         const create = name => runtime.service.create({
             requestId: name, title: name, prompt: 'fixture:' + name, timing: { kind: 'at', at: '2099-01-01T00:00:00Z' },
         });
-        const heartbeat = await create('heartbeat');
+        const gmail = await create('gmail');
         const calendar = await create('calendar');
-        const operations = [heartbeat, calendar];
+        const operations = [gmail, calendar];
         for (const operation of operations) assert.equal(operation.status, 'ready');
         await runtime.stop();
 
         const fetched = [];
         runtime = new NativeTaskRuntime(options);
-        runtime.configureWorkspaceTools({ heartbeatSessionId: heartbeat.sessionId, tools: {
+        runtime.configureWorkspaceTools({ tools: {
             async call(call, approve) {
                 assert.equal(approve, undefined);
                 fetched.push(call);
@@ -47,9 +47,7 @@ test('DSH scheduled tasks share Workspace tools and the heartbeat summary still 
                     return JSON.stringify({ data: { title: 'fixture-drive-read' } });
                 }
                 if (call.product === 'calendar') return JSON.stringify({ data: { id: 'fixture-calendar-created' } });
-                return JSON.stringify({ data: { threads: [{ id: 'fixture-unread-thread', messageCount: 1, messages: [{
-                    id: 'fixture-unread-message', labelIds: ['UNREAD'], subject: 'fixture-safe-subject', snippet: 'fixture-private-snippet',
-                }] }] } });
+                return JSON.stringify({ data: { threads: [{ id: 'fixture-unread-thread' }], nextPageToken: 'fixture-gmail-page' } });
             },
         } });
         const tasks = await runtime.service.catalog();
@@ -71,13 +69,13 @@ test('DSH scheduled tasks share Workspace tools and the heartbeat summary still 
             await sleep(200);
         }
         assert.deepEqual(results.map(r => [r.endReason, r.assistantText]), [
-            ['completed', ['heartbeat probe finished']], ['completed', ['scheduled calendar write finished']],
+            ['completed', ['scheduled Gmail read finished']], ['completed', ['scheduled calendar write finished']],
         ]);
         assert.deepEqual(fetched.sort((a, b) => a.product.localeCompare(b.product)), [
             { product: 'calendar', name: 'create_event', arguments: { summary: 'Fixture event' } },
             { product: 'drive', name: 'get_file_metadata', arguments: { fileId: 'fixture-id' } },
             { product: 'gmail', name: 'search_threads', arguments: {
-                query: 'is:unread', pageSize: 10, view: 'THREAD_VIEW_MINIMAL', includeTrash: false,
+                query: 'is:unread', pageSize: 7, view: 'THREAD_VIEW_IDS_ONLY',
             } },
         ]);
     } finally {

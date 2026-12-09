@@ -267,7 +267,6 @@ export class LvtianServer {
             this.acpEngine.configureGoogleWorkspaceTools(workspaceTools, config.dataDir);
             this.nativeTasks?.configureWorkspaceTools?.({
                 tools: workspaceTools,
-                heartbeatSessionId: process.env.LVTIAN_NATIVE_HEARTBEAT_WORKSPACE_SESSION_ID || undefined,
             });
         }
 
