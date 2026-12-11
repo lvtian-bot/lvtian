@@ -7,6 +7,11 @@ import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails
 import { recordOperation, setOperationDiagnosticNetwork, startHttpReadDiagnostic, type OperationReasons } from './operationDiagnostics';
 import { AssistantHttpError, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
 import { trackSocketReceive } from './nativeSocketDiagnostics';
+import {
+    parseAssistantConnectionInput,
+    validateAssistantServerUrl,
+    type ParsedConnectionUrl,
+} from '../utils/assistantEndpointPolicy';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
     ClientMessage,
@@ -303,22 +308,8 @@ export class AssistantClient {
     /**
      * 解析一键配置链接，提取服务地址与 Token
      */
-    public static parseConnectionUrl(input: string): { url: string; token: string } {
-        const trimmed = input.trim();
-        let toParse = trimmed;
-        if (!/^https?:\/\//i.test(toParse) && !toParse.startsWith('ws://') && !toParse.startsWith('wss://')) {
-            toParse = `http://${toParse}`;
-        }
-        try {
-            const parsed = new URL(toParse);
-            const token = parsed.searchParams.get('token') || '';
-            parsed.search = '';
-            parsed.hash = '';
-            let cleanUrl = parsed.toString().replace(/\/+$/, '');
-            return { url: cleanUrl, token };
-        } catch {
-            return { url: trimmed, token: '' };
-        }
+    public static parseConnectionUrl(input: string): ParsedConnectionUrl {
+        return parseAssistantConnectionInput(input);
     }
 
     /**
@@ -358,6 +349,14 @@ export class AssistantClient {
             return { success: true, message: i18n.t('assistant.testSuccess', '连接成功'), ...info };
         } catch (error: unknown) {
             if (error instanceof AssistantHttpError) {
+                if (error.code === 'invalid_endpoint') {
+                    return {
+                        success: false,
+                        message: error.endpointReason === 'insecure_public_url'
+                            ? i18n.t('assistant.publicHttpsRequired', '公网地址仅支持 HTTPS/WSS 加密连接，明文 HTTP/WS 仅限局域网或本机使用')
+                            : i18n.t('assistant.invalidServerUrl', '请输入有效的服务地址'),
+                    };
+                }
                 if (error.code === 'timeout') {
                     return { success: false, message: i18n.t('assistant.connectionTimeout', '连接超时，请检查服务是否启动或网络可达性') };
                 }
@@ -569,6 +568,25 @@ export class AssistantClient {
             this.disconnect();
             return;
         }
+        const endpoint = validateAssistantServerUrl(url, {
+            allowDefaultScheme: false,
+            allowPrivateHttp: true,
+        });
+        if (!endpoint.ok) {
+            this.clearReconnectTimer();
+            this.cleanUpWs();
+            this.activeUrl = null;
+            this.activeToken = null;
+            this.isExplicitlyClosed = true;
+            this.logConnection(
+                endpoint.reason === 'insecure_public_url' ? 'insecure_public_url_blocked' : 'invalid_endpoint_blocked',
+            );
+            const message = endpoint.reason === 'insecure_public_url'
+                ? i18n.t('assistant.publicHttpsRequired', '公网地址仅支持 HTTPS/WSS 加密连接，明文 HTTP/WS 仅限局域网或本机使用')
+                : i18n.t('assistant.invalidServerUrl', '请输入有效的服务地址');
+            store.setConnectionState('error', message, endpoint.reason === 'insecure_public_url' ? 'insecure_endpoint' : 'other');
+            return;
+        }
         if (this.networkState?.isConnected === false) {
             store.setIsNetworkOffline(true);
             store.setConnectionState('disconnected');
@@ -596,9 +614,8 @@ export class AssistantClient {
         this.connectionTrace = undefined;
         this.connectionStartedAt = Date.now();
         try {
-            // 将 http/https 转换为 ws/wss，不再在 URL 查询参数中携带 token，避免在反向代理等访问日志中泄露长效凭据
-            const wsUrl = url.replace(/^http:\/\//, 'ws://').replace(/^https:\/\//, 'wss://');
-            const ws = new WebSocket(wsUrl);
+            // 长连接不再在 URL 查询参数中携带 token，避免在反向代理等访问日志中泄露长效凭据
+            const ws = new WebSocket(endpoint.wsUrl);
             this.ws = ws;
             this.nativeSocket = trackSocketReceive(ws);
             this.startPhaseTimeout(ws, 'handshake');

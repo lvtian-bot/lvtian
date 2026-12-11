@@ -259,7 +259,9 @@
       "INVALID_FILE_NAME": "Invalid filename",
       "NOT_REGULAR_FILE": "This action applies only to regular files",
       "FILE_VERSION_REQUIRED": "Could not verify the file version. Refresh and try again",
-      "FILE_ACTION_UNSUPPORTED": "The current service does not support this action"
+      "FILE_ACTION_UNSUPPORTED": "The current service does not support this action",
+      "INSECURE_ENDPOINT": "Public addresses require HTTPS/WSS. Plain HTTP/WS is only allowed for local or private networks.",
+      "INVALID_ENDPOINT": "Please enter a valid server URL"
     },
     "offlineMode": "Offline mode: only locally cached content is shown, which may be incomplete",
     "offlineFileNotCached": "File is not cached and cannot be viewed offline",
@@ -580,6 +582,8 @@
     "modelGpt62SolName": "GPT-6.2-Sol",
     "urlRequired": "Server URL cannot be empty",
     "tokenRequired": "Access token cannot be empty",
+    "publicHttpsRequired": "Public addresses require HTTPS/WSS. Plain HTTP/WS is only allowed for local or private networks.",
+    "invalidServerUrl": "Please enter a valid server URL",
     "unconfiguredTitle": "Assistant Not Connected",
     "unconfigured": "Assistant service is not configured",
     "unconfiguredDesc": "Connect to your Lvtian assistant server to browse and download files on your VPS.",
@@ -597,6 +601,7 @@
     "headerUpgrading": "Server updating...",
     "headerUnreachable": "Unable to connect",
     "headerAuthError": "Access token invalid",
+    "headerHttpsRequired": "HTTPS required",
     "inputPlaceholder": "Message",
     "approvalRequired": "Permission Request",
     "approve": "Allow",

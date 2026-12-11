@@ -551,4 +551,29 @@ describe('AssistantClient connection recovery', () => {
         await pending;
         expect(TestSocket.instances).toHaveLength(0);
     });
+
+    it('blocks saved insecure public HTTP URLs without opening a socket or scheduling reconnects, and recovers once switched to HTTPS', async () => {
+        useAssistantStore.setState({
+            serverUrl: 'http://public.example.com',
+            serverToken: 'private-token',
+        });
+        await client.connect();
+        expect(TestSocket.instances).toHaveLength(0);
+        expect(useAssistantStore.getState().connectionState).toBe('error');
+        expect(useAssistantStore.getState().connectionErrorKind).toBe('insecure_endpoint');
+        expect(jest.getTimerCount()).toBe(0);
+
+        appChange('background');
+        appChange('active');
+        networkChange(offline);
+        networkChange(wifi);
+        jest.advanceTimersByTime(60_000);
+        expect(TestSocket.instances).toHaveLength(0);
+
+        useAssistantStore.setState({ serverUrl: 'https://public.example.com' });
+        await client.connect(true);
+        expect(TestSocket.instances).toHaveLength(1);
+        expect(TestSocket.instances[0].url).toBe('wss://public.example.com');
+        expect(useAssistantStore.getState().connectionErrorKind).toBeNull();
+    });
 });

@@ -39,13 +39,24 @@ test('targets the configured HTTPS origin and preserves its path prefix', async 
     }));
 });
 
-test('allows the legacy HTTP connection only when explicitly requested', async () => {
-    const legacy = { ...connection, serverUrl: 'ws://192.0.2.1/base' };
-    await expect(requestAssistantJson(legacy, options)).rejects.toMatchObject({ code: 'invalid_endpoint' });
+test('allows private HTTP connections only when explicitly requested, and always blocks public plaintext', async () => {
+    const privateLegacy = { ...connection, serverUrl: 'ws://192.168.1.10/base' };
+    await expect(requestAssistantJson(privateLegacy, options)).rejects.toMatchObject({
+        code: 'invalid_endpoint',
+        endpointReason: 'https_required',
+    });
     expect(mockFetch).not.toHaveBeenCalled();
+
     respond(200);
-    await requestAssistantJson(legacy, { ...options, allowHttp: true });
-    expect(mockFetch).toHaveBeenCalledWith('http://192.0.2.1/base/api/test?scope=active', expect.objectContaining({ method: 'GET' }));
+    await requestAssistantJson(privateLegacy, { ...options, allowHttp: true });
+    expect(mockFetch).toHaveBeenCalledWith('http://192.168.1.10/base/api/test?scope=active', expect.objectContaining({ method: 'GET' }));
+    mockFetch.mockClear();
+
+    for (const publicPlaintext of ['ws://192.0.2.1/base', 'http://example.com']) {
+        await expect(requestAssistantJson({ ...connection, serverUrl: publicPlaintext }, { ...options, allowHttp: true }))
+            .rejects.toMatchObject({ code: 'invalid_endpoint', endpointReason: 'insecure_public_url' });
+    }
+    expect(mockFetch).not.toHaveBeenCalled();
 });
 
 test.each(['https://outside.example/api', '//outside.example/api', '/\\outside.example', '/../outside', '/%2e%2e/outside', '/..%2foutside'])('rejects unsafe request route %s before fetching', async path => {

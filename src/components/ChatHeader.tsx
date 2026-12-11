@@ -69,6 +69,12 @@ function getHeaderStatusPresentation(
                 tone: 'danger',
                 indicator: 'error-outline',
             };
+        case 'insecure_endpoint':
+            return {
+                text: t('assistant.headerHttpsRequired', '需改用 HTTPS 连接'),
+                tone: 'danger',
+                indicator: 'error-outline',
+            };
         case 'connecting':
         default:
             return {
