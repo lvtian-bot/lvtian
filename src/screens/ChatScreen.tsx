@@ -347,10 +347,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const linkedImage = fileState?.type === 'image' ? fileState.source : undefined;
     const displayedImage = linkedImage ?? previewImage;
     const checkingFile = fileState?.type === 'checking-file';
-    const closeImageViewer = () => {
-        if (linkedImage || fileState?.type === 'loading-image') closeChatFile();
+    const closeImageViewer = useCallback(() => {
+        closeChatFile();
         setPreviewImage(null);
-    };
+    }, [closeChatFile]);
     const pendingAttachmentsRef = useRef<ChatAttachment[]>([]);
     const updatePendingAttachments = useCallback((attachments: ChatAttachment[]) => {
         pendingAttachmentsRef.current = attachments;

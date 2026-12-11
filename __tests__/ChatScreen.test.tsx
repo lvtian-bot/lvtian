@@ -352,6 +352,8 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const root = currentRenderer!.root;
         const loadingHint = () => root.findAllByType(Text).some(node => node.props.children === i18n.t('chat.openingFile'));
         const imageViewer = () => root.findByType(ImageViewerModal);
+        // The installed responder retains the close callback from the first render.
+        const closeFromTap = imageViewer().props.onClose;
         await ReactTestRenderer.act(async () => {
             row = ReactTestRenderer.create(root.findByType(FlatList).props.renderItem({ item, index: 0 }));
         });
@@ -390,6 +392,10 @@ describe('ChatScreen 输入区与操作菜单', () => {
             await press('图片');
             await ReactTestRenderer.act(async () => finishLookup());
             expect(imageViewer().props.imageUri).toContain('/api/chat/image?path=%2Fworkspace%2Foutput%2Fplot.png');
+            await ReactTestRenderer.act(async () => closeFromTap());
+            expect(imageViewer().props.visible).toBe(false);
+            await press('图片');
+            await ReactTestRenderer.act(async () => finishLookup());
             await ReactTestRenderer.act(async () => imageViewer().props.onLoadError());
             expect(imageViewer().props.visible).toBe(false);
             expect(alert).toHaveBeenLastCalledWith(i18n.t('common.error'), i18n.t('browser.error.default'));
