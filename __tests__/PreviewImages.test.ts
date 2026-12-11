@@ -101,6 +101,8 @@ describe('previewImages 路径与缓存服务', () => {
 
             const raw = [
                 '![price $100](<assets/my image.PNG> "图 $& 标题")',
+                '![quoted](assets/my%20image.PNG "Alice\'s photo")',
+                '![single](assets/my%20image.PNG \'Say "hi"\')',
                 '![again](assets/my%20image.PNG)',
                 '![dup](./assets/my%20image.PNG)',
             ].join('\n');
@@ -127,6 +129,8 @@ describe('previewImages 路径与缓存服务', () => {
             const resolvedUri = getUriSpy.mock.results[0].value as string;
             expect(output).toBe([
                 `![price $100](${resolvedUri} "图 $& 标题")`,
+                `![quoted](${resolvedUri} "Alice's photo")`,
+                `![single](${resolvedUri} 'Say "hi"')`,
                 `![again](${resolvedUri})`,
                 `![dup](${resolvedUri})`,
             ].join('\n'));

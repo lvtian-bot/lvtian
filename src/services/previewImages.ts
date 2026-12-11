@@ -12,7 +12,7 @@ const CACHE_PRUNE_INTERVAL_MS = 30 * 60 * 1000;
 const SAFE_IMAGE_EXTENSIONS = new Set([
     '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.avif', '.ico',
 ]);
-const MARKDOWN_IMAGE_REGEX = /!\[([^\]]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))(?:\s+(["'][^"'\r\n]*["']))?\s*\)/g;
+const MARKDOWN_IMAGE_REGEX = /!\[([^\]]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))(?:\s+("(?:\\"|[^"\r\n])*"|'(?:\\'|[^'\r\n])*'))?\s*\)/g;
 
 let lastPrunedAt = 0;
 
