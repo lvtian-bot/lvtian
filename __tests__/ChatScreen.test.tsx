@@ -315,11 +315,18 @@ describe('ChatScreen 输入区与操作菜单', () => {
     });
 
     it('从历史回复打开服务端文件，并将网页链接交给系统', async () => {
+        const textLinks = [
+            ['报告', '</workspace/项目 报告 #1?.md>', '/workspace/项目 报告 #1?.md'],
+            ['旧报告', '<file:///workspace/项目%20报告%20%231%3F.md>', '/workspace/项目 报告 #1?.md'],
+            ['文件名有百分号', '</workspace/results%2520final.md>', '/workspace/results%20final.md'],
+            ['文件名有空格', '</workspace/results%20final.md>', '/workspace/results final.md'],
+            ['文件名有多个符号', '<sandbox:/workspace/%E8%A1%A8%20%23%3F%25%3C%3E.md>', '/workspace/表 #?%<>.md'],
+            ['带盘符的文件', '<C:/workspace/results%2520final.md>', 'C:/workspace/results%20final.md'],
+        ] as const;
         const item = {
             id: 'file-links', seq: 1, role: 'assistant', status: 'done', timestamp: 1,
             content: [
-                '[报告](</workspace/项目 报告 #1?.md>)',
-                '[旧报告](<file:///workspace/项目%20报告%20%231%3F.md>)',
+                ...textLinks.map(([label, destination]) => `[${label}](${destination})`),
                 '[图片](output/plot.png)',
                 '[下载](sandbox:/workspace/output/%E8%A1%A8.xlsx)',
                 '[网页](https://example.com/doc.pdf)',
@@ -328,7 +335,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         } as const;
         const getLinkedFile = jest.spyOn(serverFileService, 'getLinkedFile').mockImplementation(async path => {
             if (path.endsWith('missing.txt')) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
-            const absolute = path.startsWith('/') ? path : `/workspace/${path}`;
+            const absolute = /^(?:[a-z]:)?\//i.test(path) ? path : `/workspace/${path}`;
             return { path: absolute, name: absolute.split('/').at(-1)!, size: 120 };
         });
         const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
@@ -351,11 +358,11 @@ describe('ChatScreen 输入区与操作菜单', () => {
         };
 
         try {
-            for (const label of ['报告', '旧报告']) {
+            for (const [label, , path] of textLinks) {
                 await press(label);
-                expect(getLinkedFile).toHaveBeenLastCalledWith('/workspace/项目 报告 #1?.md');
+                expect(getLinkedFile).toHaveBeenLastCalledWith(path);
                 expect(mockNavigate).toHaveBeenLastCalledWith('Preview', {
-                    filePath: '/workspace/项目 报告 #1?.md', title: '项目 报告 #1?.md', source: 'server',
+                    filePath: path, title: path.split('/').at(-1), source: 'server',
                 });
             }
             await press('下载');

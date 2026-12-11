@@ -498,7 +498,7 @@ test('LvtianServer handles /api/files HTTP endpoints with token authentication',
 
         const fileLinkUrl = reference => `${baseUrl}/api/chat/file?path=${encodeURIComponent(reference)}`;
         const fileHeaders = { Authorization: `Bearer ${token}` };
-        const linkedFile = '项目 报告 #1.md';
+        const linkedFile = '项目 报告 #1%20.md';
         fs.writeFileSync(path.join(tmpDir, linkedFile), '报告');
         assert.equal((await fetch(fileLinkUrl(linkedFile))).status, 401);
         for (const reference of [linkedFile, path.join(tmpDir, linkedFile)]) {

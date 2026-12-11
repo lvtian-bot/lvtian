@@ -37,6 +37,7 @@ export function chatFilePath(href: string): string | undefined {
     } else if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target)) {
         return undefined;
     }
+    // Markdown destinations encode literal percent signs as %25. Decode the path exactly once.
     try {
         target = decodeURIComponent(target);
     } catch {

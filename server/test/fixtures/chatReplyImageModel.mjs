@@ -14,6 +14,10 @@ export function apply(ctx) {
                 && message.content.some(block => block.type === 'text' && block.text.includes('embed it in the final reply')))) {
                 throw new Error('Markdown image guidance missing');
             }
+            if (!messages.some(message => message.role === 'system'
+                && message.content.some(block => block.type === 'text' && block.text.includes('[results%20final.md](</workspace/results%2520final.md>)')))) {
+                throw new Error('File link percent-encoding guidance missing');
+            }
             const bytes = await fs.readFile(path.join(process.env.LVTIAN_TEST_WORKSPACE, '图 表 #1.png'));
             const [attachment] = await ctx.attachments.saveImages([{ data: bytes, mediaType: 'image/png' }]);
             const blocks = [
