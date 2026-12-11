@@ -360,4 +360,26 @@ describe('绿天连接设置', () => {
         expect(alerts).toContain(i18n.t('assistant.publicHttpsRequired'));
         expect(fetch).not.toHaveBeenCalled();
     });
+
+    it('已保存地址含大写主机名或默认端口时，仅修改令牌或粘贴等价地址均保留令牌', async () => {
+        useAssistantStore.setState({
+            serverUrl: 'https://Agent.Example.Test:443/',
+            serverToken: agentToken,
+        });
+        await render();
+        await editField('assistant.token', 'replacement-token');
+        expect(setServerConfig).toHaveBeenLastCalledWith('https://agent.example.test', 'replacement-token');
+
+        await act(async () => renderer.unmount());
+        useAssistantStore.setState({
+            serverUrl: 'https://Agent.Example.Test:443/',
+            serverToken: agentToken,
+        });
+        jest.mocked(Clipboard.getStringAsync).mockResolvedValue('https://agent.example.test');
+        await render();
+        await pressRow('assistant.pasteConfigBar');
+        expect(input('assistant.serverUrl').props.value).toBe('https://agent.example.test');
+        await confirm();
+        expect(setServerConfig).toHaveBeenLastCalledWith('https://agent.example.test', agentToken);
+    });
 });
