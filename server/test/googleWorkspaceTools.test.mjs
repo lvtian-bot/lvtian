@@ -25,7 +25,7 @@ const challenge = {
 
 function fixture(handlers = {}) {
     const calls = [];
-    const controller = new AbortController();
+    let controller = new AbortController();
     const connector = {
         async accessProduct() { return { token: 'fixture-access', signal: controller.signal }; },
     };
@@ -35,15 +35,17 @@ function fixture(handlers = {}) {
         assert.equal(init.redirect, 'error');
         assert.equal(new Headers(init.headers).get('authorization'), 'Bearer fixture-access');
         calls.push({ method, params, url: String(url) });
-        const result = method === 'server/discover'
+        const result = handlers[method] ? await handlers[method](params, init.signal, request.id) : method === 'server/discover'
             ? { supportedVersions: ['2026-07-28'], serverInfo: { name: 'fixture', version: '1' }, capabilities: { tools: {} } }
-            : await handlers[method]?.(params, init.signal);
+            : undefined;
         assert.ok(result);
+        if (result instanceof Response) return result;
         return Response.json({ jsonrpc: '2.0', id: request.id, result });
     });
     return {
         calls,
         cancel: () => controller.abort(),
+        reauthorize: () => { controller = new AbortController(); },
         scheduled: (product, name, args = {}) => tools.call(
             { product, name, arguments: args }, undefined, new AbortController().signal).then(JSON.parse),
         call: (product, name, args, approve = async () => true) => tools.call(
@@ -52,7 +54,7 @@ function fixture(handlers = {}) {
     };
 }
 
-const described = names => ({ resultType: 'complete', ttlMs: 0, cacheScope: 'private',
+const described = (names, ttlMs = 0) => ({ resultType: 'complete', ttlMs, cacheScope: 'private',
     tools: names.map(name => ({ name, inputSchema: { type: 'object', properties: {} } })) });
 
 function assertLastCall(f, endpoint, name, args) {
@@ -66,9 +68,43 @@ function assertLastCall(f, endpoint, name, args) {
 test('scheduled and interactive calls have the same read and write tools', async () => {
     const f = fixture({ 'tools/list': () => described(['get_file_metadata', 'search_files', 'trash_file']), 'tools/call': () => completed });
     assert.deepEqual(await f.scheduled('drive', 'describe'), await f.call('drive', 'describe', {}));
+    assert.equal(f.calls.filter(call => call.method === 'tools/list').length, 2);
     assert.deepEqual(await f.scheduled('drive', 'delete_file'), { error: 'workspace_tool_unavailable' });
     assert.deepEqual((await f.scheduled('drive', 'trash_file', { fileId: 'fixture' })).data, completed.content);
     assertLastCall(f, 'drivemcp', 'trash_file', { fileId: 'fixture' });
+});
+
+test('describe reuses only fresh tool descriptions for the same product and authorization', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 0 });
+    const f = fixture({ 'tools/list': () => described(['search_files', 'search_threads', 'send_message'], 10_000),
+        'tools/call': () => completed });
+    assert.deepEqual((await f.call('drive', 'describe', {})).data.tools.map(tool => tool.name), ['search_files']);
+    await f.scheduled('drive', 'describe');
+    assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/list']);
+    assert.deepEqual((await f.scheduled('gmail', 'describe')).data.tools.map(tool => tool.name), ['search_threads']);
+    await f.scheduled('drive', 'search_files', { query: 'name contains "Fixture"' });
+    assert.equal(f.calls.at(-1).method, 'tools/call');
+
+    t.mock.timers.setTime(10_000);
+    await f.scheduled('drive', 'describe');
+    assert.equal(f.calls.filter(call => call.method === 'tools/list').length, 3);
+    f.cancel();
+    assert.deepEqual(await f.scheduled('drive', 'describe'), { error: 'workspace_not_authorized' });
+    f.reauthorize();
+    await f.scheduled('drive', 'describe');
+    assert.equal(f.calls.filter(call => call.method === 'tools/list').length, 4);
+});
+
+test('describe does not cache failure and limits a long Google cache hint to one minute', async t => {
+    t.mock.timers.enable({ apis: ['Date'], now: 0 });
+    let lists = 0;
+    const f = fixture({ 'tools/list': () => ++lists === 1 ? new Response(null, { status: 503 })
+        : described(['search_files'], 300_000) });
+    assert.deepEqual(await f.scheduled('drive', 'describe'), { error: 'workspace_google_server_error' });
+    assert.ok((await f.scheduled('drive', 'describe')).data);
+    t.mock.timers.setTime(60_000);
+    assert.ok((await f.scheduled('drive', 'describe')).data);
+    assert.equal(lists, 3);
 });
 
 test('a scheduled write reports a mandatory Google approval without accepting it', async () => {
@@ -243,6 +279,7 @@ test('Google MCP fallback handles -32602 server/discover and 2025-11-25 read/wri
     });
     const described = await f.call('gmail', 'describe', {});
     assert.deepEqual(described.data.tools.map(tool => tool.name), ['search_threads']);
+    assert.deepEqual(await f.call('gmail', 'describe', {}), described);
     const read = await f.call('gmail', 'search_threads', { query: 'is:unread' });
     assert.deepEqual(read.data, [{ type: 'text', text: 'search_threads:ok' }]);
     const written = await f.call('tasks', 'create_task', { title: 'Follow up' });
@@ -278,8 +315,51 @@ test('Google MCP fallback negotiates 2025-06-18 when server/discover returns -32
 test('server/discover HTTP 401 does not fall back to initialize', async () => {
     const f = legacyFixture({ discoverStatus: 401 });
     const result = await f.call('gmail', 'describe', {});
-    assert.deepEqual(result, { error: 'workspace_unavailable' });
+    assert.deepEqual(result, { error: 'workspace_google_authentication_failed' });
     assert.deepEqual(f.calls.map(c => c.method), ['server/discover']);
+});
+
+test('server/discover HTTP 429 reports throttling without another handshake', async () => {
+    const f = legacyFixture({ discoverStatus: 429 });
+    assert.deepEqual(await f.call('gmail', 'describe', {}), { error: 'workspace_google_rate_limited' });
+    assert.deepEqual(f.calls.map(c => c.method), ['server/discover']);
+});
+
+test('Google scope, resource permission, throttling and timeouts have separate errors', async () => {
+    for (const [respond, error] of [
+        [() => new Response(null, { status: 403, headers: { 'WWW-Authenticate': 'Bearer error="insufficient_scope"' } }),
+            'workspace_google_insufficient_scope'],
+        [() => new Response(null, { status: 403 }), 'workspace_google_access_denied'],
+        [() => new Response(null, { status: 429 }), 'workspace_google_rate_limited'],
+        [() => { throw new DOMException('Fixture timeout', 'TimeoutError'); }, 'workspace_google_timeout'],
+    ]) {
+        const f = fixture({ 'tools/call': respond });
+        assert.deepEqual(await f.scheduled('gmail', 'search_threads', { query: 'is:unread' }), { error });
+        assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call']);
+    }
+});
+
+test('Google insufficient scope during discovery reports the missing scope without a fallback', async () => {
+    const f = fixture({ 'server/discover': () => new Response(null, {
+        status: 403, headers: { 'WWW-Authenticate': 'Bearer error="insufficient_scope"' },
+    }) });
+    assert.deepEqual(await f.scheduled('gmail', 'describe'), { error: 'workspace_google_insufficient_scope' });
+    assert.deepEqual(f.calls.map(call => call.method), ['server/discover']);
+});
+
+test('Google JSON-RPC errors have a protocol error code without exposing the remote message', async () => {
+    const f = fixture({ 'tools/call': (_params, _signal, id) => Response.json({
+        jsonrpc: '2.0', id, error: { code: -32602, message: 'Fixture private detail' },
+    }) });
+    assert.deepEqual(await f.scheduled('gmail', 'search_threads', { query: 'is:unread' }),
+        { error: 'workspace_google_protocol_error' });
+});
+
+test('a write HTTP failure keeps an unknown outcome and carries a stable cause', async () => {
+    const f = fixture({ 'tools/call': () => new Response('Fixture private detail', { status: 503 }) });
+    assert.deepEqual(await f.scheduled('gmail', 'trash_message', { messageId: 'fixture-message' }),
+        { error: 'workspace_write_outcome_unknown', cause: 'workspace_google_server_error' });
+    assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call']);
 });
 
 test('write transport errors produce an unknown result without replaying the operation', async () => {

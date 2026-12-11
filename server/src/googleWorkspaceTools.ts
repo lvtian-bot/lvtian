@@ -1,4 +1,6 @@
-import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client';
+import {
+    Client, InsufficientScopeError, ProtocolError, SdkError, SdkErrorCode, SdkHttpError, StreamableHTTPClientTransport,
+} from '@modelcontextprotocol/client';
 import type { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
 import type { ApprovalChoice, ApprovalDecision } from './protocol.js';
 import {
@@ -8,6 +10,7 @@ import {
 
 const REQUEST_TIMEOUT_MS = 20_000;
 const APPROVAL_WINDOW_MS = 6 * 60_000;
+const DESCRIBE_CACHE_TTL_MS = 60_000;
 const MAX_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_MODEL_RESULT_BYTES = 192 * 1024;
 const MAX_APPROVAL_PREVIEW_BYTES = 16_000;
@@ -23,8 +26,32 @@ export interface WorkspaceToolCall {
 
 export type WorkspaceApproval = (prompt: string, signal: AbortSignal, choices?: ApprovalChoice[]) => Promise<ApprovalDecision>;
 
-function failure(error: string): string {
-    return JSON.stringify({ error });
+interface CachedDescription {
+    authorization: AbortSignal;
+    expiresAt: number;
+    value: string;
+}
+
+class WorkspaceRateLimitError extends Error {}
+
+function failure(error: string, cause?: string): string {
+    return JSON.stringify({ error, cause });
+}
+
+function workspaceErrorCode(error: unknown): string | undefined {
+    for (let current = error; current instanceof Error; current = current.cause) {
+        if (current instanceof InsufficientScopeError) return 'workspace_google_insufficient_scope';
+        if (current instanceof WorkspaceRateLimitError) return 'workspace_google_rate_limited';
+        if (current instanceof SdkHttpError) {
+            if (current.status === 401) return 'workspace_google_authentication_failed';
+            if (current.status === 403) return 'workspace_google_access_denied';
+            if (current.status >= 500) return 'workspace_google_server_error';
+        }
+        if (current.name === 'TimeoutError' || (current instanceof SdkError && current.code === SdkErrorCode.RequestTimeout)) {
+            return 'workspace_google_timeout';
+        }
+        if (current instanceof ProtocolError) return 'workspace_google_protocol_error';
+    }
 }
 
 function limitedResponse(response: Response): Response {
@@ -41,6 +68,8 @@ function limitedResponse(response: Response): Response {
 }
 
 export class GoogleWorkspaceTools {
+    private readonly descriptions = new Map<WorkspaceToolProduct, CachedDescription>();
+
     constructor(private readonly connector: Pick<GoogleWorkspaceConnector, 'accessProduct'>, private readonly fetcher = fetch) {}
 
     async call(call: WorkspaceToolCall, approve: WorkspaceApproval | undefined, callerSignal: AbortSignal): Promise<string> {
@@ -55,7 +84,13 @@ export class GoogleWorkspaceTools {
             return failure('workspace_invalid_arguments');
         }
         const access = await this.connector.accessProduct(product);
-        if (!access || callerSignal.aborted || access.signal.aborted) return failure('workspace_not_authorized');
+        if (callerSignal.aborted) return failure('workspace_cancelled');
+        if (!access || access.signal.aborted) return failure('workspace_not_authorized');
+        if (name === 'describe') {
+            const cached = this.descriptions.get(product);
+            if (cached?.authorization === access.signal && cached.expiresAt > Date.now()) return cached.value;
+            this.descriptions.delete(product);
+        }
         const signal = AbortSignal.any([callerSignal, access.signal, AbortSignal.timeout(APPROVAL_WINDOW_MS)]);
         const client = new Client({ name: '绿天', version: '1.0.0' }, {
             versionNegotiation: { mode: 'auto', probe: { timeoutMs: REQUEST_TIMEOUT_MS } },
@@ -72,7 +107,13 @@ export class GoogleWorkspaceTools {
                 }
                 const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS);
                 const requestSignal = AbortSignal.any(init?.signal ? [init.signal, signal, timeout] : [signal, timeout]);
-                return limitedResponse(await this.fetcher(input, { ...init, signal: requestSignal, redirect: 'error' }));
+                const response = await this.fetcher(input, { ...init, signal: requestSignal, redirect: 'error' });
+                // The SDK otherwise treats a 429 discovery response as grounds for another handshake.
+                if (response.status === 429) {
+                    void response.body?.cancel().catch(() => undefined);
+                    throw new WorkspaceRateLimitError();
+                }
+                return limitedResponse(response);
             },
         });
 
@@ -113,9 +154,15 @@ export class GoogleWorkspaceTools {
             await client.connect(transport, options);
             if (name === 'describe') {
                 const result = await client.listTools({}, options);
-                return this.render({ tools: result.tools.filter(tool => allowed.includes(tool.name)).map(tool => ({
+                signal.throwIfAborted();
+                const tools = result.tools.filter(tool => allowed.includes(tool.name)).map(tool => ({
                     name: tool.name, description: tool.description, inputSchema: tool.inputSchema,
-                })) });
+                }));
+                const value = JSON.stringify({ data: { tools } });
+                if (Buffer.byteLength(value) > MAX_MODEL_RESULT_BYTES) return failure('workspace_result_too_large');
+                const ttl = typeof result.ttlMs === 'number' ? Math.min(result.ttlMs, DESCRIBE_CACHE_TTL_MS) : DESCRIBE_CACHE_TTL_MS;
+                if (ttl > 0) this.descriptions.set(product, { authorization: access.signal, expiresAt: Date.now() + ttl, value });
+                return value;
             }
             dispatched = true;
             const result = await client.callTool({ name, arguments: args }, { signal, timeout: APPROVAL_WINDOW_MS });
@@ -123,8 +170,12 @@ export class GoogleWorkspaceTools {
             signal.throwIfAborted();
             if (result.isError) return failure(written ? 'workspace_write_not_confirmed' : 'workspace_operation_refused');
             return this.render(result.structuredContent ?? result.content, written);
-        } catch {
-            return failure(approvalError ?? (written && dispatched ? 'workspace_write_outcome_unknown' : 'workspace_unavailable'));
+        } catch (error: unknown) {
+            if (approvalError) return failure(approvalError);
+            const cause = callerSignal.aborted ? 'workspace_cancelled' : access.signal.aborted ? 'workspace_not_authorized'
+                : workspaceErrorCode(error);
+            if (written && dispatched) return failure('workspace_write_outcome_unknown', cause);
+            return failure(cause ?? 'workspace_unavailable');
         } finally {
             await client.close().catch(() => undefined);
         }
