@@ -464,6 +464,22 @@ export class LvtianServer {
             return;
         }
 
+        if (pathname === '/api/chat/file' && req.method === 'GET') {
+            const reference = urlObj.searchParams.get('path');
+            try {
+                if (!reference?.trim() || reference.includes('\0')) {
+                    throw new FileManagerError('缺少有效的文件路径', 'PARAM_INVALID');
+                }
+                const target = reference.startsWith('~/') ? reference
+                    : path.resolve(this.fileManager.getSystemInfo().workspaceDir, reference);
+                const { resolvedPath, fileName, size } = await this.fileManager.getFileDownloadInfo(target);
+                await sendJson(req, res, 200, { path: resolvedPath, name: fileName, size }, { 'Cache-Control': 'no-store' });
+            } catch (error: unknown) {
+                await this.sendFileManagerError(req, res, error);
+            }
+            return;
+        }
+
         if (pathname === '/api/chat/history' && req.method === 'GET') {
             const epoch = urlObj.searchParams.get('epoch');
             const rawTime = urlObj.searchParams.get('beforeTime');

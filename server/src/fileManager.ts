@@ -628,11 +628,17 @@ export class FileManager {
             if (nodeErr.code === 'ENOENT') {
                 throw new FileManagerError(`文件不存在: ${resolvedPath}`, 'ENOENT', 404);
             }
+            if (nodeErr.code === 'EACCES' || nodeErr.code === 'EPERM') {
+                throw new FileManagerError(`无权限读取该文件: ${resolvedPath}`, 'EACCES', 403);
+            }
             throw new FileManagerError(`获取文件信息失败: ${nodeErr.message}`, 'FS_ERROR', 500);
         }
 
         if (stats.isDirectory()) {
             throw new FileManagerError(`无法下载目录: ${resolvedPath}`, 'IS_DIRECTORY', 400);
+        }
+        if (!stats.isFile()) {
+            throw new FileManagerError(`只能下载普通文件: ${resolvedPath}`, 'NOT_REGULAR_FILE', 400);
         }
 
         return {

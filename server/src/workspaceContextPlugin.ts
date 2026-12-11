@@ -32,6 +32,10 @@ export function apply(ctx: Context, config?: { scheduledWorkspace?: string }): v
             name: 'lvtian:chat-image-references', order: 10310, interpolate: false,
             text: 'When the user needs to see an image from the workspace, embed it in the final reply as a Markdown image, using ![Description](</absolute/path/to/image.png>). The app displays the referenced image inline.',
         });
+        ctx.systemPrompt.section({
+            name: 'lvtian:chat-file-references', order: 10320, interpolate: false,
+            text: 'When delivering a file from the workspace, link to the actual file in the final reply as [File name](</absolute/path/to/file.ext>) so the app can open it.',
+        });
     }
     ctx.on('system-prompt/assemble', async (_presentation, { session, signal }, next) => {
         const presentation = await next();

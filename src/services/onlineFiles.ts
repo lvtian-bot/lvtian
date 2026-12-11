@@ -60,7 +60,7 @@ export async function saveOnlineFile(source: OnlineSource, path: string, content
 }
 
 const textExtensions = new Set(['md', 'markdown', 'txt', 'json', 'js', 'ts', 'html', 'css', 'yaml', 'yml', 'sh', 'log', 'xml', 'csv']);
-export function previewMode(item: OnlineFileItem): 'text' | 'oversized' | 'unsupported' {
+export function previewMode(item: Pick<OnlineFileItem, 'name' | 'size'>): 'text' | 'oversized' | 'unsupported' {
     const dot = item.name.lastIndexOf('.');
     if (dot < 0 || !textExtensions.has(item.name.slice(dot + 1).toLowerCase())) return 'unsupported';
     return item.size <= 5 * 1024 * 1024 ? 'text' : 'oversized';
@@ -68,7 +68,7 @@ export function previewMode(item: OnlineFileItem): 'text' | 'oversized' | 'unsup
 
 let downloadSequence = 0;
 
-export async function downloadOnlineFile(source: OnlineSource, item: OnlineFileItem) {
+export async function downloadOnlineFile(source: OnlineSource, item: Pick<OnlineFileItem, 'name' | 'path'>) {
     const dot = item.name.lastIndexOf('.');
     const extension = dot < 0 ? '' : item.name.slice(dot).replace(/[^a-zA-Z0-9._-]/g, '');
     const localUri = fsService.getCacheFileUri(`${source}_${Date.now()}_${++downloadSequence}_${stableHash(item.path)}${extension}`);

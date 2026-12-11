@@ -34,7 +34,7 @@ describe('WebDAV 下载', () => {
     jest.mocked(downloadToFile).mockResolvedValueOnce('file:///cache/example.pdf');
     cloudService.setProvider(provider);
     try {
-      await expect(downloadOnlineFile('webdav', { name: 'example.pdf', path: 'example.pdf', size: 12, mtime: 0, isDirectory: false }))
+      await expect(downloadOnlineFile('webdav', { name: 'example.pdf', path: 'example.pdf' }))
         .resolves.toEqual({ status: 'saved', location: 'downloads' });
       expect(save).toHaveBeenCalledWith('file:///cache/example.pdf', 'example.pdf');
       expect(head).not.toHaveBeenCalled();

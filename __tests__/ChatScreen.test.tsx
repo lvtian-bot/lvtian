@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { FlatList, Keyboard, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, Keyboard, Linking, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as Reanimated from 'react-native-reanimated';
 import * as KeyboardController from 'react-native-keyboard-controller';
 import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
@@ -16,6 +16,9 @@ import { ChatScreen } from '../src/screens/ChatScreen';
 import { TabBarHeightContext } from '../src/navigation/TabBarHeightContext';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { AssistantClient } from '../src/services/AssistantClient';
+import { serverFileService } from '../src/services/ServerFileService';
+import * as onlineFiles from '../src/services/onlineFiles';
+import { ImageViewerModal } from '../src/components/ImageViewerModal';
 import i18n from '../src/i18n';
 import * as chatNotifications from '../src/services/chatNotifications';
 import { theme } from '../src/utils/theme';
@@ -309,6 +312,65 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => selection.props.close());
         expect(root.findAllByType(ChatBubbleSelection)).toHaveLength(0);
         await ReactTestRenderer.act(async () => row.unmount());
+    });
+
+    it('从历史回复打开服务端文件，并将网页链接交给系统', async () => {
+        const item = {
+            id: 'file-links', seq: 1, role: 'assistant', status: 'done', timestamp: 1,
+            content: [
+                '[报告](<file:///workspace/项目 报告.md>)',
+                '[图片](output/plot.png)',
+                '[下载](sandbox:/workspace/output/%E8%A1%A8.xlsx)',
+                '[网页](https://example.com/doc.pdf)',
+                '[失效文件](/workspace/missing.txt)',
+            ].join('\n\n'),
+        } as const;
+        const getLinkedFile = jest.spyOn(serverFileService, 'getLinkedFile').mockImplementation(async path => {
+            if (path.endsWith('missing.txt')) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+            const absolute = path.startsWith('/') ? path : `/workspace/${path}`;
+            return { path: absolute, name: absolute.split('/').at(-1)!, size: 120 };
+        });
+        const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        const download = jest.spyOn(onlineFiles, 'downloadOnlineFile').mockResolvedValue({ status: 'saved', location: 'downloads' });
+
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ credentialsStatus: 'ready', messages: [item] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        let row!: ReactTestRenderer.ReactTestRenderer;
+        const root = currentRenderer!.root;
+        await ReactTestRenderer.act(async () => {
+            row = ReactTestRenderer.create(root.findByType(FlatList).props.renderItem({ item, index: 0 }));
+        });
+        const press = async (label: string) => {
+            const node = row.root.findAllByType(Text).find(text => text.props.onPress
+                && text.findAllByType(Text).some(child => child.props.children === label));
+            await ReactTestRenderer.act(async () => node!.props.onPress());
+        };
+
+        try {
+            await press('报告');
+            expect(getLinkedFile).toHaveBeenLastCalledWith('/workspace/项目 报告.md');
+            expect(mockNavigate).toHaveBeenCalledWith('Preview', {
+                filePath: '/workspace/项目 报告.md', title: '项目 报告.md', source: 'server',
+            });
+            await press('下载');
+            expect(getLinkedFile).toHaveBeenLastCalledWith('/workspace/output/表.xlsx');
+            expect(alert).toHaveBeenLastCalledWith('表.xlsx', i18n.t('browser.unsupportedPreviewPrompt'), expect.any(Array));
+            expect(download).not.toHaveBeenCalled();
+            await ReactTestRenderer.act(async () => alert.mock.calls.at(-1)?.[2]?.[1].onPress?.());
+            expect(download).toHaveBeenCalledWith('server', expect.objectContaining({ path: '/workspace/output/表.xlsx' }));
+            await press('图片');
+            expect(getLinkedFile).toHaveBeenLastCalledWith('output/plot.png');
+            expect(root.findByType(ImageViewerModal).props.imageUri).toContain('/api/chat/image?path=%2Fworkspace%2Foutput%2Fplot.png');
+            await press('网页');
+            expect(openUrl).toHaveBeenCalledWith('https://example.com/doc.pdf');
+            await press('失效文件');
+            expect(alert).toHaveBeenLastCalledWith(i18n.t('common.error'), i18n.t('browser.error.ENOENT'));
+        } finally {
+            await ReactTestRenderer.act(async () => row.unmount());
+        }
     });
 
     it('工具调用前后的气泡独立选择，整条复制仍包含完整回复', async () => {

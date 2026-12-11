@@ -84,7 +84,7 @@ export class ServerFileService {
     private async request<T>(
         path: string,
         operation: 'server_file_info' | 'server_file_list' | 'server_file_content' | 'server_file_save' | 'server_file_copy'
-            | 'server_file_rename' | 'server_file_delete',
+            | 'server_file_rename' | 'server_file_delete' | 'server_file_stat',
         options: {
             body?: object;
             endpoint?: FileEndpoint;
@@ -143,6 +143,11 @@ export class ServerFileService {
     public async listDirectory(targetPath?: string): Promise<ServerDirectoryListing> {
         const query = targetPath ? `?path=${encodeURIComponent(targetPath)}` : '';
         return this.request<ServerDirectoryListing>(`/api/files/list${query}`, 'server_file_list');
+    }
+
+    public async getLinkedFile(targetPath: string): Promise<{ path: string; name: string; size: number }> {
+        const query = `path=${encodeURIComponent(targetPath)}`;
+        return this.request(`/api/chat/file?${query}`, 'server_file_stat');
     }
 
     /**

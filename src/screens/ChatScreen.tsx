@@ -75,6 +75,7 @@ import i18n from '../i18n';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { chatServerIdentity, readNotificationReply } from '../services/chatNotifications';
 import { ConnectionConfigError } from '../services/connectionConfig';
+import { useOpenChatFile } from '../hooks/useOpenChatFile';
 
 function BubbleImageButton(props: React.ComponentProps<typeof TouchableOpacity>) {
     return <TouchableOpacity {...props} onLongPress={useBubblePress()} />;
@@ -341,6 +342,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         }
     }, [submittedId, submittedStatus, awaitingStart]);
     const [previewImage, setPreviewImage] = useState<ImageURISource | null>(null);
+    const openChatFile = useOpenChatFile(navigation, serverIdentity, setPreviewImage);
     const pendingAttachmentsRef = useRef<ChatAttachment[]>([]);
     const updatePendingAttachments = useCallback((attachments: ChatAttachment[]) => {
         pendingAttachmentsRef.current = attachments;
@@ -1092,6 +1094,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                 ) : (
                                     <ChatMarkdownBubble selectable={false} actions={actions(part.key, part.text, true)} key={part.key} text={part.text} time={partTime} metrics={metrics}
                                         localImages={{ enabled: item.status !== 'processing', onPreview: setPreviewImage }}
+                                        onOpenFile={openChatFile}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
                                 );
                             })}
