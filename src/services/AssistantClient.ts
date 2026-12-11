@@ -1743,7 +1743,12 @@ export class AssistantClient {
             case 'work_record_title': {
                 const existing = store.messages.find(message => message.id === msg.messageId);
                 if (existing && !existing.workRecordTitle) {
-                    store.addOrUpdateMessage({ ...existing, workRecordTitle: msg.title });
+                    store.addOrUpdateMessage({
+                        ...existing,
+                        workRecordTitle: msg.title,
+                        ...(msg.summary ? { workRecordSummary: msg.summary } : {}),
+                        ...(msg.toolGroups?.length ? { workRecordToolGroups: msg.toolGroups } : {}),
+                    });
                     store.setCurrentSeq(Math.max(store.currentSeq, msg.seq));
                 }
                 break;

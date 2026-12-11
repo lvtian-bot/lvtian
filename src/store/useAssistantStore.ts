@@ -82,6 +82,11 @@ const isMessage = (value: unknown): boolean => isRecord(value)
     && validOptionalArray(value.replyImages, (image) => isRecord(image)
         && typeof image.id === 'string' && /^[a-f0-9]{64}$/.test(image.id)
         && isCounter(image.textOffset) && Number.isInteger(image.textOffset))
+    && (value.workRecordTitle === undefined || typeof value.workRecordTitle === 'string')
+    && (value.workRecordSummary === undefined || typeof value.workRecordSummary === 'string')
+    && validOptionalArray(value.workRecordToolGroups, (group) => isRecord(group)
+        && typeof group.title === 'string'
+        && Array.isArray(group.toolCallIds) && group.toolCallIds.every((id) => typeof id === 'string'))
     && validOptionalArray(value.toolCalls, (tool) => isRecord(tool)
         && typeof tool.id === 'string' && typeof tool.name === 'string'
         && ['running', 'done', 'failed'].includes(String(tool.status)))

@@ -15,7 +15,7 @@ import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
-import { ToolCallsCard } from '../components/ToolCallsCard';
+import { GroupedToolCallsCard, ToolCallsCard } from '../components/ToolCallsCard';
 import { AssistantClient } from '../services/AssistantClient';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -75,9 +75,6 @@ export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }>
                 {turn.question && turn.question !== turn.title ? (
                     <Text style={[styles.detailRequest, body]} selectable>{turn.question}</Text>
                 ) : null}
-                {turn.summary ? (
-                    <Text style={[styles.detailSummary, body]} selectable>{turn.summary}</Text>
-                ) : null}
 
                 <Text style={[styles.detailSection, section]}>
                     {t('workRecords.steps', '工作过程')}
@@ -86,6 +83,8 @@ export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }>
                     <Text style={[styles.detailEmpty, body]}>
                         {t('workRecords.noTools', '这一轮没有工具调用')}
                     </Text>
+                ) : turn.toolGroups && turn.toolGroups.length > 0 ? (
+                    <GroupedToolCallsCard groups={turn.toolGroups} />
                 ) : (
                     <ToolCallsCard toolCalls={turn.tools} />
                 )}
@@ -262,7 +261,6 @@ const styles = StyleSheet.create({
     detailScroll: { padding: spacing.md, paddingTop: spacing.sm },
     detailTitle: { fontWeight: '700', color: colors.text },
     detailRequest: { color: colors.text, marginTop: spacing.sm },
-    detailSummary: { color: colors.textSecondary, marginTop: spacing.sm },
     detailSection: {
         fontWeight: '600',
         color: colors.textSecondary,

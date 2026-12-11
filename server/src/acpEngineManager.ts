@@ -13,7 +13,10 @@ import type { AcpReplyImage } from './chatReplyImages.js';
 import type { ApprovalDecision, ApprovalRequest, ChatAttachment, ToolCallState } from './protocol.js';
 import type { ContextConsolidator } from './contextConsolidator.js';
 import { createContextSummaryClient, type ContextSummaryModel } from './contextSummaryModel.js';
-import { createWorkRecordTitleClient, WORK_REPLY_LIMIT, type WorkRecordTitleInput } from './workRecordTitle.js';
+import {
+    createWorkRecordTitleClient, formatWorkRecordReplyExcerpt, WORK_REPLY_LIMIT,
+    type WorkRecordGenerationResult, type WorkRecordTitleInput,
+} from './workRecordTitle.js';
 import {
     getDshPermissionMode, readDshModelSelection, readDshProfilePatches, resolveDshProfilePatchPath,
     setDshModelSelection, type DshModelSelection,
@@ -129,7 +132,7 @@ export interface EngineConnection {
     probeBackgroundDrain?: (timeoutMs: number) => Promise<boolean>;
     readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryJob[]>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
-    requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<string | undefined>;
+    requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<WorkRecordGenerationResult | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
     closed: Promise<void>;
     /** 主动关停连接并回收子进程 */
@@ -175,7 +178,7 @@ interface SessionRuntime {
     receivedToolStarts: Set<string>;
     toolSeq: number;
     toolProgress: Map<string, Record<string, unknown>>;
-    latestAssistantText?: { id?: string; excerpt: string };
+    latestAssistantText?: { id?: string; head: string; tail: string; totalLength: number };
     imageDeliveryError?: unknown;
     nativeReplyReceipt?: string;
 }
@@ -525,7 +528,7 @@ export class AcpEngineManager {
         this.contextConsolidator = cc;
     }
 
-    public async requestWorkRecordTitle(input: WorkRecordTitleInput): Promise<string | undefined> {
+    public async requestWorkRecordTitle(input: WorkRecordTitleInput): Promise<WorkRecordGenerationResult | undefined> {
         return this.connection?.requestWorkRecordTitle?.(input);
     }
 
@@ -1688,8 +1691,15 @@ export class AcpEngineManager {
                     // 文本不隐式终结进行中的工具：工具只从自己的终态更新收尾（协议允许重叠），未终结的由任务收尾兜底
                     if (runtime.callbacks.onWorkRecordReply) {
                         const previous = runtime.latestAssistantText;
-                        const prefix = previous && previous.id === messageId ? previous.excerpt : '';
-                        runtime.latestAssistantText = { id: messageId, excerpt: (prefix + text).slice(-WORK_REPLY_LIMIT) };
+                        const sameMessage = previous && previous.id === messageId;
+                        const totalLength = (sameMessage ? previous.totalLength : 0) + text.length;
+                        const head = sameMessage
+                            ? (previous.head.length < WORK_REPLY_LIMIT ? (previous.head + text).slice(0, WORK_REPLY_LIMIT) : previous.head)
+                            : text.slice(0, WORK_REPLY_LIMIT);
+                        const tail = sameMessage
+                            ? (previous.tail + text).slice(-WORK_REPLY_LIMIT)
+                            : text.slice(-WORK_REPLY_LIMIT);
+                        runtime.latestAssistantText = { id: messageId, head, tail, totalLength };
                     }
                     runtime.callbacks.onDelta(text);
                 }
@@ -1809,7 +1819,14 @@ export class AcpEngineManager {
         }
 
         // 截断提示由客户端按 stopReason 本地化插入，服务端不内嵌展示文案
-        runtime.callbacks.onWorkRecordReply?.(runtime.latestAssistantText?.excerpt.trim() ?? '');
+        const replyExcerpt = runtime.latestAssistantText
+            ? formatWorkRecordReplyExcerpt(
+                runtime.latestAssistantText.head,
+                runtime.latestAssistantText.tail,
+                runtime.latestAssistantText.totalLength,
+            )
+            : '';
+        runtime.callbacks.onWorkRecordReply?.(replyExcerpt);
         const payload: EngineStatusPayload = {};
         if (source === 'task_report' || stopReason === 'max_tokens') payload.stopReason = stopReason;
         if (runtime.nativeReplyReceipt) payload.nativeReplyReceipt = runtime.nativeReplyReceipt;

@@ -5,12 +5,25 @@ import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 
 import { AssistantClient } from '../services/AssistantClient';
+import { useSettingsStore } from '../store/useSettingsStore';
 import { ToolCallState } from '../types/assistantProtocol';
-import { theme } from '../utils/theme';
+import { auxFontSizes, getFontSizeMetrics } from '../utils/fontSize';
+import { colors, spacing, theme } from '../utils/theme';
+import { pageCardStyles } from './pageCardStyles';
+
+export interface ToolCallGroupItem {
+    id: string;
+    title: string;
+    tools: ToolCallState[];
+}
 
 interface ToolCallsCardProps {
     toolCalls: ToolCallState[];
     isProcessing?: boolean;
+}
+
+interface GroupedToolCallsCardProps {
+    groups: ToolCallGroupItem[];
 }
 
 /** 把工具原始摘要转成给用户看的一句话；不改变服务端保存的原始输入输出。 */
@@ -172,6 +185,87 @@ export const ToolCallsCard: React.FC<ToolCallsCardProps> = ({ toolCalls }) => (
     </View>
 );
 
+function ToolGroupCard({ group }: { group: ToolCallGroupItem }) {
+    const { t } = useTranslation();
+    const [expanded, setExpanded] = useState(false);
+    const metrics = getFontSizeMetrics(useSettingsStore((state) => state.fontSize));
+    const hasRunning = group.tools.some((tool) => tool.status === 'running');
+    const hasFailed = group.tools.some((tool) => tool.status === 'failed');
+    const statusColor = hasRunning
+        ? colors.primaryDark
+        : hasFailed
+            ? colors.dangerText
+            : colors.successText;
+    const countText = t('workRecords.toolCount', {
+        count: group.tools.length,
+        defaultValue: '{{count}} 次工具调用',
+    });
+    const failureText = hasFailed
+        ? ` · ${t('workRecords.groupHasFailure', { defaultValue: '含失败' })}`
+        : '';
+
+    return (
+        <View style={styles.groupCard}>
+            <TouchableOpacity
+                style={styles.groupHeader}
+                activeOpacity={0.7}
+                accessibilityRole="button"
+                accessibilityState={{ expanded }}
+                accessibilityLabel={`${group.title} · ${countText}${failureText}`}
+                testID={`tool-group-${group.id}`}
+                onPress={() => setExpanded((value) => !value)}
+            >
+                <View style={styles.groupHeaderLeft}>
+                    <Text
+                        style={[
+                            styles.groupTitle,
+                            { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight },
+                        ]}
+                        numberOfLines={2}
+                    >
+                        {group.title}
+                    </Text>
+                    <View style={styles.groupMetaRow}>
+                        {hasRunning ? (
+                            <ActivityIndicator size="small" color={statusColor} style={styles.groupStatusIcon} />
+                        ) : (
+                            <Icon
+                                name={hasFailed ? 'error' : 'check-circle'}
+                                size={14}
+                                color={statusColor}
+                                style={styles.groupStatusIcon}
+                            />
+                        )}
+                        <Text style={styles.groupMetaText}>{countText}</Text>
+                        {hasFailed ? (
+                            <Text style={[styles.groupMetaText, styles.groupFailureText]}>
+                                {failureText}
+                            </Text>
+                        ) : null}
+                    </View>
+                </View>
+                <Icon
+                    name={expanded ? 'expand-less' : 'expand-more'}
+                    size={20}
+                    color={colors.textSecondary}
+                />
+            </TouchableOpacity>
+            {expanded ? (
+                <View style={styles.groupBody}>
+                    <ToolCallsCard toolCalls={group.tools} />
+                </View>
+            ) : null}
+        </View>
+    );
+}
+
+/** 工作记录详情里多工具轮次的步骤折叠卡片；点开步骤查看该步的原始工具流水。 */
+export const GroupedToolCallsCard: React.FC<GroupedToolCallsCardProps> = ({ groups }) => (
+    <View style={styles.groupedList} testID="grouped-tool-calls">
+        {groups.map((group) => <ToolGroupCard key={group.id} group={group} />)}
+    </View>
+);
+
 const styles = StyleSheet.create({
     toolCallsList: {
         width: '100%',
@@ -259,5 +353,53 @@ const styles = StyleSheet.create({
         color: '#4B5563',
         fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
         lineHeight: 16,
+    },
+    groupedList: {
+        width: '100%',
+        alignSelf: 'stretch',
+    },
+    groupCard: {
+        width: '100%',
+        ...pageCardStyles.surface,
+        borderRadius: 12,
+        marginBottom: spacing.sm,
+        overflow: 'hidden',
+    },
+    groupHeader: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        paddingHorizontal: 12,
+        paddingVertical: 12,
+    },
+    groupHeaderLeft: {
+        flex: 1,
+        minWidth: 0,
+        marginRight: spacing.sm,
+        gap: 4,
+    },
+    groupTitle: {
+        fontWeight: '600',
+        color: colors.text,
+    },
+    groupMetaRow: {
+        flexDirection: 'row',
+        alignItems: 'center',
+        flexWrap: 'wrap',
+    },
+    groupStatusIcon: {
+        marginRight: 6,
+    },
+    groupMetaText: {
+        fontSize: auxFontSizes.caption,
+        color: colors.textSecondary,
+    },
+    groupFailureText: {
+        color: colors.dangerText,
+    },
+    groupBody: {
+        paddingHorizontal: 10,
+        paddingBottom: 10,
+        paddingTop: 2,
     },
 });

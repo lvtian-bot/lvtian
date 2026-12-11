@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { AssistantMessage, TaskExecutionState, ApprovalRequest, ToolCallState } from './protocol.js';
+import { AssistantMessage, TaskExecutionState, ApprovalRequest, ToolCallState, WorkRecordToolGroup } from './protocol.js';
 
 /** 版本 2 开始，工作区档案由 DSH 原生指令加载器提供。 */
 export const WORKSPACE_CONTEXT_VERSION = 2;
@@ -706,12 +706,23 @@ export class SessionManager {
         return message;
     }
 
-    public setWorkRecordTitle(sessionId: string, completed: AssistantMessage, title: string): AssistantMessage | undefined {
+    public setWorkRecordTitle(
+        sessionId: string,
+        completed: AssistantMessage,
+        metadata: string | { title: string; summary?: string; toolGroups?: WorkRecordToolGroup[] },
+    ): AssistantMessage | undefined {
         const session = this.getOrCreateSession(sessionId);
         const index = session.messages.indexOf(completed);
         if (index < 0 || completed.status !== 'done' || completed.workRecordTitle) return;
+        const resolved = typeof metadata === 'string' ? { title: metadata } : metadata;
         const seq = ++session.currentSeq;
-        const message = { ...completed, workRecordTitle: title, workRecordTitleSeq: seq };
+        const message: AssistantMessage = {
+            ...completed,
+            workRecordTitle: resolved.title,
+            ...(resolved.summary ? { workRecordSummary: resolved.summary } : {}),
+            ...(resolved.toolGroups?.length ? { workRecordToolGroups: resolved.toolGroups } : {}),
+            workRecordTitleSeq: seq,
+        };
         session.messages[index] = message;
         if (!this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq, m: message })) {
             session.messages[index] = completed;
