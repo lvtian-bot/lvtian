@@ -1,3 +1,4 @@
+import { type ComponentProps } from 'react';
 import {
     Modal,
     View,
@@ -12,7 +13,7 @@ import { useSettingsFont } from './settings';
 
 export interface ActionItem {
     label: string;
-    icon?: string;
+    icon?: ComponentProps<typeof Icon>['name'];
     onPress: () => void;
     destructive?: boolean;
     color?: string;
@@ -71,7 +72,7 @@ export const ActionSheetModal: React.FC<ActionSheetModalProps> = ({
                                 >
                                     {action.icon && (
                                         <Icon
-                                            name={action.icon as any}
+                                            name={action.icon}
                                             size={22}
                                             color={
                                                 action.color ||

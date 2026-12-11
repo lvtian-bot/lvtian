@@ -1,0 +1,308 @@
+import React from 'react';
+import Renderer, { act } from 'react-test-renderer';
+import { Alert, Linking, TouchableOpacity } from 'react-native';
+import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { WebView } from 'react-native-webview';
+import * as Clipboard from 'expo-clipboard';
+import { PreviewScreen } from '../src/screens/PreviewScreen';
+import { fsService } from '../src/services/FileSystemService';
+import * as onlineFiles from '../src/services/onlineFiles';
+import * as previewImages from '../src/services/previewImages';
+import { momentsIdentity } from '../src/services/MomentsCache';
+import { momentsService } from '../src/services/MomentsService';
+import { useAssistantStore } from '../src/store/useAssistantStore';
+import { useSettingsStore } from '../src/store/useSettingsStore';
+import type { RootStackParamList } from '../src/types/navigation';
+
+let mockParams: RootStackParamList['Preview'];
+const mockGoBack = jest.fn();
+const mockNavigate = jest.fn();
+const mockWebPostMessage = jest.fn();
+const mockWebInjectJs = jest.fn();
+let focusCleanup: (() => void) | undefined;
+
+jest.mock('@react-navigation/native', () => {
+    const ReactModule = require('react');
+    return {
+        useNavigation: () => ({ goBack: mockGoBack, navigate: mockNavigate }),
+        useRoute: () => ({ name: 'Preview', params: mockParams }),
+        useFocusEffect: (effect: () => void | (() => void)) => {
+            ReactModule.useEffect(() => {
+                const cleanup = effect();
+                focusCleanup = typeof cleanup === 'function' ? cleanup : undefined;
+                return cleanup;
+            }, [effect]);
+        },
+    };
+});
+
+jest.mock('react-i18next', () => {
+    const t = (key: string) => key;
+    return {
+        initReactI18next: { type: '3rdParty', init: jest.fn() },
+        useTranslation: () => ({ t }),
+    };
+});
+
+jest.mock('expo-clipboard', () => ({
+    setStringAsync: jest.fn().mockResolvedValue(true),
+}));
+
+jest.mock('react-native-webview', () => {
+    const mockReact = require('react');
+    const { View } = require('react-native');
+    return {
+        WebView: mockReact.forwardRef((props: object, ref: React.Ref<unknown>) => {
+            mockReact.useImperativeHandle(ref, () => ({
+                postMessage: mockWebPostMessage,
+                injectJavaScript: mockWebInjectJs,
+            }));
+            return <View {...props} />;
+        }),
+    };
+});
+
+const safeAreaMetrics = {
+    frame: { x: 0, y: 0, width: 360, height: 800 },
+    insets: { top: 24, left: 0, right: 0, bottom: 16 },
+};
+
+describe('PreviewScreen 预览页加固', () => {
+    let renderer: Renderer.ReactTestRenderer | undefined;
+
+    const mount = async (params: RootStackParamList['Preview']) => {
+        mockParams = params;
+        await act(async () => {
+            renderer = Renderer.create(
+                <SafeAreaProvider initialMetrics={safeAreaMetrics}>
+                    <PreviewScreen />
+                </SafeAreaProvider>,
+            );
+        });
+    };
+
+    const sendWebMessage = async (type: string, payload?: unknown) => {
+        const webView = renderer!.root.findByType(WebView);
+        await act(async () => {
+            webView.props.onMessage({ nativeEvent: { data: JSON.stringify({ type, payload }) } });
+        });
+    };
+
+    const postedMessages = () => mockWebPostMessage.mock.calls.map(
+        ([raw]) => JSON.parse(String(raw)) as { type: string; payload?: unknown },
+    );
+
+    const allTexts = () => renderer!.root.findAllByProps({}).flatMap(node => {
+        const child = node.props.children;
+        return typeof child === 'string' ? [child] : [];
+    });
+
+    beforeEach(() => {
+        jest.clearAllMocks();
+        focusCleanup = undefined;
+        jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        jest.spyOn(fsService, 'getCacheDirectoryUri').mockReturnValue('file:///cache/');
+        jest.spyOn(previewImages, 'resolveOnlineMarkdownImages').mockImplementation(
+            async ({ rawText }) => rawText,
+        );
+        useSettingsStore.setState({ markdownTheme: 'github', fontSize: 'standard' });
+        useAssistantStore.setState({
+            credentialsStatus: 'ready',
+            serverUrl: 'https://lvtian.example',
+            serverToken: 'token-1',
+        });
+    });
+
+    afterEach(async () => {
+        if (renderer) {
+            await act(async () => {
+                renderer?.unmount();
+            });
+            renderer = undefined;
+        }
+        jest.restoreAllMocks();
+    });
+
+    it('空文件加载完成后也会推送 SET_CONTENT 到 WebView（不白屏），并配置缓存目录权限', async () => {
+        jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '', mtime: 100 });
+        await mount({ filePath: '/docs/empty.md', source: 'server', title: 'empty.md' });
+
+        const webView = renderer!.root.findByType(WebView);
+        expect(webView.props.source).toMatchObject({ baseUrl: 'file:///cache/' });
+        expect(webView.props.allowingReadAccessToURL).toBe('file:///cache/');
+
+        await sendWebMessage('ON_READY');
+        expect(postedMessages()).toContainEqual({
+            type: 'SET_CONTENT',
+            payload: { content: '', theme: 'github' },
+        });
+    });
+
+    it('收到代码块 COPY_CODE 消息时写入原生剪贴板', async () => {
+        jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '```ts\nconst x = 1;\n```', mtime: 100 });
+        await mount({ filePath: 'notes/code.md', source: 'webdav', title: 'code.md' });
+        await sendWebMessage('ON_READY');
+        await sendWebMessage('COPY_CODE', 'const x = 1;\n');
+
+        expect(Clipboard.setStringAsync).toHaveBeenCalledTimes(1);
+        expect(Clipboard.setStringAsync).toHaveBeenCalledWith('const x = 1;\n');
+    });
+
+    it('加载失败时展示页内错误与重试按钮、禁用编辑按钮，重试成功后恢复可用', async () => {
+        const readSpy = jest.spyOn(onlineFiles, 'readOnlineFile')
+            .mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }))
+            .mockResolvedValueOnce({ content: '# 已恢复', etag: '"v2"' });
+
+        await mount({ filePath: 'notes/missing.md', source: 'webdav', title: 'missing.md' });
+
+        expect(Alert.alert).not.toHaveBeenCalled();
+        expect(renderer!.root.findAllByType(WebView)).toHaveLength(0);
+        expect(allTexts()).toEqual(expect.arrayContaining(['browser.error.ENOENT', 'common.retry']));
+
+        const buttons = renderer!.root.findAllByType(TouchableOpacity);
+        const editButton = buttons[1];
+        expect(editButton.props.disabled).toBe(true);
+
+        const retryButton = buttons.find(btn => btn.findAll(n => n.props.children === 'common.retry').length > 0);
+        expect(retryButton).toBeDefined();
+        await act(async () => {
+            retryButton?.props.onPress();
+        });
+
+        expect(readSpy).toHaveBeenCalledTimes(2);
+        expect(renderer!.root.findAllByType(WebView)).toHaveLength(1);
+        expect(renderer!.root.findAllByType(TouchableOpacity)[1].props.disabled).toBe(false);
+        await sendWebMessage('ON_READY');
+        expect(postedMessages()).toContainEqual({
+            type: 'SET_CONTENT',
+            payload: { content: '# 已恢复', theme: 'github' },
+        });
+    });
+
+    it('后发起的请求先返回时忽略旧请求结果，失焦后取消在途请求与图片二次推送', async () => {
+        let resolveFirst!: (snapshot: onlineFiles.OnlineFileSnapshot) => void;
+        let resolveSecond!: (snapshot: onlineFiles.OnlineFileSnapshot) => void;
+        const readSpy = jest.spyOn(onlineFiles, 'readOnlineFile')
+            .mockImplementationOnce(() => new Promise(resolve => { resolveFirst = resolve; }))
+            .mockImplementationOnce(() => new Promise(resolve => { resolveSecond = resolve; }));
+
+        await mount({ filePath: '/docs/first.md', source: 'server', title: 'first.md' });
+        expect(readSpy).toHaveBeenCalledTimes(1);
+
+        // 切到新路径触发第二次加载，同时旧加载仍在途
+        mockParams = { filePath: '/docs/second.md', source: 'server', title: 'second.md' };
+        await act(async () => {
+            renderer!.update(
+                <SafeAreaProvider initialMetrics={safeAreaMetrics}>
+                    <PreviewScreen />
+                </SafeAreaProvider>,
+            );
+        });
+        expect(readSpy).toHaveBeenCalledTimes(2);
+
+        await act(async () => {
+            resolveSecond({ content: '# 新文档', mtime: 200 });
+        });
+        await act(async () => {
+            resolveFirst({ content: '# 旧文档', mtime: 100 });
+        });
+
+        await sendWebMessage('ON_READY');
+        expect(postedMessages()).toContainEqual({
+            type: 'SET_CONTENT',
+            payload: { content: '# 新文档', theme: 'github' },
+        });
+        expect(postedMessages()).not.toContainEqual({
+            type: 'SET_CONTENT',
+            payload: { content: '# 旧文档', theme: 'github' },
+        });
+
+        // 异步图片解析期间失焦，失焦后不再推送陈旧的已替换图片内容
+        let resolveImg!: (value: string) => void;
+        jest.spyOn(previewImages, 'resolveOnlineMarkdownImages').mockImplementationOnce(
+            () => new Promise(resolve => { resolveImg = resolve; }),
+        );
+        mockWebPostMessage.mockClear();
+        mockParams = { filePath: '/docs/third.md', source: 'server', title: 'third.md' };
+        readSpy.mockResolvedValueOnce({ content: '![pic](a.png)', mtime: 300 });
+        await act(async () => {
+            renderer!.update(
+                <SafeAreaProvider initialMetrics={safeAreaMetrics}>
+                    <PreviewScreen />
+                </SafeAreaProvider>,
+            );
+        });
+        await sendWebMessage('ON_READY');
+        await act(async () => {
+            focusCleanup?.();
+            resolveImg('![pic](file:///cache/img_server_1.png)');
+        });
+        const afterBlurPayloads = postedMessages().filter(msg => msg.type === 'SET_CONTENT');
+        expect(afterBlurPayloads).toEqual([{
+            type: 'SET_CONTENT',
+            payload: { content: '![pic](a.png)', theme: 'github' },
+        }]);
+    });
+
+    it('失焦后在途加载报错不会覆盖界面或弹窗', async () => {
+        let rejectPending!: (error: Error) => void;
+        jest.spyOn(onlineFiles, 'readOnlineFile').mockImplementationOnce(
+            () => new Promise((_, reject) => { rejectPending = reject; }),
+        );
+
+        await mount({ filePath: '/docs/slow.md', source: 'server', title: 'slow.md' });
+        await act(async () => {
+            focusCleanup?.();
+            rejectPending(new Error('late network error'));
+        });
+
+        expect(Alert.alert).not.toHaveBeenCalled();
+        expect(allTexts()).not.toContain('late network error');
+    });
+
+    it('动态文章预览隐藏编辑按钮并校验当前服务端身份', async () => {
+        const identity = momentsIdentity({ serverUrl: 'https://lvtian.example', serverToken: 'token-1' });
+        const momentReadSpy = jest.spyOn(momentsService, 'read').mockResolvedValue({ content: '# 动态全文' });
+
+        await mount({
+            filePath: '/archive/2026/12/a.md',
+            source: 'server',
+            title: '动态文章',
+            moment: { id: '2026/12/a.md', serverIdentity: identity },
+        });
+
+        expect(momentReadSpy).toHaveBeenCalledWith(expect.anything(), '2026/12/a.md');
+        expect(allTexts()).not.toContain('common.edit');
+
+        await sendWebMessage('ON_READY');
+        expect(postedMessages()).toContainEqual({
+            type: 'SET_CONTENT',
+            payload: { content: '# 动态全文', theme: 'github' },
+        });
+    });
+
+    it('点击相对链接、纯锚点与外部链接时按规范路由或交由系统打开', async () => {
+        jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '# 目录', mtime: 100 });
+        const canOpenSpy = jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
+        const openUrlSpy = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+
+        await mount({ filePath: '/workspace/dir/current.md', source: 'server', title: 'current.md' });
+        await sendWebMessage('ON_READY');
+
+        await sendWebMessage('LINK_CLICK', '../sub/next%20doc.md#usage');
+        expect(mockNavigate).toHaveBeenCalledWith('Preview', {
+            filePath: '/workspace/sub/next doc.md',
+            source: 'server',
+            title: 'next doc.md',
+        });
+
+        mockNavigate.mockClear();
+        await sendWebMessage('LINK_CLICK', '#only-anchor');
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(openUrlSpy).not.toHaveBeenCalled();
+
+        await sendWebMessage('LINK_CLICK', 'https://example.com/guide');
+        expect(canOpenSpy).toHaveBeenCalledWith('https://example.com/guide');
+        expect(openUrlSpy).toHaveBeenCalledWith('https://example.com/guide');
+    });
+});

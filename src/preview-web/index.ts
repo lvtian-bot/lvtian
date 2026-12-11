@@ -166,11 +166,11 @@ document.addEventListener('click', function (e) {
         const encoded = copyBtn.getAttribute('data-code');
         if (encoded) {
             const code = decodeURIComponent(encoded);
-            // Copy via navigator or message
-            if (navigator.clipboard && navigator.clipboard.writeText) {
+            if (window.ReactNativeWebView) {
+                sendMessage('COPY_CODE', code);
+            } else if (navigator.clipboard && navigator.clipboard.writeText) {
                 navigator.clipboard.writeText(code).catch(() => {});
             }
-            sendMessage('COPY_CODE', code);
 
             const originalText = copyBtn.textContent || ps().copy;
             copyBtn.textContent = ps().copied;

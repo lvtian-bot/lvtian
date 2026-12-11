@@ -56,9 +56,7 @@ export function useFlashNoteList<T extends { id: string }>({
     const [nextFileIndex, setNextFileIndex] = useState(0);
     const [hasMore, setHasMore] = useState(true);
 
-    // Sync integration - REPLACED with global batch status listening
-    // const syncPaths = useMemo(() => { ... });
-    // const { syncStatus ... } = useCloudSync(syncPaths);
+    // Sync integration - handled via global batch status listening
 
     const checkSync = useCallback(() => flashNoteService.syncAll().catch(() => undefined), []);
 

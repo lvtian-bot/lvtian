@@ -30,7 +30,7 @@ export type RootStackParamList = {
     Recordings: undefined;
     RecordMeeting: { autoStart: boolean };
     RecordingDetail: { recordingId: string };
-    Preview: { filePath: string; source?: 'server' | 'webdav' | 'local'; title?: string;
+    Preview: { filePath: string; source: 'server' | 'webdav'; title?: string;
         chatFile?: { serverIdentity: string };
         moment?: { id: string; serverIdentity: string } };
     Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number; expectedEtag?: string };
