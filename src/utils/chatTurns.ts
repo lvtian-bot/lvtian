@@ -1,4 +1,13 @@
-import type { AssistantMessage, ToolCallState } from '../types/assistantProtocol';
+import type { AssistantMessage, ToolCallState, WorkRecordToolGroup } from '../types/assistantProtocol';
+
+export const WORK_RECORD_TOOL_GROUP_MIN = 6;
+
+/** 多工具轮次按步骤折叠后的工作过程组。 */
+export interface ChatTurnToolGroup {
+    id: string;
+    title: string;
+    tools: ToolCallState[];
+}
 
 /** 一轮“工作”：用户一次请求，加上它引发的全部工具与产出。 */
 export interface ChatTurn {
@@ -9,6 +18,7 @@ export interface ChatTurn {
     title: string;
     summary: string;
     tools: ToolCallState[];
+    toolGroups?: ChatTurnToolGroup[];
     startedAt: number;
     completedAt: number;
     status: 'running' | 'done' | 'error';
@@ -38,6 +48,42 @@ export function firstMeaningfulLine(text: string, maxLength: number): string {
     return line.length > maxLength ? `${line.slice(0, maxLength).trimEnd()}…` : line;
 }
 
+function resolveChatTurnToolGroups(
+    turnId: string,
+    tools: ToolCallState[],
+    rawGroups?: WorkRecordToolGroup[],
+): ChatTurnToolGroup[] | undefined {
+    if (!rawGroups?.length || tools.length < WORK_RECORD_TOOL_GROUP_MIN || rawGroups.length >= tools.length) {
+        return undefined;
+    }
+    const toolsById = new Map(tools.map((tool) => [tool.id, tool]));
+    if (toolsById.size !== tools.length) return undefined;
+
+    const seenIds = new Set<string>();
+    const resolved: ChatTurnToolGroup[] = [];
+    for (let index = 0; index < rawGroups.length; index++) {
+        const group = rawGroups[index];
+        const title = group.title.trim();
+        if (!title || group.toolCallIds.length === 0) return undefined;
+
+        const groupTools: ToolCallState[] = [];
+        for (const toolId of group.toolCallIds) {
+            if (seenIds.has(toolId)) return undefined;
+            const tool = toolsById.get(toolId);
+            if (!tool) return undefined;
+            seenIds.add(toolId);
+            groupTools.push(tool);
+        }
+        resolved.push({
+            id: `${turnId}:group:${index}:${groupTools[0].id}`,
+            title,
+            tools: groupTools,
+        });
+    }
+    if (seenIds.size !== tools.length) return undefined;
+    return resolved;
+}
+
 /**
  * 按“用户一次请求”切分历史消息。
  * 助手回复优先按 replyTo 归回它实际回答的请求；旧历史没有该字段时，回退到到达顺序。
@@ -46,6 +92,7 @@ export function firstMeaningfulLine(text: string, maxLength: number): string {
 export function buildChatTurns(messages: AssistantMessage[]): ChatTurn[] {
     const turns: ChatTurn[] = [];
     const turnsById = new Map<string, ChatTurn>();
+    const turnExtras = new Map<string, { hasGeneratedSummary: boolean; rawGroups?: WorkRecordToolGroup[] }>();
     let current: ChatTurn | undefined;
 
     for (const message of messages) {
@@ -68,6 +115,7 @@ export function buildChatTurns(messages: AssistantMessage[]): ChatTurn[] {
             };
             turns.push(current);
             turnsById.set(current.id, current);
+            turnExtras.set(current.id, { hasGeneratedSummary: false });
             continue;
         }
         // 后台汇报独立显示在主聊天，不计入任何用户请求的工作记录。
@@ -75,14 +123,25 @@ export function buildChatTurns(messages: AssistantMessage[]): ChatTurn[] {
         if (message.role !== 'assistant') continue;
         const target = message.replyTo ? turnsById.get(message.replyTo) : current;
         if (!target) continue;
+        const extra = turnExtras.get(target.id);
 
         if (message.workRecordTitle) target.title = message.workRecordTitle;
+        const generatedSummary = message.workRecordSummary?.trim();
+        if (generatedSummary && extra) {
+            target.summary = generatedSummary;
+            extra.hasGeneratedSummary = true;
+        }
+        if (message.workRecordToolGroups?.length && extra) {
+            extra.rawGroups = message.workRecordToolGroups;
+        }
         if (message.content.trim()) {
             target.answer = target.answer
                 ? `${target.answer}\n\n${message.content}`
                 : message.content;
-            // 列表摘要取最后一次正文的首行：过程性开场白不应盖过最终结论。
-            target.summary = firstMeaningfulLine(message.content, SUMMARY_MAX);
+            // 未生成概览时，列表摘要取最后一次正文的首行：过程性开场白不应盖过最终结论。
+            if (!extra?.hasGeneratedSummary) {
+                target.summary = firstMeaningfulLine(message.content, SUMMARY_MAX);
+            }
         }
         if (message.toolCalls?.length) {
             // 同一轮内按工具首次出现的正文锚点排序；缺失锚点时保持服务端数组顺序。
@@ -108,6 +167,9 @@ export function buildChatTurns(messages: AssistantMessage[]): ChatTurn[] {
 
     for (const turn of turns) {
         if (!turn.summary) turn.summary = firstMeaningfulLine(turn.answer, SUMMARY_MAX);
+        const extra = turnExtras.get(turn.id);
+        const toolGroups = resolveChatTurnToolGroups(turn.id, turn.tools, extra?.rawGroups);
+        if (toolGroups) turn.toolGroups = toolGroups;
     }
 
     return turns.reverse();

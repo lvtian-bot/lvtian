@@ -692,7 +692,8 @@
     "failed": "未完成",
     "conclusion": "结论",
     "noAnswer": "这一轮没有文字结论",
-    "inProgressHint": "正在进行，完成后显示结论"
+    "inProgressHint": "正在进行，完成后显示结论",
+    "groupHasFailure": "含失败"
   },
   "modelCredentials": {
     "chatGptAccount": "ChatGPT 账号",

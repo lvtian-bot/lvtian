@@ -695,7 +695,8 @@
     "failed": "Incomplete",
     "conclusion": "Conclusion",
     "noAnswer": "No written conclusion for this turn",
-    "inProgressHint": "In progress. The conclusion will appear when done."
+    "inProgressHint": "In progress. The conclusion will appear when done.",
+    "groupHasFailure": "has failures"
   },
   "modelCredentials": {
     "chatGptAccount": "ChatGPT account",

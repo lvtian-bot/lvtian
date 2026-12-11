@@ -194,4 +194,89 @@ describe('工作记录按轮聚合', () => {
         ]);
         expect(groups.map((group) => group.data.map((turn) => turn.id))).toEqual([['t'], ['y']]);
     });
+
+    test('优先使用服务端生成的列表概览，并在工具数达到 6 次且覆盖完整时解析步骤分组', () => {
+        const tools = Array.from({ length: 6 }, (_, i) => ({
+            id: `t${i + 1}`,
+            name: 'read',
+            status: 'done' as const,
+            summary: `read: file-${i + 1}.ts`,
+        }));
+        const turns = buildChatTurns([
+            message({ id: 'u1', role: 'user', content: '核对 6 个文件', timestamp: 1 }),
+            message({
+                id: 'a1',
+                role: 'assistant',
+                replyTo: 'u1',
+                content: '好的，我先帮你看一下。\n实际已完成 6 个文件的核对。',
+                workRecordTitle: '核对六个文件',
+                workRecordSummary: '读取 6 个文件并比对配置项后确认全部一致。',
+                toolCalls: tools,
+                workRecordToolGroups: [
+                    { title: '查阅基础文件', toolCallIds: ['t1', 't2', 't3'] },
+                    { title: '核对业务模块', toolCallIds: ['t4', 't5', 't6'] },
+                ],
+                timestamp: 2,
+                completedAt: 3,
+            }),
+        ]);
+        expect(turns[0].title).toBe('核对六个文件');
+        expect(turns[0].summary).toBe('读取 6 个文件并比对配置项后确认全部一致。');
+        expect(turns[0].tools.map((t) => t.id)).toEqual(['t1', 't2', 't3', 't4', 't5', 't6']);
+        expect(turns[0].toolGroups).toHaveLength(2);
+        expect(turns[0].toolGroups?.map((g) => ({ title: g.title, ids: g.tools.map((t) => t.id) }))).toEqual([
+            { title: '查阅基础文件', ids: ['t1', 't2', 't3'] },
+            { title: '核对业务模块', ids: ['t4', 't5', 't6'] },
+        ]);
+    });
+
+    test('工具分组不足 6 次、遗漏、重复或未实际折叠时自动回退平铺并保留全部原始工具', () => {
+        const sixTools = Array.from({ length: 6 }, (_, i) => ({
+            id: `t${i + 1}`,
+            name: 'read',
+            status: 'done' as const,
+            summary: `read: file-${i + 1}.ts`,
+        }));
+        const fiveTools = sixTools.slice(0, 5);
+
+        const cases = [
+            // 少于 6 次
+            {
+                tools: fiveTools,
+                groups: [{ title: '前两组', toolCallIds: ['t1', 't2'] }, { title: '后三组', toolCallIds: ['t3', 't4', 't5'] }],
+            },
+            // 遗漏工具
+            {
+                tools: sixTools,
+                groups: [{ title: '只含五个', toolCallIds: ['t1', 't2', 't3', 't4', 't5'] }],
+            },
+            // 重复 ID
+            {
+                tools: sixTools,
+                groups: [{ title: '重复', toolCallIds: ['t1', 't2', 't3'] }, { title: '后段', toolCallIds: ['t3', 't4', 't5', 't6'] }],
+            },
+            // 分组数等于工具数（未折叠）
+            {
+                tools: sixTools,
+                groups: sixTools.map((tool) => ({ title: `单步 ${tool.id}`, toolCallIds: [tool.id] })),
+            },
+        ];
+
+        for (const item of cases) {
+            const turns = buildChatTurns([
+                message({ id: 'u1', role: 'user', content: '测试回退', timestamp: 1 }),
+                message({
+                    id: 'a1',
+                    role: 'assistant',
+                    replyTo: 'u1',
+                    content: '完成。',
+                    toolCalls: item.tools,
+                    workRecordToolGroups: item.groups,
+                    timestamp: 2,
+                }),
+            ]);
+            expect(turns[0].toolGroups).toBeUndefined();
+            expect(turns[0].tools).toHaveLength(item.tools.length);
+        }
+    });
 });

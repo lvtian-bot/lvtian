@@ -65,6 +65,13 @@ export interface AssistantReplyImage {
     textOffset: number;
 }
 
+export interface WorkRecordToolGroup {
+    /** 这一步的简短说明 */
+    title: string;
+    /** 归属于这一步的原始工具调用 ID（按执行顺序） */
+    toolCallIds: string[];
+}
+
 export interface AssistantMessage {
     id: string;
     seq: number;
@@ -80,6 +87,10 @@ export interface AssistantMessage {
     replyTo?: string;
     /** 已完成轮次在工作记录里显示的标题，随助手回复保存。 */
     workRecordTitle?: string;
+    /** 已完成轮次在工作记录列表显示的概览（干了啥 + 结果是啥）。 */
+    workRecordSummary?: string;
+    /** 多工具轮次按步骤分组的折叠元数据，不改写原始 toolCalls。 */
+    workRecordToolGroups?: WorkRecordToolGroup[];
     content: string;
     timestamp: number;
     completedAt?: number;
@@ -207,6 +218,8 @@ export type ServerMessage =
           messageId: string;
           seq: number;
           title: string;
+          summary?: string;
+          toolGroups?: WorkRecordToolGroup[];
       }
     | {
           type: 'approval_request';

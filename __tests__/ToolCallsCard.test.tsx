@@ -1,11 +1,13 @@
 import { AssistantClient } from '../src/services/AssistantClient';
 import React from 'react';
-import { Text, TouchableOpacity } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, type TextStyle } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 import type { TFunction } from 'i18next';
-import '../src/i18n';
-import { ToolCallsCard, formatToolSummaryLocalized } from '../src/components/ToolCallsCard';
+import i18n from '../src/i18n';
+import { GroupedToolCallsCard, ToolCallsCard, formatToolSummaryLocalized } from '../src/components/ToolCallsCard';
+import { useSettingsStore } from '../src/store/useSettingsStore';
 import { ToolCallState } from '../src/types/assistantProtocol';
+import { getFontSizeMetrics } from '../src/utils/fontSize';
 
 const translations: Record<string, string> = {
     'assistant.toolActionRead': 'Read',
@@ -109,6 +111,68 @@ describe('ToolCallsCard', () => {
     it('renders empty tool lists safely', async () => {
         await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(<ToolCallsCard toolCalls={[]} />); });
         expect(buttons()).toHaveLength(0);
+    });
+
+    it('renders grouped tool steps collapsed by default, supports 3-level disclosure, failure hint, and font scaling', async () => {
+        useSettingsStore.setState({ fontSize: 'standard' });
+        const fetchDetail = jest.spyOn(AssistantClient.getInstance(), 'loadToolDetail')
+            .mockResolvedValue({ input: command.input, output: command.output });
+        const group1Tools: ToolCallState[] = [
+            { id: 'g1-t1', name: 'read', status: 'done', summary: 'read: docs/a.md', input: { file_path: 'docs/a.md' }, output: 'content A' },
+            { id: 'g1-t2', name: 'read', status: 'done', summary: 'read: docs/b.md', input: { file_path: 'docs/b.md' }, output: 'content B' },
+            { id: 'g1-t3', name: 'bash', status: 'done', summary: '$ ls', input: { description: '列出目录' }, output: 'dir listing' },
+        ];
+        const group2Tools: ToolCallState[] = [
+            { id: 'g2-t1', name: 'bash', status: 'failed', summary: '$ npm test', input: { description: '运行校验', command: 'npm test' }, output: 'failed log' },
+            { id: 'g2-t2', name: 'read', status: 'done', summary: 'read: docs/c.md', detailMessageId: 'reply-id' },
+            { id: 'g2-t3', name: 'read', status: 'done', summary: 'read: docs/d.md', output: 'content D' },
+        ];
+        const groups = [
+            { id: 'turn:group:0:g1-t1', title: '查阅相关文档', tools: group1Tools },
+            { id: 'turn:group:1:g2-t1', title: '运行检查并排查报错', tools: group2Tools },
+        ];
+
+        await ReactTestRenderer.act(async () => {
+            renderer = ReactTestRenderer.create(<GroupedToolCallsCard groups={groups} />);
+        });
+
+        // Level 1: both groups collapsed by default, failure indicator shown only on group 2.
+        const findPressTarget = (testID: string) => renderer!.root
+            .findAllByProps({ testID })
+            .find((node) => typeof node.props.onPress === 'function')!;
+        const g1Btn = findPressTarget('tool-group-turn:group:0:g1-t1');
+        const g2Btn = findPressTarget('tool-group-turn:group:1:g2-t1');
+        expect(g1Btn.props.accessibilityState).toEqual({ expanded: false });
+        expect(g2Btn.props.accessibilityState).toEqual({ expanded: false });
+        expect(texts()).toContain('查阅相关文档');
+        expect(texts()).toContain('运行检查并排查报错');
+        expect(texts().some((text) => typeof text === 'string' && text.includes(i18n.t('workRecords.groupHasFailure')))).toBe(true);
+        expect(renderer!.root.findAllByProps({ testID: 'tool-card-g1-t1' })).toHaveLength(0);
+
+        // Font size scaling applies to group title.
+        const groupTitleFontSize = (title: string) => {
+            const node = renderer!.root.findAllByType(Text).find((item) => item.props.children === title);
+            return StyleSheet.flatten<TextStyle>(node?.props.style)?.fontSize;
+        };
+        expect(groupTitleFontSize('查阅相关文档')).toBe(getFontSizeMetrics('standard').chatBody);
+        await ReactTestRenderer.act(async () => { useSettingsStore.setState({ fontSize: 'large' }); });
+        expect(groupTitleFontSize('查阅相关文档')).toBe(getFontSizeMetrics('large').chatBody);
+
+        // Expand group 1 -> Level 2 shows group 1 tools, group 2 stays collapsed.
+        await ReactTestRenderer.act(async () => g1Btn.props.onPress());
+        expect(g1Btn.props.accessibilityState).toEqual({ expanded: true });
+        expect(g2Btn.props.accessibilityState).toEqual({ expanded: false });
+        expect(renderer!.root.findAllByProps({ testID: 'tool-card-g1-t1' }).length).toBeGreaterThan(0);
+        expect(renderer!.root.findAllByProps({ testID: 'tool-card-g2-t2' })).toHaveLength(0);
+
+        // Expand group 2 -> Level 2 shows group 2 tools; click compact tool g2-t2 -> Level 3 fetches detail.
+        await ReactTestRenderer.act(async () => g2Btn.props.onPress());
+        const g2ToolCard = renderer!.root.findAllByProps({ testID: 'tool-card-g2-t2' })[0];
+        const g2ToolBtn = g2ToolCard.findByType(TouchableOpacity);
+        expect(fetchDetail).not.toHaveBeenCalled();
+        await ReactTestRenderer.act(async () => g2ToolBtn.props.onPress());
+        expect(fetchDetail).toHaveBeenCalledWith('reply-id', 'g2-t2');
+        expect(texts()).toContain(command.output);
     });
 
 });

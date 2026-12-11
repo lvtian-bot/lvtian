@@ -542,6 +542,64 @@ describe('从绿天底栏进入动态', () => {
                 });
             });
             expect(texts().filter(value => value === title)).toHaveLength(2);
+
+            const tools = Array.from({ length: 6 }, (_, i) => ({
+                id: `m-tool-${i + 1}`,
+                name: 'read',
+                status: 'done' as const,
+                summary: `read: file-${i + 1}.ts`,
+            }));
+            const req2: AssistantMessage = {
+                id: 'req-2',
+                seq: 5,
+                role: 'user',
+                status: 'sent',
+                content: '核对 6 份文件',
+                timestamp: first.clippedAt + 120_000,
+            };
+            const reply2: AssistantMessage = {
+                id: 'reply-2',
+                seq: 6,
+                role: 'assistant',
+                status: 'done',
+                replyTo: req2.id,
+                content: '好的。\n已完成全部核对。',
+                toolCalls: tools,
+                timestamp: first.clippedAt + 120_001,
+                completedAt: first.clippedAt + 130_000,
+            };
+            const summary2 = '读取 6 份文件后确认内容一致。';
+            const toolGroups2 = [
+                { title: '查阅基础文件', toolCallIds: ['m-tool-1', 'm-tool-2', 'm-tool-3'] },
+                { title: '核对业务模块', toolCallIds: ['m-tool-4', 'm-tool-5', 'm-tool-6'] },
+            ];
+            await act(async () => {
+                receiver.handleServerMessage({
+                    type: 'sync_result',
+                    sessionId: 'main',
+                    currentSeq: 6,
+                    taskState: 'completed',
+                    replaceCache: true,
+                    messages: [request, { ...reply, workRecordTitle: title }, req2, reply2],
+                });
+            });
+            await act(async () => receiver.handleServerMessage({
+                type: 'work_record_title',
+                sessionId: 'main',
+                messageId: reply2.id,
+                seq: 7,
+                title: '核对六份文件',
+                summary: summary2,
+                toolGroups: toolGroups2,
+            }));
+            expect(useAssistantStore.getState().messages.find(m => m.id === reply2.id)).toEqual({
+                ...reply2,
+                workRecordTitle: '核对六份文件',
+                workRecordSummary: summary2,
+                workRecordToolGroups: toolGroups2,
+            });
+            await pressTestId('work-record-req-2');
+            expect(texts()).toEqual(expect.arrayContaining(['核对六份文件', '查阅基础文件', '核对业务模块']));
         } finally {
             await act(async () => client.disconnect());
         }

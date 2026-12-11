@@ -27,7 +27,10 @@ import { AcpEngineManager, EngineStatusPayload, type EngineFailure } from './acp
 import { FileManager, FileManagerError } from './fileManager.js';
 import { ContextConsolidator } from './contextConsolidator.js';
 import { DEEPSEEK_FLASH_ROUTE } from './sessionTitleConfig.js';
-import { WORK_REQUEST_LIMIT, type WorkRecordTitleInput } from './workRecordTitle.js';
+import {
+    buildWorkRecordTools, resolveToolGroups, WORK_REPLY_LIMIT, WORK_REQUEST_LIMIT,
+    type WorkRecordTitleInput,
+} from './workRecordTitle.js';
 import { ClipperMomentsClient, MomentsArchive } from './moments.js';
 import { handleMomentsHttp } from './momentsHttp.js';
 import { AccountUsageService, resolveDshHomeDir } from './accountUsage.js';
@@ -1367,7 +1370,16 @@ export class LvtianServer {
                         titleInput.request = [titleInput.request.slice(0, WORK_REQUEST_LIMIT / 2), titleSupplements]
                             .filter(Boolean).join('\n\n');
                     }
-                    this.publishWorkRecordTitle(sessionId, message, titleInput);
+                    titleInput.reply = titleInput.reply.trim().slice(0, WORK_REPLY_LIMIT);
+                    const { orderedToolIds, tools, groupTools } = buildWorkRecordTools(
+                        message.toolCalls,
+                        message.toolCallPositions,
+                    );
+                    if (tools.length > 0) {
+                        titleInput.tools = tools;
+                        titleInput.groupTools = groupTools;
+                    }
+                    this.publishWorkRecordTitle(sessionId, message, titleInput, orderedToolIds);
                 }
             },
         },
@@ -1392,14 +1404,32 @@ export class LvtianServer {
         });
     }
 
-    private async publishWorkRecordTitle(sessionId: string, message: AssistantMessage, input: WorkRecordTitleInput): Promise<void> {
+    private async publishWorkRecordTitle(
+        sessionId: string,
+        message: AssistantMessage,
+        input: WorkRecordTitleInput,
+        orderedToolIds: string[],
+    ): Promise<void> {
         try {
-            const title = await this.acpEngine.requestWorkRecordTitle(input);
-            if (!title) return;
-            const saved = this.sessionManager.setWorkRecordTitle(sessionId, message, title);
-            if (saved?.workRecordTitleSeq !== undefined) {
+            const generated = await this.acpEngine.requestWorkRecordTitle(input);
+            if (!generated) return;
+            const toolGroups = generated.toolGroupRanges
+                ? resolveToolGroups(generated.toolGroupRanges, orderedToolIds)
+                : undefined;
+            const saved = this.sessionManager.setWorkRecordTitle(sessionId, message, {
+                title: generated.title,
+                ...(generated.summary ? { summary: generated.summary } : {}),
+                ...(toolGroups?.length ? { toolGroups } : {}),
+            });
+            if (saved?.workRecordTitleSeq !== undefined && saved.workRecordTitle) {
                 this.broadcastSession(sessionId, {
-                    type: 'work_record_title', sessionId, messageId: saved.id, seq: saved.workRecordTitleSeq, title,
+                    type: 'work_record_title',
+                    sessionId,
+                    messageId: saved.id,
+                    seq: saved.workRecordTitleSeq,
+                    title: saved.workRecordTitle,
+                    ...(saved.workRecordSummary ? { summary: saved.workRecordSummary } : {}),
+                    ...(saved.workRecordToolGroups?.length ? { toolGroups: saved.workRecordToolGroups } : {}),
                 });
             }
         } catch {
