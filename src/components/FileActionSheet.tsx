@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { type ComponentProps } from 'react';
 import {
     Modal,
     View,
@@ -14,7 +14,7 @@ import { useSettingsFont } from './settings';
 
 export interface FileAction {
     label: string;
-    icon: string;
+    icon: ComponentProps<typeof Icon>['name'];
     onPress: () => void;
     destructive?: boolean;
 }
@@ -59,7 +59,7 @@ export const FileActionSheet: React.FC<FileActionSheetProps> = ({
                                         onPress={action.onPress}
                                     >
                                         <Icon
-                                            name={action.icon as any}
+                                            name={action.icon}
                                             size={24}
                                             color={action.destructive ? theme.colors.error : theme.colors.text}
                                         />

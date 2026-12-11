@@ -38,6 +38,25 @@ function hrefPath(href: string): string {
     return decodeDavPath(href.replace(/&amp;/g, '&').replace(/^https?:\/\/[^/]+/i, '').split(/[?#]/, 1)[0]);
 }
 
+type WebDavError = Error & { status?: number; code?: string };
+
+function createWebDavError(message: string, details: { status?: number; code?: string }): WebDavError {
+    return Object.assign(new Error(message), details);
+}
+
+function getErrorMeta(error: unknown): { name?: string; message?: string; status?: number; code?: string } {
+    if (!error || typeof error !== 'object') {
+        return {};
+    }
+    const record = error as { name?: unknown; message?: unknown; status?: unknown; code?: unknown };
+    return {
+        name: typeof record.name === 'string' ? record.name : undefined,
+        message: typeof record.message === 'string' ? record.message : undefined,
+        status: typeof record.status === 'number' ? record.status : undefined,
+        code: typeof record.code === 'string' ? record.code : undefined,
+    };
+}
+
 export class WebDavProvider implements ICloudProvider {
     private server: string;
     private authHeader: string;
@@ -107,7 +126,7 @@ export class WebDavProvider implements ICloudProvider {
                     'Pragma': 'no-cache',
                     ...headers
                 },
-                body: body as any,
+                body: body as RequestInit['body'],
                 signal: controller.signal,
             });
 
@@ -122,10 +141,10 @@ export class WebDavProvider implements ICloudProvider {
 
             if (!response.ok) {
                 const errText = await response.text().catch(() => '');
-                const err: any = new Error(`WebDav ${method} 请求失败 (${response.status}): ${errText}`);
-                err.status = response.status;
-                err.code = response.status === 404 ? 'NOT_FOUND' : 'REQUEST_FAILED';
-                throw err;
+                throw createWebDavError(`WebDav ${method} 请求失败 (${response.status}): ${errText}`, {
+                    status: response.status,
+                    code: response.status === 404 ? 'NOT_FOUND' : 'REQUEST_FAILED',
+                });
             }
 
             if (maxBytes !== undefined) {
@@ -134,9 +153,10 @@ export class WebDavProvider implements ICloudProvider {
                     const cl = parseInt(clHeader, 10);
                     if (!isNaN(cl) && cl > maxBytes) {
                         controller.abort();
-                        const limitErr: any = new Error(`文件体积超过限制 (${(cl / 1024 / 1024).toFixed(1)}MB > ${(maxBytes / 1024 / 1024).toFixed(1)}MB)`);
-                        limitErr.code = 'LIMIT_EXCEEDED';
-                        throw limitErr;
+                        throw createWebDavError(
+                            `文件体积超过限制 (${(cl / 1024 / 1024).toFixed(1)}MB > ${(maxBytes / 1024 / 1024).toFixed(1)}MB)`,
+                            { code: 'LIMIT_EXCEEDED' }
+                        );
                     }
                 }
             }
@@ -146,21 +166,21 @@ export class WebDavProvider implements ICloudProvider {
             if (maxBytes !== undefined) {
                 const actualBytes = new Blob([text]).size;
                 if (actualBytes > maxBytes) {
-                    const limitErr: any = new Error(`文件体积超过限制 (${(actualBytes / 1024 / 1024).toFixed(1)}MB > ${(maxBytes / 1024 / 1024).toFixed(1)}MB)`);
-                    limitErr.code = 'LIMIT_EXCEEDED';
-                    throw limitErr;
+                    throw createWebDavError(
+                        `文件体积超过限制 (${(actualBytes / 1024 / 1024).toFixed(1)}MB > ${(maxBytes / 1024 / 1024).toFixed(1)}MB)`,
+                        { code: 'LIMIT_EXCEEDED' }
+                    );
                 }
             }
 
             return { text, status: response.status, headers: response.headers };
-        } catch (error: any) {
-            if (error?.name === 'AbortError') {
-                const timeoutErr: any = new Error('网盘请求超时，请检查网络连接');
-                timeoutErr.code = 'TIMEOUT';
-                throw timeoutErr;
+        } catch (error: unknown) {
+            const errorMeta = getErrorMeta(error);
+            if (errorMeta.name === 'AbortError') {
+                throw createWebDavError('网盘请求超时，请检查网络连接', { code: 'TIMEOUT' });
             }
 
-            if (retries > 0 && (error?.message === 'Network request failed' || error?.message?.includes('Network request failed'))) {
+            if (retries > 0 && (errorMeta.message === 'Network request failed' || errorMeta.message?.includes('Network request failed'))) {
                 clearTimeout(timeoutId);
                 const delay = 1000 * (4 - retries) + Math.random() * 500;
                 await new Promise(resolve => setTimeout(resolve, delay));
@@ -187,7 +207,7 @@ export class WebDavProvider implements ICloudProvider {
                     'Pragma': 'no-cache',
                     ...headers
                 },
-                body: body as any,
+                body: body as RequestInit['body'],
                 signal: controller.signal,
             });
 
@@ -202,22 +222,21 @@ export class WebDavProvider implements ICloudProvider {
             }
 
             return response;
-        } catch (error: any) {
-            if (error?.name === 'AbortError') {
-                const timeoutErr: any = new Error('网盘请求超时，请检查网络连接');
-                timeoutErr.code = 'TIMEOUT';
-                throw timeoutErr;
+        } catch (error: unknown) {
+            const errorMeta = getErrorMeta(error);
+            if (errorMeta.name === 'AbortError') {
+                throw createWebDavError('网盘请求超时，请检查网络连接', { code: 'TIMEOUT' });
             }
 
             // Retry on network errors
-            if (retries > 0 && (error?.message === 'Network request failed' || error?.message?.includes('Network request failed'))) {
+            if (retries > 0 && (errorMeta.message === 'Network request failed' || errorMeta.message?.includes('Network request failed'))) {
                 const delay = 1000 * (4 - retries) + Math.random() * 500;
                 console.log(`[WebDav] Network error, retrying in ${delay.toFixed(0)}ms...`);
                 await new Promise(resolve => setTimeout(() => resolve(undefined), delay));
                 return this.requestWithRetry(method, key, headers, body, retries - 1);
             }
 
-            if (error?.message === 'Network request failed' || error?.message?.includes('Network request failed')) {
+            if (errorMeta.message === 'Network request failed' || errorMeta.message?.includes('Network request failed')) {
                 console.log(`[WebDav] Network request failed: ${method} ${url}`);
             } else {
                 console.error(`[WebDav] Request failed: ${method} ${url}`, error);
@@ -282,10 +301,10 @@ export class WebDavProvider implements ICloudProvider {
                 // 412 已确认版本冲突，再查询元数据失败也不能将它降级为普通上传失败。
                 throw Object.assign(new Error('Precondition Failed'), { code: 'PreconditionFailed' });
             }
-            const e: any = new Error(`WebDav Upload Failed: ${response.status} ${response.statusText}`);
-            e.status = response.status;
-            e.code = response.status === 401 || response.status === 403 ? 'UNAUTHORIZED' : 'REQUEST_FAILED';
-            throw e;
+            throw createWebDavError(`WebDav Upload Failed: ${response.status} ${response.statusText}`, {
+                status: response.status,
+                code: response.status === 401 || response.status === 403 ? 'UNAUTHORIZED' : 'REQUEST_FAILED',
+            });
         }
 
         // Fetch verification metadata and return the exact uploaded snapshot
@@ -465,8 +484,9 @@ export class WebDavProvider implements ICloudProvider {
         let res: { text: string };
         try {
             res = await this.requestText('PROPFIND', key, headers);
-        } catch (err: any) {
-            if (err?.status === 404 || err?.code === 'NOT_FOUND') {
+        } catch (err: unknown) {
+            const errMeta = getErrorMeta(err);
+            if (errMeta.status === 404 || errMeta.code === 'NOT_FOUND') {
                 return null;
             }
             throw err;

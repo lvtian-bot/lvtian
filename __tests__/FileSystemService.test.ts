@@ -27,6 +27,11 @@ jest.mock('expo-file-system', () => {
 const mockFile = jest.mocked(File);
 const mockDirectory = jest.mocked(Directory);
 
+type PrivateFileSystemService = {
+  rootDir: { uri: string; exists: boolean };
+  migrateLegacyStorage(): void;
+};
+
 it('Android 10 直接使用系统下载目录和原文件名', async () => {
   const originalOS = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
   const originalVersion = Object.getOwnPropertyDescriptor(Platform, 'Version')!;
@@ -138,7 +143,7 @@ describe('本地文件异步写入', () => {
     const oldDelete = jest.fn();
 
     // 模拟旧目录存在
-    mockDirectory.mockImplementation((parent: any, name?: any) => {
+    mockDirectory.mockImplementation((_parent: unknown, name?: unknown) => {
       if (name === 'mdnote_docs') {
         return {
           uri: 'file:///documents/mdnote_docs',
@@ -146,17 +151,18 @@ describe('本地文件异步写入', () => {
           move: oldMove,
           list: oldList,
           delete: oldDelete,
-        } as any;
+        } as unknown as Directory;
       }
       return {
         uri: 'file:///documents/lvtian_docs',
         exists: false,
         create: jest.fn(),
-      } as any;
+      } as unknown as Directory;
     });
 
-    (fsService as any).rootDir = { uri: 'file:///documents/lvtian_docs', exists: false };
-    (fsService as any).migrateLegacyStorage();
+    const privateFsService = fsService as unknown as PrivateFileSystemService;
+    privateFsService.rootDir = { uri: 'file:///documents/lvtian_docs', exists: false };
+    privateFsService.migrateLegacyStorage();
 
     expect(oldMove).toHaveBeenCalled();
   });
@@ -166,7 +172,7 @@ describe('本地文件异步写入', () => {
     const mockLegacySubFile = { name: 'sub.md', exists: true, move: subFileMove };
     const subDirDelete = jest.fn();
     const mockLegacySubDir = Object.assign(
-      Object.create((Directory as any).prototype || {}),
+      Object.create(Directory.prototype || {}),
       {
         name: 'archive',
         exists: true,
@@ -185,24 +191,25 @@ describe('本地文件异步写入', () => {
       delete: oldRootDirDelete,
     };
 
-    mockDirectory.mockImplementation((parent: any, name?: any) => {
-      if (name === 'mdnote_docs') return mockOldRootDir as any;
+    mockDirectory.mockImplementation((_parent: unknown, name?: unknown) => {
+      if (name === 'mdnote_docs') return mockOldRootDir as unknown as Directory;
       if (name === 'archive') {
         return {
           name: 'archive',
           exists: true, // 目标 archive 目录已存在，触发递归合并
           list: jest.fn().mockReturnValue([]),
-        } as any;
+        } as unknown as Directory;
       }
-      return { exists: true, list: jest.fn().mockReturnValue([]) } as any;
+      return { exists: true, list: jest.fn().mockReturnValue([]) } as unknown as Directory;
     });
 
     mockFile.mockImplementation(() => ({
       exists: false,
-    }) as any);
+    }) as unknown as File);
 
-    (fsService as any).rootDir = { uri: 'file:///documents/lvtian_docs', exists: true };
-    (fsService as any).migrateLegacyStorage();
+    const privateFsService = fsService as unknown as PrivateFileSystemService;
+    privateFsService.rootDir = { uri: 'file:///documents/lvtian_docs', exists: true };
+    privateFsService.migrateLegacyStorage();
 
     expect(subFileMove).toHaveBeenCalled();
     expect(subDirDelete).toHaveBeenCalled();
@@ -243,9 +250,62 @@ describe('新版附件读取', () => {
 describe('预览缓存信息', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('返回毫秒时间，供预览判断七天缓存有效期', () => {
+  it('返回缓存目录 URI 和毫秒时间，供预览与权限判断', () => {
     mockFile.mockImplementation(() => ({ exists: true, modificationTime: 1700000000123 }) as unknown as File);
+    expect(fsService.getCacheDirectoryUri()).toBe('file:///cache/');
     expect(fsService.getCacheFileInfo('file:///cache/image')).toEqual({ exists: true, modificationTime: 1700000000123 });
+  });
+
+  it('清理过期与超量前缀缓存文件，保留其他前缀与目录且容忍单条删除失败', () => {
+    const now = Date.now();
+    const makeEntry = (name: string, modificationTime: number | null, throwOnDelete = false) => {
+      const del = jest.fn(() => {
+        if (throwOnDelete) throw new Error('busy');
+      });
+      const instance = Object.assign(Object.create(File.prototype), {
+        name,
+        modificationTime,
+        delete: del,
+      });
+      return { instance, del };
+    };
+
+    const expired = makeEntry('img_server_old.png', now - 8 * 24 * 60 * 60 * 1000);
+    const nullMtime = makeEntry('img_webdav_unknown', null, true);
+    const olderValid = makeEntry('img_webdav_1.jpg', now - 5_000);
+    const middleValid = makeEntry('img_server_2.png', now - 3_000);
+    const newestValid = makeEntry('img_webdav_3.webp', now - 1_000);
+    const unrelatedFile = makeEntry('other_download.pdf', now - 30 * 24 * 60 * 60 * 1000);
+    const dirDelete = jest.fn();
+    const subDir = Object.assign(Object.create(Directory.prototype), {
+      name: 'img_server_dir',
+      delete: dirDelete,
+    });
+
+    mockDirectory.mockImplementationOnce(() => ({
+      exists: true,
+      list: () => [
+        expired.instance,
+        nullMtime.instance,
+        olderValid.instance,
+        middleValid.instance,
+        newestValid.instance,
+        unrelatedFile.instance,
+        subDir,
+      ],
+    }) as unknown as Directory);
+
+    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+    fsService.pruneCacheFiles(['img_server_', 'img_webdav_'], 7 * 24 * 60 * 60 * 1000, 2);
+
+    expect(expired.del).toHaveBeenCalledTimes(1);
+    expect(nullMtime.del).toHaveBeenCalledTimes(1);
+    expect(olderValid.del).toHaveBeenCalledTimes(1);
+    expect(middleValid.del).not.toHaveBeenCalled();
+    expect(newestValid.del).not.toHaveBeenCalled();
+    expect(unrelatedFile.del).not.toHaveBeenCalled();
+    expect(dirDelete).not.toHaveBeenCalled();
+    expect(warnSpy).toHaveBeenCalledTimes(1);
   });
 });
 
