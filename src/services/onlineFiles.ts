@@ -60,9 +60,13 @@ export async function saveOnlineFile(source: OnlineSource, path: string, content
 }
 
 const textExtensions = new Set(['md', 'markdown', 'txt', 'json', 'js', 'ts', 'html', 'css', 'yaml', 'yml', 'sh', 'log', 'xml', 'csv']);
+export function isTextPreviewName(name: string): boolean {
+    const dot = name.lastIndexOf('.');
+    return dot >= 0 && textExtensions.has(name.slice(dot + 1).toLowerCase());
+}
+
 export function previewMode(item: Pick<OnlineFileItem, 'name' | 'size'>): 'text' | 'oversized' | 'unsupported' {
-    const dot = item.name.lastIndexOf('.');
-    if (dot < 0 || !textExtensions.has(item.name.slice(dot + 1).toLowerCase())) return 'unsupported';
+    if (!isTextPreviewName(item.name)) return 'unsupported';
     return item.size <= 5 * 1024 * 1024 ? 'text' : 'oversized';
 }
 

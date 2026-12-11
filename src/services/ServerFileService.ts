@@ -15,6 +15,10 @@ interface FileEndpoint {
 
 export type ChatReplyImageReference = { id: string } | { path: string };
 
+export function isChatImageName(name: string): boolean {
+    return /\.(?:png|jpe?g|webp|gif)$/i.test(name);
+}
+
 export function getChatReplyImageSource(
     serverUrl: string, token: string, reference: ChatReplyImageReference,
 ): ImageURISource | undefined {

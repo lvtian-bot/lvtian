@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef, type ComponentRef } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity, Linking } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity, Linking, type ImageURISource } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRoute, useNavigation, RouteProp, useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -8,11 +8,15 @@ import { WebView } from 'react-native-webview';
 import * as Clipboard from 'expo-clipboard';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { PageTopBar } from '../components/PageTopBar';
+import { ImageViewerModal } from '../components/ImageViewerModal';
+import { confirmChatFileDownload } from '../components/chatFileAlerts';
 import { useSettingsFont } from '../components/settings';
 import i18n from '../i18n';
 import { RootStackParamList } from '../types/navigation';
 import { fsService } from '../services/FileSystemService';
-import { readOnlineFile, type OnlineFileSnapshot } from '../services/onlineFiles';
+import { previewMode, readOnlineFile, type OnlineFileSnapshot } from '../services/onlineFiles';
+import { getChatReplyImageSource, isChatImageName, serverFileService } from '../services/ServerFileService';
+import { chatServerIdentity } from '../services/chatNotifications';
 import { momentsIdentity } from '../services/MomentsCache';
 import { momentsService } from '../services/MomentsService';
 import { resolveOnlineMarkdownImages, resolveRelativeDocumentPath } from '../services/previewImages';
@@ -24,22 +28,26 @@ import { getFontSizeMetrics } from '../utils/fontSize';
 
 type PreviewScreenRouteProp = RouteProp<RootStackParamList, 'Preview'>;
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
-type LoadStatus = 'loading' | 'ready' | 'error';
+type LoadStatus = 'loading' | 'ready' | 'error' | 'download' | 'image';
 interface LoadState {
     status: LoadStatus;
     targetKey: string | null;
     errorMessage: string | null;
+    file?: { path: string; name: string };
+    image?: ImageURISource;
 }
 
 export const PreviewScreen = () => {
     const font = useSettingsFont();
     const route = useRoute<PreviewScreenRouteProp>();
     const navigation = useNavigation<NavigationProp>();
+    const { goBack } = navigation;
     const { t } = useTranslation();
-    const { filePath, source, title, moment } = route.params;
+    const { filePath: requestedPath, source, title, moment, chatFile } = route.params;
     const momentId = moment?.id;
     const momentServerIdentity = moment?.serverIdentity;
-    const currentTargetKey = `${source}|${filePath}|${momentId ?? ''}|${momentServerIdentity ?? ''}`;
+    const linkedServerIdentity = chatFile?.serverIdentity;
+    const currentTargetKey = `${source}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}`;
     const { markdownTheme, fontSize } = useSettingsStore();
     const previewFontSize = getFontSizeMetrics(fontSize).chatBody;
     const insets = useSafeAreaInsets();
@@ -51,6 +59,9 @@ export const PreviewScreen = () => {
         targetKey: null,
         errorMessage: null,
     });
+    const currentLoad = loadState.targetKey === currentTargetKey ? loadState : undefined;
+    const filePath = currentLoad?.file?.path ?? requestedPath;
+    const fileTitle = currentLoad?.file?.name || title || filePath.split('/').pop() || filePath;
     const [isWebViewReady, setIsWebViewReady] = useState(false);
     const webViewRef = useRef<ComponentRef<typeof WebView>>(null);
     const loadRequestIdRef = useRef(0);
@@ -97,11 +108,17 @@ export const PreviewScreen = () => {
 
     const loadFile = useCallback(async () => {
         const requestId = ++loadRequestIdRef.current;
+        const isCurrent = () => requestId === loadRequestIdRef.current;
+        const isLinkedServerCurrent = () => {
+            const state = useAssistantStore.getState();
+            return state.credentialsStatus === 'ready' && chatServerIdentity(state.serverUrl, state.serverToken) === linkedServerIdentity;
+        };
         renderRequestIdRef.current += 1;
         setLoadState({ status: 'loading', targetKey: currentTargetKey, errorMessage: null });
         setIsWebViewReady(false);
 
         try {
+            let file: LoadState['file'];
             let snapshot: OnlineFileSnapshot;
             if (momentId && momentServerIdentity) {
                 const isCurrentServer = () => {
@@ -111,15 +128,39 @@ export const PreviewScreen = () => {
                 if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
                 snapshot = await momentsService.read(useAssistantStore.getState(), momentId);
                 if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
+            } else if (linkedServerIdentity) {
+                if (!isLinkedServerCurrent()) throw new Error(t('editor.loadFileFailed'));
+                const linked = await serverFileService.getLinkedFile(requestedPath);
+                if (!isCurrent()) return;
+                if (!isLinkedServerCurrent()) throw new Error(t('editor.loadFileFailed'));
+                file = { path: linked.path, name: linked.name };
+
+                if (isChatImageName(linked.name)) {
+                    const { serverUrl, serverToken } = useAssistantStore.getState();
+                    const image = getChatReplyImageSource(serverUrl, serverToken, { path: linked.path });
+                    if (!image) throw new Error(t('editor.loadFileFailed'));
+                    setLoadState({ status: 'image', targetKey: currentTargetKey, errorMessage: null, file, image });
+                    return;
+                }
+                const mode = previewMode(linked);
+                if (mode !== 'text') {
+                    setLoadState({ status: 'download', targetKey: currentTargetKey, errorMessage: null, file });
+                    confirmChatFileDownload(t, linked, mode, () => isCurrent() && isLinkedServerCurrent(), () => {
+                        if (isCurrent()) goBack();
+                    });
+                    return;
+                }
+                snapshot = await readOnlineFile('server', linked.path);
+                if (!isLinkedServerCurrent()) throw new Error(t('editor.loadFileFailed'));
             } else {
-                snapshot = await readOnlineFile(source, filePath);
+                snapshot = await readOnlineFile(source, requestedPath);
             }
 
-            if (requestId !== loadRequestIdRef.current) return;
+            if (!isCurrent()) return;
             setSnapshot(snapshot);
-            setLoadState({ status: 'ready', targetKey: currentTargetKey, errorMessage: null });
+            setLoadState({ status: 'ready', targetKey: currentTargetKey, errorMessage: null, file });
         } catch (err: unknown) {
-            if (requestId !== loadRequestIdRef.current) return;
+            if (!isCurrent()) return;
             setSnapshot({ content: '' });
             const serverErr = err as { code?: string; message?: string };
             const code = serverErr.code;
@@ -129,11 +170,11 @@ export const PreviewScreen = () => {
             }
             setLoadState({ status: 'error', targetKey: currentTargetKey, errorMessage: message });
         }
-    }, [filePath, source, t, momentId, momentServerIdentity, currentTargetKey]);
+    }, [requestedPath, source, t, momentId, momentServerIdentity, linkedServerIdentity, currentTargetKey, goBack]);
 
-    const effectiveStatus: LoadStatus = loadState.targetKey === currentTargetKey ? loadState.status : 'loading';
+    const effectiveStatus: LoadStatus = currentLoad?.status ?? 'loading';
     const isReadyForCurrentTarget = effectiveStatus === 'ready';
-    const loadErrorMessage = loadState.targetKey === currentTargetKey ? loadState.errorMessage : null;
+    const loadErrorMessage = currentLoad?.errorMessage;
 
     // Push content (including empty string) once loaded and WebView is ready
     useEffect(() => {
@@ -241,7 +282,7 @@ export const PreviewScreen = () => {
                 </TouchableOpacity>
                 <View style={styles.titleContainer}>
                     <Text style={[styles.title, { fontSize: font.chatBody }]} numberOfLines={2}>
-                        {title || filePath.split('/').pop() || filePath}
+                        {fileTitle}
                     </Text>
                 </View>
                 {moment ? <View style={styles.headerButton} /> : <TouchableOpacity
@@ -251,7 +292,7 @@ export const PreviewScreen = () => {
                         initialContent: content,
                         expectedMtime: fileMtime,
                         expectedEtag: fileEtag,
-                        title: title || filePath.split('/').pop(),
+                        title: fileTitle,
                     })}
                     style={[styles.headerButton, !canEdit && styles.headerButtonDisabled]}
                     disabled={!canEdit}
@@ -261,8 +302,18 @@ export const PreviewScreen = () => {
                     </Text>
                 </TouchableOpacity>}
             </PageTopBar>
+            {effectiveStatus === 'image' && currentLoad?.image && (
+                <ImageViewerModal
+                    visible
+                    imageUri={currentLoad.image.uri ?? null}
+                    imageHeaders={currentLoad.image.headers}
+                    onClose={() => navigation.goBack()}
+                    onLoadError={() => setLoadState(state => state.targetKey === currentTargetKey && state.status === 'image'
+                        ? { ...state, status: 'error', errorMessage: t('editor.loadFileFailed') } : state)}
+                />
+            )}
 
-            {effectiveStatus === 'loading' && (
+            {(effectiveStatus === 'loading' || effectiveStatus === 'download') && (
                 <View style={styles.centerContainer}>
                     <ActivityIndicator size="large" color={theme.colors.primary} />
                 </View>

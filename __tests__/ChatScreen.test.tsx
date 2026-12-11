@@ -314,7 +314,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.unmount());
     });
 
-    it('从历史回复打开服务端文件，并将网页链接交给系统', async () => {
+    it('在服务端返回之前响应历史文件链接，并将网页链接交给系统', async () => {
         const textLinks = [
             ['报告', '</workspace/项目 报告 #1?.md>', '/workspace/项目 报告 #1?.md'],
             ['旧报告', '<file:///workspace/项目%20报告%20%231%3F.md>', '/workspace/项目 报告 #1?.md'],
@@ -330,11 +330,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
                 '[图片](output/plot.png)',
                 '[下载](sandbox:/workspace/output/%E8%A1%A8.xlsx)',
                 '[网页](https://example.com/doc.pdf)',
-                '[失效文件](/workspace/missing.txt)',
+                '[失效文件](/workspace/missing.xlsx)',
             ].join('\n\n'),
         } as const;
+        let finishLookup: () => void = () => { throw new Error('No file lookup is pending'); };
         const getLinkedFile = jest.spyOn(serverFileService, 'getLinkedFile').mockImplementation(async path => {
-            if (path.endsWith('missing.txt')) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
+            await new Promise<void>(resolve => { finishLookup = resolve; });
+            if (path.endsWith('missing.xlsx')) throw Object.assign(new Error('missing'), { code: 'ENOENT' });
             const absolute = /^(?:[a-z]:)?\//i.test(path) ? path : `/workspace/${path}`;
             return { path: absolute, name: absolute.split('/').at(-1)!, size: 120 };
         });
@@ -348,6 +350,10 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
         let row!: ReactTestRenderer.ReactTestRenderer;
         const root = currentRenderer!.root;
+        const loadingHint = () => root.findAllByType(Text).some(node => node.props.children === i18n.t('chat.openingFile'));
+        const imageViewer = () => root.findByType(ImageViewerModal);
+        // The installed responder retains the close callback from the first render.
+        const closeFromTap = imageViewer().props.onClose;
         await ReactTestRenderer.act(async () => {
             row = ReactTestRenderer.create(root.findByType(FlatList).props.renderItem({ item, index: 0 }));
         });
@@ -360,23 +366,45 @@ describe('ChatScreen 输入区与操作菜单', () => {
         try {
             for (const [label, , path] of textLinks) {
                 await press(label);
-                expect(getLinkedFile).toHaveBeenLastCalledWith(path);
                 expect(mockNavigate).toHaveBeenLastCalledWith('Preview', {
                     filePath: path, title: path.split('/').at(-1), source: 'server',
+                    chatFile: { serverIdentity: expect.any(String) },
                 });
             }
+            expect(getLinkedFile).not.toHaveBeenCalled();
             await press('下载');
             expect(getLinkedFile).toHaveBeenLastCalledWith('/workspace/output/表.xlsx');
+            expect(loadingHint()).toBe(true);
+            expect(alert).not.toHaveBeenCalled();
+            await ReactTestRenderer.act(async () => finishLookup());
+            expect(loadingHint()).toBe(false);
             expect(alert).toHaveBeenLastCalledWith('表.xlsx', i18n.t('browser.unsupportedPreviewPrompt'), expect.any(Array));
             expect(download).not.toHaveBeenCalled();
             await ReactTestRenderer.act(async () => alert.mock.calls.at(-1)?.[2]?.[1].onPress?.());
             expect(download).toHaveBeenCalledWith('server', expect.objectContaining({ path: '/workspace/output/表.xlsx' }));
             await press('图片');
             expect(getLinkedFile).toHaveBeenLastCalledWith('output/plot.png');
-            expect(root.findByType(ImageViewerModal).props.imageUri).toContain('/api/chat/image?path=%2Fworkspace%2Foutput%2Fplot.png');
+            expect(imageViewer().props.visible).toBe(true);
+            expect(imageViewer().props.imageUri).toBeNull();
+            await ReactTestRenderer.act(async () => imageViewer().props.onClose());
+            await ReactTestRenderer.act(async () => finishLookup());
+            expect(imageViewer().props.visible).toBe(false);
+            await press('图片');
+            await ReactTestRenderer.act(async () => finishLookup());
+            expect(imageViewer().props.imageUri).toContain('/api/chat/image?path=%2Fworkspace%2Foutput%2Fplot.png');
+            await ReactTestRenderer.act(async () => closeFromTap());
+            expect(imageViewer().props.visible).toBe(false);
+            await press('图片');
+            await ReactTestRenderer.act(async () => finishLookup());
+            await ReactTestRenderer.act(async () => imageViewer().props.onLoadError());
+            expect(imageViewer().props.visible).toBe(false);
+            expect(alert).toHaveBeenLastCalledWith(i18n.t('common.error'), i18n.t('browser.error.default'));
             await press('网页');
             expect(openUrl).toHaveBeenCalledWith('https://example.com/doc.pdf');
             await press('失效文件');
+            expect(loadingHint()).toBe(true);
+            await ReactTestRenderer.act(async () => finishLookup());
+            expect(loadingHint()).toBe(false);
             expect(alert).toHaveBeenLastCalledWith(i18n.t('common.error'), i18n.t('browser.error.ENOENT'));
         } finally {
             await ReactTestRenderer.act(async () => row.unmount());

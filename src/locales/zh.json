@@ -40,6 +40,7 @@
     "attachmentReadError": "读取附件文件失败",
     "retryAttachmentFailed": "附件原文件已失效，无法重新发送",
     "previewImage": "预览图片",
+    "openingFile": "正在打开文件…",
     "resend": "重发",
     "backgroundRecovery": {
       "settled_without_report": "后台作业{{jobIdSuffix}}：作业已结束，未找到汇报。",

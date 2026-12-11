@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { Animated, View } from 'react-native';
+import { ActivityIndicator, Animated, View } from 'react-native';
 import { ImageViewerModal } from '../src/components/ImageViewerModal';
 import '../src/i18n';
 
@@ -110,6 +110,15 @@ describe('ImageViewerModal responder gestures', () => {
         touches.tap();
         expect(transform().scale).toBe(2.5);
     };
+
+    it('打开查看器时允许先显示加载状态，再接收图片地址', () => {
+        act(() => renderer.update(<ImageViewerModal visible imageUri={null} onClose={onClose} />));
+        expect(renderer.root.findAllByType(Animated.Image)).toHaveLength(0);
+        expect(renderer.root.findByType(ActivityIndicator)).toBeDefined();
+        act(() => renderer.update(<ImageViewerModal visible imageUri="file:///other.jpg" onClose={onClose} />));
+        act(() => renderer.root.findByType(Animated.Image).props.onLoadEnd());
+        expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
+    });
 
     beforeEach(() => {
         jest.useFakeTimers();
