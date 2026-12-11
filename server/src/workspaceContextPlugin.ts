@@ -32,6 +32,10 @@ export function apply(ctx: Context, config?: { scheduledWorkspace?: string }): v
             name: 'lvtian:chat-image-references', order: 10310, interpolate: false,
             text: 'When the user needs to see an image from the workspace, embed it in the final reply as a Markdown image, using ![Description](</absolute/path/to/image.png>). The app displays the referenced image inline.',
         });
+        ctx.systemPrompt.section({
+            name: 'lvtian:chat-file-references', order: 10320, interpolate: false,
+            text: 'When delivering a workspace file, include a Markdown link to its actual absolute path. Percent-encode each filename and directory name once (as with encodeURIComponent), keeping path separators as "/" and preserving a Windows drive prefix if present. A literal "%" in a name must become "%25". For example, results%20final.md must be linked as [results%20final.md](</workspace/results%2520final.md>).',
+        });
     }
     ctx.on('system-prompt/assemble', async (_presentation, { session, signal }, next) => {
         const presentation = await next();

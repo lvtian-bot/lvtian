@@ -20,6 +20,7 @@ const httpReadOperations = {
     server_file_info: 'server_file',
     server_file_list: 'server_file',
     server_file_content: 'server_file',
+    server_file_stat: 'server_file',
     server_file_save: 'server_file',
     server_file_copy: 'server_file',
     server_file_rename: 'server_file',

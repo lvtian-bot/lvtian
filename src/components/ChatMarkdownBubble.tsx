@@ -3,7 +3,7 @@ import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimen
 import { ScrollView as GestureScrollView } from 'react-native-gesture-handler';
 import Markdown, { openUrl, renderRules, type ASTNode, type RenderImageFunction } from 'react-native-markdown-display';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
-import { createChatMarkdown } from '../utils/chatMarkdown';
+import { chatFilePath, createChatMarkdown } from '../utils/chatMarkdown';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { chatTableMinColumnWidth } from '../utils/chatTableLayout';
 import { theme } from '../utils/theme';
@@ -23,6 +23,7 @@ interface ChatMarkdownBubbleProps {
     selectable?: boolean;
     actions?: BubbleActions;
     localImages?: { enabled: boolean; onPreview: OpenChatReplyImage };
+    onOpenFile?: (path: string) => void;
 }
 
 type RuleStyles = Record<string, TextStyle & ViewStyle>;
@@ -30,6 +31,7 @@ type RuleStyles = Record<string, TextStyle & ViewStyle>;
 // Keep the safe common syntax. Only tables wider than the bubble can scroll sideways.
 // Keep the parser stable across streaming updates; code contents remain untouched.
 const chatMarkdown = createChatMarkdown();
+const chatFileMarkdown = createChatMarkdown(true);
 
 // markdown-display gives parsed nodes fresh keys on each render. Toggle native
 // selection through context so the existing paragraphs and clock stay mounted.
@@ -119,18 +121,18 @@ function terminalTextGroup(node: ASTNode): ASTNode | undefined {
 /** Rich text needs a definite width before Yoga measures paragraphs and list rows.
  * Do not nest this inside the shrink-to-content plain-text bubble.
  */
-export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, actions, localImages }: ChatMarkdownBubbleProps) {
+export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, selectable = true, actions, localImages, onOpenFile }: ChatMarkdownBubbleProps) {
     const { streaming } = useBubbleLayoutPolicy();
     const markdownStyles = useMemo(() => getMarkdownStyles(metrics), [metrics]);
     const hasMenu = Boolean(actions);
     const imagePreview = localImages?.onPreview;
     const imagesReady = localImages?.enabled;
-    const rules = useMemo(() => createClockRules(text, time, metrics, streaming, hasMenu, imagePreview, imagesReady),
-        [text, time, metrics, streaming, hasMenu, imagePreview, imagesReady]);
+    const rules = useMemo(() => createClockRules(text, time, metrics, streaming, hasMenu, imagePreview, imagesReady, onOpenFile),
+        [text, time, metrics, streaming, hasMenu, imagePreview, imagesReady, onOpenFile]);
     return (
         <ChatBubbleSurface actions={actions} testID={testID} style={plain ? layoutStyles.plain : layoutStyles.bubble}>
             <MarkdownSelection.Provider value={selectable}>
-                <Markdown markdownit={chatMarkdown} style={markdownStyles} rules={rules}>{text}</Markdown>
+                <Markdown markdownit={onOpenFile ? chatFileMarkdown : chatMarkdown} style={markdownStyles} rules={rules}>{text}</Markdown>
             </MarkdownSelection.Provider>
         </ChatBubbleSurface>
     );
@@ -148,7 +150,15 @@ function markdownImagePath(value: unknown): string | undefined {
 }
 
 function createClockRules(text: string, time: string | undefined, metrics: FontSizeMetrics, streaming: boolean, hasMenu: boolean,
-    imagePreview?: OpenChatReplyImage, imagesReady?: boolean) {
+    imagePreview?: OpenChatReplyImage, imagesReady?: boolean, onOpenFile?: (path: string) => void) {
+    const openLink = (href: string) => {
+        const file = onOpenFile && chatFilePath(href);
+        if (file && onOpenFile) {
+            if (!streaming) onOpenFile(file);
+        } else if (!/^(?:file|sandbox):/i.test(href)) {
+            openUrl(href);
+        }
+    };
     const renderImage: RenderImageFunction = (node, children, parents, styles, handlers, defaultHandler) => {
         const path = markdownImagePath(node.attributes.src);
         if (!path || !imagePreview) return renderRules.image?.(node, children, parents, styles, handlers, defaultHandler);
@@ -168,11 +178,11 @@ function createClockRules(text: string, time: string | undefined, metrics: FontS
         ...(hasMenu ? {
             link: (node: ASTNode, children: ReactNode[], _parents: ASTNode[], styles: RuleStyles) => (
                 <MarkdownText key={node.key} style={styles.link}
-                    onPress={() => openUrl(node.attributes.href)}>{children}</MarkdownText>
+                    onPress={() => openLink(node.attributes.href)}>{children}</MarkdownText>
             ),
             blocklink: (node: ASTNode, children: ReactNode[], _parents: ASTNode[], styles: RuleStyles) => (
                 <MarkdownBlockLink key={node.key} style={styles.blocklink}
-                    onPress={() => openUrl(node.attributes.href)}><View style={styles.image}>{children}</View></MarkdownBlockLink>
+                    onPress={() => openLink(node.attributes.href)}><View style={styles.image}>{children}</View></MarkdownBlockLink>
             ),
         } : {}),
         body: (node: ASTNode, children: ReactNode[], _parent: ASTNode[], styles: RuleStyles) => (

@@ -496,6 +496,22 @@ test('LvtianServer handles /api/files HTTP endpoints with token authentication',
         const infoData = await infoRes.json();
         assert.equal(infoData.workspaceDir, tmpDir);
 
+        const fileLinkUrl = reference => `${baseUrl}/api/chat/file?path=${encodeURIComponent(reference)}`;
+        const fileHeaders = { Authorization: `Bearer ${token}` };
+        const linkedFile = '项目 报告 #1%20.md';
+        fs.writeFileSync(path.join(tmpDir, linkedFile), '报告');
+        assert.equal((await fetch(fileLinkUrl(linkedFile))).status, 401);
+        for (const reference of [linkedFile, path.join(tmpDir, linkedFile)]) {
+            const response = await fetch(fileLinkUrl(reference), { headers: fileHeaders });
+            assert.equal(response.status, 200);
+            assert.deepEqual(await response.json(), {
+                path: path.join(fs.realpathSync(tmpDir), linkedFile), name: linkedFile, size: Buffer.byteLength('报告'),
+            });
+        }
+        assert.equal((await fetch(fileLinkUrl('missing.md'), { headers: fileHeaders })).status, 404);
+        assert.equal((await fetch(fileLinkUrl('../outside.md'), { headers: fileHeaders })).status, 403);
+        assert.equal((await fetch(fileLinkUrl('.'), { headers: fileHeaders })).status, 400);
+
         // 3. 列出目录 /api/files/list
         const listRes = await fetch(`${baseUrl}/api/files/list?path=${encodeURIComponent(tmpDir)}`, {
             headers: { Authorization: `Bearer ${token}` },
