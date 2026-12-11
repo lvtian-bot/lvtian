@@ -233,22 +233,22 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
-    it('底部图标和文字同步着色，只有选中时使用蓝色实心图标，新建闪念保留轮廓闪电', async () => {
+    it('底部图标与任务使用同一套图标，选中时与文字同步变蓝，新建闪念保留轮廓闪电', async () => {
         const icons = [
-            ['Chat', Ionicons, 'chatbubble'],
-            ['Todo', MaterialCommunityIcons, 'check-circle'],
-            ['Flash', Ionicons, 'flash'],
-            ['Moments', Ionicons, 'reader'],
-            ['Me', Ionicons, 'person'],
+            ['Chat', 'chat'],
+            ['Todo', 'check-circle'],
+            ['Flash', 'lightning-bolt'],
+            ['Moments', 'text-box'],
+            ['Me', 'account'],
         ] as const;
         await mount();
         for (const [selected] of icons) {
             await tapTab(selected);
-            for (const [name, family, glyph] of icons) {
+            for (const [name, glyph] of icons) {
                 const tab = renderer.root.findAllByProps({ testID: `tab-${name}` })[0];
                 const focused = name === selected;
                 const color = focused ? theme.colors.primary : theme.colors.textSecondary;
-                expect(tab.findByType(family).props).toMatchObject({
+                expect(tab.findByType(MaterialCommunityIcons).props).toMatchObject({
                     name: focused ? glyph : `${glyph}-outline`, color, size: 24,
                 });
                 const label = tab.findAllByProps({ testID: `tab-label-${name}` })[0];
