@@ -12,7 +12,181 @@ const CACHE_PRUNE_INTERVAL_MS = 30 * 60 * 1000;
 const SAFE_IMAGE_EXTENSIONS = new Set([
     '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.avif', '.ico',
 ]);
-const MARKDOWN_IMAGE_REGEX = /!\[([^\]]*)\]\(\s*(?:<([^>\r\n]+)>|([^\s)\r\n]+))(?:\s+("(?:\\"|[^"\r\n])*"|'(?:\\'|[^'\r\n])*'))?\s*\)/g;
+
+interface MarkdownImageMatch {
+    start: number;
+    end: number;
+    alt: string;
+    rawSrc: string;
+    title: string;
+}
+
+function isEscapedAt(text: string, index: number): boolean {
+    let backslashes = 0;
+    for (let k = index - 1; k >= 0 && text[k] === '\\'; k -= 1) {
+        backslashes += 1;
+    }
+    return backslashes % 2 === 1;
+}
+
+function isBlankLineAt(text: string, index: number): boolean {
+    if (text[index] !== '\r' && text[index] !== '\n') return false;
+    let pos = index;
+    if (text[pos] === '\r' && text[pos + 1] === '\n') pos += 2;
+    else pos += 1;
+    while (pos < text.length && (text[pos] === ' ' || text[pos] === '\t')) pos += 1;
+    return text[pos] === '\n' || text[pos] === '\r';
+}
+
+function findMarkdownImages(text: string): MarkdownImageMatch[] {
+    const matches: MarkdownImageMatch[] = [];
+    let i = 0;
+
+    while (i < text.length - 3) {
+        if (text[i] !== '!' || text[i + 1] !== '[' || isEscapedAt(text, i)) {
+            i += 1;
+            continue;
+        }
+
+        const altStart = i + 2;
+        let pos = altStart;
+        let bracketDepth = 1;
+        let aborted = false;
+
+        while (pos < text.length && bracketDepth > 0) {
+            const ch = text[pos];
+            if (ch === '\\' && pos + 1 < text.length) {
+                pos += 2;
+                continue;
+            }
+            if (isBlankLineAt(text, pos)) {
+                aborted = true;
+                break;
+            }
+            if (ch === '[') {
+                bracketDepth += 1;
+            } else if (ch === ']') {
+                bracketDepth -= 1;
+                if (bracketDepth === 0) break;
+            }
+            pos += 1;
+        }
+
+        if (aborted || bracketDepth !== 0 || text[pos + 1] !== '(') {
+            i += 2;
+            continue;
+        }
+
+        const alt = text.slice(altStart, pos);
+        pos += 2; // 跳过 `](`
+
+        while (pos < text.length && /[ \t\r\n]/.test(text[pos]) && !isBlankLineAt(text, pos)) {
+            pos += 1;
+        }
+
+        let rawSrc = '';
+        if (text[pos] === '<') {
+            pos += 1;
+            const srcStart = pos;
+            while (pos < text.length) {
+                const ch = text[pos];
+                if (ch === '\r' || ch === '\n' || ch === '<') {
+                    aborted = true;
+                    break;
+                }
+                if (ch === '\\' && pos + 1 < text.length) {
+                    pos += 2;
+                    continue;
+                }
+                if (ch === '>') break;
+                pos += 1;
+            }
+            if (aborted || text[pos] !== '>') {
+                i += 2;
+                continue;
+            }
+            rawSrc = text.slice(srcStart, pos);
+            pos += 1;
+        } else {
+            const srcStart = pos;
+            let parenDepth = 0;
+            while (pos < text.length) {
+                const ch = text[pos];
+                if (ch === '\\' && pos + 1 < text.length) {
+                    pos += 2;
+                    continue;
+                }
+                if (ch === '(') {
+                    parenDepth += 1;
+                    pos += 1;
+                    continue;
+                }
+                if (ch === ')') {
+                    if (parenDepth === 0) break;
+                    parenDepth -= 1;
+                    pos += 1;
+                    continue;
+                }
+                if (/\s/.test(ch)) break;
+                pos += 1;
+            }
+            if (parenDepth !== 0 || pos === srcStart) {
+                i += 2;
+                continue;
+            }
+            rawSrc = text.slice(srcStart, pos);
+        }
+
+        const wsStart = pos;
+        while (pos < text.length && /[ \t\r\n]/.test(text[pos]) && !isBlankLineAt(text, pos)) {
+            pos += 1;
+        }
+
+        let title = '';
+        if (pos > wsStart && (text[pos] === '"' || text[pos] === "'")) {
+            const quote = text[pos];
+            const titleStart = pos;
+            pos += 1;
+            while (pos < text.length) {
+                const ch = text[pos];
+                if (ch === '\r' || ch === '\n') {
+                    aborted = true;
+                    break;
+                }
+                if (ch === '\\' && pos + 1 < text.length) {
+                    pos += 2;
+                    continue;
+                }
+                if (ch === quote) {
+                    pos += 1;
+                    title = text.slice(titleStart, pos);
+                    break;
+                }
+                pos += 1;
+            }
+            if (aborted || !title) {
+                i += 2;
+                continue;
+            }
+            while (pos < text.length && /[ \t\r\n]/.test(text[pos]) && !isBlankLineAt(text, pos)) {
+                pos += 1;
+            }
+        }
+
+        if (text[pos] !== ')') {
+            i += 2;
+            continue;
+        }
+
+        const end = pos + 1;
+        if (rawSrc) {
+            matches.push({ start: i, end, alt, rawSrc, title });
+        }
+        i = end;
+    }
+
+    return matches;
+}
 
 let lastPrunedAt = 0;
 
@@ -129,13 +303,15 @@ export async function resolveOnlineMarkdownImages(
     } = options;
     if (!rawText || shouldCancel?.()) return rawText;
 
+    const matches = findMarkdownImages(rawText);
+    if (matches.length === 0) return rawText;
+
     const candidates = new Map<string, string>();
-    for (const match of rawText.matchAll(MARKDOWN_IMAGE_REGEX)) {
-        const rawSrc = match[2] ?? match[3] ?? '';
-        if (!rawSrc || candidates.has(rawSrc)) continue;
-        const resolvedPath = resolveRelativeDocumentPath(filePath, rawSrc, source);
+    for (const match of matches) {
+        if (candidates.has(match.rawSrc)) continue;
+        const resolvedPath = resolveRelativeDocumentPath(filePath, match.rawSrc, source);
         if (resolvedPath !== null) {
-            candidates.set(rawSrc, resolvedPath);
+            candidates.set(match.rawSrc, resolvedPath);
         }
     }
 
@@ -188,14 +364,19 @@ export async function resolveOnlineMarkdownImages(
 
     if (replacements.size === 0 || shouldCancel?.()) return rawText;
 
-    return rawText.replace(
-        MARKDOWN_IMAGE_REGEX,
-        (full, alt: string, bracketedSrc?: string, plainSrc?: string, title?: string) => {
-            const rawSrc = bracketedSrc ?? plainSrc ?? '';
-            const replacement = replacements.get(rawSrc);
-            if (!replacement) return full;
+    const chunks: string[] = [];
+    let cursor = 0;
+    for (const match of matches) {
+        chunks.push(rawText.slice(cursor, match.start));
+        const replacement = replacements.get(match.rawSrc);
+        if (replacement) {
             const formattedDest = replacement.includes(' ') ? `<${replacement}>` : replacement;
-            return `![${alt}](${formattedDest}${title ? ` ${title}` : ''})`;
-        },
-    );
+            chunks.push(`![${match.alt}](${formattedDest}${match.title ? ` ${match.title}` : ''})`);
+        } else {
+            chunks.push(rawText.slice(match.start, match.end));
+        }
+        cursor = match.end;
+    }
+    chunks.push(rawText.slice(cursor));
+    return chunks.join('');
 }

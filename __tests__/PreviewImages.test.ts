@@ -103,6 +103,10 @@ describe('previewImages 路径与缓存服务', () => {
                 '![price $100](<assets/my image.PNG> "图 $& 标题")',
                 '![quoted](assets/my%20image.PNG "Alice\'s photo")',
                 '![single](assets/my%20image.PNG \'Say "hi"\')',
+                '![Screenshot [1]](assets/my%20image.PNG)',
+                '![Nested [a [b]]](assets/my%20image.PNG)',
+                '![Escaped \\] bracket](assets/my%20image.PNG)',
+                '\\![Escaped image](assets/ignored.PNG)',
                 '![again](assets/my%20image.PNG)',
                 '![dup](./assets/my%20image.PNG)',
             ].join('\n');
@@ -131,6 +135,10 @@ describe('previewImages 路径与缓存服务', () => {
                 `![price $100](${resolvedUri} "图 $& 标题")`,
                 `![quoted](${resolvedUri} "Alice's photo")`,
                 `![single](${resolvedUri} 'Say "hi"')`,
+                `![Screenshot [1]](${resolvedUri})`,
+                `![Nested [a [b]]](${resolvedUri})`,
+                `![Escaped \\] bracket](${resolvedUri})`,
+                '\\![Escaped image](assets/ignored.PNG)',
                 `![again](${resolvedUri})`,
                 `![dup](${resolvedUri})`,
             ].join('\n'));
