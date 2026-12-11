@@ -1,5 +1,4 @@
 import type { ImageURISource } from 'react-native';
-import i18n from '../i18n';
 import { useAssistantStore } from '../store/useAssistantStore';
 import {
     FileSystemInfo,
@@ -82,14 +81,11 @@ export class ServerFileService {
     private toEndpointError(error: AssistantHttpError): ServerFileError {
         if (error.endpointReason === 'insecure_public_url') {
             return new ServerFileError(
-                i18n.t('assistant.publicHttpsRequired', '公网地址仅支持 HTTPS/WSS 加密连接，明文 HTTP/WS 仅限局域网或本机使用'),
+                '公网地址仅支持 HTTPS/WSS 加密连接，明文 HTTP/WS 仅限局域网或本机使用',
                 'INSECURE_ENDPOINT',
             );
         }
-        return new ServerFileError(
-            i18n.t('assistant.invalidServerUrl', '请输入有效的服务地址'),
-            'INVALID_ENDPOINT',
-        );
+        return new ServerFileError('请输入有效的服务地址', 'INVALID_ENDPOINT');
     }
 
     /**

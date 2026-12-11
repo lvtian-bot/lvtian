@@ -256,7 +256,9 @@
       "INVALID_FILE_NAME": "文件名无效",
       "NOT_REGULAR_FILE": "此操作仅支持普通文件",
       "FILE_VERSION_REQUIRED": "无法确认文件版本，请刷新后重试",
-      "FILE_ACTION_UNSUPPORTED": "当前服务不支持此操作"
+      "FILE_ACTION_UNSUPPORTED": "当前服务不支持此操作",
+      "INSECURE_ENDPOINT": "公网地址仅支持 HTTPS/WSS 加密连接，明文 HTTP/WS 仅限局域网或本机使用",
+      "INVALID_ENDPOINT": "请输入有效的服务地址"
     },
     "offlineMode": "当前处于离线模式，仅显示本地缓存，数据可能不完整",
     "offlineFileNotCached": "文件未缓存，无法离线查看",
