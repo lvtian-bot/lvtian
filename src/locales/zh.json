@@ -468,6 +468,12 @@
     "cloudSaveSuccess": "已验证连接并保存，云端同步正常",
     "connectionGroup": "连接信息",
     "readingGroup": "阅读与显示",
+    "appLanguage": "界面语言",
+    "appLanguages": {
+      "system": "跟随系统",
+      "zh": "简体中文",
+      "en": "English"
+    },
     "flashNoteLocation": "存储位置",
     "flashNoteLocationDesc": "路径 + 文件名",
     "flashNoteSuffixRow": "结尾后缀",

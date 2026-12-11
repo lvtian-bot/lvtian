@@ -471,6 +471,12 @@
     "cloudSaveSuccess": "Verified and saved. Cloud sync is working.",
     "connectionGroup": "Connection",
     "readingGroup": "Reading & Display",
+    "appLanguage": "App Language",
+    "appLanguages": {
+      "system": "Follow System",
+      "zh": "简体中文",
+      "en": "English"
+    },
     "flashNoteLocation": "Storage Location",
     "flashNoteLocationDesc": "Path + filename",
     "flashNoteSuffixRow": "Ending Suffix",

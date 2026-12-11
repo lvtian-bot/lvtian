@@ -1,8 +1,10 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Alert, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, StyleSheet, TextInput, TouchableOpacity, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import type * as KeyboardController from 'react-native-keyboard-controller';
+import { makeMutable } from 'react-native-reanimated';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { fsService } from '../src/services/FileSystemService';
@@ -56,6 +58,29 @@ describe('聊天附件待发送', () => {
     afterEach(async () => {
         await ReactTestRenderer.act(async () => renderer.unmount());
         jest.restoreAllMocks();
+    });
+    it('附件菜单在输入框上方留 8 dp，随输入框高度和键盘同步移动', async () => {
+        const capsule = renderer.root.findAllByType(View).find(node => node.props.testID === 'chat-input-capsule')!;
+        const menuStyle = () => StyleSheet.flatten(renderer.root.findAllByType(View)
+            .find(node => node.props.testID === 'chat-attachment-menu')?.props.style);
+        await ReactTestRenderer.act(async () => capsule.props.onLayout({ nativeEvent: { layout: { height: 48 } } }));
+        await ReactTestRenderer.act(async () => button(i18n.t('chat.addAttachment'))!.props.onPress());
+        expect(menuStyle()).toMatchObject({ position: 'absolute', left: 14, bottom: 48 + 12 + 8 });
+        await ReactTestRenderer.act(async () => {
+            capsule.props.onLayout({ nativeEvent: { layout: { height: 128 } } });
+            renderer.update(<ChatScreen identityHeight={1} />);
+        });
+        expect(menuStyle()).toMatchObject({ bottom: 128 + 12 + 8 });
+        const keyboard = { height: makeMutable(-240), progress: makeMutable(1) };
+        jest.spyOn(jest.requireMock<typeof KeyboardController>('react-native-keyboard-controller'),
+            'useReanimatedKeyboardAnimation').mockReturnValue(keyboard);
+        await ReactTestRenderer.act(async () => renderer.update(<ChatScreen identityHeight={2} />));
+        const composer = renderer.root.findAllByType(View).find(node => node.props.testID === 'chat-keyboard-composer')!;
+        expect(menuStyle()).toMatchObject({
+            bottom: 128 + 12 + 8,
+            transform: [{ translateY: -240 }],
+        });
+        expect(menuStyle().transform).toEqual(StyleSheet.flatten(composer.props.style).transform);
     });
     it('选图片不发送，继续输入文字后一次发送图片与文字并清空草稿', async () => {
         jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValue(imageResult());

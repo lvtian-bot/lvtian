@@ -4,6 +4,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { MarkdownThemeKey } from '../utils/markdownThemes';
 
 export type FontSizePreference = 'small' | 'standard' | 'large';
+export type AppLanguagePreference = 'system' | 'zh' | 'en';
 
 export const chatAvatarSizes = [50, 60, 70] as const;
 export type ChatAvatarSize = typeof chatAvatarSizes[number];
@@ -24,6 +25,8 @@ interface SettingsState {
     setThemeMode: (mode: 'light' | 'dark' | 'system') => void;
     fontSize: FontSizePreference;
     setFontSize: (size: FontSizePreference) => void;
+    appLanguage: AppLanguagePreference;
+    setAppLanguage: (language: AppLanguagePreference) => void;
     userAvatar?: string;
     setUserAvatar: (avatar?: string) => void;
     flashNoteConfig: {
@@ -70,6 +73,8 @@ export const useSettingsStore = create<SettingsState>()(
             setThemeMode: (mode) => set({ themeMode: mode }),
             fontSize: 'standard',
             setFontSize: (size) => set({ fontSize: size }),
+            appLanguage: 'system',
+            setAppLanguage: (language) => set({ appLanguage: language }),
             userAvatar: undefined,
             setUserAvatar: (avatar) => set({ userAvatar: avatar }),
             flashNoteConfig: {
@@ -106,7 +111,13 @@ export const useSettingsStore = create<SettingsState>()(
             storage: createJSONStorage(() => AsyncStorage),
             merge: (persisted, current) => {
                 const settings = persisted as Partial<Omit<SettingsState, 'chatAvatarSize'>> & { chatAvatarSize?: unknown } | undefined;
-                return { ...current, ...settings, chatAvatarSize: restoreChatAvatarSize(settings?.chatAvatarSize) };
+                const language = settings?.appLanguage;
+                return {
+                    ...current,
+                    ...settings,
+                    chatAvatarSize: restoreChatAvatarSize(settings?.chatAvatarSize),
+                    appLanguage: language === 'zh' || language === 'en' ? language : 'system',
+                };
             },
             onRehydrateStorage: () => (state) => {
                 const { setHasHydrated, setCloudProvider } = useSettingsStore.getState();

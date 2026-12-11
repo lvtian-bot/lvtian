@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { chatNotificationsAvailable, setChatNotificationPermission } from '../services/chatNotifications';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
-import { useSettingsStore, chatAvatarSizes, type FontSizePreference } from '../store/useSettingsStore';
+import { useSettingsStore, chatAvatarSizes, type AppLanguagePreference, type FontSizePreference } from '../store/useSettingsStore';
 import { markdownThemes, type MarkdownThemeKey } from '../utils/markdownThemes';
 import { getFontSizeMetrics } from '../utils/fontSize';
 import {
@@ -15,14 +15,17 @@ import {
     SettingsSheet,
 } from '../components/settings';
 
+const appLanguageOptions: AppLanguagePreference[] = ['system', 'zh', 'en'];
+
 export const AppSettingsScreen = () => {
     const { t } = useTranslation();
     const {
         chatAvatarSize, setChatAvatarSize, fontSize, setFontSize, markdownTheme, setMarkdownTheme,
+        appLanguage, setAppLanguage,
         chatNotificationsEnabled, chatNotificationPreview, setChatNotificationPreview,
     } = useSettingsStore();
 
-    const [openSheet, setOpenSheet] = useState<'font' | 'theme' | 'avatar' | null>(null);
+    const [openSheet, setOpenSheet] = useState<'language' | 'font' | 'theme' | 'avatar' | null>(null);
     const [notificationBusy, setNotificationBusy] = useState(false);
 
     async function changeNotifications(enabled: boolean): Promise<void> {
@@ -60,6 +63,12 @@ export const AppSettingsScreen = () => {
                 <View style={styles.section}>
                     <SettingsGroupLabel plain>{t('settings.readingGroup', '阅读与显示')}</SettingsGroupLabel>
                     <SettingsGroup>
+                        <SettingsRow
+                            icon="translate"
+                            title={t('settings.appLanguage')}
+                            value={t(`settings.appLanguages.${appLanguage}`)}
+                            onPress={() => setOpenSheet('language')}
+                        />
                         <SettingsRow
                             icon="format-size"
                             title={t('settings.fontSize', '字体大小')}
@@ -103,6 +112,21 @@ export const AppSettingsScreen = () => {
                 )}
             </ScrollView>
 
+            <SettingsSheet visible={openSheet === 'language'} title={t('settings.appLanguage')} onClose={() => setOpenSheet(null)}>
+                <View style={styles.choices}>
+                    {appLanguageOptions.map(language => (
+                        <SettingsChoice
+                            key={language}
+                            title={t(`settings.appLanguages.${language}`)}
+                            selected={language === appLanguage}
+                            onPress={() => {
+                                setOpenSheet(null);
+                                setAppLanguage(language);
+                            }}
+                        />
+                    ))}
+                </View>
+            </SettingsSheet>
             <SettingsSheet visible={openSheet === 'avatar'} title={t('settings.chatAvatarSize')} onClose={() => setOpenSheet(null)}>
                 <View style={styles.choices}>
                     {chatAvatarSizes.map(size => (

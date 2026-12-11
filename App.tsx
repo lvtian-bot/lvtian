@@ -1,12 +1,12 @@
 import 'react-native-get-random-values';
-import './src/i18n'; // Initialize i18next
+import { refreshAppLanguage } from './src/i18n';
 import React, { useCallback, useEffect, useRef } from 'react';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppNavigator } from './src/navigation/AppNavigator';
-import { StyleSheet, StatusBar, DeviceEventEmitter } from 'react-native';
+import { AppState, StyleSheet, StatusBar, DeviceEventEmitter } from 'react-native';
 
 // Imports for cloud service initialization
 import { useSettingsStore } from './src/store/useSettingsStore';
@@ -22,6 +22,12 @@ import { startChatBackgroundPush } from './src/services/chatBackgroundPush';
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
 function App(props: { sharedText?: string }): React.JSX.Element | null {
+  useEffect(() => {
+    const subscription = AppState.addEventListener('change', state => {
+      if (state === 'active') refreshAppLanguage();
+    });
+    return () => subscription.remove();
+  }, []);
   useEffect(startChatBackgroundPush, []);
   useEffect(startRecordingWebDav, []);
   const pendingReply = useRef<ChatNotificationTarget>(undefined);
