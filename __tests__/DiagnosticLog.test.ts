@@ -173,7 +173,7 @@ describe('综合诊断日志与关键操作失败记录', () => {
         const reply = (body: unknown, status = 200) => ({
             status, ok: status >= 200 && status < 300, redirected: false, json: async () => body,
         } as Awaited<ReturnType<typeof fetch>>);
-        const serverUrl = 'ws://secret.example.com:8443/lvtian/';
+        const serverUrl = 'wss://secret.example.com:8443/lvtian/';
         const token = 'test-credential';
         useAssistantStore.setState({ serverUrl, serverToken: token });
         setOperationDiagnosticNetwork('WIFI');
@@ -182,7 +182,7 @@ describe('综合诊断日志与关键操作失败记录', () => {
         await expect(AssistantClient.testConnection(serverUrl, token)).resolves.toMatchObject({
             success: true, version: '1', permissionMode: 'workspace-write',
         });
-        expect(mockFetch).toHaveBeenNthCalledWith(1, 'http://secret.example.com:8443/lvtian/api/info',
+        expect(mockFetch).toHaveBeenNthCalledWith(1, 'https://secret.example.com:8443/lvtian/api/info',
             expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, redirect: 'error' }));
 
         mockFetch.mockResolvedValueOnce(reply({}, 401));
@@ -193,13 +193,13 @@ describe('综合诊断日志与关键操作失败记录', () => {
             mockFetch.mockResolvedValueOnce(reply(directory));
             await expect(serverFileService.listDirectory(directory.path)).resolves.toEqual(directory);
         }
-        expect(mockFetch).toHaveBeenNthCalledWith(3, 'http://secret.example.com:8443/lvtian/api/files/list?path=%2Fprivate-dir',
+        expect(mockFetch).toHaveBeenNthCalledWith(3, 'https://secret.example.com:8443/lvtian/api/files/list?path=%2Fprivate-dir',
             expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, redirect: 'error' }));
 
         mockFetch.mockResolvedValueOnce(reply({ code: 'CONFLICT', error: 'File changed' }, 409));
         await expect(serverFileService.saveFileContent('/private-dir/a.md', 'private-body', 7)).rejects
             .toMatchObject({ code: 'CONFLICT', status: 409 });
-        expect(mockFetch).toHaveBeenNthCalledWith(6, 'http://secret.example.com:8443/lvtian/api/files/content',
+        expect(mockFetch).toHaveBeenNthCalledWith(6, 'https://secret.example.com:8443/lvtian/api/files/content',
             expect.objectContaining({ method: 'POST', body: JSON.stringify({ path: '/private-dir/a.md', content: 'private-body', expectedMtime: 7 }) }));
         expect(mockFetch).toHaveBeenCalledTimes(6);
 

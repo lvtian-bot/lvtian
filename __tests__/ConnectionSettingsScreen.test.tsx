@@ -1,6 +1,8 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
+import { Text } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
+import { fetch } from 'expo/fetch';
 import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsPrimaryButton, SettingsRow } from '../src/components/settings';
 import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
 import { ChatHeader } from '../src/components/ChatHeader';
@@ -291,5 +293,93 @@ describe('绿天连接设置', () => {
         expect(saveWebDavConnection).toHaveBeenCalledTimes(1);
         await pressRow('settings.cloudProvider.webdav.password');
         expect(input('settings.cloudProvider.webdav.password').props.value).toBe('replacement-password');
+    });
+
+    it('拦截公网明文 HTTP/WS 并保持弹窗打开，不保存也不重连', async () => {
+        await render();
+        for (const badUrl of ['http://agent.example.com', 'ws://192.0.2.1:1999']) {
+            await editField('assistant.serverUrl', badUrl);
+            expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(1);
+            expect(sheet().props.error).toBe(i18n.t('assistant.publicHttpsRequired'));
+            expect(setServerConfig).not.toHaveBeenCalled();
+            expect(connect).not.toHaveBeenCalled();
+            await act(async () => sheet().props.onClose());
+        }
+    });
+
+    it('无协议头时公网域名补全 https，内网和 Tailscale 地址补全 http', async () => {
+        await render();
+        await editField('assistant.serverUrl', 'agent.example.com:8443/gateway/');
+        expect(setServerConfig).toHaveBeenLastCalledWith('https://agent.example.com:8443/gateway', '');
+
+        await editField('assistant.serverUrl', '192.168.1.10:1999');
+        expect(setServerConfig).toHaveBeenLastCalledWith('http://192.168.1.10:1999', '');
+
+        await editField('assistant.serverUrl', '100.64.0.8:1999');
+        expect(setServerConfig).toHaveBeenLastCalledWith('http://100.64.0.8:1999', '');
+    });
+
+    it('输入无效服务地址提示错误且允许清空地址', async () => {
+        await render();
+        await editField('assistant.serverUrl', 'hello');
+        expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(1);
+        expect(sheet().props.error).toBe(i18n.t('assistant.invalidServerUrl'));
+        expect(setServerConfig).not.toHaveBeenCalled();
+
+        await enter('assistant.serverUrl', '   ');
+        await confirm();
+        expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(0);
+        expect(setServerConfig).toHaveBeenLastCalledWith('', '');
+    });
+
+    it('粘贴公网明文配置链接在组内报错且不打开编辑弹窗', async () => {
+        jest.mocked(Clipboard.getStringAsync).mockResolvedValue('http://agent.example.com?token=leaked');
+        await render();
+        await pressRow('assistant.pasteConfigBar');
+
+        expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(0);
+        const alerts = renderer.root.findAllByType(Text)
+            .filter(node => node.props.accessibilityRole === 'alert')
+            .map(node => node.props.children);
+        expect(alerts).toContain(i18n.t('assistant.publicHttpsRequired'));
+        expect(setServerConfig).not.toHaveBeenCalled();
+    });
+
+    it('旧公网明文配置点击验证走真实 testConnection 报错且不发出网络请求', async () => {
+        jest.mocked(AssistantClient.testConnection).mockRestore();
+        useAssistantStore.setState({
+            serverUrl: 'http://legacy-public.example.com',
+            serverToken: 'saved-token',
+        });
+        await render();
+        await verify('server');
+
+        const alerts = renderer.root.findAllByType(Text)
+            .filter(node => node.props.accessibilityRole === 'alert')
+            .map(node => node.props.children);
+        expect(alerts).toContain(i18n.t('assistant.publicHttpsRequired'));
+        expect(fetch).not.toHaveBeenCalled();
+    });
+
+    it('已保存地址含大写主机名或默认端口时，仅修改令牌或粘贴等价地址均保留令牌', async () => {
+        useAssistantStore.setState({
+            serverUrl: 'https://Agent.Example.Test:443/',
+            serverToken: agentToken,
+        });
+        await render();
+        await editField('assistant.token', 'replacement-token');
+        expect(setServerConfig).toHaveBeenLastCalledWith('https://agent.example.test', 'replacement-token');
+
+        await act(async () => renderer.unmount());
+        useAssistantStore.setState({
+            serverUrl: 'https://Agent.Example.Test:443/',
+            serverToken: agentToken,
+        });
+        jest.mocked(Clipboard.getStringAsync).mockResolvedValue('https://agent.example.test');
+        await render();
+        await pressRow('assistant.pasteConfigBar');
+        expect(input('assistant.serverUrl').props.value).toBe('https://agent.example.test');
+        await confirm();
+        expect(setServerConfig).toHaveBeenLastCalledWith('https://agent.example.test', agentToken);
     });
 });

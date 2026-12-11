@@ -7,6 +7,7 @@ import {
     UNREACHABLE_STATUS_DELAY_MS,
     deriveTargetHeaderMode,
     isAuthConnectionError,
+    isInsecureEndpointConnectionError,
     type ChatHeaderConnectionMode,
 } from '../utils/chatConnectionPresentation';
 
@@ -15,7 +16,7 @@ export interface ChatConnectionPresentation {
 }
 
 function isImmediateStatus(mode: ChatHeaderConnectionMode): boolean {
-    return mode === 'upgrading' || mode === 'auth_error' || mode === 'waiting_network';
+    return mode === 'upgrading' || mode === 'auth_error' || mode === 'insecure_endpoint' || mode === 'waiting_network';
 }
 
 function hasMinHold(mode: ChatHeaderConnectionMode): boolean {
@@ -41,6 +42,7 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
     const hasServerConfig = Boolean(serverUrl);
     const credentialsReady = credentialsStatus === 'ready';
     const isAuthError = isAuthConnectionError(connectionState, connectionErrorKind);
+    const isInsecureEndpointError = isInsecureEndpointConnectionError(connectionState, connectionErrorKind);
     const targetHeaderMode = deriveTargetHeaderMode({
         hasServerConfig,
         credentialsReady,
@@ -205,6 +207,7 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
         && credentialsReady
         && !isServerUpgrading
         && !isAuthError
+        && !isInsecureEndpointError
         && !isNetworkOffline
         && connectionState !== 'connected';
 

@@ -899,6 +899,13 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 return;
             }
             const parsed = AssistantClient.parseConnectionUrl(text);
+            if (parsed.error === 'insecure_public_url') {
+                Alert.alert(
+                    t('common.error', '错误'),
+                    t('assistant.publicHttpsRequired', '公网地址仅支持 HTTPS/WSS 加密连接，明文 HTTP/WS 仅限局域网或本机使用'),
+                );
+                return;
+            }
             if (parsed.url && parsed.token) {
                 try {
                     await setServerConfig(parsed.url, parsed.token);

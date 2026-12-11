@@ -12,6 +12,7 @@ import { readWebDavPassword, saveWebDavConnection } from '../services/webDavCred
 import { WebDavProvider } from '../services/WebDavProvider';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { auxFontSizes } from '../utils/fontSize';
 import { pageCardStyles } from '../components/pageCardStyles';
@@ -38,6 +39,20 @@ const maskedCredential = '••••••••';
 
 function sameAddress(first: string, second: string): boolean {
     return first.trim().replace(/\/+$/, '') === second.trim().replace(/\/+$/, '');
+}
+
+function normalizeServerAddress(value: string): string {
+    const trimmed = value.trim();
+    if (!trimmed) return '';
+    const validated = validateAssistantServerUrl(trimmed, {
+        allowDefaultScheme: true,
+        allowPrivateHttp: true,
+    });
+    return validated.ok ? validated.normalizedUrl : trimmed.replace(/\/+$/, '');
+}
+
+function sameServerAddress(first: string, second: string): boolean {
+    return normalizeServerAddress(first) === normalizeServerAddress(second);
 }
 
 export function ConnectionSettingsScreen() {
@@ -99,9 +114,24 @@ export function ConnectionSettingsScreen() {
 
         try {
             if (edit.group === 'server') {
-                const url = edit.field === 'url' ? edit.value : edit.config.url;
+                const rawUrl = edit.field === 'url' ? edit.value : edit.config.url;
+                const trimmedUrl = rawUrl.trim();
+                let url = '';
+                if (trimmedUrl) {
+                    const validated = validateAssistantServerUrl(trimmedUrl, {
+                        allowDefaultScheme: true,
+                        allowPrivateHttp: true,
+                    });
+                    if (!validated.ok) {
+                        setSaveError(t(validated.reason === 'insecure_public_url'
+                            ? 'assistant.publicHttpsRequired'
+                            : 'assistant.invalidServerUrl'));
+                        return;
+                    }
+                    url = validated.normalizedUrl;
+                }
                 const token = edit.field === 'token' ? edit.value : edit.config.token;
-                const addressChanged = !sameAddress(url, edit.config.url);
+                const addressChanged = !sameServerAddress(url, edit.config.url);
                 const nextToken = addressChanged && edit.config.url.trim() ? '' : token;
                 if (url !== serverUrl || nextToken !== serverToken || credentialsStatus === 'error') {
                     await setServerConfig(url, nextToken);
@@ -154,10 +184,17 @@ export function ConnectionSettingsScreen() {
             }
 
             const parsed = AssistantClient.parseConnectionUrl(text);
+            if (parsed.error) {
+                setGroupError('server', t(parsed.error === 'insecure_public_url'
+                    ? 'assistant.publicHttpsRequired'
+                    : 'assistant.configInvalid'));
+                return;
+            }
             const url = parsed.url || serverConnection.url;
-            const token = parsed.token || (sameAddress(url, serverConnection.url) ? serverConnection.token : '');
+            const token = parsed.token || (sameServerAddress(url, serverConnection.url) ? serverConnection.token : '');
             const field = token ? 'url' : 'token';
             const config = { url, token };
+            setGroupError('server');
             setSaveError('');
             setEdit({ group: 'server', field, config, value: config[field] });
         } catch {

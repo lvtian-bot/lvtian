@@ -1,4 +1,5 @@
 import { fetch } from 'expo/fetch';
+import { type EndpointValidationReason, validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { classifyNetworkError } from '../utils/networkErrorCategory';
 import type { startHttpReadDiagnostic } from './operationDiagnostics';
 
@@ -15,6 +16,7 @@ export class AssistantHttpError extends Error {
         readonly code: AssistantHttpErrorCode,
         readonly status?: number,
         readonly category?: ReturnType<typeof classifyNetworkError>,
+        readonly endpointReason?: EndpointValidationReason,
     ) {
         super(code);
         this.name = 'AssistantHttpError';
@@ -61,27 +63,21 @@ export function toAssistantHttpUrl(rawUrl: string): string {
 }
 
 export function buildAssistantHttpEndpoint(serverUrl: string, path: string, allowHttp: boolean, allowEncodedSeparators: boolean): string {
-    const base = toAssistantHttpUrl(serverUrl);
-    // Reject ambiguous authorities, embedded credentials and even empty query/fragment markers.
-    if (!/^https?:\/\/[^/@]+(?:\/|$)/i.test(base) || /[\s\\?#]/.test(base)) {
-        throw new AssistantHttpError('invalid_endpoint');
-    }
-    let server: URL;
-    try {
-        server = new URL(base);
-    } catch {
-        throw new AssistantHttpError('invalid_endpoint');
+    const validated = validateAssistantServerUrl(serverUrl, {
+        allowDefaultScheme: false,
+        allowPrivateHttp: allowHttp,
+    });
+    if (!validated.ok) {
+        throw new AssistantHttpError('invalid_endpoint', undefined, undefined, validated.reason);
     }
     const pathname = path.split('?')[0];
     const separators = /%2f|%5c/i;
-    if (!server.hostname || server.username || server.password
-        || (server.protocol !== 'https:' && !(allowHttp && server.protocol === 'http:'))
-        || !path.startsWith('/') || path.startsWith('//') || !/^[!-~]+$/.test(path) || /[\\#]/.test(path)
+    if (!path.startsWith('/') || path.startsWith('//') || !/^[!-~]+$/.test(path) || /[\\#]/.test(path)
         || (!allowEncodedSeparators && separators.test(pathname))
         || pathname.replace(/%2f|%5c/gi, '/').replace(/%2e/gi, '.').split('/').some(segment => segment === '.' || segment === '..')) {
-        throw new AssistantHttpError('invalid_endpoint');
+        throw new AssistantHttpError('invalid_endpoint', undefined, undefined, 'invalid_url');
     }
-    return `${server.toString().replace(/\/+$/, '')}${path}`;
+    return `${validated.httpUrl}${path}`;
 }
 
 export async function requestAssistantHttp<T>(

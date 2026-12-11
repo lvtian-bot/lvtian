@@ -1406,4 +1406,41 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
+    it('未配置引导页粘贴公网明文链接时弹窗提示仅支持 HTTPS 且不保存配置', async () => {
+        const previousSetServerConfig = useAssistantStore.getState().setServerConfig;
+        const setServerConfig = jest.fn(async () => {});
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        jest.spyOn(Clipboard, 'getStringAsync').mockResolvedValue('http://agent.example.com?token=secret-token');
+
+        try {
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    serverUrl: '',
+                    serverToken: '',
+                    credentialsStatus: 'ready',
+                    setServerConfig,
+                });
+                currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+            });
+
+            const pasteBtn = currentRenderer!.root.findAllByType(TouchableOpacity).find(btn =>
+                btn.findAllByType(Text).some(node => node.props.children === i18n.t('assistant.pasteConfig')));
+            expect(pasteBtn).toBeDefined();
+
+            await ReactTestRenderer.act(async () => {
+                await pasteBtn!.props.onPress();
+            });
+
+            expect(setServerConfig).not.toHaveBeenCalled();
+            expect(alert).toHaveBeenCalledWith(
+                i18n.t('common.error', '错误'),
+                i18n.t('assistant.publicHttpsRequired'),
+            );
+        } finally {
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({ setServerConfig: previousSetServerConfig });
+            });
+        }
+    });
+
 });

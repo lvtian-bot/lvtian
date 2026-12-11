@@ -493,4 +493,32 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         expect(headerStatusTexts()).toEqual(['Access token invalid']);
         expect(headerStatusIcons()).toEqual(['error-outline']);
     });
+
+    it('公网明文拦截态立即在胶囊内显示红色需改用 HTTPS 连接，8 秒后不被暂时无法连接覆盖，切英文显示对应文案', async () => {
+        await act(async () => {
+            useAssistantStore.setState({
+                connectionState: 'error',
+                connectionError: 'blocked',
+                connectionErrorKind: 'insecure_endpoint',
+            });
+            headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />);
+            screenRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+
+        expect(headerStatusTexts()).toEqual(['需改用 HTTPS 连接']);
+        expect(headerStatusIcons()).toEqual(['error-outline']);
+        expect(hasHeaderSpinner()).toBe(false);
+        expect(headerStatusTextColor()).toBe(theme.colors.dangerText);
+
+        await act(async () => {
+            jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS);
+        });
+        expect(headerStatusTexts()).toEqual(['需改用 HTTPS 连接']);
+
+        await act(async () => {
+            await i18n.changeLanguage('en');
+        });
+        expect(headerStatusTexts()).toEqual(['HTTPS required']);
+        expect(headerStatusIcons()).toEqual(['error-outline']);
+    });
 });
