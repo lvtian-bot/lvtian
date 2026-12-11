@@ -8,6 +8,7 @@ import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
 import { fetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import Ionicons from '@expo/vector-icons/Ionicons';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
@@ -232,13 +233,13 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
-    it('底部图标统一使用 Ionicons 并与文字同步着色，选中时使用蓝色实心图标，新建闪念保留轮廓闪电', async () => {
+    it('底部图标与任务使用同一套图标，选中时与文字同步变蓝，新建闪念保留轮廓闪电', async () => {
         const icons = [
-            ['Chat', 'chatbubble'],
-            ['Todo', 'checkmark-circle'],
-            ['Flash', 'flash'],
-            ['Moments', 'reader'],
-            ['Me', 'person'],
+            ['Chat', 'chat'],
+            ['Todo', 'check-circle'],
+            ['Flash', 'lightning-bolt'],
+            ['Moments', 'text-box'],
+            ['Me', 'account'],
         ] as const;
         await mount();
         for (const [selected] of icons) {
@@ -247,7 +248,7 @@ describe('从绿天底栏进入动态', () => {
                 const tab = renderer.root.findAllByProps({ testID: `tab-${name}` })[0];
                 const focused = name === selected;
                 const color = focused ? theme.colors.primary : theme.colors.textSecondary;
-                expect(tab.findByType(Ionicons).props).toMatchObject({
+                expect(tab.findByType(MaterialCommunityIcons).props).toMatchObject({
                     name: focused ? glyph : `${glyph}-outline`, color, size: 24,
                 });
                 const label = tab.findAllByProps({ testID: `tab-label-${name}` })[0];

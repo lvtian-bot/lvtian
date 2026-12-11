@@ -2,7 +2,7 @@ import React, { useCallback, useState } from 'react';
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
-import Ionicons from '@expo/vector-icons/Ionicons';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -124,23 +124,23 @@ const Tab = createMaterialTopTabNavigator<MainTabParamList>();
 type TabIconProps = { color: string; focused: boolean };
 
 const ChatIcon = ({ color, focused }: TabIconProps) => (
-    <Ionicons name={focused ? 'chatbubble' : 'chatbubble-outline'} color={color} size={24} />
+    <MaterialCommunityIcons name={focused ? 'chat' : 'chat-outline'} color={color} size={24} />
 );
 
 const FlashIcon = ({ color, focused }: TabIconProps) => (
-    <Ionicons name={focused ? 'flash' : 'flash-outline'} color={color} size={24} />
+    <MaterialCommunityIcons name={focused ? 'lightning-bolt' : 'lightning-bolt-outline'} color={color} size={24} />
 );
 
 const TodoIcon = ({ color, focused }: TabIconProps) => (
-    <Ionicons name={focused ? 'checkmark-circle' : 'checkmark-circle-outline'} color={color} size={24} />
+    <MaterialCommunityIcons name={focused ? 'check-circle' : 'check-circle-outline'} color={color} size={24} />
 );
 
 const MomentsIcon = ({ color, focused }: TabIconProps) => (
-    <Ionicons name={focused ? 'reader' : 'reader-outline'} color={color} size={24} />
+    <MaterialCommunityIcons name={focused ? 'text-box' : 'text-box-outline'} color={color} size={24} />
 );
 
 const MeIcon = ({ color, focused }: TabIconProps) => (
-    <Ionicons name={focused ? 'person' : 'person-outline'} color={color} size={24} />
+    <MaterialCommunityIcons name={focused ? 'account' : 'account-outline'} color={color} size={24} />
 );
 
 export const TabNavigator = () => {
