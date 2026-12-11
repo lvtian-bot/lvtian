@@ -8,6 +8,7 @@ import yaml from 'yaml';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import { googleWorkspaceSkillOverlayEntry } from './googleWorkspaceToolOverlay.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
+import { prepareWebAccessOverlay } from './webAccessConfig.js';
 
 export interface NativeTaskHostEndpoint {
     origin: string;
@@ -68,6 +69,7 @@ async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskH
             config: { providers: { __jsExpr: readProviders } },
         },
         { id: 'llm-deepseek', isolate: { credentials: 'lvtian-native-task-model-auth' } },
+        { id: 'web-deepseek-api', isolate: { credentials: 'lvtian-native-task-model-auth' } },
     ]);
     const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
     const overlay = path.join(root, `managed-model-${digest}.patch.yml`);
@@ -174,9 +176,10 @@ export class NativeTaskHost {
                 }
             }
             const contextOverlay = await prepareWorkspaceContextOverlay(root, { scheduledWorkspace: path.resolve(this.options.workspace) });
+            const webOverlay = await prepareWebAccessOverlay(root);
             const child = spawn(process.execPath, [
                 runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay,
-                '--patch', drainOverlay, '--patch', contextOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []),
+                '--patch', drainOverlay, '--patch', contextOverlay, '--patch', webOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []),
                 ...(workspaceOverlay ? ['--patch', workspaceOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
             ], {
                 cwd: this.options.workspace, env, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],

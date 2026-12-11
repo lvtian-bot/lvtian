@@ -16,6 +16,7 @@ import { LvtianServer } from './server.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
 import { prepareSessionTitleOverlay } from './sessionTitleConfig.js';
 import { prepareAutonomousJobReplyOverlay } from './autonomousJobReplyOverlay.js';
+import { prepareWebAccessOverlay } from './webAccessConfig.js';
 
 function parseArgs(): Partial<ServerConfig> {
     const args = process.argv.slice(2);
@@ -97,9 +98,10 @@ async function main() {
     const contextOverlay = await prepareWorkspaceContextOverlay(config.dataDir);
     const titleOverlay = await prepareSessionTitleOverlay(config.dataDir);
     const replyOverlay = await prepareAutonomousJobReplyOverlay(config.dataDir);
+    const webOverlay = await prepareWebAccessOverlay(config.dataDir);
     const acpEngine = new AcpEngineManager(config.workspace, memoryManager, sessionManager, {
         dshProfileDir: config.dshProfileDir,
-        additionalPatches: [contextOverlay, ...(taskOverlay ? [taskOverlay] : []), replyOverlay, titleOverlay],
+        additionalPatches: [contextOverlay, ...(taskOverlay ? [taskOverlay] : []), replyOverlay, webOverlay, titleOverlay],
         autonomousJobReplies: true,
         workRecordTitles: true,
         ...(taskOverlay ? {
