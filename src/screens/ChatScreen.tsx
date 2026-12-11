@@ -45,6 +45,7 @@ import { ChatReplyImage } from '../components/ChatReplyImage';
 import { CHAT_BUBBLE_MEASURE_TIMEOUT_MS, ChatBubbleReveal } from '../components/ChatBubbleReveal';
 import { CHAT_SEND_SLIDE_MS, ChatMessageCell, ChatSendSlideContext, type ChatComposerShift } from '../components/ChatMessageCell';
 import { ImageViewerModal } from '../components/ImageViewerModal';
+import { showChatFileError } from '../components/chatFileAlerts';
 import { TabBarHeightContext } from '../navigation/TabBarHeightContext';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { textInputColors, theme } from '../utils/theme';
@@ -342,7 +343,14 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         }
     }, [submittedId, submittedStatus, awaitingStart]);
     const [previewImage, setPreviewImage] = useState<ImageURISource | null>(null);
-    const openChatFile = useOpenChatFile(navigation, serverIdentity, setPreviewImage);
+    const { fileState, openFile: openChatFile, closeFile: closeChatFile } = useOpenChatFile(navigation, serverIdentity);
+    const linkedImage = fileState?.type === 'image' ? fileState.source : undefined;
+    const displayedImage = linkedImage ?? previewImage;
+    const checkingFile = fileState?.type === 'checking-file';
+    const closeImageViewer = () => {
+        if (linkedImage || fileState?.type === 'loading-image') closeChatFile();
+        setPreviewImage(null);
+    };
     const pendingAttachmentsRef = useRef<ChatAttachment[]>([]);
     const updatePendingAttachments = useCallback((attachments: ChatAttachment[]) => {
         pendingAttachmentsRef.current = attachments;
@@ -998,11 +1006,13 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     // 倒序列表铺满聊天区，滚动内容在尾端避让实测输入区，不再缩短列表视口。
     return (
         <View style={styles.chatContainer}>
-            {toastMessage && (
+            {(checkingFile || toastMessage) && (
                 <View style={[styles.toastContainer, { top: identityHeight + theme.spacing.xs }]} pointerEvents="none">
-                    <View style={styles.toastPill}>
-                        <Icon name="check-circle" size={18} color={theme.colors.white} style={styles.toastIcon} />
-                        <Text style={styles.toastText}>{toastMessage}</Text>
+                    <View style={styles.toastPill} accessibilityLiveRegion={checkingFile ? 'polite' : undefined}>
+                        {checkingFile
+                            ? <ActivityIndicator size="small" color={theme.colors.white} style={styles.toastIcon} />
+                            : <Icon name="check-circle" size={18} color={theme.colors.white} style={styles.toastIcon} />}
+                        <Text style={styles.toastText}>{checkingFile ? t('chat.openingFile') : toastMessage}</Text>
                     </View>
                 </View>
             )}
@@ -1511,10 +1521,14 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             </View>
             </Animated.View>
             <ImageViewerModal
-                visible={Boolean(previewImage)}
-                imageUri={previewImage?.uri ?? null}
-                imageHeaders={previewImage?.headers}
-                onClose={() => setPreviewImage(null)}
+                visible={fileState?.type === 'loading-image' || Boolean(displayedImage)}
+                imageUri={displayedImage?.uri ?? null}
+                imageHeaders={displayedImage?.headers}
+                onClose={closeImageViewer}
+                onLoadError={linkedImage ? () => {
+                    closeImageViewer();
+                    showChatFileError(t, undefined);
+                } : undefined}
             />
         </View>
     );

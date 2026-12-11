@@ -1,5 +1,5 @@
 import React, { useEffect, useState, useCallback, useRef, type ComponentRef } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity, DeviceEventEmitter, Linking } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity, DeviceEventEmitter, Linking, type ImageURISource } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { PageTopBar } from '../components/PageTopBar';
 import { useRoute, useNavigation, RouteProp, useFocusEffect } from '@react-navigation/native';
@@ -19,11 +19,14 @@ import { stableHash } from '../utils/identityHash';
 import { useCloudSync } from '../hooks/useCloudSync';
 import { StatusBannerContainer } from '../components/StatusBannerContainer';
 import { previewHtml } from '../preview-web/previewHtml';
-import { readOnlineFile, type OnlineFileSnapshot } from '../services/onlineFiles';
+import { previewMode, readOnlineFile, type OnlineFileSnapshot } from '../services/onlineFiles';
 import { momentsIdentity } from '../services/MomentsCache';
 import { momentsService } from '../services/MomentsService';
-import { serverFileService } from '../services/ServerFileService';
+import { getChatReplyImageSource, isChatImageName, serverFileService } from '../services/ServerFileService';
 import { getFontSizeMetrics } from '../utils/fontSize';
+import { chatServerIdentity } from '../services/chatNotifications';
+import { confirmChatFileDownload, showChatFileError } from '../components/chatFileAlerts';
+import { ImageViewerModal } from '../components/ImageViewerModal';
 
 type PreviewScreenRouteProp = RouteProp<RootStackParamList, 'Preview'>;
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
@@ -33,7 +36,13 @@ export const PreviewScreen = () => {
     const route = useRoute<PreviewScreenRouteProp>();
     const navigation = useNavigation<NavigationProp>();
     const { t } = useTranslation();
-    const { filePath, source = 'local', title, moment } = route.params;
+    const { filePath: requestedPath, source = 'local', title, moment, chatFile } = route.params;
+    const [resolvedChatFile, setResolvedChatFile] = useState<{ reference: string; serverIdentity: string; path: string; name: string }>();
+    const [linkedImage, setLinkedImage] = useState<ImageURISource>();
+    const resolvedFile = resolvedChatFile?.reference === requestedPath
+        && resolvedChatFile.serverIdentity === chatFile?.serverIdentity ? resolvedChatFile : undefined;
+    const filePath = resolvedFile?.path ?? requestedPath;
+    const fileTitle = resolvedFile?.name || title || filePath.split('/').pop() || filePath;
     const { markdownTheme, fontSize } = useSettingsStore();
     const previewFontSize = getFontSizeMetrics(fontSize).chatBody;
     const fileMetadata = useFileMetadataStore(state => state.metadata[filePath]);
@@ -44,6 +53,7 @@ export const PreviewScreen = () => {
     const [loadFailed, setLoadFailed] = useState(false);
     const [isWebViewReady, setIsWebViewReady] = useState(false);
     const webViewRef = useRef<ComponentRef<typeof WebView>>(null);
+    const loadId = useRef(0);
 
     // 仅在 local 模式使用本地云同步 hook
     const isLocalMode = source === 'local';
@@ -222,11 +232,45 @@ export const PreviewScreen = () => {
     }, [resolveMarkdownImages, markdownTheme]);
 
     const loadFile = useCallback(async () => {
+        const id = ++loadId.current;
+        const isCurrent = () => id === loadId.current;
+        const isChatServer = () => {
+            const state = useAssistantStore.getState();
+            return state.credentialsStatus === 'ready' && chatServerIdentity(state.serverUrl, state.serverToken) === chatFile?.serverIdentity;
+        };
         try {
             setLoading(true);
             setIsWebViewReady(false); // 重置 WebView 就绪状态，确保重新挂载后能再次收到正文
             setLoadFailed(false);
+            let path = requestedPath;
             let snapshot: OnlineFileSnapshot = { content: '' };
+
+            if (chatFile) {
+                setLinkedImage(undefined);
+                if (!isChatServer()) throw new Error(t('editor.loadFileFailed'));
+                const file = await serverFileService.getLinkedFile(requestedPath);
+                if (!isCurrent()) return;
+                if (!isChatServer()) throw new Error(t('editor.loadFileFailed'));
+                setResolvedChatFile({ reference: requestedPath, serverIdentity: chatFile.serverIdentity, path: file.path, name: file.name });
+                path = file.path;
+
+                if (isChatImageName(file.name)) {
+                    const { serverUrl, serverToken } = useAssistantStore.getState();
+                    const image = getChatReplyImageSource(serverUrl, serverToken, { path });
+                    if (!image) throw new Error(t('editor.loadFileFailed'));
+                    setLoadFailed(true);
+                    setSnapshot({ content: '' });
+                    setLinkedImage(image);
+                    return;
+                }
+                const mode = previewMode(file);
+                if (mode !== 'text') {
+                    setLoadFailed(true);
+                    setSnapshot({ content: '' });
+                    confirmChatFileDownload(t, file, mode, () => isCurrent() && isChatServer());
+                    return;
+                }
+            }
 
             if (moment) {
                 const isCurrentServer = () => {
@@ -237,16 +281,19 @@ export const PreviewScreen = () => {
                 snapshot = await momentsService.read(useAssistantStore.getState(), moment.id);
                 if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
             } else if (source !== 'local') {
-                snapshot = await readOnlineFile(source, filePath);
+                snapshot = await readOnlineFile(source, path);
             } else {
-                const exists = await fsService.exists(filePath);
+                const exists = await fsService.exists(path);
                 if (exists) {
-                    snapshot = { content: await fsService.readFile(filePath) };
+                    snapshot = { content: await fsService.readFile(path) };
                 }
             }
 
+            if (!isCurrent()) return;
+            if (chatFile && !isChatServer()) throw new Error(t('editor.loadFileFailed'));
             setSnapshot(snapshot);
         } catch (err: unknown) {
+            if (!isCurrent()) return;
             setLoadFailed(true);
             // 清除上一次的陈旧内容，防止 WebView 因加载周期重新挂载后把旧正文再次推送渲染
             setSnapshot({ content: '' });
@@ -258,9 +305,9 @@ export const PreviewScreen = () => {
             }
             Alert.alert(t('common.error'), message);
         } finally {
-            setLoading(false);
+            if (isCurrent()) setLoading(false);
         }
-    }, [filePath, source, t, moment]);
+    }, [requestedPath, source, t, moment, chatFile]);
 
     // Push content when WebView is ready
     useEffect(() => {
@@ -337,6 +384,7 @@ export const PreviewScreen = () => {
             if (isLocalMode) {
                 performAutoSync();
             }
+            return () => { loadId.current++; };
         }, [loadFile, isLocalMode, performAutoSync])
     );
 
@@ -419,7 +467,7 @@ export const PreviewScreen = () => {
                 </TouchableOpacity>
                 <View style={styles.titleContainer}>
                     <Text style={[styles.title, { fontSize: font.chatBody }]} numberOfLines={2}>
-                        {title || filePath.split('/').pop() || filePath}
+                        {fileTitle}
                     </Text>
                     {isLocalMode && isEffectivelySyncing && <ActivityIndicator size="small" color={theme.colors.primary} />}
                     {isLocalMode && !isEffectivelySyncing && syncStatus === 'synced' && <Text style={styles.syncIcon}>✅</Text>}
@@ -433,7 +481,7 @@ export const PreviewScreen = () => {
                         initialContent: content,
                         expectedMtime: fileMtime,
                         expectedEtag: fileEtag,
-                        title: title || filePath.split('/').pop(),
+                        title: fileTitle,
                     })}
                     style={[styles.headerButton, (loading || loadFailed) && styles.headerButtonDisabled]}
                     disabled={loading || loadFailed}
@@ -443,6 +491,18 @@ export const PreviewScreen = () => {
                     </Text>
                 </TouchableOpacity>}
             </PageTopBar>
+            {linkedImage && (
+                <ImageViewerModal
+                    visible
+                    imageUri={linkedImage.uri ?? null}
+                    imageHeaders={linkedImage.headers}
+                    onClose={() => navigation.goBack()}
+                    onLoadError={() => {
+                        setLinkedImage(undefined);
+                        showChatFileError(t, undefined);
+                    }}
+                />
+            )}
 
             {loading ? (
                 <View style={styles.loadingContainer}>

@@ -31,6 +31,7 @@ export type RootStackParamList = {
     RecordMeeting: { autoStart: boolean };
     RecordingDetail: { recordingId: string };
     Preview: { filePath: string; source?: 'server' | 'webdav' | 'local'; title?: string;
+        chatFile?: { serverIdentity: string };
         moment?: { id: string; serverIdentity: string } };
     Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number; expectedEtag?: string };
     FlashSearch: undefined;

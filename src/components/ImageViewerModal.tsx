@@ -21,6 +21,7 @@ interface ImageViewerModalProps {
     imageUri: string | null;
     imageHeaders?: ImageURISource['headers'];
     onClose: () => void;
+    onLoadError?: () => void;
 }
 
 export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
@@ -28,6 +29,7 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
     imageUri,
     imageHeaders,
     onClose,
+    onLoadError,
 }) => {
     const { t } = useTranslation();
     const [loading, setLoading] = useState(true);
@@ -214,7 +216,7 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
         })
     ).current;
 
-    if (!visible || !imageUri) return null;
+    if (!visible) return null;
 
     const topOffset = Platform.OS === 'ios' ? 48 : (StatusBar.currentHeight ? StatusBar.currentHeight + 12 : 32);
 
@@ -228,7 +230,7 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
         >
             <View style={styles.container}>
                 <StatusBar barStyle="light-content" />
-                <View style={styles.gestureContainer} {...panResponder.panHandlers}>
+                {imageUri && <View style={styles.gestureContainer} {...panResponder.panHandlers}>
                     <Animated.Image
                         source={{ uri: imageUri, ...(imageHeaders ? { headers: imageHeaders } : {}) }}
                         style={[
@@ -246,10 +248,11 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
                         resizeMode="contain"
                         onLoadStart={() => setLoading(true)}
                         onLoadEnd={() => setLoading(false)}
+                        onError={onLoadError}
                     />
-                </View>
+                </View>}
 
-                {loading && (
+                {(!imageUri || loading) && (
                     <View style={styles.loadingContainer} pointerEvents="none">
                         <ActivityIndicator size="large" color={theme.colors.white} />
                     </View>

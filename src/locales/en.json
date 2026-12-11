@@ -40,6 +40,7 @@
     "attachmentReadError": "Failed to read attachment file",
     "retryAttachmentFailed": "Attachment file is no longer available, cannot resend",
     "previewImage": "Preview image",
+    "openingFile": "Opening file…",
     "resend": "Resend",
     "backgroundRecovery": {
       "settled_without_report": "Background job{{jobIdSuffix}}: The job ended, but no report was found.",
