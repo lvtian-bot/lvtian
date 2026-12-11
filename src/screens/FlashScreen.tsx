@@ -45,7 +45,6 @@ export const FlashScreen = () => {
         removeLocalItem,
         syncStatus,
         conflictType,
-        isSyncing,
         checkSync,
         retryUpload,
         resolveConflict,
@@ -67,7 +66,7 @@ export const FlashScreen = () => {
     // Simple check: do we have any failed uploads in the store?
     const hasFailedUpload = Object.values(fileMetadataStore.metadata).some(m => m.uploadState === 'failed' || m.uploadState === 'conflict-failed');
 
-    const { refreshControl, indicator } = useTabRefreshControl(isSyncing, handleRefresh);
+    const { refreshControl } = useTabRefreshControl(false, handleRefresh);
 
     useFocusEffect(useCallback(() => {
         const onBackPress = () => {
@@ -192,7 +191,6 @@ export const FlashScreen = () => {
                         <Icon name="search" size={20} color={theme.colors.mutedText} />
                         <Text style={flashSearchStyles.placeholder}>{t('timeline.search')}</Text>
                     </Pressable>
-                    {indicator}
                     <HeaderSyncStatus syncStatus={syncStatus} />
                 </View>
                 <StatusBannerContainer
