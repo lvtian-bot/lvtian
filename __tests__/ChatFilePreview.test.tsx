@@ -5,6 +5,7 @@ import { WebView } from 'react-native-webview';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { PreviewScreen } from '../src/screens/PreviewScreen';
 import { serverFileService } from '../src/services/ServerFileService';
+import * as onlineFiles from '../src/services/onlineFiles';
 import { chatServerIdentity } from '../src/services/chatNotifications';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import type { RootStackParamList } from '../src/types/navigation';
@@ -38,6 +39,7 @@ describe('聊天文本预览', () => {
 
     beforeEach(() => {
         mockNavigation.navigate.mockClear();
+        mockNavigation.goBack.mockClear();
         useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'http://localhost:8080', serverToken: 'test-token' });
         jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     });
@@ -75,14 +77,28 @@ describe('聊天文本预览', () => {
         }));
     });
 
-    it('超出预览大小时沿用下载提示，无需读取正文', async () => {
+    it.each(['cancel', 'success', 'error'] as const)('超限文本结束下载流程后返回聊天（%s）', async outcome => {
         jest.spyOn(serverFileService, 'getLinkedFile').mockResolvedValue({
             path: '/workspace/成果/报告.md', name: '报告.md', size: 6 * 1024 * 1024,
         });
         const read = jest.spyOn(serverFileService, 'readFileContent');
+        const download = jest.spyOn(onlineFiles, 'downloadOnlineFile');
+        if (outcome === 'error') download.mockRejectedValue(new Error('download failed'));
+        else download.mockResolvedValue({ status: 'saved', location: 'downloads' });
+
         await renderPreview();
         expect(read).not.toHaveBeenCalled();
         expect(Alert.alert).toHaveBeenCalledWith('报告.md', i18n.t('browser.oversizedPreviewPrompt'), expect.any(Array));
+        expect(renderer!.root.findByType(ActivityIndicator)).toBeDefined();
+
+        const buttons = jest.mocked(Alert.alert).mock.calls[0][2]!;
+        await act(async () => { await buttons[outcome === 'cancel' ? 0 : 1].onPress?.(); });
+        expect(mockNavigation.goBack).toHaveBeenCalledTimes(1);
+        if (outcome === 'cancel') expect(download).not.toHaveBeenCalled();
+        else expect(download).toHaveBeenCalledWith('server', expect.objectContaining({ path: '/workspace/成果/报告.md' }));
+        if (outcome === 'error') {
+            expect(Alert.alert).toHaveBeenLastCalledWith(i18n.t('common.error'), i18n.t('browser.error.DOWNLOAD_FAILED'));
+        }
     });
 
     it('返回后不处理迟到的文件错误', async () => {

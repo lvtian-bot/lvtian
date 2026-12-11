@@ -41,6 +41,7 @@ export const PreviewScreen = () => {
     const font = useSettingsFont();
     const route = useRoute<PreviewScreenRouteProp>();
     const navigation = useNavigation<NavigationProp>();
+    const { goBack } = navigation;
     const { t } = useTranslation();
     const { filePath: requestedPath, source, title, moment, chatFile } = route.params;
     const momentId = moment?.id;
@@ -144,7 +145,9 @@ export const PreviewScreen = () => {
                 const mode = previewMode(linked);
                 if (mode !== 'text') {
                     setLoadState({ status: 'download', targetKey: currentTargetKey, errorMessage: null, file });
-                    confirmChatFileDownload(t, linked, mode, () => isCurrent() && isLinkedServerCurrent());
+                    confirmChatFileDownload(t, linked, mode, () => isCurrent() && isLinkedServerCurrent(), () => {
+                        if (isCurrent()) goBack();
+                    });
                     return;
                 }
                 snapshot = await readOnlineFile('server', linked.path);
@@ -167,7 +170,7 @@ export const PreviewScreen = () => {
             }
             setLoadState({ status: 'error', targetKey: currentTargetKey, errorMessage: message });
         }
-    }, [requestedPath, source, t, momentId, momentServerIdentity, linkedServerIdentity, currentTargetKey]);
+    }, [requestedPath, source, t, momentId, momentServerIdentity, linkedServerIdentity, currentTargetKey, goBack]);
 
     const effectiveStatus: LoadStatus = currentLoad?.status ?? 'loading';
     const isReadyForCurrentTarget = effectiveStatus === 'ready';
@@ -310,7 +313,7 @@ export const PreviewScreen = () => {
                 />
             )}
 
-            {effectiveStatus === 'loading' && (
+            {(effectiveStatus === 'loading' || effectiveStatus === 'download') && (
                 <View style={styles.centerContainer}>
                     <ActivityIndicator size="large" color={theme.colors.primary} />
                 </View>

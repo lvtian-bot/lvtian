@@ -8,20 +8,22 @@ export function showChatFileError(t: TFunction, error: unknown, fallback: 'brows
 }
 
 export function confirmChatFileDownload(t: TFunction, file: Pick<OnlineFileItem, 'name' | 'path'>,
-    mode: 'oversized' | 'unsupported', isCurrent: () => boolean) {
+    mode: 'oversized' | 'unsupported', isCurrent: () => boolean, onFinished?: () => void) {
     const download = async () => {
-        if (!isCurrent()) return;
         try {
+            if (!isCurrent()) return;
             const result = await downloadOnlineFile('server', file);
             if (result.status === 'saved' && isCurrent()) {
                 Alert.alert(t('common.tip'), t(result.location === 'downloads' ? 'browser.savedToDownloads' : 'browser.savedToSelectedFolder'));
             }
         } catch (error: unknown) {
             if (isCurrent()) showChatFileError(t, error, 'browser.error.DOWNLOAD_FAILED');
+        } finally {
+            onFinished?.();
         }
     };
     Alert.alert(file.name, t(mode === 'oversized' ? 'browser.oversizedPreviewPrompt' : 'browser.unsupportedPreviewPrompt'), [
-        { text: t('common.cancel'), style: 'cancel' },
+        { text: t('common.cancel'), style: 'cancel', onPress: onFinished },
         { text: t('common.download'), onPress: download },
     ]);
 }
