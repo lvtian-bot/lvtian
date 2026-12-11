@@ -367,37 +367,38 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
     });
 
-    it('点击加号展开轻量悬浮气泡菜单，渲染图片与文件选项；再次点击或选择后收起', async () => {
+    it('点击加号展开附件菜单，显示添加图片和添加文件，再次点击后收起', async () => {
         await ReactTestRenderer.act(async () => {
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
 
         const root = currentRenderer!.root;
         const plusButton = root.findAllByType(TouchableOpacity).find(
-            (btn) => btn.props.accessibilityLabel === '添加内容' || btn.props.accessibilityLabel === 'Add Content'
+            (btn) => btn.props.accessibilityLabel === i18n.t('chat.addAttachment')
         );
         expect(plusButton).toBeDefined();
+        const labels = () => root.findAllByType(Text).map((node) => node.props.children);
+        const imageLabel = i18n.t('chat.pickImage');
+        const fileLabel = i18n.t('chat.pickDocument');
 
-        // 默认未展开气泡
-        let texts = root.findAllByType(Text).map((node) => node.props.children);
-        expect(texts.some((t) => typeof t === 'string' && /图片|Image/.test(t))).toBe(false);
+        expect(plusButton!.props.accessibilityState.expanded).toBe(false);
+        expect(labels()).not.toContain(imageLabel);
+        expect(labels()).not.toContain(fileLabel);
 
-        // 点击加号展开气泡
         await ReactTestRenderer.act(async () => {
             plusButton!.props.onPress();
         });
 
-        texts = root.findAllByType(Text).map((node) => node.props.children);
-        expect(texts.some((t) => typeof t === 'string' && /图片|Image/.test(t))).toBe(true);
-        expect(texts.some((t) => typeof t === 'string' && /文件|File/.test(t))).toBe(true);
+        expect(plusButton!.props.accessibilityState.expanded).toBe(true);
+        expect(labels()).toEqual(expect.arrayContaining([imageLabel, fileLabel]));
 
-        // 再次点击加号（此时呈关闭状态）后收起气泡
         await ReactTestRenderer.act(async () => {
             plusButton!.props.onPress();
         });
 
-        texts = root.findAllByType(Text).map((node) => node.props.children);
-        expect(texts.some((t) => typeof t === 'string' && /图片|Image/.test(t))).toBe(false);
+        expect(plusButton!.props.accessibilityState.expanded).toBe(false);
+        expect(labels()).not.toContain(imageLabel);
+        expect(labels()).not.toContain(fileLabel);
     });
 
     it('输入文字后启用蓝色发送按钮，清空或仅空白时恢复灰色禁用状态', async () => {

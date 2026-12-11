@@ -37,6 +37,7 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import { fsService } from '../services/FileSystemService';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
@@ -1273,7 +1274,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
             {/* 底部输入区 */}
             <View style={styles.inputArea} pointerEvents="box-none">
-                {/* 附件选择轻量悬浮气泡菜单 (Popover) */}
                 {isAttachMenuVisible && (
                     <View style={styles.attachMenuPopover}>
                         <TouchableOpacity
@@ -1284,15 +1284,11 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             }}
                             activeOpacity={0.7}
                             accessibilityRole="button"
-                            accessibilityLabel={t('chat.pickImage', '图片')}
+                            accessibilityLabel={t('chat.pickImage')}
                         >
-                            <View style={[styles.attachMenuIconBg, styles.attachMenuPhotoBg]}>
-                                <Icon name="photo" size={18} color={theme.colors.primaryDark} />
-                            </View>
-                            <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickImage', '图片')}</Text>
+                            <Ionicons name="images-outline" size={24} color={theme.colors.text} />
+                            <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickImage')}</Text>
                         </TouchableOpacity>
-
-                        <View style={styles.attachMenuDivider} />
 
                         <TouchableOpacity
                             style={styles.attachMenuItem}
@@ -1302,12 +1298,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             }}
                             activeOpacity={0.7}
                             accessibilityRole="button"
-                            accessibilityLabel={t('chat.pickDocument', '文件')}
+                            accessibilityLabel={t('chat.pickDocument')}
                         >
-                            <View style={[styles.attachMenuIconBg, styles.attachMenuDocBg]}>
-                                <Icon name="insert-drive-file" size={18} color="#D97706" />
-                            </View>
-                            <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickDocument', '文件')}</Text>
+                            <Ionicons name="document-outline" size={24} color={theme.colors.text} />
+                            <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickDocument')}</Text>
                         </TouchableOpacity>
                     </View>
                 )}
@@ -1439,6 +1433,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             activeOpacity={0.7}
                             accessibilityRole="button"
                             accessibilityLabel={t('chat.addAttachment', '添加内容')}
+                            accessibilityState={{ expanded: isAttachMenuVisible }}
                         >
                             <Icon
                                 name={isAttachMenuVisible ? 'close' : 'add'}
@@ -1706,49 +1701,25 @@ const styles = StyleSheet.create({
         left: 14,
         marginBottom: 8,
         backgroundColor: theme.colors.white,
-        borderRadius: 14,
-        paddingVertical: 4,
-        paddingHorizontal: 4,
-        minWidth: 140,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: 4 },
-        shadowOpacity: 0.12,
-        shadowRadius: 10,
-        elevation: 8,
+        borderRadius: theme.radius.lg,
+        padding: 6,
+        minWidth: 168,
+        ...floatingSurfaceShadow,
         borderWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.colors.border,
+        borderColor: theme.colors.primaryLight,
         zIndex: 100,
     },
     attachMenuItem: {
         flexDirection: 'row',
         alignItems: 'center',
+        minHeight: 48,
         paddingVertical: 8,
-        paddingHorizontal: 10,
-        borderRadius: 10,
-    },
-    attachMenuIconBg: {
-        width: 30,
-        height: 30,
-        borderRadius: 8,
-        justifyContent: 'center',
-        alignItems: 'center',
-        marginRight: 10,
-    },
-    attachMenuPhotoBg: {
-        backgroundColor: '#EFF6FF',
-    },
-    attachMenuDocBg: {
-        backgroundColor: '#FEF3C7',
+        paddingHorizontal: 14,
+        gap: 12,
     },
     attachMenuText: {
         fontWeight: '500',
         color: theme.colors.text,
-    },
-    attachMenuDivider: {
-        height: StyleSheet.hairlineWidth,
-        backgroundColor: theme.colors.inputBg,
-        marginHorizontal: 8,
-        marginVertical: 1,
     },
     articleReference: {
         flexDirection: 'row',
