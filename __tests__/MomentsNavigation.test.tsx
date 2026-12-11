@@ -447,7 +447,7 @@ describe('从绿天底栏进入动态', () => {
         expect(catalog).toHaveBeenCalledTimes(1);
     });
 
-    it('闪念跟踪真实批量同步，复用进行中的请求并保留冷却和冲突提示', async () => {
+    it('闪念同步时不显示转圈，仍复用进行中的请求并保留冷却和冲突提示', async () => {
         const online = jest.spyOn(Network, 'getNetworkStateAsync').mockResolvedValue({ isConnected: true });
         jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
         jest.spyOn(cloudService, 'headFile').mockResolvedValue(null);
@@ -463,21 +463,21 @@ describe('从绿天底栏进入动态', () => {
         jest.mocked(flashNoteService.syncAll).mockRestore();
         await tapTab('Flash');
         expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(1);
+        expect(refreshIndicators('Flash')).toHaveLength(0);
 
         await act(async () => { expect(await syncService.uploadFile('unrelated.md')).toBe(true); });
-        expect(refreshIndicators('Flash')).toHaveLength(1);
+        expect(refreshIndicators('Flash')).toHaveLength(0);
 
         await act(async () => renderer.unmount());
         await mount();
         await tapTab('Flash');
         expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(1);
+        expect(refreshIndicators('Flash')).toHaveLength(0);
 
         await onPull('Flash');
         await onPull('Flash');
         expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(1);
+        expect(refreshIndicators('Flash')).toHaveLength(0);
         await act(async () => { finishAuto(successful); });
         expect(refreshIndicators('Flash')).toHaveLength(0);
         expect(texts()).not.toContain('✅');
@@ -501,7 +501,7 @@ describe('从绿天底栏进入动态', () => {
         batch.mockImplementationOnce(() => new Promise(resolve => { finishManual = resolve; }));
         await onPull('Flash');
         expect(batch).toHaveBeenCalledTimes(2);
-        expect(refreshIndicators('Flash')).toHaveLength(1);
+        expect(refreshIndicators('Flash')).toHaveLength(0);
         await act(async () => { finishManual({ ...successful, conflicts: 1, conflictedFiles: ['notes/conflicted.md'] }); });
         expect(refreshIndicators('Flash')).toHaveLength(0);
         expect(texts()).toContain('⚠️');
