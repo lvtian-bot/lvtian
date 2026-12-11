@@ -318,7 +318,8 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const item = {
             id: 'file-links', seq: 1, role: 'assistant', status: 'done', timestamp: 1,
             content: [
-                '[报告](<file:///workspace/项目 报告.md>)',
+                '[报告](</workspace/项目 报告 #1?.md>)',
+                '[旧报告](<file:///workspace/项目%20报告%20%231%3F.md>)',
                 '[图片](output/plot.png)',
                 '[下载](sandbox:/workspace/output/%E8%A1%A8.xlsx)',
                 '[网页](https://example.com/doc.pdf)',
@@ -350,11 +351,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
         };
 
         try {
-            await press('报告');
-            expect(getLinkedFile).toHaveBeenLastCalledWith('/workspace/项目 报告.md');
-            expect(mockNavigate).toHaveBeenCalledWith('Preview', {
-                filePath: '/workspace/项目 报告.md', title: '项目 报告.md', source: 'server',
-            });
+            for (const label of ['报告', '旧报告']) {
+                await press(label);
+                expect(getLinkedFile).toHaveBeenLastCalledWith('/workspace/项目 报告 #1?.md');
+                expect(mockNavigate).toHaveBeenLastCalledWith('Preview', {
+                    filePath: '/workspace/项目 报告 #1?.md', title: '项目 报告 #1?.md', source: 'server',
+                });
+            }
             await press('下载');
             expect(getLinkedFile).toHaveBeenLastCalledWith('/workspace/output/表.xlsx');
             expect(alert).toHaveBeenLastCalledWith('表.xlsx', i18n.t('browser.unsupportedPreviewPrompt'), expect.any(Array));

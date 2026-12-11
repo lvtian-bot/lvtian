@@ -24,13 +24,15 @@ export function createChatMarkdown(allowServerFileLinks = false) {
 }
 
 export function chatFilePath(href: string): string | undefined {
-    let target = href.split(/[?#]/, 1)[0];
+    if (/^[?#]/.test(href)) return undefined;
+    // A raw filesystem path can contain characters that delimit URL queries or fragments.
+    let target = href;
     if (/^file:/i.test(target)) {
-        const file = /^file:\/\/(?:localhost)?(\/(?!\/).+)$/i.exec(target);
+        const file = /^file:\/\/(?:localhost)?(\/(?!\/).+)$/i.exec(target.split(/[?#]/, 1)[0]);
         if (!file) return undefined;
         target = file[1].replace(/^\/(?=[a-z]:\/)/i, '');
     } else if (/^sandbox:/i.test(target)) {
-        target = target.slice('sandbox:'.length);
+        target = target.slice('sandbox:'.length).split(/[?#]/, 1)[0];
         if (!target.startsWith('/')) return undefined;
     } else if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target)) {
         return undefined;
