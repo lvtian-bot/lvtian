@@ -1,15 +1,21 @@
 import { serverFileService } from '../src/services/ServerFileService';
 import { downloadToFile, DownloadTimeoutError } from '../src/services/NativeDownloadService';
 
+let mockServerUrl = 'wss://example.test';
+
 jest.mock('../src/services/NativeDownloadService', () => ({
   downloadToFile: jest.fn(),
   DownloadTimeoutError: class extends Error {},
 }));
 jest.mock('../src/store/useAssistantStore', () => ({
-  useAssistantStore: { getState: () => ({ serverUrl: 'wss://example.test', serverToken: 'token', credentialsStatus: 'ready' }) },
+  useAssistantStore: { getState: () => ({ serverUrl: mockServerUrl, serverToken: 'token', credentialsStatus: 'ready' }) },
 }));
 
 describe('系统文件下载错误', () => {
+  beforeEach(() => {
+    mockServerUrl = 'wss://example.test';
+    jest.mocked(downloadToFile).mockClear();
+  });
   afterEach(() => jest.restoreAllMocks());
 
   it('下载失败时使用通用错误，避免将权限错误误判为令牌错误', async () => {
@@ -21,5 +27,11 @@ describe('系统文件下载错误', () => {
   it('无进展超时保留专门的超时错误', async () => {
     jest.mocked(downloadToFile).mockRejectedValueOnce(new DownloadTimeoutError());
     await expect(serverFileService.downloadFile('/file', 'file:///cache/file')).rejects.toMatchObject({ code: 'DOWNLOAD_TIMEOUT', status: 408 });
+  });
+
+  it('拦截公网明文下载地址且不调用原生下载', async () => {
+    mockServerUrl = 'http://public.example.com';
+    await expect(serverFileService.downloadFile('/file', 'file:///cache/file')).rejects.toMatchObject({ code: 'INSECURE_ENDPOINT' });
+    expect(downloadToFile).not.toHaveBeenCalled();
   });
 });

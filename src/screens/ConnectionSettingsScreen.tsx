@@ -12,6 +12,7 @@ import { readWebDavPassword, saveWebDavConnection } from '../services/webDavCred
 import { WebDavProvider } from '../services/WebDavProvider';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { auxFontSizes } from '../utils/fontSize';
 import { pageCardStyles } from '../components/pageCardStyles';
@@ -99,7 +100,22 @@ export function ConnectionSettingsScreen() {
 
         try {
             if (edit.group === 'server') {
-                const url = edit.field === 'url' ? edit.value : edit.config.url;
+                const rawUrl = edit.field === 'url' ? edit.value : edit.config.url;
+                const trimmedUrl = rawUrl.trim();
+                let url = '';
+                if (trimmedUrl) {
+                    const validated = validateAssistantServerUrl(trimmedUrl, {
+                        allowDefaultScheme: true,
+                        allowPrivateHttp: true,
+                    });
+                    if (!validated.ok) {
+                        setSaveError(t(validated.reason === 'insecure_public_url'
+                            ? 'assistant.publicHttpsRequired'
+                            : 'assistant.invalidServerUrl'));
+                        return;
+                    }
+                    url = validated.normalizedUrl;
+                }
                 const token = edit.field === 'token' ? edit.value : edit.config.token;
                 const addressChanged = !sameAddress(url, edit.config.url);
                 const nextToken = addressChanged && edit.config.url.trim() ? '' : token;
@@ -154,10 +170,17 @@ export function ConnectionSettingsScreen() {
             }
 
             const parsed = AssistantClient.parseConnectionUrl(text);
+            if (parsed.error) {
+                setGroupError('server', t(parsed.error === 'insecure_public_url'
+                    ? 'assistant.publicHttpsRequired'
+                    : 'assistant.configInvalid'));
+                return;
+            }
             const url = parsed.url || serverConnection.url;
             const token = parsed.token || (sameAddress(url, serverConnection.url) ? serverConnection.token : '');
             const field = token ? 'url' : 'token';
             const config = { url, token };
+            setGroupError('server');
             setSaveError('');
             setEdit({ group: 'server', field, config, value: config[field] });
         } catch {

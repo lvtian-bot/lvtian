@@ -151,10 +151,12 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
         pending.resolve(response({ tasks: [] }));
         await expect(promise).rejects.toMatchObject({ code: 'connection_changed' });
     });
-    it('blocks redirects and unsafe endpoints before credentials leave', async () => {
+    it('blocks redirects, unsafe endpoints, and public plaintext before credentials leave', async () => {
         const { service, fetcher, connection } = setup({}, 302);
         await expect(service.catalog()).rejects.toMatchObject({ code: 'redirect_blocked' });
         connection.serverUrl = 'https://user:password@example.test';
+        await expect(service.catalog()).rejects.toMatchObject({ code: 'invalid_endpoint' });
+        connection.serverUrl = 'http://saved.test';
         await expect(service.catalog()).rejects.toMatchObject({ code: 'invalid_endpoint' });
         expect(fetcher).toHaveBeenCalledTimes(1);
     });
@@ -197,16 +199,16 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
     it('loads credentials independently of unsettled chat hydration and keeps identity stable', async () => {
         const load = jest.fn(async () => {
             useAssistantStore.setState({ serverToken: 'saved', credentialsStatus: 'ready' });
-            return { url: 'ws://saved.test', token: 'saved' };
+            return { url: 'ws://192.168.1.20', token: 'saved' };
         });
-        useAssistantStore.setState({ credentialsStatus: 'loading', serverUrl: 'ws://saved.test', serverToken: 'stale', loadSavedCredentials: load });
+        useAssistantStore.setState({ credentialsStatus: 'loading', serverUrl: 'ws://192.168.1.20', serverToken: 'stale', loadSavedCredentials: load });
         const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>().mockResolvedValue(response({ tasks: [] }));
         const service = new AutomaticTaskService({ fetch: fetcher });
         try {
             const first = await service.catalog();
             expect(first.generation).toBe(service.generation);
             expect(load).toHaveBeenCalledTimes(1);
-            expect(fetcher.mock.calls[0][0]).toBe('http://saved.test/api/tasks?view=native');
+            expect(fetcher.mock.calls[0][0]).toBe('http://192.168.1.20/api/tasks?view=native');
             expect(fetcher.mock.calls[0][1].headers.Authorization).toBe('Bearer saved');
             expect((await service.catalog()).generation).toBe(first.generation);
             expect(load).toHaveBeenCalledTimes(1);

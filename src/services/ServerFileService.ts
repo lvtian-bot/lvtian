@@ -1,4 +1,5 @@
 import type { ImageURISource } from 'react-native';
+import i18n from '../i18n';
 import { useAssistantStore } from '../store/useAssistantStore';
 import {
     FileSystemInfo,
@@ -78,6 +79,19 @@ export class ServerFileService {
         return { baseUrl: toAssistantHttpUrl(cleanUrl), token: token.trim() };
     }
 
+    private toEndpointError(error: AssistantHttpError): ServerFileError {
+        if (error.endpointReason === 'insecure_public_url') {
+            return new ServerFileError(
+                i18n.t('assistant.publicHttpsRequired', '公网地址仅支持 HTTPS/WSS 加密连接，明文 HTTP/WS 仅限局域网或本机使用'),
+                'INSECURE_ENDPOINT',
+            );
+        }
+        return new ServerFileError(
+            i18n.t('assistant.invalidServerUrl', '请输入有效的服务地址'),
+            'INVALID_ENDPOINT',
+        );
+    }
+
     /**
      * 统一发起鉴权 HTTP 请求
      */
@@ -118,6 +132,9 @@ export class ServerFileService {
             });
         } catch (error: unknown) {
             if (error instanceof AssistantHttpError) {
+                if (error.code === 'invalid_endpoint') {
+                    throw this.toEndpointError(error);
+                }
                 if (error.code === 'unauthorized') {
                     throw new ServerFileError('访问令牌无效或已过期，请重新配置', 'UNAUTHORIZED', 401);
                 }
@@ -195,7 +212,15 @@ export class ServerFileService {
      */
     public async downloadFile(remotePath: string, localDestUri: string): Promise<string> {
         const { baseUrl, token } = await this.getHttpEndpoint();
-        const url = `${baseUrl}/api/files/download?path=${encodeURIComponent(remotePath)}`;
+        let url: string;
+        try {
+            url = buildAssistantHttpEndpoint(baseUrl, `/api/files/download?path=${encodeURIComponent(remotePath)}`, true, false);
+        } catch (error: unknown) {
+            if (error instanceof AssistantHttpError && error.code === 'invalid_endpoint') {
+                throw this.toEndpointError(error);
+            }
+            throw error;
+        }
 
         try {
             return await downloadToFile(url, localDestUri, { Authorization: `Bearer ${token}` }, {
