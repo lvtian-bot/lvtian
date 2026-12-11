@@ -1,6 +1,6 @@
 /// <reference lib="dom" />
 import { EditorView, keymap, highlightSpecialChars, drawSelection, dropCursor, placeholder } from '@codemirror/view';
-import { EditorState, Compartment, Prec } from '@codemirror/state';
+import { EditorState, Compartment, Prec, type Range, type StateEffect } from '@codemirror/state';
 import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { defaultKeymap, history, historyKeymap, undo, redo } from '@codemirror/commands';
 import { languages } from '@codemirror/language-data';
@@ -32,8 +32,8 @@ function log(msg: string) {
 log('Editor script starting...');
 
 import { syntaxHighlighting, defaultHighlightStyle, bracketMatching, HighlightStyle } from '@codemirror/language';
-import { yaml } from '@codemirror/lang-yaml';
-import { Decoration, ViewPlugin } from '@codemirror/view';
+import { yamlFrontmatter } from '@codemirror/lang-yaml';
+import { Decoration, ViewPlugin, type DecorationSet, type ViewUpdate } from '@codemirror/view';
 import { tags } from '@lezer/highlight';
 
 // --- Bridge Protocol ---
@@ -55,7 +55,7 @@ declare global {
     }
 }
 
-function sendMessage(type: string, payload?: any) {
+function sendMessage(type: string, payload?: unknown) {
     if (window.ReactNativeWebView) {
         window.ReactNativeWebView.postMessage(JSON.stringify({ type, payload }));
     }
@@ -79,20 +79,20 @@ const customHighlightStyle = HighlightStyle.define([
 
 // FrontMatter Plugin (Ported from legacy entry.js)
 const frontMatterPlugin = ViewPlugin.fromClass(class {
-    decorations: any;
+    decorations: DecorationSet;
 
     constructor(view: EditorView) {
         this.decorations = this.buildDecorations(view);
     }
 
-    update(update: any) {
+    update(update: ViewUpdate) {
         if (update.docChanged || update.viewportChanged || update.selectionSet) {
             this.decorations = this.buildDecorations(update.view);
         }
     }
 
     buildDecorations(view: EditorView) {
-        const widgets: any[] = [];
+        const widgets: Range<Decoration>[] = [];
         const doc = view.state.doc;
         const docText = doc.toString();
 
@@ -170,10 +170,11 @@ function createEditor(initialContent: string, placeholderText: string = 'Start w
             bracketMatching(),
 
             // Markdown & Language
-            markdown({
-                base: markdownLanguage,
-                codeLanguages: languages,
-                extensions: [yaml() as any] // Parse YAML inside markdown (for frontmatter attempt by parser)
+            yamlFrontmatter({
+                content: markdown({
+                    base: markdownLanguage,
+                    codeLanguages: languages,
+                }),
             }),
             frontMatterPlugin, // Custom FrontMatter visualizer
 
@@ -293,7 +294,7 @@ function handleMessage(event: MessageEvent) {
                 break;
             case 'UPDATE_SETTINGS':
                 if (!editor) return;
-                const effects: any[] = [];
+                const effects: StateEffect<unknown>[] = [];
                 if (payload.theme === 'dark') {
                     effects.push(themeConfig.reconfigure(oneDark));
                 } else {

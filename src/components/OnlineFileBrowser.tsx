@@ -9,7 +9,7 @@ import { auxFontSizes } from '../utils/fontSize';
 import { RootStackParamList } from '../types/navigation';
 import { useSettingsFont } from './settings';
 import { deleteOnlineFile, downloadOnlineFile, listOnlineDirectory, previewMode, renameOnlineFile, type OnlineFileItem, type OnlineSource } from '../services/onlineFiles';
-import { ActionSheetModal } from './ActionSheetModal';
+import { ActionSheetModal, type ActionItem } from './ActionSheetModal';
 import { RenameDialog } from './RenameDialog';
 
 interface Props {
@@ -180,7 +180,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     };
 
     const menuGeneration = focusGeneration.current;
-    const fileMenuActions = (item: OnlineFileItem) => [
+    const fileMenuActions = (item: OnlineFileItem): ActionItem[] => [
         { label: t('common.download'), icon: 'file-download', onPress: () => {
             if (menuGeneration === focusGeneration.current) runFileAction(item, 'download');
         } },

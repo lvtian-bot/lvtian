@@ -1,47 +1,47 @@
-
+import type { ImageStyle, TextStyle } from 'react-native';
 import { theme } from './theme';
 
 export type MarkdownThemeKey = 'default' | 'github' | 'solarized' | 'night';
 
 export interface MarkdownTheme {
-    body: any;
-    heading1: any;
-    heading2: any;
-    heading3: any;
-    heading4: any;
-    heading5: any;
-    heading6: any;
-    hr: any;
-    strong: any;
-    em: any;
-    s: any;
-    blockquote: any;
-    bullet_list: any;
-    ordered_list: any;
-    list_item: any;
-    code_inline: any;
-    code_block: any;
-    fence: any;
-    table: any;
-    thead: any;
-    tbody: any;
-    th: any;
-    tr: any;
-    td: any;
-    link: any;
-    blocklink: any;
-    image: any;
-    text: any;
-    textgroup: any;
-    paragraph: any;
-    hardbreak: any;
-    softbreak: any;
-    pre: any;
-    inline: any;
-    span: any;
+    body: TextStyle;
+    heading1: TextStyle;
+    heading2: TextStyle;
+    heading3: TextStyle;
+    heading4: TextStyle;
+    heading5: TextStyle;
+    heading6: TextStyle;
+    hr: TextStyle;
+    strong: TextStyle;
+    em: TextStyle;
+    s: TextStyle;
+    blockquote: TextStyle;
+    bullet_list: TextStyle;
+    ordered_list: TextStyle;
+    list_item: TextStyle;
+    code_inline: TextStyle;
+    code_block: TextStyle;
+    fence: TextStyle;
+    table: TextStyle;
+    thead: TextStyle;
+    tbody: TextStyle;
+    th: TextStyle;
+    tr: TextStyle;
+    td: TextStyle;
+    link: TextStyle;
+    blocklink: TextStyle;
+    image: ImageStyle;
+    text: TextStyle;
+    textgroup: TextStyle;
+    paragraph: TextStyle;
+    hardbreak: TextStyle;
+    softbreak: TextStyle;
+    pre: TextStyle;
+    inline: TextStyle;
+    span: TextStyle;
 }
 
-const baseTheme = {
+const baseTheme: Partial<MarkdownTheme> = {
     body: {
         fontSize: 16,
         lineHeight: 24,

@@ -664,7 +664,11 @@ class FileSystemService {
         }
     }
 
-    /** 获取沙盒缓存文件路径及其缓存时效所需的文件信息。 */
+    /** 获取沙盒缓存目录 URI 及其缓存文件路径与时效信息。 */
+    getCacheDirectoryUri(): string {
+        return Paths.cache?.uri ? `${Paths.cache.uri.replace(/\/+$/, '')}/` : '';
+    }
+
     getCacheFileUri(filename: string): string {
         return new File(Paths.cache, filename).uri;
     }
@@ -677,6 +681,48 @@ class FileSystemService {
     getCacheFileInfo(uri: string): { exists: boolean; modificationTime: number | null } {
         const file = new File(uri);
         return { exists: file.exists, modificationTime: file.modificationTime };
+    }
+
+    pruneCacheFiles(prefixes: readonly string[], maxAgeMs: number, maxEntries: number): void {
+        try {
+            if (!Paths.cache || prefixes.length === 0) return;
+            const cacheDir = new Directory(Paths.cache);
+            if (!cacheDir.exists || typeof cacheDir.list !== 'function') return;
+
+            const now = Date.now();
+            const validEntries: { file: File; mtime: number }[] = [];
+
+            for (const item of cacheDir.list()) {
+                if (!(item instanceof File)) continue;
+                if (!prefixes.some(prefix => item.name.startsWith(prefix))) continue;
+                const mtime = item.modificationTime;
+                if (mtime === null || now - mtime >= maxAgeMs) {
+                    try {
+                        item.delete();
+                    } catch (deleteError) {
+                        console.warn('[FileSystemService] Failed to delete expired cache file:', item.name, deleteError);
+                    }
+                    continue;
+                }
+                validEntries.push({ file: item, mtime });
+            }
+
+            const limit = Math.max(0, maxEntries);
+            if (validEntries.length <= limit) return;
+
+            validEntries.sort((a, b) => a.mtime - b.mtime);
+            const excessCount = validEntries.length - limit;
+            for (let i = 0; i < excessCount; i += 1) {
+                const entry = validEntries[i];
+                try {
+                    entry.file.delete();
+                } catch (deleteError) {
+                    console.warn('[FileSystemService] Failed to delete excess cache file:', entry.file.name, deleteError);
+                }
+            }
+        } catch (error) {
+            console.warn('[FileSystemService] Failed to prune cache files:', error);
+        }
     }
 
     /**
