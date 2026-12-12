@@ -8,7 +8,10 @@ export function apply(ctx) {
     const models = { 'deepseek-official': 'deepseek-flash', 'openai-codex': 'gpt-6.2-sol' };
     class LocalAdapter extends LlmAdapter {
         async resolveModel(provider, model) {
-            return { provider, id: model, name: model, context: { contextWindow: 500_000 } };
+            const reasoning = provider === 'openai-codex'
+                ? { efforts: [{ id: 'light', name: 'Light' }, { id: 'deep', name: 'Deep' }] }
+                : { efforts: [{ id: 'fast', name: 'Fast' }, { id: 'auto', name: 'Auto' }], defaultEffort: 'auto' };
+            return { provider, id: model, name: model, context: { contextWindow: 500_000 }, reasoning };
         }
 
         async listModels(provider) {
@@ -19,11 +22,11 @@ export function apply(ctx) {
             return [{ ...model, name }];
         }
 
-        async *stream({ provider, model, messages, signal }) {
+        async *stream({ provider, model, messages, signal, reasoningEffort }) {
             const inputs = messages.filter(message => ['user', 'tool-jobs'].includes(message.source?.kind));
             const prompts = inputs.map(message => message.content.map(block => block.text).join(''));
             const latest = inputs.at(-1);
-            appendFileSync('model-calls.jsonl', JSON.stringify({ provider, model, prompts }) + '\n');
+            appendFileSync('model-calls.jsonl', JSON.stringify({ provider, model, prompts, reasoningEffort }) + '\n');
             if (prompts.at(-1) === 'hold this request') {
                 while (!existsSync('release-prompt')) await delay(15, undefined, { signal });
             }

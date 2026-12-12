@@ -37,6 +37,18 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         expect(await read()).toBeNull();
     });
 
+    test('推理强度绑定模型提交，默认显式发送 null，服务端未确认时拒绝', async () => {
+        const route = { provider: 'custom', model: 'example' };
+        const reasoning = { selected: null, options: [{ id: 'deep', name: 'Deep' }] };
+        fetchMock.mockResolvedValueOnce(mockResponse({ success: true, ...route, reasoning }))
+            .mockResolvedValueOnce(mockResponse({ success: true, ...route }));
+        const save = () => AssistantClient.updateModelSelection('http://127.0.0.1:3000', 'token-a', 'custom', 'example', null);
+        expect(await save()).toMatchObject({ success: true, reasoning });
+        expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:3000/api/model/reasoning');
+        expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ ...route, effort: null });
+        expect((await save()).success).toBe(false);
+    });
+
     test('服务端确认切换成功时返回 changed', async () => {
         fetchMock.mockResolvedValueOnce(
             mockResponse({ success: true, changed: true, provider: 'deepseek-official', model: 'deepseek-flash' })

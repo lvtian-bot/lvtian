@@ -268,6 +268,9 @@ export const DSH_PATCH_ACP_ID = 'acp';
 /** DSH 官方标准补丁 ID：新建 Agent 的共享默认模型 */
 export const DSH_PATCH_AGENT_DEFAULT_MODEL_ID = 'agent-default-model';
 
+// 未保存选择时沿用原默认值，目录顺序和可用性不能改变现有选择。
+export const DEFAULT_MODEL_OPTION: DshModelSelection = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
+
 export interface DshModelSelection {
     /** DSH 已注册的 provider 路由（如 deepseek-official / openai-codex） */
     provider: string;

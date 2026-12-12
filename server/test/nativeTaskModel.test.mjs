@@ -82,7 +82,7 @@ test('scheduled turns use current main model and permissions across switch and r
     const bytes = Buffer.concat(chunks);
     const json = JSON.parse(request.headers['content-encoding'] === 'zstd' ? zstdDecompressSync(bytes) : bytes);
     const isFlash = request.url === '/v1/messages';
-    calls.push({ isFlash, model: json.model, authenticated: isFlash
+    calls.push({ isFlash, model: json.model, ...(!isFlash ? { effort: json.reasoning?.effort } : {}), authenticated: isFlash
       ? request.headers['x-api-key'] === 'native-test-key'
       : request.headers.authorization === `Bearer ${access}` });
     if (isFlash) {
@@ -128,7 +128,8 @@ test('scheduled turns use current main model and permissions across switch and r
         // Task reports are outside the test, so their generation cannot call a live model.
         connectEngine: async () => { throw new Error('test_main_model_transport_disabled'); },
       });
-      engine.listMainModels = async () => ({ options: [flash, codex], failedProviders: [] });
+      engine.listMainModels = async () => ({ options: [flash, codex], failedProviders: [],
+        efforts: [{ id: 'high', name: 'High' }] });
       const runtime = new NativeTaskRuntime({ root: nativeRoot, workspace,
         mainModelSource: { profilePatch: mainProfilePatch, dshHome },
         modelEnvironment: { HOME: root, DSH_TELEMETRY_DISABLED: '1' },
@@ -161,6 +162,7 @@ test('scheduled turns use current main model and permissions across switch and r
     await until(() => heldFlash, Boolean);
     const second = await create('same-host-after-switch', 3000);
     assert.equal((await request('/api/model', codex)).changed, true);
+    assert.equal((await request('/api/model/reasoning', { ...codex, effort: 'high' })).changed, true);
     assert.equal(setDshPermissionMode('danger-full-access', dshProfileDir), true);
     assert.equal((await request('/api/model')).model, codex.model);
     assert.equal(heldFlash.destroyed, false);
@@ -202,8 +204,8 @@ test('scheduled turns use current main model and permissions across switch and r
     assert.deepEqual(afterReturn.assistantText, ['flash task result']);
     assert.deepEqual(calls, [
       { isFlash: true, model: flash.model, authenticated: true },
-      { isFlash: false, model: codex.model, authenticated: true },
-      { isFlash: false, model: codex.model, authenticated: true },
+      { isFlash: false, model: codex.model, effort: 'high', authenticated: true },
+      { isFlash: false, model: codex.model, effort: 'high', authenticated: true },
       { isFlash: true, model: flash.model, authenticated: true },
     ]);
   } finally {

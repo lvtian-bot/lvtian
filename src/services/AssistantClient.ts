@@ -3,6 +3,7 @@ import * as Network from 'expo-network';
 import i18n from '../i18n';
 import { useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
 import { fsService } from './FileSystemService';
+import { parseChatSkills } from './chatSkillCache';
 import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails } from './connectionDiagnostics';
 import { recordOperation, setOperationDiagnosticNetwork, startHttpReadDiagnostic, type OperationReasons } from './operationDiagnostics';
 import { AssistantHttpError, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
@@ -12,7 +13,7 @@ import {
     validateAssistantServerUrl,
     type ParsedConnectionUrl,
 } from '../utils/assistantEndpointPolicy';
-import { decodeModelSnapshot } from '../utils/modelCatalog';
+import { decodeModelSnapshot, decodeReasoning } from '../utils/modelCatalog';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
     ClientMessage,
@@ -89,12 +90,15 @@ export class AssistantClient {
     private awaitingFullSnapshot = false;
     private backgroundSync?: Promise<boolean>;
     private olderChat?: { key: string; request: Promise<number>; deletedIds: Set<string> };
-    private skillsRequest = 0;
+    private skillsRequest?: Promise<AgentSkill[]>;
 
     private constructor() {
         this.setupAppStateListener();
         this.setupNetworkListener();
         useAssistantStore.subscribe((state, previous) => {
+            if (state.serverUrl !== previous.serverUrl || state.serverToken !== previous.serverToken) {
+                this.skillsRequest = undefined;
+            }
             if (state.outboxStatus === 'ready' && previous.outboxStatus !== 'ready' && this.serverSynced) {
                 this.flushPendingCancelQueue();
                 this.flushPendingSendQueue().catch(() => {});
@@ -452,32 +456,33 @@ export class AssistantClient {
         serverUrl: string,
         token: string,
         provider: string,
-        model: string
-    ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
+        model: string,
+        effort?: string | null,
+    ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string; reasoning?: ModelSelectionSnapshot['reasoning'] }> {
         return AssistantClient.applyRemoteSetting({
             serverUrl,
             token,
-            path: '/api/model',
-            payload: { provider, model },
+            path: effort === undefined ? '/api/model' : '/api/model/reasoning',
+            payload: { provider, model, effort },
             diagnosticRequest: 'remote_model_update',
             rejectedOutcome: 'model_rejected',
             unconfirmedOutcome: 'model_unconfirmed',
             networkOutcome: 'model_network_error',
-            expectedModel: { provider, model },
+            expectedModel: { provider, model, effort },
         });
     }
 
     private static async applyRemoteSetting(options: {
         serverUrl: string;
         token: string;
-        path: '/api/permission' | '/api/model';
+        path: '/api/permission' | '/api/model' | '/api/model/reasoning';
         payload: object;
         diagnosticRequest: 'remote_permission_update' | 'remote_model_update';
         rejectedOutcome: 'permission_rejected' | 'model_rejected';
         unconfirmedOutcome: 'permission_unconfirmed' | 'model_unconfirmed';
         networkOutcome: 'permission_network_error' | 'model_network_error';
-        expectedModel?: { provider: string; model: string };
-    }): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
+        expectedModel?: { provider: string; model: string; effort?: string | null };
+    }): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string; reasoning?: ModelSelectionSnapshot['reasoning'] }> {
         const {
             serverUrl, token, path, payload, diagnosticRequest,
             rejectedOutcome, unconfirmedOutcome, networkOutcome, expectedModel,
@@ -494,7 +499,7 @@ export class AssistantClient {
                 diagnostic: startHttpReadDiagnostic(diagnosticRequest),
                 async read({ ok, status }, readJson) {
                     type RemoteSettingPayload = {
-                        success?: boolean; changed?: boolean; provider?: string; model?: string; code?: string; error?: string;
+                        success?: boolean; changed?: boolean; provider?: string; model?: string; code?: string; error?: string; reasoning?: unknown;
                     };
                     let data: RemoteSettingPayload | null = null;
                     try {
@@ -503,10 +508,13 @@ export class AssistantClient {
                         if (!(error instanceof AssistantHttpError) || error.code !== 'invalid_response') throw error;
                     }
                     if (ok) {
-                        if (expectedModel && (data?.success !== true || data.provider !== expectedModel.provider || data.model !== expectedModel.model)) {
+                        const reasoning = decodeReasoning(data?.reasoning);
+                        if (expectedModel && (data?.success !== true || data.provider !== expectedModel.provider
+                            || data.model !== expectedModel.model
+                            || (expectedModel.effort !== undefined && reasoning?.selected !== expectedModel.effort))) {
                             throw new RemoteApplyRejectedError({ success: false }, status);
                         }
-                        return { success: true, changed: data?.changed };
+                        return { success: true, changed: data?.changed, ...(reasoning !== undefined ? { reasoning } : {}) };
                     }
                     throw new RemoteApplyRejectedError({
                         success: false,
@@ -1216,40 +1224,31 @@ export class AssistantClient {
         return false;
     }
 
-    /**
-     * 获取服务端可用技能列表并更新 Store
-     */
-    public async fetchSkills(): Promise<AgentSkill[]> {
-        const store = useAssistantStore.getState();
-        const rawUrl = store.serverUrl;
-        const token = store.serverToken;
-        if (!rawUrl || !token) {
-            return [];
-        }
-
-        const request = ++this.skillsRequest;
-        try {
-            const skills = await requestAssistantHttp({ serverUrl: rawUrl, serverToken: token }, {
-                path: '/api/skills',
-                timeoutMs: 6000,
-                allowHttp: true,
-                diagnostic: startHttpReadDiagnostic('chat_skills', true),
-                async read({ ok, status }, readJson) {
-                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
-                    if (!ok) throw new AssistantHttpError('http_error', status);
-                    const data = (await readJson()) as { skills?: AgentSkill[] } | null;
-                    return Array.isArray(data?.skills) ? data.skills : [];
-                },
-            });
-            const currentStore = useAssistantStore.getState();
-            if (request === this.skillsRequest && currentStore.serverUrl === rawUrl && currentStore.serverToken === token) {
-                currentStore.setSkills(skills);
-                return skills;
-            }
-        } catch (err) {
-            console.warn('[AssistantClient] 获取技能列表失败:', err);
-        }
-        return [];
+    // 鉴权预取和打开菜单共享在途请求，结束后再次打开仍会刷新当前工作区。
+    public fetchSkills(): Promise<AgentSkill[]> {
+        const { serverUrl, serverToken } = useAssistantStore.getState();
+        if (!serverUrl || !serverToken) return Promise.resolve([]);
+        if (this.skillsRequest) return this.skillsRequest;
+        const request = requestAssistantHttp({ serverUrl, serverToken }, {
+            path: '/api/skills',
+            timeoutMs: 6000,
+            allowHttp: true,
+            diagnostic: startHttpReadDiagnostic('chat_skills', true),
+            async read({ ok, status }, readJson) {
+                if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                if (!ok) throw new AssistantHttpError('http_error', status);
+                const data = (await readJson()) as { skills?: unknown } | null;
+                return parseChatSkills(data?.skills);
+            },
+        }).then(skills => {
+            if (!skills || this.skillsRequest !== request) return [];
+            useAssistantStore.getState().setSkills(skills);
+            return skills;
+        }).catch(() => []).finally(() => {
+            if (this.skillsRequest === request) this.skillsRequest = undefined;
+        });
+        this.skillsRequest = request;
+        return request;
     }
 
     /**
