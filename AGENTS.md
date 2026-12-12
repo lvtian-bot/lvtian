@@ -119,8 +119,8 @@
 *   **自主执行的代理中枢（Action-Oriented Agent Server）**：服务端独立常驻运行在用户 VPS 或电脑，以“代表用户自主执行任务”为核心；基于 ACP 协议调度大模型工具链自主执行长期任务，管理透明可读的代理工作区与长期记忆档案（`SOUL.md`、`MEMORY.md`、`USER.md`），锁屏或断网时后台持续推进不中断。
 *   **任务交互控制台（Agent Console）**：以指令交互作为随身入口，随时下发任务、实时查看代理工具调用与执行进展、进行关键操作人工审批（Tool Approval）；支持离线乐观排队与网络恢复后的增量对账静默补发。
 *   **闪念与时间线 (Flash Note)**：快速捕捉随手灵感与指令碎屑，通过 `FlashNoteService` 流式时间线追加写入并与云端对账。
-*   **Android 本地录音**：闪念首页一键开录，从「我 → 录音」回听和管理本机 M4A。详见 [本地录音](docs/录音/本地录音.md)。
-*   **服务端驱动任务与待办**：App 底部「任务」标签只读展示服务端原生自动任务与执行结果，任务创建及管理通过主聊天工具桥交由服务端调度。
+*   **Android 本地录音**：从底栏「录音」开录、回听和管理本机 M4A，短按波形按钮开录，长按进入待机。详见 [本地录音](docs/录音/本地录音.md)。
+*   **服务端驱动任务与待办**：点击主聊天头像或名字，在「工作记录」旁切换到「任务」，只读查看服务端原生自动任务与执行结果。任务创建及管理通过主聊天工具桥交由服务端调度。
 *   **云协同与在线云盘**：支持 WebDAV 协议与宿主机文件系统在线浏览，云端为唯一真相来源。
 *   **双模编辑器**：闪念默认使用原生富文本输入（`FlashNoteRichInput`），普通文件及需保留 Markdown 源码的闪念使用 WebView 托管 CodeMirror 6 单文件打包。
 
@@ -181,7 +181,7 @@ lvtian/
 │   │   └── previewHtml.ts           # 注入 RN WebView 的产物
 │   ├── hooks/                       # 自定义 Hooks (useCloudSync, useFlashNoteList, useTabRefreshControl...)
 │   ├── locales/                     # 国际化语言包 (zh.json, en.json)
-│   ├── navigation/                  # 底部标签：主聊天、任务、闪念、动态、我；文件页由「我」进入
+│   ├── navigation/                  # 底部标签：聊天、动态、录音（仅 Android）、闪念、我；文件页由「我」进入
 │   ├── screens/                     # 页面级组件 (ChatScreen, TodoScreen, FlashScreen, MomentsScreen, MeScreen, ServerFileScreen, CloudNoteScreen, ConnectorsScreen, PreviewScreen, EditorScreen...)
 │   ├── services/                    # 业务逻辑服务层 (业务中枢)
 │   │   ├── AssistantClient.ts       # 主聊天 WebSocket 客户端与离线补发

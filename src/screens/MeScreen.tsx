@@ -1,7 +1,7 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import React from 'react';
-import { View, Text, StyleSheet, Platform, Pressable, ScrollView, Alert } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -164,7 +164,7 @@ export const MeScreen = () => {
                     </SettingsGroup>
                 </View>
 
-                {/* 卡片二：云端、闪念与录音 */}
+                {/* 卡片二：云端与闪念 */}
                 <View style={styles.cardWrapper}>
                     <SettingsGroup>
                         <SettingsRow
@@ -176,16 +176,8 @@ export const MeScreen = () => {
                             title={t('settings.flashNoteConfig', '闪念设置')}
                             icon="lightning-bolt-outline"
                             onPress={() => navigation.navigate('FlashNoteConfig')}
-                            last={Platform.OS !== 'android'}
+                            last
                         />
-                        {Platform.OS === 'android' && (
-                            <SettingsRow
-                                title={t('recordings.filesTitle')}
-                                icon="microphone-outline"
-                                onPress={() => navigation.navigate('Recordings')}
-                                last
-                            />
-                        )}
                     </SettingsGroup>
                 </View>
 

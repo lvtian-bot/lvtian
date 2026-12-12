@@ -13,9 +13,9 @@ export interface ChatArticleReference {
 
 export type MainTabParamList = {
     Chat: NavigatorScreenParams<ChatStackParamList> | undefined;
-    Flash: undefined;
-    Todo: undefined;
     Moments: undefined;
+    Recording: undefined;
+    Flash: undefined;
     Me: undefined;
 };
 
@@ -24,10 +24,13 @@ export type ChatStackParamList = {
     WorkRecords: undefined;
 };
 
+export type RecordingStackParamList = {
+    Recordings: undefined;
+};
+
 export type RootStackParamList = {
     MainTabs: NavigatorScreenParams<MainTabParamList>;
     TaskDetail: { taskId: string; connectionKey: string };
-    Recordings: undefined;
     RecordMeeting: { autoStart: boolean };
     RecordingDetail: { recordingId: string };
     Preview: { filePath: string; source: 'server' | 'webdav'; title?: string;

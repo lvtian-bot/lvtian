@@ -1,6 +1,6 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useState } from 'react';
-import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
+import { Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
@@ -10,12 +10,11 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { ChatScreen } from '../screens/ChatScreen';
 import { ChatHeader } from '../components/ChatHeader';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
-import { WorkRecordsScreen } from '../screens/WorkRecordsScreen';
+import { WorkOverviewScreen } from '../screens/WorkOverviewScreen';
 import { FlashScreen } from '../screens/FlashScreen';
-import { TodoScreen } from '../screens/TodoScreen';
 import { MomentsScreen } from '../screens/MomentsScreen';
 import { MeScreen } from '../screens/MeScreen';
-import { ChatStackParamList, MainTabParamList } from '../types/navigation';
+import { ChatStackParamList, MainTabParamList, RecordingStackParamList } from '../types/navigation';
 
 import { theme } from '../utils/theme';
 import { TabBarHeightContext } from './TabBarHeightContext';
@@ -23,7 +22,7 @@ import { usePageHeaderOptions } from './pageHeaderOptions';
 
 const ChatStack = createNativeStackNavigator<ChatStackParamList>();
 const FlashStack = createNativeStackNavigator();
-const TodoStack = createNativeStackNavigator();
+const RecordingStack = createNativeStackNavigator<RecordingStackParamList>();
 const MomentsStack = createNativeStackNavigator();
 const MeStack = createNativeStackNavigator();
 
@@ -60,8 +59,8 @@ const ChatStackScreen = () => {
             />
             <ChatStack.Screen
                 name="WorkRecords"
-                component={WorkRecordsScreen}
-                options={{ title: t('workRecords.title', '工作记录') }}
+                component={WorkOverviewScreen}
+                options={{ headerShown: false }}
             />
         </ChatStack.Navigator>
     );
@@ -80,16 +79,17 @@ const FlashStackScreen = () => {
     );
 };
 
-const TodoStackScreen = () => {
+const RecordingStackScreen = () => {
     const { t } = useTranslation();
+    const options = usePageHeaderOptions();
     return (
-        <TodoStack.Navigator screenOptions={tabHomeStackOptions}>
-            <TodoStack.Screen
-                name="TodoScreen"
-                component={TodoScreen}
-                options={{ title: t('tabs.todo') }}
+        <RecordingStack.Navigator screenOptions={options}>
+            <RecordingStack.Screen
+                name="Recordings"
+                getComponent={() => require('../screens/RecordingsScreen').RecordingsScreen}
+                options={{ title: t('recordings.title') }}
             />
-        </TodoStack.Navigator>
+        </RecordingStack.Navigator>
     );
 };
 
@@ -131,8 +131,8 @@ const FlashIcon = ({ color, focused }: TabIconProps) => (
     <MaterialCommunityIcons name={focused ? 'lightning-bolt' : 'lightning-bolt-outline'} color={color} size={24} />
 );
 
-const TodoIcon = ({ color, focused }: TabIconProps) => (
-    <MaterialCommunityIcons name={focused ? 'check-circle' : 'check-circle-outline'} color={color} size={24} />
+const RecordingIcon = ({ color, focused }: TabIconProps) => (
+    <MaterialCommunityIcons name={focused ? 'microphone' : 'microphone-outline'} color={color} size={24} />
 );
 
 const MomentsIcon = ({ color, focused }: TabIconProps) => (
@@ -210,27 +210,30 @@ export const TabNavigator = () => {
                 }}
             />
             <Tab.Screen
-                name="Todo"
-                component={TodoStackScreen}
+                name="Moments"
+                component={MomentsStackScreen}
                 options={{
-                    title: t('tabs.todo'),
-                    tabBarIcon: TodoIcon,
+                    title: t('tabs.moments'),
+                    tabBarIcon: MomentsIcon,
                 }}
             />
+            {Platform.OS === 'android' && (
+                <Tab.Screen
+                    name="Recording"
+                    component={RecordingStackScreen}
+                    options={{
+                        title: t('recordings.title'),
+                        tabBarIcon: RecordingIcon,
+                        lazy: true,
+                    }}
+                />
+            )}
             <Tab.Screen
                 name="Flash"
                 component={FlashStackScreen}
                 options={{
                     title: t('tabs.timeline'),
                     tabBarIcon: FlashIcon,
-                }}
-            />
-            <Tab.Screen
-                name="Moments"
-                component={MomentsStackScreen}
-                options={{
-                    title: t('tabs.moments'),
-                    tabBarIcon: MomentsIcon,
                 }}
             />
             <Tab.Screen

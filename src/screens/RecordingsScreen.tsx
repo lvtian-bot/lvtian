@@ -2,9 +2,8 @@ import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { useFocusEffect, useIsFocused } from '@react-navigation/native';
+import { useIsFocused, type CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { ActionSheetModal } from '../components/ActionSheetModal';
@@ -15,20 +14,24 @@ import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { useMeetingRecorder } from '../services/meetingRecorder';
 import { getRecordingDuration } from '../services/recordingDuration';
-import type { RootStackParamList } from '../types/navigation';
+import type { RecordingStackParamList, RootStackParamList } from '../types/navigation';
 import { auxFontSizes } from '../utils/fontSize';
 import { recordingAccent } from '../utils/recordingPresentation';
 import { formatRecordingTime } from '../utils/recordingTime';
 import { theme } from '../utils/theme';
 
 const startButtonHeight = 48;
+const startButtonBottom = theme.spacing.md;
 
-export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStackParamList, 'Recordings'>) {
+type Props = CompositeScreenProps<
+    NativeStackScreenProps<RecordingStackParamList, 'Recordings'>,
+    NativeStackScreenProps<RootStackParamList>
+>;
+
+export function RecordingsScreen({ navigation }: Props) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
-    const { bottom } = useSafeAreaInsets();
-    const startButtonBottom = bottom + theme.spacing.md;
     const font = useSettingsFont();
     const isFocused = useIsFocused();
     const { operation, isBusy, rename, confirmDelete } = useRecordingFileActions();
@@ -70,20 +73,18 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
         });
     }, [navigation, t, colors, styles]);
 
-    useFocusEffect(useCallback(() => {
-        reload();
-        return () => {
-            request.current += 1;
+    useEffect(() => {
+        if (!isFocused) {
             setMenuRecording(undefined);
             setEditing(undefined);
-        };
-    }, [reload]));
+            return;
+        }
+        reload();
+        return () => { request.current += 1; };
+    }, [isFocused, lastSaved, reload]);
 
     useEffect(() => {
-        if (lastSaved && isFocused) reload();
-    }, [lastSaved, isFocused, reload]);
-
-    useEffect(() => {
+        if (!isFocused) return;
         const controller = new AbortController();
         (async () => {
             // One at a time keeps the list responsive; results are cached for next time.
@@ -99,7 +100,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
             }
         })();
         return () => controller.abort();
-    }, [recordings]);
+    }, [isFocused, recordings]);
 
     const resolvedLanguage = i18n.resolvedLanguage ?? i18n.language;
     const sections = useMemo(() => {
@@ -197,6 +198,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                     accessibilityRole="button"
                     accessibilityLabel={t('recordings.start')}
                     onPress={() => navigation.navigate('RecordMeeting', { autoStart: true })}
+                    onLongPress={() => navigation.navigate('RecordMeeting', { autoStart: false })}
                     style={({ pressed }) => [styles.startButton, pressed && styles.startPressed]}
                 >
                     <Icon name="graphic-eq" size={30} color={colors.white} />

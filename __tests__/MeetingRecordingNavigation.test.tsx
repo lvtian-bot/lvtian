@@ -16,6 +16,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
+import { RecordingDetailScreen } from '../src/screens/RecordingDetailScreen';
 import { TabNavigator } from '../src/navigation/TabNavigator';
 import { SettingsFieldInput, SettingsGroup, SettingsRow, SettingsSheet } from '../src/components/settings';
 import { FabButton } from '../src/components/FabButton';
@@ -106,7 +107,6 @@ jest.mock('../src/hooks/useFlashNoteList', () => ({
 jest.mock('../src/screens/ChatScreen', () => ({ ChatScreen: () => null }));
 jest.mock('../src/screens/TodoScreen', () => ({ TodoScreen: () => null }));
 jest.mock('../src/screens/MomentsScreen', () => ({ MomentsScreen: () => null }));
-let mockKeepStackScreensMounted = false;
 jest.mock('@react-navigation/native-stack', () => {
     const ReactModule = require('react');
     const { Text: NativeText } = require('react-native');
@@ -116,10 +116,9 @@ jest.mock('@react-navigation/native-stack', () => {
         const descriptor = descriptors[state.routes[state.index].key];
         const { title, headerShown, headerRight } = descriptor.options as NativeStackNavigationOptions;
         const headerTitle = headerShown !== false && title ? ReactModule.createElement(NativeText, null, title) : null;
-        const screens = mockKeepStackScreensMounted
-            ? state.routes.map((route: { key: string }) =>
-                ReactModule.createElement(ReactModule.Fragment, { key: route.key }, descriptors[route.key].render()))
-            : descriptor.render();
+        // Native stacks keep the bottom navigator mounted under full-screen recording and playback.
+        const screens = state.routes.map((route: { key: string }) =>
+            ReactModule.createElement(ReactModule.Fragment, { key: route.key }, descriptors[route.key].render()));
         return ReactModule.createElement(NavigationContent, null, headerTitle, headerRight?.({ canGoBack: state.index > 0 }) ?? null, screens);
     }
     return { createNativeStackNavigator: createNavigatorFactory(NativeStack) };
@@ -173,7 +172,7 @@ const permission = (granted: boolean): Awaited<ReturnType<typeof requestRecordin
     status: granted ? 'granted' : 'denied',
 }) as Awaited<ReturnType<typeof requestRecordingPermissionsAsync>>;
 
-describe('从闪念开录并从「我」管理录音', () => {
+describe('从底栏开录并管理录音', () => {
     let renderer: Renderer.ReactTestRenderer;
     let saved: LocalRecording[] = [];
     const texts = () => renderer.root.findAllByType(Text).map(node => node.props.children).flat();
@@ -184,16 +183,16 @@ describe('从闪念开录并从「我」管理录音', () => {
         if (!button || button.props.disabled) throw new Error('Button unavailable: ' + label);
         await act(async () => button.props.onPress());
     };
-    const selectTab = async (tab: 'Flash' | 'Me') => {
+    const selectTab = async (tab: 'Flash' | 'Me' | 'Recording') => {
         await act(async () => navigation.navigate('MainTabs', { screen: tab }, { pop: true }));
     };
     const currentPlayer = () => jest.mocked(useAudioPlayer).mock.results.at(-1)?.value as
         AudioPlayer & { publish: (status: Partial<AudioStatus>) => void };
-    const longPressMic = async () => {
+    const longPressWave = async () => {
         const button = renderer.root.findAll(node =>
             node.props.accessibilityLabel === '开始录音' && typeof node.props.onResponderGrant === 'function',
         ).at(-1);
-        if (!button) throw new Error('Missing microphone responder');
+        if (!button) throw new Error('Missing recording button responder');
         const { onResponderGrant, onResponderRelease } = button.props;
         const event = {
             persist: jest.fn(),
@@ -241,7 +240,7 @@ describe('从闪念开录并从「我」管理录音', () => {
             );
         });
         expect(renderer.root.findAllByType(TabNavigator)).toHaveLength(1);
-        await selectTab('Flash');
+        await selectTab('Recording');
     });
 
     afterEach(async () => {
@@ -251,7 +250,6 @@ describe('从闪念开录并从「我」管理录音', () => {
         });
         jest.restoreAllMocks();
         jest.useRealTimers();
-        mockKeepStackScreensMounted = false;
     });
 
     it('录音按本地年月分组，同月录音和月份都按录制时间倒序排列', async () => {
@@ -262,7 +260,8 @@ describe('从闪念开录并从「我」管理录音', () => {
             { id: 'd', title: '去年一月', startedAt: new Date(2025, 0, 15).getTime(), uri: 'file:///d.m4a' },
         ];
 
-        await act(async () => navigation.navigate('Recordings'));
+        await selectTab('Flash');
+        await selectTab('Recording');
         const list = renderer.root.findByType(SectionList);
         expect(list.props.sections.map(({ title, data }: { title: string; data: LocalRecording[] }) => ({
             title, ids: data.map(recording => recording.id),
@@ -283,7 +282,7 @@ describe('从闪念开录并从「我」管理录音', () => {
             mockPermission.mockResolvedValue(permission(true));
             mockGetNotificationPermission.mockResolvedValue({ granted: false, canAskAgain: true });
             mockRequestNotificationPermission.mockResolvedValue({ granted: false });
-            await act(async () => navigation.navigate('Recordings'));
+            await selectTab('Recording');
             for (let attempt = 0; attempt < 2; attempt++) {
                 await press('开始录音');
                 expect(useMeetingRecorder.getState()).toMatchObject({ phase: 'recording', notificationDenied: true });
@@ -298,7 +297,8 @@ describe('从闪念开录并从「我」管理录音', () => {
 
     it('从录音文件的悬浮入口直接开录，保存后回到同一个列表', async () => {
         mockPermission.mockResolvedValueOnce(permission(true));
-        await act(async () => navigation.navigate('Recordings'));
+        await selectTab('Flash');
+        await selectTab('Recording');
         const listRoute = navigation.getCurrentRoute()?.key;
         expect(texts()).not.toContain('开始录音');
         await press('开始录音');
@@ -306,25 +306,22 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('正在录音');
         await press('结束录音');
         expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
-        expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs', 'Recordings']);
+        expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
         expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
         expect(saved[0].id).toMatch(/^\d{13}-[0-9a-f]{16}$/);
         expect(texts()).toContain(saved[0].title);
     });
 
-    it('从待机页打开录音文件再开录，返回既有的待机页不会重新跳回列表', async () => {
-        mockKeepStackScreensMounted = true;
+    it('从待机页回到列表再开录，保存后不会留下待机页', async () => {
         mockPermission.mockResolvedValueOnce(permission(true));
-        await longPressMic();
-        const idleRoute = navigation.getCurrentRoute()?.key;
-        await press('录音列表');
         const listRoute = navigation.getCurrentRoute()?.key;
+        await longPressWave();
+        await press('录音列表');
+        expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
         await press('开始录音');
         await press('结束录音');
         expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
-        await act(async () => navigation.goBack());
-        expect(navigation.getCurrentRoute()).toMatchObject({ key: idleRoute, name: 'RecordMeeting', params: { autoStart: false } });
-        expect(texts()).toContain('准备录音');
+        expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
     });
 
     it('录音操作只显示图标，取消后仍录音，确认后只删除本次临时文件', async () => {
@@ -334,7 +331,8 @@ describe('从闪念开录并从「我」管理录音', () => {
         const discard = jest.spyOn(fsService, 'discardRecordingSource').mockImplementation(() => undefined);
         const nativeStops = nativeRecorder.stop.mock.calls.length;
         mockPermission.mockResolvedValueOnce(permission(true));
-        await act(async () => navigation.navigate('Recordings'));
+        await selectTab('Flash');
+        await selectTab('Recording');
         const listRoute = navigation.getCurrentRoute()?.key;
         await press('开始录音');
         for (const label of ['删除', '暂停', '结束录音', '结束并保存']) expect(texts()).not.toContain(label);
@@ -383,17 +381,26 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(saved).toHaveLength(0);
     });
 
-    it('闪念录音入口与录音主键共用鲜红色，两页顶栏字号一致且录音主键更大', async () => {
-        const mic = renderer.root.findAllByType(FabButton).find(node => node.props.icon === 'mic');
-        expect(mic?.props).toMatchObject({ backgroundColor: '#FF3030', color: '#FFFFFF', iconSize: 30 });
+    it('闪念只保留新建按钮，切换到录音页不自动开录', async () => {
+        await selectTab('Flash');
+        expect(renderer.root.findAllByType(FabButton)).toHaveLength(1);
+        expect(renderer.root.findAllByProps({ accessibilityLabel: '开始录音' })).toHaveLength(0);
+        await selectTab('Recording');
+        expect(texts()).toContain('录音');
+        expect(texts()).not.toContain('录音文件');
+        expect(mockPermission).not.toHaveBeenCalled();
+    });
+
+    it('波形按钮与录音主键共用鲜红色，两页顶栏字号一致且录音主键更大', async () => {
         const titleStyle = (title: string) => StyleSheet.flatten(renderer.root.findAllByType(Text)
-            .find(node => node.props.children === title)?.props.style);
+            .filter(node => node.props.children === title).at(-1)?.props.style);
         const button = (label: string) => renderer.root.findAll(node =>
             node.props.accessibilityLabel === label && typeof node.props.onResponderGrant === 'function',
         ).at(-1)!;
         const buttonStyle = (label: string) => StyleSheet.flatten(button(label).props.style);
 
-        await longPressMic();
+        expect(buttonStyle('开始录音')).toMatchObject({ backgroundColor: '#FF3030' });
+        await longPressWave();
         expect(titleStyle('录音')).toMatchObject({ fontSize: 20, fontWeight: '500' });
         expect(buttonStyle('开始录音')).toMatchObject({ width: 112, height: 112, backgroundColor: '#FF3030' });
         const markStyle = (label: string) => StyleSheet.flatten(button(label).findAll(node =>
@@ -427,7 +434,7 @@ describe('从闪念开录并从「我」管理录音', () => {
 
         await act(async () => navigation.goBack());
         expect(useMeetingRecorder.getState().phase).toBe('recording');
-        await selectTab('Flash');
+        await selectTab('Recording');
         await press('开始录音');
         expect(texts()).toContain('00:00:02');
 
@@ -446,14 +453,15 @@ describe('从闪念开录并从「我」管理录音', () => {
         await selectTab('Me');
         const groups = renderer.root.findAllByType(SettingsGroup);
         expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            '云盘文件', '闪念设置', '录音文件',
+            '云盘文件', '闪念设置',
         ]);
         expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
             'App 设置', '关于',
         ]);
-        await press('录音文件');
+        await selectTab('Recording');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
-        expect(texts()).toContain('录音文件');
+        expect(texts()).toContain('录音');
+        expect(texts()).not.toContain('录音文件');
         await press(saved[0].title);
         expect(navigation.getCurrentRoute()?.name).toBe('RecordingDetail');
         const detailPlayer = currentPlayer();
@@ -481,7 +489,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(detailPlayer.pause).toHaveBeenCalled();
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
         const clock = renderer.root.findByType(RecordingClock);
-        expect(renderer.root.findAllByProps({ accessibilityLabel: '更多选项' })).toHaveLength(0);
+        expect(renderer.root.findByType(RecordingDetailScreen).findAllByProps({ accessibilityLabel: '更多选项' })).toHaveLength(0);
         expect(renderer.root.findAllByProps({ accessibilityLabel: '导出原文件' })).toHaveLength(0);
         const remove = jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
         await press('删除');
@@ -520,7 +528,8 @@ describe('从闪念开录并从「我」管理录音', () => {
             await act(async () => jest.advanceTimersByTime(100));
         };
 
-        await act(async () => navigation.navigate('Recordings'));
+        await selectTab('Flash');
+        await selectTab('Recording');
         const listRoute = navigation.getCurrentRoute()?.key;
         expect(texts()).not.toContain('chevron-right');
         await openMenu(first.title);
@@ -566,7 +575,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         });
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
         await selectTab('Me');
-        await press('录音文件');
+        await selectTab('Recording');
         await press(recording.title);
         const player = currentPlayer();
         await act(async () => player.publish({ duration: 120, currentTime: 0 }));
@@ -642,10 +651,10 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(texts()).toContain('待保存');
     });
 
-    it('长按麦克风只进入待机，放开或直接返回时不申请权限、不开始或保存', async () => {
+    it('长按波形按钮只进入待机，放开或直接返回时不申请权限、不开始或保存', async () => {
         const prepares = nativeRecorder.prepareToRecordAsync.mock.calls.length;
         const recordings = nativeRecorder.record.mock.calls.length;
-        await longPressMic();
+        await longPressWave();
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordMeeting', params: { autoStart: false } });
         expect(texts()).toContain('准备录音');
         expect(texts()).toContain('00:00:00');
@@ -654,9 +663,9 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(mockPermission).not.toHaveBeenCalled();
         await press('录音列表');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
-        await act(async () => navigation.goBack());
-        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordMeeting', params: { autoStart: false } });
+        await longPressWave();
         await press('返回');
+        expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
         expect(nativeRecorder.prepareToRecordAsync.mock.calls).toHaveLength(prepares);
         expect(nativeRecorder.record.mock.calls).toHaveLength(recordings);
         expect(fsService.saveRecording).not.toHaveBeenCalled();
@@ -664,7 +673,7 @@ describe('从闪念开录并从「我」管理录音', () => {
 
     it('长按打开后主动点「开始录音」才授权和开录', async () => {
         mockPermission.mockResolvedValueOnce(permission(true));
-        await longPressMic();
+        await longPressWave();
         expect(mockPermission).not.toHaveBeenCalled();
         expect(texts()).not.toContain('录音已保存');
         await press('开始录音');
@@ -680,7 +689,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         const remove = jest.spyOn(fsService, 'deleteRecording').mockResolvedValue(undefined);
         jest.spyOn(console, 'warn').mockImplementation(() => {});
         await selectTab('Me');
-        await press('录音文件');
+        await selectTab('Recording');
         await press(recording.title);
         const player = currentPlayer();
         await act(async () => {
@@ -818,7 +827,7 @@ describe('从闪念开录并从「我」管理录音', () => {
             await setField('闪念笔记文件夹', flashFolder);
             await press('确定');
             await act(async () => navigation.goBack());
-            await act(async () => navigation.navigate('Recordings'));
+            await selectTab('Recording');
             await press('录音设置');
             await setField('录音文件夹', recordingFolder);
             await press('确定');
@@ -832,7 +841,7 @@ describe('从闪念开录并从「我」管理录音', () => {
             expect((await davRequest(oldFlashUrl, 'GET', verificationHeaders)).body.toString())
                 .not.toContain('测试闪念和录音分别存放');
 
-            await selectTab('Flash');
+            await selectTab('Recording');
             mockPermission.mockResolvedValueOnce(permission(true));
             await press('开始录音');
             await press('结束录音');

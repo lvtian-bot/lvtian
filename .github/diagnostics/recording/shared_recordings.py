@@ -95,7 +95,7 @@ def activate_app():
 def launch():
     shell('input keyevent KEYCODE_WAKEUP; wm dismiss-keyguard')
     activate_app()
-    find('Flash', '闪念')
+    find('Recordings', '录音')
 
 
 def install(apk, api):
@@ -144,7 +144,7 @@ def recording_end():
 
 
 def record(rpc, metadata, fail_copy=False):
-    find('Flash', '闪念', click=True)
+    history()
     find('Start recording', '开始录音', click=True)
     try:
         end = recording_end()
@@ -221,12 +221,7 @@ def wait_saved(folder, expected_count=1):
 
 
 def history():
-    find('Me', '我', click=True)
-    try:
-        find('Recordings', '录音', click=True, seconds=5)
-    except AssertionError:
-        shell('input swipe 260 834 260 290 350')
-        find('Recordings', '录音', click=True)
+    find('Recordings', '录音', click=True)
 
 
 def play(title):
@@ -509,7 +504,7 @@ def main(api, apk, work, rpc, metadata):
 
     shell(f'am force-stop {PACKAGE}')
     launch()
-    find('Flash', '闪念', click=True)
+    history()
     find('Start recording', '开始录音', click=True)
     find('Retry saving', '重试保存')
     shell(f'chmod 600 {shlex.quote(staged[0])}')

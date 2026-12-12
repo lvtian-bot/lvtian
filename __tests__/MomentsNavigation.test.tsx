@@ -2,7 +2,7 @@ import { ChatScreen } from '../src/screens/ChatScreen';
 import React from 'react';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, FlatList, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
+import { Alert, AppState, FlatList, Platform, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
 import { ActionSheetModal } from '../src/components/ActionSheetModal';
@@ -17,11 +17,12 @@ import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
 import { AppNavigator } from '../src/navigation/AppNavigator';
-import { ChatHeader } from '../src/components/ChatHeader';
+import { ChatAvatar, ChatHeader } from '../src/components/ChatHeader';
 import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
 import { SettingsRow } from '../src/components/settings';
 import { MomentsScreen } from '../src/screens/MomentsScreen';
+import { TaskDetailScreen } from '../src/screens/TaskDetailScreen';
 import { TodoScreen } from '../src/screens/TodoScreen';
 import { FlashScreen } from '../src/screens/FlashScreen';
 import { MeScreen } from '../src/screens/MeScreen';
@@ -37,6 +38,7 @@ import type { AssistantMessage, ServerMessage } from '../src/types/assistantProt
 import type { RootStackParamList } from '../src/types/navigation';
 import { theme } from '../src/utils/theme';
 
+jest.mock('../src/screens/RecordingsScreen', () => ({ RecordingsScreen: () => null }));
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-network', () => ({
     ...jest.requireActual('expo-network'),
@@ -150,8 +152,8 @@ describe('从绿天底栏进入动态', () => {
         expect(control.props.refreshing).toBe(false);
         await act(async () => { control.props.onRefresh(); });
     };
-    const press = async (label: string) => {
-        const button = renderer.root.findAllByProps({ accessibilityLabel: label }).find(node => typeof node.props.onPress === 'function');
+    const press = async (label: string, scope = renderer.root) => {
+        const button = scope.findAllByProps({ accessibilityLabel: label }).find(node => typeof node.props.onPress === 'function');
         if (!button || button.props.disabled) throw new Error(`按钮不可点击：${label}`);
         await act(async () => { button.props.onPress(); });
     };
@@ -160,7 +162,9 @@ describe('从绿天底栏进入动态', () => {
             zh: { translation: require('../src/locales/zh.json') }, en: { translation: require('../src/locales/en.json') },
         } });
     });
+    const platform = Platform.OS;
     beforeEach(async () => {
+        Platform.OS = 'android';
         await i18n.changeLanguage('zh');
         mockFetch.mockReset();
         useAccountUsageStore.getState().clear();
@@ -172,6 +176,7 @@ describe('从绿天底栏进入动态', () => {
         useAssistantStore.setState({ serverUrl: 'https://lvtian.example', serverToken: 'token', credentialsStatus: 'ready', connectionState: 'disconnected' });
     });
     afterEach(async () => {
+        Platform.OS = platform;
         if (renderer) await act(async () => renderer.unmount());
         jest.restoreAllMocks();
     });
@@ -225,13 +230,13 @@ describe('从绿天底栏进入动态', () => {
         expect(renderer.root.findByType(FlashScreen).findByType(FlatList)).toBe(list);
     });
 
-    it('底栏五项向内留白且闪念居中，主聊天显示助理形象，「我」恢复头像区留白', async () => {
+    it('底栏五项向内留白且录音居中，主聊天显示助理形象，「我」恢复头像区留白', async () => {
         await mount();
-        const names = ['Chat', 'Todo', 'Flash', 'Moments', 'Me'];
+        const names = ['Chat', 'Moments', 'Recording', 'Flash', 'Me'];
         const tabButtons = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
-            ['tab-Chat', 'tab-Todo', 'tab-Flash', 'tab-Moments', 'tab-Me'].includes(node.props.testID));
+            node.props.testID?.startsWith('tab-'));
         expect([...new Set(tabButtons.map(node => node.props.testID))]).toEqual(names.map(name => `tab-${name}`));
-        expect(texts()).toEqual(expect.arrayContaining(['聊天', '任务', '闪念', '动态', '我']));
+        expect(texts()).toEqual(expect.arrayContaining(['聊天', '动态', '录音', '闪念', '我']));
         const tabBar = renderer.root.findAllByProps({ testID: 'main-tab-bar' })[0]!;
         expect(StyleSheet.flatten(tabBar.props.style).paddingHorizontal).toBe(16);
         expect(tabBar.findAllByProps({ testID: 'main-tab-bar-shade' })).toHaveLength(0);
@@ -255,10 +260,10 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
-    it('底部图标与任务使用同一套图标，选中时与文字同步变蓝，新建闪念保留轮廓闪电', async () => {
+    it('底部标签使用同一套图标，选中时与文字同步变蓝，新建闪念保留轮廓闪电', async () => {
         const icons = [
             ['Chat', 'chat'],
-            ['Todo', 'check-circle'],
+            ['Recording', 'microphone'],
             ['Flash', 'lightning-bolt'],
             ['Moments', 'text-box'],
             ['Me', 'account'],
@@ -285,7 +290,7 @@ describe('从绿天底栏进入动态', () => {
         }
     });
 
-    it('五个首页的渐隐下沿避开首屏内容，聊天提示不改变渐隐位置', async () => {
+    it('聊天、闪念、动态和我的渐隐下沿避开首屏内容，聊天提示不改变渐隐位置', async () => {
         const top = 28;
         await mount({ ...metrics, insets: { ...metrics.insets, top } });
         const overlay = (screenRoot: Renderer.ReactTestInstance, fadeHeight: number) => {
@@ -345,14 +350,10 @@ describe('从绿天底栏进入动态', () => {
         expectScrollInsets(flashList);
         expect(StyleSheet.flatten(flashList.props.contentContainerStyle).paddingTop).toBe(flashShade.height);
 
-        for (const [tab, screen] of [['Todo', TodoScreen], ['Moments', MomentsScreen]] as const) {
-            await tapTab(tab);
-            const tabScreen = renderer.root.findByType(screen);
-            const list = tabScreen.findByType(FlatList);
-            const shade = overlay(tabScreen, 20);
-            expectScrollInsets(list);
-            expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(shade.height);
-        }
+        await tapTab('Moments');
+        const moments = renderer.root.findByType(MomentsScreen);
+        expectScrollInsets(feed());
+        expect(StyleSheet.flatten(feed().props.contentContainerStyle).paddingTop).toBe(overlay(moments, 20).height);
 
         await tapTab('Me');
         const me = renderer.root.findByType(MeScreen);
@@ -362,20 +363,33 @@ describe('从绿天底栏进入动态', () => {
         expect(meScroll.findByType(SafeAreaView).props.edges).toEqual(['top']);
     });
 
-    it('动态和任务共用列表留白与随列表滚动的标题样式', async () => {
-        jest.spyOn(automaticTaskService, 'catalog').mockResolvedValue({ tasks: [], generation: automaticTaskService.generation });
+    it('非 Android 底栏省略录音，保留其他四个入口', async () => {
+        Platform.OS = 'ios';
+        await mount();
+        expect(navigation.getRootState()?.routes[0].state?.routeNames).toEqual(['Chat', 'Moments', 'Flash', 'Me']);
+    });
+
+    it('头像入口默认显示工作记录，切换任务时保留头像、列表和返回路径', async () => {
+        const catalog = jest.spyOn(automaticTaskService, 'catalog').mockResolvedValue({ tasks: [], generation: automaticTaskService.generation });
         mockFetch.mockResolvedValue(response(page));
         await mount();
-        await tapTab('Todo');
+        await press('绿天');
+        expect(navigation.getCurrentRoute()?.name).toBe('Records');
+        expect(renderer.root.findAllByType(ChatAvatar)).toHaveLength(2);
+        expect(catalog).not.toHaveBeenCalled();
+        await press('任务');
         const tasks = renderer.root.findByType(TodoScreen).findByType(FlatList);
-        const taskTitle = tasks.findByType(TabHomeTitle);
-        expect(taskTitle.props.label).toBe('任务');
+        expect(tasks.findAllByType(TabHomeTitle)).toHaveLength(0);
+        expect(StyleSheet.flatten(tasks.props.contentContainerStyle).paddingTop).toBe(8);
+        await press('工作记录');
+        expect(navigation.getCurrentRoute()?.name).toBe('Records');
+        await press('任务');
+        expect(renderer.root.findByType(TodoScreen).findByType(FlatList)).toBe(tasks);
+        await press('返回');
+        expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
         await tapTab('Moments');
-        const moments = feed();
-        expect(moments.findByType(TabHomeTitle).props.label).toBe('动态');
-        const momentsStyle = StyleSheet.flatten(moments.props.contentContainerStyle);
-        expect(momentsStyle.paddingTop).toBe(metrics.insets.top + 20);
-        expect(StyleSheet.flatten(tasks.props.contentContainerStyle)).toEqual(momentsStyle);
+        expect(feed().findByType(TabHomeTitle).props.label).toBe('动态');
+        expect(StyleSheet.flatten(feed().props.contentContainerStyle).paddingTop).toBe(metrics.insets.top + 20);
     });
 
     it('从底栏进入「我」不请求余额，点进「AI 智能体」后才请求', async () => {
@@ -427,16 +441,16 @@ describe('从绿天底栏进入动态', () => {
         expect(row('消息通知')).toBeUndefined();
     });
 
-    it('从底栏进入任务，标题旁的进度在切走取消请求时收起', async () => {
+    it('从工作记录进入任务，刷新进度在切走取消请求时收起', async () => {
         const catalog = jest.spyOn(automaticTaskService, 'catalog').mockImplementation(() => new Promise(() => {}));
         await mount();
         expect(catalog).not.toHaveBeenCalled();
-        await tapTab('Todo');
+        await press('绿天');
+        await press('任务');
         expect(catalog).toHaveBeenCalledTimes(1);
         expect(refreshIndicators('Todo')).toHaveLength(1);
-        expect(renderer.root.findByType(TodoScreen).findByType(TabHomeTitle).props.leading).toBeTruthy();
         const signal = catalog.mock.calls[0][0]?.signal;
-        await tapTab('Chat');
+        await press('工作记录');
         expect(signal?.aborted).toBe(true);
         expect(refreshIndicators('Todo')).toHaveLength(0);
     });
@@ -457,13 +471,14 @@ describe('从绿天底栏进入动态', () => {
         });
 
         await mount();
-        await tapTab('Todo');
+        await press('绿天');
+        await press('任务');
         await press(task.title);
         expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs', 'TaskDetail']);
         expect(texts()).toEqual(expect.arrayContaining(['任务详情', task.prompt, '执行动态']));
         expect(history).toHaveBeenCalledWith(task.id, expect.objectContaining({ limit: 20 }), expect.anything());
 
-        await press('返回');
+        await press('返回', renderer.root.findByType(TaskDetailScreen));
         expect(navigation.getCurrentRoute()?.name).toBe('TodoScreen');
         expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
         expect(catalog).toHaveBeenCalledTimes(1);
