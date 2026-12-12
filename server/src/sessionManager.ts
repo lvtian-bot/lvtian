@@ -1126,6 +1126,10 @@ export class SessionManager {
      */
     private formatMessageWithAttachments(m: AssistantMessage): string {
         let text = m.content ? m.content.trim() : '';
+        if (m.quote) {
+            // Preserve the referent in later handoffs without replaying the entire source each time.
+            text = '[引用历史消息节选，仅供参考] ' + JSON.stringify({ role: m.quote.role, preview: m.quote.preview }) + '\n' + text;
+        }
         if (m.attachments && m.attachments.length > 0) {
             const attParts = m.attachments
                 .map((att) => {

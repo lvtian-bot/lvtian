@@ -225,7 +225,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const copy = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true);
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({
-                connectionState: 'disconnected', messages: [outgoing],
+                credentialsStatus: 'ready', clearedSeq: 0, connectionState: 'disconnected', messages: [outgoing],
                 pendingSendQueue: [{ sessionId: 'main', messageId: outgoing.id, content, attempted: false }],
             });
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
@@ -262,9 +262,9 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(bubbleOpacity()).toBeUndefined();
         await ReactTestRenderer.act(async () => {
             useAssistantStore.getState().removeFromPendingSendQueue(outgoing.id);
-            useAssistantStore.getState().addOrUpdateMessage({ ...outgoing, status: 'sent' });
+            useAssistantStore.getState().addOrUpdateMessage({ ...outgoing, seq: 1, status: 'sent' });
         });
-        expect(actions()).toEqual(['common.copy', 'common.select'].map(key => i18n.t(key)));
+        expect(actions()).toEqual(['common.copy', 'common.select', 'chat.quote'].map(key => i18n.t(key)));
         await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('copy'));
         expect(copy).toHaveBeenCalledWith(content);
         await open();
@@ -411,14 +411,14 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
-    it('工具调用前后的气泡独立选择，整条复制仍包含完整回复', async () => {
+    it('工具调用前后的气泡独立选择，复制和引用都保留完整回复', async () => {
         const first = '我先检查。', second = '检查完毕，文件是 `demo.ts`。';
         const item = { id: 'split', seq: 1, role: 'assistant' as const, status: 'done' as const, timestamp: 1,
             content: first + second, toolCalls: [{ id: 'tool', name: 'read', status: 'done' as const }],
             toolCallPositions: [{ toolCallId: 'tool', textOffset: first.length }] };
         const copy = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true);
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ messages: [item] });
+            useAssistantStore.setState({ credentialsStatus: 'ready', pendingSendQueue: [], clearedSeq: 0, messages: [item] });
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const root = currentRenderer!.root;
@@ -441,7 +441,50 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await open(first.length);
         await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('copy'));
         expect(copy).toHaveBeenCalledWith(first + second);
+        const send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('quoted');
+        await ReactTestRenderer.act(async () => root.findByType(TextInput).props.onChangeText('请解释'));
+        await open(first.length);
+        await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('quote'));
+        const draft = root.findByProps({ testID: 'chat-draft-quote' });
+        expect(draft.findAllByType(Text).map(node => node.props.children)).toContain(first + second);
+        await ReactTestRenderer.act(async () => draft.findByType(TouchableOpacity).props.onPress());
+        expect(root.findAllByProps({ testID: 'chat-draft-quote' })).toHaveLength(0);
+        expect(root.findByType(TextInput).props.value).toBe('请解释');
+        await open(0);
+        await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('quote'));
+        await ReactTestRenderer.act(async () => root.findAllByType(TouchableOpacity)
+            .find(button => button.props.accessibilityLabel === i18n.t('common.send'))!.props.onPress());
+        expect(send).toHaveBeenCalledWith('请解释', undefined, undefined, {
+            id: 'split', seq: 1, role: 'assistant', preview: first + second,
+        });
+        expect(root.findAllByProps({ testID: 'chat-draft-quote' })).toHaveLength(0);
         await ReactTestRenderer.act(async () => row.unmount());
+    });
+
+    it('点击引用可按需定位未加载的本人原消息，清空记录后不再展示原文', async () => {
+        const original = { id: 'old', role: 'user', status: 'sent', seq: 1, timestamp: 1, content: '原文' } as const;
+        const quote = { id: original.id, seq: 1, role: original.role, preview: original.content };
+        const item = { ...original, id: 'new', seq: 2, timestamp: 2, content: '改到明天', quote };
+        const read = jest.spyOn(AssistantClient.getInstance(), 'loadQuotedMessage').mockResolvedValue(original);
+        const scroll = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ credentialsStatus: 'ready', pendingSendQueue: [], clearedSeq: 0, messages: [item] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const render = () => root.findByType(FlatList).props.renderItem({ item, index: 0 });
+        let row!: ReactTestRenderer.ReactTestRenderer;
+        await ReactTestRenderer.act(async () => { row = ReactTestRenderer.create(render()); });
+        await ReactTestRenderer.act(async () => row.root.findByProps({ testID: 'chat-quote-new' }).props.onPress());
+        expect(read).toHaveBeenCalledWith(quote, expect.anything());
+        expect(root.findByType(FlatList).props.data).toEqual([item, original]);
+        await ReactTestRenderer.act(async () => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+        expect(scroll).toHaveBeenCalledWith({ index: 1, viewPosition: 0.5, animated: false });
+        await ReactTestRenderer.act(async () => { useAssistantStore.setState({ clearedSeq: 1 }); });
+        await ReactTestRenderer.act(async () => row.update(render()));
+        expect(row.root.findAllByProps({ testID: 'chat-quote-new' })).toHaveLength(0);
+        expect(root.findByType(FlatList).props.data).toEqual([item]);
+        await ReactTestRenderer.act(async () => { row.unmount(); useAssistantStore.setState({ clearedSeq: 0 }); });
     });
 
     it('渲染加号按钮和灰色禁用发送按钮，不渲染麦克风图标，输入上限为5000', async () => {

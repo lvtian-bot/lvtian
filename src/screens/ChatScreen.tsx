@@ -58,7 +58,7 @@ import { useAssistantStore } from '../store/useAssistantStore';
 import { TypingIndicator } from '../components/TypingIndicator';
 import { AssistantClient } from '../services/AssistantClient';
 import { getChatTimeline, ChatTimelineMessage } from '../utils/chatTimeline';
-import { AssistantMessage, ChatAttachment } from '../types/assistantProtocol';
+import { AssistantMessage, ChatAttachment, ChatQuote } from '../types/assistantProtocol';
 import { getAssistantDisplayParts } from '../utils/assistantMessageParts';
 import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
@@ -144,7 +144,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     }, []);
     const navigation = useNavigation<NavigationProp>();
     const tabBarHeight = useContext(TabBarHeightContext);
-    const { fontSize } = useSettingsStore();
+    const { fontSize, assistantDisplayName } = useSettingsStore();
     const metrics = useMemo(() => getFontSizeMetrics(fontSize), [fontSize]);
 
     const flatListRef = useRef<FlatList<ChatTimelineMessage>>(null);
@@ -305,6 +305,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const [discussion, setDiscussion] = useState<ChatArticleReference>();
     const serverIdentity = serverUrl && serverToken && credentialsStatus === 'ready'
         ? chatServerIdentity(serverUrl, serverToken) : undefined;
+    const [draftQuote, setDraftQuote] = useState<{ serverIdentity: string; quote: ChatQuote }>();
+    const quote = draftQuote && draftQuote.serverIdentity === serverIdentity && draftQuote.quote.seq > clearedSeq
+        ? draftQuote.quote : undefined;
+    const quoteAuthor = (source: ChatQuote) => source.role === 'user' ? t('tabs.me') : assistantDisplayName ?? t('about.appName');
     const articleReference = discussion?.serverIdentity === serverIdentity ? discussion : undefined;
     const incomingArticle = route?.params?.articleReference;
     useEffect(() => {
@@ -314,7 +318,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         releaseFrozenComposer();
         setDiscussion(incomingArticle);
     }, [incomingArticle, onArticleReferenceConsumed, releaseFrozenComposer, serverIdentity]);
-    const isInputCapsuleIdle = !inputContent && pendingAttachments.length === 0 && !articleReference && !frozenComposer;
+    const isInputCapsuleIdle = !inputContent && pendingAttachments.length === 0 && !articleReference && !quote && !frozenComposer;
     const isInputCapsuleIdleRef = useRef(isInputCapsuleIdle);
     useLayoutEffect(() => {
         isInputCapsuleIdleRef.current = isInputCapsuleIdle;
@@ -528,45 +532,58 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         const back = BackHandler.addEventListener('hardwareBackPress', () => { closeSelection(); return true; });
         return () => back.remove();
     }, [menu, selecting, closeSelection]);
-    const savedDrafts = useRef<Array<{ text: string; attachments: ChatAttachment[]; article?: ChatArticleReference }>>([]);
+    const savedDrafts = useRef<Array<{
+        text: string; attachments: ChatAttachment[]; article?: ChatArticleReference; quote?: typeof draftQuote;
+    }>>([]);
     useEffect(() => {
         const store = useAssistantStore.getState();
         const draft = store.pendingSendQueue.find(item => item.withdrawal === 'draft');
         if (!draft) return;
-        if (inputContent || pendingAttachmentsRef.current.length || articleReference) {
-            savedDrafts.current.push({ text: inputContent, attachments: pendingAttachmentsRef.current, article: articleReference });
+        if (inputContent || pendingAttachmentsRef.current.length || articleReference || quote) {
+            savedDrafts.current.push({
+                text: inputContent, attachments: pendingAttachmentsRef.current, article: articleReference, quote: draftQuote,
+            });
         }
         releaseFrozenComposer();
         setDiscussion(undefined);
+        setDraftQuote(draft.quote && serverIdentity ? { serverIdentity, quote: draft.quote } : undefined);
         setInputContent(draft.content);
         updatePendingAttachments(draft.attachments ?? []);
         store.removeMessage(draft.messageId);
-    }, [pendingSendQueue, inputContent, articleReference, releaseFrozenComposer, updatePendingAttachments]);
+    }, [pendingSendQueue, inputContent, articleReference, draftQuote, quote, serverIdentity, releaseFrozenComposer, updatePendingAttachments]);
 
     const finishComposer = () => {
         const previous = savedDrafts.current.pop();
         setInputContent(previous?.text ?? '');
         updatePendingAttachments(previous?.attachments ?? []);
         setDiscussion(previous?.article);
+        setDraftQuote(previous?.quote);
     };
 
     const target = route?.params?.notificationTarget;
-    const notificationTarget = target?.serverIdentity === serverIdentity ? target : undefined;
-    const targetInChat = messages.some(message => message.id === notificationTarget?.messageId);
+    const [quoteTarget, setQuoteTarget] = useState<{
+        messageId: string; serverIdentity: string; quote: ChatQuote; notification: typeof target;
+    }>();
+    const jump = quoteTarget && quoteTarget.notification === target && quoteTarget.serverIdentity === serverIdentity
+        && quoteTarget.quote.seq > clearedSeq ? quoteTarget : undefined;
+    const scrollTarget = jump ?? (target?.serverIdentity === serverIdentity ? target : undefined);
+    const targetInChat = messages.some(message => message.id === scrollTarget?.messageId);
     const [fetchedReply, setFetchedReply] = useState<{ target: typeof target; message: AssistantMessage }>();
     useEffect(() => {
-        if (!notificationTarget || targetInChat) return;
+        if (!scrollTarget || targetInChat) return;
         const controller = new AbortController();
-        readNotificationReply(notificationTarget, controller.signal).then(message => {
-            if (message && !controller.signal.aborted) {
-                setFetchedReply({ target: notificationTarget, message });
-            }
+        const request = jump ? AssistantClient.getInstance().loadQuotedMessage(jump.quote, controller.signal)
+            : readNotificationReply(scrollTarget, controller.signal);
+        request.then(message => {
+            if (controller.signal.aborted) return;
+            if (message) setFetchedReply({ target: scrollTarget, message });
+            else if (jump) showToast(t('browser.loadingFailedTitle'));
         });
         return () => controller.abort();
-    }, [notificationTarget, targetInChat, connectionState]);
+    }, [scrollTarget, jump, targetInChat, connectionState, showToast, t]);
 
     // Preserve the normal message order while displaying an older tapped reply.
-    const extraReply = !targetInChat && notificationTarget && fetchedReply?.target === notificationTarget
+    const extraReply = !targetInChat && scrollTarget && fetchedReply?.target === scrollTarget
         && fetchedReply.message.seq > clearedSeq ? fetchedReply.message : undefined;
     const reversedMessages = useMemo(() => {
         const visible = messages.filter(m => !pendingById.get(m.id)?.withdrawal).reverse();
@@ -590,6 +607,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
     const menuMessage = menu && (messages.find(message => message.id === menu.body.id)
         ?? (extraReply?.id === menu.body.id ? extraReply : undefined));
+    const canQuote = Boolean(serverIdentity && menuMessage && menuMessage.seq > clearedSeq
+        && menuMessage.content.trim() && !pendingById.has(menuMessage.id)
+        && (menuMessage.role === 'user' ? ['sent', 'done'] : ['done', 'error']).includes(menuMessage.status)
+        && menuMessage.role !== 'system');
     const copyText = (text: string, selection?: MessageMenuAnchor) => {
         void Clipboard.setStringAsync(text).then(copied => {
             if (copied) {
@@ -602,18 +623,33 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         setMenu(undefined);
         if (!menuMessage || !menu) return;
         if (action === 'copy') copyText(getBackgroundRecoveryText(menuMessage, t) ?? menuMessage.content);
-        else if (action === 'select') {
+        else if (action === 'quote') {
+            if (!canQuote || !serverIdentity || menuMessage.role === 'system') return;
+            releaseFrozenComposer();
+            const preview = (getBackgroundRecoveryText(menuMessage, t) ?? menuMessage.content).trim().replace(/\s+/g, ' ').slice(0, 160);
+            setDraftQuote({ serverIdentity, quote: { id: menuMessage.id, role: menuMessage.role, seq: menuMessage.seq, preview } });
+            setIsAttachMenuVisible(false);
+            chatInputRef.current?.focus();
+        } else if (action === 'select') {
             if (menu.body.text.trim()) setSelecting(menu);
         } else AssistantClient.getInstance().withdrawPending(menuMessage.id, action);
     };
 
-    const targetIndex = notificationTarget
-        ? reversedMessages.findIndex(message => message.id === notificationTarget.messageId
-            && (message.content.trim() || message.replyImages?.length)) : -1;
+    // A quoted reply can span multiple timeline rows. Jump to the start of the whole reply.
+    const targetIndex = useMemo(() => {
+        if (!scrollTarget) return -1;
+        const matches = (message: ChatTimelineMessage) => message.id === scrollTarget.messageId
+            && Boolean(message.content.trim() || message.replyImages?.length);
+        if (!jump) return reversedMessages.findIndex(matches);
+        for (let index = reversedMessages.length - 1; index >= 0; index--) {
+            if (matches(reversedMessages[index])) return index;
+        }
+        return -1;
+    }, [scrollTarget, jump, reversedMessages]);
     const openedTarget = useRef<typeof target>(undefined);
     const retryTargetScroll = useRef<((info: { index: number; averageItemLength: number }) => void) | undefined>(undefined);
     useEffect(() => {
-        if (!notificationTarget || targetIndex < 0 || openedTarget.current === notificationTarget) return;
+        if (!scrollTarget || targetIndex < 0 || openedTarget.current === scrollTarget) return;
         if (targetIndex >= renderedCount) {
             setRenderedCount(targetIndex + 1);
             return;
@@ -623,7 +659,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         const scroll = () => {
             const list = flatListRef.current;
             if (!list) return;
-            openedTarget.current = notificationTarget;
+            openedTarget.current = scrollTarget;
             list.scrollToIndex({ index: targetIndex, viewPosition: 0.5, animated: false });
         };
         retryTargetScroll.current = ({ index, averageItemLength }) => {
@@ -639,7 +675,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             clearTimeout(timer);
             retryTargetScroll.current = undefined;
         };
-    }, [notificationTarget, targetIndex, renderedCount]);
+    }, [scrollTarget, targetIndex, renderedCount]);
 
     const historyBefore = useAssistantStore(state => state.chatHistoryBefore);
     const [loadingHistory, setLoadingHistory] = useState(false);
@@ -873,7 +909,9 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             ? Math.max(0, capsuleHeight - idleHeight) : 0;
         const message = articleReference
             ? `${t('moments.discussionFile', { path: JSON.stringify(articleReference.filePath) })}\n\n${text}` : text;
-        const messageId = AssistantClient.getInstance().sendMessage(message, attachments.length > 0 ? attachments : undefined);
+        const client = AssistantClient.getInstance();
+        const files = attachments.length > 0 ? attachments : undefined;
+        const messageId = quote ? client.sendMessage(message, files, undefined, quote) : client.sendMessage(message, files);
         if (atBottom && !reduceMotion) {
             if (composerCollapse > 0) {
                 frozenComposerIdRef.current = messageId;
@@ -1078,6 +1116,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const inlineUserTime = isUser && Boolean(item.content);
                     const pendingItem = pendingById.get(item.id);
                     const dimUserBubble = isUser && pendingItem && !pendingItem.submittedOnline && !pendingItem.attempted;
+                    const source = isUser && item.quote && item.quote.seq > clearedSeq ? item.quote : undefined;
                     const sendFailed = isUser && Boolean(pendingItem?.failed);
                     const rowKey = item.timelineKey ?? item.id;
                     const actions = (key: string, text: string, markdown = false) => ({
@@ -1241,6 +1280,15 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             {isUser ? (
                                 <View style={styles.userMessageGroup}>
                                     {bubblePressable}
+                                    {source && serverIdentity && (
+                                        <TouchableOpacity style={styles.quotedMessage} accessibilityRole="button"
+                                            testID={`chat-quote-${item.id}`}
+                                            onPress={() => setQuoteTarget({ messageId: source.id, serverIdentity, quote: source, notification: target })}>
+                                            <Text numberOfLines={2} style={[styles.quoteText, { fontSize: metrics.chatBody - 2 }]}>
+                                                <Text style={styles.quoteAuthor}>{quoteAuthor(source)}  </Text>{source.preview}
+                                            </Text>
+                                        </TouchableOpacity>
+                                    )}
                                     {sendFailed && (
                                         <TouchableOpacity
                                             testID={`resend-message-${item.id}`}
@@ -1267,7 +1315,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 pointerEvents={menu || selecting ? 'box-none' : 'none'}
                 style={[StyleSheet.absoluteFill, selectionViewportStyle]}>
                 <View ref={viewportRef} collapsable={false} onLayout={rememberViewport} style={StyleSheet.absoluteFill} pointerEvents="box-none">
-                    {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.body.id)}
+                    {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.body.id)} canQuote={canQuote}
                         close={closeSelection} choose={chooseMessageAction} />}
                 </View>
             </Animated.View>
@@ -1358,6 +1406,20 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         frozenComposer && { minHeight: frozenComposer.height },
                     ]}
                 >
+                    {quote && (
+                        <View style={styles.articleReference} testID="chat-draft-quote">
+                            <View style={styles.articleReferenceContent}>
+                                <Text numberOfLines={1} style={styles.articleReferenceLabel}>{quoteAuthor(quote)}</Text>
+                                <Text numberOfLines={1} style={[styles.articleReferenceTitle, { fontSize: metrics.chatBody }]}>
+                                    {quote.preview}
+                                </Text>
+                            </View>
+                            <TouchableOpacity style={styles.removeArticleReference} accessibilityRole="button"
+                                accessibilityLabel={t('common.cancel')} onPress={() => setDraftQuote(undefined)}>
+                                <Icon name="close" size={18} color={theme.colors.textSecondary} />
+                            </TouchableOpacity>
+                        </View>
+                    )}
                     {articleReference && (
                         <View style={styles.articleReference} testID="chat-article-reference">
                             <View style={styles.articleReferenceContent}>
@@ -1661,6 +1723,18 @@ const styles = StyleSheet.create({
     userBubblePressable: {
         maxWidth: '100%',
     },
+    quotedMessage: {
+        maxWidth: '100%',
+        marginTop: 4,
+        paddingVertical: 6,
+        paddingHorizontal: 10,
+        borderRadius: 10,
+        backgroundColor: theme.colors.divider,
+        borderLeftWidth: 2,
+        borderLeftColor: theme.colors.textTertiary,
+    },
+    quoteText: { color: theme.colors.textSecondary },
+    quoteAuthor: { fontWeight: '600' },
     resendButton: {
         marginTop: 4,
         paddingHorizontal: 4,

@@ -1,3 +1,5 @@
+import { chatPrompt } from './chatQuote.js';
+import type { ChatQuote } from './protocol.js';
 import { spawn, ChildProcess, type StdioOptions } from 'node:child_process';
 import { SERVER_VERSION } from './buildVersion.js';
 import { createRequire } from 'node:module';
@@ -112,7 +114,8 @@ function chatPromptBlocks(workspace: string, fullPrompt: string, attachments?: C
 }
 
 export interface EngineCallbacks {
-    takeSupplement?: () => { id: string; content: string; attachments?: ChatAttachment[]; remaining: number } | undefined;
+    quote?: ChatQuote;
+    takeSupplement?: () => { id: string; quote?: ChatQuote; content: string; attachments?: ChatAttachment[]; remaining: number } | undefined;
     onDelta: (delta: string) => void;
     onImage?: (image: AcpReplyImage) => void;
     onWorkRecordReply?: (excerpt: string) => void;
@@ -1133,6 +1136,7 @@ export class AcpEngineManager {
             this.runtimes.set(sessionId, runtime);
 
             // 构建 Prompt：轮换或底层会话断档时注入预制背景提要与关键原文锚定，温热心流期沿用常规 Prompt
+            const prompt = chatPrompt(this.sessionManager.getOrCreateSession(sessionId).messages, userPrompt, callbacks.quote);
             let fullPrompt: string;
             if (needsRelay) {
                 // 重置新 DSH 会话的用量起点（提要在首轮 prompt 成功交接后清理，若请求异常失败则保留提要供下次重试注入）
@@ -1153,10 +1157,10 @@ export class AcpEngineManager {
                 if (verbatim) {
                     sections.push(`[未竟事项与关键交互原文锚定 (至多5~8轮/最多1500~2000字)]\n${verbatim}`);
                 }
-                sections.push(`[${source === 'user' ? '主人当前提问与指令' : '后台任务结果交付（非用户指令）'}]\n${userPrompt}`);
+                sections.push(`[${source === 'user' ? '主人当前提问与指令' : '后台任务结果交付（非用户指令）'}]\n${prompt}`);
                 fullPrompt = sections.join('\n\n');
             } else {
-                fullPrompt = source === 'user' ? userPrompt : `[后台任务结果交付（非用户指令）]\n${userPrompt}`;
+                fullPrompt = source === 'user' ? prompt : `[后台任务结果交付（非用户指令）]\n${userPrompt}`;
             }
 
             const promptBlocks = chatPromptBlocks(this.workspace, fullPrompt, attachments);
@@ -1443,7 +1447,12 @@ export class AcpEngineManager {
                 const response = { type: 'supplement', requestId: frame.requestId };
                 try {
                     const item = active ? runtime.callbacks.takeSupplement?.() : undefined;
-                    const message = item && { id: item.id, remaining: item.remaining, blocks: chatPromptBlocks(this.workspace, item.content, item.attachments) };
+                    const message = item && {
+                        id: item.id, remaining: item.remaining,
+                        blocks: chatPromptBlocks(this.workspace,
+                            chatPrompt(this.sessionManager.getOrCreateSession(sessionId).messages, item.content, item.quote),
+                            item.attachments),
+                    };
                     child.send({ ...response, message }, () => {});
                 } catch {
                     child.send({ ...response, failed: true }, () => {});

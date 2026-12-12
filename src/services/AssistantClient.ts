@@ -18,6 +18,7 @@ import {
     ServerMessage,
     AssistantMessage,
     ChatAttachment,
+    ChatQuote,
     ChatHistoryPage,
     ConnectionPhase,
     ToolCallState,
@@ -811,7 +812,7 @@ export class AssistantClient {
      * 遵循产品铁律：无论离线、断线还是服务端升级期间，绝不弹窗报错或中断心流，
      * 消息乐观上屏并在本地队列排队，连上对账后自动静默补发。
      */
-    public sendMessage(content: string, attachments?: ChatAttachment[], customMessageId?: string): string {
+    public sendMessage(content: string, attachments?: ChatAttachment[], customMessageId?: string, quote?: ChatQuote): string {
         if (isAttachmentBudgetExceeded(attachments)) {
             throw new Error(i18n.t('chat.attachmentTooLarge', '附件体积过大（上限 10MB）'));
         }
@@ -826,12 +827,12 @@ export class AssistantClient {
             content,
             timestamp: Date.now(),
             status: 'sending',
-            attachments,
+            attachments, quote,
         };
 
         this.sendRetries.delete(messageId);
         store.addToPendingSendQueue({
-            sessionId: 'main', messageId, content, attachments, attempted: false,
+            sessionId: 'main', messageId, content, attachments, quote, attempted: false,
             submittedOnline: isConnected && !store.isServerUpgrading ? true : undefined,
         });
         store.addOrUpdateMessage(localMessage);
@@ -926,6 +927,7 @@ export class AssistantClient {
             status: 'error',
             errorMessage,
             attachments: existing?.attachments ?? pendingItem.attachments,
+            quote: pendingItem.quote,
         });
     }
 
@@ -1016,7 +1018,8 @@ export class AssistantClient {
         let sent = false;
         try {
             sent = this.sendRaw({
-                type: 'chat',
+                // Older servers must never execute a follow-up without the requested context.
+                ...(nextItem.quote ? { type: 'chat_quote' as const, quoteId: nextItem.quote.id } : { type: 'chat' as const }),
                 sessionId: nextItem.sessionId,
                 messageId: nextItem.messageId,
                 content: nextItem.content,
@@ -1088,7 +1091,7 @@ export class AssistantClient {
                 timestamp: existing?.timestamp ?? Date.now(),
                 status: 'sending',
                 errorMessage: undefined,
-                attachments: resolvedAttachments,
+                attachments: resolvedAttachments, quote: latest.quote,
             });
             const isConnected = this.ws && this.ws.readyState === WebSocket.OPEN && store.connectionState === 'connected';
             if (isConnected) this.flushPendingSendQueue();
@@ -1355,6 +1358,16 @@ export class AssistantClient {
         return older.length;
     }
 
+    public async loadQuotedMessage(quote: ChatQuote, signal: AbortSignal): Promise<AssistantMessage | undefined> {
+        const state = useAssistantStore.getState();
+        if (quote.seq <= state.clearedSeq) return;
+        const result = await this.readChatResource<AssistantMessage>(
+            'message?id=' + encodeURIComponent(quote.id), state, 'chat_history', signal,
+        );
+        if (result?.id === quote.id && result.role === quote.role && typeof result.content === 'string'
+            && result.seq > useAssistantStore.getState().clearedSeq && Number.isFinite(result.timestamp)) return result;
+    }
+
     public async loadToolDetail(messageId: string, toolId: string): Promise<Pick<ToolCallState, 'input' | 'output'> | undefined> {
         const state = useAssistantStore.getState();
         const query = new URLSearchParams({ messageId, toolId });
@@ -1365,12 +1378,13 @@ export class AssistantClient {
         resource: string,
         previous: ReturnType<typeof useAssistantStore.getState>,
         kind: 'chat_history' | 'chat_tool_detail',
+        signal?: AbortSignal,
     ): Promise<T | undefined> {
         if (!previous.serverUrl || !previous.serverToken || previous.credentialsStatus !== 'ready') return undefined;
         const request = this.connectionRequest;
         try {
             const result = await requestAssistantHttp({ serverUrl: previous.serverUrl, serverToken: previous.serverToken }, {
-                path: `/api/chat/${resource}`,
+                path: `/api/chat/${resource}`, signal,
                 timeoutMs: 12_000,
                 stalledHeadersRetryMs: 5_000,
                 allowHttp: true,
@@ -1493,7 +1507,7 @@ export class AssistantClient {
                 && (m.status !== 'error' || (msg.syncEpoch && (m.seq ?? 0) > 0))) continue;
             if (m.role === 'user' && m.status === 'sending' && !serverIdSet.has(m.id) && !pendingIds.has(m.id)) {
                 store.addToPendingSendQueue({ sessionId: msg.sessionId, messageId: m.id,
-                    content: m.content, attachments: m.attachments, attempted: true });
+                    content: m.content, attachments: m.attachments, quote: m.quote, attempted: true });
             }
             msgMap.set(m.id, m);
         }
@@ -1641,6 +1655,7 @@ export class AssistantClient {
                         messageId: msg.messageId,
                         content: existing ? existing.content : (msg.content || ''),
                         attachments: existing?.attachments,
+                        quote: pendingItem?.quote ?? existing?.quote,
                         attempted: true,
                     });
                     break;
@@ -1656,12 +1671,17 @@ export class AssistantClient {
                             sessionId: 'main',
                             messageId: msg.messageId,
                             content: existing.content,
-                            attachments: existing.attachments,
+                            attachments: existing.attachments, quote: existing.quote,
                             attempted: true,
                         });
                     } else if (!pendingItem) {
                         this.sendRetries.delete(msg.messageId);
                         if (releasedLock) this.flushPendingSendQueue();
+                        break;
+                    }
+                    if (msg.error === 'quote_unavailable') {
+                        this.markPendingMessageFailed(msg.messageId, 'server_rejected');
+                        this.flushPendingSendQueue();
                         break;
                     }
                     this.handleRetryableSendFailure(msg.messageId, 'server_rejected', false);
@@ -1682,6 +1702,7 @@ export class AssistantClient {
                     timestamp: acceptedAt,
                     channel: msg.channel ?? existing?.channel,
                     replyTo: msg.replyTo ?? existing?.replyTo,
+                    quote: msg.quote ?? existing?.quote ?? pendingItem?.quote,
                     status: isError ? 'error' : isQueued ? 'queued' : 'sent',
                     errorMessage: isError ? (msg.error || '发送失败') : undefined,
                     attachments: existing?.attachments || msg.attachments,

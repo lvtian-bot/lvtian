@@ -1,8 +1,18 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { stableHash } from '../utils/identityHash';
-import type { ChatAttachment } from '../types/assistantProtocol';
+import type { ChatAttachment, ChatQuote } from '../types/assistantProtocol';
+
+export function validOptionalQuote(value: unknown): boolean {
+    if (value === undefined) return true;
+    if (!value || typeof value !== 'object') return false;
+    const quote = value as Partial<ChatQuote>;
+    return typeof quote.id === 'string' && Boolean(quote.id) && typeof quote.preview === 'string'
+        && typeof quote.seq === 'number' && Number.isSafeInteger(quote.seq) && quote.seq > 0
+        && (quote.role === 'user' || quote.role === 'assistant');
+}
 
 export interface PendingChatMessage {
+    quote?: ChatQuote;
     /** Show this message at full opacity from submission if the service was ready. */
     submittedOnline?: boolean;
     /** Missing on older records whose delivery is uncertain. */
@@ -42,6 +52,7 @@ export async function readOutbox(key: string): Promise<ChatOutbox> {
     if (!value || !Array.isArray(value.pendingSendQueue) || !Array.isArray(value.pendingCancelQueue)
         || !value.pendingSendQueue.every(item => item && typeof item.sessionId === 'string'
             && typeof item.messageId === 'string' && typeof item.content === 'string'
+            && validOptionalQuote(item.quote)
             && (item.submittedOnline === undefined || typeof item.submittedOnline === 'boolean')
             && (item.failed === undefined || typeof item.failed === 'boolean')
             && (item.attachments === undefined || (Array.isArray(item.attachments)

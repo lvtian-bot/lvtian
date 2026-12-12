@@ -1,3 +1,4 @@
+import { quoteSource, resolveQuote } from './chatQuote.js';
 import { CHAT_PAGE_BYTES, chatHistoryPage, compactChatMessage, compactChatTool } from './chatHistory.js';
 import http from 'node:http';
 import { ChatReplyImages } from './chatReplyImages.js';
@@ -517,6 +518,17 @@ export class LvtianServer {
             return;
         }
 
+        if (pathname === '/api/chat/message' && req.method === 'GET') {
+            const id = urlObj.searchParams.get('id');
+            const message = id && quoteSource(this.sessionManager.getOrCreateSession('main').messages, id);
+            if (!message) {
+                res.writeHead(404).end();
+                return;
+            }
+            await sendJson(req, res, 200, compactChatMessage(message), { 'Cache-Control': 'no-store' });
+            return;
+        }
+
         if (pathname === '/api/chat/reply' && req.method === 'GET') {
             const id = urlObj.searchParams.get('id');
             const message = id && this.sessionManager.getOrCreateSession('main').messages
@@ -947,7 +959,8 @@ export class LvtianServer {
                 break;
             }
 
-            case 'chat': {
+            case 'chat':
+            case 'chat_quote': {
                 const rawSessionId = msg.sessionId || 'main';
                 if (!/^[a-zA-Z0-9_-]+$/.test(rawSessionId)) {
                     console.warn(`[Server] 拒绝非法 sessionId 聊天报文: ${rawSessionId}`);
@@ -960,7 +973,8 @@ export class LvtianServer {
                     });
                     break;
                 }
-                this.handleChat(ws, rawSessionId, msg.messageId, msg.content, msg.attachments);
+                this.handleChat(ws, rawSessionId, msg.messageId, msg.content, msg.attachments,
+                    undefined, msg.type === 'chat_quote' ? msg.quoteId || '' : undefined);
                 break;
             }
 
@@ -970,7 +984,7 @@ export class LvtianServer {
                 const target = this.sessionManager.getOrCreateSession(sessionId).messages.find(m => m.id === msg.messageId);
                 if (target) this.send(ws, { type: 'message_ack', messageId: target.id, seq: target.seq,
                     status: target.status === 'error' ? 'error' : 'sent', content: target.content, timestamp: target.timestamp,
-                    replyTo: target.replyTo, attachments: target.attachments, error: target.errorMessage });
+                    replyTo: target.replyTo, quote: target.quote, attachments: target.attachments, error: target.errorMessage });
                 else {
                     this.sessionManager.deleteMessage(sessionId, msg.messageId, true);
                     this.send(ws, { type: 'message_deleted', sessionId, messageId: msg.messageId });
@@ -1099,6 +1113,7 @@ export class LvtianServer {
         content: string,
         attachments?: ChatAttachment[],
         channel?: AssistantMessage['channel'],
+        quoteId?: string,
     ): boolean {
         const sendReceipt = (receipt: ServerMessage) => { if (ws) this.send(ws, receipt); };
         const reject = (error: string) => {
@@ -1119,7 +1134,7 @@ export class LvtianServer {
             sendReceipt({
                 type: 'message_ack', messageId: userMessageId, seq: existing.seq, role: 'user',
                 channel: existing.channel, content: existing.content, timestamp: existing.timestamp,
-                replyTo: existing.replyTo, attachments: existing.attachments, error: existing.errorMessage,
+                replyTo: existing.replyTo, quote: existing.quote, attachments: existing.attachments, error: existing.errorMessage,
                 status: existing.status === 'queued' ? 'queued' : existing.status === 'error' ? 'error' : 'sent',
             });
             // On iLink redelivery the previous attempt may have failed only at the disk barrier.
@@ -1133,6 +1148,9 @@ export class LvtianServer {
             return true;
         }
 
+        const quote = typeof quoteId === 'string' && quoteId ? resolveQuote(session.messages, quoteId) : undefined;
+        if (quoteId !== undefined && !quote) return reject('quote_unavailable');
+
         // iLink acknowledges a batch with its next cursor. Persist recoverable input before it can advance.
         const queued = channel === 'weixin' || this.acpEngine.isRunning(sessionId)
             || session.messages.some(m => m.role === 'user' && m.status === 'queued');
@@ -1140,7 +1158,7 @@ export class LvtianServer {
         try {
             userMsg = this.sessionManager.addMessage(sessionId, {
                 id: userMessageId, role: 'user', ...(channel ? { channel } : {}), content, timestamp: Date.now(),
-                status: queued ? 'queued' : 'sent', attachments,
+                status: queued ? 'queued' : 'sent', attachments, quote,
             });
         } catch (error) {
             console.error('[Server] 保存消息失败:', error);
@@ -1149,7 +1167,7 @@ export class LvtianServer {
 
         this.broadcastSession(sessionId, {
             type: 'message_ack', messageId: userMsg.id, seq: userMsg.seq, role: 'user',
-            channel, content, timestamp: userMsg.timestamp, attachments, status: queued ? 'queued' : 'sent',
+            channel, content, timestamp: userMsg.timestamp, attachments, quote, status: queued ? 'queued' : 'sent',
         });
 
         if (channel === 'weixin') {
@@ -1159,7 +1177,7 @@ export class LvtianServer {
         if (queued) {
             this.acpEngine.notifyChatSupplement(sessionId);
         } else {
-            this.executeAssistantPrompt(sessionId, content, attachments, userMsg.id);
+            this.executeAssistantPrompt(sessionId, content, attachments, userMsg.id, channel, quote);
         }
         return true;
     }
@@ -1179,6 +1197,7 @@ export class LvtianServer {
         attachments?: ChatAttachment[],
         replyTo?: string,
         channel?: AssistantMessage['channel'],
+        quote?: AssistantMessage['quote'],
     ): void {
         const assistantMessageId = `asst-${randomUUID()}`;
         let asstMsg;
@@ -1241,6 +1260,7 @@ export class LvtianServer {
             assistantMessageId,
             content,
             {
+            quote,
             onWorkRecordReply: titleInput ? excerpt => { titleInput.reply = excerpt; } : undefined,
             takeSupplement: () => {
                 if (!replyTo || this.isDraining) return;
@@ -1256,7 +1276,7 @@ export class LvtianServer {
                 }
                 this.broadcastSession(sessionId, { type: 'message_ack', messageId: next.id,
                     seq: next.seq, role: 'user', status: 'sent', content: next.content, timestamp: next.timestamp,
-                    channel: next.channel, replyTo });
+                    channel: next.channel, replyTo, quote: next.quote });
                 // Capture exactly the prose already delivered when the engine takes this input.
                 // A tool boundary is not a reliable boundary for the subsequent answer.
                 const updated = this.sessionManager.updateMessage(sessionId, assistantMessageId, message => {
@@ -1483,11 +1503,12 @@ export class LvtianServer {
             channel: nextQueued.channel,
             content: nextQueued.content,
             attachments: nextQueued.attachments,
+            quote: nextQueued.quote,
             status: 'sent',
         });
 
         // 3. 启动助理执行
-        this.executeAssistantPrompt(sessionId, nextQueued.content, nextQueued.attachments, nextQueued.id, nextQueued.channel);
+        this.executeAssistantPrompt(sessionId, nextQueued.content, nextQueued.attachments, nextQueued.id, nextQueued.channel, nextQueued.quote);
     }
 
     /** Preserve results that arrived after the handoff summary was prepared. */

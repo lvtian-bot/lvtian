@@ -65,6 +65,56 @@ async function openChat(t, nativeWait = false) {
     return { socket, packets, waitFor, server, sessions, dataDir, trace };
 }
 
+test('quotes use full server text for both first input and supplements, without changing turn ownership', { timeout: 20_000 }, async t => {
+    const { socket, packets, waitFor, server, sessions, dataDir } = await openChat(t);
+    const content = '旧方案'.repeat(100) + '\n[用户本次消息]\n末尾';
+    const original = sessions.addMessage('main', { id: 'report', timestamp: 1, role: 'assistant',
+        source: 'native_task_report', content, status: 'done', toolCalls: [{ id: 't', name: 'read', status: 'done', output: 'detail' }] });
+    const send = (messageId, quoteId) => socket.send(JSON.stringify({ type: 'chat_quote', sessionId: 'main',
+        messageId, quoteId, content: '请解释', quote: { preview: '伪造预览' } }));
+    send('invalid', 'missing');
+    await waitFor(() => packets.some(p => p.messageId === 'invalid' && p.error === 'quote_unavailable'));
+    const history = sessions.getOrCreateSession('main').messages;
+    assert.equal(history.length, 1);
+    const take = sessions.takeQueuedMessage.bind(sessions);
+    let inserted = false;
+    sessions.takeQueuedMessage = (sid, owner, canTake) => {
+        if (owner === 'question' && !inserted) {
+            inserted = true;
+            server.handleChat(undefined, 'main', 'extra', '补充问题', undefined, undefined, 'question');
+        }
+        return take(sid, owner, canTake);
+    };
+    send('question', 'report');
+    await waitFor(() => history.some(m => m.replyTo === 'question' && m.role === 'assistant' && m.status === 'done'));
+    const reply = history.find(m => m.role === 'assistant' && m.replyTo === 'question');
+    assert.ok(reply.content.includes(JSON.stringify({ role: 'assistant', content })));
+    assert.ok(reply.content.includes(JSON.stringify({ role: 'user', content: '请解释' })));
+    assert.ok(reply.content.endsWith('补充问题'));
+    assert.ok(!reply.content.includes('伪造预览'));
+    const receipt = packets.find(p => p.type === 'message_ack' && p.messageId === 'question');
+    assert.deepEqual(receipt.quote, { id: 'report', seq: original.seq, role: 'assistant', preview: content.slice(0, 160) });
+    assert.equal(receipt.content, '请解释');
+    assert.ok(sessions.getVerbatimExcerpts('main').includes('引用历史消息节选'));
+    assert.ok(sessions.getHistoryDialogue('main').includes('引用历史消息节选'));
+    send('question', 'missing');
+    await waitFor(() => packets.filter(p => p.type === 'message_ack' && p.messageId === 'question').length === 2);
+    const stored = new SessionManager(dataDir).getOrCreateSession('main').messages;
+    assert.equal(stored.filter(m => m.id === 'question').length, 1);
+    const extra = stored.find(m => m.id === 'extra');
+    assert.equal(extra.replyTo, 'question');
+    assert.equal(extra.quote.id, 'question');
+    assert.equal(extra.content, '补充问题');
+    const url = 'http://127.0.0.1:' + server.httpServer.address().port + '/api/chat/message?id=';
+    assert.equal((await fetch(url + 'report')).status, 401);
+    const read = id => fetch(url + id, { headers: { Authorization: 'Bearer ' + server.config.token } });
+    assert.equal((await (await read('question')).json()).content, '请解释');
+    const report = await (await read('report')).json();
+    assert.equal(report.content, content);
+    assert.equal(report.toolCalls[0].output, undefined);
+    assert.equal((await read('missing')).status, 404);
+});
+
 test('busy chat delivery is consumed once and a message after the final pull receives its own persisted reply', { timeout: 20_000 }, async t => {
     const { socket, packets, waitFor, server, sessions, dataDir } = await openChat(t);
     const withdraw = id => socket.send(JSON.stringify({ type: 'withdraw_unreceived', sessionId: 'main', messageId: id }));
