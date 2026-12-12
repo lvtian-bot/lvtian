@@ -8,9 +8,19 @@ const androidArchitecture = process.env.LVTIAN_ANDROID_EMULATOR_TEST === '1' ? '
 // =====================================================================
 
 // Expo handles adjustResize. Keep the keyboard hidden when the activity opens.
-const withHiddenStartupKeyboard = config => withAndroidManifest(config, mod => {
+const withMainActivityConfig = config => withAndroidManifest(config, mod => {
     const activity = AndroidConfig.Manifest.getMainActivityOrThrow(mod.modResults);
     activity.$['android:windowSoftInputMode'] = 'adjustResize|stateAlwaysHidden';
+
+    // expo-sharing uses this unprefixed marker to replace its own filters on each prebuild.
+    for (const filter of activity['intent-filter'] ?? []) {
+        const attrs = filter.$;
+        if (attrs?.['expo-sharing-intent-filters'] !== 'true') continue;
+        AndroidConfig.Manifest.ensureToolsAvailable(mod.modResults);
+        const ignored = new Set(attrs['tools:ignore']?.split(',') ?? []);
+        ignored.add('MissingPrefix');
+        attrs['tools:ignore'] = [...ignored].join(',');
+    }
     return mod;
 });
 
@@ -176,13 +186,14 @@ module.exports = {
             withAndroidMeetingRecording,
             "expo-image",
             "expo-secure-store",
+            // Manifest mods run in reverse order. Inspect the filters after expo-sharing creates them.
+            withMainActivityConfig,
             ["expo-sharing", {
                 android: { enabled: true, singleShareMimeTypes: ["text/plain"] }
             }],
             "expo-localization",
             "expo-status-bar",
             // Referencing plugins defined above
-            withHiddenStartupKeyboard,
             withSelectionColors,
             withCustomBuildGradle,
             withGradleMemory,
