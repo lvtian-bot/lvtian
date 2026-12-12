@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -158,6 +158,17 @@ test('生产 App 技能接口与真实主聊天 ACP 的技能调用使用同一�
         expected[4],
     ];
     assert.deepEqual(await catalog(), otherCatalog);
+
+    // 打开菜单只能读取目录。即使当前目录暂时不可用，也不能把会话切回原工作区。
+    const beforeLookup = await readFile(captureFile, 'utf8');
+    const moved = path.join(root, 'temporarily-moved');
+    await rename(nextWorkspace, moved);
+    try {
+        await catalog();
+    } finally {
+        await rename(moved, nextWorkspace);
+    }
+    assert.deepEqual(await catalog(), otherCatalog);
     assert.equal(binding(), originalBinding);
     assert.equal(logs.match(/\[AcpEngine\] 启动引擎/g)?.length, 1);
 
@@ -165,4 +176,5 @@ test('生产 App 技能接口与真实主聊天 ACP 的技能调用使用同一�
     await start();
     assert.deepEqual(await catalog(), otherCatalog);
     assert.equal(binding(), originalBinding);
+    assert.equal(await readFile(captureFile, 'utf8'), beforeLookup);
 });
