@@ -1,6 +1,8 @@
 import path from 'node:path';
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
+import { ReasoningEffortId } from '@deepseek-ai/dsh-llm';
+import { readReasoningEffort } from './reasoningSettings.js';
 import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy';
 import { setApprovalPolicy } from '@deepseek-ai/dsh-user-approval';
 import { getDshPermissionMode, readDshModelSelection, readDshProfilePatches } from './dshConfigManager.js';
@@ -35,9 +37,10 @@ export function apply(ctx: Context, { mainProfilePatch }: Config): void {
         if ((message.source as { kind: string }).kind !== 'schedule') return;
         try {
             const selection = readDshModelSelection(mainProfilePatch) ?? DEEPSEEK_FLASH_ROUTE;
+            const effort = readReasoningEffort(mainProfilePatch, selection);
             const current = agent.model.current();
-            if (current?.provider !== selection.provider || current.model !== selection.model) {
-                agent.model.select(selection);
+            if (current?.provider !== selection.provider || current.model !== selection.model || current.reasoningEffort !== effort) {
+                agent.model.select(effort ? { ...selection, reasoningEffort: ReasoningEffortId(effort) } : selection);
             }
             const mode = getDshPermissionMode(path.dirname(mainProfilePatch));
             if (ctx.sandboxPolicy.resolve({ session: agent.session }).mode !== mode) {

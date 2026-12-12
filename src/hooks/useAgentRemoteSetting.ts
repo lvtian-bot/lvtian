@@ -4,7 +4,8 @@ import { displayCacheIdentity, type ServerDisplayCache } from '../services/serve
 import { useAssistantStore } from '../store/useAssistantStore';
 
 /** 切换请求的服务端返回；未确认特指超时中止（服务端可能已写入，须重查核对） */
-export interface RemoteApplyResult {
+export interface RemoteApplyResult<T = never> {
+    confirmedValue?: T;
     success: boolean;
     changed?: boolean;
     code?: string;
@@ -22,12 +23,12 @@ export interface ConfirmSpec {
 /** Hook 输出给页面的文案与取值映射：文案由页面以 i18n 提供，Hook 不感知具体设置项 */
 export interface RemoteSettingTexts<T> {
     /** 值的展示名（用于弹层选择、超时核对后的差异提示） */
-    valueLabel: (value: T) => string;
+    valueLabel: (value: T, target: T) => string;
     noticeTitle: string;
     successTitle: string;
     unconfiguredNotice: string;
     taskRunning: string;
-    applySuccess: string;
+    applySuccess: string | ((target: T) => string);
     applyFailed: string;
     applyUnconfirmed: string;
     /** 超时核对后发现服务端实际值与目标不同：提示“实际生效为 X，已按服务端刷新” */
@@ -41,7 +42,7 @@ export interface RemoteSettingDefinition<T> {
     /** 向服务端核对当前值（含可选项清单的写入 store），失败返回 null */
     fetchRemote: (serverUrl: string, serverToken: string) => Promise<T | null>;
     /** 发起切换，返回服务端结果 */
-    applyRemote: (serverUrl: string, serverToken: string, value: T) => Promise<RemoteApplyResult>;
+    applyRemote: (serverUrl: string, serverToken: string, value: T) => Promise<RemoteApplyResult<T>>;
     /** 值相同判定（目标与当前一致时视为无需切换） */
     isSameValue: (a: T, b: T) => boolean;
     /** 该设置可在主聊天执行中提交。 */
@@ -135,8 +136,9 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
         async (url: string, token: string, target: T) => {
             const def = definitionRef.current;
             const notifySuccess = () => {
-                if (def.showSuccess) def.showSuccess(def.texts.applySuccess);
-                else Alert.alert(def.texts.successTitle, def.texts.applySuccess);
+                const message = typeof def.texts.applySuccess === 'function' ? def.texts.applySuccess(target) : def.texts.applySuccess;
+                if (def.showSuccess) def.showSuccess(message);
+                else Alert.alert(def.texts.successTitle, message);
             };
             const isCurrent = () => {
                 const current = useAssistantStore.getState();
@@ -150,10 +152,11 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                 if (!isCurrent()) return;
                 if (res.success) {
                     readRevision.current += 1;
-                    acceptConfirmed(url, token, target);
+                    acceptConfirmed(url, token, res.confirmedValue ?? target);
                     notifySuccess();
                     return;
                 }
+                if (res.code === 'MODEL_CHANGED') refresh();
                 if (res.code === 'REQUEST_UNCONFIRMED') {
                     // 超时中止：服务端可能已写入，重查核对实际生效值并对齐
                     const remote = await def.fetchRemote(url, token);
@@ -164,7 +167,7 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                         if (def.isSameValue(remote, target)) {
                             notifySuccess();
                         } else {
-                            Alert.alert(def.texts.noticeTitle, def.texts.applySettledDifferent(def.texts.valueLabel(remote)));
+                            Alert.alert(def.texts.noticeTitle, def.texts.applySettledDifferent(def.texts.valueLabel(remote, target)));
                         }
                     } else {
                         Alert.alert(def.texts.noticeTitle, def.texts.applyUnconfirmed);
@@ -182,7 +185,7 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                 switchingRef.current = false;
             }
         },
-        [acceptConfirmed]
+        [acceptConfirmed, refresh]
     );
 
     const switchTo = useCallback(

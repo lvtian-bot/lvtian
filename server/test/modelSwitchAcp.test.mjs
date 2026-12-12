@@ -58,7 +58,7 @@ test('App model API switches the same real ACP session through requests, jobs an
         await server.start();
         const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
         async function model(target, expectedStatus = 200) {
-            const response = await fetch(origin + '/api/model', {
+            const response = await fetch(origin + (target && 'effort' in target ? '/api/model/reasoning' : '/api/model'), {
                 ...(target ? { method: 'POST', body: JSON.stringify(target) } : {}),
                 headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
             });
@@ -95,6 +95,8 @@ test('App model API switches the same real ACP session through requests, jobs an
     const initial = await runtime.model();
     assert.deepEqual(initial.options.map(({ provider, model }) => ({ provider, model })), [flash]);
     assert.equal(initial.options[0].name, 'Flash Test');
+    assert.equal(initial.reasoning.selected, null);
+    assert.deepEqual(initial.reasoning.options.map(item => item.name), ['Fast', 'Auto']);
     assert.equal(runtime.sessions.getDshSessionId('main'), undefined);
     assert.deepEqual(await calls(), []);
     await runtime.model(flash);
@@ -107,6 +109,7 @@ test('App model API switches the same real ACP session through requests, jobs an
     assert.ok(sessionId && connection);
     assert.equal(runtime.engine.isRunning('main'), true);
     assert.equal(oldRequest.model, flash.model);
+    assert.equal(oldRequest.reasoningEffort, 'auto');
     const originalPatch = await fs.readFile(patchFile, 'utf8');
     assert.equal((await runtime.model(codex, 400)).code, 'PARAM_INVALID');
     assert.equal((await runtime.model()).model, flash.model);
@@ -123,9 +126,10 @@ test('App model API switches the same real ACP session through requests, jobs an
     await fs.writeFile(path.join(root, 'allow-codex'), '');
     assert.ok((await runtime.model()).options.some(option => option.model === codex.model));
     const switches = await Promise.all([runtime.model(codex), runtime.model(codex)]);
+    const reasoning = { selected: null, options: [{ id: 'light', name: 'Light' }, { id: 'deep', name: 'Deep' }] };
     assert.deepEqual(switches.sort((a, b) => Number(b.changed) - Number(a.changed)), [
-        { success: true, ...codex, changed: true },
-        { success: true, ...codex, changed: false },
+        { success: true, ...codex, reasoning, changed: true },
+        { success: true, ...codex, reasoning, changed: false },
     ]);
     assert.equal((await runtime.model()).model, codex.model);
     assert.equal(runtime.engine.connection, connection);
@@ -134,10 +138,15 @@ test('App model API switches the same real ACP session through requests, jobs an
     assert.equal(runtime.sessions.isHandoffPending('main'), false);
     assert.equal(runtime.sessions.getPendingBackground('main'), null);
     assert.equal((await calls()).length, 1);
+    assert.equal((await runtime.model({ ...codex, effort: 'fast' }, 400)).code, 'PARAM_INVALID');
+    assert.equal((await runtime.model({ ...flash, effort: 'fast' }, 409)).code, 'MODEL_CHANGED');
+    assert.equal((await runtime.model({ ...codex, effort: 'deep' })).changed, true);
+    assert.equal((await runtime.model({ ...codex, effort: 'deep' })).changed, false);
+    assert.equal((await runtime.model()).reasoning.selected, 'deep');
     await fs.writeFile(path.join(root, 'release-prompt'), '');
     await first;
     await runtime.prompt('continue in the same session', codex.model);
-    assert.deepEqual((await calls())[1], { ...codex, prompts: ['hold this request', 'continue in the same session'] });
+    assert.deepEqual((await calls())[1], { ...codex, reasoningEffort: 'deep', prompts: ['hold this request', 'continue in the same session'] });
 
     await fs.writeFile(path.join(root, 'release-job'), '');
     const report = await waitFor(() => runtime.sessions.getOrCreateSession('main').messages.find(
@@ -151,6 +160,7 @@ test('App model API switches the same real ACP session through requests, jobs an
     runtime = await start();
     assert.equal((await runtime.model()).model, codex.model);
     await runtime.prompt('resume the chosen model', codex.model);
+    assert.equal((await calls()).at(-1).reasoningEffort, 'deep');
     assert.equal(runtime.sessions.getDshSessionId('main'), sessionId);
 
     await server.stop();
@@ -160,4 +170,17 @@ test('App model API switches the same real ACP session through requests, jobs an
     await runtime.prompt('apply the saved selection on resume', flash.model);
     assert.equal(runtime.sessions.getDshSessionId('main'), sessionId);
     assert.equal((await calls()).at(-1).prompts.includes('hold this request'), true);
+    assert.equal((await calls()).at(-1).reasoningEffort, 'auto');
+    await runtime.model({ ...flash, effort: 'fast' });
+    assert.equal((await runtime.model(codex)).reasoning.selected, 'deep');
+    await runtime.prompt('remember effort', codex.model);
+    assert.equal((await calls()).at(-1).reasoningEffort, 'deep');
+    await runtime.model({ ...codex, effort: null });
+    await runtime.prompt('provider default', codex.model);
+    assert.equal((await calls()).at(-1).reasoningEffort, undefined);
+    assert.equal((await runtime.model(flash)).reasoning.selected, 'fast');
+    await runtime.model({ ...flash, effort: null });
+    await runtime.prompt('adapter default', flash.model);
+    assert.equal((await calls()).at(-1).reasoningEffort, 'auto');
+    assert.equal(runtime.sessions.getDshSessionId('main'), sessionId);
 });

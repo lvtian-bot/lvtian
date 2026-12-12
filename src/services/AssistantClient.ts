@@ -12,7 +12,7 @@ import {
     validateAssistantServerUrl,
     type ParsedConnectionUrl,
 } from '../utils/assistantEndpointPolicy';
-import { decodeModelSnapshot } from '../utils/modelCatalog';
+import { decodeModelSnapshot, decodeReasoning } from '../utils/modelCatalog';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
     ClientMessage,
@@ -452,32 +452,33 @@ export class AssistantClient {
         serverUrl: string,
         token: string,
         provider: string,
-        model: string
-    ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
+        model: string,
+        effort?: string | null,
+    ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string; reasoning?: ModelSelectionSnapshot['reasoning'] }> {
         return AssistantClient.applyRemoteSetting({
             serverUrl,
             token,
-            path: '/api/model',
-            payload: { provider, model },
+            path: effort === undefined ? '/api/model' : '/api/model/reasoning',
+            payload: { provider, model, effort },
             diagnosticRequest: 'remote_model_update',
             rejectedOutcome: 'model_rejected',
             unconfirmedOutcome: 'model_unconfirmed',
             networkOutcome: 'model_network_error',
-            expectedModel: { provider, model },
+            expectedModel: { provider, model, effort },
         });
     }
 
     private static async applyRemoteSetting(options: {
         serverUrl: string;
         token: string;
-        path: '/api/permission' | '/api/model';
+        path: '/api/permission' | '/api/model' | '/api/model/reasoning';
         payload: object;
         diagnosticRequest: 'remote_permission_update' | 'remote_model_update';
         rejectedOutcome: 'permission_rejected' | 'model_rejected';
         unconfirmedOutcome: 'permission_unconfirmed' | 'model_unconfirmed';
         networkOutcome: 'permission_network_error' | 'model_network_error';
-        expectedModel?: { provider: string; model: string };
-    }): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
+        expectedModel?: { provider: string; model: string; effort?: string | null };
+    }): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string; reasoning?: ModelSelectionSnapshot['reasoning'] }> {
         const {
             serverUrl, token, path, payload, diagnosticRequest,
             rejectedOutcome, unconfirmedOutcome, networkOutcome, expectedModel,
@@ -494,7 +495,7 @@ export class AssistantClient {
                 diagnostic: startHttpReadDiagnostic(diagnosticRequest),
                 async read({ ok, status }, readJson) {
                     type RemoteSettingPayload = {
-                        success?: boolean; changed?: boolean; provider?: string; model?: string; code?: string; error?: string;
+                        success?: boolean; changed?: boolean; provider?: string; model?: string; code?: string; error?: string; reasoning?: unknown;
                     };
                     let data: RemoteSettingPayload | null = null;
                     try {
@@ -503,10 +504,13 @@ export class AssistantClient {
                         if (!(error instanceof AssistantHttpError) || error.code !== 'invalid_response') throw error;
                     }
                     if (ok) {
-                        if (expectedModel && (data?.success !== true || data.provider !== expectedModel.provider || data.model !== expectedModel.model)) {
+                        const reasoning = decodeReasoning(data?.reasoning);
+                        if (expectedModel && (data?.success !== true || data.provider !== expectedModel.provider
+                            || data.model !== expectedModel.model
+                            || (expectedModel.effort !== undefined && reasoning?.selected !== expectedModel.effort))) {
                             throw new RemoteApplyRejectedError({ success: false }, status);
                         }
-                        return { success: true, changed: data?.changed };
+                        return { success: true, changed: data?.changed, ...(reasoning !== undefined ? { reasoning } : {}) };
                     }
                     throw new RemoteApplyRejectedError({
                         success: false,

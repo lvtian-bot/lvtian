@@ -20,9 +20,10 @@ import {
     type WorkRecordGenerationResult, type WorkRecordTitleInput,
 } from './workRecordTitle.js';
 import {
-    getDshPermissionMode, readDshModelSelection, readDshProfilePatches, resolveDshProfilePatchPath,
-    setDshModelSelection, type DshModelSelection,
+    getDshPermissionMode, readDshModelSelection, resolveDshProfilePatchPath,
+    DEFAULT_MODEL_OPTION, setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
+import { readReasoningEffort, reasoningSetting, saveReasoningEffort, type ReasoningOption } from './reasoningSettings.js';
 import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
@@ -214,10 +215,11 @@ interface MainSessionModel {
     connection: EngineConnection;
     sessionId: string;
     value?: string;
+    effort?: string;
 }
 
-function currentModelValue(state: AcpModelConfigState | undefined): string | undefined {
-    const option = state?.configOptions?.find(option => option.id === 'model');
+function configValue(state: AcpModelConfigState | undefined, id: string): string | undefined {
+    const option = state?.configOptions?.find(option => option.id === id);
     return option?.type === 'select' ? option.currentValue : undefined;
 }
 
@@ -511,15 +513,15 @@ export class AcpEngineManager {
         return this.connection?.prepareContextSummary?.(route);
     }
 
-    public listMainModels(): Promise<ModelCatalog> {
-        return withTimeout(this.readMainModels(), 10_000, '主聊天模型目录');
+    public listMainModels(route?: DshModelSelection): Promise<ModelCatalog> {
+        return withTimeout(this.readMainModels(route), 10_000, '主聊天模型目录');
     }
 
-    private async readMainModels(): Promise<ModelCatalog> {
+    private async readMainModels(route?: DshModelSelection): Promise<ModelCatalog> {
         await this.ensureEngine();
         const connection = this.connection;
         if (!connection?.catalog) throw new Error('chat_models_unavailable');
-        const catalog = await connection.catalog.listModels();
+        const catalog = await connection.catalog.listModels(route);
         if (this.connection !== connection) throw new Error('chat_models_unavailable');
         return catalog;
     }
@@ -552,28 +554,31 @@ export class AcpEngineManager {
         return this.dshProfileDir;
     }
 
-    /** Save the common model setting after the live main session acknowledges it. */
-    public setMainModel(target: DshModelSelection): Promise<boolean> {
+    /** Serialize model and effort writes so a delayed effort request cannot switch the model back. */
+    public setMainModel(target: DshModelSelection, options?: ReasoningOption[] | null, requested?: string | null) {
         return this.withMainModel(async () => {
-            const patchPath = resolveDshProfilePatchPath(this.dshProfileDir);
-            readDshProfilePatches(patchPath); // Check the source before changing a live session.
-            const session = this.mainSessionModel;
-            if (!session || !this.isCurrentMainModelSession(session)) {
-                return setDshModelSelection(target, this.dshProfileDir);
-            }
-
+            const patch = resolveDshProfilePatchPath(this.dshProfileDir);
+            const current = readDshModelSelection(patch);
             const value = modelConfigValue(target);
-            const previous = session.value;
-            if (previous === value) return setDshModelSelection(target, this.dshProfileDir);
+            if (requested !== undefined && modelConfigValue(current ?? DEFAULT_MODEL_OPTION) !== value) return null;
+            const saved = readReasoningEffort(patch, target);
+            if (options === null && saved) throw new Error('reasoning_options_unavailable');
+            const reasoning = reasoningSetting(options, requested === undefined ? saved : requested ?? undefined);
+            const effort = reasoning?.selected ?? undefined;
+            const session = this.mainSessionModel;
+            const live = session && this.isCurrentMainModelSession(session) ? session : undefined;
+            const previous = live?.value;
+            const previousEffort = live?.effort;
             try {
-                await this.applyMainSessionModel(session, value);
-                return setDshModelSelection(target, this.dshProfileDir);
+                if (live) await this.applyMainSessionModel(live, value, effort);
+                let changed = requested === undefined || !current ? setDshModelSelection(target, this.dshProfileDir) : false;
+                if (requested !== undefined || (saved && !effort)) {
+                    changed = saveReasoningEffort(patch, target, effort ?? null) || changed;
+                }
+                return { changed, reasoning };
             } catch (error) {
-                if (error instanceof acp.RequestError && error.code === -32602) {
-                    // DSH rejects invalid model options before mutating the session.
-                    session.value = previous;
-                } else if (previous && this.isCurrentMainModelSession(session)) {
-                    try { await this.applyMainSessionModel(session, previous); }
+                if (live && previous && this.isCurrentMainModelSession(live)) {
+                    try { await this.applyMainSessionModel(live, previous, previousEffort); }
                     catch (rollbackError) { console.warn('[AcpEngine] 无法恢复上一次模型选择:', rollbackError); }
                 }
                 throw error;
@@ -593,23 +598,37 @@ export class AcpEngineManager {
             && this.sessionManager.getDshSessionId('main') === session.sessionId;
     }
 
-    private async applyMainSessionModel(session: MainSessionModel, value: string): Promise<void> {
-        session.value = undefined;
-        const response = await withTimeout(session.connection.context.request(
-            'session/set_config_option', { sessionId: session.sessionId, configId: 'model', value },
-            { cancellationSignal: AbortSignal.timeout(MODEL_CONFIG_TIMEOUT_MS) },
-        ), MODEL_CONFIG_TIMEOUT_MS, '设置会话模型');
-        if (currentModelValue(response) !== value || !this.isCurrentMainModelSession(session)) {
-            throw new Error('DSH 未确认当前主会话的模型');
+    private async applyMainSessionModel(session: MainSessionModel, value: string, effort?: string): Promise<void> {
+        const apply = async (configId: 'model' | 'reasoning_effort', choice: string) => {
+            // After a timeout the session state is uncertain. Force a full reselect on retry or rollback.
+            session.value = undefined;
+            const response = await withTimeout(session.connection.context.request(
+                'session/set_config_option', { sessionId: session.sessionId, configId, value: choice },
+                { cancellationSignal: AbortSignal.timeout(MODEL_CONFIG_TIMEOUT_MS) },
+            ), MODEL_CONFIG_TIMEOUT_MS, '设置会话模型');
+            if (configValue(response, 'model') !== value || !this.isCurrentMainModelSession(session)
+                || (configId === 'reasoning_effort' && configValue(response, configId) !== choice)) {
+                throw new Error('DSH 未确认当前主会话的模型和推理强度');
+            }
+            session.value = value;
+        };
+        // Selecting the route clears the explicit effort, even for providers with a concrete default.
+        if (session.value !== value || (session.effort && !effort)) {
+            await apply('model', value);
+            session.effort = undefined;
         }
-        session.value = value;
+        if (effort && session.effort !== effort) {
+            await apply('reasoning_effort', effort);
+            session.effort = effort;
+        }
     }
 
     private rememberMainSessionModel(
         sessionId: string, connection: EngineConnection, engineSessionId: string, state: AcpModelConfigState,
     ): void {
         if (sessionId === 'main') {
-            this.mainSessionModel = { connection, sessionId: engineSessionId, value: currentModelValue(state) };
+            this.mainSessionModel = { connection, sessionId: engineSessionId, value: configValue(state, 'model'),
+                effort: configValue(state, 'reasoning_effort') || undefined };
         }
     }
 
@@ -1113,7 +1132,8 @@ export class AcpEngineManager {
                         throw new Error('当前主会话不可用，无法确认模型');
                     }
                     const value = modelConfigValue(selection);
-                    if (session.value !== value) await this.applyMainSessionModel(session, value);
+                    const effort = readReasoningEffort(resolveDshProfilePatchPath(this.dshProfileDir), selection);
+                    await this.applyMainSessionModel(session, value, effort);
                 });
                 if (this.timedOutSessions.has(sessionId)) return;
             }

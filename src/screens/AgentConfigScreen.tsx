@@ -177,6 +177,10 @@ export const AgentConfigScreen = () => {
             ?? selection,
     );
 
+    const reasoningLabel = (selection: ModelSelectionSnapshot) =>
+        selection.reasoning?.options.find(option => option.id === selection.reasoning?.selected)?.name
+            ?? t('assistant.reasoningDefault');
+
     const modelSetting = useAgentRemoteSetting<ModelSelectionSnapshot>({
         cache: modelDisplayCache,
         writeLocal: ({ provider, model }) => useAssistantStore.getState().setAgentModelSelection({ provider, model }),
@@ -189,13 +193,20 @@ export const AgentConfigScreen = () => {
             const retained = cached?.options?.filter(option => failed.has(option.provider)) ?? [];
             return { ...data, options: [...(data.options ?? []), ...retained] };
         },
-        applyRemote: (url, token, selection) =>
-            AssistantClient.updateModelSelection(url, token, selection.provider, selection.model),
-        isSameValue: (a, b) => a.provider === b.provider && a.model === b.model,
+        applyRemote: async (url, token, selection) => {
+            const { provider, model, reasoning } = selection;
+            const result = reasoning
+                ? await AssistantClient.updateModelSelection(url, token, provider, model, reasoning.selected)
+                : await AssistantClient.updateModelSelection(url, token, provider, model);
+            return { ...result, confirmedValue: { ...selection, reasoning: result.reasoning } };
+        },
+        isSameValue: (actual, target) => actual.provider === target.provider && actual.model === target.model
+            && (!target.reasoning || actual.reasoning?.selected === target.reasoning.selected),
         allowWhileTaskRunning: true,
         showSuccess: showToast,
         texts: {
-            valueLabel: selectionLabel,
+            valueLabel: (actual, target) => target.reasoning && actual.reasoning && actual.model === target.model
+                && actual.provider === target.provider ? reasoningLabel(actual) : selectionLabel(actual),
             noticeTitle: t('common.notice'),
             successTitle: t('settings.success', { defaultValue: '成功' }),
             unconfiguredNotice: t('assistant.remoteUnconfigured', {
@@ -204,7 +215,7 @@ export const AgentConfigScreen = () => {
             taskRunning: t('assistant.remoteTaskRunning', {
                 defaultValue: '当前有正在执行的任务，请先停止任务后再切换设置',
             }),
-            applySuccess: t('assistant.modelApplySuccess'),
+            applySuccess: target => target.reasoning ? t('assistant.reasoningApplySuccess') : t('assistant.modelApplySuccess'),
             applyFailed: t('assistant.remoteApplyFailed', { defaultValue: '切换失败，请检查服务连接' }),
             applyUnconfirmed: t('assistant.remoteUnconfirmed', {
                 defaultValue: '切换请求超时，结果未确认；请稍后重新查看实际生效值',
@@ -217,7 +228,7 @@ export const AgentConfigScreen = () => {
         },
     });
 
-    const [activePicker, setActivePicker] = useState<'permission' | 'model' | null>(null);
+    const [activePicker, setActivePicker] = useState<'permission' | 'model' | 'reasoning' | null>(null);
 
     const openPicker = (picker: 'permission' | 'model') => {
         if (!serverUrl || !serverToken) {
@@ -239,6 +250,9 @@ export const AgentConfigScreen = () => {
             ? t('assistant.remoteValuePending', { defaultValue: '读取中…' })
             : '—';
 
+    const current = modelSetting.value;
+    const reasoning = current?.reasoning;
+    const effortFailed = reasoning === null || modelSetting.readState === 'error';
     const content = (
         <ScrollView style={styles.container} contentContainerStyle={styles.content}>
             <View style={styles.section}>
@@ -257,8 +271,20 @@ export const AgentConfigScreen = () => {
                         value={modelValueText}
                         busy={modelSetting.switching}
                         onPress={() => openPicker('model')}
-                        last
+                        last={reasoning === undefined}
                     />
+                    {current && reasoning !== undefined && (
+                        <SettingsRow
+                            icon="brain"
+                            title={t('assistant.reasoningTitle')}
+                            value={effortFailed ? t('assistant.modelReadFailed') : reasoningLabel(current)}
+                            onPress={modelSetting.switching ? undefined : () => {
+                                if (effortFailed) modelSetting.refresh();
+                                else setActivePicker('reasoning');
+                            }}
+                            last
+                        />
+                    )}
                 </SettingsGroup>
             </View>
 
@@ -318,7 +344,10 @@ export const AgentConfigScreen = () => {
                                     selected={modelSetting.value?.provider === provider && modelSetting.value.model === option.model}
                                     onPress={() => {
                                         setActivePicker(null);
-                                        modelSetting.switchTo({ ...modelSetting.value, provider, model: option.model });
+                                        modelSetting.switchTo({
+                                            provider, model: option.model, options: current?.options,
+                                            failedProviders: current?.failedProviders,
+                                        });
                                     }}
                                 />
                             ))}
@@ -340,6 +369,30 @@ export const AgentConfigScreen = () => {
                     )}
                 </View>
             </SettingsSheet>
+            {current && reasoning && (
+                <SettingsSheet
+                    visible={activePicker === 'reasoning'}
+                    title={t('assistant.reasoningTitle')}
+                    closeLabel={t('common.close')}
+                    maxHeight="80%"
+                    onClose={() => setActivePicker(null)}
+                >
+                    <View style={styles.choices}>
+                        {[{ id: null, name: t('assistant.reasoningDefault') }, ...reasoning.options].map(option => (
+                            <SettingsChoice
+                                key={JSON.stringify(option.id)}
+                                indicator="check"
+                                title={option.name}
+                                selected={reasoning.selected === option.id}
+                                onPress={() => {
+                                    setActivePicker(null);
+                                    modelSetting.switchTo({ ...current, reasoning: { ...reasoning, selected: option.id } });
+                                }}
+                            />
+                        ))}
+                    </View>
+                </SettingsSheet>
+            )}
         </ScrollView>
     );
 

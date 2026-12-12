@@ -1,4 +1,4 @@
-import type { AgentModelOption, ModelSelectionSnapshot } from '../types/assistantProtocol';
+import type { AgentModelOption, ModelReasoning, ModelSelectionSnapshot } from '../types/assistantProtocol';
 
 function decodeModel(value: unknown): AgentModelOption | undefined {
     if (!value || typeof value !== 'object' || !('provider' in value) || !('model' in value)
@@ -9,6 +9,22 @@ function decodeModel(value: unknown): AgentModelOption | undefined {
         ...('providerName' in value && typeof value.providerName === 'string' && value.providerName
             ? { providerName: value.providerName } : {}),
     };
+}
+
+export function decodeReasoning(value: unknown): ModelReasoning | null | undefined {
+    if (value === undefined) return undefined;
+    if (!value || typeof value !== 'object' || !('options' in value) || !Array.isArray(value.options)
+        || !value.options.length || !('selected' in value)) return null;
+    const options: ModelReasoning['options'] = [];
+    for (const raw of value.options as unknown[]) {
+        if (!raw || typeof raw !== 'object' || !('id' in raw) || typeof raw.id !== 'string' || !raw.id
+            || !('name' in raw) || typeof raw.name !== 'string' || !raw.name
+            || options.some(option => option.id === raw.id)) return null;
+        options.push({ id: raw.id, name: raw.name });
+    }
+    const { selected } = value;
+    if (selected !== null && (typeof selected !== 'string' || !options.some(option => option.id === selected))) return null;
+    return { options, selected };
 }
 
 export function decodeModelSnapshot(value: unknown): ModelSelectionSnapshot | undefined {
@@ -24,7 +40,8 @@ export function decodeModelSnapshot(value: unknown): ModelSelectionSnapshot | un
     }
     const failedProviders = 'failedProviders' in value ? value.failedProviders : [];
     if (!Array.isArray(failedProviders) || !failedProviders.every(id => typeof id === 'string')) return;
-    return { ...selection, options, failedProviders };
+    return { ...selection, options, failedProviders,
+        ...('reasoning' in value ? { reasoning: decodeReasoning(value.reasoning) } : {}) };
 }
 
 export function groupModels(options: AgentModelOption[]): Map<string, AgentModelOption[]> {
