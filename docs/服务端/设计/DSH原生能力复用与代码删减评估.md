@@ -2,7 +2,7 @@
 
 ## 结论
 
-绿天现役 DSH `0.2.3-alpha.4` 的主聊天技能目录已完成隔离验证，保留现有进程间查询。后台作业、插话与审批仅完成源码和版本核对，仍需分别验证。删减传输和协议转换的前提是保持 App 与微信共用主聊天的行为，升级与迁移分开评估。
+绿天现役 DSH `0.2.3-alpha.4` 的三项隔离验证均已完成。保留主聊天技能目录查询、后台回复通道、插话取件和审批转换。主聊天继续使用 ACP，App 和微信共用同一会话。更换主聊天协议或升级引擎需单独评估。
 
 ## 优先验证的三项
 
@@ -23,15 +23,25 @@
 
 ### 2. 后台作业回复归属
 
-用 Session Remote 的 `follow` 对照当前 ACP 更新与私有归属管道。若同一宿主的有序事件能覆盖实时输出、已提交事件和冷读补账，可删 [`autonomousJobReplyBridge.ts`](../../../server/src/autonomousJobReplyBridge.ts) 的双管道归属拼合与缓冲，以及 [`autonomousJobReplyPlugin.ts`](../../../server/src/autonomousJobReplyPlugin.ts) 中相应的私有传输。保留普通、纯后台和混合轮次的产品归属判断，以及 [`backgroundJobRecovery.ts`](../../../server/src/backgroundJobRecovery.ts) 的交付核对：原生作业结算不等于已写入 App 或已发送微信。
+**2026-12-12 隔离验证结果**
 
-验收：正常回复、纯后台回复、混合轮次、断线重连和服务重启的结果一致；不丢、不重发、不重跑作业；升级前排空与写盘保证不回退。
+保留 [`autonomousJobReplyBridge.ts`](../../../server/src/autonomousJobReplyBridge.ts) 和 [`autonomousJobReplyPlugin.ts`](../../../server/src/autonomousJobReplyPlugin.ts)。主聊天 ACP 连接调用 `session/follow` 返回 `-32601`。在同一进程额外挂载官方 Session Controller 后，可以在进程内通过 `follow` 区分普通、纯后台和混合轮次，按序补读断线期间的事件，重启后也能在不激活会话的情况下读取历史。此时 ACP 连接仍不提供该接口。
+
+后台汇报生成期间收到新提问时，单靠 ACP 消息编号无法识别哪一段属于后台。关闭现有通道后，实测后台正文被拼进新提问的回复。另接 Session Remote 同时保留 ACP 输出，仍需跨通道匹配。若以后主聊天能通过同一连接获取来源、工具、正文与轮次终态，再评估删减。届时仍须保留 [`backgroundJobRecovery.ts`](../../../server/src/backgroundJobRecovery.ts) 对绿天写盘回执的核对，并验证升级等待、写盘失败和微信投递。详见[对照记录](../问题记录/后台作业主动回复未进入主聊天.md#复验记录2026-12-12)。
 
 ### 3. 插话与审批接入
 
-分别验证原生 Session Remote 的 `prompt` 排队和 `steer`、SDK 的审批事件与终态。`updateQueue` 只修改已有队列项，不用于提交新的插话。语义对齐后，可删减 [`chatSupplementPlugin.ts`](../../../server/src/chatSupplementPlugin.ts) 的私有取件桥，以及 [`acpEngineManager.ts`](../../../server/src/acpEngineManager.ts) 的部分 ACP 事件与审批选项转换，不承诺整文件删除。SDK 与 Session Remote 是不同接口，不能假设功能等价。
+**2026-12-12 隔离验证结果**
 
-验收：等待子代理或后台作业时仍能及时插话；App 与微信共用 `main`；多项审批不串单，取消后迟到决定不生效。保留 App 审批卡、OAuth 授权和产品层超时策略。
+绿天已通过 [`chatSupplementPlugin.ts`](../../../server/src/chatSupplementPlugin.ts) 调用原生 `agent.steer`。在主聊天等待 `wait_agent` 或 `job_output` 时，ACP 调用 `session/steer` 均返回方法不存在（`-32601`），再次调用 `session/prompt` 均因已有请求进行中被拒绝（`-32602`）。
+
+在同一 ACP 子进程加装官方 Session Controller，绕过绿天收件队列，先用 `prompt(mode: 'queue')` 提交下一轮消息，再用 `prompt(mode: 'steer')` 并发提交两次同 ID 的插话。两种等待均提前结束，插话只进入当前轮一次，排队消息进入下一轮，后台作业继续运行。但绿天只保存了开轮提问，两轮回复都追加到这个提问的同一条回复。保留服务端按原消息 ID 保存、分配和交付补充消息的流程。`updateQueue` 仅用于已有队列项。
+
+在独立 SDK 会话同时发起三项模拟审批，先拒绝第二项，撤销第三项并补发迟到的同意，再允许第一项。每项只产生一次决定，第三项保持取消，轮次正常完成。撤销由引擎侧信号触发，当前 SDK 的 `session/cancel` 和 `session/steer` 均返回未知方法。
+
+在主聊天 ACP 进程内同时启用官方 SDK 服务并开启审批请求。SDK 能看到三项审批的申请和决定事件，但没有收到可应答的请求，三张审批卡均经 ACP 发给 App 测试客户端。SDK 只接管其持有的会话及运行中的进程内子代理。保留 [`acpEngineManager.ts`](../../../server/src/acpEngineManager.ts) 的审批转换、超时和停止处理，以及 Google 授权选项。
+
+使用真实 DSH 和合成模型，现有插话、微信双向消息、审批及 Google 连接器定向测试共 24 项通过。首次运行因模拟引擎不支持 `session/set_config_option` 超时，隔离 `HOME` 和 `DSH_HOME` 后通过。未接入真实微信、Google 账号或手机。
 
 ## 已经复用或暂不替换
 
