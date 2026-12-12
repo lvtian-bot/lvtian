@@ -680,7 +680,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
     }
 });
 
-test('Server API: GET/POST /api/model 接口鉴权、白名单校验与懒启动保存', async () => {
+test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会话时保存', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-server-model-test-'));
     try {
         const workspaceDir = path.join(tmpDir, 'workspace');
@@ -694,7 +694,7 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验与懒启动
         const memoryManager = new MemoryManager(workspaceDir);
         const engine = new AcpEngineManager(workspaceDir, memoryManager, sessionManager, {
             dshProfileDir,
-            connectEngine: async () => { assert.fail('保存设置前无需启动还没有会话的引擎'); },
+            connectEngine: async () => { assert.fail('隔离目录测试不应创建会话'); },
         });
 
         const config = {
@@ -716,8 +716,13 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验与懒启动
         const flashOption = { provider: 'deepseek-official', model: 'deepseek-flash' };
         const gptOption = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
 
+        let catalog = { options: [flashOption, gptOption], failedProviders: [] };
+        let reads = 0;
+        engine.listMainModels = async () => { reads++; return catalog; };
+
         // 1. 未授权访问拒绝 (401)
         const unauthRes = await fetch(`${baseUrl}/api/model`);
+        assert.equal(reads, 0);
         assert.equal(unauthRes.status, 401);
 
         // 2. 补丁无模型条目时 GET 返回默认选项（GPT）与服务端下发清单
@@ -752,7 +757,7 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验与懒启动
         assert.equal(getFallbackData.provider, flashOption.provider);
         assert.equal(getFallbackData.model, flashOption.model);
 
-        // 3. POST 白名单外的组合返回 400
+        // 3. POST 目录外的组合返回 400
         const badPostRes = await fetch(`${baseUrl}/api/model`, {
             method: 'POST',
             headers: {
@@ -764,7 +769,7 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验与懒启动
         assert.equal(badPostRes.status, 400);
         assert.equal((await badPostRes.json()).code, 'PARAM_INVALID');
 
-        // 4. 保存设置时同步更新两个条目，保持 ACP 引擎懒启动。
+        // 4. 保存设置时同步更新两个条目，无须加载聊天会话。
         const postRes = await fetch(`${baseUrl}/api/model`, {
             method: 'POST',
             headers: {
@@ -809,6 +814,17 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验与懒启动
         assert.equal(updatedData.provider, gptOption.provider);
         assert.equal(updatedData.model, gptOption.model);
 
+        const extra = { provider: 'custom', model: 'new-model' };
+        const post = route => fetch(baseUrl + '/api/model', {
+            method: 'POST', headers: { Authorization: 'Bearer ' + config.token }, body: JSON.stringify(route),
+        });
+        catalog = { options: [{ ...extra, providerName: 'Custom', name: 'New Model' }], failedProviders: [gptOption.provider] };
+        assert.equal((await post(gptOption)).status, 503);
+        assert.equal((await post(extra)).status, 200);
+        assert.deepEqual(yaml.parse(fs.readFileSync(patchFile, 'utf8')).find(item => item.id === 'acp').config, extra);
+        catalog = { options: [gptOption], failedProviders: [] };
+        assert.equal((await post(extra)).status, 400);
+
         // 8. 配置文件损坏时 POST 请求应返回 500，绝不走 changed: false 假阳性误判
         fs.writeFileSync(patchFile, ':::corrupted:model:yaml:::', 'utf8');
         const postCorruptRes = await fetch(`${baseUrl}/api/model`, {
@@ -821,7 +837,7 @@ test('Server API: GET/POST /api/model 接口鉴权、白名单校验与懒启动
         });
         assert.equal(postCorruptRes.status, 500);
         const corruptData = await postCorruptRes.json();
-        assert.match(corruptData.error, /invalid_dsh_profile_patch/);
+        assert.equal(corruptData.code, 'MODEL_UPDATE_FAILED');
         const getCorruptRes = await fetch(`${baseUrl}/api/model`, {
             headers: { Authorization: `Bearer ${config.token}` },
         });

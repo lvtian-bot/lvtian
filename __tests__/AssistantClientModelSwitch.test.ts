@@ -25,6 +25,18 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         jest.useRealTimers();
     });
 
+    test('保留模型目录原生名称和失败的提供商，拒绝损坏的目录', async () => {
+        const route = { provider: 'custom', model: 'example' };
+        const snapshot = { ...route, options: [{ ...route, name: 'Example', providerName: 'Test' }], failedProviders: ['other'] };
+        fetchMock.mockResolvedValueOnce(mockResponse(snapshot))
+            .mockResolvedValueOnce(mockResponse({ ...route, options: [null] }))
+            .mockResolvedValueOnce(mockResponse(route));
+        const read = () => AssistantClient.fetchModelSelection('http://127.0.0.1:3000', 'token-a');
+        expect(await read()).toEqual(snapshot);
+        expect(await read()).toBeNull();
+        expect(await read()).toBeNull();
+    });
+
     test('服务端确认切换成功时返回 changed', async () => {
         fetchMock.mockResolvedValueOnce(
             mockResponse({ success: true, changed: true, provider: 'deepseek-official', model: 'deepseek-flash' })

@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { Text } from 'react-native';
+import { Alert, Text, TextInput } from 'react-native';
 import { fetch } from 'expo/fetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import i18n from '../src/i18n';
@@ -9,7 +9,7 @@ import {
     accountUsageService,
     formatPlanName,
 } from '../src/services/AccountUsageService';
-import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet } from '../src/components/settings';
+import { SettingsChoice, SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet } from '../src/components/settings';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { AccountUsageGroups } from '../src/components/settings/AccountUsageGroups';
 import type { AccountUsageSnapshot } from '../src/types/accountUsage';
@@ -316,6 +316,77 @@ describe('AI 智能体页离线快照', () => {
         expect(texts()).toContain('¥12.34');
         expect(texts()).not.toContain('待刷新');
         expect(accountUsageRequests()).toHaveLength(2);
+    });
+
+    it('模型列表居中显示，点选一次即切换，成功后只给轻提示', async () => {
+        const current = { provider: 'custom', model: 'one', name: 'One' };
+        const next = { provider: 'custom', model: 'two', name: 'Two' };
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        const update = jest.spyOn(AssistantClient, 'updateModelSelection').mockResolvedValue({ success: true });
+        jest.mocked(AssistantClient.fetchModelSelection).mockResolvedValue({
+            provider: current.provider, model: current.model, options: [current, next],
+        });
+        mockFetchResponse(makeSnapshot());
+        useAssistantStore.setState({ ...connection, serverToken: 'one-tap', connectionState: 'connected' });
+        await act(async () => {
+            renderer = ReactTestRenderer.create(
+                <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                    <AgentConfigScreen />
+                </SafeAreaInsetsContext.Provider>,
+            );
+        });
+        const row = () => renderer!.root.findAllByType(SettingsRow).find(node => node.props.title === '模型')!;
+        await act(async () => { row().props.onPress(); });
+        const sheet = renderer!.root.findAllByType(SettingsSheet).find(node => node.props.title === '模型')!;
+        expect(sheet.props.placement ?? 'center').toBe('center');
+        expect(sheet.findAllByType(TextInput)).toHaveLength(0);
+        const choices = sheet.findAllByType(SettingsChoice);
+        expect(choices[0].props).toMatchObject({ indicator: 'check', selected: true });
+        await act(async () => { choices[1].props.onPress(); });
+        expect(update).toHaveBeenCalledTimes(1);
+        expect(update).toHaveBeenCalledWith(connection.serverUrl, 'one-tap', 'custom', 'two');
+        expect(sheet.props.visible).toBe(false);
+        expect(row().props.value).toBe('Two');
+        expect(alert).not.toHaveBeenCalled();
+        expect(renderer!.root.findAllByType(Text).flatMap(node => node.props.children)).toContain('已切换模型');
+    });
+
+    it('按提供商显示原生模型名，重试保留失败组，成功返回空列表时清除缓存', async () => {
+        const route = { provider: 'openai-codex', model: 'new-id' };
+        const other = { provider: 'custom', providerName: 'Other', model: 'new-id', name: 'Other Model' };
+        const selected = { ...route, name: 'Native Name' };
+        mockFetchResponse(makeSnapshot());
+        const read = jest.mocked(AssistantClient.fetchModelSelection);
+        read.mockResolvedValueOnce({ ...route, options: [selected, other] })
+            .mockResolvedValueOnce({ ...route, options: [other], failedProviders: [route.provider] })
+            .mockResolvedValueOnce(null)
+            .mockResolvedValueOnce({ ...route, options: [] });
+        useAssistantStore.setState({ ...connection, serverToken: 'catalog-test', connectionState: 'connected' });
+        await act(async () => {
+            renderer = ReactTestRenderer.create(
+                <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                    <AgentConfigScreen />
+                </SafeAreaInsetsContext.Provider>,
+            );
+        });
+        const row = () => renderer!.root.findAllByType(SettingsRow).find(node => node.props.title === '模型')!;
+        const open = () => act(async () => { row().props.onPress(); });
+        const sheet = () => renderer!.root.findAllByType(SettingsSheet).find(node => node.props.title === '模型')!;
+        const choices = () => sheet().findAllByType(SettingsChoice).map(node => [node.props.title, node.props.selected]);
+        expect(row().props.value).toBe('Native Name');
+        await open();
+        expect(sheet().findAllByType(Text).flatMap(node => node.props.children)).toEqual(
+            expect.arrayContaining(['ChatGPT', 'Other']),
+        );
+        expect(choices()).toEqual([['Other Model', false], ['Native Name', true]]);
+        await open();
+        expect(choices()).toHaveLength(2);
+        const texts = () => sheet().findAllByType(Text).flatMap(node => node.props.children);
+        expect(texts()).toContain('读取失败，点按重试');
+        await open();
+        expect(choices()).toEqual([]);
+        expect(texts()).toContain('暂无可选模型，点按重试');
+        expect(read).toHaveBeenCalledTimes(4);
     });
 
     it('离线重开显示上次确认的执行权限与模型，重连后更新', async () => {

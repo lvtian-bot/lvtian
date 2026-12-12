@@ -12,17 +12,17 @@ interface Config {
 
 export const inject = ['sandboxPolicy', 'approval'];
 
-/** Read the Codex adapter configuration from ACP without copying the profile. */
-export function readCodexProviders(mainProfilePatch: string, homePatch: string): Record<string, unknown> {
-    let codex: unknown;
+/** Read the pi-ai adapter configuration from ACP without copying the profile. */
+export function readModelProviders(mainProfilePatch: string, homePatch: string): Record<string, unknown> {
+    let providers: Record<string, unknown> = {};
     for (const file of new Set([mainProfilePatch, homePatch])) {
         const patch = readDshProfilePatches(file).reverse().find(entry =>
             entry && typeof entry === 'object' && (entry as { id?: string }).id === 'llm-pi-ai',
         ) as { disabled?: boolean; config?: { providers?: Record<string, unknown> } } | undefined;
-        if (patch?.disabled === true) codex = undefined;
-        else if (patch?.config) codex = patch.config.providers?.['openai-codex'];
+        if (patch?.disabled === true) providers = {};
+        else if (patch?.config?.providers) providers = patch.config.providers;
     }
-    return codex === undefined ? {} : { 'openai-codex': codex };
+    return providers;
 }
 
 export function apply(ctx: Context, { mainProfilePatch }: Config): void {

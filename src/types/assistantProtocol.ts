@@ -35,10 +35,19 @@ export interface AgentSkill {
     description: string;
 }
 
-/** 服务端下发的助理模型可选项：provider 为 DSH 已注册路由，model 为该路由下的模型 ID */
+/** 服务端下发的模型可选项：provider 为 DSH 已注册路由，model 为该路由下的模型 ID */
 export interface AgentModelOption {
     provider: string;
     model: string;
+    name?: string;
+    providerName?: string;
+}
+
+export interface ModelSelectionSnapshot {
+    provider: string;
+    model: string;
+    options?: AgentModelOption[];
+    failedProviders?: string[];
 }
 
 export interface ChatAttachment {

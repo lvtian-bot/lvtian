@@ -48,6 +48,7 @@ export interface RemoteSettingDefinition<T> {
     allowWhileTaskRunning?: boolean;
     /** 可选：切换前二次确认（返回 null 则直接切换） */
     confirmBeforeApply?: (value: T) => ConfirmSpec | null;
+    showSuccess?: (message: string) => void;
     texts: RemoteSettingTexts<T>;
 }
 
@@ -56,6 +57,7 @@ export interface AgentRemoteSetting<T> {
     value: T | null;
     /** 切换请求进行中（行右侧加载指示） */
     switching: boolean;
+    readState: 'idle' | 'loading' | 'ready' | 'error';
     /** 手动重查入口（如首次核对失败后的重试） */
     refresh: () => void;
     /**
@@ -66,7 +68,7 @@ export interface AgentRemoteSetting<T> {
 }
 
 /**
- * 服务端远程设置项的统一状态机（权限模式、助理模型等共用）：
+ * 服务端远程设置项的统一状态机（权限模式、模型等共用）：
  * - 先显示同一服务身份上次确认的值，连接就绪后静默核对；
  * - 本地切换仅丢弃切换前发起的过期核对结果，之后发起的核对始终如实跟随服务端；
  * - 切换请求超时不判失败：服务端可能已写入，立即重查核对实际生效值并对齐本地。
@@ -79,6 +81,7 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
     const [display, setDisplay] = useState<{ identity: string; value: T }>();
     const value = display?.identity === identity ? display.value : cache.peek(identity) ?? null;
     const [switching, setSwitching] = useState(false);
+    const [readState, setReadState] = useState<AgentRemoteSetting<T>['readState']>('idle');
     const readRevision = useRef(0);
     const switchingRef = useRef(false);
     const definitionRef = useRef(definition);
@@ -100,21 +103,23 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
         const current = useAssistantStore.getState();
         if (current.serverUrl !== url || current.serverToken !== token) return;
         const def = definitionRef.current;
-        const identity = displayCacheIdentity(url, token);
-        confirmed.current = { identity, value: remote };
-        def.cache.write(identity, remote);
+        const confirmedIdentity = displayCacheIdentity(url, token);
+        confirmed.current = { identity: confirmedIdentity, value: remote };
+        setReadState('ready');
+        def.cache.write(confirmedIdentity, remote);
         def.writeLocal(remote);
-        setDisplay({ identity, value: remote });
+        setDisplay({ identity: confirmedIdentity, value: remote });
     }, []);
 
     const refresh = useCallback(() => {
         const { serverUrl: url, serverToken: token } = useAssistantStore.getState();
         if (!url || !token) return;
         const revision = ++readRevision.current;
+        setReadState('loading');
         definitionRef.current.fetchRemote(url, token).then(remote => {
-            if (remote !== null && revision === readRevision.current) {
-                acceptConfirmed(url, token, remote);
-            }
+            if (revision !== readRevision.current) return;
+            if (remote !== null) acceptConfirmed(url, token, remote);
+            else setReadState('error');
         });
     }, [acceptConfirmed]);
 
@@ -122,12 +127,17 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
     useEffect(() => {
         confirmed.current = undefined;
         if (isConnected) refresh();
+        else setReadState('idle');
         return () => { readRevision.current += 1; };
     }, [isConnected, serverUrl, serverToken, refresh]);
 
     const applyNow = useCallback(
         async (url: string, token: string, target: T) => {
             const def = definitionRef.current;
+            const notifySuccess = () => {
+                if (def.showSuccess) def.showSuccess(def.texts.applySuccess);
+                else Alert.alert(def.texts.successTitle, def.texts.applySuccess);
+            };
             const isCurrent = () => {
                 const current = useAssistantStore.getState();
                 return current.serverUrl === url && current.serverToken === token;
@@ -141,7 +151,7 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                 if (res.success) {
                     readRevision.current += 1;
                     acceptConfirmed(url, token, target);
-                    Alert.alert(def.texts.successTitle, def.texts.applySuccess);
+                    notifySuccess();
                     return;
                 }
                 if (res.code === 'REQUEST_UNCONFIRMED') {
@@ -152,7 +162,7 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                         readRevision.current += 1;
                         acceptConfirmed(url, token, remote);
                         if (def.isSameValue(remote, target)) {
-                            Alert.alert(def.texts.successTitle, def.texts.applySuccess);
+                            notifySuccess();
                         } else {
                             Alert.alert(def.texts.noticeTitle, def.texts.applySettledDifferent(def.texts.valueLabel(remote)));
                         }
@@ -178,7 +188,7 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
     const switchTo = useCallback(
         (target: T) => {
             const def = definitionRef.current;
-            const { serverUrl: url, serverToken: token, taskState: task, connectionState } = useAssistantStore.getState();
+            const { serverUrl: url, serverToken: token, taskState: task, connectionState: state } = useAssistantStore.getState();
             if (!url || !token) {
                 Alert.alert(def.texts.noticeTitle, def.texts.unconfiguredNotice);
                 return;
@@ -191,7 +201,7 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                 return;
             }
             const latest = confirmed.current;
-            if (connectionState === 'connected' && latest?.identity === displayCacheIdentity(url, token)
+            if (state === 'connected' && latest?.identity === displayCacheIdentity(url, token)
                 && def.isSameValue(latest.value, target)) return;
 
             const confirm = def.confirmBeforeApply?.(target) ?? null;
@@ -207,5 +217,5 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
         [applyNow]
     );
 
-    return { value, switching, refresh, switchTo };
+    return { value, switching, readState, refresh, switchTo };
 }

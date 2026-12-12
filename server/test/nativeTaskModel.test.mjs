@@ -10,12 +10,27 @@ import yaml from 'yaml';
 import { AcpEngineManager } from '../dist/acpEngineManager.js';
 import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
+import { readModelProviders } from '../dist/nativeTaskModel.js';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
 
 const flash = { provider: 'deepseek-official', model: 'deepseek-flash' };
 const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
+
+test('任务宿主沿用主聊天配置的全部 pi-ai 路由，尊重上层替换和禁用', async t => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'lvtian-task-providers-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const profile = path.join(dir, 'profile.yml');
+  const home = path.join(dir, 'home.yml');
+  const providers = { 'openai-codex': {}, custom: { models: [{ id: 'other' }] } };
+  await writeFile(profile, yaml.stringify([{ id: 'llm-pi-ai', config: { providers } }]));
+  assert.deepEqual(readModelProviders(profile, home), providers);
+  await writeFile(home, yaml.stringify([{ id: 'llm-pi-ai', config: { providers: { third: {} } } }]));
+  assert.deepEqual(readModelProviders(profile, home), { third: {} });
+  await writeFile(home, yaml.stringify([{ id: 'llm-pi-ai', disabled: true }]));
+  assert.deepEqual(readModelProviders(profile, home), {});
+});
 
 function sendEvents(response, events) {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -113,6 +128,7 @@ test('scheduled turns use current main model and permissions across switch and r
         // Task reports are outside the test, so their generation cannot call a live model.
         connectEngine: async () => { throw new Error('test_main_model_transport_disabled'); },
       });
+      engine.listMainModels = async () => ({ options: [flash, codex], failedProviders: [] });
       const runtime = new NativeTaskRuntime({ root: nativeRoot, workspace,
         mainModelSource: { profilePatch: mainProfilePatch, dshHome },
         modelEnvironment: { HOME: root, DSH_TELEMETRY_DISABLED: '1' },

@@ -128,12 +128,10 @@ interface AssistantState {
     outboxStatus: 'loading' | 'ready';
     markChatAuthoritative: () => void;
     permissionMode: 'workspace-write' | 'danger-full-access';
-    /** 服务端当前助理模型选择（provider 路由 + 模型 ID），未拉取到时为 null */
+    /** 服务端当前模型选择（provider 路由 + 模型 ID），未拉取到时为 null */
     agentModelSelection: { provider: string; model: string } | null;
     /** 本地最后一次更新 agentModelSelection 的逻辑时间戳（用于区分本地切换与快照新旧） */
     agentModelSelectionUpdatedAt: number;
-    /** 服务端下发的模型可选项清单（持久化作进页秒显，连接后核对更新） */
-    agentModelOptions: Array<{ provider: string; model: string }>;
     /** 服务端是否正在优雅升级中 */
     isServerUpgrading: boolean;
     /** 待发送消息队列（离线/升级期间乐观入队，重连对账后自动静默补发） */
@@ -146,7 +144,6 @@ interface AssistantState {
     // Actions
     setPermissionMode: (mode: 'workspace-write' | 'danger-full-access') => void;
     setAgentModelSelection: (selection: { provider: string; model: string } | null) => void;
-    setAgentModelOptions: (options: Array<{ provider: string; model: string }>) => void;
     setSkills: (skills: AgentSkill[]) => void;
     setServerConfig: (url: string, token: string) => Promise<void>;
     loadSavedCredentials: () => Promise<{ url: string; token: string }>;
@@ -199,7 +196,6 @@ export const useAssistantStore = create<AssistantState>()(
                 permissionMode: 'workspace-write',
                 agentModelSelection: null,
                 agentModelSelectionUpdatedAt: 0,
-                agentModelOptions: [],
                 isServerUpgrading: false,
                 pendingSendQueue: [],
                 pendingCancelQueue: [],
@@ -211,7 +207,6 @@ export const useAssistantStore = create<AssistantState>()(
                         agentModelSelection,
                         agentModelSelectionUpdatedAt: agentModelSelection ? nextAccountUsageStamp() : 0,
                     }),
-                setAgentModelOptions: (agentModelOptions) => set({ agentModelOptions }),
                 setSkills: (skills) => set({ skills }),
 
                 setServerConfig: (url, token) => serialize(async () => {
@@ -249,7 +244,6 @@ export const useAssistantStore = create<AssistantState>()(
                                 skills: [],
                                 agentModelSelection: null,
                                 agentModelSelectionUpdatedAt: 0,
-                                agentModelOptions: [],
                             });
                         } else {
                             set({ serverUrl: cleanUrl, serverToken: cleanToken });
@@ -288,7 +282,7 @@ export const useAssistantStore = create<AssistantState>()(
                                 messages: [], currentSeq: 0, chatSyncCursor: undefined, chatHistoryBefore: undefined, clearedSeq: 0,
                                 pendingSendQueue: [], pendingCancelQueue: [], pendingApprovals: [],
                                 taskState: 'idle' as const, isServerUpgrading: false,
-                                skills: [], agentModelSelection: null, agentModelSelectionUpdatedAt: 0, agentModelOptions: [],
+                                skills: [], agentModelSelection: null, agentModelSelectionUpdatedAt: 0,
                             } : {}),
                         });
                         startChatStorage(credentials.url, credentials.token);

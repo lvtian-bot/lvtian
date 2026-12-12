@@ -12,8 +12,11 @@ export function apply(ctx) {
         }
 
         async listModels(provider) {
+            if (provider === 'openai-codex' && existsSync('fail-codex')) throw new Error('catalog offline');
             if (provider === 'openai-codex' && !existsSync('allow-codex')) return [];
-            return [await this.resolveModel(provider, models[provider])];
+            const model = await this.resolveModel(provider, models[provider]);
+            const name = provider === 'deepseek-official' ? 'Flash Test' : 'Codex Test';
+            return [{ ...model, name }];
         }
 
         async *stream({ provider, model, messages, signal }) {

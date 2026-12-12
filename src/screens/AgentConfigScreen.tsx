@@ -10,7 +10,9 @@ import { auxFontSizes } from '../utils/fontSize';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { AssistantClient } from '../services/AssistantClient';
 import { modelDisplayCache, permissionDisplayCache } from '../services/agentSettingsDisplayCache';
-import { type AgentModelOption } from '../types/assistantProtocol';
+import { displayCacheIdentity } from '../services/serverDisplayCache';
+import { groupModels } from '../utils/modelCatalog';
+import type { AgentModelOption, ModelSelectionSnapshot } from '../types/assistantProtocol';
 import { RootStackParamList } from '../types/navigation';
 import { useAgentRemoteSetting } from '../hooks/useAgentRemoteSetting';
 import {
@@ -19,25 +21,26 @@ import {
     SettingsGroupLabel,
     SettingsRow,
     SettingsSheet,
+    SettingsToast,
+    useSettingsToast,
 } from '../components/settings';
 import { AccountUsageGroups } from '../components/settings/AccountUsageGroups';
 import { accountUsageIdentity, useAccountUsageStore } from '../store/useAccountUsageStore';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 type PermissionMode = 'workspace-write' | 'danger-full-access';
-type ModelSelection = { provider: string; model: string };
 
 const PERMISSION_MODES: PermissionMode[] = ['workspace-write', 'danger-full-access'];
 
 export const AgentConfigScreen = () => {
     const { t } = useTranslation();
+    const { toast, showToast } = useSettingsToast();
     const navigation = useNavigation<NavigationProp>();
     const {
         serverUrl,
         serverToken,
         connectionState,
         setPermissionMode,
-        agentModelOptions,
     } = useAssistantStore();
 
     const isConnected = connectionState === 'connected' && Boolean(serverUrl && serverToken);
@@ -113,7 +116,9 @@ export const AgentConfigScreen = () => {
             ? t('assistant.permissionDanger', { defaultValue: '完全权限模式' })
             : t('assistant.permissionWorkspace', { defaultValue: '安全工作区模式' });
 
-    const modelLabel = (selection: ModelSelection): string => {
+    const modelLabel = (selection: AgentModelOption): string => {
+        if (selection.name) return selection.name;
+        // 旧服务和旧缓存只有模型 ID。
         if (selection.provider === 'deepseek-official' && selection.model === 'deepseek-flash') {
             return t('assistant.modelDeepseekFlashName', { defaultValue: 'DeepSeek V4.1-Flash' });
         }
@@ -167,31 +172,30 @@ export const AgentConfigScreen = () => {
         },
     });
 
-    const modelSetting = useAgentRemoteSetting<ModelSelection>({
+    const selectionLabel = (selection: ModelSelectionSnapshot) => modelLabel(
+        selection.options?.find(option => option.provider === selection.provider && option.model === selection.model)
+            ?? selection,
+    );
+
+    const modelSetting = useAgentRemoteSetting<ModelSelectionSnapshot>({
         cache: modelDisplayCache,
-        writeLocal: (selection) => useAssistantStore.getState().setAgentModelSelection(selection),
+        writeLocal: ({ provider, model }) => useAssistantStore.getState().setAgentModelSelection({ provider, model }),
         fetchRemote: async (url, token) => {
             const data = await AssistantClient.fetchModelSelection(url, token);
-            const current = useAssistantStore.getState();
-            if (!data || current.serverUrl !== url || current.serverToken !== token) return null;
-            current.setAgentModelOptions(data.options);
-            return { provider: data.provider, model: data.model };
+            if (!data?.failedProviders?.length) return data;
+            // 仅沿用读取出错的提供商。正常返回空目录时清除旧选项。
+            const cached = await modelDisplayCache.read(displayCacheIdentity(url, token));
+            const failed = new Set(data.failedProviders);
+            const retained = cached?.options?.filter(option => failed.has(option.provider)) ?? [];
+            return { ...data, options: [...(data.options ?? []), ...retained] };
         },
         applyRemote: (url, token, selection) =>
             AssistantClient.updateModelSelection(url, token, selection.provider, selection.model),
         isSameValue: (a, b) => a.provider === b.provider && a.model === b.model,
         allowWhileTaskRunning: true,
-        confirmBeforeApply: (selection) => ({
-            title: t('assistant.modelSwitchConfirmTitle', { defaultValue: '确认切换模型？' }),
-            content: t('assistant.modelSwitchConfirmContent', {
-                defaultValue: '确认切换到『{{model}}』？新一轮对话将使用所选模型。',
-                model: modelLabel(selection),
-            }),
-            confirmText: t('common.confirm', { defaultValue: '确认' }),
-            cancelText: t('common.cancel', { defaultValue: '取消' }),
-        }),
+        showSuccess: showToast,
         texts: {
-            valueLabel: modelLabel,
+            valueLabel: selectionLabel,
             noticeTitle: t('common.notice'),
             successTitle: t('settings.success', { defaultValue: '成功' }),
             unconfiguredNotice: t('assistant.remoteUnconfigured', {
@@ -200,7 +204,7 @@ export const AgentConfigScreen = () => {
             taskRunning: t('assistant.remoteTaskRunning', {
                 defaultValue: '当前有正在执行的任务，请先停止任务后再切换设置',
             }),
-            applySuccess: t('assistant.modelApplySuccess', { defaultValue: '已切换助理模型' }),
+            applySuccess: t('assistant.modelApplySuccess'),
             applyFailed: t('assistant.remoteApplyFailed', { defaultValue: '切换失败，请检查服务连接' }),
             applyUnconfirmed: t('assistant.remoteUnconfirmed', {
                 defaultValue: '切换请求超时，结果未确认；请稍后重新查看实际生效值',
@@ -226,16 +230,19 @@ export const AgentConfigScreen = () => {
         setActivePicker(picker);
     };
 
+    const modelGroups = useMemo(() => groupModels(modelSetting.value?.options ?? []), [modelSetting.value]);
+    const loadingModels = modelSetting.readState === 'loading';
+    const catalogFailed = modelSetting.readState === 'error' || Boolean(modelSetting.value?.failedProviders?.length);
     const modelValueText = modelSetting.value
-        ? modelLabel(modelSetting.value)
-        : isConnected && agentModelOptions.length === 0
+        ? selectionLabel(modelSetting.value)
+        : loadingModels
             ? t('assistant.remoteValuePending', { defaultValue: '读取中…' })
             : '—';
 
-    return (
+    const content = (
         <ScrollView style={styles.container} contentContainerStyle={styles.content}>
             <View style={styles.section}>
-                <SettingsGroupLabel plain>{t('settings.agentExecGroup', '助理执行')}</SettingsGroupLabel>
+                <SettingsGroupLabel plain>{t('settings.agentExecGroup')}</SettingsGroupLabel>
                 <SettingsGroup>
                     <SettingsRow
                         icon="shield-check-outline"
@@ -246,7 +253,7 @@ export const AgentConfigScreen = () => {
                     />
                     <SettingsRow
                         icon="chip"
-                        title={t('assistant.modelTitle', '助理模型')}
+                        title={t('assistant.modelTitle')}
                         value={modelValueText}
                         busy={modelSetting.switching}
                         onPress={() => openPicker('model')}
@@ -290,46 +297,57 @@ export const AgentConfigScreen = () => {
 
             <SettingsSheet
                 visible={activePicker === 'model'}
-                title={t('assistant.modelTitle', '助理模型')}
+                title={t('assistant.modelTitle')}
+                closeLabel={t('common.close')}
+                maxHeight="80%"
                 onClose={() => setActivePicker(null)}
             >
-                <View style={styles.choices}>
-                    {agentModelOptions.length === 0 ? (
+                <View>
+                    {Array.from(modelGroups, ([provider, options], index) => (
+                        <View key={provider} style={index > 0 && styles.modelGroup}>
+                            <Text style={styles.providerName}>
+                                {provider === 'openai-codex' ? t('assistant.providerChatGPT')
+                                    : provider === 'deepseek-official' ? t('assistant.providerDeepSeek')
+                                        : options[0].providerName ?? provider}
+                            </Text>
+                            {options.map(option => (
+                                <SettingsChoice
+                                    key={option.model}
+                                    indicator="check"
+                                    title={modelLabel(option)}
+                                    selected={modelSetting.value?.provider === provider && modelSetting.value.model === option.model}
+                                    onPress={() => {
+                                        setActivePicker(null);
+                                        modelSetting.switchTo({ ...modelSetting.value, provider, model: option.model });
+                                    }}
+                                />
+                            ))}
+                        </View>
+                    ))}
+                    {(modelGroups.size === 0 || catalogFailed) && (
                         <TouchableOpacity
                             style={styles.loadingButton}
-                            onPress={() => modelSetting.refresh()}
+                            onPress={modelSetting.refresh}
+                            disabled={loadingModels}
                             activeOpacity={0.7}
                         >
                             <Text style={styles.loadingText}>
-                                {t('assistant.remoteValuePending', { defaultValue: '读取中…' })}
+                                {loadingModels ? t('assistant.remoteValuePending')
+                                    : catalogFailed ? t('assistant.modelReadFailed') : t('assistant.modelEmpty')}
                             </Text>
-                            <ActivityIndicator size="small" color={theme.colors.textSecondary} />
+                            {loadingModels && <ActivityIndicator size="small" color={theme.colors.textSecondary} />}
                         </TouchableOpacity>
-                    ) : (
-                        agentModelOptions.map((option: AgentModelOption) => {
-                            return (
-                                <SettingsChoice
-                                    key={`${option.provider}/${option.model}`}
-                                    title={modelLabel(option)}
-                                    selected={Boolean(
-                                        modelSetting.value
-                                            && modelSetting.value.provider === option.provider
-                                            && modelSetting.value.model === option.model
-                                    )}
-                                    onPress={() => {
-                                        setActivePicker(null);
-                                        modelSetting.switchTo({
-                                            provider: option.provider,
-                                            model: option.model,
-                                        });
-                                    }}
-                                />
-                            );
-                        })
                     )}
                 </View>
             </SettingsSheet>
         </ScrollView>
+    );
+
+    return (
+        <>
+            {content}
+            <SettingsToast message={toast} />
+        </>
     );
 };
 
@@ -350,6 +368,19 @@ const styles = StyleSheet.create({
         paddingHorizontal: 12,
         paddingBottom: 8,
     },
+    modelGroup: {
+        marginTop: 6,
+        paddingTop: 10,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: theme.colors.divider,
+    },
+    providerName: {
+        fontSize: auxFontSizes.secondary,
+        fontWeight: '600',
+        color: theme.colors.textSecondary,
+        marginHorizontal: 12,
+        marginBottom: 4,
+    },
     loadingButton: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -360,6 +391,5 @@ const styles = StyleSheet.create({
     loadingText: {
         fontSize: auxFontSizes.caption,
         color: theme.colors.textSecondary,
-        fontStyle: 'italic',
     },
 });
