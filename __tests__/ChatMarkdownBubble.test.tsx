@@ -1,5 +1,5 @@
 import React from 'react';
-import { Linking, StyleSheet } from 'react-native';
+import { Linking } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
@@ -16,7 +16,7 @@ describe('聊天 Markdown 原生组件接入', () => {
     const preview = jest.fn();
     const openFile = jest.fn();
     const render = async (enabled = true, serverIdentity = 'a') => {
-        const bubble = <ChatMarkdownBubble {...{ text, actions, metrics }} time="12:05" onOpenFile={openFile}
+        const bubble = <ChatMarkdownBubble {...{ text, actions, metrics }} onOpenFile={openFile}
             localImages={{ enabled, onPreview: preview, serverIdentity }} />;
         await ReactTestRenderer.act(async () => {
             if (renderer) renderer.update(bubble);
@@ -30,12 +30,9 @@ describe('聊天 Markdown 原生组件接入', () => {
         jest.clearAllMocks();
     });
 
-    it('时间独立于正文，链接长按仍定位到整条消息菜单', async () => {
+    it('链接长按仍定位到整条消息菜单', async () => {
         await render();
         expect(native().props).toMatchObject({ markdown: text, selectable: false, enableBlockContextMenu: false });
-        const time = renderer!.root.findByProps({ testID: 'markdown-bubble-time' });
-        expect(time.props).toMatchObject({ children: '12:05', selectable: false });
-        expect(StyleSheet.flatten(time.props.style).alignSelf).toBe('flex-end');
         native().props.onTouchStart({ nativeEvent: { pageX: 65, pageY: 132 } });
         native().props.onLinkLongPress({ url: 'file:///workspace/报告.md' });
         expect(actions.open).toHaveBeenCalledWith(actions.body, 65, 132);
