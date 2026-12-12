@@ -35,7 +35,7 @@ export function ChatBubbleSelection({ anchor, metrics, copy, close }: {
     const { width, fontScale } = useWindowDimensions();
     const initialWidth = useRef(width);
     useEffect(() => { if (initialWidth.current !== width) close(); }, [width, close]);
-    const [html] = useState(() => chatSelectionDocument(anchor.body, metrics, fontScale, t('common.copy'), t('common.close'), {
+    const [html] = useState(() => chatSelectionDocument(anchor.body, metrics, fontScale, t('common.copy'), {
         viewport: anchor.viewport, bubble: anchor.rect, x: anchor.viewport.left + anchor.x, y: anchor.viewport.top + anchor.y,
     }));
     const receive = (data: string) => {
@@ -48,7 +48,7 @@ export function ChatBubbleSelection({ anchor, metrics, copy, close }: {
     };
     return <Modal transparent visible statusBarTranslucent navigationBarTranslucent presentationStyle="overFullScreen"
         onRequestClose={close}>
-        <View style={styles.host} accessibilityViewIsModal>
+        <View style={styles.host} accessibilityViewIsModal onAccessibilityEscape={close}>
             <SelectionPage html={html} title={t('common.select')} receive={receive} close={close} />
         </View>
     </Modal>;

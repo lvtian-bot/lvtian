@@ -27,6 +27,7 @@
   },
   "chat": {
     "quote": "引用",
+    "codeCopied": "已复制",
     "copyError": "复制失败",
     "placeholderTitle": "绿天个人助理",
     "placeholderDesc": "服务待连接。接通独立服务端后，您可在此持续与助理交流、安排事项并跟进任务进展。",

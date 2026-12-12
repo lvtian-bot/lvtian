@@ -8,7 +8,7 @@ import { FONT_SIZE_METRICS } from '../src/utils/fontSize';
 
 const source = '**巡检摘要 20:00**\n\n- **收件箱：**还有三份记录。\n- **后台：**' + '已经核对本次更新。'.repeat(14) + '尾。';
 const page = (text = source) => chatSelectionDocument({ id: 'm', rowKey: 'r', key: 'b', user: false, markdown: true, text },
-    FONT_SIZE_METRICS.standard, 1, '复制', '关闭', { viewport: { left: 0, top: 56, width: 390, height: 600 },
+    FONT_SIZE_METRICS.standard, 1, '复制', { viewport: { left: 0, top: 56, width: 390, height: 600 },
         bubble: { left: 16, top: 164, width: 320, height: 370 }, x: 82, y: 208 });
 
 // jsdom cannot measure a wrapped line. Linux CI has Chrome; other hosts can set CHROME_BIN.
@@ -112,7 +112,7 @@ browserTest('聊天全选及拖动只使用一对蓝色手柄，普通与兼容�
 browserTest('长消息从中段打开，手柄和菜单避开状态栏，回到首行后两端都可操作', () => {
     const markup = chatSelectionDocument({
         id: 'm', rowKey: 'r', key: 'b', user: false, markdown: true, text: '第一行\n\n' + source.repeat(30),
-    }, FONT_SIZE_METRICS.standard, 1, '复制', '关闭', {
+    }, FONT_SIZE_METRICS.standard, 1, '复制', {
         viewport: { left: 0, top: 56, width: 390, height: 540 },
         bubble: { left: 12, top: -500, width: 340, height: 2000 }, x: 28, y: 58,
     });
@@ -144,6 +144,96 @@ browserTest('长消息从中段打开，手柄和菜单避开状态栏，回到�
                 if (drag?.start !== (index === 0)) throw new Error('wrong grip');
                 target.dispatchEvent(new PointerEvent('lostpointercapture'));
             }
+            result.textContent = 'pass';
+        } catch (e) { result.textContent = e.message; }
+    });
+    </script>`);
+}, 25000);
+
+browserTest('长按跨格式选句、代码按行选择，单击退出，滑动及取消触摸保留选区', () => {
+    const text = ['开头。中间，**重要**、保留 `a.b`；下句！', '换行前', '再来一句？末尾。',
+        '', '```js', 'first();', '  run(); next();', '```'].join('\n');
+    verifyInBrowser(page(text), `<script>
+    window.addEventListener('load', () => {
+        const result = document.body.appendChild(document.createElement('output'));
+        try {
+            const events = [];
+            window.ReactNativeWebView = { postMessage: msg => events.push(JSON.parse(msg)) };
+            if (toolbar.children.length !== 1 || toolbar.firstChild !== copy || !copiedText().startsWith('开头。'))
+                throw new Error('initial selection or toolbar');
+            const pointer = (type, x, y) => article.dispatchEvent(new PointerEvent(type, {
+                bubbles: true, isPrimary: true, pointerId: 42, clientX: x, clientY: y
+            }));
+            const checkHold = (word, expected) => {
+                const node = textNodes.find(n => n.data.includes(word));
+                const pos = node.data.indexOf(word);
+                const glyph = document.createRange();
+                glyph.setStart(node,pos); glyph.setEnd(node,pos+1);
+                const rect = glyph.getBoundingClientRect();
+                const x = rect.left + rect.width * 0.75, y = rect.top + rect.height / 2;
+                let fire;
+                const original = window.setTimeout;
+                window.setTimeout = callback => { fire = callback; };
+                pointer('pointerdown',x,y);
+                window.setTimeout = original;
+                fire();
+                pointer('pointerup',x,y);
+                if (events.length || copiedText() !== expected || !window.getSelection().isCollapsed)
+                    throw new Error(word + ' yielded ' + copiedText());
+            };
+            checkHold('重要', '中间，重要、保留 a.b；');
+            checkHold('；', '中间，重要、保留 a.b；');
+            checkHold('下句', '下句！');
+            checkHold('换行前', '换行前');
+            checkHold('再来', '再来一句？');
+            checkHold('next', '  run(); next();');
+            for (const type of ['pointermove','pointercancel','scroll']) {
+                pointer('pointerdown',130,210);
+                pointer(type,130,240);
+                pointer('pointerup',130,210);
+                if (events.length || press || copiedText() !== '  run(); next();')
+                    throw new Error('unexpected dismissal on ' + type);
+            }
+            copy.click();
+            pointer('pointerdown',130,210);
+            pointer('pointerup',130,210);
+            if (events.length !== 2 || events[0].text !== '  run(); next();' || events[1].action !== 'close')
+                throw new Error('copy or tap');
+            result.textContent = 'pass';
+        } catch (e) { result.textContent = e.message; }
+    });
+    </script>`);
+}, 25000);
+
+browserTest('普通文本按真实换行分句，自动折行保留，手柄靠近边缘时滚动加快', () => {
+    const line = '版本 1.2，保留顿号、逗号和所有折行'.repeat(3) + '。';
+    const markup = chatSelectionDocument({
+        id: 'm', rowKey: 'r', key: 'b', user: true, markdown: false,
+        text: '上一行\n' + line + '下一句！\n' + '更多内容\n'.repeat(60),
+    }, FONT_SIZE_METRICS.standard, 1, '复制', {
+        viewport: { left: 0, top: 40, width: 390, height: 560 },
+        bubble: { left: 40, top: 100, width: 330, height: 1800 }, x: 100, y: 410,
+    });
+    verifyInBrowser(markup, `<script>
+    window.addEventListener('load', () => {
+        const result = document.body.appendChild(document.createElement('output'));
+        try {
+            const node = article.firstChild, probe = document.createRange();
+            const index = node.data.indexOf('顿号');
+            probe.setStart(node, index); probe.setEnd(node, index + 1);
+            const box = probe.getBoundingClientRect();
+            selectAt(box.left + 2, box.top + 5);
+            if (copiedText() !== ${JSON.stringify(line)}) throw new Error('soft wrap or decimal split');
+            selectAll();
+            const bottom = viewport.getBoundingClientRect().bottom;
+            const speed = distance => {
+                const before = viewport.scrollTop;
+                drag = { start: false, x: 150, y: bottom - distance };
+                moveEdge(); cancelAnimationFrame(frame); drag = null;
+                return viewport.scrollTop - before;
+            };
+            if (speed(60) !== 0 || speed(28) <= 0 || speed(2) <= speed(20))
+                throw new Error('edge scroll speed');
             result.textContent = 'pass';
         } catch (e) { result.textContent = e.message; }
     });

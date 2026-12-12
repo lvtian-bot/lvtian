@@ -16,6 +16,95 @@ markdown.renderer.rules.image = (tokens, index) => escape(tokens[index].content)
 markdown.renderer.rules.table_open = () => '<div class="table-scroll"><table>';
 markdown.renderer.rules.table_close = () => '</table></div>';
 
+const selectionGestures = String.raw`// Restrict the search to a logical paragraph, spanning inline formatting but not
+// neighbouring list items, table cells or paragraphs. Soft wraps add no text.
+function selectAt(x, y) {
+    const caret = caretAt(x, y);
+    const node = caret?.startContainer;
+    const index = textIndex.get(node);
+    if (index === undefined) return;
+    const blockFor = n => n.parentElement.closest('p,li,pre,td,th,h1,h2,h3,h4,h5,h6,article');
+    const block = blockFor(node);
+    const code = block.tagName === 'PRE';
+    let first = index, last = index;
+    while (first > 0 && blockFor(textNodes[first - 1]) === block) first--;
+    while (last + 1 < textNodes.length && blockFor(textNodes[last + 1]) === block) last++;
+    // A caret on the right half of a punctuation mark sits after it.
+    let hit = caret.startOffset;
+    if (hit > 0) {
+        const probe = document.createRange();
+        probe.setStart(node, hit - 1);
+        probe.setEnd(node, hit);
+        const box = probe.getBoundingClientRect();
+        if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) hit--;
+    }
+    let text = '';
+    for (let i = first; i <= last; i++) {
+        if (i < index) hit += textNodes[i].length;
+        text += textNodes[i].data;
+    }
+    hit = Math.min(hit, text.length - 1);
+    const breaks = code ? /[\r\n]+/g : /[\r\n]+|(?:[。！？；!?;]+|\.+(?=\s|$|[”’」』"']))[”’」』"']*/g;
+    let from = 0, to = text.length;
+    for (const boundary of text.matchAll(breaks)) {
+        const next = boundary.index + boundary[0].length;
+        if (hit < next) {
+            to = /[\r\n]/.test(boundary[0]) ? boundary.index : next;
+            break;
+        }
+        from = next;
+    }
+    if (!code) {
+        while (from < to && /\s/.test(text[from])) from++;
+        while (from < to && /\s/.test(text[to - 1])) to--;
+    }
+    if (from >= to) return;
+    // Start at the next fragment on a shared boundary, end at the previous one.
+    let offset = 0;
+    for (let i = first; i <= last; i++) {
+        const part = textNodes[i], next = offset + part.length;
+        if (from >= offset && from < next) range.setStart(part, from - offset);
+        if (to <= next) {
+            range.setEnd(part, to - offset);
+            break;
+        }
+        offset = next;
+    }
+    adjustedHandle = 0;
+    refreshLayout();
+}
+
+let press = null;
+function cancelPress() {
+    if (press) clearTimeout(press.timer);
+    press = null;
+}
+viewport.addEventListener('pointerdown', e => {
+    cancelPress();
+    if (drag || !e.isPrimary || e.button !== 0) return;
+    const x = e.clientX, y = e.clientY;
+    const timer = setTimeout(() => {
+        press = null; // Releasing a long press must not also dismiss the selection.
+        selectAt(x, y);
+    }, 500);
+    press = { id: e.pointerId, x, y, timer };
+});
+function moved(e) {
+    return Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8;
+}
+document.addEventListener('pointermove', e => {
+    if (press && (e.pointerId !== press.id || moved(e))) cancelPress();
+});
+document.addEventListener('pointerup', e => {
+    if (!press) return;
+    const tap = e.pointerId === press.id && !moved(e) && viewport.contains(e.target);
+    cancelPress();
+    if (tap) send({ action: 'close' });
+});
+document.addEventListener('pointercancel', cancelPress);
+document.addEventListener('scroll', cancelPress, true);
+window.addEventListener('blur', cancelPress);`;
+
 interface SelectionLayout {
     viewport: BubbleRect;
     bubble?: BubbleRect;
@@ -24,7 +113,7 @@ interface SelectionLayout {
 }
 
 export function chatSelectionDocument(body: BubbleBody, metrics: FontSizeMetrics, fontScale: number,
-    copy: string, close: string, layout: SelectionLayout) {
+    copy: string, layout: SelectionLayout) {
     const markup = body.markdown ? markdown.render(body.text).trimEnd() : escape(body.text);
     const minColumnWidth = chatTableMinColumnWidth(metrics.chatBody, fontScale);
     return `<!doctype html><html><head><meta charset="utf-8">
@@ -46,13 +135,13 @@ td,th{padding:8px;border:1px solid ${colors.border}}th{text-align:start;backgrou
 #range-paint{position:absolute;z-index:1;mix-blend-mode:multiply;top:0;left:0;pointer-events:none}#range-paint i{position:absolute;background:${chatSelectionColor}}
 nav{position:fixed;z-index:2;display:flex;align-items:center;max-width:calc(100% - 16px);background:${colors.surface};border-radius:24px;box-shadow:0 3px 12px #0003;user-select:none}
 nav[hidden]{display:none}button{border:0;background:transparent;color:${colors.text};font:inherit;min-height:44px;padding:0 16px;cursor:pointer}
-button+button{position:relative}button+button::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:1px;background:${colors.border}}button:disabled{opacity:.4}
+button:disabled{opacity:.4}
 .handle{position:fixed;z-index:1;width:${touchSize}px;height:${touchSize}px;touch-action:none;user-select:none;cursor:grab}
 .handle::after{content:'';position:absolute;left:var(--grip-left);top:${(touchSize - gripSize) / 2}px;width:${gripSize}px;height:${gripSize}px;background:${textInputColors.selectionHandleColor}}
 #start::after{border-radius:50% 0 50% 50%}#end::after{border-radius:0 50% 50% 50%}
 </style></head><body><div id="backdrop" aria-hidden="true"></div><div id="spotlight"><main><div id="range-paint" aria-hidden="true"></div><article class="${body.markdown ? '' : 'literal'}">${markup}</article></main></div>
 <div class="handle" id="start" aria-hidden="true"></div><div class="handle" id="end" aria-hidden="true"></div>
-<nav><button id="copy">${escape(copy)}</button><button id="close">${escape(close)}</button></nav>
+<nav><button id="copy">${escape(copy)}</button></nav>
 <script>
 const layout = ${JSON.stringify(layout)}, textInset = ${body.textInset ?? 0};
 const spotlight = document.getElementById('spotlight'), toolbar = document.querySelector('nav');
@@ -249,13 +338,7 @@ function updateHandles() {
     });
     placeToolbar(bounds, toolbarEdge);
 }
-function moveEdge() {
-    if (!drag || range.collapsed) return;
-    const bounds = viewport.getBoundingClientRect();
-    const speed = drag.y < bounds.top + 24 ? -8 : drag.y > bounds.bottom - 24 ? 8 : 0;
-    const before = viewport.scrollTop;
-    viewport.scrollTop += speed;
-    const x = clamp(drag.x, bounds.left + 16, bounds.right - 16), y = clamp(drag.y, bounds.top + 2, bounds.bottom - 2);
+function caretAt(x, y) {
     // Hit-test through both handles without releasing pointer capture.
     handles.forEach(h => h.style.pointerEvents = 'none');
     let caret;
@@ -268,6 +351,20 @@ function moveEdge() {
         }
     } else if (document.caretRangeFromPoint) caret = document.caretRangeFromPoint(x, y);
     handles.forEach(h => h.style.pointerEvents = '');
+    return caret;
+}
+${selectionGestures}
+
+function moveEdge() {
+    if (!drag || range.collapsed) return;
+    const bounds = viewport.getBoundingClientRect();
+    const edgeBand = Math.min(40, bounds.height / 3);
+    const speedAt = distance => Math.ceil(12 * clamp(1 - distance / edgeBand, 0, 1) ** 2);
+    const speed = speedAt(bounds.bottom - drag.y) - speedAt(drag.y - bounds.top);
+    const before = viewport.scrollTop;
+    viewport.scrollTop += speed;
+    const x = clamp(drag.x, bounds.left + 16, bounds.right - 16), y = clamp(drag.y, bounds.top + 2, bounds.bottom - 2);
+    const caret = caretAt(x, y);
     if (caret && article.contains(caret.startContainer)) {
         const fixed = range.cloneRange();
         fixed.collapse(!drag.start);
@@ -284,6 +381,7 @@ function moveEdge() {
 handles.forEach((handle, index) => {
     handle.onpointerdown = e => {
         e.preventDefault();
+        cancelPress();
         if (drag) return;
         // Overlapping targets must not give the last painted handle priority.
         const distance = i => Math.hypot(e.clientX - gripCenters[i].x, e.clientY - gripCenters[i].y);
@@ -313,7 +411,6 @@ function actionButton(button, run) {
     button.onclick = e => { if (e.detail === 0) run(); };
 }
 actionButton(copy, () => { if (!range.collapsed) send({ action: 'copy', text: copiedText() }); });
-actionButton(document.getElementById('close'), () => send({ action: 'close' }));
 actionButton(document.getElementById('backdrop'), () => send({ action: 'close' }));
 document.addEventListener('keydown', e => {
     if (e.key === 'Escape') send({ action: 'close' });
