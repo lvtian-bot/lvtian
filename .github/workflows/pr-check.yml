@@ -86,16 +86,6 @@ jobs:
         run: node .github/scripts/check-product-version.mjs
       - name: 安装依赖
         run: npm ci
-      - name: 构建编辑器和预览资源
-        run: npm run build:web
-      - uses: actions/upload-artifact@v7
-        with:
-          name: web-resources
-          path: |
-            src/editor-web/editorHtml.ts
-            src/preview-web/previewHtml.ts
-          if-no-files-found: error
-          retention-days: 1
       - name: TypeScript 类型检查
         run: npx tsc --noEmit
       - name: Lint
