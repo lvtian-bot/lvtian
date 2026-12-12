@@ -152,7 +152,7 @@
 - **原生自动任务**：ACP 主聊天不迁移；独立 Harness web profile 承接 Schedule。`nativeTaskRuntime` 负责进程连接、`nativeTaskService` 负责归属及幂等关联、`nativeTaskToolBridge` 通过额外 ACP overlay 注册真实交办工具。权威规则位于 `<workspace>/.lvtian/native-tasks/storages/schedule.json`，会话/结果在同级 `sessions/`，`operations.json`、`reports.sqlite` 与宿主私有数据位于 `<dataDir>/native-tasks/`；原生为唯一调度与执行事实源。默认关闭，App 仅通过 GET 展示服务器任务、触发记录和结果，无新建/编辑/删除/完成停止或本地调度。`nativeTaskReporting` 通过官方投影流及只读恢复对账发现结果，持久化收件箱/发件箱后交固定 main ACP 主代理向主聊天报告，完整必要明细不强制摘要；主聊天忙时避让，稳定消息 ID 去重，不旁路代理、不另建任务调度器。详见 `docs/自动任务/自动任务架构与接口.md`。
 - **同一 Agent 的共享上下文**：主聊天、心跳和后台任务都是同一个绿天，共用同一份身份、规则、用户偏好和长期记忆，仅将聊天历史按会话分开。
 - **编辑器与预览**：`src/editor-web/` 为独立的 CodeMirror 6 工程（Vite 单文件打包），产物经 `editorHtml.ts` 注入 RN WebView，通过 Bridge 协议与 RN 侧通信；Markdown 预览渲染为同构的 `src/preview-web/` 工程（产物 `previewHtml.ts`）。
-- **国际化与事件**：`i18n.ts` 为国际化入口，App 启动首位加载；组件与非 React 上下文（如原生分享或服务事件）通过 `DeviceEventEmitter` 通信（如 `'onShareReceived'`）。
+- **国际化与事件**：`i18n.ts` 为国际化入口，App 启动首位加载。Android 文本分享由 `expo-sharing` 接收，`App.tsx` 导向主聊天，分享原文预填到输入框，由用户手动发送。同步等服务事件通过 `DeviceEventEmitter` 通信。
 
 ### 2.3 目录结构
 
@@ -161,8 +161,6 @@ lvtian/
 ├── App.tsx                          # 应用主入口 (Provider 初始化与状态挂载)
 ├── app.config.js                    # Expo 动态配置与内联自定义插件
 ├── server/                          # 独立常驻服务端 (DSH / ACP / MCP / 微信 / 文件 / 动态)
-├── plugins/                         # 外部 Expo Config Plugin
-│   └── withAndroidShare.js          # Android 跨进程文本分享接收插件
 ├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-waveform, lvtian-socket-diagnostics)
 ├── patches/                         # patch-package 补丁 (expo-audio+58.0.12.patch)
 ├── scripts/                         # Web 编辑器与预览构建脚本 (build-editor.js, build-preview.js)
@@ -206,7 +204,7 @@ lvtian/
 │   │   └── useFileMetadataStore.ts  # 同步哈希、LastModified 与上传状态
 │   ├── types/                       # TypeScript 类型定义
 │   └── utils/                       # 工具函数 (mergeUtils, chatTurns, assistantMessageParts...)
-├── android/                         # Expo Prebuild 生成物 (严禁直接修改，定制经 app.config.js 与 plugins/ 实现)
+├── android/                         # Expo Prebuild 生成物，严禁直接修改，构建配置见 app.config.js
 └── docs/                            # 模块化设计与运维文档体系
 ```
 
@@ -243,7 +241,7 @@ lvtian/
 | `docs/编辑器/` | `编辑器架构与选型.md`（原生闪念编辑、CodeMirror 6 嵌入、Vite 打包与 Bridge 协议）＋ `编辑器问题记录.md` |
 | `docs/闪念与待办/` | `闪念与待办业务逻辑.md`（时间线格式规范、向服务端「任务」演进说明）＋ `闪念与待办问题记录.md`、`闪念键盘避让问题记录.md` |
 | `docs/系统文件/` | `系统文件与在线网盘.md`（直连服务端真实目录、纯在线云盘轻度浏览与编辑统一入口）＋ `系统文件页加载状态问题记录.md` |
-| `docs/分享与原生插件/` | `分享扩展与原生插件配置.md`（跨进程分享广播、`app.config.js`/`plugins/`/`modules/`/`patches/` 定制）＋ `分享与原生插件问题记录.md` |
+| `docs/分享与原生插件/` | `分享扩展与原生插件配置.md`（expo-sharing 文本接收、`app.config.js`、`modules/`、`patches/`）＋ `分享与原生插件问题记录.md` |
 | `docs/运维与排障/` | `故障排查与速查手册.md`（排查步骤、错误码速查、诊断日志导出）＋ `服务端优雅升级与自动部署设计.md` ＋ `运维与排障问题记录.md` |
 | `docs/产品/` | `PRD.md` 与各模块产品任务清单 |
 | `docs/TODO.md` | **任务待办登记**：新功能 / Bug 修复 / 暂不考虑；发版时归档至 `docs/TODO-ARCHIVE.md` |
@@ -260,14 +258,14 @@ lvtian/
     *   **Hooks 封装**：跨组件的状态逻辑（如监听同步状态）提取为 Custom Hooks（如 `useCloudSync`）。
 *   **状态管理**：全局状态优先使用 Zustand；服务层 (Services) 读取状态时使用 `store.getState()`，规避 Hooks 规则限制。
 *   **异步与异常处理**：妥善处理操作失败、异常中断和长时间无响应等情况，避免数据丢失、状态不一致或界面持续等待。根据具体场景选择合适的实现方式。
-*   **事件通信**：组件与非 React 上下文（如后台服务或原生分享）通信时使用 `DeviceEventEmitter`（例如 `'onShareReceived'`）。
+*   **事件通信**：同步等服务事件使用 `DeviceEventEmitter`。Android 文本分享通过 `expo-sharing` 读取原文。
 *   **类型安全**：严禁使用 `any`，所有 Props 和接口必须定义明确的 TypeScript Interface。
 *   **新页面开发**：需在 `src/types/navigation.ts` 定义路由，并使用 `useTranslation`。
 
 ### 3.2 原生与构建约束
 
 * **原生定制的长期目标**。逐步清除现有的第三方原生源码补丁，以及通过字符串匹配向生成工程注入的 Kotlin 业务代码。尽量避免依赖 React Native 私有接口，构建配置优先使用 Expo 官方能力。确有必要时，可按「Code基本法」第 3 节的审批要求保留或开发少量职责单一、使用系统标准接口的独立 Expo 原生模块。替换现有实现前，先验证关键功能、数据可靠性和性能，涉及能力取舍时先与用户确认。具体评估见 [原生定制替代方案](docs/分享与原生插件/原生定制替代方案.md)。
-*   **Android 构建配置 (Expo Prebuild)**：项目使用了高度定制的 `app.config.js`，包含“禁用预测性返回手势”、“Keystore 注入”等内联插件以及 `plugins/withAndroidShare.js`、`modules/`、`patches/`。**严禁直接修改 `android/` 目录下的代码！**
+*   **Android 构建配置 (Expo Prebuild)**：`app.config.js` 配置 Expo 官方插件及内联插件，原生定制另见 `modules/` 和 `patches/`。**严禁直接修改 `android/` 目录下的代码！**
 *   **编辑器与预览调试构建**：WebView 编辑器与预览运行在独立环境中，修改 `src/editor-web/` 或 `src/preview-web/` 源码后必须执行 `npm run build:editor` / `npm run build:preview`（或 `npm run build:web`）重新打包注入；调试时需通过 Bridge 的小写 `log` 消息关注 WebView 控制台输出。
 *   **本地编译前版本同步门禁**：执行本地构建或真机部署（`npx expo run:android`、`eas build --local`、Gradle 直接打包）前，必须先核对 `app.config.js` 的 `version`/`android.versionCode` 与 `android/app/build.gradle` 的 `versionName`/`versionCode` 是否一致；不一致时必须先执行 `npx expo prebuild --clean` 再编译，否则会打出旧版本号安装包导致无法覆盖安装。发版递增版本号后、下次本地编译前同样适用。
 *   未经用户同意，不得手动在GitHub上面启动APK的编译。

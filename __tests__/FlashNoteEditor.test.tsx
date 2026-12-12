@@ -102,10 +102,10 @@ describe('闪念编辑器', () => {
         expect(mockGoBack).toHaveBeenCalledTimes(1);
     });
 
-    it('系统分享的预填内容聚焦后可以直接保存', async () => {
+    it('新建闪念的预填内容聚焦后可以直接保存', async () => {
         const shared = 'https://example.com';
         mockGetMarkdown.mockResolvedValue(shared);
-        await mount({ flashNoteId: 'new', fromShare: true, initialContent: shared });
+        await mount({ flashNoteId: 'new', initialContent: shared });
         expect(input().props.editable).toBe(false);
         await tick();
         await tick();

@@ -16,6 +16,7 @@ import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { TabBarHeightContext } from '../src/navigation/TabBarHeightContext';
+import { useChatShareStore } from '../src/store/useChatShareStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { serverFileService } from '../src/services/ServerFileService';
@@ -611,6 +612,48 @@ describe('ChatScreen 输入区与操作菜单', () => {
             /^(发送|Send)$/.test(button.props.accessibilityLabel))!.props.onPress());
         expect(send).toHaveBeenCalledWith(`${i18n.t('moments.discussionFile', { path: JSON.stringify(path) })}\n\n这一段怎么理解？`, undefined);
         expect(root.findAllByProps({ testID: 'chat-article-reference' })).toHaveLength(0);
+    });
+
+    it('外部分享逐条追加到主聊天草稿，保留文章引用，仅手动发送', async () => {
+        const send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('share-message');
+        const articleReference = { title: '文章', filePath: '/article.md',
+            serverIdentity: chatNotifications.chatServerIdentity('http://localhost:8080', 'test-token') };
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ credentialsStatus: 'ready' });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen
+                route={{ name: 'ChatScreen', key: 'main-chat', params: { articleReference } }} />);
+        });
+        const root = currentRenderer!.root;
+        const input = () => root.findByType(TextInput);
+        await ReactTestRenderer.act(async () => input().props.onChangeText('原草稿'));
+        const url = 'https://example.org/test';
+        await ReactTestRenderer.act(async () => useChatShareStore.getState().append([url]));
+        await ReactTestRenderer.act(async () => useChatShareStore.getState().append([url]));
+        const body = ['原草稿', url, url].join('\n');
+        expect(input().props.value).toBe(body);
+        expect(root.findAllByProps({ testID: 'chat-article-reference' }).length).toBeGreaterThan(0);
+        expect(send).not.toHaveBeenCalled();
+        await ReactTestRenderer.act(async () => root.findAllByType(TouchableOpacity).find(button =>
+            /^(发送|Send)$/.test(button.props.accessibilityLabel))!.props.onPress());
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledWith(expect.stringContaining(body), undefined);
+        expect(input().props.value).toBe('');
+    });
+
+    it('冷启动长分享保留完整原文，不自动发送，清空后恢复普通输入上限', async () => {
+        const send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('share-message');
+        const shared = '  ' + '正文'.repeat(2500) + '末尾\n';
+        useChatShareStore.getState().append([shared]);
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const input = () => currentRenderer!.root.findByType(TextInput);
+        expect(input().props.value).toBe(shared);
+        expect(input().props.maxLength).toBe(shared.length);
+        expect(useChatShareStore.getState().pending).toBe('');
+        expect(send).not.toHaveBeenCalled();
+        await ReactTestRenderer.act(async () => input().props.onChangeText(''));
+        expect(input().props.maxLength).toBe(5000);
     });
 
     it('5000字符长消息完整交给客户端，发送后恢复禁用按钮', async () => {

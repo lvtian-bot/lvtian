@@ -274,13 +274,6 @@ describe('闪念草稿键与恢复判定', () => {
 
         await AsyncStorage.setItem('flash_note_draft_new', '旧新建弹窗草稿');
         await expect(
-            flashNoteService.findRecoverableDraft({
-                flashNoteId: 'new',
-                fromShare: true,
-                initialContent: 'https://example.com',
-            })
-        ).resolves.toBeNull();
-        await expect(
             flashNoteService.findRecoverableDraft({ flashNoteId: 'new' })
         ).resolves.toEqual({
             content: '旧新建弹窗草稿',

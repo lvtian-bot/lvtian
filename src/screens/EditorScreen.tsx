@@ -69,7 +69,7 @@ export const EditorScreen = () => {
     const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
     const { t } = useTranslation();
     const flashParams = 'flashNoteId' in route.params ? route.params : undefined;
-    const { flashNoteId, noteFilePath, fromShare } = flashParams ?? {};
+    const { flashNoteId, noteFilePath } = flashParams ?? {};
     const { filePath: rawFilePath = '', source = 'local', title, expectedMtime: paramExpectedMtime, expectedEtag: paramExpectedEtag } =
         'filePath' in route.params ? route.params : {};
     const { initialContent: paramInitialContent } = route.params;
@@ -119,7 +119,6 @@ export const EditorScreen = () => {
             flashNoteId: flashNoteId ?? '',
             noteFilePath,
             initialContent: paramInitialContent,
-            fromShare,
         })
         : source === 'server'
             ? `editor_draft_server_${serverPrefix}_${filePath}`
@@ -168,7 +167,6 @@ export const EditorScreen = () => {
                     flashNoteId: flashNoteId ?? '',
                     noteFilePath,
                     initialContent: original,
-                    fromShare,
                 });
                 if (recovered === null || recovered.content === original) {
                     if (recovered !== null && recovered.sourceKey !== DRAFT_KEY) {
@@ -314,7 +312,7 @@ export const EditorScreen = () => {
         } finally {
             if (!isFlashMode) setLoading(false);
         }
-    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, fromShare, noteFilePath, paramInitialContent, paramExpectedEtag, paramExpectedMtime, source, clearFlashDraft, queueDraftOperation]);
+    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, noteFilePath, paramInitialContent, paramExpectedEtag, paramExpectedMtime, source, clearFlashDraft, queueDraftOperation]);
 
     useEffect(() => {
         loadFile();
