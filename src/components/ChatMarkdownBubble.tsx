@@ -1,6 +1,7 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useMemo, useRef } from 'react';
-import { Platform, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View, type ViewProps } from 'react-native';
+import { requireNativeView, requireOptionalNativeModule } from 'expo';
 import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
 import { EnrichedMarkdownText, type MarkdownRenderers, type MarkdownStyle } from 'react-native-enriched-markdown';
@@ -24,6 +25,11 @@ interface ChatMarkdownBubbleProps {
     localImages?: { enabled: boolean; onPreview: OpenChatReplyImage; serverIdentity?: string };
     onOpenFile?: (path: string) => void;
 }
+
+// 旧安装包和其他平台继续使用原来的 Markdown 视图。
+const gestureModule = 'LvtianChatTableGestures';
+const TableGestures = Platform.OS === 'android' && requireOptionalNativeModule(gestureModule)
+    ? requireNativeView<ViewProps>(gestureModule) : null;
 
 const flags = { hardSoftBreaks: true, latexMath: false, admonitions: false };
 const blockedImage = { uri: '' };
@@ -61,31 +67,37 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     const hasImages = text.includes('![');
     const renderers = useMemo(() => mediaRenderers(enabled, colors, preview), [enabled, colors, preview]);
 
+    const body = (
+        <EnrichedMarkdownText
+            // 图片请求按出现位置缓存，服务身份或就绪状态改变时必须重新解析。
+            key={hasImages && enabled ? localImages?.serverIdentity ?? 'ready' : 'body'}
+            markdown={text} flavor="github" md4cFlags={flags} markdownStyle={markdownStyle}
+            containerStyle={styles.body} selectable={!actions} selectionColor={chatSelectionColor}
+            enableTaskListItemToggle={false} enableBlockContextMenu={false} enableLinkPreview={false}
+            selectionMenuConfig={{ copy: { label: t('common.copy') }, copyAsMarkdown: { enabled: false }, copyImageUrl: { enabled: false } }}
+            onTouchStart={({ nativeEvent }) => { touch.current = { x: nativeEvent.pageX, y: nativeEvent.pageY }; }}
+            onLinkLongPress={actions ? () => actions.open(actions.body, touch.current.x, touch.current.y) : undefined}
+            onLinkPress={({ url }) => {
+                const path = onOpenFile && chatFilePath(url);
+                if (path && onOpenFile && !streaming) onOpenFile(path);
+                else if (/^(?:https?:\/\/|mailto:|tel:)/i.test(url)) {
+                    Linking.openURL(url).catch(() => {});
+                }
+            }}
+            renderers={hasImages || /<video/i.test(text) ? renderers : undefined}
+            resolveImageSource={hasImages ? ({ url }) => imageSource(url, enabled) ?? blockedImage : undefined}
+            onImagePress={preview ? ({ url }) => {
+                const source = imageSource(url, enabled);
+                if (source) preview(source);
+            } : undefined}
+        />
+    );
+
     return (
         <ChatBubbleSurface actions={actions} testID={testID} style={plain ? styles.body : styles.bubble}>
-            <EnrichedMarkdownText
-                // 图片请求按出现位置缓存，服务身份或就绪状态改变时必须重新解析。
-                key={hasImages && enabled ? localImages?.serverIdentity ?? 'ready' : 'body'}
-                markdown={text} flavor="github" md4cFlags={flags} markdownStyle={markdownStyle}
-                containerStyle={styles.body} selectable={!actions} selectionColor={chatSelectionColor}
-                enableTaskListItemToggle={false} enableBlockContextMenu={false} enableLinkPreview={false}
-                selectionMenuConfig={{ copy: { label: t('common.copy') }, copyAsMarkdown: { enabled: false }, copyImageUrl: { enabled: false } }}
-                onTouchStart={({ nativeEvent }) => { touch.current = { x: nativeEvent.pageX, y: nativeEvent.pageY }; }}
-                onLinkLongPress={actions ? () => actions.open(actions.body, touch.current.x, touch.current.y) : undefined}
-                onLinkPress={({ url }) => {
-                    const path = onOpenFile && chatFilePath(url);
-                    if (path && onOpenFile && !streaming) onOpenFile(path);
-                    else if (/^(?:https?:\/\/|mailto:|tel:)/i.test(url)) {
-                        Linking.openURL(url).catch(() => {});
-                    }
-                }}
-                renderers={hasImages || /<video/i.test(text) ? renderers : undefined}
-                resolveImageSource={hasImages ? ({ url }) => imageSource(url, enabled) ?? blockedImage : undefined}
-                onImagePress={preview ? ({ url }) => {
-                    const source = imageSource(url, enabled);
-                    if (source) preview(source);
-                } : undefined}
-            />
+            {actions && TableGestures && text.includes('|')
+                ? <TableGestures style={styles.body}>{body}</TableGestures>
+                : body}
         </ChatBubbleSurface>
     );
 }
