@@ -2,7 +2,9 @@ import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
-import i18n from '../src/i18n';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { getLocales } from 'expo-localization';
+import i18n, { refreshAppLanguage } from '../src/i18n';
 import * as diagnosticLog from '../src/services/diagnosticLog';
 import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
 import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
@@ -22,6 +24,9 @@ const mockNavigate = jest.fn();
 let mockChatNotificationsAvailable = true;
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+jest.mock('expo-localization', () => ({
+    getLocales: jest.fn(() => [{ languageCode: 'zh' }]),
+}));
 
 jest.mock('@react-navigation/native', () => {
     const actual = jest.requireActual('@react-navigation/native');
@@ -192,6 +197,38 @@ describe('设置页面', () => {
             expect(choices()).toHaveLength(0);
             expect(avatarRow().props.value).toBe(`${size} dp`);
         }
+    });
+
+    it('语言设置立即切换界面，重新读取本机设置时仍恢复手动选择', async () => {
+        await ReactTestRenderer.act(async () => {
+            useSettingsStore.getState().setAppLanguage('system');
+            currentRenderer = ReactTestRenderer.create(<AppSettingsScreen />);
+        });
+        const root = currentRenderer!.root;
+        const languageRow = (title: string) => root.findAllByType(SettingsRow).find(node => node.props.title === title)!;
+        const choices = () => root.findAllByType(SettingsChoice);
+        expect(languageRow('界面语言').props.value).toBe('跟随系统');
+        await ReactTestRenderer.act(async () => languageRow('界面语言').props.onPress());
+        expect(choices().map(node => node.props.title)).toEqual(['跟随系统', '简体中文', 'English']);
+        await ReactTestRenderer.act(async () => choices().find(node => node.props.title === 'English')!.props.onPress());
+        expect(languageRow('App Language').props.value).toBe('English');
+        expect(choices()).toHaveLength(0);
+        const saved = await AsyncStorage.getItem('settings-storage');
+        expect(JSON.parse(saved ?? '{}').state.appLanguage).toBe('en');
+        await ReactTestRenderer.act(async () => {
+            useSettingsStore.getState().setAppLanguage('system');
+            await AsyncStorage.setItem('settings-storage', saved!);
+            await useSettingsStore.persist.rehydrate();
+        });
+        expect(languageRow('App Language').props.value).toBe('English');
+
+        await ReactTestRenderer.act(async () => languageRow('App Language').props.onPress());
+        expect(choices().find(node => node.props.selected)?.props.title).toBe('English');
+        await ReactTestRenderer.act(async () => choices().find(node => node.props.title === 'Follow System')!.props.onPress());
+        expect(languageRow('界面语言').props.value).toBe('跟随系统');
+        jest.mocked(getLocales).mockReturnValueOnce([{ ...getLocales()[0], languageCode: 'en' }]);
+        await ReactTestRenderer.act(async () => refreshAppLanguage());
+        expect(languageRow('App Language').props.value).toBe('Follow System');
     });
 
     it('在 App 设置中直接显示两个通知开关，使用与其他设置页一致的深色分组标题', async () => {

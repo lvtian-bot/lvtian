@@ -85,6 +85,9 @@ function BubbleImageButton(props: React.ComponentProps<typeof TouchableOpacity>)
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 const TYPING_INDICATOR_DELAY_MS = 1500;
 const INITIAL_COMPOSER_HEIGHT = 60;
+const COMPOSER_HORIZONTAL_INSET = 14;
+const COMPOSER_BOTTOM_INSET = 12;
+const ATTACHMENT_MENU_GAP = 8;
 // Allow the reveal's native layout commit to arrive before removing cell transitions.
 const CHAT_SEND_LAYOUT_GRACE_MS = 50;
 
@@ -159,7 +162,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const composerShift = useSharedValue<ChatComposerShift>({ batch: 0, amount: 0 });
     const [frozenComposer, setFrozenComposer] = useState<{ messageId: string; height: number }>();
     const frozenComposerIdRef = useRef<string | undefined>(undefined);
-    const currentCapsuleHeightRef = useRef(0);
+    const inputCapsuleHeight = useSharedValue(0);
     const idleCapsuleHeightRef = useRef<{ fontSize: number; height: number }>({
         fontSize: metrics.chatInput,
         height: 0,
@@ -251,6 +254,11 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const composerKeyboardStyle = useAnimatedStyle(() => ({
         transform: [{ translateY: keyboardTranslation.value }],
     }));
+    const attachMenuPosition = useAnimatedStyle(() => ({
+        bottom: (inputCapsuleHeight.value || INITIAL_COMPOSER_HEIGHT - COMPOSER_BOTTOM_INSET)
+            + COMPOSER_BOTTOM_INSET + ATTACHMENT_MENU_GAP,
+        transform: [{ translateY: keyboardTranslation.value }],
+    }));
     const selectionViewportStyle = useAnimatedStyle(() => ({
         bottom: composerHeight.value + Math.max(0, -keyboardTranslation.value),
     }));
@@ -313,11 +321,11 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     }, [isInputCapsuleIdle]);
     const handleInputCapsuleLayout = useCallback((event: LayoutChangeEvent) => {
         const height = event.nativeEvent.layout.height;
-        currentCapsuleHeightRef.current = height;
+        inputCapsuleHeight.value = height;
         if (isInputCapsuleIdleRef.current) {
             idleCapsuleHeightRef.current = { fontSize: metrics.chatInput, height };
         }
-    }, [metrics.chatInput]);
+    }, [inputCapsuleHeight, metrics.chatInput]);
     const [submittedId, setSubmittedId] = useState<string>();
     const taskRunning = taskState === 'processing' || taskState === 'awaiting_approval';
     const [showTypingIndicator, setShowTypingIndicator] = useState(false);
@@ -860,15 +868,16 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         const atBottom = distance <= 4;
         const idleHeight = idleCapsuleHeightRef.current.fontSize === metrics.chatInput
             ? idleCapsuleHeightRef.current.height : 0;
+        const capsuleHeight = inputCapsuleHeight.value;
         const composerCollapse = savedDrafts.current.length === 0 && idleHeight > 0
-            ? Math.max(0, currentCapsuleHeightRef.current - idleHeight) : 0;
+            ? Math.max(0, capsuleHeight - idleHeight) : 0;
         const message = articleReference
             ? `${t('moments.discussionFile', { path: JSON.stringify(articleReference.filePath) })}\n\n${text}` : text;
         const messageId = AssistantClient.getInstance().sendMessage(message, attachments.length > 0 ? attachments : undefined);
         if (atBottom && !reduceMotion) {
             if (composerCollapse > 0) {
                 frozenComposerIdRef.current = messageId;
-                setFrozenComposer({ messageId, height: currentCapsuleHeightRef.current });
+                setFrozenComposer({ messageId, height: capsuleHeight });
                 pendingSlideCollapseRef.current.set(messageId, composerCollapse);
             } else {
                 releaseFrozenComposer();
@@ -1294,39 +1303,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
             {/* 底部输入区 */}
             <View style={styles.inputArea} pointerEvents="box-none">
-                {isAttachMenuVisible && (
-                    <View style={styles.attachMenuPopover}>
-                        <TouchableOpacity
-                            style={styles.attachMenuItem}
-                            onPress={() => {
-                                setIsAttachMenuVisible(false);
-                                pickImage();
-                            }}
-                            activeOpacity={0.7}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('chat.pickImage')}
-                        >
-                            <Ionicons name="images-outline" size={24} color={theme.colors.text} />
-                            <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickImage')}</Text>
-                        </TouchableOpacity>
-
-                        <TouchableOpacity
-                            style={styles.attachMenuItem}
-                            onPress={() => {
-                                setIsAttachMenuVisible(false);
-                                pickDocument();
-                            }}
-                            activeOpacity={0.7}
-                            accessibilityRole="button"
-                            accessibilityLabel={t('chat.pickDocument')}
-                        >
-                            <Ionicons name="document-outline" size={24} color={theme.colors.text} />
-                            <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickDocument')}</Text>
-                        </TouchableOpacity>
-                    </View>
-                )}
-
-                {showSlashMenu && filteredSlashItems.length > 0 && (
+                {!isAttachMenuVisible && showSlashMenu && filteredSlashItems.length > 0 && (
                     <View style={styles.slashMenuContainer}>
                         <FlatList
                             data={filteredSlashItems}
@@ -1520,6 +1497,37 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 </View>
             </View>
             </Animated.View>
+            {isAttachMenuVisible && (
+                <Animated.View testID="chat-attachment-menu" style={[styles.attachMenuPopover, attachMenuPosition]}>
+                    <TouchableOpacity
+                        style={styles.attachMenuItem}
+                        onPress={() => {
+                            setIsAttachMenuVisible(false);
+                            pickImage();
+                        }}
+                        activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('chat.pickImage')}
+                    >
+                        <Ionicons name="images-outline" size={24} color={theme.colors.text} />
+                        <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickImage')}</Text>
+                    </TouchableOpacity>
+
+                    <TouchableOpacity
+                        style={styles.attachMenuItem}
+                        onPress={() => {
+                            setIsAttachMenuVisible(false);
+                            pickDocument();
+                        }}
+                        activeOpacity={0.7}
+                        accessibilityRole="button"
+                        accessibilityLabel={t('chat.pickDocument')}
+                    >
+                        <Ionicons name="document-outline" size={24} color={theme.colors.text} />
+                        <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickDocument')}</Text>
+                    </TouchableOpacity>
+                </Animated.View>
+            )}
             <ImageViewerModal
                 visible={fileState?.type === 'loading-image' || Boolean(displayedImage)}
                 imageUri={displayedImage?.uri ?? null}
@@ -1712,18 +1720,16 @@ const styles = StyleSheet.create({
         color: theme.colors.textTertiary,
     },
     inputArea: {
-        paddingHorizontal: 14,
+        paddingHorizontal: COMPOSER_HORIZONTAL_INSET,
         // 上移输入框 4 dp，同时保留原来的输入区总高。
         paddingTop: 4,
-        paddingBottom: 12,
+        paddingBottom: COMPOSER_BOTTOM_INSET,
         position: 'relative',
         zIndex: 25,
     },
     attachMenuPopover: {
         position: 'absolute',
-        bottom: '100%',
-        left: 14,
-        marginBottom: 8,
+        left: COMPOSER_HORIZONTAL_INSET,
         backgroundColor: theme.colors.white,
         borderRadius: theme.radius.lg,
         padding: 6,
