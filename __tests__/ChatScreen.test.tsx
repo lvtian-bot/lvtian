@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Alert, FlatList, Keyboard, Linking, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import * as Reanimated from 'react-native-reanimated';
 import * as KeyboardController from 'react-native-keyboard-controller';
 import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
@@ -272,6 +273,21 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.update(renderRow()));
         expect(root.findByType(ChatBubbleSelection).props.anchor.body).toMatchObject({ text: content, markdown: false, user: true });
         await ReactTestRenderer.act(async () => row.unmount());
+    });
+
+    it.each([24, 48])('选字触摸区域避开 %i dp 状态栏，阅读视口仍铺满', async (top) => {
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(
+                <SafeAreaInsetsContext.Provider value={{ top, left: 0, right: 0, bottom: 0 }}>
+                    <ChatScreen identityHeight={top + 90} />
+                </SafeAreaInsetsContext.Provider>,
+            );
+        });
+        const root = currentRenderer!.root;
+        const selection = root.findAllByProps({ testID: 'chat-selection-viewport' })[0];
+        expect(StyleSheet.flatten(selection.props.style)).toMatchObject({ top: top + 16, bottom: 60 });
+        const list = root.findAllByProps({ testID: 'chat-message-viewport' })[0];
+        expect(StyleSheet.flatten(list.props.style)).toEqual({ flex: 1 });
     });
 
     it('选择文本打开一个包含整个富文本正文的选区，保留原消息节点和时钟', async () => {
@@ -1274,7 +1290,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const input = root.findByType(TextInput);
 
         // 未输入时不显示斜杠菜单
-        expect(root.findAll((node) => node.props.style && node.props.style.maxHeight === 220).length).toBe(0);
+        expect(root.findAllByProps({ testID: 'chat-slash-menu' })).toHaveLength(0);
 
         // 键入 /
         await ReactTestRenderer.act(async () => {
@@ -1286,6 +1302,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(allTextsAfterSlash).toContain('/new');
         expect(allTextsAfterSlash).toContain('/vps-ops');
         expect(allTextsAfterSlash).toContain('/expo-app-release');
+
+        const rows = root.findByProps({ testID: 'chat-slash-menu' }).findAllByType(TouchableOpacity);
+        const skillTexts = rows[1].findAllByType(Text);
+        expect(skillTexts.map(node => node.props.children)).toEqual(['/vps-ops', 'VPS 运维规程']);
+        expect(skillTexts.every(node => node.props.numberOfLines === 1)).toBe(true);
+        expect(StyleSheet.flatten(rows[1].props.style).flexDirection).toBe('row');
+        expect(rows[1].props.accessibilityLabel).toContain('VPS 运维规程');
 
         // 点击 /new 菜单项
         const newMenuItem = root.findAllByType(TouchableOpacity).find((touch) => {
@@ -1333,7 +1356,35 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(allTexts.some((txt) => /上下文已重置|Context has been reset/i.test(txt))).toBe(true);
     });
 
-    it('点击技能卡片自动补全命令名称及空格', async () => {
+    it('斜杠搜索优先显示名称前缀匹配，保留名称片段和中文说明搜索', async () => {
+        jest.spyOn(AssistantClient.getInstance(), 'fetchSkills').mockResolvedValue([]);
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ skills: [
+                { name: 'daily-mail', description: '工作日报' },
+                { name: 'inbox', description: '整理\nMail 邮件' },
+                { name: 'mail-send', description: '发送邮件' },
+                { name: 'mail-search', description: '' },
+            ] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const input = root.findByType(TextInput);
+        const search = async (query: string) => {
+            await ReactTestRenderer.act(async () => { input.props.onChangeText(query); });
+            return root.findAllByType(Text).map(node => node.props.children)
+                .filter(text => typeof text === 'string' && text.startsWith('/'));
+        };
+
+        expect(await search('/MAIL')).toEqual(['/mail-send', '/mail-search', '/daily-mail', '/inbox']);
+        expect(root.findByProps({ testID: 'chat-slash-menu' }).findAllByType(Text)
+            .map(node => node.props.children)).toContain('整理 Mail 邮件');
+        expect(await search('/邮件')).toEqual(['/inbox', '/mail-send']);
+        expect(await search('/无匹配')).toEqual([]);
+        expect(root.findAllByProps({ testID: 'chat-slash-menu' })).toHaveLength(0);
+    });
+
+    it('轻点技能发送一次完整命令并收起菜单', async () => {
+        const send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('skill-message');
         const fetchSkills = jest.spyOn(AssistantClient.getInstance(), 'fetchSkills').mockImplementation(async () => {
             const skills = [{ name: 'vps-ops', description: 'VPS 运维规程' }];
             useAssistantStore.getState().setSkills(skills);
@@ -1366,7 +1417,48 @@ describe('ChatScreen 输入区与操作菜单', () => {
             skillMenuItem!.props.onPress();
         });
 
-        expect(input.props.value).toBe('/vps-ops ');
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledWith('/vps-ops', undefined);
+        expect(input.props.value).toBe('');
+        expect(root.findAllByProps({ testID: 'chat-slash-menu' })).toHaveLength(0);
+    });
+
+    it.each(['/new', '/vps-ops'])('长按 %s 后松手只补全并留一个空格，不发送或重置会话', async (command) => {
+        const client = AssistantClient.getInstance();
+        const send = jest.spyOn(client, 'sendMessage').mockReturnValue('unexpected');
+        const reset = jest.spyOn(client, 'resetSession').mockResolvedValue(true);
+        jest.spyOn(client, 'fetchSkills').mockResolvedValue([]);
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ skills: [{ name: 'vps-ops', description: 'VPS 运维规程' }] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const input = root.findByType(TextInput);
+        await ReactTestRenderer.act(async () => { input.props.onChangeText('/'); });
+        const menu = root.findByProps({ testID: 'chat-slash-menu' });
+        const row = menu.find(node => node.props.accessibilityLabel?.startsWith(command + ' ')
+            && typeof node.props.onResponderGrant === 'function');
+        const { onResponderGrant, onResponderRelease } = row.props;
+        const event = {
+            persist: jest.fn(),
+            dispatchConfig: { registrationName: 'onResponderGrant' },
+            currentTarget: { measure: (callback: (...layout: number[]) => void) => callback(0, 0, 320, 44, 0, 0) },
+            nativeEvent: { pageX: 10, pageY: 10, locationX: 10, locationY: 10 },
+        };
+        jest.useFakeTimers();
+        try {
+            await ReactTestRenderer.act(async () => {
+                onResponderGrant(event);
+                jest.advanceTimersByTime(550);
+                onResponderRelease(event);
+            });
+        } finally {
+            jest.useRealTimers();
+        }
+        expect(send).not.toHaveBeenCalled();
+        expect(reset).not.toHaveBeenCalled();
+        expect(input.props.value).toBe(`${command} `);
+        expect(root.findAllByProps({ testID: 'chat-slash-menu' })).toHaveLength(0);
     });
 
     it('/new 重置失败时提示失败 Toast，不误报成功', async () => {
