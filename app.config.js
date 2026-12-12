@@ -137,7 +137,7 @@ module.exports = {
         ios: {
             supportsTablet: true,
             bundleIdentifier: "com.lvtian",
-            buildNumber: "34"
+            buildNumber: "35"
         },
         android: {
             package: "com.lvtian",
@@ -145,7 +145,7 @@ module.exports = {
             ...(process.env.LVTIAN_GOOGLE_SERVICES_FILE && {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
-            versionCode: 34,
+            versionCode: 35,
             enableProGuardInReleaseBuilds: true,
             adaptiveIcon: {
                 foregroundImage: "./assets/adaptive-icon.png",
@@ -170,8 +170,13 @@ module.exports = {
                     "android": {
                         buildArchs: [androidArchitecture],
                         "usesCleartextTraffic": true,
-                        // Preserve fs2's Kotlin and JNI integration in minified Android builds.
-                        extraProguardRules: "-keep class com.rnfs2.** { *; }\n-keep class com.margelo.nitro.fs2.** { *; }"
+                        extraProguardRules: [
+                            // Preserve fs2's Kotlin and JNI integration in minified Android builds.
+                            "-keep class com.rnfs2.** { *; }",
+                            "-keep class com.margelo.nitro.fs2.** { *; }",
+                            // Expo 通过反射创建这个直接继承 ViewGroup 的视图。
+                            "-keep class com.lvtian.chattable.ChatTableGestureView { public <init>(android.content.Context); }",
+                        ].join("\n")
                     }
                 }
             ],
