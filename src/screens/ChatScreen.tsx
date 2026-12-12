@@ -88,8 +88,16 @@ const INITIAL_COMPOSER_HEIGHT = 60;
 const COMPOSER_HORIZONTAL_INSET = 14;
 const COMPOSER_BOTTOM_INSET = 12;
 const ATTACHMENT_MENU_GAP = 8;
+const SLASH_ROW_HEIGHT = 44;
+
 // Allow the reveal's native layout commit to arrive before removing cell transitions.
 const CHAT_SEND_LAYOUT_GRACE_MS = 50;
+
+interface SlashItem {
+    type: 'command' | 'skill';
+    name: string;
+    description: string;
+}
 
 /** 服务端稳定错误码 → i18n 键：按码本地化渲染，未知码与历史中文文案按原文兜底显示 */
 const ERROR_CODE_I18N_KEYS: Record<string, string> = {
@@ -422,64 +430,40 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         }
     }, [connectionState, showSlashMenu]);
 
-    const filterText = useMemo(() => {
-        return showSlashMenu ? inputContent.slice(1).toLowerCase().trim() : '';
-    }, [showSlashMenu, inputContent]);
-
+    const filterText = showSlashMenu ? inputContent.slice(1).toLowerCase().trim() : '';
+    const slashListRef = useRef<FlatList<SlashItem>>(null);
     const filteredSlashItems = useMemo(() => {
         if (!showSlashMenu) return [];
-        const all: Array<{
-            id: string;
-            type: 'command' | 'skill';
-            name: string;
-            label: string;
-            description: string;
-            icon: keyof typeof Icon.glyphMap;
-        }> = [
-            {
-                id: 'cmd-new',
-                type: 'command',
-                name: 'new',
-                label: '/new',
-                description: t('assistant.commandNewDesc', '重置会话上下文'),
-                icon: 'restart-alt',
-            },
-            ...skills.map((s) => ({
-                id: `skill-${s.name}`,
+        const all: SlashItem[] = [
+            { type: 'command', name: 'new', description: t('assistant.commandNewDesc') },
+            ...skills.map(({ name, description }) => ({
                 type: 'skill' as const,
-                name: s.name,
-                label: `/${s.name}`,
-                description: s.description || s.name,
-                icon: 'extension' as const,
+                name,
+                description: description?.trim().replace(/\s+/g, ' ') ?? '',
             })),
         ];
         if (!filterText) return all;
-        return all.filter(
-            (item) =>
-                item.name.toLowerCase().includes(filterText) ||
-                item.description.toLowerCase().includes(filterText)
-        );
+
+        const prefixes: SlashItem[] = [];
+        const otherMatches: SlashItem[] = [];
+        for (const item of all) {
+            const name = item.name.toLowerCase();
+            if (name.startsWith(filterText)) prefixes.push(item);
+            else if (name.includes(filterText) || item.description.toLowerCase().includes(filterText)) {
+                otherMatches.push(item);
+            }
+        }
+        return prefixes.concat(otherMatches);
     }, [showSlashMenu, filterText, skills, t]);
 
-    const handleSelectSlashItem = useCallback(async (item: { name: string; type: 'command' | 'skill' }) => {
-        if (item.name === 'new') {
-            setInputContent('');
-            try {
-                const ok = await AssistantClient.getInstance().resetSession();
-                if (ok) {
-                    showToast(t('assistant.sessionResetToast', '上下文已重置'));
-                } else {
-                    showToast(t('assistant.sessionResetFailed', '重置上下文失败，请稍后重试'));
-                }
-            } catch (err) {
-                console.warn('[ChatScreen] resetSession failed:', err);
-                showToast(t('assistant.sessionResetFailed', '重置上下文失败，请稍后重试'));
-            }
-        } else {
-            setInputContent(`/${item.name} `);
-            chatInputRef.current?.focus();
-        }
-    }, [showToast, t]);
+    useLayoutEffect(() => {
+        slashListRef.current?.scrollToOffset({ offset: 0, animated: false });
+    }, [filterText]);
+
+    const completeSlashItem = (name: string) => {
+        setInputContent(`/${name} `);
+        chatInputRef.current?.focus();
+    };
 
     const [showScrollBottom, setShowScrollBottom] = useState(false);
     const scrollGestureRef = useRef({ active: false, startDistance: Number.NaN });
@@ -865,8 +849,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         setIsAttachMenuVisible((prev) => !prev);
     }, []);
 
-    const handleSend = () => {
-        const trimmed = inputContent.trim();
+    const handleSend = (content: string) => {
+        const trimmed = content.trim();
         if (trimmed === '/new') {
             releaseFrozenComposer();
             finishComposer();
@@ -1354,8 +1338,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 {!isAttachMenuVisible && showSlashMenu && filteredSlashItems.length > 0 && (
                     <View style={styles.slashMenuContainer}>
                         <FlatList
+                            ref={slashListRef}
+                            testID="chat-slash-menu"
                             data={filteredSlashItems}
-                            keyExtractor={(item) => item.id}
+                            keyExtractor={(item) => `${item.type}-${item.name}`}
                             keyboardShouldPersistTaps="always"
                             style={styles.slashMenuList}
                             contentContainerStyle={styles.slashMenuContent}
@@ -1363,35 +1349,29 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                 <TouchableOpacity
                                     style={styles.slashMenuItem}
                                     activeOpacity={0.7}
-                                    onPress={() => handleSelectSlashItem(item)}
+                                    accessibilityRole="button"
+                                    accessibilityLabel={[
+                                        `/${item.name}`,
+                                        t(item.type === 'command' ? 'assistant.slashMenuCommands' : 'assistant.slashMenuSkills'),
+                                        item.description,
+                                    ].filter(Boolean).join(' ')}
+                                    onPress={() => handleSend(`/${item.name}`)}
+                                    onLongPress={() => completeSlashItem(item.name)}
                                 >
-                                    <View
+                                    <Text
                                         style={[
-                                            styles.slashItemIconWrap,
-                                            item.type === 'command'
-                                                ? styles.slashCommandIcon
-                                                : styles.slashSkillIcon,
+                                            styles.slashItemLabel,
+                                            { fontSize: metrics.chatBody },
+                                            !!item.description && styles.slashLabelWithDesc,
                                         ]}
-                                    >
-                                        <Icon
-                                            name={item.icon}
-                                            size={18}
-                                            color={item.type === 'command' ? theme.colors.primary : theme.colors.textSecondary}
-                                        />
-                                    </View>
-                                    <View style={styles.slashItemTextWrap}>
-                                        <View style={styles.slashItemTitleRow}>
-                                            <Text style={[styles.slashItemLabel, { fontSize: metrics.chatBody }]}>{item.label}</Text>
-                                            <Text style={styles.slashItemTypeTag}>
-                                                {item.type === 'command'
-                                                    ? t('assistant.slashMenuCommands', '命令')
-                                                    : t('assistant.slashMenuSkills', '技能')}
-                                            </Text>
-                                        </View>
-                                        <Text style={styles.slashItemDesc} numberOfLines={1} ellipsizeMode="tail">
+                                        numberOfLines={1}
+                                        ellipsizeMode="middle"
+                                    >{`/${item.name}`}</Text>
+                                    {!!item.description && (
+                                        <Text style={[styles.slashItemDesc, { fontSize: metrics.chatBody - 1 }]} numberOfLines={1}>
                                             {item.description}
                                         </Text>
-                                    </View>
+                                    )}
                                 </TouchableOpacity>
                             )}
                         />
@@ -1527,7 +1507,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         {inputContent.trim() || pendingAttachments.length > 0 ? (
                             <TouchableOpacity
                                 style={styles.sendBtnActive}
-                                onPress={handleSend}
+                                onPress={() => handleSend(inputContent)}
                                 activeOpacity={0.8}
                                 accessibilityRole="button"
                                 accessibilityLabel={t('common.send', '发送')}
@@ -2059,21 +2039,14 @@ const styles = StyleSheet.create({
     },
     slashMenuContainer: {
         backgroundColor: theme.colors.surface,
-        borderRadius: 12,
-        marginHorizontal: 12,
+        borderRadius: theme.radius.md,
         marginBottom: 8,
-        maxHeight: 220,
-        borderWidth: 1,
-        borderColor: theme.colors.border,
-        shadowColor: '#000',
-        shadowOffset: { width: 0, height: -2 },
-        shadowOpacity: 0.1,
-        shadowRadius: 4,
-        elevation: 4,
-        overflow: 'hidden',
+        ...chatComposerShadow,
     },
     slashMenuList: {
-        maxHeight: 220,
+        maxHeight: SLASH_ROW_HEIGHT * 4 + 8,
+        borderRadius: theme.radius.md,
+        overflow: 'hidden',
     },
     slashMenuContent: {
         paddingVertical: 4,
@@ -2081,48 +2054,21 @@ const styles = StyleSheet.create({
     slashMenuItem: {
         flexDirection: 'row',
         alignItems: 'center',
-        paddingHorizontal: 12,
-        paddingVertical: 10,
-        borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.inputBg,
-    },
-    slashItemIconWrap: {
-        width: 32,
-        height: 32,
-        borderRadius: 16,
-        justifyContent: 'center',
-        alignItems: 'center',
-        marginRight: 10,
-    },
-    slashCommandIcon: {
-        backgroundColor: 'rgba(37, 99, 235, 0.1)',
-    },
-    slashSkillIcon: {
-        backgroundColor: 'rgba(107, 114, 128, 0.1)',
-    },
-    slashItemTextWrap: {
-        flex: 1,
-    },
-    slashItemTitleRow: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
+        minHeight: SLASH_ROW_HEIGHT,
+        paddingHorizontal: 16,
+        paddingVertical: 6,
+        gap: 12,
     },
     slashItemLabel: {
-        fontWeight: '600',
+        flexShrink: 1,
+        fontWeight: '500',
         color: theme.colors.text,
     },
-    slashItemTypeTag: {
-        fontSize: auxFontSizes.caption,
-        color: theme.colors.textSecondary,
-        backgroundColor: theme.colors.inputBg,
-        paddingHorizontal: 6,
-        paddingVertical: 2,
-        borderRadius: 4,
+    slashLabelWithDesc: {
+        maxWidth: '65%',
     },
     slashItemDesc: {
-        fontSize: auxFontSizes.caption,
+        flex: 1,
         color: theme.colors.textSecondary,
-        marginTop: 2,
     },
 });
