@@ -43,7 +43,7 @@ import { fsService } from '../services/FileSystemService';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
 import { ChatReplyImage } from '../components/ChatReplyImage';
-import { CHAT_BUBBLE_MEASURE_TIMEOUT_MS, ChatBubbleReveal } from '../components/ChatBubbleReveal';
+import { ChatBubbleReveal } from '../components/ChatBubbleReveal';
 import { CHAT_SEND_SLIDE_MS, ChatMessageCell, ChatSendSlideContext, type ChatComposerShift } from '../components/ChatMessageCell';
 import { ImageViewerModal } from '../components/ImageViewerModal';
 import { showChatFileError } from '../components/chatFileAlerts';
@@ -69,9 +69,8 @@ import { ChatSlashMenu, type SlashItem } from '../components/ChatSlashMenu';
 import { ChatApprovalCard } from '../components/ChatApprovalCard';
 import { ChatBubbleSelection } from '../components/ChatBubbleSelection';
 import { ChatBubbleSurface, ChatBubbleTextArea, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
-import { ChatBubbleText } from '../components/ChatBubbleText';
 import { chatComposerShadow, floatingSurfaceShadow } from '../components/surfaceShadows';
-import { formatChatDate, formatChatTime, isPlainChatText, startsChatDay } from '../utils/chatDate';
+import { formatChatSeparator, isPlainChatText } from '../utils/chatDate';
 import type { ChatArticleReference, ChatStackParamList, RootStackParamList } from '../types/navigation';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics, auxFontSizes } from '../utils/fontSize';
@@ -97,6 +96,12 @@ const HISTORY_ANCHOR = { minIndexForVisible: 0 };
 
 // Allow the reveal's native layout commit to arrive before removing cell transitions.
 const CHAT_SEND_LAYOUT_GRACE_MS = 50;
+const CHAT_SEND_LAYOUT_TIMEOUT_MS = 750;
+
+function hasStandaloneBubble(item: ChatTimelineMessage) {
+    return item.role === 'user' || Boolean(item.attachments?.length || (item.status === 'error' && item.errorMessage)
+        || (item.status === 'done' && item.stopReason && item.stopReason !== 'end_turn'));
+}
 
 /** 服务端稳定错误码 → i18n 键：按码本地化渲染，未知码与历史中文文案按原文兜底显示 */
 const ERROR_CODE_I18N_KEYS: Record<string, string> = {
@@ -207,6 +212,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     }, [composerShift, releaseFrozenComposer]);
 
     const handleSendSlideReady = useCallback((id: string) => {
+        if (!activeSlideIdsRef.current.has(id)) return;
         const collapse = pendingSlideCollapseRef.current.get(id) ?? 0;
         pendingSlideCollapseRef.current.delete(id);
         slideShiftBatchRef.current += 1;
@@ -590,6 +596,20 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         return reversedMessages.slice(0, renderedCount);
     }, [reversedMessages, renderedCount]);
 
+    // 列表倒序。仅可见消息参与时间分隔，纯工具行和没有正文的补充尾段不占用间隔。
+    const previousMessageTimes = useMemo(() => {
+        const times: (number | undefined)[] = [];
+        let previous: number | undefined;
+        for (let i = displayMessages.length - 1; i >= 0; i--) {
+            const row = displayMessages[i];
+            times[i] = previous;
+            if (hasStandaloneBubble(row) || row.content.trim() || row.replyImages?.length || getBackgroundRecoveryText(row, t)) {
+                previous = row.timelineTimestamp ?? row.timestamp;
+            }
+        }
+        return times;
+    }, [displayMessages, t]);
+
     const interactionRow = menu?.body.rowKey ?? selecting?.body.rowKey;
     useEffect(() => {
         if (interactionRow && !displayMessages.some(message => (message.timelineKey ?? message.id) === interactionRow)) {
@@ -915,7 +935,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             }
             activeSlideIdsRef.current.add(messageId);
             setSendSlides(previous => new Map(previous).set(messageId, 'measuring'));
-            expireSendSlide(messageId, CHAT_BUBBLE_MEASURE_TIMEOUT_MS + CHAT_SEND_SLIDE_MS + CHAT_SEND_LAYOUT_GRACE_MS);
+            expireSendSlide(messageId, CHAT_SEND_LAYOUT_TIMEOUT_MS + CHAT_SEND_SLIDE_MS + CHAT_SEND_LAYOUT_GRACE_MS);
         } else {
             releaseFrozenComposer();
         }
@@ -1101,16 +1121,13 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 extraData={`${dateNow}-${chatI18n.language}`}
                 renderItem={({ item, index }) => {
                     const isUser = item.role === 'user';
-                    const time = formatChatTime(item.timestamp, chatI18n.language);
+                    const streaming = !isUser && item.status === 'processing';
+                    const textStyle = [styles.userText, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }];
                     // 工具调用只用于划分回复段落，聊天展示正文和图片。
                     const recoveryText = getBackgroundRecoveryText(item, t);
                     const assistantParts = isUser ? [] : recoveryText !== undefined
                         ? [{ type: 'text' as const, key: 'text-0', text: recoveryText }]
                         : getAssistantDisplayParts(item).filter((part) => part.type !== 'tools');
-                    const lastPartKey = assistantParts.at(-1)?.key;
-                    // Status changes must not move the clock from a footer into
-                    // the body after acknowledgement. Only actionable states need a footer.
-                    const inlineUserTime = isUser && Boolean(item.content);
                     const pendingItem = pendingById.get(item.id);
                     const dimUserBubble = isUser && pendingItem && !pendingItem.submittedOnline && !pendingItem.attempted;
                     const source = isUser && item.quote && item.quote.seq > clearedSeq ? item.quote : undefined;
@@ -1122,25 +1139,17 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const statusText = item.status === 'error' && item.errorMessage ? translateErrorMessage(item.errorMessage)
                         : item.status === 'done' && item.stopReason && item.stopReason !== 'end_turn'
                             ? t('assistant.replyTruncated', '回复因达到最大长度被截断') : '';
-                    // Data is newest-first, while each cell remains top-to-bottom.
-                    const showDate = startsChatDay(item.timelineTimestamp ?? item.timestamp, displayMessages[index + 1]?.timelineTimestamp ?? displayMessages[index + 1]?.timestamp);
-                    const hasProseBubble = isUser || Boolean(item.attachments?.length ||
-                        item.errorMessage || (item.stopReason && item.stopReason !== 'end_turn'));
-                    // 纯工具消息已移出聊天：不保留空行，只在跨天时保留日期分隔。
-                    const hasVisibleRow = isUser || assistantParts.length > 0 || hasProseBubble;
-                    const bubblePressable = hasVisibleRow ? (
+                    const standalone = hasStandaloneBubble(item);
+                    if (!standalone && !assistantParts.length) return null;
+                    const separator = formatChatSeparator(item.timelineTimestamp ?? item.timestamp,
+                        previousMessageTimes[index], dateNow, chatI18n.language, t);
+                    const bubblePressable = (
                         <View style={isUser ? styles.userBubblePressable : styles.assistantMessageGroup}>
                             {!isUser && assistantParts.map((part) => {
-                                const partTime = part.key === lastPartKey && item.completedAt
-                                    ? formatChatTime(item.completedAt, chatI18n.language)
-                                    : time;
                                 if (part.type === 'image') {
                                     return (
                                         <ChatBubbleSurface key={part.key} style={[styles.bubble, styles.assistantBubble, styles.replyImageBubble]}>
                                             <ChatReplyImage reference={{ id: part.image.id }} onPreview={setPreviewImage} />
-                                            <View style={styles.msgFooter}>
-                                                <Text style={[styles.timeText, styles.assistantTime]}>{partTime}</Text>
-                                            </View>
                                         </ChatBubbleSurface>
                                     );
                                 }
@@ -1150,17 +1159,16 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         testID={`assistant-prose-${item.id}-${part.key}`}
                                         style={[styles.bubble, styles.assistantBubble]}
                                     >
-                                        <ChatBubbleText selectable={false} text={part.text} time={partTime}
-                                            textStyle={[styles.userText, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]} />
+                                        <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{part.text}</Text>
                                     </ChatBubbleSurface>
                                 ) : (
-                                    <ChatMarkdownBubble actions={actions(part.key, part.text, true)} key={part.key} text={part.text} time={partTime} metrics={metrics}
+                                    <ChatMarkdownBubble actions={actions(part.key, part.text, true)} key={part.key} text={part.text} streaming={streaming} metrics={metrics}
                                         localImages={{ serverIdentity, enabled: item.status !== 'processing', onPreview: setPreviewImage }}
                                         onOpenFile={openChatFile}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
                                 );
                             })}
-                            {hasProseBubble && <ChatBubbleSurface actions={actions('body', isUser ? item.content : statusText)}
+                            {standalone && <ChatBubbleSurface actions={actions('body', isUser ? item.content : statusText)}
                                 testID={isUser ? `user-bubble-${item.id}` : `assistant-prose-${item.id}`}
                                 style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble, dimUserBubble && styles.pendingBubble]}
                             >
@@ -1211,20 +1219,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
                                 {isUser ? (
                                     <ChatBubbleTextArea>
-                                        {inlineUserTime ? <ChatBubbleText text={item.content} time={time} selectable={false}
-                                            textStyle={[styles.userText, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]} /> : <Text
-                                            style={[
-                                                styles.userText,
-                                                {
-                                                    fontSize: metrics.chatBody,
-                                                    lineHeight: metrics.chatLineHeight,
-                                                },
-                                            ]}
-                                            selectable={false}
-                                            selectionColor={chatSelectionColor}
-                                        >
-                                            {item.content}
-                                        </Text>}
+                                        <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{item.content}</Text>
                                     </ChatBubbleTextArea>
                                 ) : (
                                     <ChatBubbleTextArea style={styles.assistantContentContainer}>
@@ -1243,29 +1238,16 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         )}
                                     </ChatBubbleTextArea>
                                 )}
-
-                                {/* 时间与状态 */}
-                                {!inlineUserTime && <View style={styles.msgFooter}>
-                                    <Text style={[styles.timeText, isUser ? styles.userTime : styles.assistantTime]}>
-                                        {!isUser && item.completedAt ? formatChatTime(item.completedAt, chatI18n.language) : time}
-                                    </Text>
-                                </View>}
                             </ChatBubbleSurface>}
                         </View>
-                    ) : null;
-                    const dateSeparator = showDate ? (
-                        <View style={styles.dateSeparator} testID={`chat-date-${item.id}`}>
-                            <Text style={styles.dateSeparatorText}>
-                                {formatChatDate(item.timelineTimestamp ?? item.timestamp, dateNow, chatI18n.language, t)}
-                            </Text>
+                    );
+                    const dateSeparator = separator ? (
+                        <View style={styles.dateSeparator} testID={`chat-date-${rowKey}`}>
+                            <Text selectable={false} style={styles.dateSeparatorText}>{separator}</Text>
                         </View>
                     ) : null;
                     return (
-                        <View>
-                        {hasVisibleRow ? <ChatBubbleReveal
-                            layoutKey={JSON.stringify([item.id, metrics])}
-                            dateSeparator={dateSeparator}
-                            streaming={!isUser && item.status === 'processing'}
+                        <ChatBubbleReveal dateSeparator={dateSeparator}
                             entrancePending={isUser && sendSlides.get(item.id) === 'measuring'}
                             onEntranceReady={isUser && sendSlides.get(item.id) === 'measuring'
                                 ? () => handleSendSlideReady(item.id) : undefined}
@@ -1301,8 +1283,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                     )}
                                 </View>
                             ) : bubblePressable}
-                        </ChatBubbleReveal> : dateSeparator}
-                        </View>
+                        </ChatBubbleReveal>
                     );
                 }}
             />
@@ -1743,21 +1724,6 @@ const styles = StyleSheet.create({
         fontSize: auxFontSizes.caption,
         color: theme.colors.warnText,
         marginTop: 6,
-    },
-    msgFooter: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'flex-end',
-        marginTop: 4,
-    },
-    timeText: {
-        fontSize: auxFontSizes.caption,
-    },
-    userTime: {
-        color: 'rgba(17, 24, 39, 0.5)',
-    },
-    assistantTime: {
-        color: theme.colors.textTertiary,
     },
     inputArea: {
         paddingHorizontal: COMPOSER_HORIZONTAL_INSET,
