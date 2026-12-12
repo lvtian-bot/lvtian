@@ -30,7 +30,7 @@ async function listModels(ctx: Context, signal: AbortSignal): Promise<ModelCatal
     // DSH listModels has no signal parameter. Bound each provider independently.
     let expire!: () => void;
     const deadline = new Promise<undefined>(resolve => { expire = () => resolve(undefined); });
-    using listener = addAbortListener(signal, expire);
+    using _listener = addAbortListener(signal, expire);
     const providers = ctx.llm.listProviders();
     const groups = await Promise.all(providers.map(async provider => {
         try {
