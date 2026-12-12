@@ -182,6 +182,8 @@ interface SessionRuntime {
     receivedToolStarts: Set<string>;
     toolSeq: number;
     toolProgress: Map<string, Record<string, unknown>>;
+    /** 每个正在执行的长等待只登记一次截止时间，其他工具的进展不能重启这段等待。 */
+    waitDeadlines: Map<string, number>;
     latestAssistantText?: { id?: string; head: string; tail: string; totalLength: number };
     imageDeliveryError?: unknown;
     nativeReplyReceipt?: string;
@@ -205,6 +207,18 @@ interface AcpPermissionRequest {
 
 /** 引擎连接建立与 initialize 握手的总限时：进程活着但协议挂死时按启动失败回收 */
 const ENGINE_START_TIMEOUT_MS = 30_000;
+const AGENT_WAIT_GRACE_MS = 60_000;
+
+// 仅承认 DSH wait_agent 的有效显式期限。job_output 默认最多等 10 分钟，
+// 其他工具的 timeout_ms 可能只约束局部操作，不能作为整轮等待的依据。
+function explicitAgentWait(tool: Record<string, unknown>): number | undefined {
+    if (tool.title !== 'wait_agent' || tool.status !== 'in_progress') return;
+    const input = tool.rawInput;
+    if (!input || typeof input !== 'object' || !('timeout_ms' in input)) return;
+    const ms = input.timeout_ms;
+    if (typeof ms === 'number' && Number.isSafeInteger(ms) && ms >= 10_000 && ms <= 3_600_000) return ms;
+}
+
 const MODEL_CONFIG_TIMEOUT_MS = 8_000;
 
 interface AcpModelConfigState {
@@ -950,13 +964,21 @@ export class AcpEngineManager {
             return;
         }
         clearTimeout(this.taskWatchdogTimers.get(sessionId));
+        const active = this.runtimes.get(sessionId);
+        let delayMs = this.taskTimeoutMs;
+        if (active?.assistantMessageId === assistantMessageId && active.waitDeadlines.size) {
+            const now = performance.now();
+            for (const deadline of active.waitDeadlines.values()) {
+                delayMs = Math.max(delayMs, Math.ceil(deadline - now));
+            }
+        }
         const timer = setTimeout(() => {
             this.taskWatchdogTimers.delete(sessionId);
             if (this.activeSessions.get(sessionId) !== assistantMessageId) {
                 return; // 该执行已结束，不属于本次回收范围
             }
             if (this.stoppedSessions.has(sessionId)) return;
-            console.warn(`[AcpEngine] 会话 ${sessionId} 连续 ${this.taskTimeoutMs}ms 无实质进展，取消当前轮`);
+            console.warn(`[AcpEngine] 会话 ${sessionId} 连续 ${delayMs}ms 无实质进展，取消当前轮`);
             this.timedOutSessions.add(sessionId);
             this.runtimes.get(sessionId)?.workspaceLifetime.abort();
             this.sessionManager.updateMessage(sessionId, assistantMessageId, (m) => {
@@ -972,7 +994,7 @@ export class AcpEngineManager {
             }
             // 没有可取消的底层会话（启动/解析挂起）也走同一回收宽限期。
             this.scheduleStopRecovery(sessionId, assistantMessageId);
-        }, this.taskTimeoutMs);
+        }, delayMs);
         timer.unref?.();
         this.taskWatchdogTimers.set(sessionId, timer);
     }
@@ -1164,6 +1186,7 @@ export class AcpEngineManager {
                 receivedToolStarts: new Set(),
                 toolSeq: 0,
                 toolProgress: new Map(),
+                waitDeadlines: new Map(),
             };
             if (this.replyBridge) replyScope = { bridge: this.replyBridge, engineSessionId };
             this.runtimes.set(sessionId, runtime);
@@ -1700,8 +1723,17 @@ export class AcpEngineManager {
                 if (['status', 'title', 'rawInput', 'rawOutput', 'content'].includes(key)
                     && val !== undefined && val !== null && val !== '') next[key] = val;
             }
-            if (!previous || JSON.stringify(previous) !== JSON.stringify(next)) progress();
+            if (previous && JSON.stringify(previous) === JSON.stringify(next)) return;
             runtime.toolProgress.set(id, next);
+            if (next.status === 'completed' || next.status === 'failed') {
+                runtime.waitDeadlines.delete(id);
+            } else if (!runtime.waitDeadlines.has(id) && (!previous || previous.status === 'pending')) {
+                const waitMs = explicitAgentWait(next);
+                if (waitMs !== undefined && waitMs >= this.taskTimeoutMs) {
+                    runtime.waitDeadlines.set(id, performance.now() + waitMs + AGENT_WAIT_GRACE_MS);
+                }
+            }
+            progress();
         };
         switch (update.sessionUpdate) {
             case 'agent_message_chunk': {

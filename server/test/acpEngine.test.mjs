@@ -831,6 +831,83 @@ test('实质文本/思考/工具进展允许任务超过原总时长期限', { t
     await manager.stopAll();
 });
 
+const minute = 60_000;
+const agentWait = (id, minutes) => ({
+    sessionUpdate: 'tool_call', toolCallId: id, title: 'wait_agent', status: 'in_progress',
+    rawInput: { timeout_ms: minutes * minute },
+});
+
+async function checkTimeoutAfter(t, exercise) {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    t.mock.method(performance, 'now', () => Date.now());
+    const finished = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    const { manager } = buildManager({
+        promptBehavior: async (_c, notify) => {
+            started.resolve(notify);
+            return finished.promise;
+        },
+        onCancel: () => finished.resolve({ stopReason: 'cancelled' }),
+    });
+    t.after(async () => { finished.resolve({ stopReason: 'cancelled' }); await manager.stopAll(); });
+    const events = [];
+    const task = manager.execute('main', 'long-wait', 'wait', collectCallbacks(events));
+    const notify = await started.promise;
+    const tick = ms => t.mock.timers.tick(ms);
+    const remaining = await exercise(notify, tick);
+    tick(remaining - 1);
+    assert.equal(manager.timedOutSessions.has('main'), false);
+    assert.equal(manager.isRunning('main'), true);
+    tick(1);
+    assert.equal(manager.timedOutSessions.has('main'), true);
+    await task;
+    assert.equal(events.find(e => e.status === 'error')?.payload.code, 'task_timeout');
+}
+
+test('明确等待 60 分钟保留 1 分钟缓冲，重复通知和其他工具进展不重启等待', async t => {
+    await checkTimeoutAfter(t, async (notify, tick) => {
+        await notify(agentWait('long', 60));
+        tick(15 * minute);
+        await notify(agentWait('long', 60));
+        await notify({ sessionUpdate: 'tool_call', toolCallId: 'other', title: 'read', status: 'completed' });
+        return 46 * minute;
+    });
+});
+
+test('并行等待中最长的一项提前完成，剩余等待仍按原截止时间保护', async t => {
+    await checkTimeoutAfter(t, async (notify, tick) => {
+        await notify(agentWait('long', 60));
+        await notify({ ...agentWait('short', 45), status: 'pending' });
+        tick(minute);
+        await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'short', status: 'in_progress' });
+        tick(minute);
+        await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'long', status: 'completed' });
+        return 45 * minute;
+    });
+});
+
+test('等待提前失败后恢复 30 分钟保护，已结束和无效的等待不延长时限', async t => {
+    await checkTimeoutAfter(t, async (notify, tick) => {
+        await notify(agentWait('long', 60));
+        tick(minute);
+        await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'long', status: 'failed' });
+        await notify({ ...agentWait('done', 60), status: 'completed' });
+        await notify({ ...agentWait('queued', 60), status: 'pending' });
+        await notify(agentWait('invalid', 61));
+        await notify({ ...agentWait('other', 60), title: 'external' });
+        return 30 * minute;
+    });
+});
+
+test('长等待将结束时收到实质进展，仍享有完整的 30 分钟保护', async t => {
+    await checkTimeoutAfter(t, async (notify, tick) => {
+        await notify(agentWait('long', 60));
+        tick(59 * minute);
+        await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } });
+        return 30 * minute;
+    });
+});
+
 for (const stopReason of ['cancelled', 'end_turn']) {
     test(`超时取消应答 ${stopReason} 保留正文和原因、不关闭共享连接及误杀下一轮`, { timeout: 3000 }, async () => {
         let finish;

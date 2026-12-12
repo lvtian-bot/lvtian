@@ -623,6 +623,7 @@
     "errorTaskStopped": "任务已被手动终止",
     "errorApprovalTimeout": "审批超时未应答，任务已终止",
     "errorEngineRefusal": "助理拒绝了本次请求",
+    "errorTaskTimeout": "连续 30 分钟未收到新的进展，本轮对话已中止。后台任务可能仍在运行，请先确认执行结果。",
     "errorEngineError": "助理执行出现异常，请稍后重试",
     "errorServiceUpgrading": "服务端正在升级维护中，稍候自动恢复",
     "errorTaskCancelled": "已取消排队",
