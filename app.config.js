@@ -137,7 +137,7 @@ module.exports = {
         ios: {
             supportsTablet: true,
             bundleIdentifier: "com.lvtian",
-            buildNumber: "32"
+            buildNumber: "33"
         },
         android: {
             package: "com.lvtian",
@@ -145,7 +145,7 @@ module.exports = {
             ...(process.env.LVTIAN_GOOGLE_SERVICES_FILE && {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
-            versionCode: 32,
+            versionCode: 33,
             enableProGuardInReleaseBuilds: true,
             adaptiveIcon: {
                 foregroundImage: "./assets/adaptive-icon.png",
