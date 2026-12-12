@@ -38,8 +38,10 @@ browserTest('聊天全选及拖动只使用一对蓝色手柄，普通与兼容�
             const result = document.createElement('output');
             document.body.append(result);
             const checkNear = (handle, x, y) => {
-                const r = document.getElementById(handle).getBoundingClientRect();
-                if (Math.abs((handle === 'start' ? r.right - 4 : r.left + 4) - x) > 2 || Math.abs(r.top + r.height / 2 - y) > 12)
+                const node = document.getElementById(handle);
+                const r = node.getBoundingClientRect(), grip = getComputedStyle(node, '::after');
+                const tip = r.left + parseFloat(grip.left) + (handle === 'start' ? parseFloat(grip.width) : 0);
+                if (Math.abs(tip - x) > 2 || Math.abs(r.top + parseFloat(grip.top) - y) > 2)
                     throw new Error(handle + ' handle missed selected glyph');
             };
             try {
@@ -107,6 +109,47 @@ browserTest('聊天全选及拖动只使用一对蓝色手柄，普通与兼容�
     verifyInBrowser(page(), check);
 }, 25000);
 
+browserTest('长消息从中段打开，手柄和菜单避开状态栏，回到首行后两端都可操作', () => {
+    const markup = chatSelectionDocument({
+        id: 'm', rowKey: 'r', key: 'b', user: false, markdown: true, text: '第一行\n\n' + source.repeat(30),
+    }, FONT_SIZE_METRICS.standard, 1, '复制', '关闭', {
+        viewport: { left: 0, top: 56, width: 390, height: 540 },
+        bubble: { left: 12, top: -500, width: 340, height: 2000 }, x: 28, y: 58,
+    });
+    verifyInBrowser(markup, `<script>
+    window.addEventListener('load', () => {
+        const result = document.body.appendChild(document.createElement('output'));
+        try {
+            const start = document.getElementById('start'), end = document.getElementById('end');
+            const hit = start.getBoundingClientRect(), grip = getComputedStyle(start, '::after');
+            if (hit.top < 40 || hit.left < 0 || hit.width !== 56 || hit.height !== 56 ||
+                grip.width !== '24px' || grip.height !== '24px' || viewport.getBoundingClientRect().top !== 56)
+                throw new Error('unsafe grip');
+            if (viewport.scrollTop <= 0 || viewport.scrollTop + viewport.clientHeight >= viewport.scrollHeight)
+                throw new Error('lost reading position');
+            if (toolbar.getBoundingClientRect().top < hit.bottom ||
+                document.elementFromPoint(hit.right - 2, hit.bottom - 2) !== start)
+                throw new Error('covered touch area');
+            viewport.scrollTop = 0;
+            const first = article.querySelector('p').firstChild;
+            range.setStart(first, 0); range.setEnd(first, 1); refreshLayout();
+            if (copiedText() !== '第' || start.getBoundingClientRect().top < 40)
+                throw new Error('cannot select first character');
+            for (const [index, handle] of [start, end].entries()) {
+                const rect = handle.getBoundingClientRect(), style = getComputedStyle(handle, '::after');
+                const x = rect.left + parseFloat(style.left) + 12, y = rect.top + parseFloat(style.top) + 12;
+                const target = document.elementFromPoint(x, y);
+                target.setPointerCapture = () => {};
+                target.dispatchEvent(new PointerEvent('pointerdown', {clientX:x,clientY:y,pointerId:1}));
+                if (drag?.start !== (index === 0)) throw new Error('wrong grip');
+                target.dispatchEvent(new PointerEvent('lostpointercapture'));
+            }
+            result.textContent = 'pass';
+        } catch (e) { result.textContent = e.message; }
+    });
+    </script>`);
+}, 25000);
+
 browserTest('宽表仅在表格内横向滚动，末端手柄和复制不丢失屏外列', () => {
     const table = '| 地区 | 项目 | 预算 | 状态 |\n| --- | --- | --- | --- |\n| 华南 | 建设 | 一百 | 已通过 |';
     verifyInBrowser(page(table), `<script>
@@ -121,7 +164,7 @@ browserTest('宽表仅在表格内横向滚动，末端手柄和复制不丢失�
             if (clip.scrollWidth <= clip.clientWidth || viewport.scrollWidth !== viewport.clientWidth ||
                 last.getBoundingClientRect().right < right + 10)
                 throw new Error('expected horizontal overflow confined to the table');
-            if (handle.getBoundingClientRect().left + 4 > right + 2)
+            if (handle.getBoundingClientRect().left + parseFloat(getComputedStyle(handle, '::after').left) > right + 2)
                 throw new Error('end handle escaped the table viewport');
             const checkPaint = () => {
                 for (const box of document.querySelectorAll('#range-paint i')) {
