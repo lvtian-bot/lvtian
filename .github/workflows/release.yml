@@ -105,7 +105,7 @@ jobs:
           sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?缺少 Android SDK}}"
           aapt2=$(find "$sdk/build-tools" -type f -name aapt2 | sort -V | tail -n 1)
           test -x "$aapt2"
-          python3 .github/scripts/check-recording-apk.py "Lvtian-${PKG_VERSION}.apk" --aapt2 "$aapt2" --runtime-version "$PKG_VERSION"
+          python3 .github/scripts/check-recording-apk.py "Lvtian-${PKG_VERSION}.apk" --expected-abi arm64-v8a --aapt2 "$aapt2" --runtime-version "$PKG_VERSION"
 
       - name: 构建服务端发布包与校验和
         run: |

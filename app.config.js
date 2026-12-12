@@ -1,4 +1,4 @@
-const { withAppBuildGradle, withAndroidManifest, withAndroidStyles, withGradleProperties, withInfoPlist, withPlugins, AndroidConfig } = require('@expo/config-plugins');
+const { withAppBuildGradle, withAndroidManifest, withAndroidStyles, withInfoPlist, withPlugins, AndroidConfig } = require('@expo/config-plugins');
 const pkg = require('./package.json');
 const selectionColors = require('./assets/selection-colors.json');
 const androidArchitecture = process.env.LVTIAN_ANDROID_EMULATOR_TEST === '1' ? 'x86_64' : 'arm64-v8a';
@@ -7,27 +7,12 @@ const androidArchitecture = process.env.LVTIAN_ANDROID_EMULATOR_TEST === '1' ? '
 // Custom Config Plugins
 // =====================================================================
 
-/**
- * Plugin 1: Disable Android Predictive Back Gesture & prevent auto-popup of software keyboard
- */
-const withDisablePredictiveBack = (config) => {
-    return withAndroidManifest(config, async (modConfig) => {
-        const app = modConfig.modResults.manifest.application?.[0];
-        if (app) {
-            // Add or update attribute
-            app.$['android:enableOnBackInvokedCallback'] = 'false';
-        }
-        try {
-            const mainActivity = AndroidConfig.Manifest.getMainActivityOrThrow(modConfig.modResults);
-            if (mainActivity && mainActivity.$) {
-                mainActivity.$['android:windowSoftInputMode'] = 'adjustResize|stateAlwaysHidden';
-            }
-        } catch (_e) {
-            // ignore if MainActivity is not present yet
-        }
-        return modConfig;
-    });
-};
+// Expo handles adjustResize. Keep the keyboard hidden when the activity opens.
+const withHiddenStartupKeyboard = config => withAndroidManifest(config, mod => {
+    const activity = AndroidConfig.Manifest.getMainActivityOrThrow(mod.modResults);
+    activity.$['android:windowSoftInputMode'] = 'adjustResize|stateAlwaysHidden';
+    return mod;
+});
 
 // Android TextView, rich inputs and WebViews use themed system handle drawables.
 const withSelectionColors = config => withAndroidStyles(config, mod => {
@@ -45,10 +30,7 @@ const withSelectionColors = config => withAndroidStyles(config, mod => {
     return mod;
 });
 
-/**
- * Plugin 2: Deeply Custom Build.gradle
- * Includes: Keystore configuration, NDK architecture filtering
- */
+// Configure release signing and Android Lint.
 const withCustomBuildGradle = (config) => {
     return withAppBuildGradle(config, async (modConfig) => {
         let content = modConfig.modResults.contents;
@@ -100,21 +82,7 @@ if (keystorePropertiesFile.exists()) {
             content = content.replace(/signingConfig\s+signingConfigs\.debug/g, 'signingConfig signingConfigs.release');
         }
 
-        // --- D. Inject the target ABI (arm64-v8a for device builds) ---
-        const recordingAbis = /abiFilters '(arm64-v8a|x86_64)'/;
-        if (recordingAbis.test(content)) {
-            content = content.replace(recordingAbis, `abiFilters '${androidArchitecture}'`);
-        } else {
-            const ndkBlock = `
-        ndk {
-            abiFilters '${androidArchitecture}'
-        }
-`;
-            // Insert at start of defaultConfig {
-            content = content.replace(/defaultConfig\s*\{/, 'defaultConfig {' + ndkBlock);
-        }
-
-        // --- E. Inject Lint Options to suppress ExtraTranslation errors ---
+        // --- C. Inject Lint Options to suppress ExtraTranslation errors ---
         if (!content.includes("lintOptions")) {
             const lintBlock = `
         lintOptions {
@@ -131,36 +99,10 @@ if (keystorePropertiesFile.exists()) {
     });
 };
 
-/**
- * Plugin 3: Custom Gradle Properties
- * Sets reactNativeArchitectures to prevent third-party libs from building 32-bit archs
- */
-const withCustomGradleProperties = (config) => {
-    return withGradleProperties(config, (modConfig) => {
-        const properties = [
-            { key: 'reactNativeArchitectures', value: androidArchitecture },
+const withGradleMemory = AndroidConfig.BuildProperties.createBuildGradlePropsConfigPlugin([
+    { propName: 'org.gradle.jvmargs', propValueGetter: () => '-Xmx6g -XX:MaxMetaspaceSize=512m' },
+], 'withGradleMemory');
 
-            { key: 'org.gradle.jvmargs', value: '-Xmx6g -XX:MaxMetaspaceSize=512m' }
-        ];
-
-        properties.forEach(({ key, value }) => {
-            const existing = modConfig.modResults.find(item => item.key === key);
-            if (existing) {
-                existing.value = value;
-            } else {
-                modConfig.modResults.push({
-                    type: 'property',
-                    key,
-                    value,
-                });
-            }
-        });
-
-        return modConfig;
-    });
-};
-
-// =====================================================================
 // The first recording release exposes the recorder on Android only.
 const withAndroidMeetingRecording = (config) => {
     config = withInfoPlist(config, (modConfig) => {
@@ -206,6 +148,7 @@ module.exports = {
         },
         android: {
             package: "com.lvtian",
+            predictiveBackGestureEnabled: false,
             ...(process.env.LVTIAN_GOOGLE_SERVICES_FILE && {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
@@ -232,6 +175,7 @@ module.exports = {
                 "expo-build-properties",
                 {
                     "android": {
+                        buildArchs: [androidArchitecture],
                         "usesCleartextTraffic": true,
                         // Preserve fs2's Kotlin and JNI integration in minified Android builds.
                         extraProguardRules: "-keep class com.rnfs2.** { *; }\n-keep class com.margelo.nitro.fs2.** { *; }"
@@ -250,10 +194,10 @@ module.exports = {
             "expo-localization",
             "expo-status-bar",
             // Referencing plugins defined above
-            withDisablePredictiveBack,
+            withHiddenStartupKeyboard,
             withSelectionColors,
             withCustomBuildGradle,
-            withCustomGradleProperties,
+            withGradleMemory,
         ],
 
     }
