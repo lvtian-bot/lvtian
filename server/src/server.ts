@@ -4,6 +4,7 @@ import http from 'node:http';
 import { ChatReplyImages } from './chatReplyImages.js';
 import { sendJson } from './httpJson.js';
 import { SERVER_VERSION } from './buildVersion.js';
+import { readReasoningEffort, reasoningSetting } from './reasoningSettings.js';
 import { randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import {
@@ -48,6 +49,7 @@ import {
     getDshPermissionMode,
     setDshPermissionMode,
     willDshPermissionChange,
+    DEFAULT_MODEL_OPTION,
     getDshModelSelection,
     readDshModelSelection,
     resolveDshProfilePatchPath,
@@ -72,9 +74,6 @@ const DSH_RUNTIME_VERSION = (require('@deepseek-ai/dsh/package.json') as { versi
 // JSON 序列化最坏情况下单个字符会膨胀至 6 字节（\uXXXX 转义），
 // 传输上限需覆盖最坏膨胀并留出 JSON 结构（path 等字段）余量，避免合法内容在传输层被误拒
 const SAVE_BODY_MAX_BYTES = 5 * 1024 * 1024 * 6 + 2 * 1024 * 1024;
-
-// 未保存选择时沿用原默认值，目录顺序和可用性不能改变现有选择。
-const DEFAULT_MODEL_OPTION: DshModelSelection = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
 
 interface AuthenticatedSocket extends WebSocket {
     connectionId?: number;
@@ -627,9 +626,10 @@ export class LvtianServer {
             return;
         }
 
-        if (pathname === '/api/model' && (req.method === 'GET' || req.method === 'POST')) {
+        const setEffort = pathname === '/api/model/reasoning' && req.method === 'POST';
+        if (setEffort || (pathname === '/api/model' && (req.method === 'GET' || req.method === 'POST'))) {
             res.setHeader('Cache-Control', 'no-store');
-            let body: DshModelSelection | undefined;
+            let body: (DshModelSelection & { effort?: string | null }) | undefined;
             if (req.method === 'POST') {
                 body = await this.readJsonBody<DshModelSelection>(req, 4096).catch(() => undefined);
                 if (typeof body?.provider !== 'string' || !body.provider || typeof body.model !== 'string' || !body.model) {
@@ -638,26 +638,35 @@ export class LvtianServer {
                 }
             }
 
-            const catalog = this.isDraining ? null : await this.acpEngine.listMainModels().catch(() => null);
-            if (!catalog || (body && catalog.failedProviders.includes(body.provider))) {
+            const patch = resolveDshProfilePatchPath(this.config.dshProfileDir);
+            const target = body ? { provider: body.provider, model: body.model } : readDshModelSelection(patch) ?? DEFAULT_MODEL_OPTION;
+            const catalog = this.isDraining ? null : await this.acpEngine.listMainModels(target).catch(() => null);
+            if (!catalog || (body && catalog.failedProviders.includes(target.provider)) || (setEffort && catalog.efforts === null)) {
                 await sendJson(req, res, 503, { code: 'MODEL_CATALOG_UNAVAILABLE' });
                 return;
             }
+            const { options, failedProviders, efforts } = catalog;
             if (!body) {
-                const current = readDshModelSelection(resolveDshProfilePatchPath(this.config.dshProfileDir)) ?? DEFAULT_MODEL_OPTION;
-                await sendJson(req, res, 200, { ...current, ...catalog });
+                const reasoning = failedProviders.includes(target.provider) ? null
+                    : reasoningSetting(efforts, readReasoningEffort(patch, target));
+                await sendJson(req, res, 200, { ...target, options, failedProviders, reasoning });
                 return;
             }
 
-            // 客户端可能正在展示缓存。写入前只接受 DSH 此次列出的组合。
-            const { provider, model } = body;
-            if (!catalog.options.some(option => option.provider === provider && option.model === model)) {
+            // 只接受刚刚从该模型读取的档位。null 是恢复默认，不把档位名称当成 ID。
+            const { provider, model } = target;
+            if (!options.some(option => option.provider === provider && option.model === model)
+                || (setEffort && (!efforts || (body.effort !== null && !efforts.some(option => option.id === body.effort))))) {
                 await sendJson(req, res, 400, { code: 'PARAM_INVALID' });
                 return;
             }
             try {
-                const changed = await this.acpEngine.setMainModel({ provider, model });
-                await sendJson(req, res, 200, { success: true, provider, model, changed });
+                const result = await this.acpEngine.setMainModel(target, efforts, setEffort ? body.effort : undefined);
+                if (!result) {
+                    await sendJson(req, res, 409, { code: 'MODEL_CHANGED' });
+                    return;
+                }
+                await sendJson(req, res, 200, { success: true, provider, model, ...result });
             } catch {
                 await sendJson(req, res, 500, { code: 'MODEL_UPDATE_FAILED' });
             }

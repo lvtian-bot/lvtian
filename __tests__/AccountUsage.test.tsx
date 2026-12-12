@@ -351,6 +351,49 @@ describe('AI 智能体页离线快照', () => {
         expect(renderer!.root.findAllByType(Text).flatMap(node => node.props.children)).toContain('已切换模型');
     });
 
+    it('按当前模型显示推理强度，更新后用服务端确认值，不支持的模型隐藏设置', async () => {
+        const first = { provider: 'custom', model: 'first' };
+        const second = { provider: 'custom', model: 'second' };
+        const options = [first, second];
+        const reasoning = { selected: null, options: [{ id: 'deep', name: 'Deep' }] };
+        const read = jest.mocked(AssistantClient.fetchModelSelection);
+        read.mockResolvedValue({ ...first, options, reasoning });
+        const update = jest.spyOn(AssistantClient, 'updateModelSelection')
+            .mockResolvedValueOnce({ success: true, reasoning: { ...reasoning, selected: 'deep' } })
+            .mockResolvedValueOnce({ success: true })
+            .mockResolvedValueOnce({ success: true, reasoning: { ...reasoning, selected: 'deep' } });
+        mockFetchResponse(makeSnapshot());
+        useAssistantStore.setState({ ...connection, serverToken: 'efforts', connectionState: 'connected' });
+        await act(async () => {
+            renderer = ReactTestRenderer.create(
+                <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                    <AgentConfigScreen />
+                </SafeAreaInsetsContext.Provider>,
+            );
+        });
+        const row = (title: string) => renderer!.root.findAllByType(SettingsRow).find(n => n.props.title === title);
+        const open = async (title: string) => {
+            await act(async () => { row(title)!.props.onPress(); });
+            return renderer!.root.findAllByType(SettingsSheet).find(n => n.props.title === title)!;
+        };
+        expect(row('推理强度')?.props.value).toBe('默认');
+        const sheet = await open('推理强度');
+        const choices = sheet.findAllByType(SettingsChoice);
+        expect(choices.map(n => [n.props.title, n.props.selected])).toEqual([['默认', true], ['Deep', false]]);
+        await act(async () => { choices[1].props.onPress(); });
+        expect(update).toHaveBeenCalledWith(connection.serverUrl, 'efforts', 'custom', 'first', 'deep');
+        expect(row('推理强度')?.props.value).toBe('Deep');
+        expect(sheet.props.visible).toBe(false);
+        expect(renderer!.root.findAllByType(Text).flatMap(n => n.props.children)).toContain('已切换推理强度');
+        const models = await open('模型');
+        await act(async () => { models.findAllByType(SettingsChoice)[1].props.onPress(); });
+        expect(row('推理强度')).toBeUndefined();
+        read.mockResolvedValue({ ...second, options });
+        const again = await open('模型');
+        await act(async () => { again.findAllByType(SettingsChoice)[0].props.onPress(); });
+        expect(row('推理强度')?.props.value).toBe('Deep');
+    });
+
     it('按提供商显示原生模型名，重试保留失败组，成功返回空列表时清除缓存', async () => {
         const route = { provider: 'openai-codex', model: 'new-id' };
         const other = { provider: 'custom', providerName: 'Other', model: 'new-id', name: 'Other Model' };

@@ -43,11 +43,18 @@ export interface AgentModelOption {
     providerName?: string;
 }
 
+export interface ModelReasoning {
+    options: { id: string; name: string }[];
+    selected: string | null;
+}
+
 export interface ModelSelectionSnapshot {
     provider: string;
     model: string;
     options?: AgentModelOption[];
     failedProviders?: string[];
+    /** 缺省为不支持或旧服务，null 为暂时读不到，selected 为 null 表示跟随默认。 */
+    reasoning?: ModelReasoning | null;
 }
 
 export interface ChatAttachment {
