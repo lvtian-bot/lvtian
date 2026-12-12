@@ -1,5 +1,8 @@
-import React, { createContext, useContext, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
-import { Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native';
+import React, { createContext, useContext, useEffect, useMemo, useState, type ComponentProps, type ReactNode } from 'react';
+import { Alert, Platform, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions, type TextStyle, type ViewStyle } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import Icon from '@expo/vector-icons/MaterialIcons';
+import { useTranslation } from 'react-i18next';
 import { ScrollView as GestureScrollView } from 'react-native-gesture-handler';
 import Markdown, { openUrl, renderRules, type ASTNode, type RenderImageFunction } from 'react-native-markdown-display';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
@@ -99,8 +102,50 @@ const markdownRules = {
 function renderCodeBlock(node: ASTNode, _children: ReactNode[], _parent: ASTNode[], styles: RuleStyles, inherited: TextStyle = {}) {
     // markdown-it adds one trailing newline; do not otherwise alter copyable code.
     const content = node.content.endsWith('\n') ? node.content.slice(0, -1) : node.content;
+    return <MarkdownCodeBlock key={`code-${node.index}`} content={content} inherited={inherited}
+        frame={styles[`_VIEW_SAFE_${node.type}`]} style={styles[node.type]} />;
+}
+
+function MarkdownCodeBlock({ content, inherited, frame, style }: {
+    content: string; inherited: TextStyle; frame: ViewStyle; style: TextStyle;
+}) {
+    const insideChat = useBubblePress();
+    if (!insideChat) return <MarkdownText style={[inherited, style]}>{content}</MarkdownText>;
+    const { color, fontSize, fontFamily, lineHeight } = style;
     return (
-        <MarkdownText key={node.key} style={[inherited, styles[node.type]]}>{content}</MarkdownText>
+        <View style={[frame, layoutStyles.codeFrame]}>
+            <CopyCodeButton content={content} />
+            <MarkdownText style={[inherited, { color, fontSize, fontFamily, lineHeight }]}>{content}</MarkdownText>
+        </View>
+    );
+}
+
+function CopyCodeButton({ content }: { content: string }) {
+    const { t } = useTranslation();
+    // Appending a streamed chunk invalidates the success state of the previous snapshot.
+    const [copiedContent, setCopiedContent] = useState<string>();
+    const copied = copiedContent === content;
+    useEffect(() => {
+        if (copiedContent === undefined) return;
+        const timer = setTimeout(() => setCopiedContent(undefined), 2000);
+        return () => clearTimeout(timer);
+    }, [copiedContent]);
+    const copy = async () => {
+        try {
+            if (await Clipboard.setStringAsync(content)) {
+                setCopiedContent(content);
+                return;
+            }
+        } catch { /* Show the same error for a rejected or unavailable clipboard. */ }
+        Alert.alert(t('chat.copyError'));
+    };
+    const label = t(copied ? 'chat.codeCopied' : 'common.copy');
+    return (
+        <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={!content || copied}
+            testID="chat-copy-code" onPress={copy} style={layoutStyles.copyCode}>
+            <Icon name={copied ? 'check' : 'content-copy'} size={15} color={theme.colors.textSecondary} />
+            <Text selectable={false} style={layoutStyles.copyLabel}>{label}</Text>
+        </Pressable>
     );
 }
 
@@ -256,6 +301,9 @@ const getMarkdownStyles = (metrics: FontSizeMetrics) => StyleSheet.create({
 });
 
 const layoutStyles = StyleSheet.create({
+    codeFrame: { paddingTop: 0, alignSelf: 'stretch' },
+    copyCode: { flexDirection: 'row', alignItems: 'center', alignSelf: 'flex-end', gap: 4, minHeight: 44, paddingHorizontal: 8, marginRight: -8 },
+    copyLabel: { fontSize: auxFontSizes.secondary, color: theme.colors.textSecondary },
     tableViewport: { width: '100%', maxWidth: '100%', marginVertical: 8 },
     tableScroll: { width: '100%', flexGrow: 0, flexShrink: 0 },
     tableContent: { width: '100%', flexShrink: 0 },

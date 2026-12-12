@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Alert, FlatList, Keyboard, Linking, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import * as Reanimated from 'react-native-reanimated';
 import * as KeyboardController from 'react-native-keyboard-controller';
 import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
@@ -272,6 +273,21 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.update(renderRow()));
         expect(root.findByType(ChatBubbleSelection).props.anchor.body).toMatchObject({ text: content, markdown: false, user: true });
         await ReactTestRenderer.act(async () => row.unmount());
+    });
+
+    it.each([24, 48])('选字触摸区域避开 %i dp 状态栏，阅读视口仍铺满', async (top) => {
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(
+                <SafeAreaInsetsContext.Provider value={{ top, left: 0, right: 0, bottom: 0 }}>
+                    <ChatScreen identityHeight={top + 90} />
+                </SafeAreaInsetsContext.Provider>,
+            );
+        });
+        const root = currentRenderer!.root;
+        const selection = root.findAllByProps({ testID: 'chat-selection-viewport' })[0];
+        expect(StyleSheet.flatten(selection.props.style)).toMatchObject({ top: top + 16, bottom: 60 });
+        const list = root.findAllByProps({ testID: 'chat-message-viewport' })[0];
+        expect(StyleSheet.flatten(list.props.style)).toEqual({ flex: 1 });
     });
 
     it('选择文本打开一个包含整个富文本正文的选区，保留原消息节点和时钟', async () => {

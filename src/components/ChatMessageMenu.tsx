@@ -8,10 +8,11 @@ import { chatMenuPosition } from '../utils/chatSelection';
 export type MessageAction = 'copy' | 'quote' | 'select' | 'cancel' | 'edit';
 export interface MessageMenuAnchor { body: BubbleBody; x: number; y: number; rect?: BubbleRect; viewport: BubbleRect }
 
-export function ChatMessageMenu({ anchor, pending, canQuote, close, choose }: {
+export function ChatMessageMenu({ anchor, pending, canQuote, headerOverlap, close, choose }: {
     anchor: MessageMenuAnchor;
     pending: boolean;
     canQuote: boolean;
+    headerOverlap: number;
     close: () => void;
     choose: (action: MessageAction) => void;
 }) {
@@ -22,13 +23,15 @@ export function ChatMessageMenu({ anchor, pending, canQuote, close, choose }: {
     if (anchor.body.text.trim()) actions.push('select');
     if (canQuote) actions.push('quote');
     if (pending) actions.push('cancel', 'edit');
-    const position = chatMenuPosition(anchor.x, anchor.y, bounds.width, bounds.height, size.width, size.height);
+    // The avatar still sits above this menu, while selection opens in its own modal.
+    const top = Math.min(headerOverlap, Math.max(0, bounds.height - 64));
+    const position = chatMenuPosition(anchor.x, anchor.y - top, bounds.width, bounds.height - top, size.width, size.height);
     const labels = { quote: t('chat.quote'), copy: t('common.copy'), select: t('common.select'), cancel: t('common.cancel'), edit: t('common.edit') };
     return <View style={StyleSheet.absoluteFill} accessibilityViewIsModal
         onLayout={({ nativeEvent: { layout } }) => setBounds(layout)}>
         <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={close} />
         <View onLayout={({ nativeEvent: { layout } }) => setSize(layout)} style={[styles.menu, position,
-            { maxHeight: Math.max(1, bounds.height - 16), opacity: size.height > 1 ? 1 : 0 }]}>
+            { top: position.top + top, maxHeight: Math.max(1, bounds.height - top - 16), opacity: size.height > 1 ? 1 : 0 }]}>
             <ScrollView keyboardShouldPersistTaps="always" bounces={false}>
                 {actions.map(action => <Pressable accessibilityRole="button" key={action} style={styles.item}
                     onPress={() => choose(action)}>

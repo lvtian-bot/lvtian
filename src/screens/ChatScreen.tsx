@@ -20,6 +20,7 @@ import {
     type NativeSyntheticEvent,
     type NativeScrollEvent,
 } from 'react-native';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Animated, {
     useSharedValue,
     useAnimatedStyle,
@@ -152,6 +153,9 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     }, []);
     const navigation = useNavigation<NavigationProp>();
     const tabBarHeight = useContext(TabBarHeightContext);
+    const safeTop = useContext(SafeAreaInsetsContext)?.top ?? 0;
+    // The list scrolls behind the status bar. Keep the full selection grip below it.
+    const selectionTop = safeTop + theme.spacing.md;
     const { fontSize, assistantDisplayName } = useSettingsStore();
     const metrics = useMemo(() => getFontSizeMetrics(fontSize), [fontSize]);
 
@@ -1297,10 +1301,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             <Animated.View
                 testID="chat-selection-viewport"
                 pointerEvents={menu || selecting ? 'box-none' : 'none'}
-                style={[StyleSheet.absoluteFill, selectionViewportStyle]}>
+                style={[StyleSheet.absoluteFill, { top: selectionTop }, selectionViewportStyle]}>
                 <View ref={viewportRef} collapsable={false} onLayout={rememberViewport} style={StyleSheet.absoluteFill} pointerEvents="box-none">
                     {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.body.id)} canQuote={canQuote}
-                        close={closeSelection} choose={chooseMessageAction} />}
+                        headerOverlap={Math.max(0, identityHeight - selectionTop)} close={closeSelection} choose={chooseMessageAction} />}
                 </View>
             </Animated.View>
             {selecting && <ChatBubbleSelection anchor={selecting} metrics={metrics} copy={text => copyText(text, selecting)} close={closeSelection} />}
