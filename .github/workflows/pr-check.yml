@@ -165,7 +165,7 @@ jobs:
         run: |
           cd android
           ./gradlew assembleRelease --no-daemon
-          python3 ../.github/scripts/check-recording-apk.py app/build/outputs/apk/release/app-release.apk
+          python3 ../.github/scripts/check-recording-apk.py app/build/outputs/apk/release/app-release.apk --expected-abi x86_64
       - uses: actions/upload-artifact@v7
         if: inputs.recording_emulator
         with:

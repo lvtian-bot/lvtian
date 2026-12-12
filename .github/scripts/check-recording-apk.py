@@ -22,7 +22,7 @@ RUNTIME_RESOURCE = re.compile(
 )
 
 
-def check_apk(apk: Path) -> None:
+def check_apk(apk: Path, expected_abi: str | None = None) -> None:
     # Each DEX string starts with a ULEB128 UTF-16 length. These ASCII strings
     # fit in one length byte. Read the string table so JS or arbitrary bytes
     # that merely contain the names cannot satisfy the check.
@@ -32,6 +32,13 @@ def check_apk(apk: Path) -> None:
     }
     longest = max(map(len, missing))
     with zipfile.ZipFile(apk) as archive:
+        if expected_abi:
+            abis = {
+                name.split("/")[1] for name in archive.namelist()
+                if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name)
+            }
+            if abis != {expected_abi}:
+                raise ValueError(f"Expected only {expected_abi} in APK, found {sorted(abis)}")
         dex_entries = [name for name in archive.namelist() if DEX_ENTRY.fullmatch(name)]
         if not dex_entries:
             raise ValueError("APK contains no application DEX files")
@@ -67,13 +74,14 @@ def check_runtime(resources: str, expected: str) -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Verify the compiled Android audio recording patch.")
     parser.add_argument("apk", type=Path)
+    parser.add_argument("--expected-abi", choices=("arm64-v8a", "x86_64"))
     parser.add_argument("--aapt2", type=Path)
     parser.add_argument("--runtime-version")
     args = parser.parse_args()
     if (args.aapt2 is None) != (args.runtime_version is None):
         parser.error("--aapt2 and --runtime-version must be used together")
     try:
-        check_apk(args.apk)
+        check_apk(args.apk, args.expected_abi)
         if args.aapt2 is not None:
             resources = subprocess.check_output(
                 [args.aapt2, "dump", "resources", args.apk], text=True,
