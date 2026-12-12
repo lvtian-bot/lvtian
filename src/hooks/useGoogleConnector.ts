@@ -1,5 +1,6 @@
 import { useCallback, useState } from 'react';
-import { AppState, Linking } from 'react-native';
+import { AppState } from 'react-native';
+import * as Linking from 'expo-linking';
 import { useFocusEffect } from '@react-navigation/native';
 import { ConnectorRequestError, googleConnectorDisplayCache, googleWorkspaceConnector, type ConnectorConnection, type GoogleWorkspaceSnapshot, type GoogleWorkspaceProduct } from '../services/GoogleConnectorService';
 import { useAssistantStore } from '../store/useAssistantStore';

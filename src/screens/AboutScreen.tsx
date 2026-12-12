@@ -4,10 +4,10 @@ import {
     StyleSheet,
     Text,
     View,
-    Linking,
     Alert,
     TouchableOpacity,
 } from 'react-native';
+import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';

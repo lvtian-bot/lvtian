@@ -1,5 +1,7 @@
 import React, { useEffect, useState, useCallback, useRef, type ComponentRef } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity, Linking, type ImageURISource } from 'react-native';
+import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity } from 'react-native';
+import * as Linking from 'expo-linking';
+import type { ImageSource } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useRoute, useNavigation, RouteProp, useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -34,7 +36,7 @@ interface LoadState {
     targetKey: string | null;
     errorMessage: string | null;
     file?: { path: string; name: string };
-    image?: ImageURISource;
+    image?: ImageSource;
 }
 
 export const PreviewScreen = () => {

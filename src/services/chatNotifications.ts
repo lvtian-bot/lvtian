@@ -1,6 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import type { NotificationResponse } from 'expo-notifications';
-import { AppState, Linking } from 'react-native';
+import { getRandomValues } from 'expo-crypto';
+import { AppState } from 'react-native';
+import * as Linking from 'expo-linking';
 import i18n from '../i18n';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -75,7 +77,7 @@ export async function getSystemNotificationRoute(identity: string): Promise<stri
     const key = 'lvtian-task-notification-device:' + identity;
     const existing = await AsyncStorage.getItem(key);
     if (existing) return existing;
-    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const bytes = getRandomValues(new Uint8Array(16));
     const routeId = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
     // The push provider gets a random routing ID, never a value derived from connection credentials.
     await AsyncStorage.multiSet([[key, routeId], [notificationRouteKey(routeId), identity]]);

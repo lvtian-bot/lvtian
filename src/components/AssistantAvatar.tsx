@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
-import { Image, type ImageStyle, type StyleProp } from 'react-native';
+import type { StyleProp } from 'react-native';
+import { Image, type ImageStyle } from 'expo-image';
 import { fsService } from '../services/FileSystemService';
 
 interface AssistantAvatarProps {
@@ -19,6 +20,8 @@ function AvatarImage({ uri, style }: AvatarImageProps) {
         <Image
             source={showCustom ? { uri } : require('../../assets/icon.png')}
             onError={showCustom ? () => setFailed(true) : undefined}
+            contentFit="cover"
+            cachePolicy="memory"
             style={style}
         />
     );

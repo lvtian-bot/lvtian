@@ -1,7 +1,8 @@
 import React from 'react';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import ReactTestRenderer from 'react-test-renderer';
-import { Alert, FlatList, Keyboard, Linking, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, FlatList, Keyboard, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import * as Linking from 'expo-linking';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import * as Reanimated from 'react-native-reanimated';
 import * as KeyboardController from 'react-native-keyboard-controller';
@@ -361,7 +362,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
             const absolute = /^(?:[a-z]:)?\//i.test(path) ? path : `/workspace/${path}`;
             return { path: absolute, name: absolute.split('/').at(-1)!, size: 120 };
         });
-        const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
         const download = jest.spyOn(onlineFiles, 'downloadOnlineFile').mockResolvedValue({ status: 'saved', location: 'downloads' });
 

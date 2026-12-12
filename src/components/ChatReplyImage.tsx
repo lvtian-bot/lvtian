@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
-import { Image, StyleSheet, Text, TouchableOpacity, type ImageURISource } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity } from 'react-native';
+import { Image, type ImageSource } from 'expo-image';
 import { useTranslation } from 'react-i18next';
 import { getChatReplyImageSource, type ChatReplyImageReference } from '../services/ServerFileService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { theme } from '../utils/theme';
 import { useBubblePress } from './ChatBubbleSurface';
 
-export type OpenChatReplyImage = (source: ImageURISource) => void;
+export type OpenChatReplyImage = (source: ImageSource) => void;
 
 export function ChatReplyImage({ reference, description, onPreview }: {
     reference: ChatReplyImageReference;
@@ -35,8 +36,13 @@ export function ChatReplyImage({ reference, description, onPreview }: {
             }}
         >
             {source && !failed ? (
-                <Image source={source} resizeMode="contain" style={styles.image}
-                    onError={() => setFailedUri(source.uri)} />
+                <Image
+                    source={source}
+                    contentFit="contain"
+                    cachePolicy="none"
+                    style={styles.image}
+                    onError={() => setFailedUri(source.uri)}
+                />
             ) : <Text style={styles.description}>{description || t('chat.attachmentReadError')}</Text>}
         </TouchableOpacity>
     );

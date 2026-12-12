@@ -2,7 +2,10 @@ import { ChatScreen } from '../src/screens/ChatScreen';
 import React from 'react';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, FlatList, Linking, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
+import { Alert, AppState, FlatList, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
+import * as Linking from 'expo-linking';
+import * as Clipboard from 'expo-clipboard';
+import { ActionSheetModal } from '../src/components/ActionSheetModal';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider, SafeAreaView } from 'react-native-safe-area-context';
@@ -180,6 +183,24 @@ describe('从绿天底栏进入动态', () => {
             </SafeAreaProvider></I18nextProvider>);
         });
     };
+
+    it('闪念长按复制时，仅在剪贴板确认写入后提示成功', async () => {
+        await mount();
+        await tapTab('Flash');
+        const flash = renderer.root.findByType(FlashScreen);
+        const item = { id: '1', timestamp: '2026-12-06 08:00', filePath: 'example.md', content: '  河边观察  ' };
+        const card = flash.findByType(FlatList).props.renderItem({ item });
+        await act(async () => card.props.onLongPress(item));
+        const copy = flash.findByType(ActionSheetModal).props.actions[0].onPress;
+        const clipboard = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValueOnce(true)
+            .mockRejectedValueOnce(new Error('unavailable'));
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        await copy();
+        expect(clipboard).toHaveBeenCalledWith('河边观察');
+        expect(alert).toHaveBeenLastCalledWith(i18n.t('common.notice'), i18n.t('common.copiedToClipboard'));
+        await copy();
+        expect(alert).toHaveBeenLastCalledWith(i18n.t('common.error'), i18n.t('chat.copyError'));
+    });
 
     it('闪念从当前位置进入搜索，按正文筛选，关闭后回到原列表', async () => {
         const item = { id: '1', timestamp: '2026-12-06 08:00', filePath: 'archive/11.md', content: '河边观察' };
@@ -609,7 +630,7 @@ describe('从绿天底栏进入动态', () => {
     it('分别进入只读归档预览和带文件引用的主聊天', async () => {
         mockFetch.mockResolvedValueOnce(response({ ...page, nextCursor: null }))
             .mockResolvedValueOnce(response({ content: '# VPS 归档正文' }));
-        const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
         await mount();
         await tapTab();
         const title = renderer.root.findAllByProps({ accessibilityRole: 'button' })
@@ -652,7 +673,7 @@ describe('从绿天底栏进入动态', () => {
             .mockResolvedValueOnce(response({ item: { ...first, summary: '# 重写后的摘要标题\n\n新正文', revision: 'updated' }, status: 'upload_failed' }))
             .mockResolvedValueOnce(response({ status: 'delete_failed' }));
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-        const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
         await mount();
         expect(mockFetch).not.toHaveBeenCalled();
         await tapTab();

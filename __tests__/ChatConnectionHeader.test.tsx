@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, AppState, Image, StyleSheet, Text, type AppStateStatus } from 'react-native';
+import { ActivityIndicator, AppState, StyleSheet, Text, type AppStateStatus } from 'react-native';
+import { Image } from 'expo-image';
 import { AssistantAvatar } from '../src/components/AssistantAvatar';
 import { ChatHeader } from '../src/components/ChatHeader';
 import { floatingAvatarShadow, floatingSurfaceShadow } from '../src/components/surfaceShadows';

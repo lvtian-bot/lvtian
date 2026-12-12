@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { ImageURISource } from 'react-native';
+import type { ImageSource } from 'expo-image';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import { confirmChatFileDownload, showChatFileError } from '../components/chatFileAlerts';
@@ -9,7 +9,7 @@ import { isTextPreviewName, previewMode } from '../services/onlineFiles';
 import { useAssistantStore } from '../store/useAssistantStore';
 import type { RootStackParamList } from '../types/navigation';
 
-type ChatFileState = { type: 'loading-image' | 'checking-file' } | { type: 'image'; source: ImageURISource };
+type ChatFileState = { type: 'loading-image' | 'checking-file' } | { type: 'image'; source: ImageSource };
 
 export function useOpenChatFile(
     navigation: NativeStackNavigationProp<RootStackParamList>,

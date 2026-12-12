@@ -1,7 +1,9 @@
 import React from 'react';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import ReactTestRenderer from 'react-test-renderer';
-import { TouchableOpacity, Image, View } from 'react-native';
+import { TouchableOpacity, View } from 'react-native';
+import { Image } from 'expo-image';
+import { StatusBar } from 'expo-status-bar';
 import * as ImagePicker from 'expo-image-picker';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { ChatReplyImage } from '../src/components/ChatReplyImage';
@@ -170,6 +172,12 @@ describe('ChatScreen 图片增强功能测试', () => {
         await ReactTestRenderer.act(async () => { images[0].findByType(TouchableOpacity).props.onPress(); });
         expect(renderer.root.findByType(ImageViewerModal).props).toMatchObject({
             imageUri: expectedUrl, imageHeaders: expectedHeaders, visible: true,
+        });
+        expect(images[0].findByType(Image).props.cachePolicy).toBe('none');
+        const viewer = renderer.root.findByType(ImageViewerModal);
+        expect(viewer.findByType(StatusBar).props.style).toBe('light');
+        expect(viewer.findByType(Image).props).toMatchObject({
+            contentFit: 'contain', cachePolicy: 'none', source: { uri: expectedUrl, headers: expectedHeaders },
         });
         await ReactTestRenderer.act(async () => block.unmount());
     });

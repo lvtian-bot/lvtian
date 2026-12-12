@@ -74,6 +74,16 @@ jest.mock('@expo/vector-icons', () => {
   };
 });
 
+// Expo 的原生测试桩不计算摘要，也不会填充随机字节。
+jest.mock('expo-crypto', () => {
+  const { createHash, randomFillSync } = require('node:crypto');
+  return {
+    CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
+    digestStringAsync: async (algorithm, text) => createHash(algorithm).update(text).digest('hex'),
+    getRandomValues: (bytes) => randomFillSync(bytes),
+  };
+});
+
 jest.mock('expo-image-picker', () => ({
   launchImageLibraryAsync: jest.fn().mockResolvedValue({ canceled: true, assets: [] }),
 }));

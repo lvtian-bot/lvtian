@@ -2,7 +2,6 @@ import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useCo
 import {
     View,
     Text,
-    Image,
     StyleSheet,
     TextInput,
     TouchableOpacity,
@@ -14,12 +13,12 @@ import {
     Platform,
     AppState,
     Keyboard,
-    type ImageURISource,
     type LayoutChangeEvent,
     type ScrollViewProps,
     type NativeSyntheticEvent,
     type NativeScrollEvent,
 } from 'react-native';
+import { Image, type ImageSource } from 'expo-image';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import Animated, {
     useSharedValue,
@@ -372,7 +371,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             return () => clearTimeout(timer);
         }
     }, [submittedId, submittedStatus, awaitingStart]);
-    const [previewImage, setPreviewImage] = useState<ImageURISource | null>(null);
+    const [previewImage, setPreviewImage] = useState<ImageSource | null>(null);
     const { fileState, openFile: openChatFile, closeFile: closeChatFile } = useOpenChatFile(navigation, serverIdentity);
     const linkedImage = fileState?.type === 'image' ? fileState.source : undefined;
     const displayedImage = linkedImage ?? previewImage;
@@ -1187,7 +1186,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                             <Image
                                                 source={{ uri: imageUri }}
                                                 style={styles.attachmentImage}
-                                                resizeMode="cover"
+                                                contentFit="cover"
+                                                cachePolicy="none"
                                             />
                                         </BubbleImageButton>
                                     ) : (
@@ -1404,7 +1404,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                                 <Image
                                                     source={{ uri: imageUri }}
                                                     style={styles.draftImageThumb}
-                                                    resizeMode="cover"
+                                                    contentFit="cover"
+                                                    cachePolicy="none"
                                                 />
                                             </TouchableOpacity>
                                         ) : (
