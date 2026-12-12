@@ -101,7 +101,10 @@ describe('ImageViewerModal responder gestures', () => {
     let onClose: jest.Mock;
     const advance = (ms: number) => act(() => jest.advanceTimersByTime(ms));
     const transform = () => {
-        const entries = renderer.root.findByType(Animated.View).props.style[1].transform;
+        const imageContainer = renderer.root.find(node =>
+            node.type === Animated.View && node.findAllByType(Image).length === 1
+        );
+        const entries = imageContainer.props.style[1].transform;
         const value = (index: number, key: string): number => entries[index][key].__getValue();
         return { x: value(0, 'translateX'), y: value(1, 'translateY'), scale: value(2, 'scale') };
     };
