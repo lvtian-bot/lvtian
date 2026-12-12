@@ -91,6 +91,9 @@ const INITIAL_COMPOSER_HEIGHT = 60;
 const COMPOSER_HORIZONTAL_INSET = 14;
 const COMPOSER_BOTTOM_INSET = 12;
 const ATTACHMENT_MENU_GAP = 8;
+// Android 常规减速率为 0.985。略增松手后的阻力，拖动仍由系统直接处理。
+const ANDROID_CHAT_DECELERATION_RATE = 0.977;
+const HISTORY_ANCHOR = { minIndexForVisible: 0 };
 
 // Allow the reveal's native layout commit to arrive before removing cell transitions.
 const CHAT_SEND_LAYOUT_GRACE_MS = 50;
@@ -461,7 +464,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         chatInputRef.current?.focus();
     };
 
-    const [showScrollBottom, setShowScrollBottom] = useState(false);
+    const [readingHistory, setReadingHistory] = useState(false);
     const scrollGestureRef = useRef({ active: false, startDistance: Number.NaN });
     useEffect(() => {
         // Keyboard/layout movement is not evidence that the user is browsing history.
@@ -702,7 +705,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         if (distanceFromBottom <= 32 || (gesture.active && !Number.isFinite(gesture.startDistance))) {
             gesture.startDistance = distanceFromBottom;
         }
-        setShowScrollBottom((visible) => shouldShowChatScrollBottom(
+        setReadingHistory((visible) => shouldShowChatScrollBottom(
             visible, distanceFromBottom, gesture.active, gesture.startDistance,
         ));
     }, []);
@@ -725,7 +728,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
     const scrollToBottom = useCallback(() => {
         scrollGestureRef.current = { active: false, startDistance: Number.NaN };
-        setShowScrollBottom(false);
+        setReadingHistory(false);
         const targetOffset = getInvertedChatScrollTarget(contentInsetsRef.current.top);
         flatListRef.current?.scrollToOffset({ offset: targetOffset, animated: true });
     }, []);
@@ -918,7 +921,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         }
         setSubmittedId(taskRunning ? undefined : messageId);
         finishComposer();
-        if (!atBottom) flatListRef.current?.scrollToOffset({ offset: targetOffset, animated: true });
+        if (!atBottom) scrollToBottom();
     };
 
     const handleStop = () => {
@@ -1066,6 +1069,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 data={displayMessages}
                 CellRendererComponent={ChatMessageCell}
                 inverted={true}
+                decelerationRate={Platform.OS === 'android' ? ANDROID_CHAT_DECELERATION_RATE : undefined}
+                overScrollMode={Platform.OS === 'android' ? 'never' : undefined}
+                // 仅主动翻阅历史时保持可见消息的位置，避免新消息和气泡重排带动视口。
+                maintainVisibleContentPosition={Platform.OS === 'android' && readingHistory ? HISTORY_ANCHOR : undefined}
                 keyExtractor={(item) => item.timelineKey ?? item.id}
                 contentContainerStyle={[styles.messageList, {
                     paddingTop: composerPadding + theme.spacing.md,
@@ -1313,7 +1320,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             </View>
 
             {/* 向上滚动时出现的快速回到底部悬浮小圆钮：置于主容器内保证触摸响应边界完整，并跟随键盘与输入框高度平滑位移 */}
-            {showScrollBottom && !menu && !selecting && (
+            {readingHistory && !menu && !selecting && (
                 <Animated.View
                     testID="chat-scroll-bottom-container"
                     style={[styles.scrollBottomContainer, animatedScrollBottomStyle]}

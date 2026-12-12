@@ -1257,6 +1257,46 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const input = root.findByType(TextInput);
         expect(input.props.editable).not.toBe(false);
     });
+    it.each(['android', 'ios'] as const)('%s 主聊天只在 Android 调整惯性和边缘效果，主动翻阅历史才保持阅读位置', async platform => {
+        jest.replaceProperty(Platform, 'OS', platform);
+        const scrollTo = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+        const previous = { id: 'old', seq: 1, role: 'user', content: '上一条', status: 'sent', timestamp: 1 } as const;
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ messages: [previous], pendingSendQueue: [] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const list = () => root.findByType(FlatList);
+        const host = () => list().findByType(KeyboardController.KeyboardChatScrollView).props;
+        const event = (y: number) => ({ nativeEvent: { contentOffset: { x: 0, y } } });
+        const anchor = platform === 'android' ? { minIndexForVisible: 0 } : undefined;
+        expect(host().decelerationRate).toBe(platform === 'android' ? 0.977 : undefined);
+        expect(host().overScrollMode).toBe(platform === 'android' ? 'never' : undefined);
+        expect(host().maintainVisibleContentPosition).toBeUndefined();
+        await ReactTestRenderer.act(async () => list().props.onScroll(event(150)));
+        expect(host().maintainVisibleContentPosition).toBeUndefined();
+
+        await ReactTestRenderer.act(async () => {
+            list().props.onScrollBeginDrag(event(150));
+            list().props.onScroll(event(300));
+        });
+        expect(host().maintainVisibleContentPosition).toEqual(anchor);
+        await ReactTestRenderer.act(async () => {
+            list().props.onScrollEndDrag();
+            useAssistantStore.setState({ messages: [previous, {
+                id: 'reply', seq: 2, role: 'assistant', content: '新到的回复', status: 'done', timestamp: 2,
+            }] });
+        });
+        expect(host().maintainVisibleContentPosition).toEqual(anchor);
+        expect(scrollTo).not.toHaveBeenCalled();
+        await ReactTestRenderer.act(async () => root.findByType(TextInput).props.onChangeText('好'));
+        const send = root.findAllByType(TouchableOpacity).find(button =>
+            /^(发送|Send)$/.test(button.props.accessibilityLabel))!;
+        await ReactTestRenderer.act(async () => send.props.onPress());
+        expect(host().maintainVisibleContentPosition).toBeUndefined();
+        expect(scrollTo).toHaveBeenCalledWith({ offset: 0, animated: true });
+    });
+
     it('键盘位移不显示回底箭头，连续主动上滑达到距离才显示并可回底隐藏', async () => {
         const keyboardCallbacks = new Map<string, () => void>();
         jest.spyOn(Keyboard, 'addListener').mockImplementation((name, callback) => {
