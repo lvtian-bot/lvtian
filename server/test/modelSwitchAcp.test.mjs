@@ -95,11 +95,15 @@ test('App model API switches the same real ACP session through requests, jobs an
     const initial = await runtime.model();
     assert.deepEqual(initial.options.map(({ provider, model }) => ({ provider, model })), [flash]);
     assert.equal(initial.options[0].name, 'Flash Test');
-    assert.equal(initial.reasoning.selected, null);
-    assert.deepEqual(initial.reasoning.options.map(item => item.name), ['Fast', 'Auto']);
+    // The default is absent from this catalog. Never borrow the first listed model's efforts.
+    assert.equal(initial.model, codex.model);
+    assert.equal(initial.reasoning, undefined);
     assert.equal(runtime.sessions.getDshSessionId('main'), undefined);
     assert.deepEqual(await calls(), []);
-    await runtime.model(flash);
+    const chosen = await runtime.model(flash);
+    assert.equal(chosen.reasoning.selected, null);
+    assert.deepEqual(chosen.reasoning.options.map(item => item.name), ['Fast', 'Auto']);
+    assert.deepEqual((await runtime.model()).reasoning, chosen.reasoning);
     const first = runtime.prompt('hold this request', flash.model);
     // Shutdown cancels the held request if a later assertion fails.
     first.catch(() => {});
