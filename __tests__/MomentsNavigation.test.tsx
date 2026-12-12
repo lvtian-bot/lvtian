@@ -1,5 +1,6 @@
 import { ChatScreen } from '../src/screens/ChatScreen';
 import React from 'react';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import Renderer, { act } from 'react-test-renderer';
 import { Alert, AppState, FlatList, Linking, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -658,7 +659,9 @@ describe('从绿天底栏进入动态', () => {
         expect(renderer.root.findByType(MomentsScreen).findByType(TabHomeTitle).props.label).toBe('动态');
         expect(texts().filter(value => value === '摘要标题')).toHaveLength(1);
         expect(texts()).not.toContain('最近剪藏');
-        expect(texts()).toEqual(expect.arrayContaining(['发布时间：2025-10-01', '完整摘要末尾', '刚刚']));
+        expect(texts()).toContain('刚刚');
+        expect(renderer.root.findByType(MomentsScreen).findByType(EnrichedMarkdownText).props.markdown)
+            .toBe('发布时间：2025-10-01\n\n**完整摘要末尾**');
         await press('原文');
         expect(open).toHaveBeenCalledWith(first.sourceUrl);
 

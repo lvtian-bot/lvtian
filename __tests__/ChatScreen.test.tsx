@@ -1,4 +1,5 @@
 import React from 'react';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import ReactTestRenderer from 'react-test-renderer';
 import { Alert, FlatList, Keyboard, Linking, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
@@ -302,15 +303,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const renderRow = () => root.findByType(FlatList).props.renderItem({ item, index: 0 });
         let row!: ReactTestRenderer.ReactTestRenderer;
         await ReactTestRenderer.act(async () => { row = ReactTestRenderer.create(renderRow()); });
-        const textNodes = () => row.root.findAllByType(Text);
-        const leaves = textNodes().filter(node => ['标题', '加粗文字', '列表项', 'value', '链接'].includes(node.props.children));
-        expect(leaves).toHaveLength(5);
-        const link = textNodes().find(node => node.props.onLongPress)!;
+        const native = row.root.findByType(EnrichedMarkdownText);
+        expect(native.props).toMatchObject({ markdown: content, selectable: false });
         const clock = row.root.findByProps({ testID: 'markdown-bubble-time' });
-        expect(leaves.every(node => node.props.selectable === false)).toBe(true);
-
-        const open = () => ReactTestRenderer.act(async () =>
-            link.props.onLongPress({ nativeEvent: { pageX: 10, pageY: 10 } }));
+        const open = () => ReactTestRenderer.act(async () => {
+            native.props.onTouchStart({ nativeEvent: { pageX: 10, pageY: 10 } });
+            native.props.onLinkLongPress({ url: 'https://example.com' });
+        });
         await open();
         await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('copy'));
         expect(copy).toHaveBeenCalledWith(content);
@@ -319,7 +318,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.update(renderRow()));
 
         expect(root.findAllByType(ChatMessageMenu)).toHaveLength(0);
-        for (const leaf of leaves) expect(textNodes()).toContain(leaf);
+        expect(row.root.findByType(EnrichedMarkdownText)).toBe(native);
         expect(row.root.findByProps({ testID: 'markdown-bubble-time' })).toBe(clock);
         expect(clock.props.selectable).toBe(false);
         const selection = root.findByType(ChatBubbleSelection);
@@ -373,10 +372,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => {
             row = ReactTestRenderer.create(root.findByType(FlatList).props.renderItem({ item, index: 0 }));
         });
+        // 模拟原生控件回传的 Markdown 目标地址，文件预览与下载沿用真实页面逻辑。
+        const native = row.root.findByType(EnrichedMarkdownText);
+        expect(native.props.markdown).toBe(item.content);
         const press = async (label: string) => {
-            const node = row.root.findAllByType(Text).find(text => text.props.onPress
-                && text.findAllByType(Text).some(child => child.props.children === label));
-            await ReactTestRenderer.act(async () => node!.props.onPress());
+            const line = item.content.split('\n').find(value => value.startsWith('[' + label + ']('))!;
+            const url = line.slice(label.length + 3, -1).replace(/^<|>$/g, '');
+            await ReactTestRenderer.act(async () => native.props.onLinkPress({ url }));
         };
 
         try {
