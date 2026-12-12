@@ -3,6 +3,7 @@ import React, { useCallback, useState } from 'react';
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
+import Ionicons from '@expo/vector-icons/Ionicons';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -128,7 +129,7 @@ const ChatIcon = ({ color, focused }: TabIconProps) => (
 );
 
 const FlashIcon = ({ color, focused }: TabIconProps) => (
-    <MaterialCommunityIcons name={focused ? 'lightning-bolt' : 'lightning-bolt-outline'} color={color} size={24} />
+    <Ionicons name={focused ? 'flash' : 'flash-outline'} color={color} size={24} />
 );
 
 const TodoIcon = ({ color, focused }: TabIconProps) => (

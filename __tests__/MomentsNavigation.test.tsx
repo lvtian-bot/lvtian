@@ -255,11 +255,11 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
-    it('底部图标与任务使用同一套图标，选中时与文字同步变蓝，新建闪念保留轮廓闪电', async () => {
+    it('底栏闪念使用细线闪电，选中时图标变实心并与文字同步变蓝，新建闪念保留轮廓闪电', async () => {
         const icons = [
             ['Chat', 'chat'],
             ['Todo', 'check-circle'],
-            ['Flash', 'lightning-bolt'],
+            ['Flash', 'flash'],
             ['Moments', 'text-box'],
             ['Me', 'account'],
         ] as const;
@@ -270,7 +270,7 @@ describe('从绿天底栏进入动态', () => {
                 const tab = renderer.root.findAllByProps({ testID: `tab-${name}` })[0];
                 const focused = name === selected;
                 const color = focused ? theme.colors.primary : theme.colors.textSecondary;
-                expect(tab.findByType(MaterialCommunityIcons).props).toMatchObject({
+                expect(tab.findByType(name === 'Flash' ? Ionicons : MaterialCommunityIcons).props).toMatchObject({
                     name: focused ? glyph : `${glyph}-outline`, color, size: 24,
                 });
                 const label = tab.findAllByProps({ testID: `tab-label-${name}` })[0];
