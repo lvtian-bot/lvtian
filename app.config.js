@@ -244,7 +244,9 @@ module.exports = {
             withAndroidMeetingRecording,
             "expo-image",
             "expo-secure-store",
-            "expo-sharing",
+            ["expo-sharing", {
+                android: { enabled: true, singleShareMimeTypes: ["text/plain"] }
+            }],
             "expo-localization",
             "expo-status-bar",
             // Referencing plugins defined above
@@ -252,8 +254,6 @@ module.exports = {
             withSelectionColors,
             withCustomBuildGradle,
             withCustomGradleProperties,
-            // Custom Share Plugin
-            require("./plugins/withAndroidShare")
         ],
 
     }

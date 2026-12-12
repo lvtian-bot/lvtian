@@ -35,7 +35,7 @@ export type RootStackParamList = {
         moment?: { id: string; serverIdentity: string } };
     Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number; expectedEtag?: string };
     FlashSearch: undefined;
-    FlashNoteEditor: { flashNoteId: string; noteFilePath?: string; initialContent?: string; fromShare?: boolean };
+    FlashNoteEditor: { flashNoteId: string; noteFilePath?: string; initialContent?: string };
     FlashNoteConfig: undefined; // 闪念笔记设置页面
     About: undefined; // 关于页面
     PermissionInfo: undefined; // 权限说明页面

@@ -6,11 +6,13 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppNavigator } from './src/navigation/AppNavigator';
-import { AppState, StyleSheet, StatusBar, DeviceEventEmitter } from 'react-native';
+import { AppState, StyleSheet, StatusBar } from 'react-native';
 
 // Imports for cloud service initialization
 import { useSettingsStore } from './src/store/useSettingsStore';
 import { cloudService } from './src/services/CloudService';
+import { useChatShareStore } from './src/store/useChatShareStore';
+import { startAndroidSharing } from './src/services/androidSharing';
 import { startRecordingWebDav } from './src/services/recordingWebDav';
 
 import { ChatNotificationTarget, RootStackParamList } from './src/types/navigation';
@@ -21,7 +23,7 @@ import { startChatBackgroundPush } from './src/services/chatBackgroundPush';
 // Create navigation ref for programmatic navigation
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
 
-function App(props: { sharedText?: string }): React.JSX.Element | null {
+function App(): React.JSX.Element | null {
   useEffect(() => {
     const subscription = AppState.addEventListener('change', state => {
       if (state === 'active') refreshAppLanguage();
@@ -47,14 +49,15 @@ function App(props: { sharedText?: string }): React.JSX.Element | null {
 
   const pendingShares = useRef<string[]>([]);
   const openPendingShare = useCallback(() => {
-    if (!navigationRef.isReady() || navigationRef.getCurrentRoute()?.name === 'FlashNoteEditor') return;
-    const sharedText = pendingShares.current.shift();
-    if (sharedText === undefined) return;
-    navigationRef.navigate('FlashNoteEditor', {
-      flashNoteId: 'new',
-      initialContent: sharedText,
-      fromShare: true,
-    });
+    if (!pendingShares.current.length || !navigationRef.isReady()) return;
+    const route = navigationRef.getCurrentRoute()?.name;
+    // Do not pop an editor that may contain unsaved changes.
+    if (route === 'FlashNoteEditor' || route === 'Editor') return;
+    useChatShareStore.getState().append(pendingShares.current);
+    pendingShares.current = [];
+    if (route !== 'ChatScreen') {
+      navigationRef.navigate('MainTabs', { screen: 'Chat', params: { screen: 'ChatScreen' } }, { pop: true });
+    }
   }, []);
   const handleNavigationReady = useCallback(() => {
     openPendingReply();
@@ -83,20 +86,10 @@ function App(props: { sharedText?: string }): React.JSX.Element | null {
     initializeCloud();
   }, [webDavConfig, cloudProvider, hasHydrated]);
 
-  const handleSharedContent = useCallback((sharedText: unknown) => {
-    if (typeof sharedText !== 'string' || !sharedText.trim()) return;
-    pendingShares.current.push(sharedText);
+  useEffect(() => startAndroidSharing(texts => {
+    pendingShares.current.push(...texts);
     openPendingShare();
-  }, [openPendingShare]);
-
-  useEffect(() => {
-    handleSharedContent(props.sharedText);
-  }, [props.sharedText, handleSharedContent]);
-
-  useEffect(() => {
-    const subscription = DeviceEventEmitter.addListener('onShareReceived', handleSharedContent);
-    return () => subscription.remove();
-  }, [handleSharedContent]);
+  }), [openPendingShare]);
 
   if (!hasHydrated) {
     return null;

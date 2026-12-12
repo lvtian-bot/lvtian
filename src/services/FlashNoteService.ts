@@ -39,7 +39,6 @@ export interface FlashNoteDraftParams {
     flashNoteId: string;
     noteFilePath?: string;
     initialContent?: string;
-    fromShare?: boolean;
 }
 
 export interface RecoverableFlashDraft {
@@ -527,11 +526,7 @@ class FlashNoteService {
         flashNoteId,
         noteFilePath,
         initialContent = '',
-        fromShare = false,
     }: FlashNoteDraftParams): string {
-        if (fromShare) {
-            return `editor_draft_flash_share_${stableHash(initialContent)}`;
-        }
         if (flashNoteId === 'new') {
             return 'editor_draft_flash_new';
         }
@@ -544,9 +539,8 @@ class FlashNoteService {
         flashNoteId,
         noteFilePath,
         initialContent = '',
-        fromShare = false,
     }: FlashNoteDraftParams): Promise<RecoverableFlashDraft | null> {
-        const targetKey = this.getDraftKey({ flashNoteId, noteFilePath, initialContent, fromShare });
+        const targetKey = this.getDraftKey({ flashNoteId, noteFilePath, initialContent });
         const exactDraft = parseFlashDraftContent(await AsyncStorage.getItem(targetKey));
         if (exactDraft !== null) {
             return {
@@ -555,10 +549,6 @@ class FlashNoteService {
                 targetKey,
                 shouldMigrate: false,
             };
-        }
-
-        if (fromShare) {
-            return null;
         }
 
         if (flashNoteId === 'new') {

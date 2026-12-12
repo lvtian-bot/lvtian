@@ -55,6 +55,7 @@ import {
     getInvertedDistanceFromBottom,
     shouldShowChatScrollBottom,
 } from '../utils/chatScrollMetrics';
+import { useChatShareStore } from '../store/useChatShareStore';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { TypingIndicator } from '../components/TypingIndicator';
 import { AssistantClient } from '../services/AssistantClient';
@@ -530,6 +531,15 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         updatePendingAttachments(draft.attachments ?? []);
         store.removeMessage(draft.messageId);
     }, [pendingSendQueue, inputContent, articleReference, draftQuote, quote, serverIdentity, releaseFrozenComposer, updatePendingAttachments]);
+
+    const pendingShare = useChatShareStore(state => state.pending);
+    useEffect(() => {
+        if (!pendingShare) return;
+        const shared = useChatShareStore.getState().take();
+        if (!shared) return;
+        releaseFrozenComposer();
+        setInputContent(current => current ? current + '\n' + shared : shared);
+    }, [pendingShare, releaseFrozenComposer]);
 
     const finishComposer = () => {
         const previous = savedDrafts.current.pop();
@@ -1470,7 +1480,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                 if (isAttachMenuVisible) setIsAttachMenuVisible(false);
                             }}
                             multiline
-                            maxLength={5000}
+                            // A prefilled share may exceed the normal typing limit.
+                            maxLength={Math.max(5000, inputContent.length)}
                         />
                         {inputContent.trim() || pendingAttachments.length > 0 ? (
                             <TouchableOpacity
