@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { zstdDecompressSync } from 'node:zlib';
+import { getBuiltinModels } from '@earendil-works/pi-ai/providers/all';
 import { WebSocket } from 'ws';
 import yaml from 'yaml';
 import { setDshModelSelection } from '../dist/dshConfigManager.js';
@@ -108,9 +109,7 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     await writeFile(path.join(profile, 'cordis.patch.yml'), yaml.stringify([
         { id: 'llm-deepseek', config: { baseURL } },
         { id: 'llm-pi-ai', config: { providers: {
-            'openai-codex': { baseURL, models: [{ id: codex.model, contextWindow: 500_000, input: ['text', 'image'],
-                reasoningEfforts: { low: 'low', medium: 'medium', high: 'high', xhigh: 'xhigh', max: 'max' },
-            }] },
+            'openai-codex': { baseURL },
         } } },
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
@@ -182,7 +181,12 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     const callsForSummary = () => calls.filter(call => call.kind === 'summary');
 
     assert.equal((await api('/api/model', codex)).changed, true);
-    assert.equal((await api('/api/model')).model, codex.model);
+    const selection = await api('/api/model');
+    assert.equal(selection.model, codex.model);
+    assert.deepEqual(
+        selection.options.filter(option => option.provider === codex.provider).map(option => option.model).sort(),
+        getBuiltinModels(codex.provider).map(model => model.id).sort(),
+    );
     assert.equal(callsForSummary().length, 1);
     assert.equal(await memo('main'), undefined);
 

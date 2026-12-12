@@ -107,7 +107,7 @@ test('scheduled turns use current main model and permissions across switch and r
     const baseURL = `http://127.0.0.1:${models.address().port}`;
     for (const directory of [workspace, nativeWebProfile, dshProfileDir]) await mkdir(directory, { recursive: true });
     await writeFile(mainProfilePatch, yaml.stringify([{ id: 'llm-pi-ai', config: { providers: {
-      'openai-codex': { baseURL, models: [{ id: codex.model, contextWindow: 500000, input: ['text', 'image'] }] },
+      'openai-codex': { baseURL },
     } } }]));
     await writeFile(path.join(dshHome, '.credentials.yaml'), yaml.stringify({ version: 1, records: {
       'llm-pi-ai/openai-codex': { kind: 'grant', payload: { type: 'oauth', access, refresh: 'fixture', expires: Date.now() + 3600000 } },

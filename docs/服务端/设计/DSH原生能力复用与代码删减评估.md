@@ -2,7 +2,7 @@
 
 ## 结论
 
-绿天现役 DSH `0.2.3-alpha.4` 的主聊天技能目录已完成隔离验证，保留现有进程间查询。后台作业、插话与审批仅完成源码和版本核对，仍需分别验证。删减传输和协议转换的前提是保持 App 与微信共用主聊天的行为，升级与迁移分开评估。
+绿天在 DSH `0.2.3-alpha.4` 上完成了主聊天技能目录的隔离验证，保留现有进程间查询。后台作业、插话与审批仅完成源码和版本核对，仍需分别验证。删减传输和协议转换的前提是保持 App 与微信共用主聊天的行为，升级与迁移分开评估。
 
 ## 优先验证的三项
 
@@ -42,6 +42,6 @@
 
 ## 上游依据
 
-- [现役版本 0.2.3-alpha.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.4)；[新版 0.3.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-alpha.1)
-- [现役版本 Session Controller](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.3-alpha.4/packages/api/session-controller/src/index.ts)；[新版会话续跑说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-alpha.1/packages/experimental/session-auto-resume/README.zh.md)
+- [评估时版本 0.2.3-alpha.4](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.2.3-alpha.4)；[新版 0.3.0-alpha.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-alpha.1)
+- [评估时版本 Session Controller](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.2.3-alpha.4/packages/api/session-controller/src/index.ts)；[新版会话续跑说明](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-alpha.1/packages/experimental/session-auto-resume/README.zh.md)
 - [新版原生 Schedule](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-alpha.1/packages/schedule/schedule/README.md)；[官方 IM 组合包](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-alpha.1/packages/experimental/im-bundle/README.zh.md)

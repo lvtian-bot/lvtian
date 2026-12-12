@@ -17,7 +17,7 @@
 
 | 类别 | 技术 |
 |------|------|
-| 核心框架 | React Native 0.88.1 · Expo SDK 58 · React 19.3 |
+| 核心框架 | React Native 0.88.2 · Expo SDK 58 · React 19.3 |
 | 语言 | TypeScript（严格模式） |
 | 状态管理 | Zustand |
 | 导航 | React Navigation 7 |
