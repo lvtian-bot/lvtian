@@ -3,6 +3,7 @@ import * as Network from 'expo-network';
 import i18n from '../i18n';
 import { useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
 import { fsService } from './FileSystemService';
+import { parseChatSkills } from './chatSkillCache';
 import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails } from './connectionDiagnostics';
 import { recordOperation, setOperationDiagnosticNetwork, startHttpReadDiagnostic, type OperationReasons } from './operationDiagnostics';
 import { AssistantHttpError, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
@@ -89,12 +90,15 @@ export class AssistantClient {
     private awaitingFullSnapshot = false;
     private backgroundSync?: Promise<boolean>;
     private olderChat?: { key: string; request: Promise<number>; deletedIds: Set<string> };
-    private skillsRequest = 0;
+    private skillsRequest?: Promise<AgentSkill[]>;
 
     private constructor() {
         this.setupAppStateListener();
         this.setupNetworkListener();
         useAssistantStore.subscribe((state, previous) => {
+            if (state.serverUrl !== previous.serverUrl || state.serverToken !== previous.serverToken) {
+                this.skillsRequest = undefined;
+            }
             if (state.outboxStatus === 'ready' && previous.outboxStatus !== 'ready' && this.serverSynced) {
                 this.flushPendingCancelQueue();
                 this.flushPendingSendQueue().catch(() => {});
@@ -1220,40 +1224,31 @@ export class AssistantClient {
         return false;
     }
 
-    /**
-     * 获取服务端可用技能列表并更新 Store
-     */
-    public async fetchSkills(): Promise<AgentSkill[]> {
-        const store = useAssistantStore.getState();
-        const rawUrl = store.serverUrl;
-        const token = store.serverToken;
-        if (!rawUrl || !token) {
-            return [];
-        }
-
-        const request = ++this.skillsRequest;
-        try {
-            const skills = await requestAssistantHttp({ serverUrl: rawUrl, serverToken: token }, {
-                path: '/api/skills',
-                timeoutMs: 6000,
-                allowHttp: true,
-                diagnostic: startHttpReadDiagnostic('chat_skills', true),
-                async read({ ok, status }, readJson) {
-                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
-                    if (!ok) throw new AssistantHttpError('http_error', status);
-                    const data = (await readJson()) as { skills?: AgentSkill[] } | null;
-                    return Array.isArray(data?.skills) ? data.skills : [];
-                },
-            });
-            const currentStore = useAssistantStore.getState();
-            if (request === this.skillsRequest && currentStore.serverUrl === rawUrl && currentStore.serverToken === token) {
-                currentStore.setSkills(skills);
-                return skills;
-            }
-        } catch (err) {
-            console.warn('[AssistantClient] 获取技能列表失败:', err);
-        }
-        return [];
+    // 鉴权预取和打开菜单共享在途请求，结束后再次打开仍会刷新当前工作区。
+    public fetchSkills(): Promise<AgentSkill[]> {
+        const { serverUrl, serverToken } = useAssistantStore.getState();
+        if (!serverUrl || !serverToken) return Promise.resolve([]);
+        if (this.skillsRequest) return this.skillsRequest;
+        const request = requestAssistantHttp({ serverUrl, serverToken }, {
+            path: '/api/skills',
+            timeoutMs: 6000,
+            allowHttp: true,
+            diagnostic: startHttpReadDiagnostic('chat_skills', true),
+            async read({ ok, status }, readJson) {
+                if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                if (!ok) throw new AssistantHttpError('http_error', status);
+                const data = (await readJson()) as { skills?: unknown } | null;
+                return parseChatSkills(data?.skills);
+            },
+        }).then(skills => {
+            if (!skills || this.skillsRequest !== request) return [];
+            useAssistantStore.getState().setSkills(skills);
+            return skills;
+        }).catch(() => []).finally(() => {
+            if (this.skillsRequest === request) this.skillsRequest = undefined;
+        });
+        this.skillsRequest = request;
+        return request;
     }
 
     /**

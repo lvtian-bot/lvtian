@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { outboxKey, readOutbox, writeOutbox, validOptionalQuote, type ChatOutbox, type PendingChatMessage } from '../services/chatOutbox';
+import { cacheChatSkills, readChatSkills } from '../services/chatSkillCache';
 import { recordOperation } from '../services/operationDiagnostics';
 import { nextAccountUsageStamp } from '../types/accountUsage';
 import {
@@ -208,7 +209,11 @@ export const useAssistantStore = create<AssistantState>()(
                         agentModelSelection,
                         agentModelSelectionUpdatedAt: agentModelSelection ? nextAccountUsageStamp() : 0,
                     }),
-                setSkills: (skills) => set({ skills }),
+                setSkills: (skills) => {
+                    const { serverUrl, serverToken } = get();
+                    set({ skills });
+                    if (serverUrl && serverToken) cacheChatSkills(serverUrl, serverToken, skills);
+                },
 
                 setServerConfig: (url, token) => serialize(async () => {
                     const cleanUrl = url.trim().replace(/\/+$/, '');
@@ -550,6 +555,14 @@ function startChatStorage(url: string, token: string): void {
     if (cacheIdentityStarted !== identity) {
         cacheIdentityStarted = identity;
         cacheSuperseded = false;
+        // A live response (even an empty catalog) or identity switch replaces this array.
+        const initialSkills = useAssistantStore.getState().skills;
+        if (token) readChatSkills(url, token).then(skills => {
+            const current = useAssistantStore.getState();
+            if (skills && current.skills === initialSkills && current.serverUrl === url && current.serverToken === token) {
+                useAssistantStore.setState({ skills });
+            }
+        });
         cacheRead = Promise.resolve(useAssistantStore.persist.rehydrate()).catch(() => {});
         outboxRead = initializeOutbox().catch(() => {});
     }

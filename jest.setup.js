@@ -2,11 +2,12 @@ require('react-native-gesture-handler/jestSetup');
 
 jest.mock('react-native-reanimated', () => {
   const { useRef } = require('react');
-  const { View } = require('react-native');
+  const { View, FlatList } = require('react-native');
   const createAnimatedComponent = (component) => component;
   return {
     __esModule: true,
-    default: { createAnimatedComponent, View },
+    default: { createAnimatedComponent, View, FlatList },
+    useAnimatedScrollHandler: (handler) => (event) => handler(event.nativeEvent),
     createAnimatedComponent,
     makeMutable: (value) => ({ value }),
     useSharedValue: (value) => useRef({ value }).current,

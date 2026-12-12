@@ -1029,7 +1029,34 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
         }
     });
 
-    test('斜杠菜单的技能响应不会被同一服务器的旧响应覆盖', async () => {
+    test('技能预取与菜单刷新共享请求，再次打开可以获取最新目录，刷新失败保留现有目录', async () => {
+        const skills = [{ name: 'note', description: '笔记' }];
+        type FetchResponse = Awaited<ReturnType<typeof fetch>>;
+        const reply = (data: unknown) => ({
+            status: 200, ok: true, redirected: false, json: async () => data,
+        } as unknown as FetchResponse);
+        const fetchSpy = jest.mocked(fetch).mockReset()
+            .mockResolvedValueOnce(reply({ skills: [{ ...skills[0], extra: 42 }] }))
+            .mockResolvedValueOnce(reply({}))
+            .mockResolvedValueOnce(reply({ skills: [] }));
+        try {
+            const preload = client.fetchSkills();
+            const menu = client.fetchSkills();
+            expect(menu).toBe(preload);
+            await expect(menu).resolves.toEqual(skills);
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            expect(useAssistantStore.getState().skills).toEqual(skills);
+            await client.fetchSkills();
+            expect(useAssistantStore.getState().skills).toEqual(skills);
+            await client.fetchSkills();
+            expect(useAssistantStore.getState().skills).toEqual([]);
+            expect(fetchSpy).toHaveBeenCalledTimes(3);
+        } finally {
+            fetchSpy.mockReset();
+        }
+    });
+
+    test('切走再切回同一服务器，斜杠菜单不会被上次连接的旧响应覆盖', async () => {
         useAssistantStore.setState({ serverUrl: 'https://server.example.com', serverToken: 'token', skills: [] });
         type FetchResponse = Awaited<ReturnType<typeof fetch>>;
         let resolveEarlier!: (response: FetchResponse) => void;
@@ -1041,6 +1068,8 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
             .mockResolvedValueOnce({ status: 200, ok: true, redirected: false, json: async () => ({ skills: currentSkills }) } as unknown as FetchResponse);
         try {
             const earlierRequest = client.fetchSkills();
+            useAssistantStore.setState({ serverToken: 'different' });
+            useAssistantStore.setState({ serverToken: 'token' });
             await expect(client.fetchSkills()).resolves.toEqual(currentSkills);
             resolveEarlier({ status: 200, ok: true, redirected: false, json: async () => ({ skills: [{ name: 'old-skill', description: '旧目录技能' }] }) } as unknown as FetchResponse);
             await expect(earlierRequest).resolves.toEqual([]);
