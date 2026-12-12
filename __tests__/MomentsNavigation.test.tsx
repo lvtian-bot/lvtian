@@ -236,6 +236,9 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(tabBar.props.style).paddingHorizontal).toBe(16);
         expect(tabBar.findAllByProps({ testID: 'main-tab-bar-shade' })).toHaveLength(0);
         const selection = () => tabBar.findAllByProps({ testID: 'main-tab-selected-Chat' })[0];
+        expect(StyleSheet.flatten(selection().parent?.props.style)).toMatchObject({
+            paddingHorizontal: 2, paddingVertical: 4,
+        });
         expect(StyleSheet.flatten(selection().props.style).borderRadius).toBe(999);
         const identity = renderer.root.findAllByProps({ testID: 'chat-work-records-entry' })
             .filter(node => typeof node.props.onPress === 'function');

@@ -260,7 +260,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         right: theme.spacing.m,
         flexDirection: 'row',
     },
-    selectionSlot: { flex: 1, paddingHorizontal: 2, paddingVertical: 1 },
+    selectionSlot: { flex: 1, paddingHorizontal: 2, paddingVertical: 4 },
     selectionPill: {
         flex: 1,
         borderRadius: 999,
