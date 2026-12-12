@@ -1367,7 +1367,8 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(root.findAllByProps({ testID: 'chat-slash-menu' })).toHaveLength(0);
     });
 
-    it('点击技能自动补全命令名称及空格并关闭菜单', async () => {
+    it('轻点技能发送一次完整命令并收起菜单', async () => {
+        const send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('skill-message');
         const fetchSkills = jest.spyOn(AssistantClient.getInstance(), 'fetchSkills').mockImplementation(async () => {
             const skills = [{ name: 'vps-ops', description: 'VPS 运维规程' }];
             useAssistantStore.getState().setSkills(skills);
@@ -1400,7 +1401,47 @@ describe('ChatScreen 输入区与操作菜单', () => {
             skillMenuItem!.props.onPress();
         });
 
-        expect(input.props.value).toBe('/vps-ops ');
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledWith('/vps-ops', undefined);
+        expect(input.props.value).toBe('');
+        expect(root.findAllByProps({ testID: 'chat-slash-menu' })).toHaveLength(0);
+    });
+
+    it.each(['/new', '/vps-ops'])('长按 %s 后松手只补全并留一个空格，不发送或重置会话', async (command) => {
+        const client = AssistantClient.getInstance();
+        const send = jest.spyOn(client, 'sendMessage').mockReturnValue('unexpected');
+        const reset = jest.spyOn(client, 'resetSession').mockResolvedValue(true);
+        jest.spyOn(client, 'fetchSkills').mockResolvedValue([]);
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ skills: [{ name: 'vps-ops', description: 'VPS 运维规程' }] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const input = root.findByType(TextInput);
+        await ReactTestRenderer.act(async () => { input.props.onChangeText('/'); });
+        const menu = root.findByProps({ testID: 'chat-slash-menu' });
+        const row = menu.find(node => node.props.accessibilityLabel?.startsWith(command + ' ')
+            && typeof node.props.onResponderGrant === 'function');
+        const { onResponderGrant, onResponderRelease } = row.props;
+        const event = {
+            persist: jest.fn(),
+            dispatchConfig: { registrationName: 'onResponderGrant' },
+            currentTarget: { measure: (callback: (...layout: number[]) => void) => callback(0, 0, 320, 44, 0, 0) },
+            nativeEvent: { pageX: 10, pageY: 10, locationX: 10, locationY: 10 },
+        };
+        jest.useFakeTimers();
+        try {
+            await ReactTestRenderer.act(async () => {
+                onResponderGrant(event);
+                jest.advanceTimersByTime(550);
+                onResponderRelease(event);
+            });
+        } finally {
+            jest.useRealTimers();
+        }
+        expect(send).not.toHaveBeenCalled();
+        expect(reset).not.toHaveBeenCalled();
+        expect(input.props.value).toBe(`${command} `);
         expect(root.findAllByProps({ testID: 'chat-slash-menu' })).toHaveLength(0);
     });
 

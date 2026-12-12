@@ -460,25 +460,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         slashListRef.current?.scrollToOffset({ offset: 0, animated: false });
     }, [filterText]);
 
-    const handleSelectSlashItem = useCallback(async (item: SlashItem) => {
-        if (item.name === 'new') {
-            setInputContent('');
-            try {
-                const ok = await AssistantClient.getInstance().resetSession();
-                if (ok) {
-                    showToast(t('assistant.sessionResetToast', '上下文已重置'));
-                } else {
-                    showToast(t('assistant.sessionResetFailed', '重置上下文失败，请稍后重试'));
-                }
-            } catch (err) {
-                console.warn('[ChatScreen] resetSession failed:', err);
-                showToast(t('assistant.sessionResetFailed', '重置上下文失败，请稍后重试'));
-            }
-        } else {
-            setInputContent(`/${item.name} `);
-            chatInputRef.current?.focus();
-        }
-    }, [showToast, t]);
+    const completeSlashItem = (name: string) => {
+        setInputContent(`/${name} `);
+        chatInputRef.current?.focus();
+    };
 
     const [showScrollBottom, setShowScrollBottom] = useState(false);
     const scrollGestureRef = useRef({ active: false, startDistance: Number.NaN });
@@ -864,8 +849,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         setIsAttachMenuVisible((prev) => !prev);
     }, []);
 
-    const handleSend = () => {
-        const trimmed = inputContent.trim();
+    const handleSend = (content: string) => {
+        const trimmed = content.trim();
         if (trimmed === '/new') {
             releaseFrozenComposer();
             finishComposer();
@@ -1370,7 +1355,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         t(item.type === 'command' ? 'assistant.slashMenuCommands' : 'assistant.slashMenuSkills'),
                                         item.description,
                                     ].filter(Boolean).join(' ')}
-                                    onPress={() => handleSelectSlashItem(item)}
+                                    onPress={() => handleSend(`/${item.name}`)}
+                                    onLongPress={() => completeSlashItem(item.name)}
                                 >
                                     <Text
                                         style={[
@@ -1521,7 +1507,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         {inputContent.trim() || pendingAttachments.length > 0 ? (
                             <TouchableOpacity
                                 style={styles.sendBtnActive}
-                                onPress={handleSend}
+                                onPress={() => handleSend(inputContent)}
                                 activeOpacity={0.8}
                                 accessibilityRole="button"
                                 accessibilityLabel={t('common.send', '发送')}
