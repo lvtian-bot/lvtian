@@ -1305,7 +1305,9 @@ describe('ChatScreen 输入区与操作菜单', () => {
 
         const rows = root.findByProps({ testID: 'chat-slash-menu' }).findAllByType(TouchableOpacity);
         const skillTexts = rows[1].findAllByType(Text);
-        expect(skillTexts.map(node => node.props.children)).toEqual(['/vps-ops', 'VPS 运维规程']);
+        expect(skillTexts.map(node => node.props.children)).toEqual(['/vps-ops', 'VPS 运维规程', i18n.t('assistant.slashMenuSkills')]);
+        expect(skillTexts.map(node => StyleSheet.flatten(node.props.style).fontSize)).toEqual([14, 13, 11]);
+        expect(rows[0].findAllByType(Text).at(-1)?.props.children).toBe(i18n.t('assistant.slashMenuCommands'));
         expect(skillTexts.every(node => node.props.numberOfLines === 1)).toBe(true);
         expect(StyleSheet.flatten(rows[1].props.style).flexDirection).toBe('row');
         expect(rows[1].props.accessibilityLabel).toContain('VPS 运维规程');
@@ -1354,6 +1356,49 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(sendSpy).not.toHaveBeenCalled();
         const allTexts = root.findAllByType(Text).map((node) => String(node.props.children));
         expect(allTexts.some((txt) => /上下文已重置|Context has been reset/i.test(txt))).toBe(true);
+    });
+
+    it('斜杠菜单在键盘上方先跟手展开，再滚动，向下收回时不移动输入框', async () => {
+        const keyboard = { height: Reanimated.makeMutable(-300), progress: Reanimated.makeMutable(1) };
+        jest.spyOn(jest.requireMock<typeof KeyboardController>('react-native-keyboard-controller'),
+            'useReanimatedKeyboardAnimation').mockReturnValue(keyboard);
+        jest.spyOn(AssistantClient.getInstance(), 'fetchSkills').mockReturnValue(new Promise(() => {}));
+        const screen = () => <TabBarHeightContext.Provider value={60}><ChatScreen identityHeight={80} /></TabBarHeightContext.Provider>;
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({
+                skills: Array.from({ length: 20 }, (_, index) => ({ name: `demo-${index}`, description: '示例' })),
+            });
+            currentRenderer = ReactTestRenderer.create(screen());
+        });
+        const root = currentRenderer!.root;
+        await ReactTestRenderer.act(async () => {
+            root.findByProps({ testID: 'chat-message-viewport' }).props.onLayout({ nativeEvent: { layout: { height: 800 } } });
+            root.findByType(TextInput).props.onChangeText('/');
+        });
+        const style = (testID: string) => StyleSheet.flatten(root.findByProps({ testID }).props.style);
+        const scroll = async (y: number) => {
+            await ReactTestRenderer.act(async () => {
+                root.findByProps({ testID: 'chat-slash-menu' }).props.onScroll({ nativeEvent: { contentOffset: { y } } });
+                currentRenderer!.update(screen());
+            });
+        };
+        // React Native 的测试设备使用两倍系统字号，初始高度应容纳四条实际行高的建议。
+        const row = root.findByProps({ testID: 'chat-slash-menu' }).findAllByType(TouchableOpacity)[0];
+        const rowHeight = StyleSheet.flatten(row.props.style).height;
+        const initial = rowHeight * 4 + 8;
+        const available = 800 - 80 - 8 - 304;
+        const travel = available - initial;
+        expect(style('chat-slash-panel')).toMatchObject({ height: initial, bottom: 304 });
+        expect(style('chat-slash-menu').height).toBe(available);
+        expect(style('chat-slash-spacer').height).toBe(travel);
+        for (const [y, height] of [[80, initial + 80], [travel, available], [350, available], [100, initial + 100], [0, initial]]) {
+            await scroll(y);
+            expect(style('chat-slash-panel')).toMatchObject({ height, bottom: 304 });
+            expect(style('chat-keyboard-composer').transform).toEqual([{ translateY: -240 }]);
+        }
+        await ReactTestRenderer.act(async () => { root.findByType(TextInput).props.onChangeText('/demo-19'); });
+        expect(style('chat-slash-panel').height).toBe(rowHeight + 8);
+        expect(style('chat-slash-spacer').height).toBe(0);
     });
 
     it('斜杠搜索优先显示名称前缀匹配，保留名称片段和中文说明搜索', async () => {

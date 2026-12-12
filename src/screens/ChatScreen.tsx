@@ -64,6 +64,7 @@ import { getAssistantDisplayParts } from '../utils/assistantMessageParts';
 import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import { ChatMessageMenu, type MessageAction, type MessageMenuAnchor } from '../components/ChatMessageMenu';
+import { ChatSlashMenu, type SlashItem } from '../components/ChatSlashMenu';
 import { ChatApprovalCard } from '../components/ChatApprovalCard';
 import { ChatBubbleSelection } from '../components/ChatBubbleSelection';
 import { ChatBubbleSurface, ChatBubbleTextArea, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
@@ -89,16 +90,9 @@ const INITIAL_COMPOSER_HEIGHT = 60;
 const COMPOSER_HORIZONTAL_INSET = 14;
 const COMPOSER_BOTTOM_INSET = 12;
 const ATTACHMENT_MENU_GAP = 8;
-const SLASH_ROW_HEIGHT = 44;
 
 // Allow the reveal's native layout commit to arrive before removing cell transitions.
 const CHAT_SEND_LAYOUT_GRACE_MS = 50;
-
-interface SlashItem {
-    type: 'command' | 'skill';
-    name: string;
-    description: string;
-}
 
 /** 服务端稳定错误码 → i18n 键：按码本地化渲染，未知码与历史中文文案按原文兜底显示 */
 const ERROR_CODE_I18N_KEYS: Record<string, string> = {
@@ -169,6 +163,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const pendingSlideCollapseRef = useRef(new Map<string, number>());
     const slideShiftBatchRef = useRef(0);
     const reduceMotion = useReducedMotion();
+    const viewportHeight = useSharedValue(0);
     const composerHeight = useSharedValue(INITIAL_COMPOSER_HEIGHT);
     const [composerPadding, setComposerPadding] = useState(INITIAL_COMPOSER_HEIGHT);
     const composerShift = useSharedValue<ChatComposerShift>({ batch: 0, amount: 0 });
@@ -271,6 +266,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             + COMPOSER_BOTTOM_INSET + ATTACHMENT_MENU_GAP,
         transform: [{ translateY: keyboardTranslation.value }],
     }));
+    const slashMenuBottom = useDerivedValue(() => composerHeight.value - keyboardTranslation.value + 4);
     const selectionViewportStyle = useAnimatedStyle(() => ({
         bottom: composerHeight.value + Math.max(0, -keyboardTranslation.value),
     }));
@@ -435,7 +431,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     }, [connectionState, showSlashMenu]);
 
     const filterText = showSlashMenu ? inputContent.slice(1).toLowerCase().trim() : '';
-    const slashListRef = useRef<FlatList<SlashItem>>(null);
     const filteredSlashItems = useMemo(() => {
         if (!showSlashMenu) return [];
         const all: SlashItem[] = [
@@ -459,10 +454,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         }
         return prefixes.concat(otherMatches);
     }, [showSlashMenu, filterText, skills, t]);
-
-    useLayoutEffect(() => {
-        slashListRef.current?.scrollToOffset({ offset: 0, animated: false });
-    }, [filterText]);
 
     const completeSlashItem = (name: string) => {
         setInputContent(`/${name} `);
@@ -1057,7 +1048,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
               倒序列表的 ListHeaderComponent 落在视觉最底部，正好承载“正在工作”指示：
               它随列表滚动、不进消息数据、不参与排序，直到整轮工作结束才消失。
             */}
-            <View style={styles.chatViewport} testID="chat-message-viewport">
+            <View style={styles.chatViewport} testID="chat-message-viewport"
+                onLayout={event => { viewportHeight.value = event.nativeEvent.layout.height; }}>
             <ChatSendSlideContext.Provider value={sendSlideContext}>
             <FlatList
                 ref={flatListRef}
@@ -1327,6 +1319,20 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 </Animated.View>
             )}
 
+            {!isAttachMenuVisible && filteredSlashItems.length > 0 && (
+                <ChatSlashMenu
+                    items={filteredSlashItems}
+                    query={filterText}
+                    bodySize={metrics.chatBody}
+                    inset={COMPOSER_HORIZONTAL_INSET}
+                    top={Math.max(safeTop, identityHeight) + theme.spacing.sm}
+                    viewportHeight={viewportHeight}
+                    bottom={slashMenuBottom}
+                    onSend={handleSend}
+                    onComplete={completeSlashItem}
+                />
+            )}
+
             <Animated.View
                 style={[styles.keyboardSticky, composerKeyboardStyle]}
                 testID="chat-keyboard-composer"
@@ -1339,48 +1345,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
             {/* 底部输入区 */}
             <View style={styles.inputArea} pointerEvents="box-none">
-                {!isAttachMenuVisible && showSlashMenu && filteredSlashItems.length > 0 && (
-                    <View style={styles.slashMenuContainer}>
-                        <FlatList
-                            ref={slashListRef}
-                            testID="chat-slash-menu"
-                            data={filteredSlashItems}
-                            keyExtractor={(item) => `${item.type}-${item.name}`}
-                            keyboardShouldPersistTaps="always"
-                            style={styles.slashMenuList}
-                            contentContainerStyle={styles.slashMenuContent}
-                            renderItem={({ item }) => (
-                                <TouchableOpacity
-                                    style={styles.slashMenuItem}
-                                    activeOpacity={0.7}
-                                    accessibilityRole="button"
-                                    accessibilityLabel={[
-                                        `/${item.name}`,
-                                        t(item.type === 'command' ? 'assistant.slashMenuCommands' : 'assistant.slashMenuSkills'),
-                                        item.description,
-                                    ].filter(Boolean).join(' ')}
-                                    onPress={() => handleSend(`/${item.name}`)}
-                                    onLongPress={() => completeSlashItem(item.name)}
-                                >
-                                    <Text
-                                        style={[
-                                            styles.slashItemLabel,
-                                            { fontSize: metrics.chatBody },
-                                            !!item.description && styles.slashLabelWithDesc,
-                                        ]}
-                                        numberOfLines={1}
-                                        ellipsizeMode="middle"
-                                    >{`/${item.name}`}</Text>
-                                    {!!item.description && (
-                                        <Text style={[styles.slashItemDesc, { fontSize: metrics.chatBody - 1 }]} numberOfLines={1}>
-                                            {item.description}
-                                        </Text>
-                                    )}
-                                </TouchableOpacity>
-                            )}
-                        />
-                    </View>
-                )}
                 <View
                     testID="chat-input-capsule"
                     onLayout={handleInputCapsuleLayout}
@@ -2040,39 +2004,5 @@ const styles = StyleSheet.create({
         color: theme.colors.white,
         fontSize: auxFontSizes.secondary,
         fontWeight: '500',
-    },
-    slashMenuContainer: {
-        backgroundColor: theme.colors.surface,
-        borderRadius: theme.radius.md,
-        marginBottom: 8,
-        ...chatComposerShadow,
-    },
-    slashMenuList: {
-        maxHeight: SLASH_ROW_HEIGHT * 4 + 8,
-        borderRadius: theme.radius.md,
-        overflow: 'hidden',
-    },
-    slashMenuContent: {
-        paddingVertical: 4,
-    },
-    slashMenuItem: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        minHeight: SLASH_ROW_HEIGHT,
-        paddingHorizontal: 16,
-        paddingVertical: 6,
-        gap: 12,
-    },
-    slashItemLabel: {
-        flexShrink: 1,
-        fontWeight: '500',
-        color: theme.colors.text,
-    },
-    slashLabelWithDesc: {
-        maxWidth: '65%',
-    },
-    slashItemDesc: {
-        flex: 1,
-        color: theme.colors.textSecondary,
     },
 });

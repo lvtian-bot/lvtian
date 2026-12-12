@@ -45,6 +45,52 @@ const config = JSON.stringify({ url: URL });
 const queued = JSON.stringify({ pendingSendQueue: [item], pendingCancelQueue: [] });
 
 describe('independent credentials, disposable chat cache, and durable outbox', () => {
+    it('冷启动可单独恢复技能目录，不等待聊天记录，切换账号或服务器不串用', async () => {
+        const first = setup({ [CONFIG]: config });
+        const initial = first.start();
+        await flush();
+        const skills = [{ name: 'calendar', description: '日历' }];
+        initial.getState().setSkills(skills);
+        await flush();
+        const saved = Object.fromEntries(first.data);
+        const cold = setup(saved);
+        const cache = deferred<string | null>();
+        cold.storage.getItem.mockImplementation((name: string) =>
+            name === CACHE ? cache.promise : Promise.resolve(cold.data.get(name) ?? null));
+        const store = cold.start();
+        await flush();
+        expect(store.getState().skills).toEqual(skills);
+        expect(store.persist.hasHydrated()).toBe(false);
+        await store.getState().setServerConfig(URL, 'other');
+        await flush();
+        expect(store.getState().skills).toEqual([]);
+        await store.getState().setServerConfig('https://other.example', TOKEN);
+        await flush();
+        expect(store.getState().skills).toEqual([]);
+        await store.getState().setServerConfig(URL, TOKEN);
+        await flush();
+        expect(store.getState().skills).toEqual(skills);
+        store.getState().setSkills([]);
+        await flush();
+        const again = setup(Object.fromEntries(cold.data)).start();
+        await flush();
+        expect(again.getState().skills).toEqual([]);
+    });
+
+    it('较晚读出的缓存不能覆盖服务端已返回的空技能目录', async () => {
+        const { start, storage, data } = setup({ [CONFIG]: config });
+        const cache = deferred<string | null>();
+        storage.getItem.mockImplementation((name: string) => name.startsWith('lvtian-chat-skills-')
+            ? cache.promise : Promise.resolve(data.get(name) ?? null));
+        const store = start();
+        await flush();
+        expect(store.getState().credentialsStatus).toBe('ready');
+        store.getState().setSkills([]);
+        cache.resolve(JSON.stringify([{ name: 'removed', description: '已移除' }]));
+        await flush();
+        expect(store.getState().skills).toEqual([]);
+    });
+
     it('does not migrate legacy chat or outbox records', async () => {
         const { start, storage, data } = setup({ 'lvtian-assistant-storage': '{old' });
         const store = start();
