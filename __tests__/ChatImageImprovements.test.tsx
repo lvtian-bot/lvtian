@@ -1,4 +1,5 @@
 import React from 'react';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import ReactTestRenderer from 'react-test-renderer';
 import { TouchableOpacity, Image, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
@@ -155,7 +156,13 @@ describe('ChatScreen 图片增强功能测试', () => {
                 }],
             });
         });
-        const images = renderer.root.findAllByType(ChatReplyImage);
+        const native = renderer.root.findByType(EnrichedMarkdownText);
+        // Jest 不执行原生图片插槽，显式挂载回调提供的图片组件。
+        let block!: ReactTestRenderer.ReactTestRenderer;
+        await ReactTestRenderer.act(async () => {
+            block = ReactTestRenderer.create(native.props.renderers.image({ url: '/workspace/图 表 %231.png', altText: '趋势' }));
+        });
+        const images = [block.root.findByType(ChatReplyImage), renderer.root.findByType(ChatReplyImage)];
         expect(images.map(image => image.props.reference)).toEqual([{ path: file }, { id: assetId }]);
         const expectedHeaders = { Authorization: 'Bearer test-token' };
         const expectedUrl = 'http://localhost:8080/api/chat/image?path=' + encodeURIComponent(file);
@@ -164,6 +171,7 @@ describe('ChatScreen 图片增强功能测试', () => {
         expect(renderer.root.findByType(ImageViewerModal).props).toMatchObject({
             imageUri: expectedUrl, imageHeaders: expectedHeaders, visible: true,
         });
+        await ReactTestRenderer.act(async () => block.unmount());
     });
 
 });

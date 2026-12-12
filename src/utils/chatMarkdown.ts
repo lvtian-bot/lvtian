@@ -1,13 +1,9 @@
-import { MarkdownIt } from 'react-native-markdown-display';
+import MarkdownIt from 'markdown-it';
 
 // A report label often ends with a colon and immediately precedes Chinese text.
 // CommonMark treats its closing ** as literal punctuation in that position.
-export function createChatMarkdown(allowServerFileLinks = false) {
-    const parser = MarkdownIt({ html: false, breaks: true, linkify: true, typographer: true });
-    if (allowServerFileLinks) {
-        const validateLink = parser.validateLink;
-        parser.validateLink = url => validateLink(url) || (/^file:/i.test(url) && Boolean(chatFilePath(url)));
-    }
+export function createChatMarkdown() {
+    const parser = new MarkdownIt({ html: false, breaks: true, linkify: true, typographer: true });
     parser.inline.ruler.before('emphasis', 'chat_report_label', (state, silent) => {
         if (state.pos !== 0 || !state.src.startsWith('**')) return false;
         const label = /^\*\*([A-Za-z0-9\u3400-\u9fff][A-Za-z0-9\u3400-\u9fff .-]*[:：])([ \t]*)\*\*(?=[A-Za-z0-9\u3400-\u9fff])/u.exec(state.src);
@@ -37,9 +33,9 @@ export function chatFilePath(href: string): string | undefined {
     } else if (/^[a-z][a-z0-9+.-]*:/i.test(target) && !/^[a-z]:[\\/]/i.test(target)) {
         return undefined;
     }
-    // Markdown destinations encode literal percent signs as %25. Decode the path exactly once.
+    // MD4C leaves literal percent signs untouched. Decode escaped bytes exactly once.
     try {
-        target = decodeURIComponent(target);
+        target = decodeURIComponent(target.replace(/%(?![0-9a-f]{2})/gi, '%25'));
     } catch {
         return undefined;
     }

@@ -44,7 +44,6 @@ function RevealRow({ children, dateSeparator, style, streaming, entrancePending,
     const mounted = useRef(false);
     const registry = useMemo<LayoutRegistry>(() => {
         const flush = () => {
-            // Markdown can replace its terminal AST node within one commit.
             // Aggregate after all cleanup/registration effects, not in the gap
             // between removing the old pending node and registering the new one.
             Promise.resolve().then(() => {

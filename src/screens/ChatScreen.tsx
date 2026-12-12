@@ -1137,8 +1137,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                             textStyle={[styles.userText, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]} />
                                     </ChatBubbleSurface>
                                 ) : (
-                                    <ChatMarkdownBubble selectable={false} actions={actions(part.key, part.text, true)} key={part.key} text={part.text} time={partTime} metrics={metrics}
-                                        localImages={{ enabled: item.status !== 'processing', onPreview: setPreviewImage }}
+                                    <ChatMarkdownBubble actions={actions(part.key, part.text, true)} key={part.key} text={part.text} time={partTime} metrics={metrics}
+                                        localImages={{ serverIdentity, enabled: item.status !== 'processing', onPreview: setPreviewImage }}
                                         onOpenFile={openChatFile}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
                                 );

@@ -1,4 +1,4 @@
-import React, { useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import React, { useLayoutEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions, type LayoutChangeEvent, type StyleProp, type TextStyle } from 'react-native';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { theme } from '../utils/theme';
@@ -9,10 +9,7 @@ interface ChatBubbleTextProps {
     text: string;
     time: string;
     textStyle: StyleProp<TextStyle>;
-    /** Preserve the renderer's inline Text tree for a terminal Markdown paragraph. */
-    children?: ReactNode;
     fullWidth?: boolean;
-    clockTestID?: string;
     selectable?: boolean;
 }
 
@@ -30,8 +27,7 @@ export function ChatBubbleText(props: ChatBubbleTextProps) {
     return <MeasuredBubbleText key={identity} {...props} />;
 }
 
-function MeasuredBubbleText({ text, time, textStyle, children, fullWidth = false,
-    clockTestID = 'inline-bubble-time', selectable = true }: ChatBubbleTextProps) {
+function MeasuredBubbleText({ text, time, textStyle, fullWidth = false, selectable = true }: ChatBubbleTextProps) {
     const { streaming, footerFallback } = useBubbleLayoutPolicy();
     const hasStreamed = useRef(streaming);
     useLayoutEffect(() => { if (streaming) hasStreamed.current = true; }, [streaming]);
@@ -70,7 +66,7 @@ function MeasuredBubbleText({ text, time, textStyle, children, fullWidth = false
         !ready && !row && ((!placement || streaming) ? styles.pendingClock : styles.hiddenClock),
     ];
     const clockProps = {
-        testID: clockTestID, accessible: false, accessibilityElementsHidden: true,
+        testID: 'inline-bubble-time', accessible: false, accessibilityElementsHidden: true,
         importantForAccessibility: 'no-hide-descendants' as const, pointerEvents: 'none' as const,
         onLayout: (event: LayoutChangeEvent) => {
             if (committed.current.time !== time) return;
@@ -98,7 +94,7 @@ function MeasuredBubbleText({ text, time, textStyle, children, fullWidth = false
                         setBody({ text, width, lines: event.nativeEvent.lines });
                     }
                 }}>
-                {children ?? text}
+                {text}
             </Text>
             {Boolean(time) && <Text key={time} {...clockProps} style={[clockStyle, styles.clockText]}
                 selectable={false}>{time}</Text>}

@@ -1,4 +1,5 @@
 import React from 'react';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
 import * as ReactNative from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
@@ -265,13 +266,7 @@ describe('bubble rendering', () => {
         for (const content of ['    const x = 1;', '\tconst x = 1;', '&lt; &amp; &#60; &#x3c;']) {
             await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: message({ content }), index: 0 })));
             expect(renderer!.root.findAllByType(ChatMarkdownBubble)).toHaveLength(1);
-            const rendered = JSON.stringify(renderer!.toJSON());
-            if (content.startsWith('&')) {
-                expect(rendered).toContain('< & < <');
-                expect(rendered).not.toContain('&lt;');
-            } else {
-                expect(rendered).toContain('const x = 1;');
-            }
+            expect(renderer!.root.findByType(EnrichedMarkdownText).props.markdown).toBe(content);
         }
     });
     it('routes screenshot-style lists directly into the definite-width rich bubble without a shrink-wrap parent', async () => {
@@ -286,7 +281,7 @@ describe('bubble rendering', () => {
         const richBubble = renderer!.root.findByType(ChatMarkdownBubble);
         expect(StyleSheet.flatten(richBubble.parent!.props.style)).toMatchObject({ width: '93%', alignItems: 'flex-start' });
         expect(StyleSheet.flatten(richBubble.findAllByType(View)[0].props.style)).toMatchObject({ width: '100%', flexShrink: 0 });
-        expect(renderer!.root.findByType(ChatBubbleText).props.fullWidth).toBe(true);
+        expect(richBubble.findByType(EnrichedMarkdownText).props.markdown).toBe(content);
         expect(renderer!.root.findByProps({ testID: 'markdown-bubble-time' }).props.children).toBe('12:05');
         expect(JSON.stringify(renderer!.toJSON())).toContain('最后一个完整列表段落。');
     });
