@@ -1,7 +1,7 @@
 import React, { useLayoutEffect, useRef } from 'react';
 import { FlatList, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import Animated, {
-    useAnimatedScrollHandler, useAnimatedStyle, useDerivedValue, useSharedValue, type SharedValue,
+    useAnimatedScrollHandler, useAnimatedStyle, useDerivedValue, useReducedMotion, useSharedValue, type SharedValue,
 } from 'react-native-reanimated';
 import { useTranslation } from 'react-i18next';
 import { theme } from '../utils/theme';
@@ -37,11 +37,14 @@ export function ChatSlashMenu({
     const compactHeight = rowHeight * INITIAL_ROWS + 2 * VERTICAL_PADDING;
     const contentHeight = rowHeight * items.length + 2 * VERTICAL_PADDING;
     const list = useRef<FlatList<SlashItem>>(null);
+    const dragStart = useRef<number | null>(null);
+    const reduceMotion = useReducedMotion();
     const offset = useSharedValue(0);
     const onScroll = useAnimatedScrollHandler(event => {
         offset.value = Math.max(0, event.contentOffset.y);
     });
     useLayoutEffect(() => {
+        dragStart.current = null;
         offset.value = 0;
         list.current?.scrollToOffset({ offset: 0, animated: false });
     }, [offset, query]);
@@ -71,6 +74,19 @@ export function ChatSlashMenu({
                     showsVerticalScrollIndicator={false}
                     scrollEventThrottle={16}
                     onScroll={onScroll}
+                    onScrollBeginDrag={({ nativeEvent }) => {
+                        dragStart.current = nativeEvent.contentOffset.y;
+                    }}
+                    onScrollEndDrag={({ nativeEvent }) => {
+                        const start = dragStart.current;
+                        dragStart.current = null;
+                        const y = nativeEvent.contentOffset.y;
+                        // 轻滑松手时只滚完剩余留白，不越过首条命令，也不干预下滑和列表惯性。
+                        const target = nativeEvent.layoutMeasurement.height - compactHeight;
+                        if (start !== null && y > start && y < target) {
+                            list.current?.scrollToOffset({ offset: target, animated: !reduceMotion });
+                        }
+                    }}
                     style={[styles.list, listStyle]}
                     contentContainerStyle={styles.content}
                     ListHeaderComponent={<Animated.View testID="chat-slash-spacer" style={spacerStyle} />}
