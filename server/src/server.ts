@@ -26,7 +26,6 @@ import { MemoryManager } from './memoryManager.js';
 import { AcpEngineManager, EngineStatusPayload, type EngineFailure } from './acpEngineManager.js';
 import { FileManager, FileManagerError } from './fileManager.js';
 import { ContextConsolidator } from './contextConsolidator.js';
-import { DEEPSEEK_FLASH_ROUTE } from './sessionTitleConfig.js';
 import {
     buildWorkRecordTools, resolveToolGroups, WORK_REPLY_LIMIT, WORK_REQUEST_LIMIT,
     type WorkRecordTitleInput,
@@ -73,18 +72,8 @@ const DSH_RUNTIME_VERSION = (require('@deepseek-ai/dsh/package.json') as { versi
 // 传输上限需覆盖最坏膨胀并留出 JSON 结构（path 等字段）余量，避免合法内容在传输层被误拒
 const SAVE_BODY_MAX_BYTES = 5 * 1024 * 1024 * 6 + 2 * 1024 * 1024;
 
-/**
- * 助理模型可选项：provider 为 DSH 已注册的路由（deepseek-official 为官方
- * DeepSeek 路由，openai-codex 为 llm-pi-ai 第三方路由），model 为该路由下的
- * 模型 ID。清单由服务端统一维护并经 GET /api/model 下发，App 侧不硬编码。
- */
-const MODEL_OPTIONS: ReadonlyArray<DshModelSelection> = [
-    DEEPSEEK_FLASH_ROUTE,
-    { provider: 'openai-codex', model: 'gpt-6.2-sol' },
-];
-
-/** 从未做过端侧选择（DSH 补丁无模型条目）时对外呈现的默认模型选项 */
-const DEFAULT_MODEL_OPTION: DshModelSelection = MODEL_OPTIONS[MODEL_OPTIONS.length - 1];
+// 未保存选择时沿用原默认值，目录顺序和可用性不能改变现有选择。
+const DEFAULT_MODEL_OPTION: DshModelSelection = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
 
 interface AuthenticatedSocket extends WebSocket {
     connectionId?: number;
@@ -626,10 +615,40 @@ export class LvtianServer {
             return;
         }
 
-        // 查询当前助理模型与可选项（DSH 补丁未记录选择时呈现默认选项）
-        if (pathname === '/api/model' && req.method === 'GET') {
-            const current = readDshModelSelection(resolveDshProfilePatchPath(this.config.dshProfileDir)) ?? DEFAULT_MODEL_OPTION;
-            await sendJson(req, res, 200, { provider: current.provider, model: current.model, options: MODEL_OPTIONS });
+        if (pathname === '/api/model' && (req.method === 'GET' || req.method === 'POST')) {
+            res.setHeader('Cache-Control', 'no-store');
+            let body: DshModelSelection | undefined;
+            if (req.method === 'POST') {
+                body = await this.readJsonBody<DshModelSelection>(req, 4096).catch(() => undefined);
+                if (typeof body?.provider !== 'string' || !body.provider || typeof body.model !== 'string' || !body.model) {
+                    await sendJson(req, res, 400, { code: 'PARAM_INVALID' });
+                    return;
+                }
+            }
+
+            const catalog = this.isDraining ? null : await this.acpEngine.listMainModels().catch(() => null);
+            if (!catalog || (body && catalog.failedProviders.includes(body.provider))) {
+                await sendJson(req, res, 503, { code: 'MODEL_CATALOG_UNAVAILABLE' });
+                return;
+            }
+            if (!body) {
+                const current = readDshModelSelection(resolveDshProfilePatchPath(this.config.dshProfileDir)) ?? DEFAULT_MODEL_OPTION;
+                await sendJson(req, res, 200, { ...current, ...catalog });
+                return;
+            }
+
+            // 客户端可能正在展示缓存。写入前只接受 DSH 此次列出的组合。
+            const { provider, model } = body;
+            if (!catalog.options.some(option => option.provider === provider && option.model === model)) {
+                await sendJson(req, res, 400, { code: 'PARAM_INVALID' });
+                return;
+            }
+            try {
+                const changed = await this.acpEngine.setMainModel({ provider, model });
+                await sendJson(req, res, 200, { success: true, provider, model, changed });
+            } catch {
+                await sendJson(req, res, 500, { code: 'MODEL_UPDATE_FAILED' });
+            }
             return;
         }
 
@@ -641,32 +660,6 @@ export class LvtianServer {
                 this.accountUsage,
                 () => getDshModelSelection(this.config.dshProfileDir) ?? DEFAULT_MODEL_OPTION,
             );
-            return;
-        }
-
-        // 在现有 ACP 会话中更新模型，并保存主聊天与定时任务的共同选择。
-        if (pathname === '/api/model' && req.method === 'POST') {
-            try {
-                const body = await this.readJsonBody<{ provider?: string; model?: string }>(req, 1024);
-                const target = MODEL_OPTIONS.find(
-                    (option) => option.provider === body.provider && option.model === body.model
-                );
-                if (!target) {
-                    await sendJson(req, res, 400, {
-                        error: '无效的模型选择，provider 与 model 必须来自服务端下发的可选项',
-                        code: 'PARAM_INVALID',
-                    });
-                    return;
-                }
-
-                const changed = await this.acpEngine.setMainModel(target);
-
-                await sendJson(req, res, 200, { success: true, provider: target.provider, model: target.model, changed });
-            } catch (err: unknown) {
-                await sendJson(req, res, 500, {
-                    error: `修改助理模型失败: ${err instanceof Error ? err.message : String(err)}`,
-                });
-            }
             return;
         }
 

@@ -1,5 +1,6 @@
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
+import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { theme } from '../../utils/theme';
 import { useSettingsFont } from './useSettingsFont';
 import { auxFontSizes } from '../../utils/fontSize';
@@ -9,6 +10,7 @@ interface SettingsChoiceProps {
     desc?: string;
     badge?: string;
     selected?: boolean;
+    indicator?: 'radio' | 'check';
     danger?: boolean;
     disabled?: boolean;
     onPress: () => void;
@@ -19,19 +21,25 @@ export const SettingsChoice: React.FC<SettingsChoiceProps> = ({
     desc,
     badge,
     selected,
+    indicator = 'radio',
     danger,
     disabled,
     onPress,
 }) => {
     const font = useSettingsFont();
+    const checkmark = indicator === 'check';
     const activeTone = danger ? 'danger' : 'primary';
     return (
         <TouchableOpacity
             style={[
                 styles.choice,
-                selected && (activeTone === 'danger' ? styles.choiceDangerActive : styles.choiceActive),
+                checkmark && styles.checkRow,
+                checkmark && selected && styles.checkActive,
+                !checkmark && selected && (activeTone === 'danger' ? styles.choiceDangerActive : styles.choiceActive),
                 disabled && styles.choiceDisabled,
             ]}
+            accessibilityRole="radio"
+            accessibilityState={{ checked: Boolean(selected), disabled: Boolean(disabled) }}
             onPress={onPress}
             activeOpacity={0.7}
             disabled={disabled}
@@ -42,7 +50,8 @@ export const SettingsChoice: React.FC<SettingsChoiceProps> = ({
                         style={[
                             styles.title,
                             { fontSize: font.chatBody },
-                            selected && (activeTone === 'danger' ? styles.titleDangerActive : styles.titleActive),
+                            checkmark && styles.checkTitle,
+                            !checkmark && selected && (activeTone === 'danger' ? styles.titleDangerActive : styles.titleActive),
                         ]}
                     >
                         {title}
@@ -57,25 +66,29 @@ export const SettingsChoice: React.FC<SettingsChoiceProps> = ({
                 </View>
                 {desc ? <Text style={styles.desc}>{desc}</Text> : null}
             </View>
-            <View
-                style={[
-                    styles.radio,
-                    selected
-                        ? activeTone === 'danger'
-                            ? styles.radioDangerActive
-                            : styles.radioActive
-                        : null,
-                ]}
-            >
-                {selected ? (
-                    <View
-                        style={[
-                            styles.radioInner,
-                            activeTone === 'danger' && styles.radioInnerDanger,
-                        ]}
-                    />
-                ) : null}
-            </View>
+            {checkmark ? (
+                selected && <MaterialCommunityIcons name="check" size={21} color={theme.colors.text} />
+            ) : (
+                <View
+                    style={[
+                        styles.radio,
+                        selected
+                            ? activeTone === 'danger'
+                                ? styles.radioDangerActive
+                                : styles.radioActive
+                            : null,
+                    ]}
+                >
+                    {selected ? (
+                        <View
+                            style={[
+                                styles.radioInner,
+                                activeTone === 'danger' && styles.radioInnerDanger,
+                            ]}
+                        />
+                    ) : null}
+                </View>
+            )}
         </TouchableOpacity>
     );
 };
@@ -89,6 +102,9 @@ const styles = StyleSheet.create({
         paddingVertical: 12,
         paddingHorizontal: 10,
     },
+    checkRow: { minHeight: 46, paddingHorizontal: 12 },
+    checkActive: { backgroundColor: theme.colors.background },
+    checkTitle: { fontWeight: '500', flexShrink: 1 },
     choiceActive: {
         backgroundColor: theme.colors.primaryLight,
     },

@@ -50,7 +50,7 @@ async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskH
     // Evaluate inside Cordis so adapter config never passes through a generated
     // file or the environment inherited by task tools.
     const readProviders = `process.getBuiltinModule('node:module').createRequire(${JSON.stringify(plugin)})`
-        + `(${JSON.stringify(plugin)}).readCodexProviders(${JSON.stringify(source.profilePatch)}, ${JSON.stringify(homePatch)})`;
+        + `(${JSON.stringify(plugin)}).readModelProviders(${JSON.stringify(source.profilePatch)}, ${JSON.stringify(homePatch)})`;
     const content = yaml.stringify([
         { insert: [
             { id: 'lvtian-native-task-model', name: plugin, config: { mainProfilePatch: source.profilePatch } },

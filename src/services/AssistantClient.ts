@@ -12,6 +12,7 @@ import {
     validateAssistantServerUrl,
     type ParsedConnectionUrl,
 } from '../utils/assistantEndpointPolicy';
+import { decodeModelSnapshot } from '../utils/modelCatalog';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
     ClientMessage,
@@ -22,7 +23,7 @@ import {
     ConnectionPhase,
     ToolCallState,
     AgentSkill,
-    AgentModelOption,
+    ModelSelectionSnapshot,
 } from '../types/assistantProtocol';
 
 const PHASE_TIMEOUT_MS = { handshake: 8000, authentication: 8000, sync: 20000 };
@@ -420,31 +421,22 @@ export class AssistantClient {
     }
 
     /**
-     * 查询服务端当前助理模型与可选项
+     * 查询服务端当前模型与可选项
      */
     public static async fetchModelSelection(
         serverUrl: string,
         token: string
-    ): Promise<{ provider: string; model: string; options: AgentModelOption[] } | null> {
+    ): Promise<ModelSelectionSnapshot | null> {
         if (!AssistantClient.toHttpUrl(serverUrl) || !token.trim()) return null;
         try {
             return await requestAssistantHttp({ serverUrl, serverToken: token }, {
-                path: '/api/model', timeoutMs: 6000, allowHttp: true,
+                path: '/api/model', timeoutMs: 12_000, allowHttp: true,
                 diagnostic: startHttpReadDiagnostic('remote_model_read', true),
                 async read({ ok, status }, readJson) {
                     if (status === 401) throw new AssistantHttpError('unauthorized', status);
                     if (!ok) throw new AssistantHttpError('http_error', status);
-                    const data = (await readJson()) as {
-                        provider?: string;
-                        model?: string;
-                        options?: AgentModelOption[];
-                    } | null;
-                    if (!data?.provider || !data.model) return null;
-                    return {
-                        provider: data.provider,
-                        model: data.model,
-                        options: Array.isArray(data.options) ? data.options : [],
-                    };
+                    const data = decodeModelSnapshot(await readJson());
+                    return data?.options ? data : null;
                 },
             });
         } catch {
@@ -453,7 +445,7 @@ export class AssistantClient {
     }
 
     /**
-     * 保存助理模型并应用到当前 ACP 会话。
+     * 保存模型并应用到当前 ACP 会话。
      */
     public static async updateModelSelection(
         serverUrl: string,

@@ -10,8 +10,8 @@ describe('useAgentRemoteSetting 核对稳定性', () => {
         let fetchCalls = 0;
         const fetchModel = async (): Promise<{ provider: string; model: string }> => {
             fetchCalls++;
-            // 模拟真实路径：成功响应每次写入新分配的清单数组，触发 store 订阅方重渲染
-            useAssistantStore.getState().setAgentModelOptions([{ provider: 'deepseek-official', model: 'deepseek-flash' }]);
+            // 模拟每次查询时更新 store，触发订阅方重渲染
+            useAssistantStore.getState().setAgentModelSelection({ provider: 'deepseek-official', model: 'deepseek-flash' });
             return { provider: 'openai-codex', model: 'gpt-6.1-sol' };
         };
 
@@ -20,7 +20,6 @@ describe('useAgentRemoteSetting 核对稳定性', () => {
             serverToken: 'token-a',
             connectionState: 'connected',
             agentModelSelection: null,
-            agentModelOptions: [],
         });
 
         // 故意每次渲染重建 definition 全部回调与文案对象（真实页面的写法）

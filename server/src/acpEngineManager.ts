@@ -6,7 +6,7 @@ import { Writable, Readable } from 'node:stream';
 import path from 'node:path';
 import fs from 'node:fs';
 import * as acp from '@agentclientprotocol/sdk';
-import { createChatSkillClient, type ChatSkill } from './chatSkillCatalog.js';
+import { createChatCatalogClient, type ChatSkill, type ModelCatalog } from './chatCatalog.js';
 import { MemoryManager } from './memoryManager.js';
 import { SessionManager, WORKSPACE_CONTEXT_VERSION } from './sessionManager.js';
 import type { AcpReplyImage } from './chatReplyImages.js';
@@ -127,7 +127,7 @@ export interface EngineCallbacks {
 /** 已建立的引擎连接：生产环境为 dsh 子进程的 stdio 流，测试可注入进程内模拟 */
 export interface EngineConnection {
     context: acp.ClientContext;
-    listSkills?: (sessionId?: string) => Promise<ChatSkill[]>;
+    catalog?: ReturnType<typeof createChatCatalogClient>;
     notifyChatSupplement?: (sessionId: string) => void;
     probeBackgroundDrain?: (timeoutMs: number) => Promise<boolean>;
     readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryJob[]>;
@@ -508,6 +508,19 @@ export class AcpEngineManager {
         return this.connection?.prepareContextSummary?.(route);
     }
 
+    public listMainModels(): Promise<ModelCatalog> {
+        return withTimeout(this.readMainModels(), 10_000, '主聊天模型目录');
+    }
+
+    private async readMainModels(): Promise<ModelCatalog> {
+        await this.ensureEngine();
+        const connection = this.connection;
+        if (!connection?.catalog) throw new Error('chat_models_unavailable');
+        const catalog = await connection.catalog.listModels();
+        if (this.connection !== connection) throw new Error('chat_models_unavailable');
+        return catalog;
+    }
+
     public listMainChatSkills(): Promise<ChatSkill[]> {
         return withTimeout(this.readMainChatSkills(), 5000, '主聊天技能目录');
     }
@@ -516,8 +529,8 @@ export class AcpEngineManager {
         await this.ensureEngine();
         const connection = this.connection;
         const sessionId = this.sessionManager.getDshSessionId('main');
-        if (!connection?.listSkills) throw new Error('chat_skills_unavailable');
-        const skills = await connection.listSkills(sessionId);
+        if (!connection?.catalog) throw new Error('chat_skills_unavailable');
+        const skills = await connection.catalog.listSkills(sessionId);
         if (this.connection !== connection || this.sessionManager.getDshSessionId('main') !== sessionId) {
             throw new Error('chat_skills_unavailable');
         }
@@ -1553,7 +1566,7 @@ export class AcpEngineManager {
         return {
             context,
             closed,
-            listSkills: this.autonomousJobReplies ? createChatSkillClient(child) : undefined,
+            catalog: this.autonomousJobReplies ? createChatCatalogClient(child) : undefined,
             notifyChatSupplement,
             probeBackgroundDrain,
             readBackgroundRecovery: this.autonomousJobReplies ? (id, since, before) => readBackgroundRecovery(child, id, since, before) : undefined,

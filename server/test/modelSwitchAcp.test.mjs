@@ -92,6 +92,11 @@ test('App model API switches the same real ACP session through requests, jobs an
     let runtime = await start();
     const status = await fetch(runtime.origin + '/api/runtime-status', { headers: { Authorization: `Bearer ${config.token}` } });
     assert.equal((await status.json()).dshVersion, manifest.dependencies['@deepseek-ai/dsh']);
+    const initial = await runtime.model();
+    assert.deepEqual(initial.options.map(({ provider, model }) => ({ provider, model })), [flash]);
+    assert.equal(initial.options[0].name, 'Flash Test');
+    assert.equal(runtime.sessions.getDshSessionId('main'), undefined);
+    assert.deepEqual(await calls(), []);
     await runtime.model(flash);
     const first = runtime.prompt('hold this request', flash.model);
     // Shutdown cancels the held request if a later assertion fails.
@@ -103,11 +108,20 @@ test('App model API switches the same real ACP session through requests, jobs an
     assert.equal(runtime.engine.isRunning('main'), true);
     assert.equal(oldRequest.model, flash.model);
     const originalPatch = await fs.readFile(patchFile, 'utf8');
-    assert.match((await runtime.model(codex, 500)).error, /unknown model option/);
+    assert.equal((await runtime.model(codex, 400)).code, 'PARAM_INVALID');
     assert.equal((await runtime.model()).model, flash.model);
     assert.equal(await fs.readFile(patchFile, 'utf8'), originalPatch);
 
+    const failure = path.join(root, 'fail-codex');
+    await fs.writeFile(failure, '');
+    const partial = await runtime.model();
+    assert.deepEqual(partial.failedProviders, [codex.provider]);
+    assert.deepEqual(partial.options, initial.options);
+    assert.equal((await runtime.model(codex, 503)).code, 'MODEL_CATALOG_UNAVAILABLE');
+    assert.equal(await fs.readFile(patchFile, 'utf8'), originalPatch);
+    await fs.unlink(failure);
     await fs.writeFile(path.join(root, 'allow-codex'), '');
+    assert.ok((await runtime.model()).options.some(option => option.model === codex.model));
     const switches = await Promise.all([runtime.model(codex), runtime.model(codex)]);
     assert.deepEqual(switches.sort((a, b) => Number(b.changed) - Number(a.changed)), [
         { success: true, ...codex, changed: true },
@@ -142,7 +156,7 @@ test('App model API switches the same real ACP session through requests, jobs an
     await server.stop();
     runtime = await start();
     assert.equal((await runtime.model(flash)).changed, true);
-    assert.equal(runtime.engine.connection, null);
+    assert.ok(runtime.engine.connection); // 目录查询启动宿主，未恢复会话或发起模型调用。
     await runtime.prompt('apply the saved selection on resume', flash.model);
     assert.equal(runtime.sessions.getDshSessionId('main'), sessionId);
     assert.equal((await calls()).at(-1).prompts.includes('hold this request'), true);
