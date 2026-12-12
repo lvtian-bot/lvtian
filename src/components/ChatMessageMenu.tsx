@@ -5,12 +5,13 @@ import type { BubbleBody, BubbleRect } from './ChatBubbleSurface';
 import { theme } from '../utils/theme';
 import { chatMenuPosition } from '../utils/chatSelection';
 
-export type MessageAction = 'copy' | 'select' | 'cancel' | 'edit';
+export type MessageAction = 'copy' | 'quote' | 'select' | 'cancel' | 'edit';
 export interface MessageMenuAnchor { body: BubbleBody; x: number; y: number; rect?: BubbleRect; viewport: BubbleRect }
 
-export function ChatMessageMenu({ anchor, pending, close, choose }: {
+export function ChatMessageMenu({ anchor, pending, canQuote, close, choose }: {
     anchor: MessageMenuAnchor;
     pending: boolean;
+    canQuote: boolean;
     close: () => void;
     choose: (action: MessageAction) => void;
 }) {
@@ -19,9 +20,10 @@ export function ChatMessageMenu({ anchor, pending, close, choose }: {
     const [size, setSize] = useState({ width: 0, height: 0 });
     const actions: MessageAction[] = ['copy'];
     if (anchor.body.text.trim()) actions.push('select');
+    if (canQuote) actions.push('quote');
     if (pending) actions.push('cancel', 'edit');
     const position = chatMenuPosition(anchor.x, anchor.y, bounds.width, bounds.height, size.width, size.height);
-    const labels = { copy: t('common.copy'), select: t('common.select'), cancel: t('common.cancel'), edit: t('common.edit') };
+    const labels = { quote: t('chat.quote'), copy: t('common.copy'), select: t('common.select'), cancel: t('common.cancel'), edit: t('common.edit') };
     return <View style={StyleSheet.absoluteFill} accessibilityViewIsModal
         onLayout={({ nativeEvent: { layout } }) => setBounds(layout)}>
         <Pressable style={StyleSheet.absoluteFill} accessible={false} onPress={close} />

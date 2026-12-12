@@ -26,6 +26,7 @@
     }
   },
   "chat": {
+    "quote": "Quote",
     "copyError": "Copy failed",
     "placeholderTitle": "Lvtian AI Assistant",
     "placeholderDesc": "Service not connected yet. Once connected to your server, you can chat, assign tasks, and track progress here.",

@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { outboxKey, readOutbox, writeOutbox, type ChatOutbox, type PendingChatMessage } from '../services/chatOutbox';
+import { outboxKey, readOutbox, writeOutbox, validOptionalQuote, type ChatOutbox, type PendingChatMessage } from '../services/chatOutbox';
 import { recordOperation } from '../services/operationDiagnostics';
 import { nextAccountUsageStamp } from '../types/accountUsage';
 import {
@@ -78,6 +78,7 @@ const isMessage = (value: unknown): boolean => isRecord(value)
     && isCounter(value.timestamp)
     && (value.seq === undefined || isCounter(value.seq))
     && ['sending', 'sent', 'queued', 'processing', 'done', 'error'].includes(String(value.status))
+    && validOptionalQuote(value.quote)
     && validOptionalArray(value.attachments, isAttachment)
     && validOptionalArray(value.replyImages, (image) => isRecord(image)
         && typeof image.id === 'string' && /^[a-f0-9]{64}$/.test(image.id)
@@ -591,7 +592,7 @@ async function initializeOutbox(): Promise<void> {
         const displayed = new Set(current.messages.map(message => message.id));
         const pendingMessages: AssistantMessage[] = pendingSendQueue.filter(item => !item.withdrawal && !displayed.has(item.messageId)).map(item => ({
             id: item.messageId, seq: 0, role: 'user', content: item.content, timestamp: Date.now(),
-            status: item.failed ? 'error' : 'sending', attachments: item.attachments,
+            status: item.failed ? 'error' : 'sending', attachments: item.attachments, quote: item.quote,
         }));
         useAssistantStore.setState({
             messages: [...current.messages, ...pendingMessages], pendingSendQueue,

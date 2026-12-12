@@ -54,6 +54,31 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
         expect(state.pendingSendQueue[0].attempted).toBe(false);
     });
 
+    test('整条引用随离线队列保存和补发，服务端回执同时保留插话归属', async () => {
+        const quote = { id: 'old', seq: 1, role: 'assistant', preview: '预览' } as const;
+        const id = client.sendMessage('继续', undefined, undefined, quote);
+        const state = useAssistantStore.getState();
+        expect(state.messages[0].quote).toEqual(quote);
+        await writeOutbox('quote-test', state);
+        expect((await readOutbox('quote-test')).pendingSendQueue[0].quote).toEqual(quote);
+        const send = jest.spyOn(client as unknown as { sendRaw: () => boolean }, 'sendRaw').mockReturnValue(true);
+        try {
+            useAssistantStore.setState({ connectionState: 'connected' });
+            await client.flushPendingSendQueue();
+            expect(send).toHaveBeenCalledWith({ type: 'chat_quote', sessionId: 'main', messageId: id,
+                content: '继续', quoteId: 'old', attachments: undefined });
+            const receiver = client as unknown as { handleServerMessage: (message: ServerMessage) => void };
+            receiver.handleServerMessage({ type: 'message_ack', messageId: id, seq: 4,
+                status: 'sent', quote: { ...quote, preview: '服务端原文' }, replyTo: 'turn' });
+            expect(useAssistantStore.getState().messages[0]).toMatchObject({
+                replyTo: 'turn', quote: { ...quote, preview: '服务端原文' }, content: '继续',
+            });
+            expect(useAssistantStore.getState().pendingSendQueue).toHaveLength(0);
+        } finally {
+            send.mockRestore();
+        }
+    });
+
     test('5000字符长消息离线入队并在重连后完整补发', () => {
         const content = '日志'.repeat(2499) + '末尾';
         const messageId = client.sendMessage(content);

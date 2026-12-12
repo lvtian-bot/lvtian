@@ -61,7 +61,16 @@ export interface WorkRecordToolGroup {
     toolCallIds: string[];
 }
 
+/** 单层引用预览，完整正文始终从原消息读取。 */
+export interface ChatQuote {
+    id: string;
+    seq: number;
+    role: 'user' | 'assistant';
+    preview: string;
+}
+
 export interface AssistantMessage {
+    quote?: ChatQuote;
     id: string;
     seq: number;
     role: 'user' | 'assistant' | 'system';
@@ -120,13 +129,12 @@ export interface ChatSyncCursor {
 export type ClientMessage =
     | { type: 'auth'; token: string }
     | { type: 'sync'; sessionId: string; lastSeq: number; cursor?: ChatSyncCursor; historyVersion?: 1; hasHistoryWindow?: true }
-    | {
-          type: 'chat';
+    | ({
           sessionId: string;
           messageId: string;
           content: string;
           attachments?: ChatAttachment[];
-      }
+      } & ({ type: 'chat' } | { type: 'chat_quote'; quoteId: string }))
     | { type: 'withdraw_unreceived'; sessionId: string; messageId: string }
     | { type: 'cancel_queued'; sessionId: string; messageId: string }
     | { type: 'approval_response'; approvalId: string; approved: boolean; reason?: string; choiceId?: string }
@@ -176,6 +184,7 @@ export type ServerMessage =
       }
     | {
           type: 'message_ack';
+          quote?: ChatQuote;
           channel?: AssistantMessage['channel'];
           replyTo?: string;
           messageId: string;
