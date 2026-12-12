@@ -6,7 +6,6 @@ import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import * as Reanimated from 'react-native-reanimated';
 import * as KeyboardController from 'react-native-keyboard-controller';
 import { ChatBubbleReveal } from '../src/components/ChatBubbleReveal';
-import { ChatBubbleText } from '../src/components/ChatBubbleText';
 import { ChatMessageCell } from '../src/components/ChatMessageCell';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
 import { ChatBubbleSelection } from '../src/components/ChatBubbleSelection';
@@ -25,6 +24,11 @@ import { ImageViewerModal } from '../src/components/ImageViewerModal';
 import i18n from '../src/i18n';
 import * as chatNotifications from '../src/services/chatNotifications';
 import { theme } from '../src/utils/theme';
+
+function layoutOutgoingRow(row: ReactTestRenderer.ReactTestInstance, height: number) {
+    const layout = row.findAllByType(View).find(node => node.props.onLayout)!;
+    layout.props.onLayout({ nativeEvent: { layout: { height } } });
+}
 
 const mockSetOptions = jest.fn();
 const mockNavigate = jest.fn();
@@ -292,7 +296,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(StyleSheet.flatten(list.props.style)).toEqual({ flex: 1 });
     });
 
-    it('选择文本打开一个包含整个富文本正文的选区，保留原消息节点和时钟', async () => {
+    it('选择文本打开一个包含整个富文本正文的选区，保留原消息节点和时间分隔', async () => {
         const content = ['# 标题', '一段**加粗文字**', '- 列表项', '```js\nvalue\n```', '[链接](https://example.com)'].join('\n\n');
         const item = { id: 'rich-select', seq: 1, role: 'assistant', status: 'done', content, timestamp: 1 } as const;
         const copy = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true);
@@ -306,7 +310,8 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => { row = ReactTestRenderer.create(renderRow()); });
         const native = row.root.findByType(EnrichedMarkdownText);
         expect(native.props).toMatchObject({ markdown: content, selectable: false });
-        const clock = row.root.findByProps({ testID: 'markdown-bubble-time' });
+        const separator = () => row.root.findByProps({ testID: 'chat-date-rich-select' }).findByType(Text);
+        const clock = separator();
         const open = () => ReactTestRenderer.act(async () => {
             native.props.onTouchStart({ nativeEvent: { pageX: 10, pageY: 10 } });
             native.props.onLinkLongPress({ url: 'https://example.com' });
@@ -320,7 +325,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
 
         expect(root.findAllByType(ChatMessageMenu)).toHaveLength(0);
         expect(row.root.findByType(EnrichedMarkdownText)).toBe(native);
-        expect(row.root.findByProps({ testID: 'markdown-bubble-time' })).toBe(clock);
+        expect(separator()).toBe(clock);
         expect(clock.props.selectable).toBe(false);
         const selection = root.findByType(ChatBubbleSelection);
         expect(selection.props.anchor.body).toMatchObject({ text: content, markdown: true, key: 'text-0' });
@@ -732,10 +737,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
             expect(previousRowSlide).toBeUndefined();
         }
 
-        await ReactTestRenderer.act(async () => {
-            const body = rows()[0].findAllByType(Text).find(node => node.props.children === '好')!;
-            body.props.onTextLayout({ nativeEvent: { lines: [{ x: 0, y: 0, width: 18, height: 24 }] } });
-        });
+        if (enter) await ReactTestRenderer.act(async () => layoutOutgoingRow(rows()[0], 48));
 
         await ReactTestRenderer.act(async () => {
             const confirmed = { ...list().props.data[0], status: 'sent', seq: 2 } as const;
@@ -858,9 +860,6 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const rows = () => root.findAllByType(ChatBubbleReveal);
         const sendButton = () => root.findAllByType(TouchableOpacity).find(button =>
             /^(发送|Send)$/.test(button.props.accessibilityLabel) && typeof button.props.onPress === 'function')!;
-        const bubbleText = () => rows()[0].findByType(ChatBubbleText);
-        const bubbleBody = () => bubbleText().findAllByType(Text).find(node => typeof node.props.onTextLayout === 'function')!;
-        const bubbleClock = () => bubbleText().findByProps({ testID: 'inline-bubble-time' });
 
         expect(list().props.renderScrollComponent({}).props.extraContentPadding).toBeUndefined();
         expect(root.findAll(node => 'extraContentPadding' in node.props && node.props.extraContentPadding !== undefined)).toHaveLength(0);
@@ -887,34 +886,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(rows()[0].props.entrancePending).toBe(true);
         expect(typeof rows()[0].props.onEntranceReady).toBe('function');
 
-        const multilineLines = [
-            { x: 0, y: 0, width: 180, height: 22 },
-            { x: 0, y: 22, width: 180, height: 22 },
-            { x: 0, y: 44, width: 180, height: 22 },
-            { x: 0, y: 66, width: 80, height: 22 },
-        ];
-        await ReactTestRenderer.act(async () => {
-            bubbleText().findByType(View).props.onLayout({ nativeEvent: { layout: { width: 220 } } });
-        });
-        await ReactTestRenderer.act(async () => {
-            bubbleBody().props.onTextLayout({ nativeEvent: { lines: multilineLines } });
-        });
-        // 切换多行后，新容器宽度未到前提前到达的文本回调不应释放输入区或气泡。
-        await ReactTestRenderer.act(async () => {
-            bubbleBody().props.onTextLayout({ nativeEvent: { lines: multilineLines } });
-            bubbleClock().props.onLayout({ nativeEvent: { layout: { width: 32, height: 14 } } });
-        });
-        expect(rows()[0].props.entrancePending).toBe(true);
-        expect(StyleSheet.flatten(capsule().props.style)).toMatchObject({ minHeight: 132 });
-
-        await ReactTestRenderer.act(async () => {
-            bubbleText().findByType(View).props.onLayout({ nativeEvent: { layout: { width: 180 } } });
-        });
-        expect(rows()[0].props.entrancePending).toBe(true);
-        await ReactTestRenderer.act(async () => {
-            bubbleBody().props.onTextLayout({ nativeEvent: { lines: multilineLines } });
-        });
-
+        await ReactTestRenderer.act(async () => layoutOutgoingRow(rows()[0], 148));
         expect(StyleSheet.flatten(capsule().props.style)?.minHeight).toBeUndefined();
         expect(padding()).toBe(80);
         expect(rows()[0].props.entrancePending).toBe(false);
@@ -944,9 +916,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => {
             sendButton().props.onPress();
         });
-        await ReactTestRenderer.act(async () => {
-            bubbleBody().props.onTextLayout({ nativeEvent: { lines: [{ x: 0, y: 0, width: 18, height: 22 }] } });
-        });
+        await ReactTestRenderer.act(async () => layoutOutgoingRow(rows()[0], 48));
         expect(rows()[0].props.entrancePending).toBe(false);
         expect(cells()[0].findAllByType(View)[0].props.layout({ currentHeight: 0, targetHeight: 60, targetOriginY: 0 })).toEqual({
             initialValues: { height: 60, originY: -60 },
@@ -983,9 +953,6 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const rows = () => root.findAllByType(ChatBubbleReveal);
         const sendButton = () => root.findAllByType(TouchableOpacity).find(button =>
             /^(发送|Send)$/.test(button.props.accessibilityLabel) && typeof button.props.onPress === 'function')!;
-        const bubbleText = () => rows()[0].findByType(ChatBubbleText);
-        const bubbleBody = () => bubbleText().findAllByType(Text).find(node => typeof node.props.onTextLayout === 'function')!;
-        const bubbleClock = () => bubbleText().findByProps({ testID: 'inline-bubble-time' });
 
         await ReactTestRenderer.act(async () => {
             list().props.onScroll({ nativeEvent: { contentOffset: { x: 0, y: 0 } } });
@@ -1009,21 +976,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
         expect(StyleSheet.flatten(capsule().props.style)?.minHeight).toBeUndefined();
 
-        const lines = [
-            { x: 0, y: 0, width: 120, height: 22 },
-            { x: 0, y: 22, width: 120, height: 22 },
-        ];
-        await ReactTestRenderer.act(async () => {
-            bubbleBody().props.onTextLayout({ nativeEvent: { lines } });
-        });
-        await ReactTestRenderer.act(async () => {
-            bubbleText().findByType(View).props.onLayout({ nativeEvent: { layout: { width: 120 } } });
-        });
-        await ReactTestRenderer.act(async () => {
-            bubbleBody().props.onTextLayout({ nativeEvent: { lines } });
-            bubbleClock().props.onLayout({ nativeEvent: { layout: { width: 32, height: 14 } } });
-        });
-
+        await ReactTestRenderer.act(async () => layoutOutgoingRow(rows()[0], 98));
         expect(rows()[0].props.entrancePending).toBe(false);
         const cells = root.findAllByType(ChatMessageCell);
         expect(cells[0].findAllByType(View)[0].props.layout({ currentHeight: 0, targetHeight: 110, targetOriginY: 0 })).toEqual({

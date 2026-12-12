@@ -4,17 +4,16 @@ import { useTranslation } from 'react-i18next';
 import { EnrichedMarkdownText, type MarkdownRenderers, type MarkdownStyle } from 'react-native-enriched-markdown';
 import { getChatReplyImageSource } from '../services/ServerFileService';
 import { useAssistantStore } from '../store/useAssistantStore';
-import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
+import type { FontSizeMetrics } from '../utils/fontSize';
 import { chatFilePath } from '../utils/chatMarkdown';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { theme } from '../utils/theme';
 import { ChatBubbleSurface, type BubbleActions } from './ChatBubbleSurface';
 import { ChatReplyImage, type OpenChatReplyImage } from './ChatReplyImage';
-import { useBubbleLayoutPolicy } from './ChatBubbleReveal';
 
 interface ChatMarkdownBubbleProps {
     text: string;
-    time?: string;
+    streaming?: boolean;
     metrics: FontSizeMetrics;
     testID?: string;
     plain?: boolean;
@@ -48,9 +47,8 @@ function mediaRenderers(enabled: boolean, preview?: OpenChatReplyImage): Markdow
     };
 }
 
-export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false, actions, localImages, onOpenFile }: ChatMarkdownBubbleProps) {
+export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, plain = false, actions, localImages, onOpenFile }: ChatMarkdownBubbleProps) {
     const { t } = useTranslation();
-    const { streaming } = useBubbleLayoutPolicy();
     const touch = useRef({ x: 0, y: 0 });
     const markdownStyle = useMemo(() => getMarkdownStyle(metrics), [metrics]);
     const preview = localImages?.onPreview;
@@ -83,7 +81,6 @@ export function ChatMarkdownBubble({ text, time, metrics, testID, plain = false,
                     if (source) preview(source);
                 } : undefined}
             />
-            {time && !streaming ? <Text testID="markdown-bubble-time" selectable={false} style={styles.time}>{time}</Text> : null}
         </ChatBubbleSurface>
     );
 }
@@ -115,5 +112,4 @@ const styles = StyleSheet.create({
         width: '100%', alignSelf: 'flex-start', flexShrink: 0, borderRadius: 20,
         paddingHorizontal: 16, paddingVertical: 12, backgroundColor: theme.colors.surface,
     },
-    time: { alignSelf: 'flex-end', flexShrink: 0, fontSize: auxFontSizes.badge, color: theme.colors.textSecondary, marginTop: 2 },
 });

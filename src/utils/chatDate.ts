@@ -30,7 +30,16 @@ export function formatChatTime(timestamp: number, locale?: string): string {
     });
 }
 
-/** Rich blocks retain Markdown rendering and get a separate, safe footer row. */
+const CHAT_TIME_GAP_MS = 5 * 60 * 1000;
+
+/** 使用消息在时间线上的时刻，任务完成或重新排版时不移动分隔。 */
+export function formatChatSeparator(timestamp: number, previous: number | undefined, now: number, locale: string, t: TFunction): string {
+    if (!startsChatDay(timestamp, previous) && previous !== undefined && timestamp - previous < CHAT_TIME_GAP_MS) return '';
+    const time = formatChatTime(timestamp, locale);
+    if (!time || localDayKey(timestamp) === localDayKey(now)) return time;
+    return `${formatChatDate(timestamp, now, locale, t)} ${time}`;
+}
+
 export function isPlainChatText(text: string): boolean {
     // Conservatively retain the Markdown renderer for indented code and
     // named/numeric entities, even when no other formatting markers occur.

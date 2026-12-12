@@ -1,16 +1,14 @@
 import React from 'react';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
-import * as ReactNative from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
-import { ChatBubbleText } from '../src/components/ChatBubbleText';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { ToolCallsCard } from '../src/components/ToolCallsCard';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { getAssistantDisplayParts } from '../src/utils/assistantMessageParts';
-import { formatChatDate, formatChatTime, isPlainChatText, localDayKey, startsChatDay } from '../src/utils/chatDate';
+import { formatChatDate, formatChatSeparator, formatChatTime, isPlainChatText, localDayKey, startsChatDay } from '../src/utils/chatDate';
 import type { AssistantMessage, ToolCallState } from '../src/types/assistantProtocol';
 import { theme } from '../src/utils/theme';
 import i18n from '../src/i18n';
@@ -37,6 +35,21 @@ describe('chat day boundaries', () => {
         expect(formatChatTime(NaN)).toBe('');
         expect(formatChatTime(now, 'en')).toMatch(/^12:00$/);
     });
+    it('只在首条、跨日或间隔满五分钟时显示时间，日期按本地日历计算', () => {
+        const label = (time: number, previous?: number) => formatChatSeparator(time, previous, now, 'zh', i18n.t);
+        expect(label(now)).toBe('12:00');
+        expect(label(now, now - 299999)).toBe('');
+        expect(label(now, now - 300000)).toBe('12:00');
+        expect(label(now, now + 1)).toBe('');
+        expect(label(NaN)).toBe('');
+        const midnight = new Date(2026, 9, 26).getTime();
+        expect(label(midnight, midnight - 1)).toBe('00:00');
+        expect(label(midnight - 60000)).toBe(i18n.t('assistant.dateYesterday') + ' 23:59');
+        expect(label(new Date(2026, 9, 1, 14, 36).getTime())).toBe('10月1日 14:36');
+        expect(label(new Date(2025, 9, 1, 14, 36).getTime())).toBe('2025年10月1日 14:36');
+        expect(formatChatSeparator(new Date(2025, 9, 1, 14, 36).getTime(), undefined, now, 'en', i18n.t))
+            .toBe('October 1, 2025 14:36');
+    });
     it('formats today, yesterday, earlier dates and cross-year dates in both languages', () => {
         expect(formatChatDate(now, now, 'zh', i18n.t)).toBe(i18n.t('assistant.dateToday'));
         expect(formatChatDate(new Date(2026, 9, 25).getTime(), now, 'zh', i18n.t)).toBe(i18n.t('assistant.dateYesterday'));
@@ -62,176 +75,6 @@ describe('bubble rendering', () => {
         expect(parts[1]).toMatchObject({ key: 'tool-a', tools: [call('a'), call('b')] });
         expect(getAssistantDisplayParts(msg)).toEqual(parts);
         expect(msg.toolCalls).toHaveLength(3);
-    });
-    const bodyText = () => renderer!.root.findAllByType(Text).find((node) => node.props.selectable === true)!;
-    const clockText = () => renderer!.root.findByProps({ testID: 'inline-bubble-time' });
-    const layoutBubble = async (width: number, lineWidths: number[], clockWidth = 30, clockHeight = 12) => {
-        await ReactTestRenderer.act(async () => {
-            renderer!.root.findByType(View).props.onLayout({ nativeEvent: { layout: { width } } });
-        });
-        const lines = lineWidths.map((lineWidth, index) => ({ x: 0, y: index * 27, width: lineWidth, height: 27 }));
-        await ReactTestRenderer.act(async () => { bodyText().props.onTextLayout({ nativeEvent: { lines } }); });
-        // Re-measure after a native row wrap mounts the full-body container.
-        await ReactTestRenderer.act(async () => {
-            renderer!.root.findByType(View).props.onLayout({ nativeEvent: { layout: { width } } });
-        });
-        await ReactTestRenderer.act(async () => {
-            bodyText().props.onTextLayout({ nativeEvent: { lines } });
-            clockText().props.onLayout({ nativeEvent: { layout: { width: clockWidth, height: clockHeight } } });
-        });
-    };
-    it('keeps selectable commands, URLs and Unicode text exact, with a separate non-selectable clock', async () => {
-        for (const text of ['npm run test', 'https://example.com/a?b=c&d=e', '你好😀', 'first\nlast\n']) {
-            await ReactTestRenderer.act(async () => {
-                const element = <ChatBubbleText text={text} time="12:05" textStyle={{ fontSize: 18, lineHeight: 27 }} />;
-                if (renderer) renderer.update(element);
-                else renderer = ReactTestRenderer.create(element);
-            });
-            expect(bodyText().props.children).toBe(text);
-            expect(bodyText().findAllByType(Text)).toHaveLength(1);
-            expect(clockText().props.children).toBe('12:05');
-            expect(clockText().props.selectable).toBe(false);
-            expect(StyleSheet.flatten(clockText().props.style).position).not.toBe('absolute');
-        }
-    });
-    it('starts and stays in a native row for short text, before any async measurement', async () => {
-        await ReactTestRenderer.act(async () => {
-            renderer = ReactTestRenderer.create(<ChatBubbleText text="short" time="12:05" textStyle={{ fontSize: 18 }} />);
-        });
-        const assertRow = () => {
-            expect(StyleSheet.flatten(renderer!.root.findByType(View).props.style)).toMatchObject({ flexDirection: 'row', maxWidth: '100%' });
-            expect(StyleSheet.flatten(bodyText().props.style)).toMatchObject({ flexShrink: 1 });
-            expect(StyleSheet.flatten(clockText().props.style)).toMatchObject({ marginLeft: 8, marginTop: 0, flexShrink: 0 });
-            expect(StyleSheet.flatten(clockText().props.style).position).not.toBe('absolute');
-            expect(bodyText().props.children).toBe('short');
-        };
-        assertRow();
-        await layoutBubble(118.3, [80.1], 30.2);
-        assertRow();
-        expect(StyleSheet.flatten(renderer!.root.findByType(View).props.style).width).toBeUndefined();
-    });
-    it('shares a multiline trailing edge only when width and height allow, including resize and font scaling', async () => {
-        await ReactTestRenderer.act(async () => {
-            renderer = ReactTestRenderer.create(<ChatBubbleText text="first\nlast" time="12:05" textStyle={{ fontSize: 18 }} />);
-        });
-        await layoutBubble(200, [200, 80]);
-        expect(StyleSheet.flatten(clockText().props.style)).toMatchObject({ position: 'absolute', top: 42 });
-        await layoutBubble(110, [110, 80]);
-        expect(StyleSheet.flatten(clockText().props.style).position).not.toBe('absolute');
-        await layoutBubble(200, [200, 180]);
-        expect(StyleSheet.flatten(clockText().props.style).position).not.toBe('absolute');
-        await layoutBubble(200, [200, 80], 40, 32);
-        expect(StyleSheet.flatten(clockText().props.style).position).not.toBe('absolute');
-    });
-    it('discards the provisional row width when wrapped text shrinks to body width', async () => {
-        await ReactTestRenderer.act(async () => {
-            renderer = ReactTestRenderer.create(
-                <ChatBubbleText text={'测试\n不用回复'} time="15:06" textStyle={{ fontSize: 16, lineHeight: 22 }} />,
-            );
-        });
-        const wrappedLines = [
-            { x: 0, y: 0, width: 32, height: 22 },
-            { x: 0, y: 22, width: 64, height: 22 },
-        ];
-        await ReactTestRenderer.act(async () => {
-            renderer!.root.findByType(View).props.onLayout({ nativeEvent: { layout: { width: 104 } } });
-        });
-        await ReactTestRenderer.act(async () => {
-            bodyText().props.onTextLayout({ nativeEvent: { lines: wrappedLines } });
-        });
-        expect(StyleSheet.flatten(renderer!.root.findByType(View).props.style).flexDirection).toBeUndefined();
-
-        // An early text layout before the new body container reports its shrunk width must be ignored.
-        await ReactTestRenderer.act(async () => {
-            bodyText().props.onTextLayout({ nativeEvent: { lines: wrappedLines } });
-            clockText().props.onLayout({ nativeEvent: { layout: { width: 32, height: 14 } } });
-        });
-        expect(StyleSheet.flatten(clockText().props.style)).toMatchObject({ position: 'absolute', opacity: 0 });
-
-        await ReactTestRenderer.act(async () => {
-            renderer!.root.findByType(View).props.onLayout({ nativeEvent: { layout: { width: 64 } } });
-        });
-        await ReactTestRenderer.act(async () => {
-            bodyText().props.onTextLayout({ nativeEvent: { lines: wrappedLines } });
-        });
-        expect(StyleSheet.flatten(clockText().props.style).position).toBeUndefined();
-        expect(StyleSheet.flatten(clockText().props.style).opacity).toBeUndefined();
-    });
-    it('falls back safely until new streamed text and clock values have been measured', async () => {
-        await ReactTestRenderer.act(async () => {
-            renderer = ReactTestRenderer.create(<ChatBubbleText text="first\nlast" time="12:05" textStyle={{ fontSize: 18 }} />);
-        });
-        await layoutBubble(200, [200, 80]);
-        const streamedBody = bodyText();
-        const previousSourceCallback = bodyText().props.onTextLayout;
-        await ReactTestRenderer.act(async () => {
-            renderer!.update(<ChatBubbleText text="first\nlonger last" time="12:05" textStyle={{ fontSize: 18 }} />);
-        });
-        expect(StyleSheet.flatten(clockText().props.style)).toMatchObject({ position: 'absolute', opacity: 0 });
-        expect(bodyText() === streamedBody).toBe(true);
-        expect(StyleSheet.flatten(renderer!.root.findByType(View).props.style).flexDirection).toBeUndefined();
-        await layoutBubble(200, [200, 100]);
-        await ReactTestRenderer.act(async () => {
-            previousSourceCallback({ nativeEvent: { lines: [{ x: 0, y: 0, width: 500, height: 27 }] } });
-        });
-        expect(StyleSheet.flatten(clockText().props.style).position).toBe('absolute');
-        const previousClock = clockText();
-        const previousBody = bodyText();
-        await ReactTestRenderer.act(async () => {
-            renderer!.update(<ChatBubbleText text="first\nlonger last" time="12:06" textStyle={{ fontSize: 18 }} />);
-        });
-        expect(StyleSheet.flatten(clockText().props.style)).toMatchObject({ position: 'absolute', opacity: 0 });
-        // A new clock mounts even if the time's glyph widths are unchanged,
-        // ensuring a native layout event without remounting selectable prose.
-        expect(clockText()).not.toBe(previousClock);
-        expect(bodyText()).toBe(previousBody);
-        await ReactTestRenderer.act(async () => {
-            clockText().props.onLayout({ nativeEvent: { layout: { width: 30, height: 12 } } });
-        });
-        expect(StyleSheet.flatten(clockText().props.style).position).toBe('absolute');
-        await ReactTestRenderer.act(async () => {
-            renderer!.update(<ChatBubbleText text="first\nlonger last" time="" textStyle={{ fontSize: 18 }} />);
-        });
-        expect(renderer!.root.findAllByType(Text)).toHaveLength(1);
-    });
-    it('retries native row layout when rotation or system font scaling changes', async () => {
-        const dimensions = jest.spyOn(jest.requireActual<typeof ReactNative>('react-native'), 'useWindowDimensions');
-        dimensions.mockReturnValue({ width: 200, height: 600, scale: 2, fontScale: 1.5 });
-        const element = () => <ChatBubbleText text="previously wrapped" time="12:05" textStyle={{ fontSize: 18 }} />;
-        await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(element()); });
-        await layoutBubble(160, [160, 80]);
-        expect(StyleSheet.flatten(renderer!.root.findByType(View).props.style).flexDirection).toBeUndefined();
-        dimensions.mockReturnValue({ width: 600, height: 200, scale: 2, fontScale: 1.5 });
-        await ReactTestRenderer.act(async () => { renderer!.update(element()); });
-        expect(StyleSheet.flatten(renderer!.root.findByType(View).props.style).flexDirection).toBe('row');
-        await layoutBubble(160, [160, 80]);
-        dimensions.mockReturnValue({ width: 600, height: 200, scale: 2, fontScale: 1 });
-        await ReactTestRenderer.act(async () => { renderer!.update(element()); });
-        expect(StyleSheet.flatten(renderer!.root.findByType(View).props.style).flexDirection).toBe('row');
-    });
-    it('ignores out-of-order native callbacks after resize, clock and typography updates', async () => {
-        const element = (time = '12:05', fontSize = 18, text = 'first\nlast') => <ChatBubbleText text={text} time={time} textStyle={{ fontSize }} fullWidth />;
-        await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(element()); });
-        await layoutBubble(200, [200, 80]);
-        const oldBodyCallback = bodyText().props.onTextLayout;
-        const oldClockCallback = clockText().props.onLayout;
-        await layoutBubble(220, [220, 80]);
-        await ReactTestRenderer.act(async () => { renderer!.update(element('12:06')); });
-        const stableBody = bodyText();
-        await ReactTestRenderer.act(async () => { clockText().props.onLayout({ nativeEvent: { layout: { width: 30, height: 12 } } }); });
-        await ReactTestRenderer.act(async () => {
-            oldBodyCallback({ nativeEvent: { lines: [{ x: 0, y: 0, width: 500, height: 27 }] } });
-            oldClockCallback({ nativeEvent: { layout: { width: 500, height: 12 } } });
-        });
-        expect(bodyText()).toBe(stableBody);
-        expect(StyleSheet.flatten(clockText().props.style).position).toBe('absolute');
-        const previousBodyCallback = bodyText().props.onTextLayout;
-        await ReactTestRenderer.act(async () => { renderer!.update(element('12:06', 24, 'new source')); });
-        await ReactTestRenderer.act(async () => {
-            previousBodyCallback({ nativeEvent: { lines: [{ x: 0, y: 0, width: 10, height: 27 }] } });
-        });
-        expect(StyleSheet.flatten(clockText().props.style)).toMatchObject({ position: 'absolute', opacity: 0 });
-        expect(bodyText().props.children).toBe('new source');
     });
     it('keeps complex blocks in Markdown, not a plain text fallback', () => {
         for (const source of ['```js\nx\n```', '| a | b |', '# heading', '- item', '1. item', '[link](https://example.com)', '**bold**',
@@ -282,10 +125,11 @@ describe('bubble rendering', () => {
         expect(StyleSheet.flatten(richBubble.parent!.props.style)).toMatchObject({ width: '93%', alignItems: 'flex-start' });
         expect(StyleSheet.flatten(richBubble.findAllByType(View)[0].props.style)).toMatchObject({ width: '100%', flexShrink: 0 });
         expect(richBubble.findByType(EnrichedMarkdownText).props.markdown).toBe(content);
-        expect(renderer!.root.findByProps({ testID: 'markdown-bubble-time' }).props.children).toBe('12:05');
+        expect(richBubble.findAllByType(Text).some(node => node.props.children === '12:05')).toBe(false);
+        expect(renderer!.root.findByProps({ testID: 'chat-date-reply' }).findByType(Text).props.children).toMatch(/12:05$/);
         expect(JSON.stringify(renderer!.toJSON())).toContain('最后一个完整列表段落。');
     });
-    it('keeps the same body clock across sending, queued, error and acknowledged user states', async () => {
+    it('发送、排队、失败和确认沿用原正文节点，气泡内没有时间和末行测量', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [], pendingApprovals: [] });
@@ -298,12 +142,10 @@ describe('bubble rendering', () => {
                 item: message({ id: 'user', role: 'user', content: 'first\nlast', status }), index: 0,
             })));
             const bubble = renderer!.root.findByProps({ testID: 'user-bubble-user' });
-            const text = bubble.findByType(ChatBubbleText);
-            expect(text.props.text).toBe('first\nlast');
-            expect(bubble.findAllByType(Text).filter(node => node.props.children === '12:05')).toHaveLength(1);
+            const selectable = bubble.findByType(Text);
+            expect(selectable.props.children).toBe('first\nlast');
+            expect(selectable.props.onTextLayout).toBeUndefined();
             expect(bubble.findAllByType(ActivityIndicator)).toHaveLength(0);
-            expect(React.Children.toArray(bubble.props.children)).toHaveLength(1);
-            const selectable = text.findAllByType(Text).find(node => node.props.onTextLayout)!;
             expect(selectable.props.selectable).toBe(false);
             if (previousBody) expect(selectable).toBe(previousBody);
             previousBody = selectable;
@@ -320,29 +162,30 @@ describe('bubble rendering', () => {
             expect(title.props.ellipsizeMode).toBe('tail');
         }
     });
-    it('puts a date before the oldest same-day cell in newest-first data and no orphan reply clock', async () => {
+    it('倒序显示按相邻可见消息分隔，跳过纯工具行，加载早期记录后重新计算首条分隔', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
-        const earlier = message({ id: 'earlier' });
-        const later = message({ id: 'later', timestamp: earlier.timestamp + 1000 });
+        const start = new Date(2026, 9, 26, 12, 5).getTime();
+        const earlier = message({ id: 'earlier', timestamp: start });
+        const hidden = message({ id: 'tools', content: '', toolCalls: [call('a')], timestamp: start + 200000 });
+        const later = message({ id: 'later', timestamp: start + 300000 });
+        const next = message({ id: 'next', timestamp: start + 310000 });
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [earlier, later], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', connectionState: 'connected',
+                messages: [earlier, hidden, later, next], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
-        const list = renderer!.root.findByType(FlatList);
-        const renderItem = list.props.renderItem;
-        expect(list.props.data.map((item: AssistantMessage) => item.id)).toEqual(['later', 'earlier']);
-        await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: earlier, index: 1 })));
-        expect(renderer!.root.findAllByType(View).some((node) => node.props.testID === 'chat-date-earlier')).toBe(true);
-        expect(renderer!.root.findAllByType(ChatBubbleText)).toHaveLength(1);
-        await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: later, index: 0 })));
-        expect(renderer!.root.findAllByType(View).some((node) => node.props.testID === 'chat-date-later')).toBe(false);
-        await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: message({ content: '', toolCalls: [call('a'), call('b')] }), index: 0 })));
+        const separators = () => renderer!.root.findAllByType(View)
+            .filter(node => node.props.testID?.startsWith('chat-date-'))
+            .map(node => node.props.testID);
+        expect(separators()).toEqual(['chat-date-later', 'chat-date-earlier']);
+        const oldest = message({ id: 'oldest', timestamp: start - 1 });
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ messages: [oldest, earlier, hidden, later, next] });
+        });
+        expect(separators()).toEqual(['chat-date-later', 'chat-date-oldest']);
         expect(renderer!.root.findAllByType(ToolCallsCard)).toHaveLength(0);
-        expect(renderer!.root.findAllByProps({ testID: 'tool-call-group' })).toHaveLength(0);
-        expect(renderer!.root.findAllByType(ChatBubbleText)).toHaveLength(0);
-        expect(renderer!.root.findAllByType(Text).some((node) => node.props.children === '12:05')).toBe(false);
     });
-    it('uses completedAt on the final assistant text bubble while earlier prose retains original timestamp', async () => {
+    it('同一回复的多个气泡只显示一次起始时间，完成时不会改写分隔', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         const firstText = '已开始查询，请稍候。';
         const secondText = '查询完毕，这是最终答复。';
@@ -366,13 +209,13 @@ describe('bubble rendering', () => {
         expect(firstProse).toBeTruthy();
         expect(secondProse).toBeTruthy();
 
-        const firstClock = firstProse.findByProps({ testID: 'inline-bubble-time' });
-        expect(firstClock.props.children).toBe('12:05');
-
-        const secondClock = secondProse.findByProps({ testID: 'inline-bubble-time' });
-        expect(secondClock.props.children).toBe('12:11');
+        expect(firstProse.findByType(Text).props.children).toBe(firstText);
+        expect(secondProse.findByType(Text).props.children).toBe(secondText);
+        const separator = renderer!.root.findByProps({ testID: 'chat-date-reply' });
+        expect(separator.findByType(Text).props.children).toMatch(/12:05$/);
+        expect(renderer!.root.findAllByType(Text)).toHaveLength(3);
     });
-    it('renders consumed supplements between stable prose and the answer with the real completion clock', async () => {
+    it('补充消息插在原文与后续答复之间，不因完成时间重复插入分隔', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         const started = new Date(2026, 9, 26, 12, 5).getTime();
         const supplement = message({ id: 'supplement', role: 'user', content: 'extra', timestamp: started + 60000 });
@@ -391,16 +234,17 @@ describe('bubble rendering', () => {
         expect(rows.map(list.props.keyExtractor)).toEqual(['reply:supplement:6', 'supplement', 'reply']);
         const renderItem = list.props.renderItem;
         await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: rows[0], index: 0 })));
-        expect(renderer!.root.findByType(ChatBubbleText).props.time).toBe('12:11');
+        expect(renderer!.root.findByType(Text).props.children).toBe('after');
+        expect(rows[0].completedAt).toBe(reply.completedAt);
         await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: rows[2], index: 2 })));
-        expect(renderer!.root.findByType(ChatBubbleText).props.time).toBe('12:05');
+        expect(renderer!.root.findByProps({ testID: 'chat-date-reply' }).findByType(Text).props.children).toMatch(/12:05$/);
     });
 
     it.each([
         { tail: '', tools: false },
         { tail: ' \n\t', tools: false },
         { tail: '', tools: true },
-    ])('keeps the completion clock on existing prose when the consumed supplement has no visible answer: %j', async ({ tail, tools }) => {
+    ])('补充后的空行不单独显示时间，完成时间仍保留在消息数据中 %j', async ({ tail, tools }) => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         const started = new Date(2026, 9, 26, 12, 5).getTime();
         const supplement = message({ id: 'supplement', role: 'user', content: 'extra', timestamp: started + 60000 });
@@ -422,12 +266,10 @@ describe('bubble rendering', () => {
         expect(list.props.keyExtractor(rows[2])).toBe('reply');
         const renderItem = list.props.renderItem;
         await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: rows[0], index: 0 })));
-        expect(renderer!.root.findAllByType(ChatBubbleText)).toHaveLength(0);
-        expect(renderer!.root.findAllByType(ChatMarkdownBubble)).toHaveLength(0);
+        expect(renderer!.toJSON()).toBeNull();
         await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: rows[2], index: 2 })));
-        const prose = renderer!.root.findByType(ChatBubbleText);
-        expect(prose.props.text).toBe('before');
-        expect(prose.findByProps({ testID: 'inline-bubble-time' }).props.children).toBe('12:11');
+        expect(rows[2].completedAt).toBe(reply.completedAt);
+        const prose = renderer!.root.findByProps({ testID: 'assistant-prose-reply-text-0' });
+        expect(prose.findByType(Text).props.children).toBe('before');
     });
-
 });

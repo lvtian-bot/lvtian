@@ -26,6 +26,5 @@ it.each(['small', 'standard', 'large'] as const)('只读正文按 %s 字号显�
         },
     });
     expect(props.renderers).toBeUndefined();
-    expect(renderer.root.findAllByProps({ testID: 'markdown-bubble-time' })).toHaveLength(0);
     await ReactTestRenderer.act(async () => renderer.unmount());
 });
