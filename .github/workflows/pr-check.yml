@@ -166,6 +166,9 @@ jobs:
           cd android
           ./gradlew assembleRelease --no-daemon
           python3 ../.github/scripts/check-recording-apk.py app/build/outputs/apk/release/app-release.apk --expected-abi x86_64
+          sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?缺少 Android SDK}}"
+          dexdump=$(find "$sdk/build-tools" -type f -name dexdump | sort -V | tail -n 1)
+          bash ../.github/scripts/check-chat-table-apk.sh "$dexdump" app/build/outputs/apk/release/app-release.apk
       - uses: actions/upload-artifact@v7
         if: inputs.recording_emulator
         with:
