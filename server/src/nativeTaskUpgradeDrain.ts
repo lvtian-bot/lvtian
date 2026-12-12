@@ -2,7 +2,7 @@ import type { Context } from '@deepseek-ai/cordis';
 
 export const inject = ['schedule', 'agents', 'sessions'];
 
-// DSH 0.2.3-alpha.4 exposes no reversible Schedule drain. Use the same admission
+// DSH 0.3.0-alpha.1 exposes no reversible Schedule drain. Use the same admission
 // flags and FIFO barrier as its own disposal, without disposing storage or Agents.
 interface ScheduleRuntime {
     stopping: boolean;

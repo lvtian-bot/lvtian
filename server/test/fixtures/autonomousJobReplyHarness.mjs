@@ -40,13 +40,15 @@ const text = (text) => ({ type: 'text', text });
 const stop = { type: 'finish', reason: { kind: 'stop' } };
 const ctx = new Context();
 for (const plugin of [LlmRuntime, SessionStore, PersistedSessionDataService, SessionProjectionRegistry, SystemPrompt, ToolRuntime,
-    NativeToolRegistry, AgentRegistry, LocalJobRegistry, ToolJobs]) await ctx.plugin(plugin);
-await ctx.plugin(AgentLoop, { agents: [] });
+    NativeToolRegistry, AgentRegistry, LocalJobRegistry, ToolJobs, AgentLoop]) await ctx.plugin(plugin);
 const dispose = apply(ctx);
 try {
     const adapter = new LocalAdapter();
     ctx.llm.registerAdapter(['local-test'], adapter);
-    const agent = await ctx.agentLoop.create(SessionId('fixture-main'), { provider: 'local-test', model: 'synthetic' });
+    const { agent } = await ctx.agents.create({
+        sessionId: SessionId('fixture-main'),
+        agentOptions: { provider: 'local-test', model: 'synthetic' },
+    });
     const events = [];
     ctx.on('session/event', (session, event) => { if (session === agent.session) events.push(event); });
 
