@@ -8,9 +8,19 @@ const androidArchitecture = process.env.LVTIAN_ANDROID_EMULATOR_TEST === '1' ? '
 // =====================================================================
 
 // Expo handles adjustResize. Keep the keyboard hidden when the activity opens.
-const withHiddenStartupKeyboard = config => withAndroidManifest(config, mod => {
+const withMainActivityConfig = config => withAndroidManifest(config, mod => {
     const activity = AndroidConfig.Manifest.getMainActivityOrThrow(mod.modResults);
     activity.$['android:windowSoftInputMode'] = 'adjustResize|stateAlwaysHidden';
+
+    // expo-sharing uses this unprefixed marker to replace its own filters on each prebuild.
+    for (const filter of activity['intent-filter'] ?? []) {
+        const attrs = filter.$;
+        if (attrs?.['expo-sharing-intent-filters'] !== 'true') continue;
+        AndroidConfig.Manifest.ensureToolsAvailable(mod.modResults);
+        const ignored = new Set(attrs['tools:ignore']?.split(',') ?? []);
+        ignored.add('MissingPrefix');
+        attrs['tools:ignore'] = [...ignored].join(',');
+    }
     return mod;
 });
 
@@ -30,7 +40,7 @@ const withSelectionColors = config => withAndroidStyles(config, mod => {
     return mod;
 });
 
-// Configure release signing and Android Lint.
+// Configure release signing.
 const withCustomBuildGradle = (config) => {
     return withAppBuildGradle(config, async (modConfig) => {
         let content = modConfig.modResults.contents;
@@ -80,18 +90,6 @@ if (keystorePropertiesFile.exists()) {
             // Force all build types to use release signing (if present)
             // Replace "signingConfig signingConfigs.debug" with release
             content = content.replace(/signingConfig\s+signingConfigs\.debug/g, 'signingConfig signingConfigs.release');
-        }
-
-        // --- C. Inject Lint Options to suppress ExtraTranslation errors ---
-        if (!content.includes("lintOptions")) {
-            const lintBlock = `
-        lintOptions {
-            checkReleaseBuilds false
-            abortOnError false
-        }
-`;
-            // Insert before defaultConfig {
-            content = content.replace(/defaultConfig\s*\{/, lintBlock + 'defaultConfig {');
         }
 
         modConfig.modResults.contents = content;
@@ -188,13 +186,14 @@ module.exports = {
             withAndroidMeetingRecording,
             "expo-image",
             "expo-secure-store",
+            // Manifest mods run in reverse order. Inspect the filters after expo-sharing creates them.
+            withMainActivityConfig,
             ["expo-sharing", {
                 android: { enabled: true, singleShareMimeTypes: ["text/plain"] }
             }],
             "expo-localization",
             "expo-status-bar",
             // Referencing plugins defined above
-            withHiddenStartupKeyboard,
             withSelectionColors,
             withCustomBuildGradle,
             withGradleMemory,
