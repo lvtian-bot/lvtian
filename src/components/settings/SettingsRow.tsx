@@ -1,18 +1,22 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React, { type ComponentProps, type PropsWithChildren } from 'react';
 import { View, Text, StyleSheet, Pressable, ActivityIndicator, Platform, Switch } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { theme } from '../../utils/theme';
 import { pageCardStyles } from '../pageCardStyles';
 import { useSettingsFont } from './useSettingsFont';
 import { auxFontSizes } from '../../utils/fontSize';
 
-export const SettingsGroup: React.FC<PropsWithChildren> = ({ children }) => (
-    <View style={styles.group}>{children}</View>
-);
+export const SettingsGroup: React.FC<PropsWithChildren> = ({ children }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    return <View style={styles.group}>{children}</View>;
+};
 
-export const SettingsGroupLabel: React.FC<PropsWithChildren<{ plain?: boolean }>> = ({ children, plain }) => (
-    <Text style={[styles.groupLabel, plain && styles.plainLabel]}>{children}</Text>
-);
+export const SettingsGroupLabel: React.FC<PropsWithChildren<{ plain?: boolean }>> = ({ children, plain }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    return <Text style={[styles.groupLabel, plain && styles.plainLabel]}>{children}</Text>;
+};
 
 interface SettingsRowProps {
     icon: ComponentProps<typeof MaterialCommunityIcons>['name'];
@@ -42,15 +46,17 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
     reserveChevron,
     toggle,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     const body = (
         <>
-            <MaterialCommunityIcons name={icon} size={22} color={theme.colors.textSecondary} />
+            <MaterialCommunityIcons name={icon} size={22} color={colors.textSecondary} />
             <View style={styles.rowMain}>
                 <Text style={[styles.rowTitle, { fontSize: font.chatBody }]}>{title}</Text>
                 {subtitle ? <Text style={styles.rowSubtitle}>{subtitle}</Text> : null}
             </View>
-            {busy ? <ActivityIndicator size="small" color={toggle ? theme.colors.textSecondary : theme.colors.primary} /> : null}
+            {busy ? <ActivityIndicator size="small" color={toggle ? colors.textSecondary : colors.primary} /> : null}
             {value ? (
                 <Text style={styles.rowValue} numberOfLines={1}>
                     {value}
@@ -61,9 +67,9 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
                     accessibilityLabel={title}
                     value={toggle.value}
                     disabled={busy}
-                    trackColor={{ false: theme.colors.border, true: theme.colors.primary }}
-                    thumbColor={Platform.OS === 'android' ? theme.colors.white : undefined}
-                    ios_backgroundColor={theme.colors.border}
+                    trackColor={{ false: colors.border, true: colors.primary }}
+                    thumbColor={Platform.OS === 'android' ? colors.white : undefined}
+                    ios_backgroundColor={colors.border}
                     onValueChange={toggle.onChange}
                 />
             )}
@@ -71,7 +77,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
                 <MaterialCommunityIcons
                     name="chevron-right"
                     size={16}
-                    color={onPress ? theme.colors.chevron : theme.colors.border}
+                    color={onPress ? colors.chevron : colors.border}
                     style={styles.rowChevron}
                 />
             ) : reserveChevron ? <View style={styles.chevronPlaceholder} /> : null}
@@ -85,7 +91,7 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
     return (
         <Pressable
             style={({ pressed }) => [styles.row, pressed && styles.rowPressed, last && styles.rowLast]}
-            android_ripple={{ color: theme.colors.bgPressed }}
+            android_ripple={{ color: colors.bgPressed }}
             onPress={onPress}
         >
             {body}
@@ -93,22 +99,22 @@ export const SettingsRow: React.FC<SettingsRowProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     group: {
-        ...pageCardStyles.surface,
+        ...pageCardStyles(colors).surface,
         overflow: 'hidden',
     },
     groupLabel: {
         fontSize: auxFontSizes.secondary,
         fontWeight: '600',
-        color: theme.colors.primaryDark,
+        color: colors.primaryDark,
         letterSpacing: 0.3,
         marginBottom: 6,
         marginTop: 4,
         marginHorizontal: 2,
     },
     plainLabel: {
-        color: theme.colors.black,
+        color: colors.text,
         marginTop: 0,
         marginBottom: 0,
         marginHorizontal: 0,
@@ -117,17 +123,17 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         gap: 14,
-        ...pageCardStyles.contentInset,
+        ...pageCardStyles(colors).contentInset,
         paddingVertical: 12,
         borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.hairline,
+        borderBottomColor: colors.hairline,
         minHeight: 54,
     },
     rowLast: {
         borderBottomWidth: 0,
     },
     rowPressed: {
-        backgroundColor: theme.colors.bgPressed,
+        backgroundColor: colors.bgPressed,
     },
     rowMain: {
         flex: 1,
@@ -135,19 +141,19 @@ const styles = StyleSheet.create({
     },
     rowTitle: {
         fontWeight: '500',
-        color: theme.colors.text,
+        color: colors.text,
     },
     rowSubtitle: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.textTertiary,
+        color: colors.textTertiary,
     },
     rowValue: {
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.textTertiary,
+        color: colors.textTertiary,
         maxWidth: '40%',
     },
     rowChevron: {
         flexShrink: 0,
     },
     chevronPlaceholder: { width: 16, flexShrink: 0 },
-});
+}));

@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -23,6 +24,8 @@ import { theme } from '../utils/theme';
 const startButtonHeight = 48;
 
 export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStackParamList, 'Recordings'>) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
     const { bottom } = useSafeAreaInsets();
     const startButtonBottom = bottom + theme.spacing.md;
@@ -61,11 +64,11 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                     style={styles.settings}
                     onPress={() => setFolderOpen(true)}
                 >
-                    <Icon name="settings" size={24} color={theme.colors.textSecondary} />
+                    <Icon name="settings" size={24} color={colors.textSecondary} />
                 </TouchableOpacity>
             ),
         });
-    }, [navigation, t]);
+    }, [navigation, t, colors, styles]);
 
     useFocusEffect(useCallback(() => {
         reload();
@@ -143,17 +146,17 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
     };
 
     return (
-        <View style={feedCardStyles.page}>
+        <View style={feedCardStyles(colors).page}>
             <SectionList
                 sections={sections}
                 keyExtractor={item => item.id}
-                contentContainerStyle={[feedCardStyles.list, { paddingBottom: startButtonBottom + startButtonHeight + theme.spacing.md }]}
+                contentContainerStyle={[feedCardStyles(colors).list, { paddingBottom: startButtonBottom + startButtonHeight + theme.spacing.md }]}
                 stickySectionHeadersEnabled={false}
                 renderSectionHeader={({ section }) => (
                     <Text accessibilityRole="header" style={styles.sectionTitle}>{section.title}</Text>
                 )}
                 renderItem={({ item }) => (
-                    <View style={[feedCardStyles.card, styles.item]}>
+                    <View style={[feedCardStyles(colors).card, styles.item]}>
                         <TouchableOpacity
                             accessibilityRole="button"
                             style={styles.itemBody}
@@ -162,7 +165,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                             onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}
                         >
                             <View style={styles.iconBox}>
-                                <Icon name="graphic-eq" size={28} color={theme.colors.textSecondary} />
+                                <Icon name="graphic-eq" size={28} color={colors.textSecondary} />
                             </View>
                             <View style={styles.main}>
                                 <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
@@ -181,7 +184,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                             onPress={() => setMenuRecording(item)}
                             style={({ pressed }) => [styles.itemOptions, pressed && styles.optionPressed]}
                         >
-                            <Icon name="more-vert" size={24} color={theme.colors.textSecondary} />
+                            <Icon name="more-vert" size={24} color={colors.textSecondary} />
                         </Pressable>
                     </View>
                 )}
@@ -196,7 +199,7 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
                     onPress={() => navigation.navigate('RecordMeeting', { autoStart: true })}
                     style={({ pressed }) => [styles.startButton, pressed && styles.startPressed]}
                 >
-                    <Icon name="graphic-eq" size={30} color={theme.colors.white} />
+                    <Icon name="graphic-eq" size={30} color={colors.white} />
                 </Pressable>
             </View>
             {menuRecording && (
@@ -232,17 +235,17 @@ export function RecordingsScreen({ navigation }: NativeStackScreenProps<RootStac
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     settings: { padding: 8 },
     startPosition: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
     startButton: {
         width: 84, height: startButtonHeight, borderRadius: startButtonHeight / 2,
         alignItems: 'center', justifyContent: 'center', backgroundColor: recordingAccent,
-        borderWidth: 2, borderColor: theme.colors.surface, elevation: 4,
+        borderWidth: 2, borderColor: colors.surface, elevation: 4,
     },
     startPressed: { opacity: 0.72 },
     sectionTitle: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         fontSize: auxFontSizes.secondary,
         fontWeight: '600',
         paddingHorizontal: theme.spacing.sm,
@@ -253,11 +256,11 @@ const styles = StyleSheet.create({
     itemOptions: {
         width: 44, minHeight: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
     },
-    optionPressed: { backgroundColor: theme.colors.bgPressed },
+    optionPressed: { backgroundColor: colors.bgPressed },
     iconBox: { marginRight: 12, width: 32, alignItems: 'center' },
     main: { flex: 1 },
-    name: { fontWeight: '500', color: theme.colors.text, marginBottom: 2 },
-    details: { fontSize: auxFontSizes.caption, color: theme.colors.textSecondary },
-    duration: { marginHorizontal: 8, fontSize: auxFontSizes.caption, color: theme.colors.textSecondary, fontVariant: ['tabular-nums'] },
-    message: { color: theme.colors.textSecondary, textAlign: 'center', padding: 16 },
-});
+    name: { fontWeight: '500', color: colors.text, marginBottom: 2 },
+    details: { fontSize: auxFontSizes.caption, color: colors.textSecondary },
+    duration: { marginHorizontal: 8, fontSize: auxFontSizes.caption, color: colors.textSecondary, fontVariant: ['tabular-nums'] },
+    message: { color: colors.textSecondary, textAlign: 'center', padding: 16 },
+}));

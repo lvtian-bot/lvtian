@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useLayoutEffect, useMemo, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
@@ -5,7 +6,6 @@ import { useTranslation } from 'react-i18next';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { pageCardStyles } from '../components/pageCardStyles';
-import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { AssistantClient } from '../services/AssistantClient';
@@ -33,6 +33,8 @@ type PermissionMode = 'workspace-write' | 'danger-full-access';
 const PERMISSION_MODES: PermissionMode[] = ['workspace-write', 'danger-full-access'];
 
 export const AgentConfigScreen = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const { toast, showToast } = useSettingsToast();
     const navigation = useNavigation<NavigationProp>();
@@ -87,16 +89,16 @@ export const AgentConfigScreen = () => {
                     activeOpacity={0.7}
                 >
                     {usageManualRefreshing ? (
-                        <ActivityIndicator size="small" color={theme.colors.primaryDark} />
+                        <ActivityIndicator size="small" color={colors.primaryDark} />
                     ) : (
                         <MaterialCommunityIcons
                             name="refresh"
                             size={22}
-                            color={isConnected ? theme.colors.text : theme.colors.textTertiary}
+                            color={isConnected ? colors.text : colors.textTertiary}
                         />
                     )}
                 </TouchableOpacity>
-    ), [t, isConnected, usageLoading, usageManualRefreshing, handleUsageRefresh]);
+    ), [t, isConnected, usageLoading, usageManualRefreshing, handleUsageRefresh, colors, styles]);
 
     useLayoutEffect(() => {
         navigation.setOptions({ headerRight });
@@ -364,7 +366,7 @@ export const AgentConfigScreen = () => {
                                 {loadingModels ? t('assistant.remoteValuePending')
                                     : catalogFailed ? t('assistant.modelReadFailed') : t('assistant.modelEmpty')}
                             </Text>
-                            {loadingModels && <ActivityIndicator size="small" color={theme.colors.textSecondary} />}
+                            {loadingModels && <ActivityIndicator size="small" color={colors.textSecondary} />}
                         </TouchableOpacity>
                     )}
                 </View>
@@ -404,12 +406,12 @@ export const AgentConfigScreen = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
-    content: { ...pageCardStyles.pageInset, paddingVertical: 20, gap: 20 },
+    content: { ...pageCardStyles(colors).pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
     headerButton: {
         width: 34,
@@ -425,12 +427,12 @@ const styles = StyleSheet.create({
         marginTop: 6,
         paddingTop: 10,
         borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: theme.colors.divider,
+        borderTopColor: colors.divider,
     },
     providerName: {
         fontSize: auxFontSizes.secondary,
         fontWeight: '600',
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         marginHorizontal: 12,
         marginBottom: 4,
     },
@@ -443,6 +445,6 @@ const styles = StyleSheet.create({
     },
     loadingText: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
-});
+}));

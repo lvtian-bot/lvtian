@@ -1,24 +1,25 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import { StyleSheet } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { theme } from '../utils/theme';
 import { pageCardStyles } from './pageCardStyles';
 
-export const feedCardStyles = StyleSheet.create({
+export const feedCardStyles = themedStyles(colors => StyleSheet.create({
     page: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
     list: {
-        ...pageCardStyles.pageInset,
+        ...pageCardStyles(colors).pageInset,
         paddingTop: theme.spacing.sm,
     },
     card: {
-        ...pageCardStyles.surface,
-        ...pageCardStyles.contentInset,
+        ...pageCardStyles(colors).surface,
+        ...pageCardStyles(colors).contentInset,
         paddingVertical: theme.spacing.md,
         marginBottom: theme.spacing.sm,
     },
-});
+}));
 
 const tabFeedStyles = StyleSheet.create({
     list: { flexGrow: 1, paddingBottom: theme.spacing.md },
@@ -27,6 +28,7 @@ const tabFeedStyles = StyleSheet.create({
 export const tabFeedTopSpacing = theme.spacing.md + theme.spacing.xs;
 
 export function useTabFeedListStyle() {
+    const colors = useAppColors();
     const { top } = useSafeAreaInsets();
-    return [feedCardStyles.list, tabFeedStyles.list, { paddingTop: top + tabFeedTopSpacing }];
+    return [feedCardStyles(colors).list, tabFeedStyles.list, { paddingTop: top + tabFeedTopSpacing }];
 }

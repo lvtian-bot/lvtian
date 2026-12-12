@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React from 'react';
 import { auxFontSizes } from '../utils/fontSize';
 import { View, Text, TouchableOpacity, StyleSheet, ScrollView } from 'react-native';
@@ -11,6 +12,8 @@ interface BreadcrumbProps {
 }
 
 export const Breadcrumb: React.FC<BreadcrumbProps> = ({ path, onPathPress }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const pathSegments = path.split('/').filter(Boolean);
 
@@ -28,13 +31,13 @@ export const Breadcrumb: React.FC<BreadcrumbProps> = ({ path, onPathPress }) => 
         <View style={styles.container}>
             <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.scrollContainer}>
                 <TouchableOpacity onPress={() => handlePress(-1)} style={styles.segment}>
-                    <Icon name="home" size={20} color={theme.colors.primary} />
+                    <Icon name="home" size={20} color={colors.primary} />
                     <Text style={styles.pathText}>{t('browser.root')}</Text>
                 </TouchableOpacity>
 
                 {pathSegments.map((segment, index) => (
                     <React.Fragment key={index}>
-                        <Icon name="chevron-right" size={20} color={theme.colors.textSecondary} style={styles.separator} />
+                        <Icon name="chevron-right" size={20} color={colors.textSecondary} style={styles.separator} />
                         <TouchableOpacity
                             onPress={() => handlePress(index)}
                             style={styles.segment}
@@ -54,14 +57,14 @@ export const Breadcrumb: React.FC<BreadcrumbProps> = ({ path, onPathPress }) => 
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
         paddingHorizontal: theme.spacing.m,
         borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
+        borderBottomColor: colors.border,
     },
     scrollContainer: {
         alignItems: 'center',
@@ -72,13 +75,13 @@ const styles = StyleSheet.create({
     },
     pathText: {
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.primary,
+        color: colors.primary,
     },
     currentPathText: {
-        color: theme.colors.text,
+        color: colors.text,
         fontWeight: 'bold',
     },
     separator: {
         marginHorizontal: theme.spacing.xs,
     },
-});
+}));

@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState, useEffect, useRef, type ComponentRef } from 'react';
 import {
     Modal,
@@ -26,6 +27,8 @@ export const RenameDialog: React.FC<RenameDialogProps> = ({
     onConfirm,
     onCancel,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const font = useSettingsFont();
     const [newName, setNewName] = useState(currentName);
@@ -96,7 +99,7 @@ export const RenameDialog: React.FC<RenameDialogProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     overlay: {
         flex: 1,
         backgroundColor: 'rgba(0, 0, 0, 0.5)',
@@ -105,22 +108,22 @@ const styles = StyleSheet.create({
     },
     container: {
         width: '80%',
-        backgroundColor: theme.colors.white,
+        backgroundColor: colors.surface,
         borderRadius: 12,
         padding: theme.spacing.l,
     },
     title: {
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
         marginBottom: theme.spacing.m,
         textAlign: 'center',
     },
     input: {
         borderWidth: 1,
-        borderColor: theme.colors.border,
+        borderColor: colors.border,
         borderRadius: 8,
         padding: theme.spacing.m,
-        color: theme.colors.text,
+        color: colors.text,
         marginBottom: theme.spacing.l,
     },
     buttonContainer: {
@@ -134,19 +137,19 @@ const styles = StyleSheet.create({
         alignItems: 'center',
     },
     cancelButton: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         marginRight: theme.spacing.s,
     },
     cancelButtonText: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         fontWeight: '600',
     },
     confirmButton: {
-        backgroundColor: theme.colors.primary,
+        backgroundColor: colors.primary,
         marginLeft: theme.spacing.s,
     },
     confirmButtonText: {
-        color: theme.colors.white,
+        color: colors.onPrimary,
         fontWeight: '600',
     },
-});
+}));

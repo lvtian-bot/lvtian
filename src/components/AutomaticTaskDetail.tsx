@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsFocused } from '@react-navigation/native';
 import { ActivityIndicator, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
@@ -25,6 +26,8 @@ interface ActivityRowProps {
 }
 
 function ActivityRow({ task, receipt, latest, hasNextRecord, focused, revision }: ActivityRowProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.flashBody, lineHeight: metrics.flashLineHeight };
@@ -71,7 +74,7 @@ function ActivityRow({ task, receipt, latest, hasNextRecord, focused, revision }
                 <Text style={[body, styles.secondary]}>{t('automaticTasks.savedInstruction')}</Text>
                 <Text selectable style={[body, styles.text]}>{receipt.prompt}</Text>
             </View>}
-            {loading && <ActivityIndicator accessibilityLabel={t('automaticTasks.loadingResult')} color={theme.colors.primaryDark} />}
+            {loading && <ActivityIndicator accessibilityLabel={t('automaticTasks.loadingResult')} color={colors.primaryDark} />}
             {error && <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(error)}</Text>}
             {!!text && <Text selectable={expanded} numberOfLines={expanded ? undefined : 3} style={[body, styles.text]}>{text}</Text>}
             {result && !text && <Text style={[body, styles.secondary]}>{t('automaticTasks.noResultText')}</Text>}
@@ -97,6 +100,8 @@ interface TaskDetailProps {
 }
 
 export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRevision, catalogRefreshing, catalogError }: TaskDetailProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
     const focused = useIsFocused();
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
@@ -140,7 +145,7 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
     // Nonempty native history remains authoritative: a stale catalog receipt must not be prepended.
     const records = history?.records.length ? history.records : (task.lastDelivery ? [task.lastDelivery] : []);
     const zone = taskTimeZone(task);
-    return <SafeAreaView edges={['bottom', 'left', 'right']} style={feedCardStyles.page}>
+    return <SafeAreaView edges={['bottom', 'left', 'right']} style={feedCardStyles(colors).page}>
         <PageTopBar>
             <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.back')} style={styles.back} onPress={onClose}>
                 <Text style={[body, styles.link]}>{t('automaticTasks.back')}</Text>
@@ -149,7 +154,7 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
             <View style={styles.headerBalance} />
         </PageTopBar>
         <FlatList data={records} keyExtractor={row => row.messageId}
-            contentContainerStyle={[feedCardStyles.list, styles.content]} refreshing={catalogRefreshing} onRefresh={onRefreshCatalog}
+            contentContainerStyle={[feedCardStyles(colors).list, styles.content]} refreshing={catalogRefreshing} onRefresh={onRefreshCatalog}
             ListHeaderComponent={<View>
                 {catalogError && <View style={styles.notice}>
                     <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(catalogError)}</Text>
@@ -157,7 +162,7 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
                         <Text style={[body, styles.link]}>{t('automaticTasks.retry')}</Text>
                     </TouchableOpacity>
                 </View>}
-                <View style={feedCardStyles.card}>
+                <View style={feedCardStyles(colors).card}>
                     <Text accessibilityRole="header" style={[styles.taskTitle, { fontSize: metrics.chatHeading1 }]}>{task.title}</Text>
                     <Text accessibilityRole="header" style={[body, styles.sectionTitle]}>{t('automaticTasks.instruction')}</Text>
                     <Text selectable style={[body, styles.text]}>{task.prompt}</Text>
@@ -179,7 +184,7 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
                             <Text style={[body, styles.link]}>{t('automaticTasks.retryHistory')}</Text>
                         </TouchableOpacity>
                     </View>}
-                    {loading && !history && !catalogRefreshing && <ActivityIndicator accessibilityLabel={t('automaticTasks.loadingHistory')} color={theme.colors.primaryDark} />}
+                    {loading && !history && !catalogRefreshing && <ActivityIndicator accessibilityLabel={t('automaticTasks.loadingHistory')} color={colors.primaryDark} />}
                 </View>
             </View>}
             ListEmptyComponent={!loading && !error ? <Text style={[body, styles.secondary, styles.historyInset]}>{t('automaticTasks.noHistory')}</Text> : undefined}
@@ -195,27 +200,27 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
     </SafeAreaView>;
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     back: { minWidth: 64, minHeight: 48, justifyContent: 'center', paddingHorizontal: theme.spacing.sm },
-    headerTitle: { flex: 1, textAlign: 'center', fontWeight: '600', color: theme.colors.text },
+    headerTitle: { flex: 1, textAlign: 'center', fontWeight: '600', color: colors.text },
     headerBalance: { width: 64 },
     content: { paddingBottom: theme.spacing.xxl, flexGrow: 1 },
-    taskTitle: { fontWeight: '600', color: theme.colors.text, marginBottom: theme.spacing.md },
-    sectionTitle: { fontWeight: '600', color: theme.colors.text, marginBottom: theme.spacing.xs },
-    text: { color: theme.colors.text },
-    secondary: { color: theme.colors.textSecondary },
-    schedule: { paddingTop: theme.spacing.sm, marginTop: theme.spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderColor: theme.colors.divider },
+    taskTitle: { fontWeight: '600', color: colors.text, marginBottom: theme.spacing.md },
+    sectionTitle: { fontWeight: '600', color: colors.text, marginBottom: theme.spacing.xs },
+    text: { color: colors.text },
+    secondary: { color: colors.textSecondary },
+    schedule: { paddingTop: theme.spacing.sm, marginTop: theme.spacing.md, borderTopWidth: StyleSheet.hairlineWidth, borderColor: colors.divider },
     historyInset: { paddingHorizontal: theme.spacing.sm },
     event: { flexDirection: 'row', paddingHorizontal: theme.spacing.sm },
     track: { width: 24, alignItems: 'center', paddingTop: 7 },
-    dot: { height: 10, width: 10, borderRadius: 5, backgroundColor: theme.colors.border },
-    successDot: { backgroundColor: theme.colors.success },
-    failedDot: { backgroundColor: theme.colors.danger },
-    line: { width: 1, flex: 1, backgroundColor: theme.colors.divider, marginTop: theme.spacing.xs },
+    dot: { height: 10, width: 10, borderRadius: 5, backgroundColor: colors.border },
+    successDot: { backgroundColor: colors.success },
+    failedDot: { backgroundColor: colors.danger },
+    line: { width: 1, flex: 1, backgroundColor: colors.divider, marginTop: theme.spacing.xs },
     eventBody: { flex: 1, minWidth: 0, paddingLeft: theme.spacing.sm, paddingBottom: theme.spacing.lg, gap: theme.spacing.xs },
-    eventTitle: { color: theme.colors.text, fontWeight: '600' },
+    eventTitle: { color: colors.text, fontWeight: '600' },
     savedInstruction: { paddingVertical: theme.spacing.sm, gap: theme.spacing.xs },
     action: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingVertical: theme.spacing.sm },
-    link: { color: theme.colors.primaryDark },
+    link: { color: colors.primaryDark },
     notice: { paddingBottom: theme.spacing.md },
-});
+}));

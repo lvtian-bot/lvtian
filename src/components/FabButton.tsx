@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React from 'react';
 import { StyleSheet, TouchableOpacity } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -21,25 +22,27 @@ export const FabButton: React.FC<FabButtonProps> = ({
     icon = 'add',
     renderIcon,
     iconSize = 24,
-    color = theme.colors.white,
-    backgroundColor = theme.colors.primary,
+    color,
+    backgroundColor,
     bottomOffset = 0,
     accessibilityLabel,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     return (
         <TouchableOpacity
-            style={[styles.fab, { backgroundColor, bottom: theme.spacing.lg + bottomOffset }]}
+            style={[styles.fab, { backgroundColor: backgroundColor ?? colors.primary, bottom: theme.spacing.lg + bottomOffset }]}
             accessibilityLabel={accessibilityLabel}
             accessibilityRole="button"
             onPress={onPress}
             onLongPress={onLongPress}
         >
-            {renderIcon ? renderIcon({ size: iconSize, color }) : <Icon name={icon} size={iconSize} color={color} />}
+            {renderIcon ? renderIcon({ size: iconSize, color: color ?? colors.onPrimary }) : <Icon name={icon} size={iconSize} color={color ?? colors.onPrimary} />}
         </TouchableOpacity>
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     fab: {
         position: 'absolute',
         right: theme.spacing.lg,
@@ -49,9 +52,9 @@ const styles = StyleSheet.create({
         justifyContent: 'center',
         alignItems: 'center',
         elevation: 4,
-        shadowColor: theme.colors.black,
+        shadowColor: colors.black,
         shadowOffset: { width: 0, height: 2 },
         shadowOpacity: 0.25,
         shadowRadius: 4,
     },
-});
+}));

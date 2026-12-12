@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React from 'react';
 import { StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -8,7 +9,6 @@ import { useModelCredentials } from '../../hooks/useModelCredentials';
 import { formatCurrencyAmount, formatPlanName, formatWindowLabel } from '../../services/AccountUsageService';
 import type { AssistantHttpConnection } from '../../services/assistantHttpClient';
 import type { AccountUsageSnapshot } from '../../types/accountUsage';
-import { theme } from '../../utils/theme';
 import { auxFontSizes } from '../../utils/fontSize';
 
 interface AccountUsageGroupsProps {
@@ -24,6 +24,8 @@ interface AccountUsageGroupsProps {
 export function AccountUsageGroups({
     snapshot, loading, errorCode, onRetry, pendingRefresh, connection, onCredentialsSaved,
 }: AccountUsageGroupsProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const controls = useModelCredentials(connection, onCredentialsSaved);
     const chat = snapshot?.chatgpt;
@@ -139,8 +141,8 @@ export function AccountUsageGroups({
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     section: { gap: 8 },
-    note: { fontSize: auxFontSizes.secondary, color: theme.colors.textSecondary },
-    result: { fontSize: auxFontSizes.secondary, color: theme.colors.black },
-});
+    note: { fontSize: auxFontSizes.secondary, color: colors.textSecondary },
+    result: { fontSize: auxFontSizes.secondary, color: colors.text },
+}));

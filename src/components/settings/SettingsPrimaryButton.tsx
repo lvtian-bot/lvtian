@@ -1,8 +1,8 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React from 'react';
 import { Text, StyleSheet, TouchableOpacity, ActivityIndicator } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { type ComponentProps } from 'react';
-import { theme } from '../../utils/theme';
 import { useSettingsFont } from './useSettingsFont';
 
 interface SettingsPrimaryButtonProps {
@@ -22,10 +22,12 @@ export const SettingsPrimaryButton: React.FC<SettingsPrimaryButtonProps> = ({
     icon,
     appearance = 'filled',
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     const isRow = appearance === 'row';
     const isDisabled = Boolean(loading || disabled);
-    const color = isRow ? theme.colors.primaryDark : theme.colors.white;
+    const color = isRow ? colors.primaryDark : colors.onPrimary;
     return (
         <TouchableOpacity
             style={[styles.button, isRow ? styles.row : styles.filled, isDisabled && styles.buttonDisabled]}
@@ -56,18 +58,18 @@ export const SettingsPrimaryButton: React.FC<SettingsPrimaryButtonProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     button: {
         flexDirection: 'row',
         alignItems: 'center',
     },
     filled: {
         justifyContent: 'center',
-        backgroundColor: theme.colors.primaryDark,
+        backgroundColor: colors.primaryDark,
         borderRadius: 13,
         paddingVertical: 13,
         marginTop: 16,
-        shadowColor: theme.colors.primaryDark,
+        shadowColor: colors.primaryDark,
         shadowOffset: { width: 0, height: 6 },
         shadowOpacity: 0.35,
         shadowRadius: 12,
@@ -91,4 +93,4 @@ const styles = StyleSheet.create({
     rowText: {
         flex: 1,
     },
-});
+}));

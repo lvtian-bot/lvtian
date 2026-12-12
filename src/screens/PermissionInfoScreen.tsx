@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { type ComponentProps } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -19,10 +20,12 @@ const PermissionItem: React.FC<{
     title: string;
     description: string;
 }> = ({ icon, title, description }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     return (
         <View style={styles.item}>
-            <Icon name={icon} size={22} color={theme.colors.textSecondary} style={styles.icon} />
+            <Icon name={icon} size={22} color={colors.textSecondary} style={styles.icon} />
             <View style={styles.textContainer}>
                 <Text style={[styles.title, { fontSize: font.chatBody }]}>{title}</Text>
                 <Text style={[styles.description, { fontSize: font.chatBody }]}>{description}</Text>
@@ -32,6 +35,8 @@ const PermissionItem: React.FC<{
 };
 
 export const PermissionInfoScreen = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
 
     return (
@@ -52,22 +57,22 @@ export const PermissionInfoScreen = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
         paddingTop: theme.spacing.m,
-        ...pageCardStyles.pageInset,
+        ...pageCardStyles(colors).pageInset,
     },
     group: {
-        ...pageCardStyles.surface,
+        ...pageCardStyles(colors).surface,
         overflow: 'hidden',
     },
     item: {
         flexDirection: 'row',
         alignItems: 'flex-start',
         paddingVertical: theme.spacing.m,
-        ...pageCardStyles.contentInset,
+        ...pageCardStyles(colors).contentInset,
     },
     icon: {
         marginRight: theme.spacing.m,
@@ -78,16 +83,16 @@ const styles = StyleSheet.create({
     },
     title: {
         fontWeight: '500',
-        color: theme.colors.text,
+        color: colors.text,
         marginBottom: 4,
     },
     description: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         lineHeight: 20,
     },
     separator: {
         height: StyleSheet.hairlineWidth,
-        backgroundColor: theme.colors.border,
-        marginLeft: pageCardStyles.contentInset.paddingHorizontal + 22 + theme.spacing.m,
+        backgroundColor: colors.border,
+        marginLeft: pageCardStyles(colors).contentInset.paddingHorizontal + 22 + theme.spacing.m,
     },
-});
+}));

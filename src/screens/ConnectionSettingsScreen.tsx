@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -16,7 +17,6 @@ import { validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { auxFontSizes } from '../utils/fontSize';
 import { pageCardStyles } from '../components/pageCardStyles';
-import { theme } from '../utils/theme';
 import { webDavOrigin } from '../utils/webDavPaths';
 
 interface ServerConnection {
@@ -56,6 +56,8 @@ function sameServerAddress(first: string, second: string): boolean {
 }
 
 export function ConnectionSettingsScreen() {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const { toast, showToast } = useSettingsToast();
     const { serverUrl, serverToken, credentialsStatus, credentialsError, loadSavedCredentials, setServerConfig } = useAssistantStore();
@@ -338,10 +340,10 @@ export function ConnectionSettingsScreen() {
     );
 }
 
-const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: theme.colors.background },
-    content: { ...pageCardStyles.pageInset, paddingVertical: 20, gap: 20 },
+const getStyles = themedStyles(colors => StyleSheet.create({
+    container: { flex: 1, backgroundColor: colors.background },
+    content: { ...pageCardStyles(colors).pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
-    warning: { color: theme.colors.text, fontSize: auxFontSizes.secondary },
-    error: { color: theme.colors.dangerText, fontSize: auxFontSizes.secondary },
-});
+    warning: { color: colors.text, fontSize: auxFontSizes.secondary },
+    error: { color: colors.dangerText, fontSize: auxFontSizes.secondary },
+}));

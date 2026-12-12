@@ -1,8 +1,20 @@
 /// <reference lib="dom" />
 import MarkdownIt from 'markdown-it';
 import hljs from 'highlight.js';
-import 'github-markdown-css/github-markdown.css';
-import 'highlight.js/styles/github.css';
+import light from 'github-markdown-css/github-markdown-light.css?inline';
+import dark from 'github-markdown-css/github-markdown-dark.css?inline';
+import lightCode from 'highlight.js/styles/github.css?inline';
+import darkCode from 'highlight.js/styles/github-dark.css?inline';
+import { applyWebAppearance } from '../utils/markdownWeb';
+
+const stylesheet = document.createElement('style');
+document.head.prepend(stylesheet);
+function updateTheme(isDark: boolean) {
+    const theme = isDark ? 'dark' : 'light';
+    if (stylesheet.dataset.theme === theme) return;
+    stylesheet.dataset.theme = theme;
+    stylesheet.textContent = isDark ? dark + darkCode : light + lightCode;
+}
 
 // --- Global Error Handling ---
 window.onerror = function (message, source, lineno, colno) {
@@ -133,7 +145,7 @@ function renderContent(rawContent: string) {
     if (!container) return;
 
     if (!rawContent || !rawContent.trim()) {
-        container.innerHTML = `<div style="color: #888; text-align: center; margin-top: 40px;">${ps().emptyFile}</div>`;
+        container.innerHTML = `<div style="color: var(--md-muted); text-align: center; margin-top: 40px;">${ps().emptyFile}</div>`;
         return;
     }
 
@@ -200,16 +212,12 @@ function handleMessage(event: MessageEvent) {
 
         switch (data.type) {
             case 'SET_CONTENT': {
-                const { content, theme } = data.payload || {};
-                if (theme) {
-                    document.body.setAttribute('data-theme', theme === 'night' || theme === 'dark' ? 'dark' : 'light');
-                }
-                renderContent(content || '');
+                renderContent(data.payload?.content || '');
                 break;
             }
-            case 'SET_THEME': {
-                const theme = data.payload;
-                document.body.setAttribute('data-theme', theme === 'night' || theme === 'dark' ? 'dark' : 'light');
+            case 'UPDATE_SETTINGS': {
+                updateTheme(data.payload.theme === 'dark');
+                applyWebAppearance(data.payload);
                 break;
             }
             case 'SET_LOCALE': {

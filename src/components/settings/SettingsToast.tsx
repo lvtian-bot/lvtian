@@ -1,7 +1,7 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { theme } from '../../utils/theme';
 import { auxFontSizes } from '../../utils/fontSize';
 
 interface SettingsToastApi {
@@ -34,6 +34,8 @@ export function useSettingsToast(): SettingsToastApi {
 }
 
 export const SettingsToast: React.FC<{ message: string | null }> = ({ message }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     if (!message) return null;
     return (
         <View style={styles.wrap} pointerEvents="none">
@@ -45,7 +47,7 @@ export const SettingsToast: React.FC<{ message: string | null }> = ({ message })
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     wrap: {
         position: 'absolute',
         top: 56,
@@ -72,6 +74,6 @@ const styles = StyleSheet.create({
     text: {
         flexShrink: 1,
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.white,
+        color: colors.white,
     },
-});
+}));

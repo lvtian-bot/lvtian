@@ -1,11 +1,13 @@
 import { refreshAppLanguage } from './src/i18n';
 import React, { useCallback, useEffect, useRef } from 'react';
-import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
+import { DefaultTheme, DarkTheme, NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppNavigator } from './src/navigation/AppNavigator';
-import { AppState, StyleSheet } from 'react-native';
+import { Appearance, AppState, StyleSheet, useColorScheme } from 'react-native';
+import { AppColorsContext } from './src/utils/appearance';
+import { colors, darkColors, type AppColors } from './src/utils/theme';
 import { StatusBar } from 'expo-status-bar';
 
 // Imports for cloud service initialization
@@ -22,6 +24,18 @@ import { startChatBackgroundPush } from './src/services/chatBackgroundPush';
 
 // Create navigation ref for programmatic navigation
 const navigationRef = createNavigationContainerRef<RootStackParamList>();
+
+function navigationTheme(base: typeof DefaultTheme, palette: AppColors) {
+  return {
+    ...base,
+    colors: {
+      ...base.colors, primary: palette.primaryDark, text: palette.text,
+      background: palette.background, card: palette.background, border: palette.border,
+    },
+  };
+}
+const lightNavigation = navigationTheme(DefaultTheme, colors);
+const darkNavigation = navigationTheme(DarkTheme, darkColors);
 
 function App(): React.JSX.Element | null {
   useEffect(() => {
@@ -70,7 +84,12 @@ function App(): React.JSX.Element | null {
   }, [openPendingShare]);
 
   // Logic to initialize cloud service based on settings
-  const { webDavConfig, cloudProvider, hasHydrated } = useSettingsStore();
+  const { webDavConfig, cloudProvider, hasHydrated, themeMode } = useSettingsStore();
+  const scheme = useColorScheme();
+  const dark = (themeMode === 'system' ? scheme : themeMode) === 'dark';
+  useEffect(() => {
+    if (hasHydrated) Appearance.setColorScheme(themeMode === 'system' ? 'auto' : themeMode);
+  }, [themeMode, hasHydrated]);
 
   useEffect(() => {
     const initializeCloud = async () => {
@@ -99,12 +118,13 @@ function App(): React.JSX.Element | null {
     <GestureHandlerRootView style={styles.container}>
       <KeyboardProvider>
         {/* edge-to-edge 下状态栏透明，底色由各页头部背景透出 */}
-        <StatusBar style="dark" />
+        <StatusBar style={dark ? 'light' : 'dark'} />
         <SafeAreaProvider>
-          <NavigationContainer ref={navigationRef} onReady={handleNavigationReady} onStateChange={handleNavigationStateChange}>
-            <AppNavigator />
-          </NavigationContainer>
-
+          <AppColorsContext.Provider value={dark ? darkColors : colors}>
+            <NavigationContainer theme={dark ? darkNavigation : lightNavigation} ref={navigationRef} onReady={handleNavigationReady} onStateChange={handleNavigationStateChange}>
+              <AppNavigator />
+            </NavigationContainer>
+          </AppColorsContext.Provider>
         </SafeAreaProvider>
       </KeyboardProvider>
     </GestureHandlerRootView>

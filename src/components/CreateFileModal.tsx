@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState, useEffect, useRef, type ComponentRef } from 'react';
 import {
     Modal,
@@ -25,6 +26,8 @@ export const CreateFileModal: React.FC<CreateFileModalProps> = ({
     onConfirm,
     onCancel,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const font = useSettingsFont();
     const [filename, setFilename] = useState('');
@@ -91,7 +94,7 @@ export const CreateFileModal: React.FC<CreateFileModalProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     keyboardAvoidingView: {
         flex: 1,
     },
@@ -104,7 +107,7 @@ const styles = StyleSheet.create({
     },
     modalContainer: {
         width: '100%',
-        backgroundColor: theme.colors.white,
+        backgroundColor: colors.surface,
         borderRadius: 12,
         padding: theme.spacing.l,
         elevation: 5,
@@ -116,16 +119,16 @@ const styles = StyleSheet.create({
     title: {
         fontWeight: 'bold',
         marginBottom: theme.spacing.m,
-        color: theme.colors.text,
+        color: colors.text,
         textAlign: 'center',
     },
     input: {
         borderWidth: 1,
-        borderColor: theme.colors.border,
+        borderColor: colors.border,
         borderRadius: 8,
         padding: theme.spacing.m,
         marginBottom: theme.spacing.l,
-        color: theme.colors.text,
+        color: colors.text,
     },
     buttonContainer: {
         flexDirection: 'row',
@@ -139,19 +142,19 @@ const styles = StyleSheet.create({
         marginHorizontal: theme.spacing.xs,
     },
     cancelButton: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderWidth: 1,
-        borderColor: theme.colors.border,
+        borderColor: colors.border,
     },
     confirmButton: {
-        backgroundColor: theme.colors.primary,
+        backgroundColor: colors.primary,
     },
     cancelButtonText: {
-        color: theme.colors.text,
+        color: colors.text,
         fontWeight: 'bold',
     },
     confirmButtonText: {
-        color: theme.colors.white,
+        color: colors.onPrimary,
         fontWeight: 'bold',
     },
-});
+}));

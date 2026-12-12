@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React from 'react';
 import { Alert, StyleSheet, Text } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -5,7 +6,6 @@ import { SettingsGroup, SettingsRow } from '../settings';
 import type { GoogleConnectorView } from '../../hooks/useGoogleConnector';
 import { GOOGLE_WORKSPACE_PRODUCTS, type GoogleWorkspaceProduct } from '../../services/GoogleConnectorService';
 import { auxFontSizes } from '../../utils/fontSize';
-import { theme } from '../../utils/theme';
 
 const productIcons = {
     gmail: 'email-outline',
@@ -19,6 +19,8 @@ interface Props {
 }
 
 export function GoogleWorkspaceConnectorSection({ view }: Props) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const { snapshot, busy, busyProduct, failure, connect, disconnect } = view;
     const isChanging = busy === 'connect' || busy === 'disconnect';
@@ -85,6 +87,6 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
     );
 }
 
-const styles = StyleSheet.create({
-    note: { color: theme.colors.textSecondary, fontSize: auxFontSizes.secondary, marginHorizontal: 4 },
-});
+const getStyles = themedStyles(colors => StyleSheet.create({
+    note: { color: colors.textSecondary, fontSize: auxFontSizes.secondary, marginHorizontal: 4 },
+}));

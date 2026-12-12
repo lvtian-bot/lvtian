@@ -1,10 +1,10 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React, { useState } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
 import { useTranslation } from 'react-i18next';
 import type { useModelCredentials } from '../../hooks/useModelCredentials';
-import { theme } from '../../utils/theme';
 import { auxFontSizes } from '../../utils/fontSize';
 import { SettingsFieldInput } from './SettingsFieldInput';
 import { SettingsPrimaryButton } from './SettingsPrimaryButton';
@@ -17,6 +17,8 @@ interface CredentialDialogsProps {
 }
 
 export function ModelCredentialDialogs({ controls, chatGptConfigured, deepSeekConfigured }: CredentialDialogsProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const [key, setKey] = useState('');
     const [actionHint, setActionHint] = useState<'copied' | 'browserFailed' | 'copyFailed'>();
@@ -110,21 +112,21 @@ export function ModelCredentialDialogs({ controls, chatGptConfigured, deepSeekCo
     );
 }
 
-const styles = StyleSheet.create({
-    note: { color: theme.colors.textSecondary, fontSize: auxFontSizes.secondary, marginTop: 6 },
-    error: { color: theme.colors.error, fontSize: auxFontSizes.secondary, marginTop: 8 },
+const getStyles = themedStyles(colors => StyleSheet.create({
+    note: { color: colors.textSecondary, fontSize: auxFontSizes.secondary, marginTop: 6 },
+    error: { color: colors.error, fontSize: auxFontSizes.secondary, marginTop: 8 },
     codeRow: {
         marginTop: 10,
         paddingHorizontal: 12,
         paddingVertical: 7,
         borderRadius: 9,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'space-between',
         flexWrap: 'wrap',
     },
-    code: { color: theme.colors.text, fontWeight: '600', paddingBottom: 6 },
+    code: { color: colors.text, fontWeight: '600', paddingBottom: 6 },
     action: { paddingHorizontal: 10, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
-    actionText: { color: theme.colors.black, fontWeight: '500' },
-});
+    actionText: { color: colors.text, fontWeight: '500' },
+}));

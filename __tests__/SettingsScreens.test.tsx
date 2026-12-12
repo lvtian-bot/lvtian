@@ -70,7 +70,7 @@ describe('设置页面', () => {
                 fontSize: 'standard',
                 chatAvatarSize: 60,
                 assistantDisplayName: undefined,
-                markdownTheme: 'default',
+                themeMode: 'system',
                 cloudProvider: 'none',
                 webDavConfig: { server: '', username: '' },
             });
@@ -411,6 +411,23 @@ describe('设置页面', () => {
         expect(titles).toContain('AI 智能体');
     });
 
+    it('外观默认跟随系统，手动选择深色后可以恢复跟随系统', async () => {
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(<AppSettingsScreen />);
+        });
+        const root = currentRenderer!.root;
+        const row = () => root.findAllByType(SettingsRow).find(node => node.props.title === '外观')!;
+        expect(row().props.value).toBe('跟随系统');
+        await ReactTestRenderer.act(async () => { row().props.onPress(); });
+        const choices = () => root.findAllByType(SettingsChoice);
+        expect(choices().map(item => item.props.title)).toEqual(['跟随系统', '浅色', '深色']);
+        await ReactTestRenderer.act(async () => { choices()[2].props.onPress(); });
+        expect(useSettingsStore.getState().themeMode).toBe('dark');
+        expect(row().props.value).toBe('深色');
+        await ReactTestRenderer.act(async () => { choices()[0].props.onPress(); });
+        expect(useSettingsStore.getState().themeMode).toBe('system');
+    });
+
     it('AppSettingsScreen 提供小/默认/大三档调节并联动 store', async () => {
         await ReactTestRenderer.act(async () => {
             currentRenderer = ReactTestRenderer.create(<AppSettingsScreen />);
@@ -421,7 +438,8 @@ describe('设置页面', () => {
 
         expect(allTexts).toContain('阅读与显示');
         expect(allTexts).toContain('字体大小');
-        expect(allTexts).toContain('Markdown样式');
+        expect(allTexts).toContain('外观');
+        expect(allTexts).not.toContain('Markdown样式');
 
         // 点击「字体大小」行打开底部选择弹层
         const fontRow = root

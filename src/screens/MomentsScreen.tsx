@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useMemo, useRef, useState, type ComponentProps } from 'react';
 import { useFocusEffect, useNavigation, useScrollToTop } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -18,11 +19,13 @@ import { momentsService, type Moment, type MomentsConnection, type MomentsPage, 
 import { useAssistantStore } from '../store/useAssistantStore';
 import type { RootStackParamList } from '../types/navigation';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
-import { colors, spacing } from '../utils/theme';
+import { spacing } from '../utils/theme';
 
 function Action({ label, onPress, metrics, disabled }: {
     label: string; onPress: () => void; metrics: FontSizeMetrics; disabled?: boolean;
 }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     return (
         <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress} style={styles.action}>
             <Text style={[
@@ -37,6 +40,8 @@ function Action({ label, onPress, metrics, disabled }: {
 function CardAction({ icon, label, onPress, disabled }: {
     icon: ComponentProps<typeof Icon>['name']; label: string; onPress: () => void; disabled?: boolean;
 }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     return (
         <Pressable accessibilityRole="button" accessibilityLabel={label} disabled={disabled} onPress={onPress} style={styles.cardAction}>
             <Icon name={icon} size={20} color={disabled ? colors.textTertiary : colors.textSecondary} />
@@ -60,6 +65,8 @@ type ReadRequest = { cursor: string | null; controller: AbortController };
 type EditAction = 'rewrite' | 'delete' | RatingDirection;
 
 function Feed({ connection, identity }: { connection: MomentsConnection; identity: string }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
     const listStyle = useTabFeedListStyle();
@@ -271,7 +278,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             { text: t('common.delete'), style: 'destructive', onPress: () => { edit(item, 'delete'); } },
         ]);
         return (
-            <View style={[feedCardStyles.card, styles.cardContent]} testID="moments-card">
+            <View style={[feedCardStyles(colors).card, styles.cardContent]} testID="moments-card">
                 <View style={styles.cardHeading}>
                     <Text accessibilityRole={filePath ? 'button' : 'header'}
                         onPress={filePath ? () => navigation.navigate('Preview', {
@@ -317,7 +324,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
 
     const loadMore = () => { if (page?.nextCursor) load(page.nextCursor); };
     return (
-        <View style={feedCardStyles.page}>
+        <View style={feedCardStyles(colors).page}>
             <FlatList
                 ref={listRef}
                 testID="moments-feed"
@@ -351,6 +358,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
 }
 
 export function MomentsScreen() {
+    const colors = useAppColors();
     const { t } = useTranslation();
     const listStyle = useTabFeedListStyle();
     const serverUrl = useAssistantStore(state => state.serverUrl);
@@ -359,7 +367,7 @@ export function MomentsScreen() {
     const connection = useMemo(() => ({ serverUrl, serverToken }), [serverUrl, serverToken]);
     const identity = useMemo(() => momentsIdentity(connection), [connection]);
     if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) {
-        return <View style={feedCardStyles.page}>
+        return <View style={feedCardStyles(colors).page}>
             <ScrollView contentContainerStyle={listStyle} automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never">
                 <TabHomeTitle label={t('tabs.moments')} />
@@ -371,7 +379,7 @@ export function MomentsScreen() {
     return <Feed key={identity} connection={connection} identity={identity} />;
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     cardContent: { gap: spacing.sm },
     notice: { marginBottom: spacing.sm },
     title: { color: colors.text, fontWeight: '700' },
@@ -392,4 +400,4 @@ const styles = StyleSheet.create({
     muted: { color: colors.textTertiary },
     listStatus: { alignItems: 'center' },
     status: { color: colors.textSecondary, fontSize: auxFontSizes.caption, textAlign: 'center' },
-});
+}));

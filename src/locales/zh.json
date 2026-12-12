@@ -433,7 +433,7 @@
     "suffixPresets": {
       "none": "无"
     },
-    "markdownStyle": "Markdown样式",
+    "appearance": "外观",
     "serverTitle": "绿天服务端",
     "serverConfig": "服务端连接",
     "serverSubtitle": "配置服务地址与访问令牌以连接服务端",
@@ -460,10 +460,9 @@
     "historyFolderPath": "归档目录",
     "historyFolderPathDesc": "可选。用于存放历史闪念笔记的文件夹路径。留空则表示与主文件路径相同。例如: archive/flash_notes",
     "themes": {
-      "default": "默认",
-      "github": "GitHub",
-      "solarized": "Solarized",
-      "night": "夜间模式"
+      "system": "跟随系统",
+      "light": "浅色",
+      "dark": "深色"
     },
     "warning": "警告",
     "switchFailed": "切换云服务失败",

@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import React from 'react';
 import { View, Text, StyleSheet, Platform, Pressable, ScrollView, Alert } from 'react-native';
@@ -21,6 +22,8 @@ import { SettingsGroup, SettingsRow, useSettingsFont } from '../components/setti
 type SettingsScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
 export const MeScreen = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     const { t } = useTranslation();
     const navigation = useNavigation<SettingsScreenNavigationProp>();
@@ -118,7 +121,7 @@ export const MeScreen = () => {
                                 styles.userInfoPressable,
                                 pressed && styles.userInfoPressed,
                             ]}
-                            android_ripple={{ color: theme.colors.border }}
+                            android_ripple={{ color: colors.border }}
                             onPress={() => navigation.navigate('ConnectionSettings')}
                         >
                             <View style={styles.userInfo}>
@@ -133,7 +136,7 @@ export const MeScreen = () => {
                             <MaterialCommunityIcons
                                 name="chevron-right"
                                 size={20}
-                                color={theme.colors.chevron}
+                                color={colors.chevron}
                             />
                         </Pressable>
                     </View>
@@ -208,10 +211,10 @@ export const MeScreen = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
     scroll: {
         flex: 1,
@@ -221,10 +224,10 @@ const styles = StyleSheet.create({
         paddingBottom: theme.spacing.xl,
     },
     safeArea: {
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
     userProfileCard: {
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
         paddingHorizontal: theme.spacing.m,
         paddingTop: theme.spacing.l,
         paddingBottom: theme.spacing.m,
@@ -241,7 +244,7 @@ const styles = StyleSheet.create({
         width: 64,
         height: 64,
         borderRadius: 12,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         justifyContent: 'center',
         alignItems: 'center',
         shadowColor: '#000',
@@ -266,7 +269,7 @@ const styles = StyleSheet.create({
         borderRadius: 8,
     },
     userInfoPressed: {
-        backgroundColor: theme.colors.inputBg,
+        backgroundColor: colors.inputBg,
     },
     userInfo: {
         flex: 1,
@@ -274,7 +277,7 @@ const styles = StyleSheet.create({
     },
     userName: {
         fontWeight: '700',
-        color: theme.colors.text,
+        color: colors.text,
         marginBottom: 6,
     },
     statusRow: {
@@ -285,19 +288,19 @@ const styles = StyleSheet.create({
         width: 6,
         height: 6,
         borderRadius: 3,
-        backgroundColor: theme.colors.textTertiary,
+        backgroundColor: colors.textTertiary,
         marginRight: 6,
     },
     connectedDot: {
-        backgroundColor: theme.colors.success,
+        backgroundColor: colors.success,
     },
     userSyncStatus: {
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         flexShrink: 1,
     },
     cardWrapper: {
-        ...pageCardStyles.pageInset,
+        ...pageCardStyles(colors).pageInset,
         marginBottom: theme.spacing.s,
     },
-});
+}));

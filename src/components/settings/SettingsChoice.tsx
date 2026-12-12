@@ -1,7 +1,7 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { theme } from '../../utils/theme';
 import { useSettingsFont } from './useSettingsFont';
 import { auxFontSizes } from '../../utils/fontSize';
 
@@ -26,6 +26,8 @@ export const SettingsChoice: React.FC<SettingsChoiceProps> = ({
     disabled,
     onPress,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     const checkmark = indicator === 'check';
     const activeTone = danger ? 'danger' : 'primary';
@@ -67,7 +69,7 @@ export const SettingsChoice: React.FC<SettingsChoiceProps> = ({
                 {desc ? <Text style={styles.desc}>{desc}</Text> : null}
             </View>
             {checkmark ? (
-                selected && <MaterialCommunityIcons name="check" size={21} color={theme.colors.text} />
+                selected && <MaterialCommunityIcons name="check" size={21} color={colors.text} />
             ) : (
                 <View
                     style={[
@@ -93,7 +95,7 @@ export const SettingsChoice: React.FC<SettingsChoiceProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     choice: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -103,13 +105,13 @@ const styles = StyleSheet.create({
         paddingHorizontal: 10,
     },
     checkRow: { minHeight: 46, paddingHorizontal: 12 },
-    checkActive: { backgroundColor: theme.colors.background },
+    checkActive: { backgroundColor: colors.background },
     checkTitle: { fontWeight: '500', flexShrink: 1 },
     choiceActive: {
-        backgroundColor: theme.colors.primaryLight,
+        backgroundColor: colors.primaryLight,
     },
     choiceDangerActive: {
-        backgroundColor: theme.colors.warnBg,
+        backgroundColor: colors.warnBg,
     },
     choiceDisabled: {
         opacity: 0.45,
@@ -125,24 +127,24 @@ const styles = StyleSheet.create({
     },
     title: {
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
     },
     titleActive: {
-        color: theme.colors.primaryDark,
+        color: colors.primaryDark,
     },
     titleDangerActive: {
-        color: theme.colors.warnText,
+        color: colors.warnText,
     },
     desc: {
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.textTertiary,
+        color: colors.textTertiary,
         lineHeight: 18,
     },
     badgeWrap: {
         flexShrink: 0,
     },
     badge: {
-        backgroundColor: theme.colors.primaryLight,
+        backgroundColor: colors.primaryLight,
         paddingHorizontal: 6,
         paddingVertical: 2,
         borderRadius: 5,
@@ -150,30 +152,30 @@ const styles = StyleSheet.create({
     badgeText: {
         fontSize: auxFontSizes.badge,
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
     },
     radio: {
         width: 18,
         height: 18,
         borderRadius: 9,
         borderWidth: 2,
-        borderColor: theme.colors.border,
+        borderColor: colors.border,
         alignItems: 'center',
         justifyContent: 'center',
     },
     radioActive: {
-        borderColor: theme.colors.primary,
+        borderColor: colors.primary,
     },
     radioDangerActive: {
-        borderColor: theme.colors.warning,
+        borderColor: colors.warning,
     },
     radioInner: {
         width: 8,
         height: 8,
         borderRadius: 4,
-        backgroundColor: theme.colors.primary,
+        backgroundColor: colors.primary,
     },
     radioInnerDanger: {
-        backgroundColor: theme.colors.warning,
+        backgroundColor: colors.warning,
     },
-});
+}));

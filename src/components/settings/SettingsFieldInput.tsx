@@ -1,7 +1,8 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, TextInput, TouchableOpacity } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { textInputColors, theme } from '../../utils/theme';
+import { textInputColors } from '../../utils/theme';
 import { useSettingsFont } from './useSettingsFont';
 import { auxFontSizes } from '../../utils/fontSize';
 
@@ -30,6 +31,8 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
     maxLength,
     hint,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const [focused, setFocused] = useState(false);
     const [revealed, setRevealed] = useState(false);
     const font = useSettingsFont();
@@ -49,7 +52,7 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
                     value={value}
                     onChangeText={onChangeText}
                     placeholder={placeholder}
-                    placeholderTextColor={theme.colors.textSecondary}
+                    placeholderTextColor={colors.textSecondary}
                     secureTextEntry={secure && (!allowReveal || !revealed)}
                     accessibilityLabel={label}
                     editable={editable}
@@ -71,7 +74,7 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
                         <MaterialCommunityIcons
                             name={revealed ? 'eye-off' : 'eye'}
                             size={17}
-                            color={theme.colors.textTertiary}
+                            color={colors.textTertiary}
                         />
                     </TouchableOpacity>
                 ) : null}
@@ -81,40 +84,40 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     wrap: {
         marginTop: 6,
     },
     label: {
         fontSize: auxFontSizes.secondary,
         fontWeight: '500',
-        color: theme.colors.text,
+        color: colors.text,
         marginBottom: 6,
     },
     inputWrap: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: theme.colors.inputBg,
+        backgroundColor: colors.inputBg,
         borderWidth: 1,
-        borderColor: theme.colors.border,
+        borderColor: colors.border,
         borderRadius: 10,
     },
     inputWrapFocused: {
-        borderColor: theme.colors.primary,
-        backgroundColor: theme.colors.surface,
+        borderColor: colors.primary,
+        backgroundColor: colors.surface,
     },
     input: {
         flex: 1,
         paddingHorizontal: 12,
         paddingVertical: 10,
-        color: theme.colors.text,
+        color: colors.text,
     },
     eye: {
         padding: 8,
     },
     hint: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.textTertiary,
+        color: colors.textTertiary,
         marginTop: 5,
     },
-});
+}));

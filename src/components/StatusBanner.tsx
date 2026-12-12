@@ -1,3 +1,4 @@
+import { useAppColors } from '../utils/appearance';
 import React from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ViewStyle } from 'react-native';
 import { auxFontSizes } from '../utils/fontSize';
@@ -22,17 +23,18 @@ export const StatusBanner: React.FC<StatusBannerProps> = ({
     style,
     actions
 }) => {
+    const palette = useAppColors();
     if (!visible) return null;
 
     const getColors = () => {
         switch (type) {
             case 'info':
-                return { bg: '#D1ECF1', text: '#0C5460', border: '#BEE5EB' };
+                return { bg: palette.primaryLight, text: palette.text, border: palette.userBubble };
             case 'error':
-                return { bg: '#F8D7DA', text: '#721C24', border: '#F5C6CB' };
+                return { bg: palette.dangerBg, text: palette.dangerText, border: palette.border };
             case 'warning':
             default:
-                return { bg: '#FFF3CD', text: '#856404', border: '#FFEEBA' };
+                return { bg: palette.warnBg, text: palette.warnText, border: palette.warnBorder };
         }
     };
 

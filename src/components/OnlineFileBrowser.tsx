@@ -1,10 +1,10 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState, useRef, useCallback } from 'react';
 import { View, Text, StyleSheet, FlatList, RefreshControl, ActivityIndicator, TouchableOpacity, Alert, BackHandler } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { theme } from '../utils/theme';
 import { auxFontSizes } from '../utils/fontSize';
 import { RootStackParamList } from '../types/navigation';
 import { useSettingsFont } from './settings';
@@ -19,6 +19,8 @@ interface Props {
 }
 
 export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
     const font = useSettingsFont();
@@ -209,7 +211,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     const renderItem = ({ item }: { item: OnlineFileItem }) => {
         const isDir = item.isDirectory;
         const iconName = isDir ? 'folder' : 'description';
-        const iconColor = isDir ? theme.colors.primary : theme.colors.textSecondary;
+        const iconColor = isDir ? colors.primary : colors.textSecondary;
         const isBusy = busyItem === item.path;
 
         return (
@@ -223,7 +225,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
             >
                 <View style={styles.iconContainer}>
                     {isBusy ? (
-                        <ActivityIndicator size="small" color={theme.colors.primary} />
+                        <ActivityIndicator size="small" color={colors.primary} />
                     ) : (
                         <Icon name={iconName} size={28} color={iconColor} />
                     )}
@@ -237,7 +239,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                         • {formatTime(item.mtime)}
                     </Text>
                 </View>
-                <Icon name="chevron-right" size={20} color={theme.colors.border} />
+                <Icon name="chevron-right" size={20} color={colors.border} />
             </TouchableOpacity>
         );
     };
@@ -246,7 +248,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     if (!isConfigured) {
         return (
             <View style={styles.centerContainer}>
-                <Icon name={source === 'server' ? 'dns' : 'cloud-off'} size={48} color={theme.colors.textSecondary} />
+                <Icon name={source === 'server' ? 'dns' : 'cloud-off'} size={48} color={colors.textSecondary} />
                 <Text style={[styles.messageTitle, { fontSize: font.chatHeading2 }]}>{t(source === 'server' ? 'assistant.unconfiguredTitle' : 'browser.unconfiguredTitle')}</Text>
                 <Text style={[styles.messageText, { fontSize: font.chatBody }]}>
                     {t(source === 'server' ? 'assistant.unconfiguredDesc' : 'browser.unconfiguredDesc')}
@@ -271,7 +273,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                     onPress={goToParent}
                     disabled={!canGoUp}
                 >
-                    <Icon name="arrow-upward" size={20} color={canGoUp ? theme.colors.primary : theme.colors.border} />
+                    <Icon name="arrow-upward" size={20} color={canGoUp ? colors.primary : colors.border} />
                     <Text style={[styles.backParentText, !canGoUp && styles.disabledText]}>
                         {t('browser.parentDir', { defaultValue: '上一级' })}
                     </Text>
@@ -286,7 +288,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
             {/* 错误提示条 */}
             {errorMessage && (
                 <View style={styles.errorBanner}>
-                    <Icon name="error-outline" size={18} color={theme.colors.dangerStrong} />
+                    <Icon name="error-outline" size={18} color={colors.dangerStrong} />
                     <Text style={styles.errorBannerText} numberOfLines={2}>
                         {errorMessage}
                     </Text>
@@ -299,7 +301,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
             {/* 内容列表 */}
             {loading && !refreshing ? (
                 <View style={styles.centerContainer}>
-                    <ActivityIndicator size="large" color={theme.colors.primary} />
+                    <ActivityIndicator size="large" color={colors.primary} />
                     <Text style={[styles.loadingText, { fontSize: font.chatBody }]}>{t('common.loading')}</Text>
                 </View>
             ) : (
@@ -312,13 +314,13 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                         <RefreshControl
                             refreshing={refreshing}
                             onRefresh={() => loadDirectory(currentPath, true)}
-                            colors={[theme.colors.primary]}
+                            colors={[colors.primary]}
                         />
                     }
                     ListEmptyComponent={
                         !errorMessage ? (
                             <View style={styles.emptyContainer}>
-                                <Icon name="folder-open" size={48} color={theme.colors.border} />
+                                <Icon name="folder-open" size={48} color={colors.border} />
                                 <Text style={[styles.emptyText, { fontSize: font.chatBody }]}>{t('browser.emptyDirectory', { defaultValue: '此目录下暂无文件' })}</Text>
                             </View>
                         ) : undefined
@@ -340,19 +342,19 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
     pathBar: {
         flexDirection: 'row',
         alignItems: 'center',
         paddingHorizontal: 12,
         paddingVertical: 10,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderBottomWidth: 1,
-        borderBottomColor: theme.colors.skeleton,
+        borderBottomColor: colors.skeleton,
         gap: 8,
     },
     backParentButton: {
@@ -361,32 +363,32 @@ const styles = StyleSheet.create({
         paddingHorizontal: 8,
         paddingVertical: 4,
         borderRadius: 6,
-        backgroundColor: theme.colors.skeleton,
+        backgroundColor: colors.skeleton,
         gap: 2,
     },
     disabledButton: {
-        backgroundColor: theme.colors.skeleton,
+        backgroundColor: colors.skeleton,
     },
     backParentText: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.primary,
+        color: colors.primary,
         fontWeight: '500',
     },
     disabledText: {
-        color: theme.colors.border,
+        color: colors.border,
     },
     pathTextWrapper: {
         flex: 1,
     },
     pathText: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         fontFamily: 'monospace',
     },
     errorBanner: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: theme.colors.dangerBg,
+        backgroundColor: colors.dangerBg,
         paddingHorizontal: 16,
         paddingVertical: 8,
         gap: 8,
@@ -394,12 +396,12 @@ const styles = StyleSheet.create({
     errorBannerText: {
         flex: 1,
         fontSize: auxFontSizes.caption,
-        color: theme.colors.dangerStrong,
+        color: colors.dangerStrong,
     },
     retryText: {
         fontSize: auxFontSizes.caption,
         fontWeight: 'bold',
-        color: theme.colors.dangerStrong,
+        color: colors.dangerStrong,
         paddingHorizontal: 8,
         paddingVertical: 4,
     },
@@ -414,9 +416,9 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         paddingHorizontal: 16,
         paddingVertical: 12,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderBottomWidth: 1,
-        borderBottomColor: theme.colors.skeleton,
+        borderBottomColor: colors.skeleton,
     },
     iconContainer: {
         marginRight: 12,
@@ -428,12 +430,12 @@ const styles = StyleSheet.create({
     },
     itemName: {
         fontWeight: '500',
-        color: theme.colors.text,
+        color: colors.text,
         marginBottom: 2,
     },
     itemDetails: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
     centerContainer: {
         flex: 1,
@@ -449,7 +451,7 @@ const styles = StyleSheet.create({
     },
     emptyText: {
         marginTop: 12,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
     truncatedFooter: {
         paddingVertical: 16,
@@ -457,32 +459,32 @@ const styles = StyleSheet.create({
     },
     truncatedText: {
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
     loadingText: {
         marginTop: 12,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
     messageTitle: {
         fontWeight: 'bold',
-        color: theme.colors.text,
+        color: colors.text,
         marginTop: 16,
         marginBottom: 8,
     },
     messageText: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         textAlign: 'center',
         lineHeight: 20,
         marginBottom: 24,
     },
     primaryButton: {
-        backgroundColor: theme.colors.primary,
+        backgroundColor: colors.primary,
         paddingHorizontal: 20,
         paddingVertical: 10,
         borderRadius: 8,
     },
     primaryButtonText: {
-        color: theme.colors.white,
+        color: colors.onPrimary,
         fontWeight: '600',
     },
-});
+}));

@@ -1,3 +1,4 @@
+import { useAppColors } from '../utils/appearance';
 import React, { useState, useRef, useEffect } from 'react';
 import {
     Modal,
@@ -16,7 +17,6 @@ import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { Image, type ImageSource } from 'expo-image';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { theme } from '../utils/theme';
 
 interface ImageViewerModalProps {
     visible: boolean;
@@ -33,6 +33,7 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
     onClose,
     onLoadError,
 }) => {
+    const colors = useAppColors();
     const { t } = useTranslation();
     const insets = React.useContext(SafeAreaInsetsContext);
     const [loading, setLoading] = useState(true);
@@ -263,7 +264,7 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
 
                 {(!imageUri || loading) && (
                     <View style={styles.loadingContainer} pointerEvents="none">
-                        <ActivityIndicator size="large" color={theme.colors.white} />
+                        <ActivityIndicator size="large" color={colors.white} />
                     </View>
                 )}
 
@@ -277,7 +278,7 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
                     accessibilityLabel={t('common.close', '关闭')}
                     activeOpacity={0.7}
                 >
-                    <Icon name="close" size={22} color={theme.colors.white} />
+                    <Icon name="close" size={22} color={colors.white} />
                 </TouchableOpacity>
             </View>
         </Modal>

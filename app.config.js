@@ -133,7 +133,7 @@ module.exports = {
         },
         orientation: "portrait",
         icon: "./assets/icon.png",
-        userInterfaceStyle: "light",
+        userInterfaceStyle: "automatic",
         ios: {
             supportsTablet: true,
             bundleIdentifier: "com.lvtian",

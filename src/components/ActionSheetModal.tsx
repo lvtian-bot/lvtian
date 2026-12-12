@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import { type ComponentProps } from 'react';
 import {
     Modal,
@@ -8,7 +9,6 @@ import {
     TouchableWithoutFeedback,
 } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { theme } from '../utils/theme';
 import { useSettingsFont } from './settings';
 
 export interface ActionItem {
@@ -33,6 +33,8 @@ export const ActionSheetModal: React.FC<ActionSheetModalProps> = ({
     actions,
     onCancel,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
 
     if (!visible) return null;
@@ -77,8 +79,8 @@ export const ActionSheetModal: React.FC<ActionSheetModalProps> = ({
                                             color={
                                                 action.color ||
                                                 (action.destructive
-                                                    ? theme.colors.error
-                                                    : theme.colors.text)
+                                                    ? colors.error
+                                                    : colors.text)
                                             }
                                             style={styles.icon}
                                         />
@@ -91,8 +93,8 @@ export const ActionSheetModal: React.FC<ActionSheetModalProps> = ({
                                                 color:
                                                     action.color ||
                                                     (action.destructive
-                                                        ? theme.colors.error
-                                                        : theme.colors.text),
+                                                        ? colors.error
+                                                        : colors.text),
                                             },
                                         ]}
                                     >
@@ -108,7 +110,7 @@ export const ActionSheetModal: React.FC<ActionSheetModalProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     overlay: {
         flex: 1,
         backgroundColor: 'rgba(15, 23, 42, 0.42)',
@@ -118,7 +120,7 @@ const styles = StyleSheet.create({
     card: {
         width: '78%',
         maxWidth: 360,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderRadius: 16,
         paddingTop: 8,
         paddingBottom: 4,
@@ -130,7 +132,7 @@ const styles = StyleSheet.create({
     },
     title: {
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
         textAlign: 'center',
         paddingHorizontal: 16,
         paddingVertical: 10,
@@ -145,13 +147,13 @@ const styles = StyleSheet.create({
     },
     divider: {
         borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: theme.colors.hairline,
+        borderBottomColor: colors.hairline,
     },
     icon: {
         marginRight: 16,
     },
     actionText: {
         fontWeight: '400',
-        color: theme.colors.text,
+        color: colors.text,
     },
-});
+}));

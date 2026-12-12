@@ -1,8 +1,8 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import type { BubbleBody, BubbleRect } from './ChatBubbleSurface';
-import { theme } from '../utils/theme';
 import { chatMenuPosition } from '../utils/chatSelection';
 
 export type MessageAction = 'copy' | 'quote' | 'select' | 'cancel' | 'edit';
@@ -16,6 +16,8 @@ export function ChatMessageMenu({ anchor, pending, canQuote, headerOverlap, clos
     close: () => void;
     choose: (action: MessageAction) => void;
 }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const [bounds, setBounds] = useState({ width: 0, height: 0 });
     const [size, setSize] = useState({ width: 0, height: 0 });
@@ -42,9 +44,9 @@ export function ChatMessageMenu({ anchor, pending, canQuote, headerOverlap, clos
     </View>;
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     menu: { position: 'absolute', width: 148, maxWidth: '100%', paddingVertical: 4, borderRadius: 12, elevation: 6,
-        backgroundColor: theme.colors.surface, borderColor: theme.colors.border, borderWidth: StyleSheet.hairlineWidth },
+        backgroundColor: colors.surface, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth },
     item: { minHeight: 48, paddingHorizontal: 18, justifyContent: 'center' },
-    label: { fontSize: 16, color: theme.colors.text },
-});
+    label: { fontSize: 16, color: colors.text },
+}));

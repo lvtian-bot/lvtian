@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useLayoutEffect, useRef } from 'react';
 import { FlatList, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View } from 'react-native';
 import Animated, {
@@ -31,6 +32,8 @@ const INITIAL_ROWS = 4;
 export function ChatSlashMenu({
     items, query, bodySize, inset, top, viewportHeight, bottom, onSend, onComplete,
 }: ChatSlashMenuProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const { fontScale } = useWindowDimensions();
     const rowHeight = Math.max(44, Math.ceil((bodySize + 4) * fontScale + 12));
@@ -124,11 +127,11 @@ export function ChatSlashMenu({
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     panel: {
         position: 'absolute',
         zIndex: 25,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderRadius: theme.radius.md,
         ...chatComposerShadow,
     },
@@ -137,16 +140,16 @@ const styles = StyleSheet.create({
     content: { paddingVertical: VERTICAL_PADDING },
     row: { flexDirection: 'row', alignItems: 'center', paddingHorizontal: 12, gap: 8 },
     details: { flex: 1, flexDirection: 'row', alignItems: 'center', gap: 8 },
-    label: { flexShrink: 1, fontWeight: '500', color: theme.colors.text },
+    label: { flexShrink: 1, fontWeight: '500', color: colors.text },
     withDescription: { maxWidth: '65%' },
-    description: { flex: 1, color: theme.colors.textSecondary },
+    description: { flex: 1, color: colors.textSecondary },
     kind: {
         maxWidth: '30%',
         fontSize: 11,
-        color: theme.colors.textSecondary,
-        backgroundColor: theme.colors.inputBg,
+        color: colors.textSecondary,
+        backgroundColor: colors.inputBg,
         paddingHorizontal: 6,
         paddingVertical: 2,
         borderRadius: 4,
     },
-});
+}));

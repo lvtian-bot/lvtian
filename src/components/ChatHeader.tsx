@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -92,6 +93,8 @@ interface ChatHeaderProps {
 }
 
 export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBottomChange }: ChatHeaderProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const size = useSettingsStore(state => state.chatAvatarSize);
     const avatarFilename = useSettingsStore(state => state.userAvatar);
@@ -165,12 +168,12 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
                             <View style={styles.spinnerSlot}>
                                 {status.indicator === 'spinner' ? (
                                     <ActivityIndicator size={Platform.OS === 'android' ? 12 : 'small'}
-                                        color={theme.colors.textSecondary} style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined} />
+                                        color={colors.textSecondary} style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined} />
                                 ) : (
                                     <Icon
                                         name={status.indicator}
                                         size={13}
-                                        color={status.tone === 'danger' ? theme.colors.dangerText : theme.colors.warnText}
+                                        color={status.tone === 'danger' ? colors.dangerText : colors.warnText}
                                     />
                                 )}
                             </View>
@@ -193,7 +196,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         alignItems: 'center',
         position: 'absolute', left: 0, right: 0, top: 0, zIndex: 2,
@@ -212,7 +215,7 @@ const styles = StyleSheet.create({
     },
     avatarSurface: {
         ...floatingAvatarShadow,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
     },
     capsule: {
         ...floatingSurfaceShadow,
@@ -221,11 +224,11 @@ const styles = StyleSheet.create({
         paddingHorizontal: 12,
         paddingVertical: identityLayout.capsulePadding,
         borderRadius: 24,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
     },
     name: {
         textAlign: 'center',
-        color: theme.colors.text,
+        color: colors.text,
         fontSize: 16,
         lineHeight: identityLayout.nameLineHeight,
         fontWeight: '600',
@@ -238,17 +241,17 @@ const styles = StyleSheet.create({
         maxWidth: '100%',
     },
     statusText: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         fontSize: 12,
         lineHeight: 16,
         includeFontPadding: false,
         flexShrink: 1,
     },
     statusTextWarn: {
-        color: theme.colors.warnText,
+        color: colors.warnText,
     },
     statusTextDanger: {
-        color: theme.colors.dangerText,
+        color: colors.dangerText,
     },
     spinnerSlot: {
         width: 14,
@@ -260,4 +263,4 @@ const styles = StyleSheet.create({
     iosSpinnerScale: {
         transform: [{ scale: 0.65 }],
     },
-});
+}));

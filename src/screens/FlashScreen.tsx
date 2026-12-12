@@ -1,3 +1,4 @@
+import { useAppColors } from '../utils/appearance';
 import React, { useState, useCallback } from 'react';
 import { View, StyleSheet, FlatList, Pressable, Platform, Text, Alert, BackHandler, Share } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
@@ -29,6 +30,7 @@ import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
 export const FlashScreen = () => {
+    const colors = useAppColors();
     const { top } = useSafeAreaInsets();
     const [toolsHeight, setToolsHeight] = useState(56);
     const listTopSpacing = toolsHeight + theme.spacing.sm;
@@ -172,11 +174,11 @@ export const FlashScreen = () => {
     return (
         <NoteListContainer>
             <FlatList
-                style={feedCardStyles.page}
+                style={feedCardStyles(colors).page}
                 data={notes}
                 renderItem={renderItem}
                 keyExtractor={(item, index) => `${item.id}-${index}`}
-                contentContainerStyle={[feedCardStyles.list, styles.list, { paddingTop: top + listTopSpacing }]}
+                contentContainerStyle={[feedCardStyles(colors).list, styles.list, { paddingTop: top + listTopSpacing }]}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
                 onEndReached={handleLoadMore}
@@ -187,11 +189,11 @@ export const FlashScreen = () => {
             <HomeStatusBarShade fadeHeight={listTopSpacing} />
             <View pointerEvents="box-none" style={[styles.tools, { top }]}
                 onLayout={event => setToolsHeight(event.nativeEvent.layout.height)}>
-                <View style={flashSearchStyles.row} pointerEvents="box-none">
+                <View style={flashSearchStyles(colors).row} pointerEvents="box-none">
                     <Pressable accessibilityRole="button" accessibilityLabel={t('timeline.search')}
-                        onPress={() => navigation.navigate('FlashSearch')} style={flashSearchStyles.pill}>
-                        <Icon name="search" size={20} color={theme.colors.mutedText} />
-                        <Text style={flashSearchStyles.placeholder}>{t('timeline.search')}</Text>
+                        onPress={() => navigation.navigate('FlashSearch')} style={flashSearchStyles(colors).pill}>
+                        <Icon name="search" size={20} color={colors.mutedText} />
+                        <Text style={flashSearchStyles(colors).placeholder}>{t('timeline.search')}</Text>
                     </Pressable>
                     <HeaderSyncStatus syncStatus={syncStatus} />
                 </View>
@@ -212,7 +214,7 @@ export const FlashScreen = () => {
                 <FabButton
                     icon="mic"
                     iconSize={30}
-                    color={theme.colors.white}
+                    color={colors.white}
                     backgroundColor={recordingAccent}
                     bottomOffset={68}
                     accessibilityLabel={t('recordings.start')}

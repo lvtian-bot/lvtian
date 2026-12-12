@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React, { useContext } from 'react';
 import {
     Modal,
@@ -11,7 +12,6 @@ import {
 } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
-import { theme } from '../../utils/theme';
 import { useSettingsFont } from './useSettingsFont';
 
 interface SettingsSheetProps {
@@ -38,6 +38,8 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     footer,
     children,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     const bottom = useContext(SafeAreaInsetsContext)?.bottom ?? 0;
 
@@ -75,7 +77,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
                                     hitSlop={8}
                                     style={styles.close}
                                 >
-                                    <MaterialCommunityIcons name="close" size={18} color={theme.colors.text} />
+                                    <MaterialCommunityIcons name="close" size={18} color={colors.text} />
                                 </Pressable>
                             )}
                         </View>
@@ -94,7 +96,7 @@ export const SettingsSheet: React.FC<SettingsSheetProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     overlay: {
         flex: 1,
         backgroundColor: 'rgba(15, 23, 42, 0.42)',
@@ -113,7 +115,7 @@ const styles = StyleSheet.create({
         width: '86%',
         maxWidth: 400,
         maxHeight: '100%',
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderRadius: 16,
         paddingTop: 14,
         paddingBottom: 10,
@@ -138,11 +140,11 @@ const styles = StyleSheet.create({
         borderRadius: 15,
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: theme.colors.inputBg,
+        backgroundColor: colors.inputBg,
     },
     dialogTitle: {
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
         textAlign: 'center',
         paddingHorizontal: 18,
         paddingBottom: 10,
@@ -153,4 +155,4 @@ const styles = StyleSheet.create({
         paddingBottom: 4,
     },
     footer: { paddingHorizontal: 14, paddingBottom: 4 },
-});
+}));

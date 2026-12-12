@@ -1,4 +1,6 @@
-import React, { useEffect, useState, type RefObject } from 'react';
+import { useAppColors, themedStyles } from '../utils/appearance';
+import { markdownHeadings, markdownSpacing } from '../utils/markdownTypography';
+import React, { useEffect, useMemo, useState, type RefObject } from 'react';
 import { StyleSheet } from 'react-native';
 import { KeyboardAwareScrollView } from 'react-native-keyboard-controller';
 import { EnrichedMarkdownTextInput, type EnrichedMarkdownTextInputInstance } from 'react-native-enriched-markdown';
@@ -15,8 +17,15 @@ interface FlashNoteRichInputProps {
 }
 
 export const FlashNoteRichInput = ({ editorRef, initialContent, onChange, onReady, onUnsupported }: FlashNoteRichInputProps) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const font = useSettingsFont();
+    const markdownStyle = useMemo(() => ({
+        ...markdownHeadings(font.flashBody, colors),
+        link: { color: colors.primaryDark, underline: true },
+        list: { itemSpacing: markdownSpacing.listItem },
+    }), [font, colors]);
     const [verified, setVerified] = useState(initialContent === '');
 
     useEffect(() => {
@@ -66,6 +75,7 @@ export const FlashNoteRichInput = ({ editorRef, initialContent, onChange, onRead
         >
             <EnrichedMarkdownTextInput
                 ref={editorRef}
+                markdownStyle={markdownStyle}
                 style={[
                     styles.input,
                     { fontSize: font.flashBody, lineHeight: font.flashLineHeight },
@@ -75,7 +85,7 @@ export const FlashNoteRichInput = ({ editorRef, initialContent, onChange, onRead
                 autoFocus={initialContent === ''}
                 editable={verified}
                 placeholder={t('timeline.placeholder')}
-                placeholderTextColor={theme.colors.textSecondary}
+                placeholderTextColor={colors.textSecondary}
                 scrollEnabled={false}
                 onChangeMarkdown={verified ? onChange : undefined}
                 selectionColor={textInputColors.selectionColor}
@@ -85,13 +95,13 @@ export const FlashNoteRichInput = ({ editorRef, initialContent, onChange, onRead
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     scroll: { flex: 1 },
     content: { flexGrow: 1 },
     input: {
         flexGrow: 1,
-        color: theme.colors.text,
+        color: colors.text,
         padding: theme.spacing.md,
     },
     unverifiedInput: { opacity: 0 },
-});
+}));

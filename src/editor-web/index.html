@@ -68,7 +68,7 @@
             font-family: sans-serif;
             font-size: 16px;
             line-height: 24px;
-            color: #1F2933;
+            color: var(--md-text);
             padding: 0;
         }
 
@@ -85,42 +85,14 @@
             -webkit-focus-ring-color: transparent;
         }
 
-        /* Lvtian Markdown Specific Highlight Styles (from original entry.js) */
-        .cm-header-1 {
-            font-size: 1.6em;
-            font-weight: bold;
-            margin-bottom: 0.5em;
-            display: block;
-        }
-
-        .cm-header-2 {
-            font-size: 1.4em;
-            font-weight: bold;
-            margin-bottom: 0.5em;
-            display: block;
-        }
-
-        .cm-header-3 {
-            font-size: 1.25em;
-            font-weight: bold;
-            margin-bottom: 0.5em;
-            display: block;
-        }
-
-        .cm-header-4 {
-            font-size: 1.15em;
-            font-weight: bold;
-        }
-
-        .cm-header-5 {
-            font-size: 1.1em;
-            font-weight: bold;
-        }
-
-        .cm-header-6 {
-            font-size: 1.0em;
-            font-weight: bold;
-        }
+        #editor .cm-editor { color: var(--md-text); background-color: var(--md-surface); }
+        #editor .cm-placeholder, #editor .cm-header-6 { color: var(--md-muted); }
+        #editor .cm-header-1 { font-size: var(--md-h1); line-height: var(--md-h1-line); font-weight: 700; }
+        #editor .cm-header-2 { font-size: var(--md-h2); line-height: var(--md-h2-line); font-weight: 700; }
+        #editor .cm-header-3 { font-size: var(--md-h3); line-height: var(--md-h3-line); font-weight: 700; }
+        #editor .cm-header-4 { font-size: var(--md-h4); line-height: var(--md-h4-line); font-weight: 700; }
+        #editor .cm-header-5 { font-size: var(--md-h5); line-height: var(--md-h5-line); font-weight: 700; }
+        #editor .cm-header-6 { font-size: var(--md-h6); line-height: var(--md-h6-line); font-weight: 700; }
 
         .cm-strong {
             font-weight: bold;
@@ -130,35 +102,32 @@
             font-style: italic;
         }
 
-        .cm-code {
+        #editor .cm-code {
+            font-size: var(--md-codeSize);
             font-family: monospace;
-            background-color: rgba(0, 0, 0, 0.05);
+            background-color: var(--md-code);
             padding: 2px 4px;
             border-radius: 4px;
         }
 
-        .cm-link {
+        #editor .cm-link {
             text-decoration: underline;
-            color: #0366d6;
+            color: var(--md-link);
         }
 
         /* FrontMatter Styles */
         .cm-frontmatter-line {
-            color: #6a737d;
+            color: var(--md-muted);
             font-family: monospace;
             font-size: 0.9em;
-            background-color: #f6f8fa;
+            background-color: var(--md-block);
         }
 
         .cm-frontmatter-delimiter {
-            color: #d73a49;
+            color: var(--md-danger);
             font-weight: bold;
         }
 
-        /* Dark Mode overrides will be handled by CM theme, but we can set base overrides here if needed */
-        @media (prefers-color-scheme: dark) {
-            /* Handled dynamically by bridge */
-        }
     </style>
 </head>
 

@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React from 'react';
 import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -14,10 +15,12 @@ interface FlashNoteCardProps {
 }
 
 export function FlashNoteCard({ item, onPress, onLongPress }: FlashNoteCardProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const metrics = useSettingsFont();
     const { t } = useTranslation();
     return (
-        <View style={feedCardStyles.card}>
+        <View style={feedCardStyles(colors).card}>
             <TouchableOpacity
                 onPress={() => onPress(item)}
                 onLongPress={onLongPress && (() => onLongPress(item))}
@@ -41,7 +44,7 @@ export function FlashNoteCard({ item, onPress, onLongPress }: FlashNoteCardProps
     );
 }
 
-const styles = StyleSheet.create({
-    timestamp: { fontSize: 14, color: theme.colors.mutedText, marginBottom: theme.spacing.xs },
-    content: { color: theme.colors.text },
-});
+const getStyles = themedStyles(colors => StyleSheet.create({
+    timestamp: { fontSize: 14, color: colors.mutedText, marginBottom: theme.spacing.xs },
+    content: { color: colors.text },
+}));

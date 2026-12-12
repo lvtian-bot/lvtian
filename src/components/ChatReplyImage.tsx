@@ -1,10 +1,10 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity } from 'react-native';
 import { Image, type ImageSource } from 'expo-image';
 import { useTranslation } from 'react-i18next';
 import { getChatReplyImageSource, type ChatReplyImageReference } from '../services/ServerFileService';
 import { useAssistantStore } from '../store/useAssistantStore';
-import { theme } from '../utils/theme';
 import { useBubblePress } from './ChatBubbleSurface';
 
 export type OpenChatReplyImage = (source: ImageSource) => void;
@@ -14,6 +14,8 @@ export function ChatReplyImage({ reference, description, onPreview }: {
     description?: string;
     onPreview: OpenChatReplyImage;
 }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const serverUrl = useAssistantStore(state => state.serverUrl);
     const token = useAssistantStore(state => state.serverToken);
@@ -48,8 +50,8 @@ export function ChatReplyImage({ reference, description, onPreview }: {
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     preview: { width: '100%', minHeight: 44, justifyContent: 'center' },
     image: { width: '100%', height: 160 },
-    description: { color: theme.colors.textSecondary },
-});
+    description: { color: colors.textSecondary },
+}));

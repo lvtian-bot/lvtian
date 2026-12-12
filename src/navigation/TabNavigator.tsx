@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useState } from 'react';
 import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
@@ -18,7 +19,7 @@ import { ChatStackParamList, MainTabParamList } from '../types/navigation';
 
 import { theme } from '../utils/theme';
 import { TabBarHeightContext } from './TabBarHeightContext';
-import { pageHeaderOptions } from './pageHeaderOptions';
+import { usePageHeaderOptions } from './pageHeaderOptions';
 
 const ChatStack = createNativeStackNavigator<ChatStackParamList>();
 const FlashStack = createNativeStackNavigator();
@@ -26,14 +27,11 @@ const TodoStack = createNativeStackNavigator();
 const MomentsStack = createNativeStackNavigator();
 const MeStack = createNativeStackNavigator();
 
-const baseStackScreenOptions = {
-    ...pageHeaderOptions,
-    headerTitleAlign: 'center' as const,
-};
-
-const tabHomeStackOptions = { ...baseStackScreenOptions, headerShown: false };
+const tabHomeStackOptions = { headerShown: false };
 
 function ChatHome({ route, navigation }: NativeStackScreenProps<ChatStackParamList, 'ChatScreen'>) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const [identityHeight, setIdentityHeight] = useState(0);
     const [nameCapsuleBottom, setNameCapsuleBottom] = useState<number>();
     const consumeArticleReference = useCallback(() => navigation.setParams({ articleReference: undefined }), [navigation]);
@@ -50,6 +48,7 @@ function ChatHome({ route, navigation }: NativeStackScreenProps<ChatStackParamLi
 const getMainChatId = () => 'main-chat';
 
 const ChatStackScreen = () => {
+    const baseStackScreenOptions = { ...usePageHeaderOptions(), headerTitleAlign: 'center' as const };
     const { t } = useTranslation();
     return (
         <ChatStack.Navigator screenOptions={baseStackScreenOptions}>
@@ -108,6 +107,7 @@ const MomentsStackScreen = () => {
 };
 
 const MeStackScreen = () => {
+    const baseStackScreenOptions = { ...usePageHeaderOptions(), headerTitleAlign: 'center' as const };
     return (
         <MeStack.Navigator screenOptions={baseStackScreenOptions}>
             <MeStack.Screen
@@ -144,6 +144,8 @@ const MeIcon = ({ color, focused }: TabIconProps) => (
 );
 
 export const TabNavigator = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const insets = useSafeAreaInsets();
     const [tabBarHeight, setTabBarHeight] = useState(0);
@@ -164,7 +166,7 @@ export const TabNavigator = () => {
             </View>
             <MaterialTopTabBar {...props} />
         </View>
-    ), [handleTabBarLayout, insets.bottom]);
+    ), [handleTabBarLayout, insets.bottom, styles]);
 
     return (
         <TabBarHeightContext.Provider value={tabBarHeight}>
@@ -187,8 +189,8 @@ export const TabNavigator = () => {
                     paddingBottom: insets.bottom,
                     paddingTop: 0,
                 },
-                tabBarActiveTintColor: theme.colors.primary,
-                tabBarInactiveTintColor: theme.colors.textSecondary,
+                tabBarActiveTintColor: colors.primary,
+                tabBarInactiveTintColor: colors.textSecondary,
                 tabBarItemStyle: {
                     paddingVertical: 6,
                 },
@@ -244,11 +246,11 @@ export const TabNavigator = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     home: { flex: 1 },
     tabBarContainer: {
         paddingHorizontal: theme.spacing.m,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
     selectionTrack: {
         position: 'absolute',
@@ -261,6 +263,6 @@ const styles = StyleSheet.create({
     selectionPill: {
         flex: 1,
         borderRadius: 999,
-        backgroundColor: `${theme.colors.primary}29`,
+        backgroundColor: `${colors.primary}29`,
     },
-});
+}));

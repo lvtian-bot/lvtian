@@ -1,7 +1,7 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React, { type PropsWithChildren } from 'react';
 import { Pressable, StyleSheet, Text } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { theme } from '../../utils/theme';
 import { SettingsPrimaryButton } from './SettingsPrimaryButton';
 import { SettingsSheet } from './SettingsSheet';
 import { useSettingsFont } from './useSettingsFont';
@@ -16,6 +16,8 @@ interface Props extends PropsWithChildren {
 }
 
 export function SettingsEditSheet({ title, onClose, onConfirm, confirmLabel, busy, error, children }: Props) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const font = useSettingsFont();
 
@@ -46,8 +48,8 @@ export function SettingsEditSheet({ title, onClose, onConfirm, confirmLabel, bus
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     cancel: { padding: 10, alignItems: 'center' },
-    cancelText: { color: theme.colors.textSecondary },
-    error: { marginTop: 8, color: theme.colors.dangerText },
-});
+    cancelText: { color: colors.textSecondary },
+    error: { marginTop: 8, color: colors.dangerText },
+}));

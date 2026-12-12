@@ -1,3 +1,4 @@
+import { useAppColors } from '../utils/appearance';
 import React, { useEffect, useRef, useState } from 'react';
 import { Modal, Platform, StyleSheet, View, useWindowDimensions } from 'react-native';
 import { useTranslation } from 'react-i18next';
@@ -33,11 +34,12 @@ export function ChatBubbleSelection({ anchor, metrics, copy, close }: {
 }) {
     const { t } = useTranslation();
     const { width, fontScale } = useWindowDimensions();
+    const colors = useAppColors();
     const initialWidth = useRef(width);
     useEffect(() => { if (initialWidth.current !== width) close(); }, [width, close]);
     const [html] = useState(() => chatSelectionDocument(anchor.body, metrics, fontScale, t('common.copy'), {
         viewport: anchor.viewport, bubble: anchor.rect, x: anchor.viewport.left + anchor.x, y: anchor.viewport.top + anchor.y,
-    }));
+    }, colors));
     const receive = (data: string) => {
         try {
             const event: unknown = JSON.parse(data);

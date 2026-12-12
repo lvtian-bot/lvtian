@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useRef } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import * as Linking from 'expo-linking';
@@ -12,7 +13,6 @@ import { meetingRecorder, useMeetingRecorder, waveformWindowMillis, type MeterRe
 import type { RootStackParamList } from '../types/navigation';
 import { recordingAccent, recordingToolbarTitle, recordingVerticalSpacing, recordingWaveformHeight } from '../utils/recordingPresentation';
 import { formatRecordingTime } from '../utils/recordingTime';
-import { theme } from '../utils/theme';
 
 const tickMillis = 2000;
 const minorTickMillis = tickMillis / 2;
@@ -20,6 +20,8 @@ const toolbarHeight = 56;
 const sideButtonSize = 60;
 
 function LiveWaveform({ duration, readings }: { duration: number; readings: MeterReading[] }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { height } = useWindowDimensions();
     const start = duration - waveformWindowMillis / 2;
     const end = start + waveformWindowMillis;
@@ -71,6 +73,8 @@ function LiveWaveform({ duration, readings }: { duration: number; readings: Mete
 type Props = NativeStackScreenProps<RootStackParamList, 'RecordMeeting'>;
 
 export function RecordMeetingScreen({ navigation, route }: Props) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const { top, bottom } = useSafeAreaInsets();
     const { height } = useWindowDimensions();
@@ -149,7 +153,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                     onPress={navigation.goBack}
                     style={({ pressed }) => [styles.toolbarButton, pressed && styles.toolbarPressed]}
                 >
-                    <Icon name="arrow-back" size={24} color={theme.colors.text} />
+                    <Icon name="arrow-back" size={24} color={colors.text} />
                 </Pressable>
                 <Text numberOfLines={1} style={styles.toolbarTitle}>{t('recordings.title')}</Text>
                 {canOpenList ? (
@@ -159,7 +163,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                         onPress={() => openList(false)}
                         style={({ pressed }) => [styles.toolbarButton, pressed && styles.toolbarPressed]}
                     >
-                        <Icon name="list" size={24} color={theme.colors.text} />
+                        <Icon name="list" size={24} color={colors.text} />
                     </Pressable>
                 ) : (
                     <View style={styles.toolbarButton} />
@@ -196,7 +200,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                                             onPress={confirmDiscard}
                                             style={({ pressed }) => [styles.sideButton, pressed && styles.pressed]}
                                         >
-                                            <Icon name="delete-outline" size={28} color={theme.colors.dangerText} />
+                                            <Icon name="delete-outline" size={28} color={colors.dangerText} />
                                         </Pressable>
                                     )}
                                 </View>
@@ -216,7 +220,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                                             onPress={phase === 'paused' ? meetingRecorder.resume : meetingRecorder.pause}
                                             style={({ pressed }) => [styles.sideButton, pressed && styles.pressed]}
                                         >
-                                            <Icon name={phase === 'paused' ? 'play-arrow' : 'pause'} size={26} color={theme.colors.text} />
+                                            <Icon name={phase === 'paused' ? 'play-arrow' : 'pause'} size={26} color={colors.text} />
                                         </Pressable>
                                     )}
                                 </View>
@@ -244,29 +248,29 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
     );
 }
 
-const styles = StyleSheet.create({
-    screen: { flex: 1, backgroundColor: theme.colors.background },
+const getStyles = themedStyles(colors => StyleSheet.create({
+    screen: { flex: 1, backgroundColor: colors.background },
     toolbar: {
         height: toolbarHeight, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center',
-        borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border,
+        borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border,
     },
     toolbarButton: { width: 48, height: 48, justifyContent: 'center', alignItems: 'center', borderRadius: 24 },
-    toolbarTitle: { ...recordingToolbarTitle, flex: 1, paddingLeft: 4, color: theme.colors.text },
-    toolbarPressed: { backgroundColor: theme.colors.bgPressed },
+    toolbarTitle: { ...recordingToolbarTitle, flex: 1, paddingLeft: 4, color: colors.text },
+    toolbarPressed: { backgroundColor: colors.bgPressed },
     body: { flex: 1 },
     content: { flexGrow: 1 },
     waveformSpace: { flexGrow: 1, justifyContent: 'center' },
     waveform: { marginHorizontal: 16, overflow: 'hidden' },
     plot: { flex: 1, overflow: 'hidden' },
-    baseline: { position: 'absolute', top: '50%', height: StyleSheet.hairlineWidth, width: '100%', backgroundColor: theme.colors.border },
-    grid: { position: 'absolute', height: '100%', width: StyleSheet.hairlineWidth, backgroundColor: theme.colors.border },
+    baseline: { position: 'absolute', top: '50%', height: StyleSheet.hairlineWidth, width: '100%', backgroundColor: colors.border },
+    grid: { position: 'absolute', height: '100%', width: StyleSheet.hairlineWidth, backgroundColor: colors.border },
     minorGrid: { height: '12%' },
-    bar: { position: 'absolute', top: '50%', width: 2, backgroundColor: theme.colors.primaryDark, borderRadius: 1 },
+    bar: { position: 'absolute', top: '50%', width: 2, backgroundColor: colors.primaryDark, borderRadius: 1 },
     cursor: { position: 'absolute', top: 0, bottom: 0, left: '50%', width: 1, backgroundColor: recordingAccent },
     ruler: { height: 24 },
     tickSlot: { position: 'absolute', width: 52, marginLeft: -26 },
-    tick: { color: theme.colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'], textAlign: 'center' },
-    notice: { marginHorizontal: 20, marginBottom: 12, color: theme.colors.textSecondary, textAlign: 'center' },
+    tick: { color: colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'], textAlign: 'center' },
+    notice: { marginHorizontal: 20, marginBottom: 12, color: colors.textSecondary, textAlign: 'center' },
     controls: {
         marginTop: 'auto', marginHorizontal: 16,
         gap: 12,
@@ -277,17 +281,17 @@ const styles = StyleSheet.create({
         width: 112, height: 112, borderRadius: 56, alignItems: 'center', justifyContent: 'center',
         backgroundColor: recordingAccent,
     },
-    recordMark: { width: 42, height: 42, borderRadius: 21, backgroundColor: theme.colors.white },
+    recordMark: { width: 42, height: 42, borderRadius: 21, backgroundColor: colors.surface },
     stopMark: { width: 38, height: 38, borderRadius: 5 },
     sideButton: {
         width: sideButtonSize, height: sideButtonSize, borderRadius: sideButtonSize / 2,
         alignItems: 'center', justifyContent: 'center',
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
     },
     pressed: { opacity: 0.72 },
     button: {
         minHeight: 58, padding: 12, marginHorizontal: 20, flexDirection: 'row', justifyContent: 'center', alignItems: 'center',
-        flexGrow: 1, gap: 7, borderRadius: 16, backgroundColor: theme.colors.surface,
+        flexGrow: 1, gap: 7, borderRadius: 16, backgroundColor: colors.surface,
     },
-    buttonText: { color: theme.colors.text, fontWeight: '600', fontSize: 16, textAlign: 'center' },
-});
+    buttonText: { color: colors.text, fontWeight: '600', fontSize: 16, textAlign: 'center' },
+}));
