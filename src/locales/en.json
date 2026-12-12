@@ -626,6 +626,7 @@
     "errorTaskStopped": "Task was stopped manually",
     "errorApprovalTimeout": "Approval timed out and the task was stopped",
     "errorEngineRefusal": "The assistant declined this request",
+    "errorTaskTimeout": "No progress was reported for 30 minutes, so this turn was stopped. Background tasks may still be running. Check the results before retrying.",
     "errorEngineError": "The assistant hit an unexpected error. Please try again",
     "errorServiceUpgrading": "Server is updating, will resume shortly",
     "errorTaskCancelled": "Cancelled from queue",

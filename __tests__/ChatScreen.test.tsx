@@ -1125,7 +1125,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(mockSetOptions).not.toHaveBeenCalled();
     });
 
-    it('任务超时沿用本地化错误提示，不向用户显示内部错误码', async () => {
+    it('任务超时单独说明后台任务可能仍在运行，不提示直接重试', async () => {
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({
                 taskState: 'error',
@@ -1143,7 +1143,10 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
         const texts = currentRenderer!.root.findAllByType(Text).map((node) => node.props.children);
         expect(texts).not.toContain('task_timeout');
-        expect(texts).toContain(i18n.t('assistant.errorEngineError'));
+        expect(texts).toContain(i18n.t('assistant.errorTaskTimeout'));
+        expect(texts).not.toContain(i18n.t('assistant.errorEngineError'));
+        expect(i18n.t('assistant.errorTaskTimeout', { lng: 'zh' })).toContain('后台任务可能仍在运行');
+        expect(i18n.t('assistant.errorTaskTimeout', { lng: 'en' })).toContain('Background tasks may still be running');
     });
 
     it('正确渲染消息气泡中的图片和文件附件', async () => {
