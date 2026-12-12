@@ -241,6 +241,9 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(tabBar.props.style).paddingHorizontal).toBe(16);
         expect(tabBar.findAllByProps({ testID: 'main-tab-bar-shade' })).toHaveLength(0);
         const selection = () => tabBar.findAllByProps({ testID: 'main-tab-selected-Chat' })[0];
+        expect(StyleSheet.flatten(selection().parent?.props.style)).toMatchObject({
+            paddingHorizontal: 2, paddingVertical: 4,
+        });
         expect(StyleSheet.flatten(selection().props.style).borderRadius).toBe(999);
         const identity = renderer.root.findAllByProps({ testID: 'chat-work-records-entry' })
             .filter(node => typeof node.props.onPress === 'function');
@@ -260,12 +263,12 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(profileCard.props.style).paddingTop).toBe(24);
     });
 
-    it('底部标签使用同一套图标，选中时与文字同步变蓝，新建闪念保留轮廓闪电', async () => {
+    it('底栏闪念使用细线闪电，选中时图标变实心并与文字同步变蓝，新建闪念保留轮廓闪电', async () => {
         const icons = [
             ['Chat', 'chat'],
-            ['Recording', 'microphone'],
-            ['Flash', 'lightning-bolt'],
             ['Moments', 'text-box'],
+            ['Recording', 'microphone'],
+            ['Flash', 'flash'],
             ['Me', 'account'],
         ] as const;
         await mount();
@@ -275,7 +278,7 @@ describe('从绿天底栏进入动态', () => {
                 const tab = renderer.root.findAllByProps({ testID: `tab-${name}` })[0];
                 const focused = name === selected;
                 const color = focused ? theme.colors.primary : theme.colors.textSecondary;
-                expect(tab.findByType(MaterialCommunityIcons).props).toMatchObject({
+                expect(tab.findByType(name === 'Flash' ? Ionicons : MaterialCommunityIcons).props).toMatchObject({
                     name: focused ? glyph : `${glyph}-outline`, color, size: 24,
                 });
                 const label = tab.findAllByProps({ testID: `tab-label-${name}` })[0];
