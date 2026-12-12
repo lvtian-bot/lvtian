@@ -1361,6 +1361,57 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(allTexts.some((txt) => /上下文已重置|Context has been reset/i.test(txt))).toBe(true);
     });
 
+    it.each([false, true])('斜杠菜单轻轻上滑后自动展开到首项，已展开、下滑和搜索重置时不抢滚动（减少动效 %s）', async reduced => {
+        jest.spyOn(Reanimated, 'useReducedMotion').mockReturnValue(reduced);
+        jest.spyOn(AssistantClient.getInstance(), 'fetchSkills').mockResolvedValue([]);
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({
+                skills: Array.from({ length: 20 }, (_, index) => ({ name: `demo-${index}`, description: '示例' })),
+            });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen identityHeight={80} />);
+        });
+        const root = currentRenderer!.root;
+        const input = root.findByType(TextInput);
+        await ReactTestRenderer.act(async () => {
+            root.findByProps({ testID: 'chat-message-viewport' }).props.onLayout({ nativeEvent: { layout: { height: 640 } } });
+            input.props.onChangeText('/');
+        });
+        const menu = () => root.findByProps({ testID: 'chat-slash-menu' });
+        const list = root.findAllByType(FlatList).find(node => node.props.testID === 'chat-slash-menu')!;
+        const snap = jest.spyOn(list.instance, 'scrollToOffset').mockImplementation(() => {});
+        const event = (y: number) => ({ nativeEvent: {
+            contentOffset: { y }, layoutMeasurement: { height: StyleSheet.flatten(menu().props.style).height },
+        } });
+        const drag = (from: number, to: number) => {
+            menu().props.onScrollBeginDrag(event(from));
+            menu().props.onScrollEndDrag(event(to));
+        };
+        const travel = root.findByProps({ testID: 'chat-slash-spacer' }).props.style.height;
+        expect(travel).toBeGreaterThan(20);
+        drag(0, 5);
+        drag(10, 15);
+        expect(snap).toHaveBeenCalledTimes(2);
+        expect(snap).toHaveBeenNthCalledWith(1, { offset: travel, animated: !reduced });
+        expect(snap).toHaveBeenNthCalledWith(2, { offset: travel, animated: !reduced });
+        snap.mockClear();
+        drag(10, 5);
+        drag(0, 0);
+        drag(0, travel + 10);
+        drag(travel, travel + 30);
+        expect(snap).not.toHaveBeenCalled();
+
+        menu().props.onScrollBeginDrag(event(0));
+        await ReactTestRenderer.act(async () => { input.props.onChangeText('/demo'); });
+        expect(snap).toHaveBeenCalledWith({ offset: 0, animated: false });
+        snap.mockClear();
+        menu().props.onScrollEndDrag(event(5));
+        expect(snap).not.toHaveBeenCalled();
+        await ReactTestRenderer.act(async () => { input.props.onChangeText('/demo-19'); });
+        snap.mockClear();
+        drag(0, 5);
+        expect(snap).not.toHaveBeenCalled();
+    });
+
     it('斜杠菜单在键盘上方先跟手展开，再滚动，向下收回时不移动输入框', async () => {
         const keyboard = { height: Reanimated.makeMutable(-300), progress: Reanimated.makeMutable(1) };
         jest.spyOn(jest.requireMock<typeof KeyboardController>('react-native-keyboard-controller'),
