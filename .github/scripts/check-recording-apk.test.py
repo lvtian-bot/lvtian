@@ -31,14 +31,14 @@ def dex_fixture(strings: tuple[str, ...]) -> bytes:
 
 
 class RecordingApkTest(unittest.TestCase):
-    def verify(self, entries: dict[str, bytes]) -> subprocess.CompletedProcess[str]:
+    def verify(self, entries: dict[str, bytes], *args: str) -> subprocess.CompletedProcess[str]:
         with tempfile.TemporaryDirectory() as directory:
             apk = Path(directory) / "Lvtian.apk"
             with zipfile.ZipFile(apk, "w", zipfile.ZIP_DEFLATED) as archive:
                 for name, data in entries.items():
                     archive.writestr(name, data)
             return subprocess.run(
-                [sys.executable, str(SCRIPT), str(apk)],
+                [sys.executable, str(SCRIPT), str(apk), *args],
                 check=False,
                 capture_output=True,
                 text=True,
@@ -50,6 +50,20 @@ class RecordingApkTest(unittest.TestCase):
             "classes2.dex": dex_fixture(NATIVE_ACTIONS),
         })
         self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_requires_exactly_the_target_abi(self):
+        device, emulator = "arm64-v8a", "x86_64"
+        for expected in (device, emulator):
+            for abis in ((), (device,), (emulator,), (device, emulator)):
+                with self.subTest(expected=expected, abis=abis):
+                    entries = {"classes.dex": dex_fixture(RESULT_FIELDS + NATIVE_ACTIONS)}
+                    entries.update({f"lib/{abi}/libreactnative.so": b"" for abi in abis})
+                    result = self.verify(entries, "--expected-abi", expected)
+                    if abis == (expected,):
+                        self.assertEqual(result.returncode, 0, result.stderr)
+                    else:
+                        self.assertEqual(result.returncode, 1)
+                        self.assertIn(f"Expected only {expected}", result.stderr)
 
     def test_rejects_unpatched_native_recorder_even_with_js_result_fields(self):
         result = self.verify({
