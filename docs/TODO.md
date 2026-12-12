@@ -45,9 +45,9 @@
 - [x] Android 本地录音首版：闪念一键开录，「我 → 录音」管理本地 M4A。✅ 2026-11-30
 - [ ] 跟进 Harness 技能指南下载组件的 tar 安全修复。上游支持修复版本后，复验指南下载和解压。[引擎兼容性核对](服务端/服务端架构与协议.md)
 
-- [ ] 评估移除 WebSocket 原生诊断模块对连接排障的影响，确认能否仅保留客户端 JS 与服务端日志。[连接诊断](分享与原生插件/原生定制替代方案.md#连接诊断)
+- [x] 评估移除 WebSocket 原生诊断模块的影响。建议保留客户端 JS 和服务端日志，移除原生模块。同步超时时将难以区分传输与手机端处理延迟，待确认取舍，尚未移除。[连接诊断](分享与原生插件/原生定制替代方案.md#连接诊断) ✅ 2026-12-12
 - [ ] 用成熟库替代 expo-audio 原生补丁。待找到能检测麦克风中途被抢占的正式版方案，跟进 react-native-audio-api [PR #1488](https://github.com/software-mansion/react-native-audio-api/pull/1488)。移除补丁前须在真机上验证锁屏时被抢占后能及时停止并保存已有录音。通知栏停止可选。[录音中断与保存](分享与原生插件/原生定制替代方案.md#录音中断与保存)
-- [ ] 验证使用官方组件接口和布局调整替代聊天键盘补丁，保持动画同步和历史消息阅读位置。[聊天键盘避让](分享与原生插件/原生定制替代方案.md#聊天键盘避让)
+- [ ] 暂时保留聊天键盘补丁，跟进 react-native-keyboard-controller [#1557](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1557) 和 [#1824](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1824)。待正式版聊天列表支持按固定底栏高度逐帧避让，真机验证动画同步和历史消息阅读位置后移除。[聊天键盘避让](分享与原生插件/原生定制替代方案.md#聊天键盘避让)
 
 ## Bug 修复
 
