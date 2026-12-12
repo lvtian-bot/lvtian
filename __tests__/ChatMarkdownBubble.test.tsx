@@ -1,5 +1,7 @@
 import React from 'react';
-import { Platform, ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
+import i18n from '../src/i18n';
+import { Alert, Platform, ScrollView, StyleSheet, Text, View, type TextStyle, type ViewStyle } from 'react-native';
 import { GestureHandlerRootView, ScrollView as GestureScrollView } from 'react-native-gesture-handler';
 import ReactTestRenderer from 'react-test-renderer';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
@@ -117,6 +119,49 @@ describe('ChatMarkdownBubble', () => {
         }
         const style = renderer.root.find((node) => Boolean(node.props.rules?.code_block && node.props.style?.body)).props.style;
         expect(style.body).toMatchObject({ fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight });
+    });
+
+    it('主聊天每个代码块单独复制，保留缩进和空行，成功状态两秒后恢复', async () => {
+        const content = '  first()\n\n    second()';
+        const text = ['`inline`', '', '```js', content, '```', '', '    next()'].join('\n');
+        const clipboard = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true);
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        const open = jest.fn();
+        const actions = { open, body: { id: 'a', key: 'text', rowKey: 'a', text, user: false, markdown: true } };
+        jest.useFakeTimers();
+        try {
+            await ReactTestRenderer.act(async () => {
+                renderer = ReactTestRenderer.create(<ChatMarkdownBubble text={text} metrics={FONT_SIZE_METRICS.standard}
+                    actions={actions} selectable={false} />);
+            });
+            const buttons = () => renderer.root.findAllByProps({ testID: 'chat-copy-code' })
+                .filter(n => typeof n.props.onPress === 'function');
+            expect(buttons()).toHaveLength(2);
+            await ReactTestRenderer.act(async () => buttons()[0].props.onPress());
+            expect(clipboard).toHaveBeenCalledWith(content);
+            expect(buttons().map(n => n.props.accessibilityLabel)).toEqual([i18n.t('chat.codeCopied'), i18n.t('common.copy')]);
+            await ReactTestRenderer.act(async () => { jest.advanceTimersByTime(2000); });
+            expect(buttons()[0].props.accessibilityLabel).toBe(i18n.t('common.copy'));
+            clipboard.mockResolvedValueOnce(false);
+            await ReactTestRenderer.act(async () => buttons()[1].props.onPress());
+            expect(clipboard).toHaveBeenLastCalledWith('next()');
+            expect(alert).toHaveBeenCalledWith(i18n.t('chat.copyError'));
+            expect(buttons()[1].props.accessibilityLabel).toBe(i18n.t('common.copy'));
+            expect(open).not.toHaveBeenCalled();
+            await ReactTestRenderer.act(async () => buttons()[0].props.onPress());
+            await ReactTestRenderer.act(async () => {
+                renderer.update(<ChatMarkdownBubble text={text.replace('second()', 'third()')} metrics={FONT_SIZE_METRICS.standard}
+                    actions={actions} selectable={false} />);
+            });
+            expect(buttons()[0].props.accessibilityLabel).toBe(i18n.t('common.copy'));
+            await ReactTestRenderer.act(async () => {
+                renderer.update(<ChatMarkdownBubble text={text} metrics={FONT_SIZE_METRICS.standard} plain />);
+            });
+            expect(buttons()).toHaveLength(0);
+        } finally {
+            jest.useRealTimers();
+            jest.restoreAllMocks();
+        }
     });
 
     it('retains table rendering and updates complete content without fixed-height caches', async () => {

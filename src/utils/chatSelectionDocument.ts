@@ -5,6 +5,8 @@ import { chatSelectionColor } from './chatSelection';
 import { chatTableMinColumnWidth } from './chatTableLayout';
 import { colors, textInputColors } from './theme';
 
+const gripSize = 24;
+const touchSize = 56;
 const markdown = createChatMarkdown();
 const escape = markdown.utils.escapeHtml;
 // This document only selects text. No message can navigate, run markup or load remote media.
@@ -14,6 +16,95 @@ markdown.renderer.rules.image = (tokens, index) => escape(tokens[index].content)
 markdown.renderer.rules.table_open = () => '<div class="table-scroll"><table>';
 markdown.renderer.rules.table_close = () => '</table></div>';
 
+const selectionGestures = String.raw`// Restrict the search to a logical paragraph, spanning inline formatting but not
+// neighbouring list items, table cells or paragraphs. Soft wraps add no text.
+function selectAt(x, y) {
+    const caret = caretAt(x, y);
+    const node = caret?.startContainer;
+    const index = textIndex.get(node);
+    if (index === undefined) return;
+    const blockFor = n => n.parentElement.closest('p,li,pre,td,th,h1,h2,h3,h4,h5,h6,article');
+    const block = blockFor(node);
+    const code = block.tagName === 'PRE';
+    let first = index, last = index;
+    while (first > 0 && blockFor(textNodes[first - 1]) === block) first--;
+    while (last + 1 < textNodes.length && blockFor(textNodes[last + 1]) === block) last++;
+    // A caret on the right half of a punctuation mark sits after it.
+    let hit = caret.startOffset;
+    if (hit > 0) {
+        const probe = document.createRange();
+        probe.setStart(node, hit - 1);
+        probe.setEnd(node, hit);
+        const box = probe.getBoundingClientRect();
+        if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) hit--;
+    }
+    let text = '';
+    for (let i = first; i <= last; i++) {
+        if (i < index) hit += textNodes[i].length;
+        text += textNodes[i].data;
+    }
+    hit = Math.min(hit, text.length - 1);
+    const breaks = code ? /[\r\n]+/g : /[\r\n]+|(?:[。！？；!?;]+|\.+(?=\s|$|[”’」』"']))[”’」』"']*/g;
+    let from = 0, to = text.length;
+    for (const boundary of text.matchAll(breaks)) {
+        const next = boundary.index + boundary[0].length;
+        if (hit < next) {
+            to = /[\r\n]/.test(boundary[0]) ? boundary.index : next;
+            break;
+        }
+        from = next;
+    }
+    if (!code) {
+        while (from < to && /\s/.test(text[from])) from++;
+        while (from < to && /\s/.test(text[to - 1])) to--;
+    }
+    if (from >= to) return;
+    // Start at the next fragment on a shared boundary, end at the previous one.
+    let offset = 0;
+    for (let i = first; i <= last; i++) {
+        const part = textNodes[i], next = offset + part.length;
+        if (from >= offset && from < next) range.setStart(part, from - offset);
+        if (to <= next) {
+            range.setEnd(part, to - offset);
+            break;
+        }
+        offset = next;
+    }
+    adjustedHandle = 0;
+    refreshLayout();
+}
+
+let press = null;
+function cancelPress() {
+    if (press) clearTimeout(press.timer);
+    press = null;
+}
+viewport.addEventListener('pointerdown', e => {
+    cancelPress();
+    if (drag || !e.isPrimary || e.button !== 0) return;
+    const x = e.clientX, y = e.clientY;
+    const timer = setTimeout(() => {
+        press = null; // Releasing a long press must not also dismiss the selection.
+        selectAt(x, y);
+    }, 500);
+    press = { id: e.pointerId, x, y, timer };
+});
+function moved(e) {
+    return Math.hypot(e.clientX - press.x, e.clientY - press.y) > 8;
+}
+document.addEventListener('pointermove', e => {
+    if (press && (e.pointerId !== press.id || moved(e))) cancelPress();
+});
+document.addEventListener('pointerup', e => {
+    if (!press) return;
+    const tap = e.pointerId === press.id && !moved(e) && viewport.contains(e.target);
+    cancelPress();
+    if (tap) send({ action: 'close' });
+});
+document.addEventListener('pointercancel', cancelPress);
+document.addEventListener('scroll', cancelPress, true);
+window.addEventListener('blur', cancelPress);`;
+
 interface SelectionLayout {
     viewport: BubbleRect;
     bubble?: BubbleRect;
@@ -22,7 +113,7 @@ interface SelectionLayout {
 }
 
 export function chatSelectionDocument(body: BubbleBody, metrics: FontSizeMetrics, fontScale: number,
-    copy: string, close: string, layout: SelectionLayout) {
+    copy: string, layout: SelectionLayout) {
     const markup = body.markdown ? markdown.render(body.text).trimEnd() : escape(body.text);
     const minColumnWidth = chatTableMinColumnWidth(metrics.chatBody, fontScale);
     return `<!doctype html><html><head><meta charset="utf-8">
@@ -44,14 +135,13 @@ td,th{padding:8px;border:1px solid ${colors.border}}th{text-align:start;backgrou
 #range-paint{position:absolute;z-index:1;mix-blend-mode:multiply;top:0;left:0;pointer-events:none}#range-paint i{position:absolute;background:${chatSelectionColor}}
 nav{position:fixed;z-index:2;display:flex;align-items:center;max-width:calc(100% - 16px);background:${colors.surface};border-radius:24px;box-shadow:0 3px 12px #0003;user-select:none}
 nav[hidden]{display:none}button{border:0;background:transparent;color:${colors.text};font:inherit;min-height:44px;padding:0 16px;cursor:pointer}
-button+button{position:relative}button+button::before{content:'';position:absolute;left:0;top:14px;bottom:14px;width:1px;background:${colors.border}}button:disabled{opacity:.4}
-.handle{position:fixed;z-index:1;width:48px;height:48px;touch-action:none;user-select:none;cursor:grab;transform:translate(-44px,-50%)}
-#end{transform:translate(-4px,-50%)}
-.handle::after{content:'';position:absolute;top:50%;width:18px;height:18px;background:${textInputColors.selectionHandleColor}}
-#start::after{right:4px;border-radius:50% 0 50% 50%}#end::after{left:4px;border-radius:0 50% 50% 50%}
+button:disabled{opacity:.4}
+.handle{position:fixed;z-index:1;width:${touchSize}px;height:${touchSize}px;touch-action:none;user-select:none;cursor:grab}
+.handle::after{content:'';position:absolute;left:var(--grip-left);top:${(touchSize - gripSize) / 2}px;width:${gripSize}px;height:${gripSize}px;background:${textInputColors.selectionHandleColor}}
+#start::after{border-radius:50% 0 50% 50%}#end::after{border-radius:0 50% 50% 50%}
 </style></head><body><div id="backdrop" aria-hidden="true"></div><div id="spotlight"><main><div id="range-paint" aria-hidden="true"></div><article class="${body.markdown ? '' : 'literal'}">${markup}</article></main></div>
 <div class="handle" id="start" aria-hidden="true"></div><div class="handle" id="end" aria-hidden="true"></div>
-<nav><button id="copy">${escape(copy)}</button><button id="close">${escape(close)}</button></nav>
+<nav><button id="copy">${escape(copy)}</button></nav>
 <script>
 const layout = ${JSON.stringify(layout)}, textInset = ${body.textInset ?? 0};
 const spotlight = document.getElementById('spotlight'), toolbar = document.querySelector('nav');
@@ -94,7 +184,9 @@ function placeBubble() {
         width: Math.max(1, right - left - 24), height: Math.min(120, bottom - top) };
     const x = clamp(bubble.left, left, right), y = clamp(bubble.top, top, bottom);
     const w = Math.max(1, Math.min(bubble.left + bubble.width, right) - x);
-    const h = Math.max(1, Math.min(bubble.top + bubble.height, bottom) - y);
+    // A bubble pressed just below the status bar may have only a sliver left in the safe viewport.
+    const minHeight = Math.min(64, bubble.height, bottom - y);
+    const h = Math.max(1, minHeight, Math.min(bubble.top + bubble.height, bottom) - y);
     Object.assign(spotlight.style, { left: x+'px', top: y+'px', width: w+'px', height: h+'px' });
     spotlight.style.borderTopLeftRadius = spotlight.style.borderTopRightRadius = bubble.top < top ? '0' : '20px';
     spotlight.style.borderBottomLeftRadius = spotlight.style.borderBottomRightRadius = bubble.top + bubble.height > bottom ? '0' : '20px';
@@ -114,13 +206,23 @@ function placeToolbar(bounds, edge) {
     const whole = spotlight.getBoundingClientRect();
     const x = edge ? edge.x : clamp(layout.x, bounds.left, bounds.right);
     let above = edge ? clamp(edge.top, bounds.top, bounds.bottom) : whole.top;
-    let below = edge ? clamp(edge.bottom + 18, bounds.top, bounds.bottom + 18) : whole.bottom;
+    let below = (edge ? clamp(edge.bottom, bounds.top, bounds.bottom) : whole.bottom) + ${gripSize};
     if (!edge && above - gap - h < min && below + gap + h > max) {
         above = below = clamp(layout.y, bounds.top, bounds.bottom);
     }
     const y = above - gap - h >= min ? above - gap - h : below + gap;
-    toolbar.style.left = clamp(x - w / 2, 8, Math.max(8, innerWidth - 8 - w)) + 'px';
-    toolbar.style.top = clamp(y, min, Math.max(min, max - h)) + 'px';
+    const left = clamp(x - w / 2, 8, Math.max(8, innerWidth - 8 - w));
+    let top = clamp(y, min, Math.max(min, max - h));
+    // A long bubble can put the touch point right on the pinned start grip.
+    for (const handle of handles) {
+        if (handle.hidden) continue;
+        const hit = handle.getBoundingClientRect();
+        if (left >= hit.right || left + w <= hit.left || top >= hit.bottom || top + h <= hit.top) continue;
+        if (hit.top - gap - h >= min) top = hit.top - gap - h;
+        else if (hit.bottom + gap + h <= max) top = hit.bottom + gap;
+    }
+    toolbar.style.left = left + 'px';
+    toolbar.style.top = top + 'px';
 }
 // Only text fragments correspond to painted selection. A list can end in an
 // invisible formatting newline, and a caret at a soft wrap can lie on either line.
@@ -212,6 +314,7 @@ function copiedText() {
         return text.slice(guardStart ? text.indexOf('\u200b') + 1 : 0, guardEnd ? text.lastIndexOf('\u200b') : text.length);
     } finally { host.remove(); }
 }
+const gripCenters = [];
 function updateHandles() {
     const bounds = viewport.getBoundingClientRect();
     copy.disabled = range.collapsed;
@@ -222,19 +325,20 @@ function updateHandles() {
         handle.hidden = !edge;
         if (!edge) return;
         const x = edge.bottom <= bounds.top ? bounds.left + 16 : edge.top >= bounds.bottom ? bounds.right - 16 : edge.x;
-        handle.style.left = clamp(x, start ? 18 : 0, innerWidth - (start ? 0 : 18)) + 'px';
-        handle.style.top = clamp(edge.bottom, bounds.top, Math.min(bounds.bottom, innerHeight - 18)) + 'px';
+        // Keep the grip on its glyph while moving the touch target inward at screen edges.
+        const gripLeft = clamp(x - (start ? ${gripSize} : 0), 0, innerWidth - ${gripSize});
+        const gripTop = clamp(edge.bottom, bounds.top, Math.min(bounds.bottom, innerHeight - ${gripSize}));
+        const center = { x: gripLeft + ${gripSize / 2}, y: gripTop + ${gripSize / 2} };
+        gripCenters[index] = center;
+        const left = clamp(center.x - ${touchSize / 2}, 0, innerWidth - ${touchSize});
+        handle.style.left = left + 'px';
+        handle.style.top = (center.y - ${touchSize / 2}) + 'px';
+        handle.style.setProperty('--grip-left', (gripLeft - left) + 'px');
         if (index === adjustedHandle) toolbarEdge = { ...edge, x };
     });
     placeToolbar(bounds, toolbarEdge);
 }
-function moveEdge() {
-    if (!drag || range.collapsed) return;
-    const bounds = viewport.getBoundingClientRect();
-    const speed = drag.y < bounds.top + 24 ? -8 : drag.y > bounds.bottom - 24 ? 8 : 0;
-    const before = viewport.scrollTop;
-    viewport.scrollTop += speed;
-    const x = clamp(drag.x, bounds.left + 16, bounds.right - 16), y = clamp(drag.y, bounds.top + 2, bounds.bottom - 2);
+function caretAt(x, y) {
     // Hit-test through both handles without releasing pointer capture.
     handles.forEach(h => h.style.pointerEvents = 'none');
     let caret;
@@ -247,6 +351,20 @@ function moveEdge() {
         }
     } else if (document.caretRangeFromPoint) caret = document.caretRangeFromPoint(x, y);
     handles.forEach(h => h.style.pointerEvents = '');
+    return caret;
+}
+${selectionGestures}
+
+function moveEdge() {
+    if (!drag || range.collapsed) return;
+    const bounds = viewport.getBoundingClientRect();
+    const edgeBand = Math.min(40, bounds.height / 3);
+    const speedAt = distance => Math.ceil(12 * clamp(1 - distance / edgeBand, 0, 1) ** 2);
+    const speed = speedAt(bounds.bottom - drag.y) - speedAt(drag.y - bounds.top);
+    const before = viewport.scrollTop;
+    viewport.scrollTop += speed;
+    const x = clamp(drag.x, bounds.left + 16, bounds.right - 16), y = clamp(drag.y, bounds.top + 2, bounds.bottom - 2);
+    const caret = caretAt(x, y);
     if (caret && article.contains(caret.startContainer)) {
         const fixed = range.cloneRange();
         fixed.collapse(!drag.start);
@@ -262,9 +380,15 @@ function moveEdge() {
 }
 handles.forEach((handle, index) => {
     handle.onpointerdown = e => {
-        e.preventDefault(); handle.setPointerCapture(e.pointerId);
-        adjustedHandle = index;
-        drag = { start: index === 0, x: e.clientX, y: e.clientY };
+        e.preventDefault();
+        cancelPress();
+        if (drag) return;
+        // Overlapping targets must not give the last painted handle priority.
+        const distance = i => Math.hypot(e.clientX - gripCenters[i].x, e.clientY - gripCenters[i].y);
+        const other = 1 - index;
+        adjustedHandle = !handles[other].hidden && distance(other) < distance(index) ? other : index;
+        handle.setPointerCapture(e.pointerId);
+        drag = { start: adjustedHandle === 0, x: e.clientX, y: e.clientY };
         toolbar.hidden = true;
     };
     handle.onpointermove = e => {
@@ -287,7 +411,6 @@ function actionButton(button, run) {
     button.onclick = e => { if (e.detail === 0) run(); };
 }
 actionButton(copy, () => { if (!range.collapsed) send({ action: 'copy', text: copiedText() }); });
-actionButton(document.getElementById('close'), () => send({ action: 'close' }));
 actionButton(document.getElementById('backdrop'), () => send({ action: 'close' }));
 document.addEventListener('keydown', e => {
     if (e.key === 'Escape') send({ action: 'close' });
