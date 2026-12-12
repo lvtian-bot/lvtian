@@ -30,7 +30,7 @@ const withSelectionColors = config => withAndroidStyles(config, mod => {
     return mod;
 });
 
-// Configure release signing and Android Lint.
+// Configure release signing.
 const withCustomBuildGradle = (config) => {
     return withAppBuildGradle(config, async (modConfig) => {
         let content = modConfig.modResults.contents;
@@ -80,18 +80,6 @@ if (keystorePropertiesFile.exists()) {
             // Force all build types to use release signing (if present)
             // Replace "signingConfig signingConfigs.debug" with release
             content = content.replace(/signingConfig\s+signingConfigs\.debug/g, 'signingConfig signingConfigs.release');
-        }
-
-        // --- C. Inject Lint Options to suppress ExtraTranslation errors ---
-        if (!content.includes("lintOptions")) {
-            const lintBlock = `
-        lintOptions {
-            checkReleaseBuilds false
-            abortOnError false
-        }
-`;
-            // Insert before defaultConfig {
-            content = content.replace(/defaultConfig\s*\{/, lintBlock + 'defaultConfig {');
         }
 
         modConfig.modResults.contents = content;

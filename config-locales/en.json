@@ -1,4 +1,8 @@
 {
-    "app_name": "Lvtian",
-    "CFBundleDisplayName": "Lvtian"
+    "android": {
+        "app_name": "Lvtian"
+    },
+    "ios": {
+        "CFBundleDisplayName": "Lvtian"
+    }
 }
