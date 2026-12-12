@@ -1,6 +1,6 @@
 import { useAppColors } from '../utils/appearance';
 import React, { useState, useCallback } from 'react';
-import { View, StyleSheet, FlatList, Pressable, Platform, Text, Alert, BackHandler, Share } from 'react-native';
+import { View, StyleSheet, FlatList, Pressable, Text, Alert, BackHandler, Share } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -14,7 +14,6 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
 import { useFileMetadataStore } from '../store/useFileMetadataStore';
-import { recordingAccent } from '../utils/recordingPresentation';
 import { flashNoteService, FlashNote } from '../services/FlashNoteService';
 import { ActionSheetModal, ActionItem } from '../components/ActionSheetModal';
 
@@ -210,18 +209,6 @@ export const FlashScreen = () => {
                     onResolveSaveCopy={filePath => resolveConflict('saveCopy', filePath).then(handleRefresh)}
                 />
             </View>
-            {Platform.OS === 'android' && (
-                <FabButton
-                    icon="mic"
-                    iconSize={30}
-                    color={colors.white}
-                    backgroundColor={recordingAccent}
-                    bottomOffset={68}
-                    accessibilityLabel={t('recordings.start')}
-                    onPress={() => navigation.navigate('RecordMeeting', { autoStart: true })}
-                    onLongPress={() => navigation.navigate('RecordMeeting', { autoStart: false })}
-                />
-            )}
             <FabButton
                 renderIcon={props => <Ionicons name="flash-outline" {...props} />}
                 onPress={() => navigation.navigate('FlashNoteEditor', { flashNoteId: 'new' })}

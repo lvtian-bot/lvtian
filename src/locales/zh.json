@@ -769,7 +769,6 @@
   "recordings": {
     "settings": "录音设置",
     "title": "录音",
-    "filesTitle": "录音文件",
     "start": "开始录音",
     "idle": "准备录音",
     "starting": "正在准备录音…",

@@ -86,6 +86,18 @@ function getHeaderStatusPresentation(
     }
 }
 
+export function ChatAvatar() {
+    const styles = getStyles(useAppColors());
+    const size = useSettingsStore(state => state.chatAvatarSize);
+    const filename = useSettingsStore(state => state.userAvatar);
+    const shape = { width: size, height: size, borderRadius: size / 2 };
+    return (
+        <View style={[styles.avatarSurface, shape]}>
+            <AssistantAvatar filename={filename} style={shape} />
+        </View>
+    );
+}
+
 interface ChatHeaderProps {
     onOpenWorkRecords: () => void;
     onHeightChange?: (height: number) => void;
@@ -97,7 +109,6 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
     const styles = getStyles(colors);
     const { t } = useTranslation();
     const size = useSettingsStore(state => state.chatAvatarSize);
-    const avatarFilename = useSettingsStore(state => state.userAvatar);
     const displayName = useSettingsStore(state => state.assistantDisplayName);
     const [nameHeight, setNameHeight] = useState(identityLayout.nameLineHeight);
     const { headerMode } = useChatConnectionPresentation();
@@ -143,7 +154,6 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
     const isStatus = headerMode !== 'title';
     const name = displayName ?? t('about.appName');
     const status = isStatus ? getHeaderStatusPresentation(headerMode, t) : undefined;
-    const avatarShape = { width: size, height: size, borderRadius: size / 2 };
 
     return (
         <SafeAreaView edges={['top', 'left', 'right']} style={styles.container} pointerEvents="box-none"
@@ -157,9 +167,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
                 accessibilityHint={t('workRecords.title', '工作记录')}
                 testID="chat-work-records-entry"
             >
-                <View style={[styles.avatarSurface, avatarShape]}>
-                    <AssistantAvatar filename={avatarFilename} style={avatarShape} />
-                </View>
+                <ChatAvatar />
                 <View style={styles.capsule} testID="chat-identity-capsule">
                     <Text style={styles.name} numberOfLines={1}
                         onLayout={event => setNameHeight(event.nativeEvent.layout.height)}>{name}</Text>

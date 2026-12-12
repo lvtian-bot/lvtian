@@ -774,7 +774,6 @@
   "recordings": {
     "settings": "Recording Settings",
     "title": "Recordings",
-    "filesTitle": "Recording Files",
     "start": "Start recording",
     "idle": "Ready to record",
     "starting": "Preparing to record…",

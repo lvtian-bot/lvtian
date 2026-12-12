@@ -79,10 +79,9 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
     const { top, bottom } = useSafeAreaInsets();
     const { height } = useWindowDimensions();
     const attempted = useRef(false);
-    const visitingList = useRef(false);
     const { phase, durationMillis, notice, notificationDenied, waveform, lastSaved } = useMeetingRecorder();
     const previousRecordingId = useRef(lastSaved?.id);
-    const savedRecording = !visitingList.current && lastSaved?.id !== previousRecordingId.current ? lastSaved : null;
+    const savedRecording = lastSaved?.id !== previousRecordingId.current ? lastSaved : null;
     const previousNotice = useRef(notice);
     const showNotice = attempted.current || phase !== 'idle' || notice !== previousNotice.current;
     const start = useCallback(() => {
@@ -97,27 +96,9 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
     }, [route.params?.autoStart, start]));
 
     const interruptedWithAudio = Boolean(savedRecording && notice === 'interrupted');
-    const openList = useCallback((replace: boolean) => {
-        const { index, routes } = navigation.getState();
-        if (routes[index - 1]?.name === 'Recordings') {
-            navigation.goBack();
-        } else if (replace) {
-            navigation.replace('Recordings');
-        } else {
-            visitingList.current = true;
-            navigation.navigate('Recordings');
-        }
-    }, [navigation]);
-
     useFocusEffect(useCallback(() => {
-        if (visitingList.current) {
-            // A new recording started from the list belongs to its own screen.
-            visitingList.current = false;
-            previousRecordingId.current = useMeetingRecorder.getState().lastSaved?.id;
-            return;
-        }
-        if (savedRecording && !interruptedWithAudio) openList(true);
-    }, [savedRecording, interruptedWithAudio, openList]));
+        if (savedRecording && !interruptedWithAudio) navigation.goBack();
+    }, [navigation, savedRecording, interruptedWithAudio]));
 
     const capturing = phase === 'recording' || phase === 'paused';
     const canOpenList = phase === 'idle' || phase === 'saveFailed';
@@ -160,7 +141,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
                     <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={t('recordings.openList')}
-                        onPress={() => openList(false)}
+                        onPress={navigation.goBack}
                         style={({ pressed }) => [styles.toolbarButton, pressed && styles.toolbarPressed]}
                     >
                         <Icon name="list" size={24} color={colors.text} />
