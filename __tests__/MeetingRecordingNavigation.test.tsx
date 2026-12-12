@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, PermissionsAndroid, Platform, SectionList, StyleSheet, Text, TextInput } from 'react-native';
+import { Alert, AppState, Platform, SectionList, StyleSheet, Text, TextInput } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -27,6 +27,13 @@ import { meetingRecorder, useMeetingRecorder } from '../src/services/meetingReco
 import { startRecordingWebDav } from '../src/services/recordingWebDav';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { RootStackParamList } from '../src/types/navigation';
+
+const mockGetNotificationPermission = jest.fn();
+const mockRequestNotificationPermission = jest.fn();
+jest.mock('expo-notifications', () => ({
+    getPermissionsAsync: () => mockGetNotificationPermission(),
+    requestPermissionsAsync: () => mockRequestNotificationPermission(),
+}));
 
 jest.mock('expo-audio', () => ({
     AudioModule: { AudioRecorder: jest.fn() },
@@ -212,7 +219,8 @@ describe('从闪念开录并从「我」管理录音', () => {
         jest.useFakeTimers();
         Platform.OS = 'android';
         await AsyncStorage.clear();
-        jest.spyOn(PermissionsAndroid, 'check').mockResolvedValue(true);
+        mockGetNotificationPermission.mockReset().mockResolvedValue({ granted: true });
+        mockRequestNotificationPermission.mockReset();
         mockPermission.mockReset();
         AppState.currentState = 'active';
         saved = [];
@@ -268,6 +276,26 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'b' } });
     });
 
+    it('Android 13 拒绝通知权限后仍可录音，再次开录不重复请求', async () => {
+        const version = Object.getOwnPropertyDescriptor(Platform, 'Version')!;
+        Object.defineProperty(Platform, 'Version', { value: 33, configurable: true });
+        try {
+            mockPermission.mockResolvedValue(permission(true));
+            mockGetNotificationPermission.mockResolvedValue({ granted: false, canAskAgain: true });
+            mockRequestNotificationPermission.mockResolvedValue({ granted: false });
+            await act(async () => navigation.navigate('Recordings'));
+            for (let attempt = 0; attempt < 2; attempt++) {
+                await press('开始录音');
+                expect(useMeetingRecorder.getState()).toMatchObject({ phase: 'recording', notificationDenied: true });
+                await press('结束录音');
+            }
+            expect(mockGetNotificationPermission).toHaveBeenCalledTimes(2);
+            expect(mockRequestNotificationPermission).toHaveBeenCalledTimes(1);
+        } finally {
+            Object.defineProperty(Platform, 'Version', version);
+        }
+    });
+
     it('从录音文件的悬浮入口直接开录，保存后回到同一个列表', async () => {
         mockPermission.mockResolvedValueOnce(permission(true));
         await act(async () => navigation.navigate('Recordings'));
@@ -280,6 +308,7 @@ describe('从闪念开录并从「我」管理录音', () => {
         expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
         expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs', 'Recordings']);
         expect(fsService.saveRecording).toHaveBeenCalledTimes(1);
+        expect(saved[0].id).toMatch(/^\d{13}-[0-9a-f]{16}$/);
         expect(texts()).toContain(saved[0].title);
     });
 

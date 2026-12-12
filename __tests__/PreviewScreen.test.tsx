@@ -1,6 +1,7 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, Linking, TouchableOpacity } from 'react-native';
+import { Alert, TouchableOpacity } from 'react-native';
+import * as Linking from 'expo-linking';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import * as Clipboard from 'expo-clipboard';
@@ -284,7 +285,7 @@ describe('PreviewScreen 预览页加固', () => {
     it('点击相对链接、纯锚点与外部链接时按规范路由或交由系统打开', async () => {
         jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '# 目录', mtime: 100 });
         const canOpenSpy = jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
-        const openUrlSpy = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const openUrlSpy = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
 
         await mount({ filePath: '/workspace/dir/current.md', source: 'server', title: 'current.md' });
         await sendWebMessage('ON_READY');

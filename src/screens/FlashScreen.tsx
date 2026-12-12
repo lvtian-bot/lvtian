@@ -1,5 +1,6 @@
 import React, { useState, useCallback } from 'react';
-import { View, StyleSheet, FlatList, Pressable, Platform, Text, Alert, Clipboard, BackHandler, Share } from 'react-native';
+import { View, StyleSheet, FlatList, Pressable, Platform, Text, Alert, BackHandler, Share } from 'react-native';
+import * as Clipboard from 'expo-clipboard';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -129,9 +130,10 @@ export const FlashScreen = () => {
             {
                 label: t('common.copy'),
                 icon: 'content-copy',
-                onPress: () => {
-                    Clipboard.setString(selectedNote.content.trim());
-                    Alert.alert(t('common.notice'), t('common.copiedToClipboard'));
+                onPress: async () => {
+                    const copied = await Clipboard.setStringAsync(selectedNote.content.trim()).catch(() => false);
+                    if (copied) Alert.alert(t('common.notice'), t('common.copiedToClipboard'));
+                    else Alert.alert(t('common.error'), t('chat.copyError'));
                 },
             },
             {

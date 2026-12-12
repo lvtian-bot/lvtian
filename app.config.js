@@ -134,11 +134,6 @@ module.exports = {
         orientation: "portrait",
         icon: "./assets/icon.png",
         userInterfaceStyle: "light",
-        splash: {
-            image: "./assets/icon.png",
-            resizeMode: "contain",
-            backgroundColor: "#FFFFFF"
-        },
         ios: {
             supportsTablet: true,
             bundleIdentifier: "com.lvtian",
@@ -192,7 +187,12 @@ module.exports = {
                 android: { enabled: true, singleShareMimeTypes: ["text/plain"] }
             }],
             "expo-localization",
-            "expo-status-bar",
+            ["expo-splash-screen", {
+                image: "./assets/icon.png",
+                resizeMode: "contain",
+                backgroundColor: "#FFFFFF"
+            }],
+            ["expo-status-bar", { style: "dark" }],
             // Referencing plugins defined above
             withSelectionColors,
             withCustomBuildGradle,

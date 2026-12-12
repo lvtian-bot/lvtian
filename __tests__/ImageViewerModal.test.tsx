@@ -1,6 +1,7 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
 import { ActivityIndicator, Animated, View } from 'react-native';
+import { Image } from 'expo-image';
 import { ImageViewerModal } from '../src/components/ImageViewerModal';
 import '../src/i18n';
 
@@ -100,7 +101,10 @@ describe('ImageViewerModal responder gestures', () => {
     let onClose: jest.Mock;
     const advance = (ms: number) => act(() => jest.advanceTimersByTime(ms));
     const transform = () => {
-        const entries = renderer.root.findByType(Animated.Image).props.style[1].transform;
+        const imageContainer = renderer.root.find(node =>
+            node.type === Animated.View && node.findAllByType(Image).length === 1
+        );
+        const entries = imageContainer.props.style[1].transform;
         const value = (index: number, key: string): number => entries[index][key].__getValue();
         return { x: value(0, 'translateX'), y: value(1, 'translateY'), scale: value(2, 'scale') };
     };
@@ -113,10 +117,10 @@ describe('ImageViewerModal responder gestures', () => {
 
     it('打开查看器时允许先显示加载状态，再接收图片地址', () => {
         act(() => renderer.update(<ImageViewerModal visible imageUri={null} onClose={onClose} />));
-        expect(renderer.root.findAllByType(Animated.Image)).toHaveLength(0);
+        expect(renderer.root.findAllByType(Image)).toHaveLength(0);
         expect(renderer.root.findByType(ActivityIndicator)).toBeDefined();
         act(() => renderer.update(<ImageViewerModal visible imageUri="file:///other.jpg" onClose={onClose} />));
-        act(() => renderer.root.findByType(Animated.Image).props.onLoadEnd());
+        act(() => renderer.root.findByType(Image).props.onLoadEnd());
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
     });
 

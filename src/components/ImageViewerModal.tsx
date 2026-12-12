@@ -6,12 +6,14 @@ import {
     TouchableOpacity,
     Dimensions,
     ActivityIndicator,
-    StatusBar,
     Platform,
     PanResponder,
     Animated,
-    type ImageURISource,
 } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
+import Constants from 'expo-constants';
+import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
+import { Image, type ImageSource } from 'expo-image';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { theme } from '../utils/theme';
@@ -19,7 +21,7 @@ import { theme } from '../utils/theme';
 interface ImageViewerModalProps {
     visible: boolean;
     imageUri: string | null;
-    imageHeaders?: ImageURISource['headers'];
+    imageHeaders?: ImageSource['headers'];
     onClose: () => void;
     onLoadError?: () => void;
 }
@@ -32,6 +34,7 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
     onLoadError,
 }) => {
     const { t } = useTranslation();
+    const insets = React.useContext(SafeAreaInsetsContext);
     const [loading, setLoading] = useState(true);
     const { width: screenWidth, height: screenHeight } = Dimensions.get('window');
 
@@ -218,7 +221,8 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
 
     if (!visible) return null;
 
-    const topOffset = Platform.OS === 'ios' ? 48 : (StatusBar.currentHeight ? StatusBar.currentHeight + 12 : 32);
+    const top = insets?.top || Constants.statusBarHeight;
+    const topOffset = Platform.OS === 'ios' ? 48 : (top ? top + 12 : 32);
 
     return (
         <Modal
@@ -229,10 +233,9 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
             onRequestClose={onClose}
         >
             <View style={styles.container}>
-                <StatusBar barStyle="light-content" />
+                <StatusBar style="light" />
                 {imageUri && <View style={styles.gestureContainer} {...panResponder.panHandlers}>
-                    <Animated.Image
-                        source={{ uri: imageUri, ...(imageHeaders ? { headers: imageHeaders } : {}) }}
+                    <Animated.View
                         style={[
                             styles.image,
                             {
@@ -245,11 +248,17 @@ export const ImageViewerModal: React.FC<ImageViewerModalProps> = ({
                                 ],
                             },
                         ]}
-                        resizeMode="contain"
-                        onLoadStart={() => setLoading(true)}
-                        onLoadEnd={() => setLoading(false)}
-                        onError={onLoadError}
-                    />
+                    >
+                        <Image
+                            source={{ uri: imageUri, ...(imageHeaders ? { headers: imageHeaders } : {}) }}
+                            style={StyleSheet.absoluteFill}
+                            contentFit="contain"
+                            cachePolicy="none"
+                            onLoadStart={() => setLoading(true)}
+                            onLoadEnd={() => setLoading(false)}
+                            onError={onLoadError}
+                        />
+                    </Animated.View>
                 </View>}
 
                 {(!imageUri || loading) && (

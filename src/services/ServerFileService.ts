@@ -1,4 +1,4 @@
-import type { ImageURISource } from 'react-native';
+import type { ImageSource } from 'expo-image';
 import { useAssistantStore } from '../store/useAssistantStore';
 import {
     FileSystemInfo,
@@ -21,7 +21,7 @@ export function isChatImageName(name: string): boolean {
 
 export function getChatReplyImageSource(
     serverUrl: string, token: string, reference: ChatReplyImageReference,
-): ImageURISource | undefined {
+): ImageSource | undefined {
     if (!token.trim() || /[\r\n\0]/.test(token)) return undefined;
     try {
         const query = 'id' in reference

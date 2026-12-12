@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import SHA256 from 'crypto-js/sha256';
+import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
 import Utf8 from 'crypto-js/enc-utf8';
 import type { AutomaticTask } from '../types/automaticTasks';
 import { isAutomaticTask } from './AutomaticTaskService';
@@ -21,8 +21,8 @@ function byteLength(text: string): number {
 export class AutomaticTaskCache {
     private writes: Promise<void> = Promise.resolve();
 
-    private identity(url: string, token: string): string {
-        return SHA256(JSON.stringify([url.trim().replace(/\/+$/, ''), token.trim()])).toString();
+    private identity(url: string, token: string): Promise<string> {
+        return digestStringAsync(CryptoDigestAlgorithm.SHA256, JSON.stringify([url.trim().replace(/\/+$/, ''), token.trim()]));
     }
 
     async read(url: string, token: string): Promise<TaskCatalogSnapshot | undefined> {

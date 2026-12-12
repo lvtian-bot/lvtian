@@ -1,4 +1,5 @@
-import { AppState, PermissionsAndroid, Platform } from 'react-native';
+import { getRandomValues } from 'expo-crypto';
+import { AppState, Platform } from 'react-native';
 import { AudioModule, RecordingPresets, requestRecordingPermissionsAsync, setAudioModeAsync } from 'expo-audio';
 import type { AudioRecorder, RecorderState, RecordingStatus } from 'expo-audio';
 import { create } from 'zustand';
@@ -63,11 +64,12 @@ function defaultTitle(date: Date): string {
 
 async function notificationIsAllowed(): Promise<boolean> {
     if (Number(Platform.Version) < 33) return true;
-    const permission = PermissionsAndroid.PERMISSIONS.POST_NOTIFICATIONS;
-    if (await PermissionsAndroid.check(permission)) return true;
-    if (notificationRequested) return false;
+    const notifications = require('expo-notifications') as typeof import('expo-notifications');
+    const permission = await notifications.getPermissionsAsync();
+    if (permission.granted) return true;
+    if (!permission.canAskAgain || notificationRequested) return false;
     notificationRequested = true;
-    return (await PermissionsAndroid.request(permission)) === PermissionsAndroid.RESULTS.GRANTED;
+    return (await notifications.requestPermissionsAsync()).granted;
 }
 
 function stopWatching() {
@@ -186,7 +188,7 @@ async function start(isScreenActive: () => boolean) {
             });
         }
         const date = new Date();
-        const suffix = Array.from(crypto.getRandomValues(new Uint8Array(8)), byte =>
+        const suffix = Array.from(getRandomValues(new Uint8Array(8)), byte =>
             byte.toString(16).padStart(2, '0')).join('');
         const active = { id: date.getTime() + '-' + suffix, title: defaultTitle(date) };
         await recorder.prepareToRecordAsync({

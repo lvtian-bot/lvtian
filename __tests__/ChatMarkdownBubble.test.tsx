@@ -1,5 +1,5 @@
 import React from 'react';
-import { Linking } from 'react-native';
+import * as Linking from 'expo-linking';
 import ReactTestRenderer from 'react-test-renderer';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
@@ -40,7 +40,7 @@ describe('聊天 Markdown 原生组件接入', () => {
     });
 
     it('服务端文件路径只解码一次，外部链接仅打开支持的协议', async () => {
-        const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(undefined);
+        const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
         await render();
         for (const url of ['file:///workspace/完成度100%.md', 'sandbox:/mnt/a%2520b.md', './x%20y.md',
             'https://example.org', 'data:text/html,example', 'content://local/image', 'file://other/path', '//other/path']) {

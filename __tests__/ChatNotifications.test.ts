@@ -67,6 +67,14 @@ beforeEach(async () => {
 });
 afterEach(() => { stop?.(); stop = undefined; });
 
+it('首次注册生成 16 字节随机路由，再次读取保留原值', async () => {
+    const identity = 'new-device';
+    const route = await getSystemNotificationRoute(identity);
+    expect(route).toMatch(/^[0-9a-f]{32}$/);
+    expect(await getSystemNotificationRoute(identity)).toBe(route);
+    expect(await AsyncStorage.getItem('lvtian-task-notification-route:' + route)).toBe(identity);
+});
+
 it('requests system permission before enabling notifications without changing previews', async () => {
     useSettingsStore.setState({ chatNotificationsEnabled: false });
     mockGetPermissions.mockResolvedValue({ granted: false, canAskAgain: true });

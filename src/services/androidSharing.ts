@@ -1,4 +1,5 @@
-import { AppState, Linking, Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
+import * as Linking from 'expo-linking';
 import { clearSharedPayloads, getSharedPayloads, type SharePayload } from 'expo-sharing';
 
 export function startAndroidSharing(enqueue: (texts: string[]) => void) {

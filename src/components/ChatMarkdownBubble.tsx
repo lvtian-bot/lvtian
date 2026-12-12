@@ -1,5 +1,6 @@
 import React, { useMemo, useRef } from 'react';
-import { Linking, Platform, StyleSheet, Text, View } from 'react-native';
+import { Platform, StyleSheet, Text, View } from 'react-native';
+import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
 import { EnrichedMarkdownText, type MarkdownRenderers, type MarkdownStyle } from 'react-native-enriched-markdown';
 import { getChatReplyImageSource } from '../services/ServerFileService';

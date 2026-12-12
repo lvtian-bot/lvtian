@@ -1,6 +1,8 @@
 import React from 'react';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import { AppState, Linking, Platform, type AppStateStatus } from 'react-native';
+import { AppState, Platform, type AppStateStatus } from 'react-native';
+import * as Linking from 'expo-linking';
+import { StatusBar } from 'expo-status-bar';
 import * as Sharing from 'expo-sharing';
 import App from '../App';
 import { useChatShareStore } from '../src/store/useChatShareStore';
@@ -104,6 +106,7 @@ it('冷启动在导航就绪后打开主聊天，前台和链接事件不会重�
     const original = '  # 标题\n\n正文  ';
     payloads = [text(original)];
     mount();
+    expect(app.root.findByType(StatusBar).props.style).toBe('dark');
     expect(mockNavigate).not.toHaveBeenCalled();
     expect(useChatShareStore.getState().pending).toBe('');
     ready();

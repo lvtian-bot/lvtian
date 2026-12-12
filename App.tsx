@@ -1,4 +1,3 @@
-import 'react-native-get-random-values';
 import { refreshAppLanguage } from './src/i18n';
 import React, { useCallback, useEffect, useRef } from 'react';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
@@ -6,7 +5,8 @@ import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { KeyboardProvider } from 'react-native-keyboard-controller';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { AppNavigator } from './src/navigation/AppNavigator';
-import { AppState, StyleSheet, StatusBar } from 'react-native';
+import { AppState, StyleSheet } from 'react-native';
+import { StatusBar } from 'expo-status-bar';
 
 // Imports for cloud service initialization
 import { useSettingsStore } from './src/store/useSettingsStore';
@@ -99,7 +99,7 @@ function App(): React.JSX.Element | null {
     <GestureHandlerRootView style={styles.container}>
       <KeyboardProvider>
         {/* edge-to-edge 下状态栏透明，底色由各页头部背景透出 */}
-        <StatusBar barStyle="dark-content" />
+        <StatusBar style="dark" />
         <SafeAreaProvider>
           <NavigationContainer ref={navigationRef} onReady={handleNavigationReady} onStateChange={handleNavigationStateChange}>
             <AppNavigator />
