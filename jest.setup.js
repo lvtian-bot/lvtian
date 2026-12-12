@@ -1,5 +1,11 @@
 require('react-native-gesture-handler/jestSetup');
 
+// 单独挂载的列表行没有 App 的手势根节点。保留真实手势钩子，模拟不占布局的原生容器。
+jest.mock('react-native-gesture-handler', () => ({
+  ...jest.requireActual('react-native-gesture-handler'),
+  GestureDetector: ({ children }) => children,
+}));
+
 jest.mock('react-native-reanimated', () => {
   const { useRef } = require('react');
   const { View, FlatList } = require('react-native');
@@ -10,6 +16,7 @@ jest.mock('react-native-reanimated', () => {
     useAnimatedScrollHandler: (handler) => (event) => handler(event.nativeEvent),
     createAnimatedComponent,
     makeMutable: (value) => ({ value }),
+    isSharedValue: value => value?._isReanimatedSharedValue === true,
     useSharedValue: (value) => useRef({ value }).current,
     useAnimatedStyle: (fn) => fn(),
     useDerivedValue: (fn) => ({ get value() { return fn(); } }),

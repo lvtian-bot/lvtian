@@ -619,12 +619,22 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         }
     }, [interactionRow, displayMessages, closeSelection]);
 
-    const menuMessage = menu && (messages.find(message => message.id === menu.body.id)
-        ?? (extraReply?.id === menu.body.id ? extraReply : undefined));
-    const canQuote = Boolean(serverIdentity && menuMessage && menuMessage.seq > clearedSeq
-        && menuMessage.content.trim() && !pendingById.has(menuMessage.id)
-        && (menuMessage.role === 'user' ? ['sent', 'done'] : ['done', 'error']).includes(menuMessage.status)
-        && menuMessage.role !== 'system');
+    // 时间线可能只展示一段，长按和右滑都引用原始消息。
+    const findMessage = (id: string) => messages.find(message => message.id === id)
+        ?? (extraReply?.id === id ? extraReply : undefined);
+    const menuMessage = menu && findMessage(menu.body.id);
+    const canQuote = (message?: AssistantMessage) => Boolean(serverIdentity && message && message.seq > clearedSeq
+        && message.content.trim() && !pendingById.has(message.id)
+        && (message.role === 'user' ? ['sent', 'done'] : ['done', 'error']).includes(message.status)
+        && message.role !== 'system');
+    const quoteMessage = (message: AssistantMessage) => {
+        if (!canQuote(message) || !serverIdentity || message.role === 'system') return;
+        releaseFrozenComposer();
+        const preview = (getBackgroundRecoveryText(message, t) ?? message.content).trim().replace(/\s+/g, ' ').slice(0, 160);
+        setDraftQuote({ serverIdentity, quote: { id: message.id, role: message.role, seq: message.seq, preview } });
+        setIsAttachMenuVisible(false);
+        chatInputRef.current?.focus();
+    };
     const copyText = (text: string, selection?: MessageMenuAnchor) => {
         void Clipboard.setStringAsync(text).then(copied => {
             if (copied) {
@@ -637,14 +647,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         setMenu(undefined);
         if (!menuMessage || !menu) return;
         if (action === 'copy') copyText(getBackgroundRecoveryText(menuMessage, t) ?? menuMessage.content);
-        else if (action === 'quote') {
-            if (!canQuote || !serverIdentity || menuMessage.role === 'system') return;
-            releaseFrozenComposer();
-            const preview = (getBackgroundRecoveryText(menuMessage, t) ?? menuMessage.content).trim().replace(/\s+/g, ' ').slice(0, 160);
-            setDraftQuote({ serverIdentity, quote: { id: menuMessage.id, role: menuMessage.role, seq: menuMessage.seq, preview } });
-            setIsAttachMenuVisible(false);
-            chatInputRef.current?.focus();
-        } else if (action === 'select') {
+        else if (action === 'quote') quoteMessage(menuMessage);
+        else if (action === 'select') {
             if (menu.body.text.trim()) setSelecting(menu);
         } else AssistantClient.getInstance().withdrawPending(menuMessage.id, action);
     };
@@ -1135,8 +1139,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const source = isUser && item.quote && item.quote.seq > clearedSeq ? item.quote : undefined;
                     const sendFailed = isUser && Boolean(pendingItem?.failed);
                     const rowKey = item.timelineKey ?? item.id;
+                    const original = item.timelineKey ? findMessage(item.id) : item;
+                    const onQuote = !menu && !selecting && original && canQuote(original) ? () => quoteMessage(original) : undefined;
                     const actions = (key: string, text: string, markdown = false) => ({
-                        open: openMessageMenu, body: { id: item.id, rowKey, key, text, markdown, user: isUser },
+                        open: openMessageMenu, onQuote, body: { id: item.id, rowKey, key, text, markdown, user: isUser },
                     });
                     const statusText = item.status === 'error' && item.errorMessage ? translateErrorMessage(item.errorMessage)
                         : item.status === 'done' && item.stopReason && item.stopReason !== 'end_turn'
@@ -1296,7 +1302,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 pointerEvents={menu || selecting ? 'box-none' : 'none'}
                 style={[StyleSheet.absoluteFill, { top: selectionTop }, selectionViewportStyle]}>
                 <View ref={viewportRef} collapsable={false} onLayout={rememberViewport} style={StyleSheet.absoluteFill} pointerEvents="box-none">
-                    {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.body.id)} canQuote={canQuote}
+                    {menu && menuMessage && <ChatMessageMenu anchor={menu} pending={pendingById.has(menu.body.id)} canQuote={canQuote(menuMessage)}
                         headerOverlap={Math.max(0, identityHeight - selectionTop)} close={closeSelection} choose={chooseMessageAction} />}
                 </View>
             </Animated.View>

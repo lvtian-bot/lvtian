@@ -3,6 +3,8 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import ReactTestRenderer from 'react-test-renderer';
 import { Alert, FlatList, Keyboard, Platform, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as Linking from 'expo-linking';
+import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
+import { createGestureController } from 'react-native-gesture-handler/jest-utils';
 import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import * as Reanimated from 'react-native-reanimated';
 import * as KeyboardController from 'react-native-keyboard-controller';
@@ -436,6 +438,50 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
+    it('右滑引用本人消息，短滑、左滑、斜滑、取消手势以及待发与生成中的消息不触发', async () => {
+        const item = { id: 'swipe', seq: 1, role: 'user', status: 'sent', content: '原消息', timestamp: 1 } as const;
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ credentialsStatus: 'ready', clearedSeq: 0, pendingSendQueue: [], messages: [item] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const list = () => root.findByType(FlatList);
+        const renderRow = () => list().props.renderItem({ item: list().props.data[0], index: 0 });
+        let row!: ReactTestRenderer.ReactTestRenderer;
+        await ReactTestRenderer.act(async () => { row = ReactTestRenderer.create(renderRow()); });
+        const swipe = (dx: number, dy: number, cancel = false) => ReactTestRenderer.act(async () => {
+            const gesture = createGestureController(row.root.findByType(GestureDetector).props.gesture as PanGesture);
+            gesture.begin({ absoluteX: 100, absoluteY: 200 });
+            gesture.activate();
+            const end = { absoluteX: 100 + dx, absoluteY: 200 + dy };
+            if (cancel) gesture.cancel(end);
+            else gesture.end(end);
+        });
+        const draft = () => root.findAllByProps({ testID: 'chat-draft-quote' });
+        await swipe(20, 0);
+        await swipe(-70, 0);
+        await swipe(50, 80);
+        await swipe(60, 0, true);
+        expect(draft()).toHaveLength(0);
+        await swipe(52, 6);
+        expect(draft()[0].findAllByType(Text).map(node => node.props.children)).toContain(item.content);
+        expect(root.findAllByType(ChatMessageMenu)).toHaveLength(0);
+        await ReactTestRenderer.act(async () => draft()[0].findByType(TouchableOpacity).props.onPress());
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ pendingSendQueue: [{ sessionId: 'main', messageId: item.id, content: item.content }] });
+        });
+        await ReactTestRenderer.act(async () => row.update(renderRow()));
+        await swipe(60, 0);
+        expect(draft()).toHaveLength(0);
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ pendingSendQueue: [], messages: [{ ...item, role: 'assistant', status: 'processing' }] });
+        });
+        await ReactTestRenderer.act(async () => row.update(renderRow()));
+        await swipe(60, 0);
+        expect(draft()).toHaveLength(0);
+        await ReactTestRenderer.act(async () => row.unmount());
+    });
+
     it('工具调用前后的气泡独立选择，复制和引用都保留完整回复', async () => {
         const first = '我先检查。', second = '检查完毕，文件是 `demo.ts`。';
         const item = { id: 'split', seq: 1, role: 'assistant' as const, status: 'done' as const, timestamp: 1,
@@ -475,8 +521,15 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => draft.findByType(TouchableOpacity).props.onPress());
         expect(root.findAllByProps({ testID: 'chat-draft-quote' })).toHaveLength(0);
         expect(root.findByType(TextInput).props.value).toBe('请解释');
-        await open(0);
-        await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.choose('quote'));
+        await ReactTestRenderer.act(async () => {
+            const bubble = row.root.findByProps({ testID: `assistant-prose-split-text-${first.length}` });
+            const gesture = createGestureController(bubble.findByType(GestureDetector).props.gesture as PanGesture);
+            gesture.begin({ absoluteX: 40, absoluteY: 70 });
+            gesture.activate();
+            gesture.end({ absoluteX: 96, absoluteY: 73 });
+        });
+        expect(send).not.toHaveBeenCalled();
+        expect(root.findByType(TextInput).props.value).toBe('请解释');
         await ReactTestRenderer.act(async () => root.findAllByType(TouchableOpacity)
             .find(button => button.props.accessibilityLabel === i18n.t('common.send'))!.props.onPress());
         expect(send).toHaveBeenCalledWith('请解释', undefined, undefined, {
