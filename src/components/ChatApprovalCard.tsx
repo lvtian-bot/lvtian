@@ -1,10 +1,10 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState } from 'react';
 import { ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import type { ApprovalRequest } from '../types/assistantProtocol';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
-import { theme } from '../utils/theme';
 import { floatingSurfaceShadow } from './surfaceShadows';
 
 export interface ChatApprovalCardProps {
@@ -15,6 +15,8 @@ export interface ChatApprovalCardProps {
 
 /** 主聊天输入区上方的人工审批浮卡，支持多条并发审批单卡分页与显著长期授权按钮。 */
 export function ChatApprovalCard({ approvals, metrics, onRespond }: ChatApprovalCardProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     // 按 approvalId 锚定当前展示项，避免前置审批结束或超时后视图跳变。
     const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -36,7 +38,7 @@ export function ChatApprovalCard({ approvals, metrics, onRespond }: ChatApproval
             <View style={styles.header}>
                 <View style={styles.headerLead}>
                     <View style={styles.iconBadge}>
-                        <Icon name="verified-user" size={15} color={theme.colors.primaryDark} />
+                        <Icon name="verified-user" size={15} color={colors.primaryDark} />
                     </View>
                     <Text style={[styles.title, { fontSize: metrics.chatBody }]}>
                         {t('assistant.approvalRequired', '请求确认')}
@@ -65,7 +67,7 @@ export function ChatApprovalCard({ approvals, metrics, onRespond }: ChatApproval
                             <Icon
                                 name="chevron-left"
                                 size={18}
-                                color={currentIndex === 0 ? theme.colors.chevron : theme.colors.textSecondary}
+                                color={currentIndex === 0 ? colors.chevron : colors.textSecondary}
                             />
                         </TouchableOpacity>
                         <Text testID="approval-queue-counter" style={styles.pagerText}>
@@ -84,7 +86,7 @@ export function ChatApprovalCard({ approvals, metrics, onRespond }: ChatApproval
                             <Icon
                                 name="chevron-right"
                                 size={18}
-                                color={currentIndex === approvals.length - 1 ? theme.colors.chevron : theme.colors.textSecondary}
+                                color={currentIndex === approvals.length - 1 ? colors.chevron : colors.textSecondary}
                             />
                         </TouchableOpacity>
                     </View>
@@ -141,7 +143,7 @@ export function ChatApprovalCard({ approvals, metrics, onRespond }: ChatApproval
                             accessibilityLabel={choice.label}
                             onPress={() => onRespond(currentApproval.approvalId, true, choice.id)}
                         >
-                            <Icon name="done-all" size={17} color={theme.colors.primaryDark} style={styles.choiceIcon} />
+                            <Icon name="done-all" size={17} color={colors.primaryDark} style={styles.choiceIcon} />
                             <Text style={[styles.choiceBtnText, { fontSize: buttonFontSize }]} numberOfLines={2}>
                                 {choice.label}
                             </Text>
@@ -153,10 +155,10 @@ export function ChatApprovalCard({ approvals, metrics, onRespond }: ChatApproval
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     card: {
         ...floatingSurfaceShadow,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderRadius: 20,
         marginHorizontal: 14,
         marginTop: 6,
@@ -165,7 +167,7 @@ const styles = StyleSheet.create({
         paddingTop: 14,
         paddingBottom: 12,
         borderWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.colors.border,
+        borderColor: colors.border,
     },
     header: {
         flexDirection: 'row',
@@ -184,16 +186,16 @@ const styles = StyleSheet.create({
         width: 26,
         height: 26,
         borderRadius: 13,
-        backgroundColor: theme.colors.primaryLight,
+        backgroundColor: colors.primaryLight,
         alignItems: 'center',
         justifyContent: 'center',
     },
     title: {
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
     },
     toolBadge: {
-        backgroundColor: theme.colors.inputBg,
+        backgroundColor: colors.inputBg,
         borderRadius: 8,
         paddingHorizontal: 8,
         paddingVertical: 3,
@@ -201,7 +203,7 @@ const styles = StyleSheet.create({
     },
     toolBadgeText: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
     pager: {
         flexDirection: 'row',
@@ -213,14 +215,14 @@ const styles = StyleSheet.create({
     },
     pagerText: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         fontWeight: '500',
         minWidth: 32,
         textAlign: 'center',
     },
     promptScroll: {
         maxHeight: 136,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
         borderRadius: 12,
         marginTop: 10,
         marginBottom: 12,
@@ -230,7 +232,7 @@ const styles = StyleSheet.create({
         paddingVertical: 10,
     },
     promptText: {
-        color: theme.colors.text,
+        color: colors.text,
     },
     primaryRow: {
         flexDirection: 'row',
@@ -246,17 +248,17 @@ const styles = StyleSheet.create({
         paddingVertical: 10,
     },
     rejectBtn: {
-        backgroundColor: theme.colors.inputBg,
+        backgroundColor: colors.inputBg,
     },
     rejectBtnText: {
-        color: theme.colors.text,
+        color: colors.text,
         fontWeight: '500',
     },
     approveBtn: {
-        backgroundColor: theme.colors.primaryDark,
+        backgroundColor: colors.primaryDark,
     },
     approveBtnText: {
-        color: theme.colors.white,
+        color: colors.onPrimary,
         fontWeight: '600',
     },
     choicesList: {
@@ -271,17 +273,17 @@ const styles = StyleSheet.create({
         borderRadius: 12,
         paddingHorizontal: 14,
         paddingVertical: 10,
-        backgroundColor: theme.colors.primaryLight,
+        backgroundColor: colors.primaryLight,
         borderWidth: 1,
-        borderColor: theme.colors.primary,
+        borderColor: colors.primary,
     },
     choiceIcon: {
         marginRight: 6,
     },
     choiceBtnText: {
-        color: theme.colors.primaryDark,
+        color: colors.primaryDark,
         fontWeight: '600',
         textAlign: 'center',
         flexShrink: 1,
     },
-});
+}));

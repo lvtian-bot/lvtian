@@ -3,7 +3,8 @@ import type { BubbleBody, BubbleRect } from '../components/ChatBubbleSurface';
 import type { FontSizeMetrics } from './fontSize';
 import { chatSelectionColor } from './chatSelection';
 import { chatTableMinColumnWidth } from './chatTableLayout';
-import { colors, textInputColors } from './theme';
+import { markdownHeadings, markdownSpacing } from './markdownTypography';
+import { colors as lightColors, textInputColors } from './theme';
 
 const gripSize = 24;
 const touchSize = 56;
@@ -113,7 +114,10 @@ interface SelectionLayout {
 }
 
 export function chatSelectionDocument(body: BubbleBody, metrics: FontSizeMetrics, fontScale: number,
-    copy: string, layout: SelectionLayout) {
+    copy: string, layout: SelectionLayout, colors = lightColors) {
+    const headings = Object.entries(markdownHeadings(metrics.chatBody, colors)).map(([tag, style]) =>
+        tag + '{font-size:' + style.fontSize * fontScale + 'px;line-height:' + style.lineHeight * fontScale + 'px;color:' + style.color + '}'
+    ).join('');
     const markup = body.markdown ? markdown.render(body.text).trimEnd() : escape(body.text);
     const minColumnWidth = chatTableMinColumnWidth(metrics.chatBody, fontScale);
     return `<!doctype html><html><head><meta charset="utf-8">
@@ -122,12 +126,12 @@ export function chatSelectionDocument(body: BubbleBody, metrics: FontSizeMetrics
 <style>
 *{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden;background:transparent}body{-webkit-user-select:none;user-select:none;color:${colors.text};font-family:system-ui,sans-serif}
 #backdrop{position:fixed;inset:0}#spotlight{position:fixed;overflow:hidden;border-radius:20px;box-shadow:0 0 0 200vmax rgba(0,0,0,.46);pointer-events:none}
-main{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;pointer-events:auto;background:${body.user ? '#D9EAFD' : colors.surface}}
+main{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;pointer-events:auto;background:${body.user ? colors.userBubble : colors.surface}}
 article{position:relative;padding:12px 16px;overflow-wrap:anywhere;font-size:${metrics.chatBody * fontScale}px;line-height:${metrics.chatLineHeight * fontScale}px}
-.literal,pre{white-space:pre-wrap}p,ul,ol{margin:0 0 8px}ul,ol{padding-left:1.6em}li>span:first-child+p{display:inline}
-h1,h2,h3,h4,h5,h6{line-height:1.3;margin:12px 0 8px}h1{font-size:${metrics.chatHeading1 * fontScale}px}h2{font-size:${metrics.chatHeading2 * fontScale}px}h3{font-size:${metrics.chatHeading3 * fontScale}px}
-article>:first-child{margin-top:0}article>:last-child{margin-bottom:0}pre{padding:10px;border-radius:8px;background:#8080800d}code{background:#1f293314;font:0.9em monospace}pre code{background:transparent}
-blockquote{margin:8px 0;padding-left:12px;border-left:4px solid ${colors.border}}
+.literal,pre{white-space:pre-wrap}p,ul,ol{margin:0 0 ${markdownSpacing.paragraph}px}ul,ol{padding-left:1.6em}li>span:first-child+p{display:inline}
+h1,h2,h3,h4,h5,h6{margin:${markdownSpacing.headingTop}px 0 ${markdownSpacing.headingBottom}px}${headings}
+article>:first-child{margin-top:0}article>:last-child{margin-bottom:0}pre{padding:10px;border-radius:8px;background:${colors.inputBg}}code{background:${colors.code};font:${metrics.chatCode * fontScale}px monospace}pre code{background:transparent}
+blockquote{color:${colors.textSecondary};margin:8px 0;padding-left:12px;border-left:4px solid ${colors.border}}
 .table-scroll{max-width:100%;overflow-x:auto;overscroll-behavior-x:contain;margin:8px 0}
 table{width:100%;min-width:calc(${minColumnWidth}px * var(--columns,1) + 2px);table-layout:fixed;border-collapse:collapse}
 td,th{padding:8px;border:1px solid ${colors.border}}th{text-align:start;background:${colors.inputBg}}

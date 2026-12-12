@@ -1,10 +1,10 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useState } from 'react';
 import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 import { requireOptionalNativeModule } from 'expo';
 
 import { formatRecordingTime } from '../utils/recordingTime';
 import { recordingWaveformHeight } from '../utils/recordingPresentation';
-import { theme } from '../utils/theme';
 
 interface NativeWaveform {
     begin(): number;
@@ -16,6 +16,8 @@ const peaksCache = new Map<string, number[]>();
 const fractions = [0, 1 / 3, 2 / 3, 1];
 
 export function PlaybackWaveform({ uri, duration, progress }: { uri?: string; duration: number; progress: number }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { height } = useWindowDimensions();
     const [loaded, setLoaded] = useState<{ uri: string; peaks: number[] }>();
     const peaks = loaded?.uri === uri ? loaded?.peaks : undefined;
@@ -84,17 +86,17 @@ export function PlaybackWaveform({ uri, duration, progress }: { uri?: string; du
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     waveform: { marginHorizontal: 16 },
     labels: { flexDirection: 'row', justifyContent: 'space-between', paddingBottom: 8 },
-    tick: { color: theme.colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
+    tick: { color: colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
     plot: { flex: 1 },
-    grid: { position: 'absolute', height: '100%', width: StyleSheet.hairlineWidth, backgroundColor: theme.colors.border },
+    grid: { position: 'absolute', height: '100%', width: StyleSheet.hairlineWidth, backgroundColor: colors.border },
     baseline: {
         position: 'absolute', top: '50%', height: StyleSheet.hairlineWidth,
-        width: '100%', backgroundColor: theme.colors.border,
+        width: '100%', backgroundColor: colors.border,
     },
-    bar: { position: 'absolute', top: '50%', width: 2, borderRadius: 1, backgroundColor: theme.colors.primaryDark },
+    bar: { position: 'absolute', top: '50%', width: 2, borderRadius: 1, backgroundColor: colors.primaryDark },
     unplayed: { opacity: 0.33 },
-    cursor: { position: 'absolute', height: '100%', width: 1, backgroundColor: theme.colors.primaryDark },
-});
+    cursor: { position: 'absolute', height: '100%', width: 1, backgroundColor: colors.primaryDark },
+}));

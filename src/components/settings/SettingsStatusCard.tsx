@@ -1,7 +1,7 @@
+import { useAppColors, themedStyles } from '../../utils/appearance';
 import React, { type ComponentProps } from 'react';
 import { View, Text, StyleSheet, Pressable, ActivityIndicator } from 'react-native';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
-import { theme } from '../../utils/theme';
 import { useSettingsFont } from './useSettingsFont';
 import { auxFontSizes } from '../../utils/fontSize';
 
@@ -34,6 +34,8 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
     action,
     secondaryAction,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     const actions = [action, secondaryAction].filter(item => item !== undefined);
     const hasActions = actions.length > 0;
@@ -47,7 +49,7 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
     const body = (
         <>
             {icon ? (
-                <MaterialCommunityIcons name={icon} size={22} color={theme.colors.textSecondary} />
+                <MaterialCommunityIcons name={icon} size={22} color={colors.textSecondary} />
             ) : (
                 <View style={[styles.dot, tone === 'muted' && styles.dotMuted]} />
             )}
@@ -73,7 +75,7 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
                                 ]}
                             >
                                 {item.busy ? <ActivityIndicator size="small"
-                                    color={item.variant ? theme.colors.primaryDark : theme.colors.white} /> : null}
+                                    color={item.variant ? colors.primaryDark : colors.onPrimary} /> : null}
                                 <Text style={[styles.actionLabel, item.variant && styles.actionSecondaryLabel]}>{item.label}</Text>
                             </Pressable>
                         );
@@ -90,7 +92,7 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
     return (
         <Pressable
             style={({ pressed }) => [styles.card, pressed && styles.cardPressed]}
-            android_ripple={{ color: theme.colors.bgPressed }}
+            android_ripple={{ color: colors.bgPressed }}
             onPress={onPress}
         >
             {body}
@@ -98,12 +100,12 @@ export const SettingsStatusCard: React.FC<SettingsStatusCardProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     card: {
         flexDirection: 'row',
         alignItems: 'center',
         gap: 10,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderRadius: 16,
         padding: 14,
         shadowColor: '#000',
@@ -113,16 +115,16 @@ const styles = StyleSheet.create({
         elevation: 0.5,
     },
     cardPressed: {
-        backgroundColor: theme.colors.bgPressed,
+        backgroundColor: colors.bgPressed,
     },
     dot: {
         width: 9,
         height: 9,
         borderRadius: 5,
-        backgroundColor: theme.colors.success,
+        backgroundColor: colors.success,
     },
     dotMuted: {
-        backgroundColor: theme.colors.chevron,
+        backgroundColor: colors.chevron,
     },
     main: {
         flex: 1,
@@ -130,11 +132,11 @@ const styles = StyleSheet.create({
     },
     title: {
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
     },
     subtitle: {
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.textTertiary,
+        color: colors.textTertiary,
     },
     badge: {
         paddingHorizontal: 9,
@@ -142,7 +144,7 @@ const styles = StyleSheet.create({
         borderRadius: 999,
     },
     badgeOk: {
-        backgroundColor: theme.colors.successBg,
+        backgroundColor: colors.successBg,
     },
     inlineBadge: {
         alignSelf: 'flex-start',
@@ -157,39 +159,39 @@ const styles = StyleSheet.create({
         paddingHorizontal: 14,
         paddingVertical: 8,
         borderRadius: 12,
-        backgroundColor: theme.colors.primaryDark,
+        backgroundColor: colors.primaryDark,
         flexDirection: 'row',
         justifyContent: 'center',
         alignItems: 'center',
         gap: 6,
     },
     actionSecondary: {
-        backgroundColor: theme.colors.primaryLight,
+        backgroundColor: colors.primaryLight,
     },
     actionSecondaryLabel: {
-        color: theme.colors.primaryDark,
+        color: colors.primaryDark,
     },
     actionMuted: {
         opacity: 0.6,
     },
     actionLabel: {
-        color: theme.colors.white,
+        color: colors.onPrimary,
         fontSize: auxFontSizes.secondary,
         fontWeight: '600',
         textAlign: 'center',
         flexShrink: 1,
     },
     badgeMuted: {
-        backgroundColor: theme.colors.hairline,
+        backgroundColor: colors.hairline,
     },
     badgeText: {
         fontSize: auxFontSizes.caption,
         fontWeight: '600',
     },
     badgeTextOk: {
-        color: theme.colors.successText,
+        color: colors.successText,
     },
     badgeTextMuted: {
-        color: theme.colors.textTertiary,
+        color: colors.textTertiary,
     },
-});
+}));

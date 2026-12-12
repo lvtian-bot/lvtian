@@ -5,7 +5,7 @@ describe('FontSize & Settings', () => {
     beforeEach(() => {
         useSettingsStore.setState({
             fontSize: 'standard',
-            markdownTheme: 'default',
+            themeMode: 'system',
         });
     });
 

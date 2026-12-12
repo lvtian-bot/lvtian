@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useContext, useMemo, forwardRef, type ComponentRef } from 'react';
 import {
     View,
@@ -143,6 +144,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     identityHeight?: number;
     onArticleReferenceConsumed?: () => void;
 } = {}) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t, i18n: chatI18n } = useTranslation();
     const [dateNow, setDateNow] = useState(Date.now);
     useEffect(() => {
@@ -756,7 +759,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         if (renderedCount < reversedMessages.length || loadingHistory) {
             return (
                 <View style={styles.loadMoreContainer}>
-                    <ActivityIndicator size="small" color={theme.colors.textTertiary} />
+                    <ActivityIndicator size="small" color={colors.textTertiary} />
                     <Text style={styles.loadMoreText}>
                         {t('assistant.loadingEarlierMessages', '正在加载更早历史...')}
                     </Text>
@@ -771,7 +774,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             );
         }
         return null;
-    }, [renderedCount, reversedMessages.length, loadingHistory, failedHistory, historyBefore, loadEarlierHistory, t]);
+    }, [renderedCount, reversedMessages.length, loadingHistory, failedHistory, historyBefore, loadEarlierHistory, t, colors, styles]);
 
     useEffect(() => {
         // 自动连接
@@ -995,7 +998,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     // Loading is not an unconfigured connection. Never offer replacement input
     // before the saved credentials have been read successfully.
     if (credentialsStatus === 'loading') {
-        return <View style={styles.centerContainer}><ActivityIndicator color={theme.colors.primary} /></View>;
+        return <View style={styles.centerContainer}><ActivityIndicator color={colors.primary} /></View>;
     }
 
     if (credentialsStatus === 'error') {
@@ -1031,7 +1034,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             <View style={styles.centerContainer}>
                 <View style={styles.guideCard}>
                     <View style={styles.iconWrapper}>
-                        <Icon name="smart-toy" size={44} color={theme.colors.primary} />
+                        <Icon name="smart-toy" size={44} color={colors.primary} />
                     </View>
                     <Text style={[styles.guideTitle, { fontSize: metrics.chatHeading2 }]}>{t('assistant.notConnectedTitle', '尚未连接绿天助理服务')}</Text>
                     <Text style={[styles.guideDesc, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]}>
@@ -1043,7 +1046,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         onPress={() => navigation.navigate('ConnectionSettings')}
                         activeOpacity={0.8}
                     >
-                        <Icon name="settings" size={20} color={theme.colors.white} />
+                        <Icon name="settings" size={20} color={colors.onPrimary} />
                         <Text style={[styles.primaryBtnText, { fontSize: metrics.chatBody }]}>{t('assistant.goToConfig', '前往配置服务')}</Text>
                     </TouchableOpacity>
 
@@ -1052,7 +1055,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         onPress={handlePasteQuickConnect}
                         activeOpacity={0.8}
                     >
-                        <Icon name="content-paste" size={18} color={theme.colors.primary} />
+                        <Icon name="content-paste" size={18} color={colors.primary} />
                         <Text style={[styles.secondaryBtnText, { fontSize: metrics.chatBody }]}>{t('assistant.pasteConfig', '一键粘贴完整配置链接')}</Text>
                     </TouchableOpacity>
                 </View>
@@ -1068,8 +1071,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 <View style={[styles.toastContainer, { top: identityHeight + theme.spacing.xs }]} pointerEvents="none">
                     <View style={styles.toastPill} accessibilityLiveRegion={checkingFile ? 'polite' : undefined}>
                         {checkingFile
-                            ? <ActivityIndicator size="small" color={theme.colors.white} style={styles.toastIcon} />
-                            : <Icon name="check-circle" size={18} color={theme.colors.white} style={styles.toastIcon} />}
+                            ? <ActivityIndicator size="small" color={colors.white} style={styles.toastIcon} />
+                            : <Icon name="check-circle" size={18} color={colors.white} style={styles.toastIcon} />}
                         <Text style={styles.toastText}>{checkingFile ? t('chat.openingFile') : toastMessage}</Text>
                     </View>
                 </View>
@@ -1201,7 +1204,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                             <Icon
                                                 name={att.type === 'image' ? 'image' : 'insert-drive-file'}
                                                 size={18}
-                                                color={isUser ? theme.colors.white : theme.colors.primary}
+                                                color={isUser ? colors.text : colors.primary}
                                                 style={styles.attachmentFileIcon}
                                             />
                                             <Text
@@ -1312,7 +1315,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         onPress={scrollToBottom}
                         activeOpacity={0.85}
                     >
-                        <Icon name="arrow-downward" size={18} color={theme.colors.primaryDark} />
+                        <Icon name="arrow-downward" size={18} color={colors.primaryDark} />
                     </TouchableOpacity>
                 </Animated.View>
             )}
@@ -1362,7 +1365,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             </View>
                             <TouchableOpacity style={styles.removeArticleReference} accessibilityRole="button"
                                 accessibilityLabel={t('common.cancel')} onPress={() => setDraftQuote(undefined)}>
-                                <Icon name="close" size={18} color={theme.colors.textSecondary} />
+                                <Icon name="close" size={18} color={colors.textSecondary} />
                             </TouchableOpacity>
                         </View>
                     )}
@@ -1376,7 +1379,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             </View>
                             <TouchableOpacity style={styles.removeArticleReference} accessibilityRole="button"
                                 accessibilityLabel={t('moments.removeArticleReference')} onPress={() => setDiscussion(undefined)}>
-                                <Icon name="close" size={18} color={theme.colors.textSecondary} />
+                                <Icon name="close" size={18} color={colors.textSecondary} />
                             </TouchableOpacity>
                         </View>
                     )}
@@ -1410,7 +1413,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                             </TouchableOpacity>
                                         ) : (
                                             <View style={styles.draftFileBox}>
-                                                <Icon name="insert-drive-file" size={20} color={theme.colors.primary} />
+                                                <Icon name="insert-drive-file" size={20} color={colors.primary} />
                                                 <Text style={styles.draftFileName} numberOfLines={1}>{attachment.name}</Text>
                                             </View>
                                         )}
@@ -1425,7 +1428,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                             style={styles.draftDeleteBadge}
                                             hitSlop={{ top: 6, bottom: 6, left: 6, right: 6 }}
                                         >
-                                            <Icon name="close" size={12} color={theme.colors.white} />
+                                            <Icon name="close" size={12} color={colors.white} />
                                         </TouchableOpacity>
                                     </View>
                                 );
@@ -1444,7 +1447,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             <Icon
                                 name={isAttachMenuVisible ? 'close' : 'add'}
                                 size={24}
-                                color={isAttachMenuVisible ? theme.colors.primary : theme.colors.textSecondary}
+                                color={isAttachMenuVisible ? colors.primary : colors.textSecondary}
                             />
                         </TouchableOpacity>
                         <TextInput
@@ -1456,7 +1459,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                 { fontSize: metrics.chatInput },
                             ]}
                             placeholder={t('assistant.inputPlaceholder', '消息')}
-                            placeholderTextColor={theme.colors.textTertiary}
+                            placeholderTextColor={colors.textTertiary}
                             value={inputContent}
                             onFocus={() => {
                                 closeSelection();
@@ -1480,7 +1483,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                 accessibilityRole="button"
                                 accessibilityLabel={t('common.send', '发送')}
                             >
-                                <Icon name="arrow-upward" size={18} color={theme.colors.white} />
+                                <Icon name="arrow-upward" size={18} color={colors.onPrimary} />
                             </TouchableOpacity>
                         ) : taskRunning ? (
                             <TouchableOpacity
@@ -1500,7 +1503,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                 accessibilityLabel={t('common.send', '发送')}
                                 accessibilityState={{ disabled: true }}
                             >
-                                <Icon name="arrow-upward" size={18} color={theme.colors.white} />
+                                <Icon name="arrow-upward" size={18} color={colors.onPrimary} />
                             </TouchableOpacity>
                         )}
                     </View>
@@ -1519,7 +1522,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         accessibilityRole="button"
                         accessibilityLabel={t('chat.pickImage')}
                     >
-                        <Ionicons name="images-outline" size={24} color={theme.colors.text} />
+                        <Ionicons name="images-outline" size={24} color={colors.text} />
                         <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickImage')}</Text>
                     </TouchableOpacity>
 
@@ -1533,7 +1536,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         accessibilityRole="button"
                         accessibilityLabel={t('chat.pickDocument')}
                     >
-                        <Ionicons name="document-outline" size={24} color={theme.colors.text} />
+                        <Ionicons name="document-outline" size={24} color={colors.text} />
                         <Text style={[styles.attachMenuText, { fontSize: metrics.chatBody }]}>{t('chat.pickDocument')}</Text>
                     </TouchableOpacity>
                 </Animated.View>
@@ -1552,17 +1555,17 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     chatViewport: { flex: 1 },
     centerContainer: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
         justifyContent: 'center',
         alignItems: 'center',
         padding: 24,
     },
     guideCard: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderRadius: 16,
         padding: 24,
         alignItems: 'center',
@@ -1574,19 +1577,19 @@ const styles = StyleSheet.create({
         width: 72,
         height: 72,
         borderRadius: 36,
-        backgroundColor: theme.colors.primaryLight,
+        backgroundColor: colors.primaryLight,
         justifyContent: 'center',
         alignItems: 'center',
         marginBottom: 16,
     },
     guideTitle: {
         fontWeight: 'bold',
-        color: theme.colors.text,
+        color: colors.text,
         marginBottom: 8,
         textAlign: 'center',
     },
     guideDesc: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         textAlign: 'center',
         marginBottom: 20,
     },
@@ -1594,14 +1597,14 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: theme.colors.primary,
+        backgroundColor: colors.primary,
         borderRadius: 10,
         paddingVertical: 12,
         width: '100%',
         marginBottom: 12,
     },
     primaryBtnText: {
-        color: theme.colors.white,
+        color: colors.onPrimary,
         fontWeight: '600',
         marginLeft: 8,
     },
@@ -1609,27 +1612,27 @@ const styles = StyleSheet.create({
         flexDirection: 'row',
         alignItems: 'center',
         justifyContent: 'center',
-        backgroundColor: theme.colors.primaryLight,
+        backgroundColor: colors.primaryLight,
         borderRadius: 10,
         paddingVertical: 11,
         width: '100%',
         borderWidth: 1,
-        borderColor: theme.colors.primary,
+        borderColor: colors.primary,
     },
     secondaryBtnText: {
-        color: theme.colors.primary,
+        color: colors.primary,
         fontWeight: '600',
         marginLeft: 6,
     },
     chatContainer: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
     keyboardSticky: {
         position: 'absolute', bottom: 0, left: 0, right: 0,
         zIndex: 20,
         // 只覆盖输入区背后的消息，上缘透明，下缘约 90% 不透明。
-        backgroundImage: `linear-gradient(to bottom, ${theme.colors.background}00 0%, ${theme.colors.background}E6 100%)`,
+        backgroundImage: `linear-gradient(to bottom, ${colors.background}00 0%, ${colors.background}E6 100%)`,
     },
     messageList: {
         paddingHorizontal: 12,
@@ -1643,10 +1646,10 @@ const styles = StyleSheet.create({
     },
     loadMoreText: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.textTertiary,
+        color: colors.textTertiary,
     },
     dateSeparator: { alignItems: 'center', marginTop: 4, marginBottom: 12 },
-    dateSeparatorText: { fontSize: auxFontSizes.caption, color: theme.colors.textSecondary, backgroundColor: theme.colors.background, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12 },
+    dateSeparatorText: { fontSize: auxFontSizes.caption, color: colors.textSecondary, backgroundColor: colors.background, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12 },
     messageRow: {
         flexDirection: 'row',
         marginBottom: 12,
@@ -1677,11 +1680,11 @@ const styles = StyleSheet.create({
         paddingVertical: 6,
         paddingHorizontal: 10,
         borderRadius: 10,
-        backgroundColor: theme.colors.divider,
+        backgroundColor: colors.divider,
         borderLeftWidth: 2,
-        borderLeftColor: theme.colors.textTertiary,
+        borderLeftColor: colors.textTertiary,
     },
-    quoteText: { color: theme.colors.textSecondary },
+    quoteText: { color: colors.textSecondary },
     quoteAuthor: { fontWeight: '600' },
     resendButton: {
         marginTop: 4,
@@ -1690,7 +1693,7 @@ const styles = StyleSheet.create({
     },
     resendText: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.dangerText,
+        color: colors.dangerText,
         fontWeight: '500',
     },
     assistantMessageGroup: {
@@ -1700,11 +1703,11 @@ const styles = StyleSheet.create({
         gap: 6,
     },
     userBubble: {
-        backgroundColor: '#D9EAFD',
+        backgroundColor: colors.userBubble,
     },
     assistantBubble: {
         alignSelf: 'flex-start',
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         maxWidth: '100%',
         minWidth: 48,
     },
@@ -1713,17 +1716,17 @@ const styles = StyleSheet.create({
         width: '100%',
     },
     userText: {
-        color: theme.colors.text,
+        color: colors.text,
         lineHeight: 23,
     },
     errorText: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.dangerText,
+        color: colors.dangerText,
         marginTop: 6,
     },
     truncatedText: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.warnText,
+        color: colors.warnText,
         marginTop: 6,
     },
     inputArea: {
@@ -1737,13 +1740,13 @@ const styles = StyleSheet.create({
     attachMenuPopover: {
         position: 'absolute',
         left: COMPOSER_HORIZONTAL_INSET,
-        backgroundColor: theme.colors.white,
+        backgroundColor: colors.surface,
         borderRadius: theme.radius.lg,
         padding: 6,
         minWidth: 168,
         ...floatingSurfaceShadow,
         borderWidth: StyleSheet.hairlineWidth,
-        borderColor: theme.colors.primaryLight,
+        borderColor: colors.primaryLight,
         zIndex: 100,
     },
     attachMenuItem: {
@@ -1756,19 +1759,19 @@ const styles = StyleSheet.create({
     },
     attachMenuText: {
         fontWeight: '500',
-        color: theme.colors.text,
+        color: colors.text,
     },
     articleReference: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: theme.colors.inputBg,
+        backgroundColor: colors.inputBg,
         borderRadius: 14,
         marginBottom: 6,
         paddingLeft: 12,
     },
     articleReferenceContent: { flex: 1, paddingVertical: 6 },
-    articleReferenceLabel: { color: theme.colors.textSecondary, fontSize: auxFontSizes.caption },
-    articleReferenceTitle: { color: theme.colors.text },
+    articleReferenceLabel: { color: colors.textSecondary, fontSize: auxFontSizes.caption },
+    articleReferenceTitle: { color: colors.text },
     removeArticleReference: { width: 44, minHeight: 44, alignItems: 'center', justifyContent: 'center' },
     draftAttachmentsScroll: {
         marginBottom: 6,
@@ -1787,20 +1790,20 @@ const styles = StyleSheet.create({
         width: 58,
         height: 58,
         borderRadius: 8,
-        backgroundColor: theme.colors.border,
+        backgroundColor: colors.border,
     },
     draftFileBox: {
         flexDirection: 'row',
         alignItems: 'center',
         height: 58,
         paddingHorizontal: 10,
-        backgroundColor: theme.colors.border,
+        backgroundColor: colors.border,
         borderRadius: 8,
         maxWidth: 160,
     },
     draftFileName: {
         fontSize: auxFontSizes.caption,
-        color: theme.colors.text,
+        color: colors.text,
         marginLeft: 4,
         flexShrink: 1,
     },
@@ -1823,7 +1826,7 @@ const styles = StyleSheet.create({
     draftAttachment: {
         flexDirection: 'row',
         alignItems: 'center',
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
         borderRadius: 12,
         padding: 6,
         marginRight: 8,
@@ -1839,13 +1842,13 @@ const styles = StyleSheet.create({
         maxWidth: 120,
         marginHorizontal: 6,
         fontSize: auxFontSizes.caption,
-        color: theme.colors.text,
+        color: colors.text,
     },
     draftAttachmentRemove: {
         padding: 8,
     },
     inputCapsule: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderRadius: 22,
         ...chatComposerShadow,
         paddingHorizontal: 8,
@@ -1869,14 +1872,14 @@ const styles = StyleSheet.create({
         marginRight: 4,
     },
     plusBtnActive: {
-        backgroundColor: '#E0E7FF',
+        backgroundColor: colors.attachment,
     },
     attachmentImage: {
         width: 200,
         height: 140,
         borderRadius: 10,
         marginBottom: 6,
-        backgroundColor: theme.colors.border,
+        backgroundColor: colors.border,
     },
     attachmentFileBox: {
         flexDirection: 'row',
@@ -1891,7 +1894,7 @@ const styles = StyleSheet.create({
         backgroundColor: 'rgba(255, 255, 255, 0.2)',
     },
     attachmentFileBoxAssistant: {
-        backgroundColor: theme.colors.border,
+        backgroundColor: colors.border,
     },
     attachmentFileIcon: {
         marginRight: 6,
@@ -1902,10 +1905,10 @@ const styles = StyleSheet.create({
         flexShrink: 1,
     },
     attachmentFileNameUser: {
-        color: theme.colors.white,
+        color: colors.text,
     },
     attachmentFileNameAssistant: {
-        color: theme.colors.text,
+        color: colors.text,
     },
     chatInput: {
         flex: 1,
@@ -1913,26 +1916,26 @@ const styles = StyleSheet.create({
         minHeight: 36,
         paddingHorizontal: 4,
         paddingVertical: 6,
-        color: theme.colors.text,
+        color: colors.text,
         lineHeight: 20,
     },
     sendBtnActive: {
         width: 32,
         height: 32,
         borderRadius: 16,
-        backgroundColor: theme.colors.primary,
+        backgroundColor: colors.primary,
         justifyContent: 'center',
         alignItems: 'center',
         marginLeft: 6,
     },
     sendBtnDisabled: {
-        backgroundColor: theme.colors.chevron,
+        backgroundColor: colors.chevron,
     },
     stopBtnActive: {
         width: 32,
         height: 32,
         borderRadius: 16,
-        backgroundColor: theme.colors.primary,
+        backgroundColor: colors.primary,
         justifyContent: 'center',
         alignItems: 'center',
         marginLeft: 6,
@@ -1940,7 +1943,7 @@ const styles = StyleSheet.create({
     stopSquare: {
         width: 12,
         height: 12,
-        backgroundColor: theme.colors.white,
+        backgroundColor: colors.surface,
         borderRadius: 2,
     },
     scrollBottomContainer: {
@@ -1956,7 +1959,7 @@ const styles = StyleSheet.create({
         width: 36,
         height: 36,
         borderRadius: 18,
-        backgroundColor: '#D9EAFD',
+        backgroundColor: colors.userBubble,
         justifyContent: 'center',
         alignItems: 'center',
     },
@@ -1986,8 +1989,8 @@ const styles = StyleSheet.create({
         marginRight: 6,
     },
     toastText: {
-        color: theme.colors.white,
+        color: colors.white,
         fontSize: auxFontSizes.secondary,
         fontWeight: '500',
     },
-});
+}));

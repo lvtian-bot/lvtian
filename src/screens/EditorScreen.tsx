@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useState, useRef, useCallback, type ComponentRef } from 'react';
 import { View, StyleSheet, ActivityIndicator, Alert, TouchableOpacity, Text, BackHandler } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -23,7 +24,7 @@ import { flashNoteService } from '../services/FlashNoteService';
 import { readOnlineFile, saveOnlineFile, type OnlineSaveAction } from '../services/onlineFiles';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
-import { getFontSizeMetrics } from '../utils/fontSize';
+import { markdownAppearance } from '../utils/markdownTypography';
 
 type EditorScreenRouteProp = RouteProp<RootStackParamList, 'Editor' | 'FlashNoteEditor'>;
 type FlashEditorMode = 'checking' | 'rich' | 'source';
@@ -55,15 +56,19 @@ const parseDraft = (raw: string | null): { content: string; baselineMtime: numbe
 
 // Helper Component for Header Button
 const HeaderBackButton = ({ onPress, text }: { onPress: () => void, text: string }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     return (
-    <TouchableOpacity onPress={onPress} style={styles.headerButton}>
-        <Text style={[styles.headerButtonText, { fontSize: font.chatBody }]}>{text}</Text>
-    </TouchableOpacity>
+        <TouchableOpacity onPress={onPress} style={styles.headerButton}>
+            <Text style={[styles.headerButtonText, { fontSize: font.chatBody }]}>{text}</Text>
+        </TouchableOpacity>
     );
 };
 
 export const EditorScreen = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     const route = useRoute<EditorScreenRouteProp>();
     const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
@@ -97,8 +102,12 @@ export const EditorScreen = () => {
     const initialContentRef = useRef<string>('');
 
     const { markFileAsModified } = useFileMetadataStore();
-    const { fontSize } = useSettingsStore();
-    const editorFontSize = getFontSizeMetrics(fontSize).editorFontSize;
+    const updateAppearance = useCallback(() => {
+        webViewRef.current?.postMessage(JSON.stringify({
+            type: 'UPDATE_SETTINGS', payload: markdownAppearance(font, colors),
+        }));
+    }, [font, colors]);
+    useEffect(updateAppearance, [updateAppearance]);
 
     const isFlashMode = flashParams !== undefined;
     const isNewFlash = flashNoteId === 'new';
@@ -602,18 +611,12 @@ export const EditorScreen = () => {
                             placeholder: t(isFlashMode ? 'timeline.placeholder' : 'editor.placeholder'),
                             autoFocus: isFlashMode,
                             compactSpacing: isFlashMode,
-                            theme: 'light' // TODO: wire up dark mode based on system scheme
+                            theme: markdownAppearance(font, colors).theme,
                         }
                     };
                     webViewRef.current.postMessage(JSON.stringify(payload));
                     if (isFlashMode) setSourceReady(true);
-                    webViewRef.current.postMessage(JSON.stringify({
-                        type: 'UPDATE_SETTINGS',
-                        payload: {
-                            theme: 'light',
-                            fontSize: editorFontSize,
-                        }
-                    }));
+                    updateAppearance();
                 }
             } else if (data.type === 'log') {
                 console.log('[WebView Log]', data.payload);
@@ -634,7 +637,7 @@ export const EditorScreen = () => {
             <View style={styles.container}>
                 <PageTopBar />
                 <View style={styles.loadingContainer}>
-                    <ActivityIndicator size="large" color={theme.colors.primary} />
+                    <ActivityIndicator size="large" color={colors.primary} />
                 </View>
             </View>
         );
@@ -690,10 +693,10 @@ export const EditorScreen = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.white,
+        backgroundColor: colors.surface,
     },
     loadingContainer: {
         flex: 1,
@@ -706,11 +709,11 @@ const styles = StyleSheet.create({
         padding: theme.spacing.s,
     },
     headerButtonText: {
-        color: theme.colors.primary,
+        color: colors.primary,
         fontWeight: 'bold',
     },
     headerButtonTextDisabled: {
-        color: '#ccc',
+        color: colors.textTertiary,
     },
     titleContainer: {
         flex: 1,
@@ -727,6 +730,6 @@ const styles = StyleSheet.create({
     webview: {
         flex: 1,
     },
-});
+}));
 
 

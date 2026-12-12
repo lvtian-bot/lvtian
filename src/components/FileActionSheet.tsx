@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { type ComponentProps } from 'react';
 import {
     Modal,
@@ -32,6 +33,8 @@ export const FileActionSheet: React.FC<FileActionSheetProps> = ({
     actions,
     onCancel,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const font = useSettingsFont();
     return (
@@ -61,7 +64,7 @@ export const FileActionSheet: React.FC<FileActionSheetProps> = ({
                                         <Icon
                                             name={action.icon}
                                             size={24}
-                                            color={action.destructive ? theme.colors.error : theme.colors.text}
+                                            color={action.destructive ? colors.error : colors.text}
                                         />
                                         <Text
                                             style={[
@@ -90,14 +93,14 @@ export const FileActionSheet: React.FC<FileActionSheetProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     overlay: {
         flex: 1,
         backgroundColor: 'rgba(0, 0, 0, 0.5)',
         justifyContent: 'flex-end',
     },
     container: {
-        backgroundColor: theme.colors.white,
+        backgroundColor: colors.surface,
         borderTopLeftRadius: 20,
         borderTopRightRadius: 20,
         paddingBottom: theme.spacing.l,
@@ -105,11 +108,11 @@ const styles = StyleSheet.create({
     header: {
         padding: theme.spacing.l,
         borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
+        borderBottomColor: colors.border,
     },
     fileName: {
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
         textAlign: 'center',
     },
     actionsContainer: {
@@ -122,22 +125,22 @@ const styles = StyleSheet.create({
         paddingVertical: theme.spacing.m,
     },
     actionText: {
-        color: theme.colors.text,
+        color: colors.text,
         marginLeft: theme.spacing.m,
     },
     destructiveText: {
-        color: theme.colors.error,
+        color: colors.error,
     },
     cancelButton: {
         marginTop: theme.spacing.s,
         marginHorizontal: theme.spacing.l,
         padding: theme.spacing.m,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderRadius: 10,
         alignItems: 'center',
     },
     cancelText: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         fontWeight: '600',
     },
-});
+}));

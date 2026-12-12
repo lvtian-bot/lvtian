@@ -1,7 +1,6 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { MarkdownThemeKey } from '../utils/markdownThemes';
 
 export type FontSizePreference = 'small' | 'standard' | 'large';
 export type AppLanguagePreference = 'system' | 'zh' | 'en';
@@ -52,8 +51,6 @@ interface SettingsState {
     };
     setWebDavConfig: (config: Partial<SettingsState['webDavConfig']>) => void;
 
-    markdownTheme: MarkdownThemeKey;
-    setMarkdownTheme: (theme: MarkdownThemeKey) => void;
     chatNotificationsEnabled: boolean;
     setChatNotificationsEnabled: (enabled: boolean) => void;
     chatNotificationPreview: boolean;
@@ -97,8 +94,6 @@ export const useSettingsStore = create<SettingsState>()(
             setWebDavConfig: (config) =>
                 set((state) => ({ webDavConfig: { ...state.webDavConfig, ...config } })),
 
-            markdownTheme: 'default',
-            setMarkdownTheme: (theme) => set({ markdownTheme: theme }),
             chatNotificationsEnabled: false,
             setChatNotificationsEnabled: (enabled) => set({ chatNotificationsEnabled: enabled }),
             chatNotificationPreview: true,
@@ -112,9 +107,12 @@ export const useSettingsStore = create<SettingsState>()(
             merge: (persisted, current) => {
                 const settings = persisted as Partial<Omit<SettingsState, 'chatAvatarSize'>> & { chatAvatarSize?: unknown } | undefined;
                 const language = settings?.appLanguage;
+                const restored = { ...settings } as Partial<SettingsState> & { markdownTheme?: unknown };
+                delete restored.markdownTheme;
                 return {
                     ...current,
-                    ...settings,
+                    ...restored,
+                    themeMode: settings?.themeMode === 'light' || settings?.themeMode === 'dark' ? settings.themeMode : 'system',
                     chatAvatarSize: restoreChatAvatarSize(settings?.chatAvatarSize),
                     appLanguage: language === 'zh' || language === 'en' ? language : 'system',
                 };

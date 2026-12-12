@@ -436,7 +436,7 @@
     "suffixPresets": {
       "none": "None"
     },
-    "markdownStyle": "Markdown Style",
+    "appearance": "Appearance",
     "serverTitle": "Lvtian Server",
     "serverConfig": "Server Connection",
     "serverSubtitle": "Configure server address and token",
@@ -463,10 +463,9 @@
     "historyFolderPath": "Archive Folder",
     "historyFolderPathDesc": "Optional. Folder path for historical flash notes. Leave empty to use the same path as the main file. E.g.: archive/flash_notes",
     "themes": {
-      "default": "Default",
-      "github": "GitHub",
-      "solarized": "Solarized",
-      "night": "Night"
+      "system": "System",
+      "light": "Light",
+      "dark": "Dark"
     },
     "warning": "Warning",
     "switchFailed": "Failed to switch cloud service",

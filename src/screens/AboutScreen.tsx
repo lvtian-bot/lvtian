@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useMemo, useRef, type ComponentProps } from 'react';
 import {
     ScrollView,
@@ -41,6 +42,8 @@ const openLink = async (url: string, loadError: string) => {
 type AboutScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
 export const AboutScreen = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const font = useSettingsFont();
     const navigation = useNavigation<AboutScreenNavigationProp>();
@@ -129,11 +132,11 @@ export const AboutScreen = () => {
             disabled={!onPress}
         >
             <View style={styles.rowLeft}>
-                <Icon name={icon} size={22} color={theme.colors.textSecondary} style={styles.rowIcon} />
+                <Icon name={icon} size={22} color={colors.textSecondary} style={styles.rowIcon} />
                 <Text style={[styles.rowLabel, { fontSize: font.chatBody }]}>{label}</Text>
             </View>
             {right ?? (onPress ? (
-                <Icon name="chevron-right" size={20} color={theme.colors.textSecondary} />
+                <Icon name="chevron-right" size={20} color={colors.textSecondary} />
             ) : null)}
         </TouchableOpacity>
     );
@@ -166,7 +169,7 @@ export const AboutScreen = () => {
                         handleCopyOfficialAccount,
                         <View style={styles.valueWithIcon}>
                             <Text style={styles.rowValue}>{OFFICIAL_ACCOUNT_NAME}</Text>
-                            <Icon name="content-copy" size={18} color={theme.colors.textSecondary} />
+                            <Icon name="content-copy" size={18} color={colors.textSecondary} />
                         </View>
                     )}
                     {separator}
@@ -176,7 +179,7 @@ export const AboutScreen = () => {
                         handleCopyEmail,
                         <View style={styles.valueWithIcon}>
                             <Text style={styles.rowValue} numberOfLines={1}>{CONTACT_EMAIL}</Text>
-                            <Icon name="content-copy" size={18} color={theme.colors.textSecondary} />
+                            <Icon name="content-copy" size={18} color={colors.textSecondary} />
                         </View>
                     )}
                 </View>
@@ -202,19 +205,19 @@ export const AboutScreen = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     root: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
     container: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
         paddingTop: theme.spacing.m,
-        ...pageCardStyles.pageInset,
+        ...pageCardStyles(colors).pageInset,
     },
     group: {
-        ...pageCardStyles.surface,
+        ...pageCardStyles(colors).surface,
         marginBottom: theme.spacing.m,
         overflow: 'hidden',
     },
@@ -223,7 +226,7 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         justifyContent: 'space-between',
         paddingVertical: 12,
-        ...pageCardStyles.contentInset,
+        ...pageCardStyles(colors).contentInset,
         minHeight: 52,
     },
     rowLeft: {
@@ -237,11 +240,11 @@ const styles = StyleSheet.create({
         textAlign: 'center',
     },
     rowLabel: {
-        color: theme.colors.text,
+        color: colors.text,
     },
     rowValue: {
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         marginRight: 4,
     },
     valueWithIcon: {
@@ -250,7 +253,7 @@ const styles = StyleSheet.create({
     },
     separator: {
         height: StyleSheet.hairlineWidth,
-        backgroundColor: theme.colors.border,
-        marginLeft: pageCardStyles.contentInset.paddingHorizontal + 24 + theme.spacing.m,
+        backgroundColor: colors.border,
+        marginLeft: pageCardStyles(colors).contentInset.paddingHorizontal + 24 + theme.spacing.m,
     },
-});
+}));

@@ -3,6 +3,10 @@ import selectionColors from '../../assets/selection-colors.json';
 export const colors = {
     background: '#F5F5F7',
     surface: '#FFFFFF',
+    userBubble: '#D9EAFD',
+    attachment: '#E0E7FF',
+    code: '#1F293314',
+    onPrimary: '#FFFFFF',
     primary: selectionColors.primary,
     primaryLight: '#EBF5FF',
     primaryDark: selectionColors.primaryDark,
@@ -37,6 +41,20 @@ export const colors = {
     chevron: '#C4CBD6',
     hairline: '#F0F1F3',
     bgPressed: '#F7F9FC',
+};
+
+export type AppColors = typeof colors;
+export const darkColors: AppColors = {
+    ...colors,
+    background: '#111419', surface: '#1C2027', inputBg: '#262C35',
+    userBubble: '#203B59', attachment: '#303A56', code: '#AABBD522',
+    primary: '#80BBFF', primaryDark: '#91C4FF', primaryLight: '#1F3852', onPrimary: '#101C2C',
+    text: '#E9EDF3', textSecondary: '#AFB9C7', mutedText: '#AFB9C7', textTertiary: '#9EAABE',
+    border: '#424C5A', divider: '#343C48', skeleton: '#343C48',
+    chevron: '#909CAC', hairline: '#343C48', bgPressed: '#2A313C',
+    danger: '#FF8585', dangerStrong: '#FF9393', dangerText: '#FFAAAA', dangerBg: '#46252A', error: '#FF8585',
+    success: '#42CD99', successBg: '#163B30', successText: '#85E4B8', successBorder: '#2D624C',
+    warnBg: '#3A2C19', warnBgStrong: '#50391E', warnText: '#FFD185', warnBorder: '#70522D',
 };
 
 export const textInputColors = {

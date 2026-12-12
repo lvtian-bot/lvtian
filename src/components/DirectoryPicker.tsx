@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState, useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSettingsFont } from './settings';
@@ -29,6 +30,8 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
     onConfirm,
     onCancel,
 }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const font = useSettingsFont();
     const [currentDir, setCurrentDir] = useState('');
@@ -124,7 +127,7 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                 <View style={styles.breadcrumbContainer}>
                     {currentDir && (
                         <TouchableOpacity onPress={handleBack} style={styles.backButton}>
-                            <Icon name="arrow-back" size={20} color={theme.colors.primary} />
+                            <Icon name="arrow-back" size={20} color={colors.primary} />
                         </TouchableOpacity>
                     )}
                     {renderBreadcrumb()}
@@ -144,9 +147,9 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
                                 style={styles.dirItem}
                                 onPress={() => handleDirPress(item)}
                             >
-                                <Icon name="folder" size={24} color={theme.colors.primary} />
+                                <Icon name="folder" size={24} color={colors.primary} />
                                 <Text style={[styles.dirName, { fontSize: font.chatBody }]}>{item.name}</Text>
-                                <Icon name="chevron-right" size={24} color={theme.colors.textSecondary} />
+                                <Icon name="chevron-right" size={24} color={colors.textSecondary} />
                             </TouchableOpacity>
                         )}
                         keyExtractor={(item) => item.path}
@@ -162,10 +165,10 @@ export const DirectoryPicker: React.FC<DirectoryPickerProps> = ({
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
     header: {
         flexDirection: 'row',
@@ -173,32 +176,32 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         padding: theme.spacing.m,
         borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
-        backgroundColor: theme.colors.surface,
+        borderBottomColor: colors.border,
+        backgroundColor: colors.surface,
     },
     headerButton: {
         padding: theme.spacing.s,
         minWidth: 60,
     },
     headerButtonText: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
     confirmText: {
-        color: theme.colors.primary,
+        color: colors.primary,
         fontWeight: '600',
         textAlign: 'right',
     },
     headerTitle: {
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
     },
     breadcrumbContainer: {
         flexDirection: 'row',
         alignItems: 'center',
         padding: theme.spacing.m,
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
+        borderBottomColor: colors.border,
     },
     backButton: {
         marginRight: theme.spacing.s,
@@ -206,17 +209,17 @@ const styles = StyleSheet.create({
     breadcrumb: {
         flex: 1,
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
     currentDirInfo: {
         padding: theme.spacing.m,
-        backgroundColor: theme.colors.successBg,
+        backgroundColor: colors.successBg,
         borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
+        borderBottomColor: colors.border,
     },
     infoText: {
         fontSize: auxFontSizes.secondary,
-        color: theme.colors.successText,
+        color: colors.successText,
         textAlign: 'center',
     },
     loader: {
@@ -229,12 +232,12 @@ const styles = StyleSheet.create({
         alignItems: 'center',
         padding: theme.spacing.m,
         borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
-        backgroundColor: theme.colors.surface,
+        borderBottomColor: colors.border,
+        backgroundColor: colors.surface,
     },
     dirName: {
         flex: 1,
-        color: theme.colors.text,
+        color: colors.text,
         marginLeft: theme.spacing.m,
     },
     emptyContainer: {
@@ -242,6 +245,6 @@ const styles = StyleSheet.create({
         alignItems: 'center',
     },
     emptyText: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
-});
+}));

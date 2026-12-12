@@ -106,7 +106,7 @@ describe('PreviewScreen 预览页加固', () => {
         jest.spyOn(previewImages, 'resolveOnlineMarkdownImages').mockImplementation(
             async ({ rawText }) => rawText,
         );
-        useSettingsStore.setState({ markdownTheme: 'github', fontSize: 'standard' });
+        useSettingsStore.setState({ themeMode: 'system', fontSize: 'standard' });
         useAssistantStore.setState({
             credentialsStatus: 'ready',
             serverUrl: 'https://lvtian.example',
@@ -135,8 +135,19 @@ describe('PreviewScreen 预览页加固', () => {
         await sendWebMessage('ON_READY');
         expect(postedMessages()).toContainEqual({
             type: 'SET_CONTENT',
-            payload: { content: '', theme: 'github' },
+            payload: { content: '' },
         });
+    });
+
+    it('字号更新只推送外观，不重新加载内容', async () => {
+        jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '# 标题', mtime: 100 });
+        await mount({ filePath: '/docs/test.md', source: 'server' });
+        await sendWebMessage('ON_READY');
+        mockWebPostMessage.mockClear();
+        await act(async () => { useSettingsStore.getState().setFontSize('large'); });
+        expect(postedMessages()).toEqual([{
+            type: 'UPDATE_SETTINGS', payload: { theme: 'light', fontSize: 18, lineHeight: 26, codeSize: 15 },
+        }]);
     });
 
     it('收到代码块 COPY_CODE 消息时写入原生剪贴板', async () => {
@@ -176,7 +187,7 @@ describe('PreviewScreen 预览页加固', () => {
         await sendWebMessage('ON_READY');
         expect(postedMessages()).toContainEqual({
             type: 'SET_CONTENT',
-            payload: { content: '# 已恢复', theme: 'github' },
+            payload: { content: '# 已恢复' },
         });
     });
 
@@ -211,11 +222,11 @@ describe('PreviewScreen 预览页加固', () => {
         await sendWebMessage('ON_READY');
         expect(postedMessages()).toContainEqual({
             type: 'SET_CONTENT',
-            payload: { content: '# 新文档', theme: 'github' },
+            payload: { content: '# 新文档' },
         });
         expect(postedMessages()).not.toContainEqual({
             type: 'SET_CONTENT',
-            payload: { content: '# 旧文档', theme: 'github' },
+            payload: { content: '# 旧文档' },
         });
 
         // 异步图片解析期间失焦，失焦后不再推送陈旧的已替换图片内容
@@ -241,7 +252,7 @@ describe('PreviewScreen 预览页加固', () => {
         const afterBlurPayloads = postedMessages().filter(msg => msg.type === 'SET_CONTENT');
         expect(afterBlurPayloads).toEqual([{
             type: 'SET_CONTENT',
-            payload: { content: '![pic](a.png)', theme: 'github' },
+            payload: { content: '![pic](a.png)' },
         }]);
     });
 
@@ -278,7 +289,7 @@ describe('PreviewScreen 预览页加固', () => {
         await sendWebMessage('ON_READY');
         expect(postedMessages()).toContainEqual({
             type: 'SET_CONTENT',
-            payload: { content: '# 动态全文', theme: 'github' },
+            payload: { content: '# 动态全文' },
         });
     });
 

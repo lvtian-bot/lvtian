@@ -1,7 +1,11 @@
 import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
-import { theme } from '../utils/theme';
+import { themedStyles, useAppColors } from '../utils/appearance';
 
-export const pageHeaderOptions = {
+const pageHeaderOptions = themedStyles(colors => ({
+    headerStyle: { backgroundColor: colors.background },
     headerShadowVisible: false,
-    headerStyle: { backgroundColor: theme.colors.background },
-} satisfies NativeStackNavigationOptions;
+} satisfies NativeStackNavigationOptions));
+
+export function usePageHeaderOptions() {
+    return pageHeaderOptions(useAppColors());
+}

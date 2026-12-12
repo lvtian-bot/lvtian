@@ -24,11 +24,33 @@
             max-width: 980px;
             margin: 0 auto;
             padding: 16px;
-            font-size: 15px;
-            line-height: 1.65;
+            font-size: var(--md-fontSize);
+            line-height: var(--md-lineHeight);
+            color: var(--md-text);
             background-color: transparent !important;
             word-break: break-word;
         }
+
+        #preview :is(h1,h2,h3,h4,h5,h6) {
+            font-weight: 700;
+            margin: var(--md-headingTop) 0 var(--md-headingBottom);
+            border-color: var(--md-border);
+        }
+        #preview h1 { font-size: var(--md-h1); line-height: var(--md-h1-line); }
+        #preview h2 { font-size: var(--md-h2); line-height: var(--md-h2-line); }
+        #preview h3 { font-size: var(--md-h3); line-height: var(--md-h3-line); }
+        #preview h4 { font-size: var(--md-h4); line-height: var(--md-h4-line); }
+        #preview h5 { font-size: var(--md-h5); line-height: var(--md-h5-line); }
+        #preview h6 { font-size: var(--md-h6); line-height: var(--md-h6-line); }
+        #preview :is(h6,blockquote,.code-block-header,.frontmatter-card,.frontmatter-title) { color: var(--md-muted); }
+        #preview :is(p,ul,ol,blockquote,.table-wrapper,.code-block-wrapper) { margin: 0 0 var(--md-paragraph); }
+        #preview li + li { margin-top: var(--md-listItem); }
+        #preview a { color: var(--md-link); text-decoration: underline; }
+        #preview :is(th,td,blockquote) { border-color: var(--md-border); }
+        #preview :is(th,.code-block-wrapper) { background: var(--md-block); }
+        #preview table tr { background-color: var(--md-surface); }
+        #preview code { font-size: var(--md-codeSize); background: var(--md-code); }
+        #preview pre code { background: transparent; padding: 0; line-height: 1.5; }
 
         /* 移动端宽表格横向平滑滑动容器 */
         .markdown-body .table-wrapper {
@@ -51,14 +73,14 @@
         .markdown-body .table-wrapper th {
             white-space: nowrap !important;
             min-width: 90px !important;
-            padding: 8px 14px !important;
+            padding: 8px !important;
             font-weight: 600;
         }
 
         .markdown-body .table-wrapper td {
             min-width: 90px !important;
             max-width: 340px;
-            padding: 8px 14px !important;
+            padding: 8px !important;
             word-break: normal;
         }
 
@@ -81,7 +103,7 @@
         .task-list-item input[type="checkbox"] {
             margin: 0 4px 0 0;
             vertical-align: middle;
-            accent-color: #2196f3;
+            accent-color: var(--md-link);
         }
 
         /* 代码块外壳与悬浮复制按钮 */
@@ -158,7 +180,7 @@
         }
     </style>
 </head>
-<body data-theme="light">
+<body>
     <div id="preview" class="markdown-body"></div>
     <script type="module" src="./index.ts"></script>
 </body>

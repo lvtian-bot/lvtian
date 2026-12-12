@@ -1,8 +1,8 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState } from 'react';
 import { View, StyleSheet, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { pageCardStyles } from '../components/pageCardStyles';
-import { theme } from '../utils/theme';
 import { normalizePath } from '../utils/pathUtils';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { flashNoteService } from '../services/FlashNoteService';
@@ -27,6 +27,8 @@ type PathField = 'mainPath' | 'historyFolder';
 type Editor = PathField | 'webDavFolder' | 'suffix';
 
 export const FlashNoteConfigScreen = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const flashNoteConfig = useSettingsStore(state => state.flashNoteConfig);
     const setFlashNoteConfig = useSettingsStore(state => state.setFlashNoteConfig);
@@ -213,15 +215,15 @@ export const FlashNoteConfigScreen = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
-    content: { ...pageCardStyles.pageInset, paddingVertical: 20, gap: 20 },
+    content: { ...pageCardStyles(colors).pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
     choices: {
         paddingHorizontal: 12,
         paddingBottom: 8,
     },
-});
+}));

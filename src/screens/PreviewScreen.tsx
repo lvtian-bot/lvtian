@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useState, useCallback, useRef, type ComponentRef } from 'react';
 import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity } from 'react-native';
 import * as Linking from 'expo-linking';
@@ -26,7 +27,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { previewHtml } from '../preview-web/previewHtml';
 import { theme } from '../utils/theme';
-import { getFontSizeMetrics } from '../utils/fontSize';
+import { markdownAppearance } from '../utils/markdownTypography';
 
 type PreviewScreenRouteProp = RouteProp<RootStackParamList, 'Preview'>;
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
@@ -40,6 +41,8 @@ interface LoadState {
 }
 
 export const PreviewScreen = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const font = useSettingsFont();
     const route = useRoute<PreviewScreenRouteProp>();
     const navigation = useNavigation<NavigationProp>();
@@ -50,8 +53,6 @@ export const PreviewScreen = () => {
     const momentServerIdentity = moment?.serverIdentity;
     const linkedServerIdentity = chatFile?.serverIdentity;
     const currentTargetKey = `${source}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}`;
-    const { markdownTheme, fontSize } = useSettingsStore();
-    const previewFontSize = getFontSizeMetrics(fontSize).chatBody;
     const insets = useSafeAreaInsets();
     const cacheDirUri = fsService.getCacheDirectoryUri();
 
@@ -68,8 +69,6 @@ export const PreviewScreen = () => {
     const webViewRef = useRef<ComponentRef<typeof WebView>>(null);
     const loadRequestIdRef = useRef(0);
     const renderRequestIdRef = useRef(0);
-    const markdownThemeRef = useRef(markdownTheme);
-    markdownThemeRef.current = markdownTheme;
 
     const sendContentToWebView = useCallback(async (rawText: string, loadId: number) => {
         if (!webViewRef.current) return;
@@ -80,7 +79,6 @@ export const PreviewScreen = () => {
             type: 'SET_CONTENT',
             payload: {
                 content: rawText,
-                theme: markdownThemeRef.current,
             },
         }));
 
@@ -102,7 +100,6 @@ export const PreviewScreen = () => {
                 type: 'SET_CONTENT',
                 payload: {
                     content: resolved,
-                    theme: markdownThemeRef.current,
                 },
             }));
         }
@@ -185,34 +182,14 @@ export const PreviewScreen = () => {
         }
     }, [isWebViewReady, isReadyForCurrentTarget, content, sendContentToWebView]);
 
-    // Push theme change when user switches theme
+    // 只更新样式，保留滚动位置和已经解析的图片。
     useEffect(() => {
         if (isWebViewReady && isReadyForCurrentTarget) {
             webViewRef.current?.postMessage(JSON.stringify({
-                type: 'SET_THEME',
-                payload: markdownTheme,
+                type: 'UPDATE_SETTINGS', payload: markdownAppearance(font, colors),
             }));
         }
-    }, [markdownTheme, isWebViewReady, isReadyForCurrentTarget]);
-
-    // Push font size change to WebView
-    useEffect(() => {
-        if (isWebViewReady && isReadyForCurrentTarget) {
-            const fontScript = `
-                (function() {
-                    var styleEl = document.getElementById('lvtian-font-style');
-                    if (!styleEl) {
-                        styleEl = document.createElement('style');
-                        styleEl.id = 'lvtian-font-style';
-                        document.head.appendChild(styleEl);
-                    }
-                    styleEl.innerHTML = '#preview, .markdown-body { font-size: ${previewFontSize}px !important; }';
-                })();
-                true;
-            `;
-            webViewRef.current?.injectJavaScript(fontScript);
-        }
-    }, [fontSize, isWebViewReady, isReadyForCurrentTarget, previewFontSize]);
+    }, [colors, font, isWebViewReady, isReadyForCurrentTarget]);
 
     useFocusEffect(
         useCallback(() => {
@@ -317,13 +294,13 @@ export const PreviewScreen = () => {
 
             {(effectiveStatus === 'loading' || effectiveStatus === 'download') && (
                 <View style={styles.centerContainer}>
-                    <ActivityIndicator size="large" color={theme.colors.primary} />
+                    <ActivityIndicator size="large" color={colors.primary} />
                 </View>
             )}
 
             {effectiveStatus === 'error' && (
                 <View style={styles.centerContainer}>
-                    <Icon name="error-outline" size={48} color={theme.colors.dangerStrong} />
+                    <Icon name="error-outline" size={48} color={colors.dangerStrong} />
                     <Text style={[styles.errorText, { fontSize: font.chatBody }]}>
                         {loadErrorMessage || t('editor.loadFileFailed')}
                     </Text>
@@ -354,33 +331,33 @@ export const PreviewScreen = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.white,
+        backgroundColor: colors.surface,
     },
     centerContainer: {
         flex: 1,
         justifyContent: 'center',
         alignItems: 'center',
         padding: theme.spacing.lg,
-        backgroundColor: theme.colors.white,
+        backgroundColor: colors.surface,
     },
     errorText: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         textAlign: 'center',
         lineHeight: 22,
         marginTop: theme.spacing.md,
         marginBottom: theme.spacing.lg,
     },
     retryButton: {
-        backgroundColor: theme.colors.primary,
+        backgroundColor: colors.primary,
         paddingHorizontal: 20,
         paddingVertical: 10,
         borderRadius: theme.radius.sm,
     },
     retryButtonText: {
-        color: theme.colors.white,
+        color: colors.onPrimary,
         fontWeight: '600',
     },
     headerButton: {
@@ -392,11 +369,11 @@ const styles = StyleSheet.create({
         opacity: 0.4,
     },
     headerButtonText: {
-        color: theme.colors.primary,
+        color: colors.primary,
         fontWeight: 'bold',
     },
     headerButtonTextDisabled: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
     titleContainer: {
         flex: 1,
@@ -407,11 +384,11 @@ const styles = StyleSheet.create({
     },
     title: {
         fontWeight: '600',
-        color: theme.colors.text,
+        color: colors.text,
         textAlign: 'center',
     },
     webview: {
         flex: 1,
         backgroundColor: 'transparent',
     },
-});
+}));

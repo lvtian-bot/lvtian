@@ -1,11 +1,13 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React from 'react';
 import { StyleSheet, Text, View, useWindowDimensions } from 'react-native';
 
 import { recordingVerticalSpacing } from '../utils/recordingPresentation';
 import { formatRecordingTime } from '../utils/recordingTime';
-import { theme } from '../utils/theme';
 
 export function RecordingClock({ milliseconds, status }: { milliseconds?: number; status: string }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { width, height } = useWindowDimensions();
     return (
         <View style={[styles.summary, { paddingTop: recordingVerticalSpacing(height, 40, 16) }]}>
@@ -19,8 +21,8 @@ export function RecordingClock({ milliseconds, status }: { milliseconds?: number
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     summary: { alignItems: 'center', gap: 4, paddingHorizontal: 18 },
-    timer: { width: '100%', color: theme.colors.text, fontVariant: ['tabular-nums'], textAlign: 'center' },
-    status: { color: theme.colors.textSecondary, fontSize: 16, fontWeight: '600', textAlign: 'center' },
-});
+    timer: { width: '100%', color: colors.text, fontVariant: ['tabular-nums'], textAlign: 'center' },
+    status: { color: colors.textSecondary, fontSize: 16, fontWeight: '600', textAlign: 'center' },
+}));

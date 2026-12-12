@@ -5,6 +5,8 @@ import { markdown, markdownLanguage } from '@codemirror/lang-markdown';
 import { defaultKeymap, history, historyKeymap, undo, redo } from '@codemirror/commands';
 import { languages } from '@codemirror/language-data';
 import { oneDark } from '@codemirror/theme-one-dark';
+import type { MarkdownAppearance } from '../utils/markdownTypography';
+import { applyWebAppearance } from '../utils/markdownWeb';
 import { textInputColors } from '../utils/theme';
 
 // --- Global Error Handling (Must be first) ---
@@ -43,7 +45,7 @@ export type InboundMessage =
     | { type: 'INITIAL_LOAD_DATA'; payload: { content: string; placeholder?: string; autoFocus?: boolean; compactSpacing?: boolean; theme?: 'light' | 'dark' } }
     | { type: 'GET_CONTENT' }
     | { type: 'INSERT_TEXT'; payload: string }
-    | { type: 'UPDATE_SETTINGS'; payload: { theme: 'light' | 'dark'; fontSize?: number } }
+    | { type: 'UPDATE_SETTINGS'; payload: MarkdownAppearance }
     | { type: 'ACTION'; payload: 'undo' | 'redo' | 'focus' | 'blur' };
 
 // Outbound: Web -> RN
@@ -269,7 +271,6 @@ function handleMessage(event: MessageEvent) {
                     }
                 }
                 suppressOnChange = false;
-                suppressOnChange = false;
                 // DO NOT send ON_READY here, or it causes a loop with EditorScreen
                 break;
             case 'SET_CONTENT':
@@ -300,9 +301,10 @@ function handleMessage(event: MessageEvent) {
                 } else {
                     effects.push(themeConfig.reconfigure([]));
                 }
+                applyWebAppearance(payload);
                 if (payload.fontSize) {
                     effects.push(fontSizeConfig.reconfigure(EditorView.theme({
-                        '.cm-content': { fontSize: `${payload.fontSize}px` }
+                        '.cm-content': { fontSize: 'var(--md-fontSize)', lineHeight: 'var(--md-lineHeight)' }
                     })));
                 }
                 if (effects.length > 0) editor.dispatch({ effects });

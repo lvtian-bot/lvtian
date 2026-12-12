@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Pressable, StyleSheet, Text, View, useWindowDimensions, type GestureResponderEvent } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -22,6 +23,8 @@ type Props = {
 };
 
 export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Props) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const { height } = useWindowDimensions();
     const player = useAudioPlayer(null, { updateInterval: 250 });
@@ -125,7 +128,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
             <Icon
                 name={status.playing ? 'pause' : 'play-arrow'}
                 size={screen ? 42 : 26}
-                color={screen ? theme.colors.white : theme.colors.text}
+                color={screen ? colors.onPrimary : colors.text}
             />
         </Pressable>
     );
@@ -160,7 +163,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
             onPress={() => seek(status.currentTime + seconds)}
             style={({ pressed }) => [styles.skip, pressed && styles.pressed, !canSeek && styles.disabled]}
         >
-            <Icon name={seconds < 0 ? 'replay-10' : 'forward-10'} size={26} color={theme.colors.text} />
+            <Icon name={seconds < 0 ? 'replay-10' : 'forward-10'} size={26} color={colors.text} />
         </Pressable>
     );
 
@@ -240,16 +243,16 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
     );
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     screen: { flexGrow: 1 },
     waveformSpace: { flexGrow: 1, justifyContent: 'center' },
     controls: { marginHorizontal: 16, paddingHorizontal: 20 },
     row: { flexDirection: 'row', alignItems: 'center', gap: 14 },
     play: {
-        width: 48, height: 48, borderRadius: 24, backgroundColor: theme.colors.inputBg,
+        width: 48, height: 48, borderRadius: 24, backgroundColor: colors.inputBg,
         alignItems: 'center', justifyContent: 'center',
     },
-    playMain: { width: 82, height: 82, borderRadius: 41, backgroundColor: theme.colors.primaryDark },
+    playMain: { width: 82, height: 82, borderRadius: 41, backgroundColor: colors.primaryDark },
     pressed: { opacity: 0.72 },
     disabled: { opacity: 0.5 },
     position: { flex: 1 },
@@ -257,22 +260,22 @@ const styles = StyleSheet.create({
     trackTouchMain: { justifyContent: 'center', minHeight: 44 },
     trackHolder: { justifyContent: 'center' },
     trackHolderMain: { minHeight: 18 },
-    track: { height: 4, borderRadius: 2, backgroundColor: theme.colors.border, overflow: 'hidden' },
-    trackMain: { height: 6, borderRadius: 3, backgroundColor: theme.colors.border },
+    track: { height: 4, borderRadius: 2, backgroundColor: colors.border, overflow: 'hidden' },
+    trackMain: { height: 6, borderRadius: 3, backgroundColor: colors.border },
     thumb: {
         position: 'absolute', marginLeft: -7, width: 14, height: 14, borderRadius: 7,
-        backgroundColor: theme.colors.primaryDark,
+        backgroundColor: colors.primaryDark,
     },
-    fill: { height: '100%', backgroundColor: theme.colors.primaryDark },
+    fill: { height: '100%', backgroundColor: colors.primaryDark },
     times: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-    time: { color: theme.colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
-    timeMain: { color: theme.colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] },
+    time: { color: colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'] },
+    timeMain: { color: colors.textSecondary, fontSize: 13, fontVariant: ['tabular-nums'] },
     transport: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 22, paddingTop: 12 },
-    rate: { minWidth: 56, height: 32, paddingHorizontal: 10, borderRadius: 16, backgroundColor: theme.colors.surface, alignItems: 'center', justifyContent: 'center' },
-    rateText: { fontSize: 14, fontWeight: '600', color: theme.colors.text, fontVariant: ['tabular-nums'] },
+    rate: { minWidth: 56, height: 32, paddingHorizontal: 10, borderRadius: 16, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+    rateText: { fontSize: 14, fontWeight: '600', color: colors.text, fontVariant: ['tabular-nums'] },
     skip: {
         width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center',
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
     },
-    error: { color: theme.colors.dangerText, textAlign: 'center', marginHorizontal: 16, marginVertical: theme.spacing.xs },
-});
+    error: { color: colors.dangerText, textAlign: 'center', marginHorizontal: 16, marginVertical: theme.spacing.xs },
+}));

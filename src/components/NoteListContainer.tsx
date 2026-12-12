@@ -1,7 +1,7 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React from 'react';
 import { auxFontSizes } from '../utils/fontSize';
 import { View, StyleSheet, ActivityIndicator } from 'react-native';
-import { theme } from '../utils/theme';
 import { feedCardStyles } from './feedCardStyles';
 
 interface NoteListContainerProps {
@@ -9,8 +9,9 @@ interface NoteListContainerProps {
 }
 
 export const NoteListContainer: React.FC<NoteListContainerProps> = ({ children }) => {
+    const colors = useAppColors();
     return (
-        <View style={feedCardStyles.page}>
+        <View style={feedCardStyles(colors).page}>
             {children}
         </View>
     );
@@ -24,6 +25,8 @@ interface ListFooterProps {
 }
 
 export const ListFooter: React.FC<ListFooterProps> = ({ loading, hasMore, textEnd = '-- End --' }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     if (!loading && !hasMore) {
         return (
             <View style={styles.footer}>
@@ -34,7 +37,7 @@ export const ListFooter: React.FC<ListFooterProps> = ({ loading, hasMore, textEn
     if (loading) {
         return (
             <View style={styles.footer}>
-                <ActivityIndicator size="small" color={theme.colors.primary} />
+                <ActivityIndicator size="small" color={colors.primary} />
             </View>
         );
     }
@@ -43,14 +46,14 @@ export const ListFooter: React.FC<ListFooterProps> = ({ loading, hasMore, textEn
 
 import { Text } from 'react-native';
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     footer: {
         paddingVertical: 20,
         alignItems: 'center',
         justifyContent: 'center',
     },
     footerText: {
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
         fontSize: auxFontSizes.secondary,
     },
-});
+}));

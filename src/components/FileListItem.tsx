@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React from 'react';
 import { TouchableOpacity, Text, StyleSheet, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -14,12 +15,14 @@ interface FileListItemProps {
 }
 
 export const FileListItem: React.FC<FileListItemProps> = ({ item, onPress, onLongPress, onDelete, isCached = true }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const iconName = item.isDirectory ? 'folder' : 'description';
     // If not cached, use disabled color. Otherwise use primary for folder, textSecondary for file icon (or keep existing logic)
-    const baseIconColor = item.isDirectory ? theme.colors.primary : theme.colors.textSecondary;
-    const iconColor = isCached ? baseIconColor : theme.colors.mutedText;
-    const textColor = isCached ? theme.colors.text : theme.colors.mutedText;
+    const baseIconColor = item.isDirectory ? colors.primary : colors.textSecondary;
+    const iconColor = isCached ? baseIconColor : colors.mutedText;
+    const textColor = isCached ? colors.text : colors.mutedText;
 
     const handleLongPress = () => {
         // 优先使用新的 onLongPress 回调
@@ -67,13 +70,13 @@ export const FileListItem: React.FC<FileListItemProps> = ({ item, onPress, onLon
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flexDirection: 'row',
         padding: 12, // 将m(16)改为s(8)
         borderBottomWidth: 1,
-        borderBottomColor: theme.colors.border,
-        backgroundColor: theme.colors.surface,
+        borderBottomColor: colors.border,
+        backgroundColor: colors.surface,
         alignItems: 'center',
     },
     iconContainer: {
@@ -86,11 +89,11 @@ const styles = StyleSheet.create({
     },
     name: {
         fontSize: theme.typography.body.fontSize,
-        color: theme.colors.text,
+        color: colors.text,
         marginBottom: 4,
     },
     details: {
         fontSize: theme.typography.caption.fontSize,
-        color: theme.colors.textSecondary,
+        color: colors.textSecondary,
     },
-});
+}));

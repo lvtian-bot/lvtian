@@ -1,11 +1,11 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState } from 'react';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { chatNotificationsAvailable, setChatNotificationPermission } from '../services/chatNotifications';
 import { pageCardStyles } from '../components/pageCardStyles';
-import { theme } from '../utils/theme';
 import { useSettingsStore, chatAvatarSizes, type AppLanguagePreference, type FontSizePreference } from '../store/useSettingsStore';
-import { markdownThemes, type MarkdownThemeKey } from '../utils/markdownThemes';
+import { markdownHeadings } from '../utils/markdownTypography';
 import { getFontSizeMetrics } from '../utils/fontSize';
 import {
     SettingsChoice,
@@ -18,9 +18,11 @@ import {
 const appLanguageOptions: AppLanguagePreference[] = ['system', 'zh', 'en'];
 
 export const AppSettingsScreen = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const {
-        chatAvatarSize, setChatAvatarSize, fontSize, setFontSize, markdownTheme, setMarkdownTheme,
+        chatAvatarSize, setChatAvatarSize, fontSize, setFontSize, themeMode, setThemeMode,
         appLanguage, setAppLanguage,
         chatNotificationsEnabled, chatNotificationPreview, setChatNotificationPreview,
     } = useSettingsStore();
@@ -39,7 +41,7 @@ export const AppSettingsScreen = () => {
         }
     }
 
-    const themes = Object.keys(markdownThemes) as MarkdownThemeKey[];
+    const themes = ['system', 'light', 'dark'] as const;
     const metrics = getFontSizeMetrics(fontSize);
 
     const fontOptions: Array<{ key: FontSizePreference; title: string }> = [
@@ -77,8 +79,8 @@ export const AppSettingsScreen = () => {
                         />
                         <SettingsRow
                             icon="palette"
-                            title={t('settings.markdownStyle', 'Markdown 样式')}
-                            value={t(`settings.themes.${markdownTheme}`)}
+                            title={t('settings.appearance')}
+                            value={t(`settings.themes.${themeMode}`)}
                             onPress={() => setOpenSheet('theme')}
                         />
                         <SettingsRow
@@ -155,7 +157,7 @@ export const AppSettingsScreen = () => {
                 </View>
                 <View style={styles.preview}>
                     <View style={styles.previewDoc}>
-                        <Text style={[styles.previewHeading, { fontSize: metrics.chatHeading2 }]}>
+                        <Text style={[styles.previewHeading, { fontSize: markdownHeadings(metrics.chatBody, colors).h2.fontSize }]}>
                             {t('settings.previewHeading', '预览示例文档')}
                         </Text>
                         <Text
@@ -175,7 +177,7 @@ export const AppSettingsScreen = () => {
 
             <SettingsSheet
                 visible={openSheet === 'theme'}
-                title={t('settings.markdownStyle', 'Markdown 样式')}
+                title={t('settings.appearance')}
                 onClose={() => setOpenSheet(null)}
             >
                 <View style={styles.choices}>
@@ -183,8 +185,8 @@ export const AppSettingsScreen = () => {
                         <SettingsChoice
                             key={item}
                             title={t(`settings.themes.${item}`)}
-                            selected={markdownTheme === item}
-                            onPress={() => setMarkdownTheme(item)}
+                            selected={themeMode === item}
+                            onPress={() => setThemeMode(item)}
                         />
                     ))}
                 </View>
@@ -193,12 +195,12 @@ export const AppSettingsScreen = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: {
         flex: 1,
-        backgroundColor: theme.colors.background,
+        backgroundColor: colors.background,
     },
-    content: { ...pageCardStyles.pageInset, paddingVertical: 20, gap: 20 },
+    content: { ...pageCardStyles(colors).pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
     choices: {
         paddingHorizontal: 12,
@@ -207,24 +209,24 @@ const styles = StyleSheet.create({
     preview: {
         marginHorizontal: 20,
         marginBottom: 8,
-        backgroundColor: theme.colors.inputBg,
+        backgroundColor: colors.inputBg,
         borderWidth: 1,
-        borderColor: theme.colors.border,
+        borderColor: colors.border,
         borderRadius: 12,
         padding: 12,
     },
     previewDoc: {
-        backgroundColor: theme.colors.surface,
+        backgroundColor: colors.surface,
         borderRadius: 8,
         paddingHorizontal: 13,
         paddingVertical: 11,
     },
     previewHeading: {
         fontWeight: '700',
-        color: theme.colors.text,
+        color: colors.text,
         marginBottom: 6,
     },
     previewBody: {
-        color: theme.colors.text,
+        color: colors.text,
     },
-});
+}));

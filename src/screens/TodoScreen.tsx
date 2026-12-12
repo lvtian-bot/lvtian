@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React from 'react';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -16,6 +17,8 @@ import { taskDateTime, taskFrequency, taskTimeZone, taskZoneLabel } from '../uti
 import { theme } from '../utils/theme';
 
 export const TodoScreen = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
     const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
@@ -25,7 +28,7 @@ export const TodoScreen = () => {
     const listStyle = useTabFeedListStyle();
     const { refreshControl, indicator } = useTabRefreshControl(catalogRefreshing && !manualRefreshing, () => { refresh('pull'); });
 
-    return <View style={feedCardStyles.page}>
+    return <View style={feedCardStyles(colors).page}>
         <FlatList data={tasks} keyExtractor={task => task.id} contentContainerStyle={listStyle}
             automaticallyAdjustContentInsets={false}
             contentInsetAdjustmentBehavior="never"
@@ -44,35 +47,35 @@ export const TodoScreen = () => {
                 <Text style={[body, styles.secondary, styles.emptyHint]}>{t('automaticTasks.emptyHint')}</Text>
             </View> : undefined}
             renderItem={({ item }) => <TouchableOpacity accessibilityRole="button" accessibilityLabel={item.title}
-                accessibilityHint={t('automaticTasks.openDetail')} style={[feedCardStyles.card, styles.row]} onPress={() => navigation.navigate('TaskDetail', { taskId: item.id, connectionKey })}>
+                accessibilityHint={t('automaticTasks.openDetail')} style={[feedCardStyles(colors).card, styles.row]} onPress={() => navigation.navigate('TaskDetail', { taskId: item.id, connectionKey })}>
                 <View style={styles.rowContent}>
                     <Text numberOfLines={2} style={[body, styles.title]}>{item.title}</Text>
                     <Text style={[metadata, styles.secondary]}>
                         {t('automaticTasks.frequencyWithZone', { frequency: taskFrequency(item, t), zone: taskZoneLabel(item, i18n.language) })}
                     </Text>
                     <View style={styles.nextRunRow}>
-                        <Icon accessible={false} name="schedule" size={16} color={theme.colors.primaryDark} />
+                        <Icon accessible={false} name="schedule" size={16} color={colors.primaryDark} />
                         <Text style={[metadata, styles.nextRun]}>
                             {t('automaticTasks.nextRun', { time: taskDateTime(item.scheduledAt, i18n.language, taskTimeZone(item)) })}
                         </Text>
                     </View>
                 </View>
-                <Icon accessible={false} name="chevron-right" size={20} color={theme.colors.textTertiary} />
+                <Icon accessible={false} name="chevron-right" size={20} color={colors.textTertiary} />
             </TouchableOpacity>} />
         <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
     </View>;
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     row: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm },
     rowContent: { flex: 1, minWidth: 0, gap: theme.spacing.xs },
-    title: { color: theme.colors.text, fontWeight: '600' },
-    secondary: { color: theme.colors.textSecondary },
+    title: { color: colors.text, fontWeight: '600' },
+    secondary: { color: colors.textSecondary },
     nextRunRow: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs },
-    nextRun: { flexShrink: 1, color: theme.colors.text, fontWeight: '500' },
+    nextRun: { flexShrink: 1, color: colors.text, fontWeight: '500' },
     notice: { marginBottom: theme.spacing.sm },
     action: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingVertical: theme.spacing.sm },
-    link: { color: theme.colors.primaryDark },
+    link: { color: colors.primaryDark },
     empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: theme.spacing.xxl },
     emptyHint: { textAlign: 'center', marginTop: theme.spacing.sm },
-});
+}));

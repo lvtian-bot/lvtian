@@ -18,12 +18,13 @@ import { TaskDetailScreen } from '../screens/TaskDetailScreen';
 import { AutomaticTaskCatalogProvider } from '../components/AutomaticTaskCatalogProvider';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
-import { pageHeaderOptions } from './pageHeaderOptions';
+import { usePageHeaderOptions } from './pageHeaderOptions';
 
 const Stack = createNativeStackNavigator<RootStackParamList>();
 
 export const AppNavigator = () => {
     const { t } = useTranslation();
+    const pageHeaderOptions = usePageHeaderOptions();
 
     return (
         <Stack.Navigator screenOptions={pageHeaderOptions} layout={AutomaticTaskCatalogProvider}>

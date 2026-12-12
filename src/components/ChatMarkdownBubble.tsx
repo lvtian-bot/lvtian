@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useMemo, useRef } from 'react';
 import { Platform, StyleSheet, Text, View } from 'react-native';
 import * as Linking from 'expo-linking';
@@ -8,7 +9,8 @@ import { useAssistantStore } from '../store/useAssistantStore';
 import type { FontSizeMetrics } from '../utils/fontSize';
 import { chatFilePath } from '../utils/chatMarkdown';
 import { chatSelectionColor } from '../utils/chatSelection';
-import { theme } from '../utils/theme';
+import { markdownHeadings, markdownSpacing } from '../utils/markdownTypography';
+import type { AppColors } from '../utils/theme';
 import { ChatBubbleSurface, type BubbleActions } from './ChatBubbleSurface';
 import { ChatReplyImage, type OpenChatReplyImage } from './ChatReplyImage';
 
@@ -36,7 +38,7 @@ function imageSource(url: string, enabled: boolean) {
     return source?.uri ? { uri: source.uri, headers: source.headers } : undefined;
 }
 
-function mediaRenderers(enabled: boolean, preview?: OpenChatReplyImage): MarkdownRenderers {
+function mediaRenderers(enabled: boolean, colors: AppColors, preview?: OpenChatReplyImage): MarkdownRenderers {
     return {
         // 独立图片沿用聊天的重试、预览和长按菜单。行内图片由 resolveImageSource 提供同一鉴权地址。
         image: ({ url, altText }) => {
@@ -44,18 +46,20 @@ function mediaRenderers(enabled: boolean, preview?: OpenChatReplyImage): Markdow
             if (!path || !preview) return undefined;
             return enabled ? <ChatReplyImage reference={{ path }} description={altText} onPreview={preview} /> : <View />;
         },
-        video: ({ url }) => <Text>{url}</Text>,
+        video: ({ url }) => <Text style={{ color: colors.text }}>{url}</Text>,
     };
 }
 
 export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, plain = false, actions, localImages, onOpenFile }: ChatMarkdownBubbleProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const touch = useRef({ x: 0, y: 0 });
-    const markdownStyle = useMemo(() => getMarkdownStyle(metrics), [metrics]);
+    const markdownStyle = useMemo(() => getMarkdownStyle(metrics, colors), [metrics, colors]);
     const preview = localImages?.onPreview;
     const enabled = !!localImages?.enabled && !streaming;
     const hasImages = text.includes('![');
-    const renderers = useMemo(() => mediaRenderers(enabled, preview), [enabled, preview]);
+    const renderers = useMemo(() => mediaRenderers(enabled, colors, preview), [enabled, colors, preview]);
 
     return (
         <ChatBubbleSurface actions={actions} testID={testID} style={plain ? styles.body : styles.bubble}>
@@ -86,31 +90,27 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     );
 }
 
-function getMarkdownStyle(metrics: FontSizeMetrics): MarkdownStyle {
-    const { text, textSecondary, border, inputBg, primaryDark } = theme.colors;
-    const body = { color: text, fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight, marginTop: 0, marginBottom: 8 };
-    const heading = (fontSize: number) => ({
-        ...body, fontSize, lineHeight: Math.ceil(fontSize * 1.3), fontWeight: '700', marginTop: 12,
-    });
+function getMarkdownStyle(metrics: FontSizeMetrics, colors: AppColors): MarkdownStyle {
+    const { text, textSecondary, border, inputBg, primaryDark } = colors;
+    const body = { color: text, fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight, marginTop: 0, marginBottom: markdownSpacing.paragraph };
     const code = { color: text, fontSize: metrics.chatCode, fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace' };
     return {
         paragraph: body,
-        h1: heading(metrics.chatHeading1), h2: heading(metrics.chatHeading2), h3: heading(metrics.chatHeading3),
-        h4: heading(metrics.chatBody), h5: heading(metrics.chatCode), h6: { ...heading(metrics.chatCode), color: textSecondary },
-        list: { ...body, gapWidth: 8, itemSpacing: 4 },
+        ...markdownHeadings(metrics.chatBody, colors),
+        list: { ...body, gapWidth: 8, itemSpacing: markdownSpacing.listItem },
         blockquote: { ...body, color: textSecondary, borderColor: border, borderWidth: 4, backgroundColor: 'transparent' },
-        code: { ...code, backgroundColor: 'rgba(31,41,55,0.08)' },
+        code: { ...code, backgroundColor: colors.code },
         codeBlock: { ...code, lineHeight: Math.ceil(metrics.chatCode * 1.5), backgroundColor: inputBg, borderColor: border, borderRadius: 8, padding: 12 },
-        table: { ...body, headerBackgroundColor: inputBg, borderColor: border, borderWidth: 1, borderRadius: 6, cellPaddingHorizontal: 8, cellPaddingVertical: 8 },
+        table: { ...body, headerBackgroundColor: inputBg, headerTextColor: text, borderColor: border, borderWidth: 1, borderRadius: 6, cellPaddingHorizontal: 8, cellPaddingVertical: 8 },
         link: { color: primaryDark, underline: true },
         thematicBreak: { color: border, height: 1, marginTop: 12, marginBottom: 12 },
     };
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     body: { width: '100%', flexShrink: 0 },
     bubble: {
         width: '100%', alignSelf: 'flex-start', flexShrink: 0, borderRadius: 20,
-        paddingHorizontal: 16, paddingVertical: 12, backgroundColor: theme.colors.surface,
+        paddingHorizontal: 16, paddingVertical: 12, backgroundColor: colors.surface,
     },
-});
+}));

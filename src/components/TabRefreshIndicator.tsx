@@ -1,8 +1,8 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useState } from 'react';
 import { Animated, Easing, Platform, RefreshControl, StyleSheet, View } from 'react-native';
 import { useReducedMotion } from 'react-native-reanimated';
 import { useTranslation } from 'react-i18next';
-import { theme } from '../utils/theme';
 
 const spokes = Array.from({ length: 8 }, (_, index) => ({
     angle: `${index * 45}deg`,
@@ -10,6 +10,8 @@ const spokes = Array.from({ length: 8 }, (_, index) => ({
 }));
 
 function TabRefreshIndicator({ label }: { label: string }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const [progress] = useState(() => new Animated.Value(0));
     const reduceMotion = useReducedMotion();
 
@@ -58,9 +60,9 @@ export function useTabRefreshControl(visible: boolean, onRefresh: () => void) {
     return { refreshControl, indicator };
 }
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     slot: { width: 24, height: 28, alignItems: 'center', justifyContent: 'center' },
     wheel: { width: 16, height: 16 },
     spokeSlot: { ...StyleSheet.absoluteFill, alignItems: 'center' },
-    spoke: { width: 2, height: 4, borderRadius: 1, backgroundColor: theme.colors.textSecondary },
-});
+    spoke: { width: 2, height: 4, borderRadius: 1, backgroundColor: colors.textSecondary },
+}));

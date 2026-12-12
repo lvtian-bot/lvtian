@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useRef, useState } from 'react';
 import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -17,6 +18,8 @@ type Props = NativeStackScreenProps<RootStackParamList, 'RecordingDetail'>;
 const toolbarHeight = 56;
 
 export function RecordingDetailScreen({ navigation, route }: Props) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
     const { top, bottom } = useSafeAreaInsets();
     const isFocused = useIsFocused();
@@ -51,7 +54,7 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                         onPress={navigation.goBack}
                         style={({ pressed }) => [styles.toolbarButton, pressed && styles.pressed]}
                     >
-                        <Icon name="arrow-back" size={24} color={theme.colors.text} />
+                        <Icon name="arrow-back" size={24} color={colors.text} />
                     </Pressable>
                     <View style={styles.heading}>
                         <Text numberOfLines={1} style={styles.title}>{recording?.title ?? t('recordings.play')}</Text>
@@ -74,7 +77,7 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                             })}
                             style={({ pressed }) => [styles.toolbarButton, pressed && styles.pressed]}
                         >
-                            <Icon name="delete-outline" size={24} color={theme.colors.dangerText} />
+                            <Icon name="delete-outline" size={24} color={colors.dangerText} />
                         </Pressable>
                     )}
                 </View>
@@ -104,7 +107,7 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                         onPress={() => exportOriginal(recording)}
                         style={({ pressed }) => [styles.exportButton, { bottom: Math.max(0, bottom - 8) }, pressed && styles.pressed]}
                     >
-                        <Icon name="file-download" size={24} color={theme.colors.textSecondary} />
+                        <Icon name="file-download" size={24} color={colors.textSecondary} />
                     </Pressable>
                 )}
             </View>
@@ -112,22 +115,22 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
     );
 }
 
-const styles = StyleSheet.create({
-    screen: { flex: 1, backgroundColor: theme.colors.background },
+const getStyles = themedStyles(colors => StyleSheet.create({
+    screen: { flex: 1, backgroundColor: colors.background },
     body: { flex: 1 },
     toolbar: {
         height: toolbarHeight, paddingHorizontal: 4, flexDirection: 'row', alignItems: 'center',
-        borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: theme.colors.border,
+        borderBottomWidth: StyleSheet.hairlineWidth, borderBottomColor: colors.border,
     },
     toolbarButton: { width: 48, height: 48, justifyContent: 'center', alignItems: 'center', borderRadius: 24 },
     heading: { flex: 1, paddingLeft: 4 },
-    title: { ...recordingToolbarTitle, color: theme.colors.text },
-    date: { fontSize: 11, color: theme.colors.textSecondary },
+    title: { ...recordingToolbarTitle, color: colors.text },
+    date: { fontSize: 11, color: colors.textSecondary },
     content: { flexGrow: 1 },
     exportButton: {
         position: 'absolute', right: theme.spacing.md,
         width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center',
     },
-    pressed: { backgroundColor: theme.colors.bgPressed },
-    message: { color: theme.colors.textSecondary, textAlign: 'center', padding: theme.spacing.md },
-});
+    pressed: { backgroundColor: colors.bgPressed },
+    message: { color: colors.textSecondary, textAlign: 'center', padding: theme.spacing.md },
+}));

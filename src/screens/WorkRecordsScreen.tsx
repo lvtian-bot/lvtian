@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
     ActivityIndicator,
@@ -23,7 +24,7 @@ import { buildChatTurns, groupTurnsByDay, type ChatTurn } from '../utils/chatTur
 import { formatChatDate, formatChatTime } from '../utils/chatDate';
 import { auxFontSizes, getFontSizeMetrics } from '../utils/fontSize';
 import { pageCardStyles } from '../components/pageCardStyles';
-import { colors, spacing } from '../utils/theme';
+import { spacing } from '../utils/theme';
 
 const turnTime = (turn: ChatTurn, language: string) => formatChatTime(
     turn.status === 'running' ? turn.startedAt : turn.completedAt,
@@ -38,6 +39,8 @@ const statusLabel = (turn: ChatTurn, t: TFunction) => turn.status === 'running'
 
 /** 详情正文独立成组件，便于直接验证工具流水与结论的展示。 */
 export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }> = ({ turn, onClose }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
     const insets = useSafeAreaInsets();
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
@@ -116,6 +119,8 @@ export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }>
  * 列表只给标题、结果摘要与完成时间；点开看这一轮的工具流水和结论。
  */
 export const WorkRecordsScreen: React.FC = () => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
     const insets = useSafeAreaInsets();
     const messages = useAssistantStore((state) => state.messages);
@@ -206,9 +211,9 @@ export const WorkRecordsScreen: React.FC = () => {
     );
 };
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background },
-    listContent: pageCardStyles.pageInset,
+    listContent: pageCardStyles(colors).pageInset,
     sectionTitle: {
         fontSize: auxFontSizes.secondary,
         fontWeight: '600',
@@ -219,8 +224,8 @@ const styles = StyleSheet.create({
     row: {
         flexDirection: 'row',
         alignItems: 'flex-start',
-        ...pageCardStyles.surface,
-        ...pageCardStyles.contentInset,
+        ...pageCardStyles(colors).surface,
+        ...pageCardStyles(colors).contentInset,
         marginBottom: spacing.sm,
         paddingVertical: spacing.md,
     },
@@ -268,4 +273,4 @@ const styles = StyleSheet.create({
         marginBottom: spacing.sm,
     },
     detailEmpty: { color: colors.mutedText },
-});
+}));

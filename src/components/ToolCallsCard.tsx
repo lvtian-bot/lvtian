@@ -1,3 +1,4 @@
+import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Platform, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
@@ -8,7 +9,7 @@ import { AssistantClient } from '../services/AssistantClient';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { ToolCallState } from '../types/assistantProtocol';
 import { auxFontSizes, getFontSizeMetrics } from '../utils/fontSize';
-import { colors, spacing, theme } from '../utils/theme';
+import { spacing } from '../utils/theme';
 import { pageCardStyles } from './pageCardStyles';
 
 export interface ToolCallGroupItem {
@@ -96,6 +97,8 @@ export function formatToolSummaryLocalized(
 }
 
 function ToolCallCard({ tool }: { tool: ToolCallState }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const [expanded, setExpanded] = useState(false);
     const [detail, setDetail] = useState<{ source: string; status: ToolCallState['status']; fields?: Pick<ToolCallState, 'input' | 'output'> }>();
@@ -117,8 +120,8 @@ function ToolCallCard({ tool }: { tool: ToolCallState }) {
         : tool.status === 'failed'
             ? t('assistant.toolStatusFailed')
             : t('assistant.completedActions');
-    const statusColor = tool.status === 'running' ? theme.colors.primaryDark
-        : tool.status === 'failed' ? theme.colors.dangerText : theme.colors.successText;
+    const statusColor = tool.status === 'running' ? colors.primaryDark
+        : tool.status === 'failed' ? colors.dangerText : colors.successText;
     return (
         <View style={styles.toolCardContainer} testID={`tool-card-${tool.id}`}>
             <TouchableOpacity
@@ -143,7 +146,7 @@ function ToolCallCard({ tool }: { tool: ToolCallState }) {
                         <Text style={[styles.toolStatusText, { color: statusColor }]}>{statusLabel}</Text>
                     </View>
                 </View>
-                <Icon name={expanded ? 'expand-less' : 'expand-more'} size={20} color="#6B7280" />
+                <Icon name={expanded ? 'expand-less' : 'expand-more'} size={20} color={colors.textSecondary} />
             </TouchableOpacity>
             {expanded && (
                 <View style={styles.toolCardBody}>
@@ -179,13 +182,19 @@ function ToolCallCard({ tool }: { tool: ToolCallState }) {
 }
 
 /** 工作记录详情里的工具流水；每个工具独立展开，默认折叠。 */
-export const ToolCallsCard: React.FC<ToolCallsCardProps> = ({ toolCalls }) => (
-    <View style={styles.toolCallsList} testID="tool-call-group">
-        {toolCalls.map((tool) => <ToolCallCard key={tool.id} tool={tool} />)}
-    </View>
-);
+export const ToolCallsCard: React.FC<ToolCallsCardProps> = ({ toolCalls }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    return (
+        <View style={styles.toolCallsList} testID="tool-call-group">
+            {toolCalls.map((tool) => <ToolCallCard key={tool.id} tool={tool} />)}
+        </View>
+    );
+};
 
 function ToolGroupCard({ group }: { group: ToolCallGroupItem }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
     const { t } = useTranslation();
     const [expanded, setExpanded] = useState(false);
     const metrics = getFontSizeMetrics(useSettingsStore((state) => state.fontSize));
@@ -260,25 +269,29 @@ function ToolGroupCard({ group }: { group: ToolCallGroupItem }) {
 }
 
 /** 工作记录详情里多工具轮次的步骤折叠卡片；点开步骤查看该步的原始工具流水。 */
-export const GroupedToolCallsCard: React.FC<GroupedToolCallsCardProps> = ({ groups }) => (
-    <View style={styles.groupedList} testID="grouped-tool-calls">
-        {groups.map((group) => <ToolGroupCard key={group.id} group={group} />)}
-    </View>
-);
+export const GroupedToolCallsCard: React.FC<GroupedToolCallsCardProps> = ({ groups }) => {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    return (
+        <View style={styles.groupedList} testID="grouped-tool-calls">
+            {groups.map((group) => <ToolGroupCard key={group.id} group={group} />)}
+        </View>
+    );
+};
 
-const styles = StyleSheet.create({
+const getStyles = themedStyles(colors => StyleSheet.create({
     toolCallsList: {
         width: '100%',
         alignSelf: 'stretch',
-        backgroundColor: '#E5E7EB',
+        backgroundColor: colors.divider,
         borderRadius: 10,
         overflow: 'hidden',
     },
     toolCardContainer: {
         width: '100%',
         borderBottomWidth: StyleSheet.hairlineWidth,
-        borderBottomColor: '#D1D5DB',
-        backgroundColor: '#E5E7EB',
+        borderBottomColor: colors.border,
+        backgroundColor: colors.divider,
         overflow: 'hidden',
     },
     toolCardHeader: {
@@ -306,7 +319,7 @@ const styles = StyleSheet.create({
     toolCardHeaderTitle: {
         fontSize: 13,
         fontWeight: '600',
-        color: '#374151',
+        color: colors.text,
         flexShrink: 1,
         minWidth: 0,
         lineHeight: 19,
@@ -316,7 +329,7 @@ const styles = StyleSheet.create({
         paddingVertical: 8,
         gap: 6,
         borderTopWidth: StyleSheet.hairlineWidth,
-        borderTopColor: '#D1D5DB',
+        borderTopColor: colors.border,
     },
     toolItemStatusRow: {
         flexDirection: 'row',
@@ -324,21 +337,21 @@ const styles = StyleSheet.create({
     },
     toolItemName: {
         fontSize: 11,
-        color: '#6B7280',
+        color: colors.textSecondary,
         fontWeight: '600',
         textTransform: 'uppercase',
     },
     toolCommandBox: {
-        backgroundColor: '#F3F4F6',
+        backgroundColor: colors.inputBg,
         borderRadius: 6,
         paddingHorizontal: 8,
         paddingVertical: 6,
         borderWidth: 1,
-        borderColor: '#E5E7EB',
+        borderColor: colors.divider,
     },
     toolCommandText: {
         fontSize: 12,
-        color: '#1F2937',
+        color: colors.text,
         fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
         lineHeight: 18,
     },
@@ -350,7 +363,7 @@ const styles = StyleSheet.create({
     },
     toolOutputText: {
         fontSize: 11,
-        color: '#4B5563',
+        color: colors.textSecondary,
         fontFamily: Platform.select({ ios: 'Menlo', default: 'monospace' }),
         lineHeight: 16,
     },
@@ -360,7 +373,7 @@ const styles = StyleSheet.create({
     },
     groupCard: {
         width: '100%',
-        ...pageCardStyles.surface,
+        ...pageCardStyles(colors).surface,
         borderRadius: 12,
         marginBottom: spacing.sm,
         overflow: 'hidden',
@@ -402,4 +415,4 @@ const styles = StyleSheet.create({
         paddingBottom: 10,
         paddingTop: 2,
     },
-});
+}));
