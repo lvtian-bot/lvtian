@@ -159,9 +159,10 @@ it('下载到同一个年月目录，保留原文件名且不占用新录音保�
     const source = new File(sourceUri);
     await storage.importFile(id, title, source, month);
     expect(mockNative.copy).toHaveBeenCalledWith(sourceUri, month, title + '.m4a');
+    expect(await storage.findForDownload(month, title)).toMatchObject({ id, title, uri: firstUri });
     expect(await storage.pendingRecording()).toBeNull();
     expect(await storage.get(id)).toMatchObject({ title, uri: firstUri });
-    await expect(storage.importFile(id, title, source, month)).rejects.toThrow('already exists');
+    await expect(storage.importFile(id, title, source, month)).rejects.toMatchObject({ reason: 'local_name_taken' });
     expect(mockNative.copy).toHaveBeenCalledTimes(1);
 });
 
@@ -174,4 +175,42 @@ it('原地址失效且文件改名后，刷新按新地址读取，系统拒绝�
     await expect(storage.delete(rows[0])).rejects.toThrow('Cancelled');
     expect(await storage.get(rows[0].id)).toEqual(rows[0]);
     expect(await storage.list()).toEqual(rows);
+});
+
+it('下载时按系统目录核对未登记的同名录音，与列表使用同一 ID', async () => {
+    mockRows.set(firstUri, media);
+    expect(await storage.findForDownload('2024/11', title)).toBeUndefined();
+    const found = await storage.findForDownload(month, title);
+    expect(found).toMatchObject({ title, uri: firstUri });
+    expect(await storage.list()).toEqual([found]);
+    expect(mockNative.copy).not.toHaveBeenCalled();
+});
+
+it('下载期间出现同名原件，原生复制失败后重新查找，不修改原件', async () => {
+    mockNative.copy.mockImplementationOnce(async () => {
+        mockRows.set(firstUri, media);
+        throw new Error('List is empty');
+    });
+    await expect(storage.importFile(id, title, new File(sourceUri), month)).rejects.toMatchObject({ reason: 'local_name_taken' });
+    expect(await storage.findForDownload(month, title)).toMatchObject({ uri: firstUri });
+    expect(mockNative.modify).not.toHaveBeenCalled();
+});
+
+it('系统无法读取或复制文件时保留实际错误，不误报重名', async () => {
+    const denied = Object.assign(new Error('access denied'), { code: 'EACCES' });
+    mockNative.find.mockRejectedValueOnce(denied);
+    await expect(storage.findForDownload(month, title)).rejects.toBe(denied);
+    mockNative.copy.mockRejectedValueOnce(denied);
+    await expect(storage.importFile(id, title, new File(sourceUri), month)).rejects.toBe(denied);
+    expect(mockNative.modify).not.toHaveBeenCalled();
+});
+
+it('复制和后续查重都失败时保留首次错误，无具体错误码时标明系统复制失败', async () => {
+    const full = Object.assign(new Error('write failed'), { code: 'ENOSPC' });
+    mockNative.find.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('query failed'));
+    mockNative.copy.mockRejectedValueOnce(full);
+    await expect(storage.importFile(id, title, new File(sourceUri), month)).rejects.toBe(full);
+    mockNative.copy.mockRejectedValueOnce(new Error('List is empty'));
+    await expect(storage.importFile(id, title, new File(sourceUri), month)).rejects.toMatchObject({ reason: 'local_copy_failed' });
+    expect(mockNative.modify).not.toHaveBeenCalled();
 });

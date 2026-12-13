@@ -4,6 +4,7 @@ import { fetch as expoFetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import * as SecureStore from 'expo-secure-store';
 import { AppState } from 'react-native';
+import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
 import type { LocalRecording } from '../src/services/FileSystemService';
 import { deleteRecordingFromApp, hasRecordingCopy, queueRecordingUpload, startRecordingWebDav } from '../src/services/recordingWebDav';
 import { useSettingsStore } from '../src/store/useSettingsStore';
@@ -68,6 +69,7 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         jest.useFakeTimers();
         jest.clearAllMocks();
         transport.mockReset();
+        await resetOperationDiagnosticsState();
         await AsyncStorage.clear();
         AppState.currentState = 'active';
         online = true;
@@ -96,6 +98,18 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         stop();
         jest.useRealTimers();
         jest.restoreAllMocks();
+    });
+
+    it('自动上传被拒时记录传输阶段和 HTTP 状态码，仍按原规则保留队列', async () => {
+        jest.mocked(File.prototype.upload).mockResolvedValueOnce({ status: 403, headers: {}, body: 'private-data' });
+        await queueRecordingUpload(recording);
+        await drain();
+        const [line] = await readOperationReports();
+        expect(JSON.parse(line)).toMatchObject({
+            operation: 'recording_auto_upload', phase: 'transfer', outcome: 'http_error', httpStatus: 403,
+        });
+        expect(line).not.toMatch(/private-data|测试音频|test.example/);
+        expect(await entry()).toMatchObject({ phase: 'queued' });
     });
 
     it('以保存事件为唯一入口，空目录及已存在的本机录音均不会上传', async () => {

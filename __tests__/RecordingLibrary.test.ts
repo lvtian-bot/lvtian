@@ -7,6 +7,7 @@ import { useSettingsStore } from '../src/store/useSettingsStore';
 import { deleteLocalRecording, readRecordingNote, recordingLibrary, transferRecording, watchRecordingSummaryTitle, writeRecordingNote } from '../src/services/recordingWebDav';
 import { useRecordingTransfers } from '../src/services/recordingTransfers';
 import { downloadToFile } from '../src/services/NativeDownloadService';
+import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
 import type { CloudFileItem } from '../src/services/CloudService';
 
 jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn() }));
@@ -27,6 +28,7 @@ const provider = WebDavProvider.prototype;
 let files: CloudFileItem[];
 
 beforeEach(async () => {
+    await resetOperationDiagnosticsState();
     await AsyncStorage.clear();
     jest.clearAllMocks();
     useRecordingTransfers.setState({ items: {}, revision: 0 });
@@ -145,6 +147,9 @@ it('未登记的云端录音首次下载不完整时不发布文件，手动重�
     });
     await transferRecording(item);
     expect(useRecordingTransfers.getState().items[item.id]).toEqual({ failed: true });
+    expect(JSON.parse((await readOperationReports())[0])).toMatchObject({
+        operation: 'recording_download', phase: 'save_local', outcome: 'incomplete_download',
+    });
     expect(await fsService.getRecording(item.id)).toBeUndefined();
     expect(new File(Paths.cache, `recording-${item.id}.tmp`).exists).toBe(false);
     await transferRecording(item);
@@ -218,6 +223,9 @@ it('手动上传遭遇条件写入冲突，不登记竞争文件为自己的录�
     jest.mocked(provider.getRecordingResource).mockResolvedValueOnce(null);
     jest.mocked(provider.putRecording).mockResolvedValueOnce({ status: 412, headers: {}, body: '' });
     await transferRecording((await recordingLibrary([local]))[0]);
+    expect(JSON.parse((await readOperationReports())[0])).toMatchObject({
+        operation: 'recording_upload', phase: 'transfer', outcome: 'http_error', httpStatus: 412,
+    });
     expect(await AsyncStorage.getItem(key)).toBeNull();
     expect(useRecordingTransfers.getState().items[local.id]).toEqual({ failed: true });
 });
@@ -275,5 +283,80 @@ it.each(['会议-一组', '会议-一组-周五'])('避免为会议写入会被 
     const create = jest.spyOn(provider, 'createRecordingNote');
     await expect(writeRecordingNote(local.id, 'summary', '# 一组-周五')).rejects.toThrow('Ambiguous');
     expect(create).not.toHaveBeenCalled();
+    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toEqual(backup);
+});
+
+it.each(['下载前', '下载中'])('%s 出现同月同名的其他本地 ID，重新配对且不覆盖原件', async timing => {
+    const [item] = await recordingLibrary([]);
+    const original = new File(local.uri);
+    await original.write(new Uint8Array([7, 8]));
+    const save = () => fsService.saveRecording(local.id, local.uri, local.title);
+    if (timing === '下载前') await save();
+    else {
+        const download = jest.mocked(downloadToFile).getMockImplementation()!;
+        jest.mocked(downloadToFile).mockImplementationOnce(async (...args) => {
+            const result = await download(...args);
+            await save();
+            return result;
+        });
+    }
+    await transferRecording(item);
+    expect(downloadToFile).toHaveBeenCalledTimes(timing === '下载前' ? 0 : 1);
+    expect(useRecordingTransfers.getState()).toMatchObject({ items: {}, revision: 1 });
+    expect(await AsyncStorage.getItem('recording-webdav:' + item.id)).toBeNull();
+    const rows = await fsService.listRecordings();
+    expect(rows).toHaveLength(1);
+    expect(rows[0].id).toBe(local.id);
+    expect(new File(rows[0].uri).size).toBe(2);
+    expect(await recordingLibrary(rows)).toEqual([expect.objectContaining({ local: rows[0], paired: expect.anything() })]);
+    expect(await readOperationReports()).toEqual([]);
+    expect(provider.putRecording).not.toHaveBeenCalled();
+});
+
+it('同一 ID 但月份不符时不认作已同步', async () => {
+    const [item] = await recordingLibrary([]);
+    jest.spyOn(fsService, 'getRecording').mockResolvedValue({ ...local, id: item.id, startedAt: new Date(2026, 10, 1).getTime() });
+    await transferRecording(item);
+    expect(useRecordingTransfers.getState().items[item.id]).toEqual({ failed: true });
+    expect(JSON.parse((await readOperationReports())[0])).toMatchObject({ phase: 'check_local', outcome: 'local_changed' });
+});
+
+it('系统报告同名但重新查找未发现有效录音，保留失败状态', async () => {
+    const [item] = await recordingLibrary([]);
+    const find = jest.spyOn(fsService, 'findRecordingForDownload');
+    jest.spyOn(fsService, 'importRecording').mockRejectedValueOnce(Object.assign(new Error('private'), { code: 'EEXIST' }));
+    await transferRecording(item);
+    expect(find).toHaveBeenCalledTimes(2);
+    expect(useRecordingTransfers.getState().items[item.id]).toEqual({ failed: true });
+    expect(JSON.parse((await readOperationReports())[0])).toMatchObject({ phase: 'recheck_local', outcome: 'local_name_taken' });
+});
+
+it('下载完毕后云端版本改变，记录复核失败，不发布临时文件', async () => {
+    const [item] = await recordingLibrary([]);
+    jest.mocked(provider.getRecordingResource).mockResolvedValueOnce(resource).mockResolvedValueOnce({ ...resource, etag: '"other"' });
+    await transferRecording(item);
+    expect(await fsService.getRecording(item.id)).toBeUndefined();
+    expect(JSON.parse((await readOperationReports())[0])).toMatchObject({ phase: 'verify_remote', outcome: 'remote_changed' });
+});
+
+it.each([['ENOSPC', 'storage_full'], ['EACCES', 'permission_denied'], ['timed out', 'timeout'],
+    ['unknownhost', 'dns'], ['HTTP 403', 'http_error'], ['其他异常', 'unknown']])('下载异常 %s 只保存分类和安全字段', async (message, outcome) => {
+    const [item] = await recordingLibrary([]);
+    jest.mocked(downloadToFile).mockRejectedValueOnce(new Error(message + ' ' + target.server + '/' + path + ' private-data'));
+    await transferRecording(item);
+    const [line] = await readOperationReports();
+    expect(JSON.parse(line)).toMatchObject({ operation: 'recording_download', phase: 'transfer', outcome });
+    expect(line).not.toMatch(/test.example|会议|private-data|其他异常/);
+});
+
+it('重试时本机已存在同一 ID 的录音，清除失败状态并沿用原登记', async () => {
+    await AsyncStorage.setItem(key, JSON.stringify(backup));
+    const [item] = await recordingLibrary([]);
+    useRecordingTransfers.setState({ items: { [local.id]: { failed: true } } });
+    await fsService.saveRecording(local.id, local.uri, local.title);
+    await transferRecording(item);
+    expect(useRecordingTransfers.getState().items[local.id]).toBeUndefined();
+    expect(useRecordingTransfers.getState().revision).toBe(1);
+    expect(downloadToFile).not.toHaveBeenCalled();
     expect(JSON.parse((await AsyncStorage.getItem(key))!)).toEqual(backup);
 });

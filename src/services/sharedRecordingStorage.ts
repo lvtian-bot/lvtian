@@ -4,6 +4,7 @@ import { File, Paths } from 'expo-file-system';
 import { PermissionsAndroid, Platform } from 'react-native';
 import CryptoJS from 'crypto-js';
 import { recordingDate, recordingMonth } from '../utils/recordingTime';
+import { classifyRecordingFailure, RecordingTransferError } from './recordingTransferDiagnostics';
 import type { LocalRecording } from './FileSystemService';
 
 const indexKey = '@lvtian/recordings';
@@ -204,17 +205,38 @@ export const sharedRecordingStorage = {
         return saved;
     }),
 
+    findForDownload: (month: string, title: string) => serialized(async () => {
+        const name = title + extension;
+        const media = await mediaStore().find(month, name);
+        if (!media || media.month !== month || media.name !== name) return;
+        const { recordings, pending } = await readIndex();
+        if (pending && (media.uri === pending.uri || name === stagedName(pending))) throw new RecordingTransferError('busy');
+        const known = Object.keys(recordings).find(id => recordings[id] === media.uri);
+        // 未登记文件沿用列表的 ID 生成规则，由下一次列表刷新统一登记。
+        const recording = localRecording(media, known);
+        if (!recording) throw new RecordingTransferError(media.size <= 0 ? 'local_empty' : 'local_unreadable');
+        return recording;
+    }),
+
     // A download must never occupy the pending slot for a live recording.
     importFile: (id: string, title: string, source: File, month: string) => serialized(async () => {
         if (!monthPattern.test(month)) throw new Error('Invalid recording path');
         const index = await readIndex();
         const name = title + extension;
-        if (await mediaStore().find(month, name)) throw new Error('Recording already exists');
-        const uri = await mediaStore().copy(source.uri, month, name);
+        if (await mediaStore().find(month, name)) throw new RecordingTransferError('local_name_taken');
+        const uri = await mediaStore().copy(source.uri, month, name).catch(async (error: unknown) => {
+            // 查重后才出现重名时，原生层会清掉系统自动编号的副本并抛出普通异常。
+            const existing = await mediaStore().find(month, name).catch(() => null);
+            if (existing) throw new RecordingTransferError('local_name_taken');
+            // 二次查询失败也要保留首次复制失败的原因。
+            if (classifyRecordingFailure(error).reason === 'unknown') throw new RecordingTransferError('local_copy_failed');
+            throw error;
+        });
         try {
             const saved = await readRecording(id, uri);
-            if (!saved || saved.title !== title || recordingMonth(saved.startedAt) !== month
-                || new File(uri).size !== source.size) throw new Error('Download verification failed');
+            if (!saved) throw new RecordingTransferError('local_unreadable');
+            if (saved.title !== title || recordingMonth(saved.startedAt) !== month) throw new RecordingTransferError('saved_path_mismatch');
+            if (new File(uri).size !== source.size) throw new RecordingTransferError('saved_size_mismatch');
             index.recordings[id] = uri;
             await writeIndex(index);
         } catch (error) {
