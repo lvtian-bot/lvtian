@@ -2,6 +2,7 @@ import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { ActivityIndicator, Alert, BackHandler, FlatList, Text, TouchableOpacity } from 'react-native';
 import { NavigationContext } from '@react-navigation/native';
+import { fsService } from '../src/services/FileSystemService';
 import { ServerFileScreen } from '../src/screens/ServerFileScreen';
 import { serverFileService } from '../src/services/ServerFileService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -40,9 +41,10 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
     const list = jest.mocked(serverFileService.listDirectory);
     const texts = () => renderer!.root.findAllByType(Text).map(node => node.props.children);
     const loading = () => renderer!.root.findAllByType(ActivityIndicator).length;
-    const mount = async () => {
+    const mount = async (params?: { folder: 'workspace' | 'permanentNotes'; initialPath: string }) => {
         await act(async () => {
-            renderer = Renderer.create(<NavigationContext.Provider value={navigation}><ServerFileScreen /></NavigationContext.Provider>);
+            renderer = Renderer.create(<NavigationContext.Provider value={navigation}><ServerFileScreen
+                route={{ key: 'files', name: 'ServerFileList', params }} /></NavigationContext.Provider>);
         });
     };
     const focus = async (value: boolean) => {
@@ -66,6 +68,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
     };
 
     beforeEach(() => {
+        for (const file of fsService.displayCacheDirectory().list()) file.delete();
         focused = true;
         listeners = { focus: new Set(), blur: new Set() };
         // Use the real useFocusEffect; navigation events and isFocused are its only mocked inputs.
@@ -102,6 +105,21 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await focus(true); // Duplicate initial focus events do not issue another request.
         expect(getInfo).not.toHaveBeenCalled();
         expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it('再次进入目录先展示上次列表，远端确认前不可用缓存版本改名或删除', async () => {
+        await mount();
+        await act(async () => renderer!.unmount());
+        const pending = deferred<ServerDirectoryListing>();
+        list.mockReturnValueOnce(pending.promise);
+        await mount();
+        expect(texts()).toContain('file');
+        expect(loading()).toBe(0);
+        expect(renderer!.root.findAllByType(TouchableOpacity).some(node => node.props.onLongPress)).toBe(false);
+        await act(async () => pending.resolve(listing('/home/a', 'updated')));
+        expect(texts()).not.toContain('file');
+        expect(texts()).toContain('updated');
+        expect(renderer!.root.findAllByType(TouchableOpacity).some(node => node.props.onLongPress)).toBe(true);
     });
 
     it('长按只显示文件操作，取消确认不删除，确认后刷新目录', async () => {
@@ -262,6 +280,22 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
             await act(async () => pending.resolve(listing('/home/a/child', 'stale-child')));
             expect(texts()).toContain('/home/a');
             expect(texts()).not.toContain('stale-child');
+        } finally {
+            subscribe.mockRestore();
+        }
+    });
+
+    it('快捷入口按系统返回键退出，仍可主动进入上一级', async () => {
+        const subscribe = jest.spyOn(BackHandler, 'addEventListener');
+        try {
+            const folder = '/home/a/work';
+            list.mockResolvedValueOnce(listing(folder, 'file', '/home/a'));
+            await mount({ folder: 'workspace', initialPath: folder });
+            expect(list).toHaveBeenCalledWith(folder);
+            const back = subscribe.mock.calls.at(-1)?.[1];
+            expect(back?.({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(false);
+            await press('browser.parentDir');
+            expect(list).toHaveBeenLastCalledWith('/home/a');
         } finally {
             subscribe.mockRestore();
         }

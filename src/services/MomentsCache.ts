@@ -1,9 +1,9 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import Utf8 from 'crypto-js/enc-utf8';
 import { stableHash } from '../utils/identityHash';
-import { isMomentsPage, type MomentsConnection, type MomentsPage } from './MomentsService';
+import { displayKey, invalidateDisplayCopy, readDisplayResource } from './displayCache';
+import { momentsService, isMomentsPage, type MomentsConnection, type MomentsPage } from './MomentsService';
 
-export const MOMENTS_REFRESH_INTERVAL = 5 * 60_000;
 const storageKey = 'lvtian-moments-first-page-v1';
 const maxBytes = 1024 * 1024;
 let writes = Promise.resolve();
@@ -15,6 +15,20 @@ export interface MomentsSnapshot {
 
 export function momentsIdentity({ serverUrl, serverToken }: MomentsConnection): string {
     return stableHash(JSON.stringify([serverUrl, serverToken]));
+}
+
+export function invalidateMoment(identity: string, id: string) {
+    invalidateDisplayCopy(displayKey(identity, 'moment', id));
+}
+
+export function readMomentPreview(connection: MomentsConnection, id: string, current: () => boolean, preview: (text: string) => void) {
+    return readDisplayResource(displayKey(momentsIdentity(connection), 'moment', id), {
+        current,
+        preview: copy => preview(copy.content),
+        load: () => momentsService.read(connection, id),
+        missing: error => (error as { status?: number } | null)?.status === 404,
+        encode: result => ({ content: result.content }),
+    });
 }
 
 export const momentsCache = {

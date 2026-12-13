@@ -1,39 +1,24 @@
 import { cloudService } from '../src/services/CloudService';
 import { fsService } from '../src/services/FileSystemService';
 import { serverFileService } from '../src/services/ServerFileService';
-import {
-    PREVIEW_IMAGE_CACHE_MAX_ENTRIES,
-    PREVIEW_IMAGE_CACHE_PREFIXES,
-    PREVIEW_IMAGE_CACHE_TTL_MS,
-    getSafeImageExtension,
-    resetPreviewImageCachePruneThrottle,
-    resolveOnlineMarkdownImages,
-    resolveRelativeDocumentPath,
-} from '../src/services/previewImages';
-
-jest.mock('expo-file-system', () => {
-    const MockDirectory = jest.fn().mockImplementation(() => ({
-        uri: 'file:///documents/lvtian_docs',
-        exists: true,
-        move: jest.fn(),
-        list: jest.fn().mockReturnValue([]),
-        delete: jest.fn(),
-    }));
-    return {
-        Paths: { document: { uri: 'file:///documents' }, cache: { uri: 'file:///cache' } },
-        FileMode: { ReadOnly: 'r', WriteOnly: 'w' },
-        Directory: MockDirectory,
-        File: jest.fn((_base: unknown, name?: string) => ({
-            uri: `file:///cache/${name ?? ''}`,
-            exists: false,
-            modificationTime: null,
-        })),
-    };
-});
+import { File } from 'expo-file-system';
+import { useAssistantStore } from '../src/store/useAssistantStore';
+import { useSettingsStore } from '../src/store/useSettingsStore';
+import { getSafeImageExtension, resolveOnlineMarkdownImages, resolveRelativeDocumentPath } from '../src/services/previewImages';
 
 describe('previewImages 路径与缓存服务', () => {
     beforeEach(() => {
-        resetPreviewImageCachePruneThrottle();
+        useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'https://example.test', serverToken: 'a' });
+        useSettingsStore.setState({ hasHydrated: true, cloudProvider: 'webdav', webDavConfig: { server: 'https://dav.test', username: 'u' } });
+        const dir = fsService.displayCacheDirectory();
+        for (const item of dir.list()) item.delete();
+        jest.spyOn(serverFileService, 'imageVersion').mockResolvedValue('first');
+        jest.spyOn(serverFileService, 'downloadFile').mockImplementation(async (_path, uri) => {
+            const file = new File(uri);
+            file.create();
+            await file.write('image');
+            return uri;
+        });
         jest.spyOn(console, 'warn').mockImplementation(() => {});
     });
 
@@ -77,28 +62,13 @@ describe('previewImages 路径与缓存服务', () => {
 
     describe('resolveOnlineMarkdownImages', () => {
         it('无在线图片时不扫描或清理缓存目录', async () => {
-            const pruneSpy = jest.spyOn(fsService, 'pruneCacheFiles').mockImplementation(() => {});
             const input = '# 标题\n\n![外链](https://example.com/a.png)\n![本地](file:///tmp/b.png)';
-            const result = await resolveOnlineMarkdownImages({
-                rawText: input,
-                filePath: '/docs/a.md',
-                source: 'server',
-                serverUrl: 'https://lvtian.example',
-            });
-            expect(result).toBe(input);
-            expect(pruneSpy).not.toHaveBeenCalled();
+            const scan = jest.spyOn(fsService, 'displayCacheDirectory');
+            expect(await resolveOnlineMarkdownImages({ rawText: input, filePath: '/docs/a.md', source: 'server' })).toBe(input);
+            expect(scan).not.toHaveBeenCalled();
         });
 
         it('对重复引用去重、保留安全扩展名与 alt/title 且不受 $ 字符影响', async () => {
-            const pruneSpy = jest.spyOn(fsService, 'pruneCacheFiles').mockImplementation(() => {});
-            const getUriSpy = jest.spyOn(fsService, 'getCacheFileUri').mockImplementation(
-                name => `file:///cache/${name}`,
-            );
-            const infoSpy = jest.spyOn(fsService, 'getCacheFileInfo')
-                .mockReturnValueOnce({ exists: false, modificationTime: null })
-                .mockReturnValueOnce({ exists: true, modificationTime: Date.now() });
-            const downloadSpy = jest.spyOn(serverFileService, 'downloadFile').mockResolvedValue('file:///cache/ok');
-
             const raw = [
                 '![price $100](<assets/my image.PNG> "图 $& 标题")',
                 '![quoted](assets/my%20image.PNG "Alice\'s photo")',
@@ -115,22 +85,11 @@ describe('previewImages 路径与缓存服务', () => {
                 rawText: raw,
                 filePath: '/docs/note.md',
                 source: 'server',
-                serverUrl: 'https://lvtian.example',
             });
-
-            expect(pruneSpy).toHaveBeenCalledTimes(1);
-            expect(pruneSpy).toHaveBeenCalledWith(
-                PREVIEW_IMAGE_CACHE_PREFIXES,
-                PREVIEW_IMAGE_CACHE_TTL_MS,
-                PREVIEW_IMAGE_CACHE_MAX_ENTRIES,
-            );
-            expect(getUriSpy).toHaveBeenCalledTimes(1);
-            expect(getUriSpy.mock.calls[0][0]).toMatch(/^img_server_[a-f0-9]{16}\.png$/);
-            expect(downloadSpy).toHaveBeenCalledTimes(1);
-            expect(downloadSpy).toHaveBeenCalledWith('/docs/assets/my image.PNG', expect.stringMatching(/^file:\/\/\/cache\/img_server_[a-f0-9]{16}\.png$/));
-            expect(infoSpy).toHaveBeenCalledTimes(2);
-
-            const resolvedUri = getUriSpy.mock.results[0].value as string;
+            expect(serverFileService.downloadFile).toHaveBeenCalledTimes(1);
+            const [path, resolvedUri] = jest.mocked(serverFileService.downloadFile).mock.calls[0];
+            expect(path).toBe('/docs/assets/my image.PNG');
+            expect(resolvedUri).toMatch(/display-v1\/[a-f0-9]{64}-[0-9-]+\.png$/);
             expect(output).toBe([
                 `![price $100](${resolvedUri} "图 $& 标题")`,
                 `![quoted](${resolvedUri} "Alice's photo")`,
@@ -144,129 +103,67 @@ describe('previewImages 路径与缓存服务', () => {
             ].join('\n'));
         });
 
-        it('7 天内命中有效缓存不重复下载，过期后重新下载并按节流周期清理缓存', async () => {
-            const pruneSpy = jest.spyOn(fsService, 'pruneCacheFiles').mockImplementation(() => {});
-            jest.spyOn(fsService, 'getCacheFileUri').mockImplementation(name => `file:///cache/${name}`);
-            const downloadSpy = jest.spyOn(serverFileService, 'downloadFile').mockResolvedValue('file:///cache/ok');
+        const input = { rawText: '![pic](a.jpg)', filePath: '/docs/n.md', source: 'server' } as const;
 
-            jest.spyOn(fsService, 'getCacheFileInfo').mockReturnValue({
-                exists: true,
-                modificationTime: Date.now() - 60_000,
-            });
-            const freshResult = await resolveOnlineMarkdownImages({
-                rawText: '![fresh](a.jpg)',
-                filePath: '/docs/note.md',
-                source: 'server',
-                serverUrl: 'https://lvtian.example',
-            });
-            expect(downloadSpy).not.toHaveBeenCalled();
-            expect(freshResult).toMatch(/!\[fresh\]\(file:\/\/\/cache\/img_server_[a-f0-9]{16}\.jpg\)/);
-            expect(pruneSpy).toHaveBeenCalledTimes(1);
-
-            jest.spyOn(fsService, 'getCacheFileInfo')
-                .mockReturnValueOnce({ exists: true, modificationTime: Date.now() - PREVIEW_IMAGE_CACHE_TTL_MS - 1000 })
-                .mockReturnValueOnce({ exists: true, modificationTime: Date.now() });
-            await resolveOnlineMarkdownImages({
-                rawText: '![expired](a.jpg)',
-                filePath: '/docs/note.md',
-                source: 'server',
-                serverUrl: 'https://lvtian.example',
-            });
-            expect(downloadSpy).toHaveBeenCalledTimes(1);
-            expect(pruneSpy).toHaveBeenCalledTimes(1);
+        it('先显示本地图片，每次核对版本，仅在变化时下载并切换地址', async () => {
+            const first = await resolveOnlineMarkdownImages(input);
+            expect(first).toContain('display-v1');
+            const showCached = jest.fn();
+            expect(await resolveOnlineMarkdownImages({ ...input, showCached })).toBe(first);
+            expect(showCached).toHaveBeenCalledWith(first);
+            expect(serverFileService.downloadFile).toHaveBeenCalledTimes(1);
+            jest.mocked(serverFileService.imageVersion).mockResolvedValue('second');
+            const changed = await resolveOnlineMarkdownImages(input);
+            expect(changed).not.toBe(first);
+            expect(changed).toContain('display-v1');
+            expect(serverFileService.downloadFile).toHaveBeenCalledTimes(2);
+            jest.mocked(serverFileService.imageVersion).mockRejectedValueOnce(new Error('offline'))
+                .mockRejectedValueOnce(Object.assign(new Error('deleted'), { code: 'ENOENT' }));
+            expect(await resolveOnlineMarkdownImages(input)).toBe(changed);
+            expect(await resolveOnlineMarkdownImages(input)).toBe(input.rawText);
+            expect(fsService.displayCacheDirectory().list()).toHaveLength(0);
         });
 
-        it('WebDAV 未配置时跳过下载；已配置时走 downloadFileBytes 而非 headFile/downloadFile', async () => {
-            jest.spyOn(fsService, 'pruneCacheFiles').mockImplementation(() => {});
-            jest.spyOn(fsService, 'getCacheFileUri').mockImplementation(name => `file:///cache/${name}`);
-            const bytesSpy = jest.spyOn(cloudService, 'downloadFileBytes').mockResolvedValue(undefined);
-            const downloadSpy = jest.spyOn(cloudService, 'downloadFile').mockResolvedValue({ etag: '', lastModified: '' });
-
-            jest.spyOn(cloudService, 'isConfigured').mockReturnValue(false);
-            const skipped = await resolveOnlineMarkdownImages({
-                rawText: '![pic](img/pic.webp)',
-                filePath: 'notes/a.md',
-                source: 'webdav',
-                webDavServer: 'https://dav.example',
-                webDavUsername: 'u',
+        it('云盘未配置时跳过，弱版本每次重新下载，强版本一致时复用', async () => {
+            const options = { ...input, source: 'webdav', filePath: 'docs/n.md' } as const;
+            const bytes = jest.spyOn(cloudService, 'downloadFileBytes').mockImplementation(async (_path, uri) => {
+                const image = new File(uri);
+                image.create();
+                await image.write('test');
             });
-            expect(skipped).toBe('![pic](img/pic.webp)');
-            expect(bytesSpy).not.toHaveBeenCalled();
-
-            jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
-            jest.spyOn(fsService, 'getCacheFileInfo')
-                .mockReturnValueOnce({ exists: false, modificationTime: null })
-                .mockReturnValueOnce({ exists: true, modificationTime: Date.now() });
-            const resolved = await resolveOnlineMarkdownImages({
-                rawText: '![pic](img/pic.webp)',
-                filePath: 'notes/a.md',
-                source: 'webdav',
-                webDavServer: 'https://dav.example',
-                webDavUsername: 'u',
-            });
-            expect(bytesSpy).toHaveBeenCalledWith(
-                'notes/img/pic.webp',
-                expect.stringMatching(/^file:\/\/\/cache\/img_webdav_[a-f0-9]{16}\.webp$/),
-            );
-            expect(downloadSpy).not.toHaveBeenCalled();
-            expect(resolved).toMatch(/!\[pic\]\(file:\/\/\/cache\/img_webdav_[a-f0-9]{16}\.webp\)/);
+            const head = jest.spyOn(cloudService, 'headFile').mockResolvedValue({ etag: 'W/"a"', lastModified: '' });
+            const configured = jest.spyOn(cloudService, 'isConfigured').mockReturnValue(false);
+            expect(await resolveOnlineMarkdownImages(options)).toBe(input.rawText);
+            expect(bytes).not.toHaveBeenCalled();
+            configured.mockReturnValue(true);
+            await resolveOnlineMarkdownImages(options);
+            await resolveOnlineMarkdownImages(options);
+            expect(bytes).toHaveBeenCalledTimes(2);
+            head.mockResolvedValue({ etag: '"new"', lastModified: '' });
+            expect(await resolveOnlineMarkdownImages(options)).toContain('display-v1');
+            await resolveOnlineMarkdownImages(options);
+            expect(bytes).toHaveBeenCalledTimes(3);
+            head.mockResolvedValue(null);
+            expect(await resolveOnlineMarkdownImages(options)).toBe(input.rawText);
         });
 
-        it('取消信号触发时立即中止后续图片下载并返回原文', async () => {
-            jest.spyOn(fsService, 'pruneCacheFiles').mockImplementation(() => {});
-            jest.spyOn(fsService, 'getCacheFileUri').mockImplementation(name => `file:///cache/${name}`);
-            jest.spyOn(fsService, 'getCacheFileInfo')
-                .mockReturnValueOnce({ exists: false, modificationTime: null })
-                .mockReturnValueOnce({ exists: true, modificationTime: Date.now() });
-
+        it('取消后不下载后续图片', async () => {
             let cancelled = false;
-            const downloadSpy = jest.spyOn(serverFileService, 'downloadFile').mockImplementation(async () => {
+            jest.mocked(serverFileService.downloadFile).mockImplementation(async (_path, uri) => {
                 cancelled = true;
-                return 'file:///cache/first.png';
+                return uri;
             });
-
-            const raw = '![1](one.png)\n![2](two.png)';
-            const result = await resolveOnlineMarkdownImages({
-                rawText: raw,
-                filePath: '/docs/a.md',
-                source: 'server',
-                serverUrl: 'https://lvtian.example',
-                shouldCancel: () => cancelled,
-            });
-
-            expect(downloadSpy).toHaveBeenCalledTimes(1);
-            expect(result).toBe(raw);
+            const rawText = '![1](one.png)\n![2](two.png)';
+            expect(await resolveOnlineMarkdownImages({ ...input, rawText, shouldCancel: () => cancelled })).toBe(rawText);
+            expect(serverFileService.downloadFile).toHaveBeenCalledTimes(1);
         });
 
-        it('同服务端地址切换 serverToken 时生成独立的缓存文件名', async () => {
-            jest.spyOn(fsService, 'pruneCacheFiles').mockImplementation(() => {});
-            const uris: string[] = [];
-            jest.spyOn(fsService, 'getCacheFileUri').mockImplementation(name => {
-                uris.push(name);
-                return `file:///cache/${name}`;
-            });
-            jest.spyOn(fsService, 'getCacheFileInfo').mockReturnValue({
-                exists: true,
-                modificationTime: Date.now() - 10_000,
-            });
-
-            await resolveOnlineMarkdownImages({
-                rawText: '![pic](a.png)',
-                filePath: '/docs/note.md',
-                source: 'server',
-                serverUrl: 'https://lvtian.example',
-                serverToken: 'token-1',
-            });
-            await resolveOnlineMarkdownImages({
-                rawText: '![pic](a.png)',
-                filePath: '/docs/note.md',
-                source: 'server',
-                serverUrl: 'https://lvtian.example',
-                serverToken: 'token-2',
-            });
-
-            expect(uris).toHaveLength(2);
-            expect(uris[0]).not.toBe(uris[1]);
+        it('同服务端切换账号不展示旧图片', async () => {
+            const first = await resolveOnlineMarkdownImages(input);
+            useAssistantStore.setState({ serverToken: 'b' });
+            const showCached = jest.fn();
+            expect(await resolveOnlineMarkdownImages({ ...input, showCached })).not.toBe(first);
+            expect(showCached).not.toHaveBeenCalled();
         });
     });
 });

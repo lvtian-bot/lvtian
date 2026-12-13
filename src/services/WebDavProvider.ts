@@ -16,7 +16,7 @@ export function strongWebDavEtag(value: string | undefined): string | undefined 
     return value && /^"[^"\r\n]*"$/.test(value) ? value : undefined;
 }
 
-function propertyEtag(raw: string | undefined): string | undefined {
+export function propertyEtag(raw: string | undefined): string | undefined {
     const value = raw?.replace(/&quot;|&#34;/g, '"').replace(/&amp;/g, '&').trim();
     // Some servers return an unquoted token in DAV:getetag but quote it in HTTP headers.
     if (value && /^[a-z\d._:-]+$/i.test(value)) return `"${value}"`;
@@ -58,12 +58,14 @@ function getErrorMeta(error: unknown): { name?: string; message?: string; status
 }
 
 export class WebDavProvider implements ICloudProvider {
+    readonly account: { server: string; username: string };
     private server: string;
     private authHeader: string;
     private flashNoteFolder?: string;
 
     constructor(config: WebDavConfig) {
         this.server = config.server.replace(/\/+$/, ''); // Remove trailing slash
+        this.account = { server: this.server, username: config.username };
         this.flashNoteFolder = config.flashNoteFolder;
         const encodedAuth = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(`${config.username}:${config.password}`));
         this.authHeader = `Basic ${encodedAuth}`;
@@ -137,6 +139,10 @@ export class WebDavProvider implements ICloudProvider {
                     await new Promise(resolve => setTimeout(resolve, delay));
                     return this.requestTextAttempt(method, key, headers, body, maxBytes, retries - 1);
                 }
+            }
+
+            if (response.status === 304 && headers['If-None-Match']) {
+                return { text: '', status: 304, headers: response.headers };
             }
 
             if (!response.ok) {
@@ -321,7 +327,7 @@ export class WebDavProvider implements ICloudProvider {
             : fsService.getAbsolutePath(downloadPath);
         const url = this.getUrl(key);
         try {
-            await downloadToFile(url, destPath, { Authorization: this.authHeader }, {
+            await downloadToFile(url, destPath, { Authorization: this.authHeader, 'Cache-Control': 'no-cache' }, {
                 timeoutMs: 30000,
                 timeoutMode: 'total',
             });
@@ -344,8 +350,14 @@ export class WebDavProvider implements ICloudProvider {
         return metadata;
     }
 
-    async getCloudFileContent(key: string): Promise<CloudFileSnapshot> {
-        const { text, headers } = await this.requestText('GET', key, {}, undefined, 5 * 1024 * 1024);
+    async getCloudFileContent(key: string, cached?: CloudFileSnapshot): Promise<CloudFileSnapshot> {
+        const etag = strongWebDavEtag(cached?.etag);
+        const { text, headers, status } = await this.requestText('GET', key, etag ? { 'If-None-Match': etag } : {},
+            undefined, 5 * 1024 * 1024);
+        if (status === 304 && cached && etag) {
+            const returned = headers.get('etag');
+            return !returned || returned === etag ? cached : this.getCloudFileContent(key);
+        }
         return { content: text, etag: strongWebDavEtag(headers.get('etag') ?? undefined) };
     }
 
@@ -368,7 +380,7 @@ export class WebDavProvider implements ICloudProvider {
 
     // Conditional mutations and their metadata reads must stay on the original resource.
     private async requestWithoutRedirect<T>(method: string, key: string, headers: Record<string, string>,
-        read: (response: Response) => Promise<T>): Promise<T> {
+        read: (response: Response) => Promise<T>, body?: string): Promise<T> {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 15000);
         try {
@@ -376,6 +388,7 @@ export class WebDavProvider implements ICloudProvider {
                 method,
                 headers: { Authorization: this.authHeader, 'Cache-Control': 'no-cache', ...headers },
                 redirect: 'error',
+                body,
                 signal: controller.signal,
             });
             return await read(response);
@@ -388,16 +401,64 @@ export class WebDavProvider implements ICloudProvider {
         await this.ensureCollection(folder, key => this.requestWithoutRedirect('MKCOL', key, {}, async result => result.status));
     }
 
-    async putRecording(key: string, file: File) {
-        return file.upload(this.getUrl(key), {
-            httpMethod: 'PUT',
-            headers: {
-                Authorization: this.authHeader,
-                'Content-Type': 'audio/mp4',
-                'If-None-Match': '*',
-            },
-            sessionType: 'foreground',
+    async createRecordingNote(key: string, content: string) {
+        return this.requestWithoutRedirect('PUT', key, {
+            'If-None-Match': '*', 'Content-Type': 'text/markdown; charset=utf-8',
+        }, async response => ({
+            status: response.status, etag: strongWebDavEtag(response.headers.get('etag') ?? undefined),
+        }), content);
+    }
+
+    async readRecordingNote(key: string, cached?: CloudFileSnapshot): Promise<CloudFileSnapshot | undefined> {
+        const etag = strongWebDavEtag(cached?.etag);
+        const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
+        if (etag) headers['If-None-Match'] = etag;
+        return this.requestWithoutRedirect('GET', key, headers, async response => {
+            if (response.status === 404) return;
+            if (response.status === 304 && cached && etag) {
+                const returned = response.headers.get('etag');
+                return !returned || returned === etag ? cached : this.readRecordingNote(key);
+            }
+            const limit = 12 * 1024 * 1024;
+            if (!response.ok || Number(response.headers.get('content-length')) > limit) throw new Error('Unreadable note');
+            const text = await response.text();
+            if (!text || text.length > limit) throw new Error('Invalid note');
+            return { content: text, etag: strongWebDavEtag(response.headers.get('etag') ?? undefined) };
         });
+    }
+
+    async downloadRecording(key: string, uri: string, etag: string | undefined, onProgress: (bytes: number) => void) {
+        const headers: Record<string, string> = { Authorization: this.authHeader };
+        if (etag) headers['If-Match'] = etag;
+        await downloadToFile(this.getUrl(key), uri, headers, { timeoutMode: 'idle', timeoutMs: 30_000, onProgress });
+    }
+
+    async putRecording(key: string, file: File, onProgress?: (bytes: number) => void) {
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const resetTimeout = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => controller.abort(), 60_000);
+        };
+        resetTimeout();
+        try {
+            return await file.upload(this.getUrl(key), {
+                httpMethod: 'PUT',
+                headers: {
+                    Authorization: this.authHeader,
+                    'Content-Type': 'audio/mp4',
+                    'If-None-Match': '*',
+                },
+                sessionType: 'foreground',
+                signal: controller.signal,
+                onProgress: ({ bytesSent }) => {
+                    resetTimeout();
+                    onProgress?.(bytesSent);
+                },
+            });
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     async getRecordingResource(key: string): Promise<{ size: number; etag?: string; isFile: boolean } | null> {

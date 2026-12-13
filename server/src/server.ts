@@ -744,8 +744,8 @@ export class LvtianServer {
                 return;
             }
             try {
-                const result = await this.fileManager.readFileContent(targetPath);
-                await sendJson(req, res, 200, result);
+                const result = await this.fileManager.previewText(targetPath, urlObj.searchParams.get('known'));
+                await sendJson(req, res, 200, result, { 'Cache-Control': 'no-store' });
             } catch (err: unknown) {
                 await this.sendFileManagerError(req, res, err);
             }
@@ -792,6 +792,22 @@ export class LvtianServer {
             return;
         }
 
+        if (pathname === '/api/files/version' && req.method === 'GET') {
+            const targetPath = urlObj.searchParams.get('path');
+            if (!targetPath) {
+                await sendJson(req, res, 400, { error: '缺少 path 参数', code: 'PARAM_MISSING' });
+                return;
+            }
+            try {
+                const { version, resolvedPath } = await this.fileManager.getFileDownloadInfo(targetPath);
+                await fs.promises.access(resolvedPath, fs.constants.R_OK);
+                await sendJson(req, res, 200, { version }, { 'Cache-Control': 'no-store' });
+            } catch (error: unknown) {
+                await this.sendFileManagerError(req, res, error);
+            }
+            return;
+        }
+
         // 下载文件流
         if (pathname === '/api/files/download' && req.method === 'GET') {
             const targetPath = urlObj.searchParams.get('path');
@@ -817,6 +833,7 @@ export class LvtianServer {
 
                 res.writeHead(200, {
                     'Content-Type': 'application/octet-stream',
+                    'Cache-Control': 'no-store',
                     'Content-Length': downloadInfo.size,
                     'Content-Disposition': `attachment; filename="${encodeURIComponent(downloadInfo.fileName)}"`,
                 });

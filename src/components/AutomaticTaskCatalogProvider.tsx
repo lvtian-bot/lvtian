@@ -14,7 +14,7 @@ const connectionIdentity = () => {
     const state = useAssistantStore.getState();
     return JSON.stringify([state.serverUrl, state.serverToken, state.credentialsStatus]);
 };
-type RefreshMode = 'normal' | 'force' | 'pull' | 'detail';
+type RefreshMode = 'normal' | 'open' | 'force' | 'pull' | 'detail';
 type CatalogRequest = {
     controller: AbortController;
     identity: string;
@@ -76,7 +76,7 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
         setCatalogRefreshing(false); setManualRefreshing(mode === 'detail'); setError(undefined);
         try {
             const state = useAssistantStore.getState();
-            if (state.credentialsStatus === 'error' && mode !== 'normal') {
+            if (state.credentialsStatus === 'error' && mode !== 'normal' && mode !== 'open') {
                 await state.loadSavedCredentials();
                 // A successful retry changes identity and the subscription starts a
                 // new request. Never apply data fetched under the failed identity.
@@ -131,11 +131,11 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
     const focus = useCallback((detail: boolean) => {
         const owner = Symbol();
         focusOwner.current = owner;
-        refresh();
+        refresh(detail ? 'normal' : 'open');
         const stop = useAssistantStore.subscribe((next, previous) => {
             const changed = next.serverUrl !== previous.serverUrl || next.serverToken !== previous.serverToken
                 || next.credentialsStatus !== previous.credentialsStatus;
-            if (changed) refresh();
+            if (changed) refresh(detail ? 'normal' : 'open');
             else if (next.connectionState === 'connected' && previous.connectionState !== 'connected') refresh('force');
         });
         let appState = AppState.currentState;

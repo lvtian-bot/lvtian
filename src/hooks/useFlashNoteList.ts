@@ -41,6 +41,7 @@ export function useFlashNoteList<T extends { id: string }>({
     const [data, setData] = useState<T[]>([]);
     const [loading, setLoading] = useState(false);
     const manualRefreshPending = useRef(false);
+    const [refreshing, setRefreshing] = useState(false);
     const loadedFolder = useRef(flashFolder);
 
     // Sync State
@@ -119,6 +120,7 @@ export function useFlashNoteList<T extends { id: string }>({
     const handleRefresh = useCallback(async () => {
         if (manualRefreshPending.current) return;
         manualRefreshPending.current = true;
+        setRefreshing(true);
         try {
             // For manual refresh, we DO wait for sync to complete
             await flashNoteService.syncAll({ waitForInFlight: true });
@@ -128,6 +130,7 @@ export function useFlashNoteList<T extends { id: string }>({
             console.error('Manual refresh failed:', error);
         } finally {
             manualRefreshPending.current = false;
+            setRefreshing(false);
         }
     }, [fetchLocalData]);
 
@@ -266,6 +269,7 @@ export function useFlashNoteList<T extends { id: string }>({
         syncStatus,
         conflictType,
         isSyncing,
+        refreshing: refreshing || isSyncing,
         checkSync,
         retryUpload,
         resolveConflict,

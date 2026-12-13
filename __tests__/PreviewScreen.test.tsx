@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import * as Clipboard from 'expo-clipboard';
 import { PreviewScreen } from '../src/screens/PreviewScreen';
+import { serverFileService } from '../src/services/ServerFileService';
 import { fsService } from '../src/services/FileSystemService';
 import * as onlineFiles from '../src/services/onlineFiles';
 import * as previewImages from '../src/services/previewImages';
@@ -124,6 +125,30 @@ describe('PreviewScreen 预览页加固', () => {
         jest.restoreAllMocks();
     });
 
+    it('消息使用统一预览，只显示正文，不读文件、不解析图片、不打开非网页链接', async () => {
+        const read = jest.spyOn(onlineFiles, 'readOnlineFile');
+        const canOpen = jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
+        const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+        const text = '---\n# 标题\n![图](https://example.org/a.png)';
+        await mount({ source: 'message', text });
+        await sendWebMessage('ON_READY');
+        expect(allTexts()).toContain('chat.fullMessage');
+        expect(allTexts()).not.toContain('common.edit');
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: `\n${text}` } });
+        const web = renderer!.root.findByType(WebView).props;
+        expect(web.allowFileAccess).toBe(false);
+        expect(web.source.baseUrl).toBeUndefined();
+        expect(web.source.html).toContain("img-src 'none'");
+        expect(web.onShouldStartLoadWithRequest({ url: 'file:///a' })).toBe(false);
+        for (const url of ['../foo.md', '/secret', 'file:///a', 'other:foo', '//example.org']) await sendWebMessage('LINK_CLICK', url);
+        expect(canOpen).not.toHaveBeenCalled();
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
+        expect(previewImages.resolveOnlineMarkdownImages).not.toHaveBeenCalled();
+        await sendWebMessage('LINK_CLICK', 'https://example.org');
+        expect(open).toHaveBeenCalledWith('https://example.org');
+    });
+
     it('空文件加载完成后也会推送 SET_CONTENT 到 WebView（不白屏），并配置缓存目录权限', async () => {
         jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '', mtime: 100 });
         await mount({ filePath: '/docs/empty.md', source: 'server', title: 'empty.md' });
@@ -137,6 +162,46 @@ describe('PreviewScreen 预览页加固', () => {
             type: 'SET_CONTENT',
             payload: { content: '' },
         });
+    });
+
+    it('缓存先展示但不能编辑，远端确认正文相同时只更新保存版本', async () => {
+        let finish!: (result: onlineFiles.OnlineFileSnapshot) => void;
+        jest.spyOn(onlineFiles, 'readOnlineFile').mockImplementationOnce(async (_source, _path, preview) => {
+            preview?.('临时正文');
+            return new Promise(resolve => { finish = resolve; });
+        });
+        await mount({ source: 'server', filePath: '/note.md' });
+        await sendWebMessage('ON_READY');
+        const edit = () => renderer!.root.findAllByType(TouchableOpacity)[1];
+        expect(edit().props.disabled).toBe(true);
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: '临时正文' } });
+        mockWebPostMessage.mockClear();
+        await act(async () => finish({ content: '临时正文', mtime: 321 }));
+        expect(edit().props.disabled).toBe(false);
+        expect(postedMessages()).toEqual([]);
+        await act(async () => edit().props.onPress());
+        expect(mockNavigate).toHaveBeenCalledWith('Editor', expect.objectContaining({ expectedMtime: 321, initialContent: '临时正文' }));
+    });
+
+    it('工作区路径未返回时先显示上次文稿，工作区变更后只读取新路径', async () => {
+        let finish!: (path: string) => void;
+        jest.spyOn(serverFileService, 'getWorkspacePath').mockResolvedValueOnce('/old/USER.md')
+            .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        const read = jest.spyOn(serverFileService, 'readFileContent')
+            .mockResolvedValueOnce({ content: '旧档案', mtime: 1, size: 9 })
+            .mockResolvedValueOnce({ content: '新档案', mtime: 2, size: 9 });
+        const params = { source: 'server', filePath: 'USER.md', workspace: true } as const;
+        await mount(params);
+        await act(async () => renderer?.unmount());
+        await mount(params);
+        await sendWebMessage('ON_READY');
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: '旧档案' } });
+        expect(previewImages.resolveOnlineMarkdownImages).toHaveBeenCalledWith(expect.objectContaining({ cacheOnly: true }));
+        expect(read).toHaveBeenCalledTimes(1);
+        await act(async () => finish('/new/USER.md'));
+        await sendWebMessage('ON_READY');
+        expect(read).toHaveBeenLastCalledWith('/new/USER.md');
+        expect(postedMessages().filter(message => message.type === 'SET_CONTENT').at(-1)).toEqual({ type: 'SET_CONTENT', payload: { content: '新档案' } });
     });
 
     it('字号更新只推送外观，不重新加载内容', async () => {
@@ -291,6 +356,21 @@ describe('PreviewScreen 预览页加固', () => {
             type: 'SET_CONTENT',
             payload: { content: '# 动态全文' },
         });
+    });
+
+    it('动态文章重新打开时先显示缓存再替换为最新全文', async () => {
+        const identity = momentsIdentity(useAssistantStore.getState());
+        const params = { filePath: '/archive/b.md', source: 'server', moment: { id: 'b.md', serverIdentity: identity } } as const;
+        let finish!: (result: { content: string }) => void;
+        jest.spyOn(momentsService, 'read').mockResolvedValueOnce({ content: '上次全文' })
+            .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        await mount(params);
+        await act(async () => renderer?.unmount());
+        await mount(params);
+        await sendWebMessage('ON_READY');
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: '上次全文' } });
+        await act(async () => finish({ content: '最新全文' }));
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: '最新全文' } });
     });
 
     it('点击相对链接、纯锚点与外部链接时按规范路由或交由系统打开', async () => {

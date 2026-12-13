@@ -1,0 +1,146 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
+import { useTranslation } from 'react-i18next';
+import { useNavigation } from '@react-navigation/native';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import type { RootStackParamList } from '../types/navigation';
+import type { LocalRecording } from '../services/FileSystemService';
+import type { RecordingSegment } from '../services/qwenRecording';
+import { watchRecordingNotes, type RecordingNotes } from '../services/recordingTranscription';
+import { themedStyles, useAppColors } from '../utils/appearance';
+import { formatRecordingTime } from '../utils/recordingTime';
+import { markdownHeadings } from '../utils/markdownTypography';
+import { useSettingsFont } from './settings';
+
+interface Props {
+    recording: LocalRecording;
+    currentTime: number;
+    playFrom?: (seconds: number) => void;
+    children: React.ReactNode;
+}
+const tabs = ['waveform', 'summary', 'transcript'] as const;
+type Tab = typeof tabs[number];
+
+function activeIndex(items: RecordingSegment[], position: number) {
+    let low = 0;
+    let high = items.length;
+    while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (items[mid].start <= position) low = mid + 1;
+        else high = mid;
+    }
+    return low && items[low - 1].end > position ? low - 1 : -1;
+}
+
+const Summary = React.memo(function MarkdownSummary({ text }: { text: string }) {
+    const colors = useAppColors();
+    const font = useSettingsFont();
+    const styles = getStyles(colors);
+    const body = { color: colors.text, fontSize: font.chatBody, lineHeight: font.chatLineHeight, marginBottom: 10 };
+    return (
+        <ScrollView style={styles.page} contentContainerStyle={styles.summary}>
+            <EnrichedMarkdownText markdown={text} selectable enableLinkPreview={false} enableTaskListItemToggle={false}
+                resolveImageSource={() => ({ uri: '' })}
+                markdownStyle={{ paragraph: body, list: body, ...markdownHeadings(font.chatBody, colors) }} />
+        </ScrollView>
+    );
+});
+
+export function RecordingViews({ recording, currentTime, playFrom, children }: Props) {
+    const styles = getStyles(useAppColors());
+    const font = useSettingsFont();
+    const { t } = useTranslation();
+    const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+    const [selection, select] = useState<Tab>();
+    const [notes, setNotes] = useState<RecordingNotes>({ phase: 'loading' });
+    const unsubscribe = useRef<() => void>(undefined);
+    const run = useCallback((action: 'open' | 'start' | 'restart') => {
+        unsubscribe.current?.();
+        unsubscribe.current = watchRecordingNotes(recording, setNotes, action);
+    }, [recording]);
+    useEffect(() => {
+        run('open');
+        return () => unsubscribe.current?.();
+    }, [run]);
+    const { summary, segments, phase } = notes;
+    const resolvingTab = phase === 'loading' && notes.hasSummary === undefined;
+    const selected = selection ?? (summary || notes.hasSummary ? 'summary' : resolvingTab ? undefined : 'waveform');
+    const busy = phase === 'loading' || phase === 'uploading' || phase === 'transcribing' || phase === 'summarizing';
+    const active = segments ? activeIndex(segments, currentTime * 1000) : -1;
+    const message = phase === 'loading' ? t('common.loading') : phase === 'ready' ? '' : t(`recordings.${phase}`);
+    const label = phase === 'needSettings' ? t('recordings.settings') : phase === 'ready' ? t('recordings.transcribe')
+        : phase === 'uncertain' ? t('recordings.restart') : t('common.retry');
+    return (
+        <View style={styles.page}>
+            <View style={styles.tabs} accessibilityRole="tablist">
+                {tabs.map(tab => (
+                    <Pressable key={tab} accessibilityRole="tab" accessibilityLabel={t(`recordings.${tab}`)}
+                        accessibilityState={{ selected: selected === tab }} onPress={() => select(tab)}
+                        style={[styles.tab, tab === selected && styles.selected]}>
+                        <Text style={[styles.label, tab === selected && styles.active]}>{t(`recordings.${tab}`)}</Text>
+                    </Pressable>
+                ))}
+            </View>
+            {selected === 'waveform' ? (
+                <ScrollView contentContainerStyle={styles.waveform}>{children}</ScrollView>
+            ) : selected === 'summary' && summary ? (
+                <Summary text={summary} />
+            ) : selected === 'transcript' && segments ? (
+                <FlatList data={segments} style={styles.page} contentContainerStyle={styles.list}
+                    keyExtractor={(_, index) => String(index)} extraData={active}
+                    renderItem={({ item, index }) => (
+                        <Pressable disabled={!playFrom} onPress={() => playFrom?.(item.start / 1000)}
+                            accessibilityRole="button" accessibilityState={{ selected: index === active }}
+                            style={[styles.segment, index === active && styles.highlight]}>
+                            <Text style={styles.time}>{formatRecordingTime(item.start, true)}
+                                {item.speaker ? '　' + t('recordings.speaker', { number: item.speaker }) : ''}</Text>
+                            <Text style={[styles.body, { fontSize: font.chatBody, lineHeight: font.chatLineHeight }]}>{item.text}</Text>
+                        </Pressable>
+                    )} />
+            ) : (
+                <ScrollView contentContainerStyle={styles.empty}>
+                    {busy && <ActivityIndicator />}
+                    {!!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
+                    {!busy && (
+                        <>
+                            {phase !== 'readFailed' && phase !== 'needSettings' && (
+                                <>
+                                    {notes.upload && <Text style={styles.notice}>{t('recordings.uploadNotice')}</Text>}
+                                    <Text style={styles.notice}>{t('recordings.feeNotice')}</Text>
+                                </>
+                            )}
+                            <Pressable accessibilityRole="button" accessibilityLabel={label} style={styles.button}
+                                onPress={() => {
+                                    if (phase === 'needSettings') navigation.navigate('RecordingSettings');
+                                    else run(phase === 'readFailed' ? 'open' : phase === 'uncertain' ? 'restart' : 'start');
+                                }}>
+                                <Text style={styles.buttonText}>{label}</Text>
+                            </Pressable>
+                        </>
+                    )}
+                </ScrollView>
+            )}
+        </View>
+    );
+}
+
+const getStyles = themedStyles(colors => StyleSheet.create({
+    page: { flex: 1 },
+    tabs: { flexDirection: 'row', marginHorizontal: 16, marginVertical: 8, padding: 3, backgroundColor: colors.surface, borderRadius: 26 },
+    tab: { flex: 1, minHeight: 44, justifyContent: 'center', borderRadius: 22 },
+    selected: { backgroundColor: colors.inputBg },
+    label: { textAlign: 'center', fontSize: 15, color: colors.textSecondary },
+    active: { fontWeight: '600', color: colors.text },
+    waveform: { flexGrow: 1 },
+    list: { paddingHorizontal: 12 },
+    segment: { padding: 12, borderRadius: 12, gap: 4 },
+    highlight: { backgroundColor: colors.primaryLight },
+    time: { fontSize: 13, fontVariant: ['tabular-nums'], color: colors.primaryDark },
+    body: { color: colors.text },
+    summary: { paddingHorizontal: 20, paddingBottom: 16 },
+    empty: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: 12, paddingHorizontal: 26 },
+    notice: { textAlign: 'center', fontSize: 14, lineHeight: 21, color: colors.textSecondary },
+    button: { minHeight: 46, justifyContent: 'center', backgroundColor: colors.primaryDark, paddingHorizontal: 26, borderRadius: 24 },
+    buttonText: { color: colors.onPrimary, fontSize: 16, fontWeight: '600' },
+}));

@@ -1,20 +1,20 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useMemo, useRef, useState, type ComponentProps } from 'react';
-import { useFocusEffect, useNavigation, useScrollToTop } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { ActivityIndicator, Alert, AppState, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, FlatList, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
 
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
-import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
-import { TabHomeTitle } from '../components/TabHomeTitle';
+import { PageTopBar } from '../components/PageTopBar';
 import { EmptyState } from '../components/EmptyState';
-import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../components/feedCardStyles';
+import { feedCardStyles } from '../components/feedCardStyles';
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
-import { MOMENTS_REFRESH_INTERVAL, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
+import { invalidateMoment, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
 import { momentsService, type Moment, type MomentsConnection, type MomentsPage, type RatingDirection } from '../services/MomentsService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import type { RootStackParamList } from '../types/navigation';
@@ -64,15 +64,30 @@ const minute = 60_000;
 type ReadRequest = { cursor: string | null; controller: AbortController };
 type EditAction = 'rewrite' | 'delete' | RatingDirection;
 
+function MomentsHeader({ indicator }: { indicator?: React.ReactNode }) {
+    const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
+    const { t } = useTranslation();
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    return (
+        <PageTopBar>
+            <Pressable accessibilityRole="button" accessibilityLabel={t('common.back')}
+                style={styles.headerSlot} onPress={navigation.goBack}>
+                <Icon name="arrow-back" size={24} color={colors.text} />
+            </Pressable>
+            <Text accessibilityRole="header" style={styles.heading}>{t('tabs.moments')}</Text>
+            <View style={styles.headerSlot}>{indicator}</View>
+        </PageTopBar>
+    );
+}
+
 function Feed({ connection, identity }: { connection: MomentsConnection; identity: string }) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
     const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-    const listStyle = useTabFeedListStyle();
     const metrics = useSettingsFont();
-    const listRef = useRef<FlatList<Moment>>(null);
-    useScrollToTop(listRef);
+    const needsInitialRefresh = useRef(true);
     const [page, setPage] = useState<MomentsPage>();
     const [loading, setLoading] = useState<'refresh' | 'more'>();
     const [failure, setFailure] = useState<{ cursor: string | null }>();
@@ -111,6 +126,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             if (cursor || !activeRead.current.cursor) return;
             activeRead.current.controller.abort();
         }
+        if (!cursor) needsInitialRefresh.current = false;
         const controller = new AbortController();
         const request = { cursor, controller };
         activeRead.current = request;
@@ -144,24 +160,23 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const { refreshControl, indicator } = useTabRefreshControl(loading === 'refresh', () => { load(null); });
 
     const enter = useCallback(async () => {
-        if (!isForeground()) return;
-        if (!snapshot.current) {
-            cacheRead.current ??= momentsCache.read(identity);
-            const cached = await cacheRead.current;
-            if (!isForeground()) return;
-            if (cached && !snapshot.current) {
-                snapshot.current = cached;
-                setPage(cached.page);
-            }
+        // 只在新打开列表时刷新。预览返回保留分页和滚动位置。
+        if (!isForeground() || !needsInitialRefresh.current) return;
+        cacheRead.current ??= momentsCache.read(identity);
+        const cached = await cacheRead.current;
+        if (!isForeground() || !needsInitialRefresh.current) return;
+        if (cached && !snapshot.current) {
+            snapshot.current = cached;
+            setPage(cached.page);
         }
-        const age = snapshot.current ? Date.now() - snapshot.current.refreshedAt : Infinity;
-        if (age < 0 || age >= MOMENTS_REFRESH_INTERVAL) load(null);
+        load(null);
     }, [identity, isForeground, load]);
 
     useFocusEffect(useCallback(() => {
         focused.current = true;
         appState.current = AppState.currentState;
         const stopReading = () => {
+            if (activeRead.current && !snapshot.current) needsInitialRefresh.current = true;
             activeRead.current?.controller.abort();
             activeRead.current = null;
             queuedRefresh.current = false;
@@ -194,6 +209,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     React.useEffect(() => () => { activeEdit.current?.abort(); }, []);
 
     const updateCard = (id: string, replacement?: Moment) => {
+        invalidateMoment(identity, id);
         const update = (current: MomentsPage) => ({
             ...current,
             items: replacement ? current.items.map(card => card.id === id ? replacement : card)
@@ -304,7 +320,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                         <CardAction icon="chat-bubble-outline" label={t('moments.discuss')} disabled={!filePath}
                             onPress={() => {
                                 if (!filePath || !isCurrentConnection()) return;
-                                navigation.navigate('MainTabs', { screen: 'Chat', params: { screen: 'ChatScreen', params: {
+                                navigation.popTo('MainTabs', { screen: 'Chat', params: { screen: 'ChatScreen', params: {
                                     articleReference: { title, filePath, serverIdentity: identity },
                                 } } });
                             }} />
@@ -324,11 +340,11 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
 
     const loadMore = () => { if (page?.nextCursor) load(page.nextCursor); };
     return (
-        <View style={feedCardStyles(colors).page}>
+        <SafeAreaView edges={['bottom']} style={feedCardStyles(colors).page}>
+            <MomentsHeader indicator={indicator} />
             <FlatList
-                ref={listRef}
                 testID="moments-feed"
-                contentContainerStyle={listStyle}
+                contentContainerStyle={feedCardStyles(colors).list}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
                 data={page?.items ?? []}
@@ -337,11 +353,8 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                 refreshControl={refreshControl}
                 onEndReached={failure ? undefined : loadMore}
                 onEndReachedThreshold={0.3}
-                ListHeaderComponent={<View>
-                    <TabHomeTitle label={t('tabs.moments')} leading={indicator} />
-                    {page?.canEditSummary === false && page.items.length > 0
-                    ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('moments.actionsUnavailable')}</Text> : null}
-                </View>}
+                ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0
+                    ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('moments.actionsUnavailable')}</Text> : undefined}
                 ListEmptyComponent={page && !failure
                     ? <EmptyState text={t('browser.emptyTitle')} /> : undefined}
                 ListFooterComponent={failure
@@ -352,15 +365,13 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                     : loading === 'more' ? <ActivityIndicator color={colors.primaryDark} />
                         : page?.nextCursor ? <Action label={t('common.loadMore')} metrics={metrics} disabled={!!editing || !!loading} onPress={loadMore} /> : undefined}
             />
-            <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
-        </View>
+        </SafeAreaView>
     );
 }
 
 export function MomentsScreen() {
     const colors = useAppColors();
     const { t } = useTranslation();
-    const listStyle = useTabFeedListStyle();
     const serverUrl = useAssistantStore(state => state.serverUrl);
     const serverToken = useAssistantStore(state => state.serverToken);
     const credentialsStatus = useAssistantStore(state => state.credentialsStatus);
@@ -368,18 +379,16 @@ export function MomentsScreen() {
     const identity = useMemo(() => momentsIdentity(connection), [connection]);
     if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) {
         return <View style={feedCardStyles(colors).page}>
-            <ScrollView contentContainerStyle={listStyle} automaticallyAdjustContentInsets={false}
-                contentInsetAdjustmentBehavior="never">
-                <TabHomeTitle label={t('tabs.moments')} />
-                {credentialsStatus !== 'loading' && <EmptyState text={t('assistant.notConnectedTitle')} />}
-            </ScrollView>
-            <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
+            <MomentsHeader />
+            {credentialsStatus !== 'loading' && <EmptyState text={t('assistant.notConnectedTitle')} />}
         </View>;
     }
     return <Feed key={identity} connection={connection} identity={identity} />;
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
+    headerSlot: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+    heading: { color: colors.text, fontSize: 18, fontWeight: '600' },
     cardContent: { gap: spacing.sm },
     notice: { marginBottom: spacing.sm },
     title: { color: colors.text, fontWeight: '700' },

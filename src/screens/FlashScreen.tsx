@@ -1,15 +1,12 @@
 import { useAppColors } from '../utils/appearance';
-import React, { useState, useCallback } from 'react';
-import { View, StyleSheet, FlatList, Pressable, Text, Alert, BackHandler, Share } from 'react-native';
+import React, { useState, useCallback, useRef } from 'react';
+import { View, StyleSheet, FlatList, Alert, BackHandler, Share } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
-import { useNavigation, useFocusEffect } from '@react-navigation/native';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
-import Icon from '@expo/vector-icons/MaterialIcons';
+import { useNavigation, useFocusEffect, useScrollToTop } from '@react-navigation/native';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { FlashNoteCard } from '../components/FlashNoteCard';
-import { flashSearchStyles } from '../components/flashSearchStyles';
-import { theme } from '../utils/theme';
+import { TabFeedHeader } from '../components/TabFeedHeader';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
@@ -20,7 +17,7 @@ import { ActionSheetModal, ActionItem } from '../components/ActionSheetModal';
 // Shared Components & Hooks
 import { useFlashNoteList } from '../hooks/useFlashNoteList';
 import { NoteListContainer, ListFooter } from '../components/NoteListContainer';
-import { feedCardStyles } from '../components/feedCardStyles';
+import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../components/feedCardStyles';
 import { StatusBannerContainer } from '../components/StatusBannerContainer';
 import { FabButton } from '../components/FabButton';
 import { HeaderSyncStatus } from '../components/HeaderSyncStatus';
@@ -30,9 +27,9 @@ type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
 export const FlashScreen = () => {
     const colors = useAppColors();
-    const { top } = useSafeAreaInsets();
-    const [toolsHeight, setToolsHeight] = useState(56);
-    const listTopSpacing = toolsHeight + theme.spacing.sm;
+    const listStyle = useTabFeedListStyle();
+    const listRef = useRef<FlatList<FlashNote>>(null);
+    useScrollToTop(listRef);
     const navigation = useNavigation<FlashScreenNavigationProp>();
     const { t } = useTranslation();
 
@@ -40,6 +37,7 @@ export const FlashScreen = () => {
     const {
         data: notes,
         loading,
+        refreshing,
         hasMore,
         handleLoadMore,
         handleRefresh,
@@ -68,7 +66,7 @@ export const FlashScreen = () => {
     // Simple check: do we have any failed uploads in the store?
     const hasFailedUpload = Object.values(fileMetadataStore.metadata).some(m => m.uploadState === 'failed' || m.uploadState === 'conflict-failed');
 
-    const { refreshControl } = useTabRefreshControl(false, handleRefresh);
+    const { refreshControl, indicator } = useTabRefreshControl(refreshing, handleRefresh);
 
     useFocusEffect(useCallback(() => {
         const onBackPress = () => {
@@ -173,42 +171,39 @@ export const FlashScreen = () => {
     return (
         <NoteListContainer>
             <FlatList
+                ref={listRef}
                 style={feedCardStyles(colors).page}
                 data={notes}
                 renderItem={renderItem}
                 keyExtractor={(item, index) => `${item.id}-${index}`}
-                contentContainerStyle={[feedCardStyles(colors).list, styles.list, { paddingTop: top + listTopSpacing }]}
+                contentContainerStyle={[listStyle, styles.list]}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
+                ListHeaderComponent={<View>
+                    <TabFeedHeader label={t('tabs.timeline')}
+                        leading={<>{indicator}<HeaderSyncStatus syncStatus={syncStatus} /></>}
+                        onSearch={() => navigation.navigate('FlashSearch')}
+                        settingsLabel={t('settings.flashNoteConfig')}
+                        onSettings={() => navigation.navigate('FlashNoteConfig')} />
+                    <StatusBannerContainer
+                        syncStatus={syncStatus}
+                        conflictType={conflictType}
+                        checkSync={checkSync}
+                        hasFailedUpload={hasFailedUpload}
+                        conflictedFiles={conflictedFiles}
+                        uploadErrorFiles={uploadErrorFiles}
+                        onRetryUpload={filePath => retryUpload(filePath).then(handleRefresh)}
+                        onResolveUseCloud={filePath => resolveConflict('useCloud', filePath).then(handleRefresh)}
+                        onResolveUseLocal={filePath => resolveConflict('useLocal', filePath).then(handleRefresh)}
+                        onResolveSaveCopy={filePath => resolveConflict('saveCopy', filePath).then(handleRefresh)}
+                    />
+                </View>}
                 onEndReached={handleLoadMore}
                 onEndReachedThreshold={0.5}
                 ListFooterComponent={<ListFooter loading={loading} hasMore={hasMore} textEnd="-- End of Timeline --" />}
                 refreshControl={refreshControl}
             />
-            <HomeStatusBarShade fadeHeight={listTopSpacing} />
-            <View pointerEvents="box-none" style={[styles.tools, { top }]}
-                onLayout={event => setToolsHeight(event.nativeEvent.layout.height)}>
-                <View style={flashSearchStyles(colors).row} pointerEvents="box-none">
-                    <Pressable accessibilityRole="button" accessibilityLabel={t('timeline.search')}
-                        onPress={() => navigation.navigate('FlashSearch')} style={flashSearchStyles(colors).pill}>
-                        <Icon name="search" size={20} color={colors.mutedText} />
-                        <Text style={flashSearchStyles(colors).placeholder}>{t('timeline.search')}</Text>
-                    </Pressable>
-                    <HeaderSyncStatus syncStatus={syncStatus} />
-                </View>
-                <StatusBannerContainer
-                    syncStatus={syncStatus}
-                    conflictType={conflictType}
-                    checkSync={checkSync}
-                    hasFailedUpload={hasFailedUpload}
-                    conflictedFiles={conflictedFiles}
-                    uploadErrorFiles={uploadErrorFiles}
-                    onRetryUpload={filePath => retryUpload(filePath).then(handleRefresh)}
-                    onResolveUseCloud={filePath => resolveConflict('useCloud', filePath).then(handleRefresh)}
-                    onResolveUseLocal={filePath => resolveConflict('useLocal', filePath).then(handleRefresh)}
-                    onResolveSaveCopy={filePath => resolveConflict('saveCopy', filePath).then(handleRefresh)}
-                />
-            </View>
+            <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
             <FabButton
                 renderIcon={props => <Ionicons name="flash-outline" {...props} />}
                 onPress={() => navigation.navigate('FlashNoteEditor', { flashNoteId: 'new' })}
@@ -231,5 +226,4 @@ const styles = StyleSheet.create({
     list: {
         paddingBottom: 80, // Space for FAB
     },
-    tools: { position: 'absolute', left: 0, right: 0, zIndex: 2 },
 });

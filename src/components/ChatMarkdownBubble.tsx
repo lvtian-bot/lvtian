@@ -24,6 +24,7 @@ interface ChatMarkdownBubbleProps {
     actions?: BubbleActions;
     localImages?: { enabled: boolean; onPreview: OpenChatReplyImage; serverIdentity?: string };
     onOpenFile?: (path: string) => void;
+    wrapBody?: (body: React.ReactNode) => React.ReactNode;
 }
 
 // 旧安装包和其他平台继续使用原来的 Markdown 视图。
@@ -62,7 +63,7 @@ function mediaRenderers(enabled: boolean, colors: AppColors, preview?: OpenChatR
     };
 }
 
-export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, plain = false, actions, localImages, onOpenFile }: ChatMarkdownBubbleProps) {
+export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, plain = false, actions, localImages, onOpenFile, wrapBody }: ChatMarkdownBubbleProps) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
@@ -99,11 +100,11 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
         />
     );
 
+    const content = actions && TableGestures && text.includes('|')
+        ? <TableGestures style={styles.body}>{body}</TableGestures> : body;
     return (
         <ChatBubbleSurface actions={actions} testID={testID} style={plain ? styles.body : styles.bubble}>
-            {actions && TableGestures && text.includes('|')
-                ? <TableGestures style={styles.body}>{body}</TableGestures>
-                : body}
+            {wrapBody ? wrapBody(content) : content}
         </ChatBubbleSurface>
     );
 }

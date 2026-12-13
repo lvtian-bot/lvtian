@@ -4,7 +4,8 @@ export interface ICloudProvider {
     uploadContentCopy?(key: string, content: string): Promise<void>;
     downloadFileBytes?(key: string, downloadPath: string): Promise<void>;
     downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }>;
-    getCloudFileContent(key: string): Promise<CloudFileSnapshot>;
+    readonly account?: { server: string; username: string };
+    getCloudFileContent(key: string, cached?: CloudFileSnapshot): Promise<CloudFileSnapshot>;
     listFiles(prefix?: string): Promise<CloudFileItem[]>;
     listDirectory?(prefix: string): Promise<{ files: CloudFileItem[]; truncated: boolean }>;
     deleteFile(key: string): Promise<void>;
@@ -127,9 +128,13 @@ class CloudService {
         await provider.downloadFile(key, downloadPath);
     }
 
-    async getCloudFileContent(key: string): Promise<CloudFileSnapshot> {
+    getAccount() {
+        return this.provider?.account;
+    }
+
+    async getCloudFileContent(key: string, cached?: CloudFileSnapshot): Promise<CloudFileSnapshot> {
         if (!this.provider) throw new Error('Cloud provider not configured');
-        return this.provider.getCloudFileContent(key);
+        return this.provider.getCloudFileContent(key, cached);
     }
 
     async listDirectory(prefix: string) {

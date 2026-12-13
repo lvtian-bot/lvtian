@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 
 export interface ServerFileItem {
     name: string;
@@ -319,6 +319,14 @@ export class FileManager {
         }
     }
 
+    async previewText(targetPath: string, known: string | null) {
+        const result = await this.readFileContent(targetPath);
+        const version = createHash('sha256').update(result.content).digest('hex');
+        return known === version
+            ? { unchanged: true, version, mtime: result.mtime, size: result.size }
+            : { ...result, version };
+    }
+
     /** 在原目录排他创建副本，只有完整内容写好后才发布文件名。 */
     public async saveContentCopy(targetPath: string, content: string): Promise<void> {
         if (Buffer.byteLength(content, 'utf8') > 5 * 1024 * 1024) {
@@ -617,7 +625,7 @@ export class FileManager {
     /**
      * 获取供下载的文件信息
      */
-    public async getFileDownloadInfo(targetPath: string): Promise<{ resolvedPath: string; fileName: string; size: number }> {
+    public async getFileDownloadInfo(targetPath: string): Promise<{ resolvedPath: string; fileName: string; size: number; version: string }> {
         const resolvedPath = await this.resolveAndValidatePath(targetPath);
 
         let stats: fs.Stats;
@@ -644,6 +652,9 @@ export class FileManager {
         return {
             resolvedPath,
             fileName: path.basename(resolvedPath),
+            version: createHash('sha256').update(JSON.stringify([
+                stats.dev, stats.ino, stats.size, stats.mtimeMs, stats.ctimeMs,
+            ])).digest('hex'),
             size: stats.size,
         };
     }

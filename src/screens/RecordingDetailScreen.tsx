@@ -1,6 +1,6 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useRef, useState } from 'react';
-import { Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect, useIsFocused } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -81,24 +81,21 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                         </Pressable>
                     )}
                 </View>
-                <ScrollView
-                    contentContainerStyle={[styles.content, { paddingBottom: Math.max(bottom, 16) }]}
-                    keyboardShouldPersistTaps="handled"
-                >
+                <View style={[styles.body, { paddingBottom: Math.max(bottom, 16) }]}>
                     {recording ? (
                         <>
                             <RecordingPlayback
                                 key={recording.uri}
                                 uri={recording.uri}
                                 enabled={isFocused && operation !== 'export'}
-                                layout="screen"
+                                recording={recording}
                             />
                             {operation === 'export' && <Text style={styles.message}>{t('recordings.exporting')}</Text>}
                         </>
                     ) : recording === null && (
                         <Text accessibilityRole="alert" style={styles.message}>{t('recordings.playbackFailed')}</Text>
                     )}
-                </ScrollView>
+                </View>
                 {recording?.uri.startsWith('file:') && (
                     <Pressable
                         accessibilityRole="button"
@@ -126,7 +123,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     heading: { flex: 1, paddingLeft: 4 },
     title: { ...recordingToolbarTitle, color: colors.text },
     date: { fontSize: 11, color: colors.textSecondary },
-    content: { flexGrow: 1 },
     exportButton: {
         position: 'absolute', right: theme.spacing.md,
         width: 44, height: 44, borderRadius: 22, alignItems: 'center', justifyContent: 'center',

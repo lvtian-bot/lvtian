@@ -142,7 +142,7 @@ export const MeScreen = () => {
                     </View>
                 </SafeAreaView>
 
-                {/* 卡片一：智能体与文件 */}
+                {/* 智能体与连接器 */}
                 <View style={styles.cardWrapper}>
                     <SettingsGroup>
                         <SettingsRow
@@ -154,34 +154,12 @@ export const MeScreen = () => {
                             title={t('connectors.title')}
                             icon="connection"
                             onPress={() => navigation.navigate('Connectors')}
-                        />
-                        <SettingsRow
-                            title={t('tabs.files', '系统文件')}
-                            icon="folder-outline"
-                            onPress={() => navigation.navigate('ServerFileList')}
                             last
                         />
                     </SettingsGroup>
                 </View>
 
-                {/* 卡片二：云端与闪念 */}
-                <View style={styles.cardWrapper}>
-                    <SettingsGroup>
-                        <SettingsRow
-                            title={t('browser.cloudFiles', '云盘文件')}
-                            icon="cloud-outline"
-                            onPress={() => navigation.navigate('CloudFileList')}
-                        />
-                        <SettingsRow
-                            title={t('settings.flashNoteConfig', '闪念设置')}
-                            icon="lightning-bolt-outline"
-                            onPress={() => navigation.navigate('FlashNoteConfig')}
-                            last
-                        />
-                    </SettingsGroup>
-                </View>
-
-                {/* 卡片三：设置与关于 */}
+                {/* 设置与关于 */}
                 <View style={styles.cardWrapper}>
                     <SettingsGroup>
                         <SettingsRow

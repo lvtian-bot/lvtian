@@ -1,14 +1,9 @@
 import { cloudService } from './CloudService';
-import { fsService } from './FileSystemService';
 import { serverFileService } from './ServerFileService';
-import { type OnlineSource } from './onlineFiles';
-import { stableHash } from '../utils/identityHash';
+import { checkAccount, missingFile, onlineAccount, type OnlineSource } from './onlineFiles';
+import { propertyEtag } from './WebDavProvider';
+import { cachedCopy, cachedImage, displayKey, newImageCopy, openDisplayCopy, retainDisplayCopy, retireImage } from './displayCache';
 
-export const PREVIEW_IMAGE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
-export const PREVIEW_IMAGE_CACHE_MAX_ENTRIES = 100;
-export const PREVIEW_IMAGE_CACHE_PREFIXES = ['img_server_', 'img_webdav_'] as const;
-
-const CACHE_PRUNE_INTERVAL_MS = 30 * 60 * 1000;
 const SAFE_IMAGE_EXTENSIONS = new Set([
     '.png', '.jpg', '.jpeg', '.gif', '.webp', '.svg', '.bmp', '.avif', '.ico',
 ]);
@@ -188,24 +183,6 @@ function findMarkdownImages(text: string): MarkdownImageMatch[] {
     return matches;
 }
 
-let lastPrunedAt = 0;
-
-/** 仅供测试重置缓存清理节流计时。 */
-export function resetPreviewImageCachePruneThrottle(): void {
-    lastPrunedAt = 0;
-}
-
-function pruneImageCacheIfNeeded(): void {
-    const now = Date.now();
-    if (now - lastPrunedAt < CACHE_PRUNE_INTERVAL_MS) return;
-    lastPrunedAt = now;
-    fsService.pruneCacheFiles(
-        PREVIEW_IMAGE_CACHE_PREFIXES,
-        PREVIEW_IMAGE_CACHE_TTL_MS,
-        PREVIEW_IMAGE_CACHE_MAX_ENTRIES,
-    );
-}
-
 /**
  * 解析在线文档内的相对路径（图片或站内文档链接）。
  * 跳过带协议头的 URL（http/https/data/file 等）以及纯锚点/纯查询串。
@@ -271,112 +248,107 @@ export interface ResolveOnlineMarkdownImagesOptions {
     rawText: string;
     filePath: string;
     source: OnlineSource;
-    serverUrl?: string;
-    serverToken?: string;
-    webDavServer?: string;
-    webDavUsername?: string;
     shouldCancel?: () => boolean;
+    cacheOnly?: boolean;
+    showCached?: (text: string) => void;
+    retain?: (release: () => void) => void;
 }
 
-function isCacheUsable(info: { exists: boolean; modificationTime: number | null }): boolean {
-    return info.exists
-        && info.modificationTime !== null
-        && Date.now() - info.modificationTime < PREVIEW_IMAGE_CACHE_TTL_MS;
+async function imageVersion(source: OnlineSource, path: string) {
+    if (source === 'server') return serverFileService.imageVersion(path);
+    const metadata = await cloudService.headFile(path).catch(() => undefined);
+    if (metadata === null) throw Object.assign(new Error('Missing image'), { code: 'NOT_FOUND' });
+    return propertyEtag(metadata?.etag);
 }
 
-/**
- * 解析 Markdown 正文中的在线相对图片引用并下载至本地缓存，返回替换后的正文。
- * 下载失败或被取消时安全降级保留原始引用。
- */
-export async function resolveOnlineMarkdownImages(
-    options: ResolveOnlineMarkdownImagesOptions,
-): Promise<string> {
-    const {
-        rawText,
-        filePath,
-        source,
-        serverUrl = '',
-        serverToken = '',
-        webDavServer = '',
-        webDavUsername = '',
-        shouldCancel,
-    } = options;
-    if (!rawText || shouldCancel?.()) return rawText;
-
-    const matches = findMarkdownImages(rawText);
-    if (matches.length === 0) return rawText;
-
-    const candidates = new Map<string, string>();
-    for (const match of matches) {
-        if (candidates.has(match.rawSrc)) continue;
-        const resolvedPath = resolveRelativeDocumentPath(filePath, match.rawSrc, source);
-        if (resolvedPath !== null) {
-            candidates.set(match.rawSrc, resolvedPath);
-        }
-    }
-
-    if (candidates.size === 0) return rawText;
-    if (source === 'webdav' && !cloudService.isConfigured()) return rawText;
-
-    pruneImageCacheIfNeeded();
-
-    const replacements = new Map<string, string>();
-    const localUriByResolvedPath = new Map<string, string | null>();
-    const accountDigest = source === 'webdav' ? stableHash(`${webDavServer}|${webDavUsername}`) : '';
-
-    for (const [rawSrc, resolvedPath] of candidates.entries()) {
-        if (shouldCancel?.()) return rawText;
-
-        if (localUriByResolvedPath.has(resolvedPath)) {
-            const cachedUri = localUriByResolvedPath.get(resolvedPath);
-            if (cachedUri) replacements.set(rawSrc, cachedUri);
-            continue;
-        }
-
-        const ext = getSafeImageExtension(resolvedPath);
-        const localUri = source === 'server'
-            ? fsService.getCacheFileUri(`img_server_${stableHash(`${serverUrl}|${serverToken}|${resolvedPath}`)}${ext}`)
-            : fsService.getCacheFileUri(`img_webdav_${stableHash(`${accountDigest}|${resolvedPath}`)}${ext}`);
-
-        let cacheInfo = fsService.getCacheFileInfo(localUri);
-        if (!isCacheUsable(cacheInfo)) {
-            try {
-                if (source === 'server') {
-                    await serverFileService.downloadFile(resolvedPath, localUri);
-                } else {
-                    await cloudService.downloadFileBytes(resolvedPath, localUri);
-                }
-            } catch (error) {
-                console.warn(`Failed to download ${source} image:`, resolvedPath, error);
-            }
-            cacheInfo = fsService.getCacheFileInfo(localUri);
-        }
-
-        if (shouldCancel?.()) return rawText;
-
-        if (cacheInfo.exists) {
-            localUriByResolvedPath.set(resolvedPath, localUri);
-            replacements.set(rawSrc, localUri);
-        } else {
-            localUriByResolvedPath.set(resolvedPath, null);
-        }
-    }
-
-    if (replacements.size === 0 || shouldCancel?.()) return rawText;
-
+function replaceImages(text: string, matches: MarkdownImageMatch[], paths: Map<string, string>, uris: Map<string, string>) {
     const chunks: string[] = [];
     let cursor = 0;
     for (const match of matches) {
-        chunks.push(rawText.slice(cursor, match.start));
-        const replacement = replacements.get(match.rawSrc);
+        chunks.push(text.slice(cursor, match.start));
+        const replacement = uris.get(paths.get(match.rawSrc) ?? '');
         if (replacement) {
-            const formattedDest = replacement.includes(' ') ? `<${replacement}>` : replacement;
-            chunks.push(`![${match.alt}](${formattedDest}${match.title ? ` ${match.title}` : ''})`);
-        } else {
-            chunks.push(rawText.slice(match.start, match.end));
-        }
+            const dest = replacement.includes(' ') ? `<${replacement}>` : replacement;
+            chunks.push(`![${match.alt}](${dest}${match.title ? ` ${match.title}` : ''})`);
+        } else chunks.push(text.slice(match.start, match.end));
         cursor = match.end;
     }
-    chunks.push(rawText.slice(cursor));
+    chunks.push(text.slice(cursor));
     return chunks.join('');
+}
+
+export async function resolveOnlineMarkdownImages(options: ResolveOnlineMarkdownImagesOptions): Promise<string> {
+    const { rawText, filePath, source, shouldCancel } = options;
+    if (!rawText || shouldCancel?.()) return rawText;
+    const matches = findMarkdownImages(rawText);
+    const paths = new Map<string, string>();
+    for (const { rawSrc } of matches) {
+        const path = resolveRelativeDocumentPath(filePath, rawSrc, source);
+        if (path) paths.set(rawSrc, path);
+    }
+    const account = onlineAccount(source);
+    if (!paths.size || !account || (source === 'webdav' && !cloudService.isConfigured())) return rawText;
+    const stale = () => shouldCancel?.() || account !== onlineAccount(source);
+    const uris = new Map<string, string>();
+    const render = () => replaceImages(rawText, matches, paths, uris);
+    const entries = Array.from(new Set(paths.values()), path => {
+        const key = displayKey(account, 'image', path);
+        return { key, path, request: openDisplayCopy(key) };
+    });
+    try {
+        const images = await Promise.all(entries.map(async entry => {
+            const copy = await cachedCopy(entry.key);
+            const previous = copy && cachedImage(entry.key, copy.content);
+            if (previous) uris.set(entry.path, previous.uri);
+            return { ...entry, previous, version: copy?.version };
+        }));
+        if (stale()) return rawText;
+        if (options.cacheOnly) return render();
+        if (uris.size) options.showCached?.(render());
+        for (const { key, path, request, previous, version } of images) {
+            if (stale()) return rawText;
+            try {
+                checkAccount(source, account);
+                const before = await imageVersion(source, path);
+                if (stale()) return rawText;
+                if (previous && before && version === before) continue;
+                checkAccount(source, account);
+                const next = newImageCopy(key, getSafeImageExtension(path));
+                try {
+                    if (source === 'server') await serverFileService.downloadFile(path, next.uri);
+                    else await cloudService.downloadFileBytes(path, next.uri);
+                    if (stale() || !next.exists) continue;
+                    checkAccount(source, account);
+                    // 原生下载不返回响应头，只有前后两次版本一致才允许下次跳过正文。
+                    const after = before && await imageVersion(source, path);
+                    if (stale() || (before && after && before !== after)) continue;
+                    const priorDigest = previous?.exists && previous.size === next.size ? previous.md5 : null;
+                    const same = previous && priorDigest && priorDigest === next.md5;
+                    const image = same ? previous : next;
+                    if (await request.save({ content: image.name, version: before === after ? before : undefined })) {
+                        if (previous && !same) retireImage(key, previous);
+                    }
+                    uris.set(path, image.uri);
+                    if (previous && !same && !stale()) options.showCached?.(render());
+                } finally {
+                    if (uris.get(path) !== next.uri) retireImage(key, next);
+                }
+            } catch (error) {
+                if (missingFile(error)) {
+                    uris.delete(path);
+                    if (previous && !stale()) options.showCached?.(render());
+                    if (request.current()) {
+                        request.remove();
+                        if (previous) retireImage(key, previous);
+                    }
+                }
+            }
+        }
+        return stale() ? rawText : render();
+    } finally {
+        for (const { key, path, request } of entries) {
+            if (!stale() && uris.has(path) && options.retain) options.retain(retainDisplayCopy(key));
+            request.close();
+        }
+    }
 }

@@ -1,6 +1,7 @@
 import React from 'react';
 import { Platform } from 'react-native';
 import { createNativeStackNavigator } from '@react-navigation/native-stack';
+import { MomentsScreen } from '../screens/MomentsScreen';
 import { TabNavigator } from './TabNavigator';
 import { PreviewScreen } from '../screens/PreviewScreen';
 import { EditorScreen } from '../screens/EditorScreen';
@@ -29,6 +30,7 @@ export const AppNavigator = () => {
     return (
         <Stack.Navigator screenOptions={pageHeaderOptions} layout={AutomaticTaskCatalogProvider}>
             <Stack.Screen name="MainTabs" component={TabNavigator} options={{ headerShown: false }} />
+            <Stack.Screen name="Moments" component={MomentsScreen} options={{ headerShown: false }} />
             <Stack.Screen name="TaskDetail" component={TaskDetailScreen} options={{ headerShown: false }} />
             {Platform.OS === 'android' && (
                 <Stack.Group>
@@ -36,6 +38,11 @@ export const AppNavigator = () => {
                         name="RecordMeeting"
                         getComponent={() => require('../screens/RecordMeetingScreen').RecordMeetingScreen}
                         options={{ headerShown: false }}
+                    />
+                    <Stack.Screen
+                        name="RecordingSettings"
+                        getComponent={() => require('../screens/RecordingSettingsScreen').RecordingSettingsScreen}
+                        options={{ title: t('recordings.settings') }}
                     />
                     <Stack.Screen
                         name="RecordingDetail"
@@ -87,10 +94,9 @@ export const AppNavigator = () => {
             <Stack.Screen
                 name="ServerFileList"
                 component={ServerFileScreen}
-                options={{
-                    headerShown: true,
-                    title: t('tabs.files')
-                }}
+                options={({ route }) => ({
+                    title: route.params ? t(`space.${route.params.folder}`) : t('tabs.files'),
+                })}
             />
             {/* 云盘文件页面 */}
             <Stack.Screen

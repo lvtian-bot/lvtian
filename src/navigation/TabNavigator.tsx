@@ -13,7 +13,7 @@ import { ChatHeader } from '../components/ChatHeader';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { WorkOverviewScreen } from '../screens/WorkOverviewScreen';
 import { FlashScreen } from '../screens/FlashScreen';
-import { MomentsScreen } from '../screens/MomentsScreen';
+import { SpaceScreen } from '../screens/SpaceScreen';
 import { MeScreen } from '../screens/MeScreen';
 import { ChatStackParamList, MainTabParamList, RecordingStackParamList } from '../types/navigation';
 
@@ -24,7 +24,6 @@ import { usePageHeaderOptions } from './pageHeaderOptions';
 const ChatStack = createNativeStackNavigator<ChatStackParamList>();
 const FlashStack = createNativeStackNavigator();
 const RecordingStack = createNativeStackNavigator<RecordingStackParamList>();
-const MomentsStack = createNativeStackNavigator();
 const MeStack = createNativeStackNavigator();
 
 const tabHomeStackOptions = { headerShown: false };
@@ -82,28 +81,14 @@ const FlashStackScreen = () => {
 
 const RecordingStackScreen = () => {
     const { t } = useTranslation();
-    const options = usePageHeaderOptions();
     return (
-        <RecordingStack.Navigator screenOptions={options}>
+        <RecordingStack.Navigator screenOptions={tabHomeStackOptions}>
             <RecordingStack.Screen
                 name="Recordings"
                 getComponent={() => require('../screens/RecordingsScreen').RecordingsScreen}
                 options={{ title: t('recordings.title') }}
             />
         </RecordingStack.Navigator>
-    );
-};
-
-const MomentsStackScreen = () => {
-    const { t } = useTranslation();
-    return (
-        <MomentsStack.Navigator screenOptions={tabHomeStackOptions}>
-            <MomentsStack.Screen
-                name="MomentsScreen"
-                component={MomentsScreen}
-                options={{ title: t('tabs.moments') }}
-            />
-        </MomentsStack.Navigator>
     );
 };
 
@@ -136,8 +121,8 @@ const RecordingIcon = ({ color, focused }: TabIconProps) => (
     <MaterialCommunityIcons name={focused ? 'microphone' : 'microphone-outline'} color={color} size={24} />
 );
 
-const MomentsIcon = ({ color, focused }: TabIconProps) => (
-    <MaterialCommunityIcons name={focused ? 'text-box' : 'text-box-outline'} color={color} size={24} />
+const SpaceIcon = ({ color, focused }: TabIconProps) => (
+    <MaterialCommunityIcons name={focused ? 'compass' : 'compass-outline'} color={color} size={24} />
 );
 
 const MeIcon = ({ color, focused }: TabIconProps) => (
@@ -211,11 +196,11 @@ export const TabNavigator = () => {
                 }}
             />
             <Tab.Screen
-                name="Moments"
-                component={MomentsStackScreen}
+                name="Space"
+                component={SpaceScreen}
                 options={{
-                    title: t('tabs.moments'),
-                    tabBarIcon: MomentsIcon,
+                    title: t('tabs.space'),
+                    tabBarIcon: SpaceIcon,
                 }}
             />
             {Platform.OS === 'android' && (

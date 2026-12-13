@@ -8,7 +8,7 @@ import Icon from '@expo/vector-icons/MaterialIcons';
 import { auxFontSizes } from '../utils/fontSize';
 import { RootStackParamList } from '../types/navigation';
 import { useSettingsFont } from './settings';
-import { deleteOnlineFile, downloadOnlineFile, listOnlineDirectory, previewMode, renameOnlineFile, type OnlineFileItem, type OnlineSource } from '../services/onlineFiles';
+import { deleteOnlineFile, downloadOnlineFile, listOnlineDirectory, missingFile, previewMode, renameOnlineFile, type OnlineFileItem, type OnlineSource } from '../services/onlineFiles';
 import { ActionSheetModal, type ActionItem } from './ActionSheetModal';
 import { RenameDialog } from './RenameDialog';
 
@@ -16,9 +16,10 @@ interface Props {
     source: OnlineSource;
     isConfigured: boolean;
     initialPath?: string;
+    workspace?: boolean;
 }
 
-export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) {
+export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace = false }: Props) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
@@ -27,12 +28,14 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     const [directory, setDirectory] = useState<Awaited<ReturnType<typeof listOnlineDirectory>>>();
     const { currentPath, parentPath = null, items = [], truncated: listingTruncated } = directory ?? {};
     const current = useRef(directory);
+    const entryDirectory = useRef<string>(undefined);
     const requestedPath = useRef(initialPath);
     const requestId = useRef(0);
     const focused = useRef(false);
     const actionInProgress = useRef(false);
     const focusGeneration = useRef(0);
     const [openingChild, setOpeningChild] = useState<string>();
+    const [provisional, setProvisional] = useState(false);
     const [loading, setLoading] = useState(false);
     const [refreshing, setRefreshing] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -45,16 +48,36 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
         requestedPath.current = path;
         setOpeningChild(current.current?.items.some(item => item.isDirectory && item.path === path) ? path : undefined);
         const id = ++requestId.current;
-        setLoading(!refresh);
+        const retain = current.current !== undefined && current.current.currentPath === path;
+        setLoading(!refresh && !retain);
         setRefreshing(refresh);
         setErrorMessage(null);
-        try {
-            const result = await listOnlineDirectory(source, path ?? '');
+        const atEntry = path === initialPath || path === entryDirectory.current;
+        const show = (next: NonNullable<typeof directory>, cached: boolean) => {
             if (id !== requestId.current) return;
-            current.current = result;
-            setDirectory(result);
+            if (atEntry) entryDirectory.current = next.currentPath;
+            current.current = next;
+            setDirectory(next);
+            setProvisional(cached);
+            setLoading(false);
+            setOpeningChild(undefined);
+        };
+        try {
+            const result = await listOnlineDirectory(source, atEntry ? initialPath ?? '' : path ?? '', {
+                workspace: workspace && atEntry,
+                current: () => id === requestId.current,
+                preview: listing => {
+                    if (!refresh && !retain) show(listing, true);
+                },
+            });
+            show(result, false);
         } catch (error) {
             if (id !== requestId.current) return;
+            if (missingFile(error) && (atEntry || path === current.current?.currentPath)) {
+                current.current = undefined;
+                setDirectory(undefined);
+                setProvisional(false);
+            }
             const err = error as { code?: string; message?: string };
             const message = err.message || t('browser.error.network');
             setErrorMessage(err.code ? t(`browser.error.${err.code}`, { defaultValue: message }) : message);
@@ -65,13 +88,13 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                 setRefreshing(false);
             }
         }
-    }, [isConfigured, source, t]);
+    }, [initialPath, isConfigured, source, t, workspace]);
 
     useFocusEffect(useCallback(() => {
         focused.current = true;
         setMenuItem(undefined);
         setRenameItem(undefined);
-        void loadDirectory(current.current?.currentPath ?? initialPath);
+        loadDirectory(current.current?.currentPath ?? initialPath);
         return () => {
             focused.current = false;
             focusGeneration.current++;
@@ -89,14 +112,18 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
             return true;
         }
         if (parentPath === null) return false;
-        void loadDirectory(parentPath);
+        loadDirectory(parentPath);
         return true;
     }, [loadDirectory, openingChild, parentPath]);
 
     useFocusEffect(useCallback(() => {
-        const subscription = BackHandler.addEventListener('hardwareBackPress', goToParent);
+        // 快捷入口的起始目录按系统返回键回到空间，路径栏仍可主动访问上一级。
+        const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+            if ((workspace || initialPath) && openingChild === undefined && entryDirectory.current && currentPath === entryDirectory.current) return false;
+            return goToParent();
+        });
         return () => subscription.remove();
-    }, [goToParent]));
+    }, [currentPath, goToParent, initialPath, openingChild, workspace]));
 
     const canGoUp = openingChild !== undefined || parentPath !== null;
     const visiblePath = openingChild ?? currentPath;
@@ -218,7 +245,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
             <TouchableOpacity
                 style={styles.itemContainer}
                 onPress={() => handleItemPress(item)}
-                onLongPress={isDir ? undefined : () => {
+                onLongPress={isDir || provisional ? undefined : () => {
                     if (!actionInProgress.current) setMenuItem(item);
                 }}
                 activeOpacity={0.65}
@@ -313,7 +340,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                     refreshControl={
                         <RefreshControl
                             refreshing={refreshing}
-                            onRefresh={() => loadDirectory(currentPath, true)}
+                            onRefresh={() => loadDirectory(currentPath ?? initialPath, true)}
                             colors={[colors.primary]}
                         />
                     }

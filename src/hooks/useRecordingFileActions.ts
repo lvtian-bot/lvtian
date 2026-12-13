@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { fsService, isValidRecordingTitle, type LocalRecording } from '../services/FileSystemService';
 import { forgetRecordingDuration } from '../services/recordingDuration';
-import { deleteRecordingFromApp } from '../services/recordingWebDav';
+import { deleteLocalRecording, deleteRecordingFromApp, hasRecordingCopy } from '../services/recordingWebDav';
 
 const failureKeys = {
     delete: 'recordings.deleteFailed',
@@ -51,21 +51,25 @@ export function useRecordingFileActions() {
         }
     });
 
-    const confirmDelete = (recording: LocalRecording, onDeleted: () => void) => {
+    const confirmDelete = async (recording: LocalRecording, onDeleted: () => void) => {
         if (busy.current) return;
-        Alert.alert(t('recordings.confirmDelete'), t('recordings.confirmDeleteMessage', { title: recording.title }), [
+        const hasCopy = await hasRecordingCopy(recording).catch(() => false);
+        const remove = async (localOnly: boolean) => {
+            const deleted = await run('delete', async () => {
+                if (localOnly) await deleteLocalRecording(recording);
+                else await deleteRecordingFromApp(recording);
+                await forgetRecordingDuration(recording.id).catch(() => undefined);
+            });
+            if (deleted) onDeleted();
+        };
+        Alert.alert(t('recordings.confirmDelete'), hasCopy ? recording.title : recording.title + '\n' + t('recordings.confirmDeleteMessage'), [
             { text: t('common.cancel'), style: 'cancel' },
             {
-                text: t('common.delete'),
+                text: t(hasCopy ? 'recordings.deleteBoth' : 'common.delete'),
                 style: 'destructive',
-                onPress: async () => {
-                    const deleted = await run('delete', async () => {
-                        await deleteRecordingFromApp(recording);
-                        await forgetRecordingDuration(recording.id).catch(() => undefined);
-                    });
-                    if (deleted) onDeleted();
-                },
+                onPress: () => remove(false),
             },
+            ...(hasCopy ? [{ text: t('recordings.deleteLocal'), onPress: () => remove(true) }] : []),
         ]);
     };
 

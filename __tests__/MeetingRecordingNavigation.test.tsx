@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, Platform, SectionList, StyleSheet, Text, TextInput } from 'react-native';
+import { Alert, AppState, BackHandler, Dimensions, Platform, SectionList, StyleSheet, Text, TextInput } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -14,18 +14,24 @@ import type { NativeStackNavigationOptions } from '@react-navigation/native-stac
 import { request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { recordingMonth } from '../src/utils/recordingTime';
 import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { RecordingDetailScreen } from '../src/screens/RecordingDetailScreen';
 import { TabNavigator } from '../src/navigation/TabNavigator';
-import { SettingsFieldInput, SettingsGroup, SettingsRow, SettingsSheet } from '../src/components/settings';
+import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsRow, SettingsSheet } from '../src/components/settings';
+import { TabHomeTitle } from '../src/components/TabHomeTitle';
+import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { FabButton } from '../src/components/FabButton';
 import { ActionSheetModal } from '../src/components/ActionSheetModal';
 import { RecordingClock } from '../src/components/RecordingClock';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { meetingRecorder, useMeetingRecorder } from '../src/services/meetingRecorder';
-import { startRecordingWebDav } from '../src/services/recordingWebDav';
+import * as transcription from '../src/services/recordingTranscription';
+import { finishTransfer, reportProgress } from '../src/services/recordingTransfers';
+import { localItem } from '../src/services/recordingLibrary';
+import * as recordingWebDav from '../src/services/recordingWebDav';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { RootStackParamList } from '../src/types/navigation';
 
@@ -176,12 +182,12 @@ describe('从底栏开录并管理录音', () => {
     let renderer: Renderer.ReactTestRenderer;
     let saved: LocalRecording[] = [];
     const texts = () => renderer.root.findAllByType(Text).map(node => node.props.children).flat();
-    const press = async (label: string) => {
+    const press = async (label: string, event?: { currentTarget: number; nativeEvent: { pageY: number } }) => {
         const button = renderer.root.findAll(node => typeof node.props.onPress === 'function' && (
             node.props.accessibilityLabel === label || node.findAllByType(Text).some(text => text.props.children === label)
         )).at(-1);
         if (!button || button.props.disabled) throw new Error('Button unavailable: ' + label);
-        await act(async () => button.props.onPress());
+        await act(async () => button.props.onPress(event));
     };
     const selectTab = async (tab: 'Flash' | 'Me' | 'Recording') => {
         await act(async () => navigation.navigate('MainTabs', { screen: tab }, { pop: true }));
@@ -252,6 +258,75 @@ describe('从底栏开录并管理录音', () => {
         jest.useRealTimers();
     });
 
+    it('录音标题和设置随列表滚动，渐隐下缘对齐标题，刷新结束收起进度', async () => {
+        const list = renderer.root.findByType(SectionList);
+        expect(list.props.automaticallyAdjustContentInsets).toBe(false);
+        expect(list.props.contentInsetAdjustmentBehavior).toBe('never');
+        expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(metrics.insets.top + 20);
+        expect(renderer.root.findByType(HomeStatusBarShade).props.fadeHeight).toBe(20);
+        const title = list.findByType(TabHomeTitle);
+        expect(title.props.label).toBe('录音');
+        expect(list.findAllByProps({ accessibilityLabel: '录音设置' }).length).toBeGreaterThan(0);
+        let finish!: (items: LocalRecording[]) => void;
+        jest.mocked(fsService.listRecordings).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        await act(async () => { list.props.refreshControl.props.onRefresh(); });
+        expect(title.findAllByProps({ testID: 'tab-refresh-indicator' }).length).toBeGreaterThan(0);
+        await act(async () => { finish([]); });
+        expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
+        await press('录音设置');
+        expect(texts()).toEqual(expect.arrayContaining(['云端录音文件夹', '千问 API Key', '转写模型', '总结模型']));
+        expect(texts()).toContain('qwen3.8-flash');
+        expect(texts()).toContain('qwen-audio-3.1-asr-flash-filetrans');
+    });
+
+    it('总结模型默认选中 Flash，确认后保存预设，取消不修改，转写模型仍独立编辑', async () => {
+        jest.mocked(SecureStore.setItemAsync).mockClear();
+        await press('录音设置');
+        await press('总结模型');
+        const choices = () => renderer.root.findAllByType(SettingsChoice).map(node => node.props);
+        expect(choices().map(item => item.title)).toEqual([
+            'Qwen3.8-Flash（默认）', 'Qwen3.7-Plus', 'Qwen3.8-Max', 'Qwen4-Max', '自定义',
+        ]);
+        expect(choices().filter(item => item.selected).map(item => item.title)).toEqual(['Qwen3.8-Flash（默认）']);
+        await press('Qwen4-Max');
+        await press('取消');
+        expect(SecureStore.setItemAsync).not.toHaveBeenCalled();
+        expect(texts()).toContain('qwen3.8-flash');
+        await press('总结模型');
+        await press('Qwen3.7-Plus');
+        await press('确定');
+        expect(SecureStore.setItemAsync).toHaveBeenCalledWith('recording.summaryModel', 'qwen3.7-plus');
+        await press('总结模型');
+        expect(choices().find(item => item.selected)?.title).toBe('Qwen3.7-Plus');
+        await press('Qwen3.8-Flash（默认）');
+        await press('确定');
+        expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('recording.summaryModel');
+        await press('转写模型');
+        expect(choices()).toHaveLength(0);
+        expect(renderer.root.findByType(SettingsFieldInput).props.value).toBe('qwen-audio-3.1-asr-flash-filetrans');
+    });
+
+    it('已保存的自定义模型可回显，切换预设时保留草稿，确认后保存新值', async () => {
+        jest.mocked(SecureStore.getItemAsync).mockImplementation(async name =>
+            name === 'recording.summaryModel' ? 'qwen-custom' : null);
+        try {
+            await press('录音设置');
+            await press('总结模型');
+            const input = () => renderer.root.findByType(SettingsFieldInput).props;
+            expect(input().value).toBe('qwen-custom');
+            await act(async () => input().onChangeText('qwen-custom-new'));
+            await press('Qwen3.8-Max');
+            expect(renderer.root.findAllByType(SettingsFieldInput)).toHaveLength(0);
+            await press('自定义');
+            expect(input().value).toBe('qwen-custom-new');
+            await press('确定');
+            expect(SecureStore.setItemAsync).toHaveBeenCalledWith('recording.summaryModel', 'qwen-custom-new');
+            expect(texts()).toContain('qwen-custom-new');
+        } finally {
+            jest.mocked(SecureStore.getItemAsync).mockReset();
+        }
+    });
+
     it('录音按本地年月分组，同月录音和月份都按录制时间倒序排列', async () => {
         saved = [
             { id: 'a', title: '一月中旬', startedAt: new Date(2026, 0, 15).getTime(), uri: 'file:///a.m4a' },
@@ -271,8 +346,51 @@ describe('从底栏开录并管理录音', () => {
             { title: '2025年1月', ids: ['d'] },
         ]);
         expect(texts()).toContain('2026年1月');
+        expect(texts()).toContain('1月15日 00:00');
         await press('一月首日');
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'b' } });
+    });
+
+    it('云端录音点击下载后从同一列表进入播放，上传和重试只由点击触发', async () => {
+        const target = { folder: '录音', username: 'test', server: 'https://example.test' };
+        const local = { id: 'local', title: '本地', startedAt: 1796137000000, uri: 'file:///local.m4a' };
+        const remote = { id: 'cloud', title: '远程会议', startedAt: 1796138000000 };
+        saved = [local];
+        jest.spyOn(recordingWebDav, 'recordingLibrary').mockImplementation(async list => [
+            ...(list.length === 1 ? [{ ...remote, download: { ...target, name: '远程会议.m4a', size: 20 } }] : []),
+            ...list.map(item => ({ ...localItem(item), upload: item.id === local.id ? target : undefined })),
+        ]);
+        const transfer = jest.spyOn(recordingWebDav, 'transferRecording').mockImplementation(async item => {
+            if (item.download) saved = [{ ...remote, uri: 'file:///cloud.m4a' }, local];
+            finishTransfer(item.id, !!item.download);
+        });
+        await selectTab('Flash');
+        await selectTab('Recording');
+        expect(texts()).toEqual(expect.arrayContaining(['远程会议', 'cloud-upload', 'cloud-download']));
+        expect(transfer).not.toHaveBeenCalled();
+        await press('上传');
+        expect(texts()).toContain('error');
+        await press('重试 上传');
+        expect(transfer).toHaveBeenCalledTimes(2);
+        await act(async () => reportProgress(local.id, 1, 2));
+        expect(renderer.root.findAllByProps({ accessibilityRole: 'progressbar' })
+            .some(node => node.props.accessibilityValue?.now === 50)).toBe(true);
+        await act(async () => finishTransfer(local.id, true));
+        await press('下载');
+        expect(texts()).not.toContain('cloud-download');
+        expect(texts().filter(name => name === remote.title)).toHaveLength(1);
+        await press(remote.title);
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: remote.id } });
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+        jest.spyOn(recordingWebDav, 'hasRecordingCopy').mockResolvedValue(true);
+        const onlyLocal = jest.spyOn(recordingWebDav, 'deleteLocalRecording').mockResolvedValue();
+        const both = jest.spyOn(recordingWebDav, 'deleteRecordingFromApp').mockResolvedValue();
+        await press('删除');
+        const buttons = alert.mock.lastCall?.[2] ?? [];
+        expect(buttons.map(button => button.text)).toEqual(expect.arrayContaining(['取消', '仅删除本地文件', '删除本地和云端文件']));
+        await act(async () => buttons.find(button => button.text === '仅删除本地文件')!.onPress?.());
+        expect(onlyLocal).toHaveBeenCalledWith(saved[0]);
+        expect(both).not.toHaveBeenCalled();
     });
 
     it('Android 13 拒绝通知权限后仍可录音，再次开录不重复请求', async () => {
@@ -416,7 +534,7 @@ describe('从底栏开录并管理录音', () => {
         await press('结束录音');
         await press(saved[0].title);
         expect(titleStyle(saved[0].title)).toMatchObject({ fontSize: 20, fontWeight: '500' });
-        expect(buttonStyle('播放录音')).toMatchObject({ width: 82, height: 82 });
+        expect(buttonStyle('播放录音')).toMatchObject({ width: 60, height: 60 });
     });
 
     it('授权后自动开录、显示实际电平、离页保留同一会话、暂停继续并保存到历史', async () => {
@@ -453,7 +571,7 @@ describe('从底栏开录并管理录音', () => {
         await selectTab('Me');
         const groups = renderer.root.findAllByType(SettingsGroup);
         expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            '云盘文件', '闪念设置',
+            'AI 智能体', '连接器',
         ]);
         expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
             'App 设置', '关于',
@@ -477,6 +595,13 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).toContain('正在播放');
         await press('1x');
         expect(detailPlayer.setPlaybackRate).toHaveBeenLastCalledWith(1.25);
+        await press('总结');
+        await press('原文');
+        expect(texts()).toContain('1.25x');
+        expect(currentPlayer()).toBe(detailPlayer);
+        expect(detailPlayer.pause).not.toHaveBeenCalled();
+        await press('波形');
+        expect(detailPlayer.replace).toHaveBeenCalledTimes(1);
         await press('1.25x');
         expect(detailPlayer.setPlaybackRate).toHaveBeenLastCalledWith(1.5);
         await press('1.5x');
@@ -502,6 +627,78 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).toContain('暂无录音');
     });
 
+    it('已有总结默认打开，点说话人原文从毫秒位置开始播放，再切回波形保持倍速和时间', async () => {
+        jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_recording, listener) => {
+            listener({ phase: 'ready', summary: '## 概览', segments: [
+                { start: 1555, end: 1900, speaker: 2, text: '确认下周的时间' },
+            ] });
+            return () => undefined;
+        });
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        await press('结束录音');
+        await press(saved[0].title);
+        const player = currentPlayer();
+        const selected = (label: string) => renderer.root.findAllByProps({ accessibilityLabel: label })[0].props.accessibilityState.selected;
+        expect(selected('总结')).toBe(true);
+        await press('1x');
+        await press('原文');
+        expect(texts().join('')).toContain('说话人 2');
+        await press('确认下周的时间');
+        expect(player.seekTo).toHaveBeenCalledWith(1.555);
+        expect(player.play).toHaveBeenCalledTimes(1);
+        await press('波形');
+        expect(texts()).toContain('00:00:01');
+        expect(texts()).toContain('1.25x');
+        expect(player.replace).toHaveBeenCalledTimes(1);
+    });
+
+    it('登记有总结时加载中直接选中总结，手动切换后正文返回不抢回标签', async () => {
+        let publish: (notes: transcription.RecordingNotes) => void;
+        jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_recording, listener) => {
+            publish = listener;
+            listener({ phase: 'loading' });
+            return () => undefined;
+        });
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        await press('结束录音');
+        await press(saved[0].title);
+        const selected = (label: string) => renderer.root.findAllByProps({ accessibilityLabel: label })[0].props.accessibilityState.selected;
+        expect(selected('波形')).toBe(false);
+        expect(renderer.root.findAllByType(RecordingClock)).toHaveLength(0);
+        await act(async () => publish({ phase: 'loading', hasSummary: true }));
+        expect(selected('总结')).toBe(true);
+        expect(texts()).toContain(i18n.t('common.loading'));
+        await press('波形');
+        await act(async () => publish({ phase: 'ready', summary: '# 已加载' }));
+        expect(selected('波形')).toBe(true);
+    });
+
+    it('总结标题独占日期下方一行，最多两行，点击进入播放页，无标题不占位', async () => {
+        const summary = '项目周会讨论下一季度的重点工作安排和需要各团队共同确认的事项';
+        saved = [{ id: 'first', startedAt: 2, title: '会议录音', uri: 'content://media/42' },
+            { id: 'second', startedAt: 1, title: '另一段录音', uri: 'content://media/43' }];
+        jest.spyOn(recordingWebDav, 'watchRecordingSummaryTitle').mockImplementation((id, update) => {
+            update(id === 'first' ? summary : null);
+            return () => undefined;
+        });
+        await selectTab('Flash');
+        await selectTab('Recording');
+        const title = renderer.root.findAllByType(Text).find(node => node.props.children === summary);
+        expect(title?.props.numberOfLines).toBe(2);
+        const lines = (name: string) => renderer.root.findAllByType(Text).find(node => node.props.children === name)
+            ?.parent?.findAllByType(Text).map(node => node.props.children);
+        expect(lines('会议录音')).toEqual(['会议录音', expect.any(String)]);
+        expect(lines(summary)).toEqual([summary]);
+        expect(lines('另一段录音')).toHaveLength(2);
+        const row = renderer.root.findAll(node => typeof node.props.onPress === 'function'
+            && node.findAllByType(Text).includes(title!)).at(-1);
+        expect(StyleSheet.flatten(row?.props.style)).toMatchObject({ marginLeft: 44 });
+        await press(summary);
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'first' } });
+    });
+
     it('列表三点只管理选中的录音，改名和确认删除后仍停留在列表', async () => {
         const first = { id: 'first', startedAt: 2, title: '首次会议', uri: 'content://media/42' };
         const second = { id: 'second', startedAt: 1, title: '另一段录音', uri: 'content://media/43' };
@@ -513,19 +710,20 @@ describe('从底栏开录并管理录音', () => {
             saved = saved.filter(item => item.id !== recording.id);
         });
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
-        const openMenu = async (title: string) => {
+        const back = jest.spyOn(BackHandler, 'addEventListener');
+        const openMenu = async (title: string, above = false) => {
             const trigger = renderer.root.findAll(node => node.props.accessibilityLabel === '更多选项'
                 && node.props.accessibilityHint === title && typeof node.props.onPress === 'function').at(-1);
             expect(trigger).toBeDefined();
-            await act(async () => trigger?.props.onPress());
+            const top = above ? Dimensions.get('window').height - 60 : 80;
+            await act(async () => trigger?.props.onPress({ currentTarget: {
+                getBoundingClientRect: () => ({ top, height: 48 }),
+            } }));
             expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
-            expect(renderer.root.findByType(ActionSheetModal).props.title).toBe(title);
-            expect(renderer.root.findByType(ActionSheetModal).props.actions.map((item: { label: string }) => item.label))
-                .toEqual(['重命名', '删除']);
-        };
-        const choose = async (label: string) => {
-            await press(label);
-            await act(async () => jest.advanceTimersByTime(100));
+            expect(renderer.root.findAllByType(ActionSheetModal)).toHaveLength(0);
+            const menu = renderer.root.findAllByProps({ accessibilityRole: 'menu' })[0];
+            expect(StyleSheet.flatten(menu.props.style)).toMatchObject(above ? { bottom: 52 } : { top: 120 });
+            expect(menu.findAllByType(Text).map(node => node.props.children)).toEqual(['edit', '重命名', 'delete-outline', '删除']);
         };
 
         await selectTab('Flash');
@@ -533,7 +731,15 @@ describe('从底栏开录并管理录音', () => {
         const listRoute = navigation.getCurrentRoute()?.key;
         expect(texts()).not.toContain('chevron-right');
         await openMenu(first.title);
-        await choose('重命名');
+        await act(async () => {
+            expect(back.mock.calls.at(-1)?.[1]({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(true);
+        });
+        expect(renderer.root.findAllByProps({ accessibilityRole: 'menu' })).toHaveLength(0);
+        await openMenu(first.title);
+        await act(async () => renderer.root.findAllByProps({ testID: 'recording-menu-backdrop' })[0].props.onPress());
+        expect(renderer.root.findAllByProps({ accessibilityRole: 'menu' })).toHaveLength(0);
+        await openMenu(first.title);
+        await press('重命名');
         expect(renderer.root.findByType(SettingsSheet).props.visible).toBe(true);
         await act(async () => renderer.root.findByType(TextInput).props.onChangeText('   '));
         await press('保存');
@@ -546,15 +752,15 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).not.toContain(first.title);
         expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
 
-        await openMenu(second.title);
-        await choose('删除');
+        await openMenu(second.title, true);
+        await press('删除');
         expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
         expect(alert.mock.lastCall?.[1]).toContain(second.title);
         await act(async () => alert.mock.lastCall?.[2]?.[0].onPress?.());
         expect(remove).not.toHaveBeenCalled();
         expect(texts()).toContain(second.title);
-        await openMenu(second.title);
-        await choose('删除');
+        await openMenu(second.title, true);
+        await press('删除');
         await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
         expect(remove).toHaveBeenCalledTimes(1);
         expect(remove).toHaveBeenCalledWith(second);
@@ -778,7 +984,7 @@ describe('从底栏开录并管理录音', () => {
         jest.mocked(SecureStore.getItemAsync).mockResolvedValue(password);
         jest.mocked(SecureStore.setItemAsync).mockResolvedValue(undefined);
         useSettingsStore.setState({
-            hasHydrated: true, cloudProvider: 'none', webDavConfig: { server, username },
+            hasHydrated: true, cloudProvider: 'none', webDavConfig: { server, username: '' },
         });
         const uri = `file:///documents/recording-test-${runId}.m4a`;
         const file = new File(uri);
@@ -796,14 +1002,17 @@ describe('从底栏开录并管理录音', () => {
         });
         const waitForStatus = async (url: string, expected: number) => {
             for (let attempt = 0; attempt < 100; attempt++) {
-                const response = await davRequest(url, 'GET', verificationHeaders);
-                if (response.status === expected) return response.body;
+                // A GET racing the DELETE can lose its stream after the server opens the file.
+                const response = await davRequest(url, 'GET', verificationHeaders).catch((error: NodeJS.ErrnoException) => {
+                    if (expected !== 404 || error.code !== 'ECONNRESET') throw error;
+                });
+                if (response?.status === expected) return response.body;
                 await delay(25);
             }
             throw new Error(`No HTTP ${expected} for ${url}`);
         };
 
-        const stop = startRecordingWebDav();
+        const stop = recordingWebDav.startRecordingWebDav();
         try {
             await selectTab('Me');
             await press('绿天');
@@ -813,7 +1022,9 @@ describe('从底栏开录并管理录音', () => {
                 expect(field).toBeDefined();
                 await act(async () => field!.props.onChangeText(value));
             };
-            await press(i18n.t('settings.cloudProvider.webdav.serverAddress'));
+            const account = i18n.t('settings.cloudProvider.webdav.username');
+            await press(account);
+            await setField(account, username);
             await press('确定');
             const oldFlashPath = `legacy-${runId}#100%.md`;
             const encodedFlashPath = encodeURIComponent(oldFlashPath);
@@ -822,6 +1033,7 @@ describe('从底栏开录并管理录音', () => {
             await flashNoteService.addNote('留空时使用服务器原地址');
             expect((await waitForStatus(oldFlashUrl, 200)).toString()).toContain('留空时使用服务器原地址');
             await act(async () => navigation.goBack());
+            await selectTab('Flash');
             await press('闪念设置');
             await press('闪念笔记文件夹');
             await setField('闪念笔记文件夹', flashFolder);
@@ -829,8 +1041,10 @@ describe('从底栏开录并管理录音', () => {
             await act(async () => navigation.goBack());
             await selectTab('Recording');
             await press('录音设置');
-            await setField('录音文件夹', recordingFolder);
+            await press('云端录音文件夹');
+            await setField('云端录音文件夹', recordingFolder);
             await press('确定');
+            await act(async () => navigation.goBack());
             expect(useSettingsStore.getState().webDavConfig).toMatchObject({ flashNoteFolder: flashFolder, recordingFolder });
             const flashUrl = `${server}/${encodeURIComponent(flashFolder)}/${encodedFlashPath}`;
             expect(await flashNoteService.getSortedFilePaths()).toEqual([`${flashFolder}/${oldFlashPath}`]);
@@ -847,13 +1061,36 @@ describe('从底栏开录并管理录音', () => {
             await press('结束录音');
             const recording = saved[0];
             const remoteName = encodeURIComponent(`${recording.title}.m4a`);
-            const recordingUrl = `${server}/${encodeURIComponent(recordingFolder)}/${remoteName}`;
+            const recordingUrl = `${server}/${encodeURIComponent(recordingFolder)}/${recordingMonth(recording.startedAt)}/${remoteName}`;
             expect(await waitForStatus(recordingUrl, 200)).toEqual(fixture);
             expect((await davRequest(`${server}/${remoteName}`, 'GET', verificationHeaders)).status).toBe(404);
+            const stem = recordingUrl.slice(0, -4);
+            const transcript = stem + '.md';
+            const summary = stem + '-' + encodeURIComponent('项目周会') + '.md';
+            expect((await davRequest(transcript, 'PUT', verificationHeaders, '原文内容')).status).toBe(201);
+            expect((await davRequest(summary, 'PUT', verificationHeaders, '# 项目周会')).status).toBe(201);
+            await act(async () => {
+                const items = await recordingWebDav.recordingLibrary([recording]);
+                expect(items).toHaveLength(1);
+                expect(items[0].paired?.name).toBe(recording.title + '.m4a');
+            });
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'transcript')).toBe('原文内容');
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary')).toBe('# 项目周会');
+            const cached = jest.fn();
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBe('# 项目周会');
+            expect(cached).toHaveBeenCalledWith('# 项目周会');
+            expect((await davRequest(summary, 'PUT', verificationHeaders, '# 更新后的议程')).status).toBe(204);
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBe('# 更新后的议程');
+            expect((await davRequest(summary, 'DELETE', verificationHeaders)).status).toBe(204);
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBeUndefined();
+            expect(cached).toHaveBeenLastCalledWith('# 更新后的议程');
+            cached.mockClear();
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBeUndefined();
+            expect(cached).not.toHaveBeenCalled();
 
             const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
             jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
-            await press('更多选项');
+            await press('更多选项', { currentTarget: 1, nativeEvent: { pageY: 100 } });
             await press('删除');
             await act(async () => delay(120));
             expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
@@ -862,8 +1099,8 @@ describe('从底栏开录并管理录音', () => {
             expect(saved).toEqual([]);
             await waitForStatus(recordingUrl, 404);
             expect(requests.filter(item => item.method === 'DELETE')).toEqual([{ method: 'DELETE', url: recordingUrl }]);
-            expect(requests.filter(item => item.url.includes(encodeURIComponent(recordingFolder))).map(item => item.method))
-                .toEqual(['MKCOL', 'PROPFIND', 'PUT', 'PROPFIND', 'DELETE']);
+            expect(requests.filter(item => item.url === recordingUrl).map(item => item.method))
+                .toEqual(['PROPFIND', 'PUT', 'PROPFIND', 'DELETE']);
             expect((await davRequest(flashUrl, 'GET', verificationHeaders)).status).toBe(200);
         } finally {
             stop();

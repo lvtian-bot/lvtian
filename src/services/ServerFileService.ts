@@ -154,6 +154,15 @@ export class ServerFileService {
         return this.request<FileSystemInfo>('/api/files/info', 'server_file_info');
     }
 
+    public async getWorkspacePath(file?: string): Promise<string> {
+        const { workspaceDir, separator } = await this.getSystemInfo();
+        if (!workspaceDir || (separator !== '/' && separator !== '\\')) {
+            throw new ServerFileError('Invalid workspace directory');
+        }
+        if (!file) return workspaceDir;
+        return workspaceDir.endsWith(separator) ? workspaceDir + file : workspaceDir + separator + file;
+    }
+
     /**
      * 列出目录内容
      */
@@ -170,9 +179,24 @@ export class ServerFileService {
     /**
      * 读取文本文件内容（用于预览与轻度编辑）
      */
-    public async readFileContent(targetPath: string, endpoint?: FileEndpoint): Promise<{ content: string; mtime: number; size: number }> {
-        const query = `?path=${encodeURIComponent(targetPath)}`;
-        return this.request<{ content: string; mtime: number; size: number }>(`/api/files/content${query}`, 'server_file_content', { endpoint });
+    public async readFileContent(targetPath: string, endpoint?: FileEndpoint, cached?: { version: string; content: string }) {
+        const query = `?path=${encodeURIComponent(targetPath)}` + (cached ? '&known=' + encodeURIComponent(cached.version) : '');
+        const result = await this.request<{ content?: string; mtime: number; size: number; version?: string; unchanged?: boolean }>(
+            `/api/files/content${query}`, 'server_file_content', { endpoint });
+        const content = result.unchanged && cached && result.version === cached.version ? cached.content : result.content;
+        if (typeof content !== 'string') throw new ServerFileError('Invalid file response', 'INVALID_RESPONSE');
+        return { ...result, content };
+    }
+
+    public async imageVersion(path: string) {
+        try {
+            const result = await this.request<{ version?: string }>(`/api/files/version?path=${encodeURIComponent(path)}`, 'server_file_stat');
+            return result.version;
+        } catch (error) {
+            // 旧版服务端的未知接口也返回 404，只有明确的 ENOENT 才表示文件不存在。
+            if (error instanceof ServerFileError && error.status === 404 && !error.code) return;
+            throw error;
+        }
     }
 
     /**
