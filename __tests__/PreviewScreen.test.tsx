@@ -6,6 +6,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import * as Clipboard from 'expo-clipboard';
 import { PreviewScreen } from '../src/screens/PreviewScreen';
+import { markdownHeadings } from '../src/utils/markdownTypography';
+import { colors } from '../src/utils/theme';
 import { serverFileService } from '../src/services/ServerFileService';
 import { fsService } from '../src/services/FileSystemService';
 import * as onlineFiles from '../src/services/onlineFiles';
@@ -15,6 +17,18 @@ import { momentsService } from '../src/services/MomentsService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { RootStackParamList } from '../src/types/navigation';
+
+it.each([
+    { body: 14, sizes: [22, 18, 16, 14, 12, 12] },
+    { body: 16, sizes: [25, 21, 18, 16, 14, 14] },
+    { body: 18, sizes: [28, 24, 20, 18, 16, 16] },
+])('预览页正文为 $body 时仅缩小前三个级别的标题', ({ body, sizes }) => {
+    const preview = Object.values(markdownHeadings(body, colors, 'preview'));
+    const original = Object.values(markdownHeadings(body, colors));
+    expect(preview.map(heading => heading.fontSize)).toEqual(sizes);
+    expect(preview.slice(3)).toEqual(original.slice(3));
+    expect(original.slice(0, 3).map(heading => heading.fontSize)).toEqual(sizes.slice(0, 3).map(size => size + 1));
+});
 
 let mockParams: RootStackParamList['Preview'];
 const mockGoBack = jest.fn();

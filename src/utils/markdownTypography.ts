@@ -3,7 +3,9 @@ import { darkColors, type AppColors } from './theme';
 
 export const markdownSpacing = { paragraph: 10, headingTop: 16, headingBottom: 8, listItem: 4 };
 
-export function markdownHeadings(body: number, colors: AppColors) {
+export type HeadingStyle = 'default' | 'preview';
+
+export function markdownHeadings(body: number, colors: AppColors, style: HeadingStyle = 'default') {
     const heading = (size: number, color = colors.text) => {
         const fontSize = Math.round(size * body / 16);
         return {
@@ -12,7 +14,9 @@ export function markdownHeadings(body: number, colors: AppColors) {
         };
     };
     return {
-        h1: heading(26), h2: heading(22), h3: heading(19),
+        h1: heading(style === 'preview' ? 25 : 26),
+        h2: heading(style === 'preview' ? 21 : 22),
+        h3: heading(style === 'preview' ? 18 : 19),
         h4: heading(16), h5: heading(14), h6: heading(14, colors.textSecondary),
     };
 }
