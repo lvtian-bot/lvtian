@@ -24,7 +24,7 @@ interface ChatMarkdownBubbleProps {
     actions?: BubbleActions;
     localImages?: { enabled: boolean; onPreview: OpenChatReplyImage; serverIdentity?: string };
     onOpenFile?: (path: string) => void;
-    wrapBody?: (body: React.ReactNode) => React.ReactNode;
+    wrapBody?: (body: React.ReactNode, renderPrefix: (prefix: string) => React.ReactNode) => React.ReactNode;
 }
 
 // 旧安装包和其他平台继续使用原来的 Markdown 视图。
@@ -100,11 +100,16 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
         />
     );
 
+    // 测量时复用正文排版，禁止重复加载图片或创建可交互的预览。
+    const renderPrefix = (prefix: string) => (
+        <EnrichedMarkdownText markdown={prefix} flavor="github" md4cFlags={flags} markdownStyle={markdownStyle}
+            containerStyle={styles.body} selectable={false} resolveImageSource={() => blockedImage} />
+    );
     const content = actions && TableGestures && text.includes('|')
         ? <TableGestures style={styles.body}>{body}</TableGestures> : body;
     return (
         <ChatBubbleSurface actions={actions} testID={testID} style={plain ? styles.body : styles.bubble}>
-            {wrapBody ? wrapBody(content) : content}
+            {wrapBody ? wrapBody(content, renderPrefix) : content}
         </ChatBubbleSurface>
     );
 }

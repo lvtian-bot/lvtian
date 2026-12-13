@@ -1147,9 +1147,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const actions = (key: string, text: string, markdown = false) => ({
                         open: openMessageMenu, onQuote, body: { id: item.id, rowKey, key, text, markdown, user: isUser },
                     });
-                    const fold = (key: string, text: string, children: React.ReactNode) => {
+                    const plainText = (value: string) => <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{value}</Text>;
+                    const fold = (key: string, text: string, children: React.ReactNode, renderPrefix: (prefix: string) => React.ReactNode = plainText) => {
                         const id = `${rowKey}:${key}`;
-                        return <ChatLongText text={text} user={isUser} streaming={streaming} lineHeight={metrics.chatLineHeight}
+                        return <ChatLongText text={text} user={isUser} streaming={streaming} renderPrefix={renderPrefix}
                             expanded={expandedParts.has(id)} toggle={() => setExpandedParts(previous => {
                                 const next = new Set(previous);
                                 if (next.has(id)) next.delete(id); else next.add(id);
@@ -1187,11 +1188,11 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         testID={`assistant-prose-${item.id}-${part.key}`}
                                         style={[styles.bubble, styles.assistantBubble]}
                                     >
-                                        {fold(part.key, part.text, <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{part.text}</Text>)}
+                                        {fold(part.key, part.text, plainText(part.text))}
                                     </ChatBubbleSurface>
                                 ) : (
                                     <ChatMarkdownBubble actions={actions(part.key, part.text, true)} key={part.key} text={part.text} streaming={streaming} metrics={metrics}
-                                        wrapBody={body => fold(part.key, part.text, body)}
+                                        wrapBody={(body, renderPrefix) => fold(part.key, part.text, body, renderPrefix)}
                                         localImages={{ serverIdentity, enabled: item.status !== 'processing', onPreview: setPreviewImage }}
                                         onOpenFile={openChatFile}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
@@ -1249,7 +1250,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
                                 {isUser ? (
                                     <ChatBubbleTextArea>
-                                        {fold('body', item.content, <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{item.content}</Text>)}
+                                        {fold('body', item.content, plainText(item.content))}
                                     </ChatBubbleTextArea>
                                 ) : (
                                     <ChatBubbleTextArea style={styles.assistantContentContainer}>
