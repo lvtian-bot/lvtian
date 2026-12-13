@@ -108,4 +108,9 @@ adb shell cmd connectivity airplane-mode enable || true
 adb shell svc wifi disable
 adb shell svc data disable
 adb push "$RUNNER_TEMP/lvtian-dex/classes.dex" /data/local/tmp/lvtian-ui.dex
-PYTHONPATH="$RUNNER_TEMP/lvtian-grpc" "$python" -u .github/diagnostics/recording/shared_recordings.py "$api" "$apk"
+export PYTHONPATH="$RUNNER_TEMP/lvtian-grpc:$PWD/.github/diagnostics/recording"
+if [ "${GESTURE_EMULATOR:-false}" = true ]; then
+    "$python" -u .github/diagnostics/gestures/verify.py "$apk"
+else
+    "$python" -u .github/diagnostics/recording/shared_recordings.py "$api" "$apk"
+fi

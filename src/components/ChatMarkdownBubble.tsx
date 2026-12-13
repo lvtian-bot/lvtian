@@ -8,11 +8,12 @@ import { EnrichedMarkdownText, type MarkdownRenderers, type MarkdownStyle } from
 import { getChatReplyImageSource } from '../services/ServerFileService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import type { FontSizeMetrics } from '../utils/fontSize';
+import { markdownSwipeRegions } from '../utils/markdownSwipeRegions';
 import { chatFilePath } from '../utils/chatMarkdown';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { markdownHeadings, markdownSpacing } from '../utils/markdownTypography';
 import type { AppColors } from '../utils/theme';
-import { ChatBubbleSurface, type BubbleActions } from './ChatBubbleSurface';
+import { ChatBubbleSurface, SwipeToQuote, type BubbleActions } from './ChatBubbleSurface';
 import { ChatReplyImage, type OpenChatReplyImage } from './ChatReplyImage';
 
 interface ChatMarkdownBubbleProps {
@@ -74,11 +75,13 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     const hasImages = text.includes('![');
     const renderers = useMemo(() => mediaRenderers(enabled, colors, preview), [enabled, colors, preview]);
 
-    const body = (
+    const interactive = !!actions && !streaming;
+    const regions = useMemo(() => interactive ? markdownSwipeRegions(text) : undefined, [interactive, text]);
+    const renderBody = (markdown: string, trailing = false) => (
         <EnrichedMarkdownText
             // 图片请求按出现位置缓存，服务身份或就绪状态改变时必须重新解析。
             key={hasImages && enabled ? localImages?.serverIdentity ?? 'ready' : 'body'}
-            markdown={text} flavor="github" md4cFlags={flags} markdownStyle={markdownStyle}
+            markdown={markdown} allowTrailingMargin={trailing} flavor="github" md4cFlags={flags} markdownStyle={markdownStyle}
             containerStyle={styles.body} selectable={!actions} selectionColor={chatSelectionColor}
             enableTaskListItemToggle={false} enableBlockContextMenu={false} enableLinkPreview={false}
             selectionMenuConfig={{ copy: { label: t('common.copy') }, copyAsMarkdown: { enabled: false }, copyImageUrl: { enabled: false } }}
@@ -100,10 +103,19 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
         />
     );
 
-    const content = actions && TableGestures && text.includes('|')
+    // 横滚块没有引用识别器。仅给同一气泡里的独立正文注册手势。
+    const body = regions ? regions.map((region, index) => {
+        const block = renderBody(region.markdown, index < regions.length - 1);
+        return region.protected ? <React.Fragment key={index}>{block}</React.Fragment> : (
+            <SwipeToQuote key={index} onQuote={actions?.onQuote}>
+                <View style={styles.body}>{block}</View>
+            </SwipeToQuote>
+        );
+    }) : renderBody(text);
+    const content = (actions || gestures?.supportsViewport) && TableGestures && text.includes('|')
         ? <TableGestures style={styles.body}>{body}</TableGestures> : body;
     return (
-        <ChatBubbleSurface actions={actions} testID={testID} style={plain ? styles.body : styles.bubble}>
+        <ChatBubbleSurface actions={actions} regionalSwipe={!!regions} testID={testID} style={plain ? styles.body : styles.bubble}>
             {wrapBody ? wrapBody(content) : content}
         </ChatBubbleSurface>
     );

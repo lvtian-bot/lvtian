@@ -340,8 +340,10 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const renderRow = () => root.findByType(FlatList).props.renderItem({ item, index: 0 });
         let row!: ReactTestRenderer.ReactTestRenderer;
         await ReactTestRenderer.act(async () => { row = ReactTestRenderer.create(renderRow()); });
-        const native = row.root.findByType(EnrichedMarkdownText);
-        expect(native.props).toMatchObject({ markdown: content, selectable: false });
+        const blocks = row.root.findAllByType(EnrichedMarkdownText);
+        expect(blocks.map(node => node.props.markdown.trim()).join('\n\n')).toBe(content);
+        for (const block of blocks) expect(block.props.selectable).toBe(false);
+        const native = blocks.find(block => block.props.markdown.includes('https://example.com'))!;
         const separator = () => row.root.findByProps({ testID: 'chat-date-rich-select' }).findByType(Text);
         const clock = separator();
         const open = () => ReactTestRenderer.act(async () => {
@@ -356,7 +358,9 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.update(renderRow()));
 
         expect(root.findAllByType(ChatMessageMenu)).toHaveLength(0);
-        expect(row.root.findByType(EnrichedMarkdownText)).toBe(native);
+        const selectedBlocks = row.root.findAllByType(EnrichedMarkdownText);
+        expect(selectedBlocks).toHaveLength(blocks.length);
+        blocks.forEach((block, index) => expect(selectedBlocks[index]).toBe(block));
         expect(separator()).toBe(clock);
         expect(clock.props.selectable).toBe(false);
         const selection = root.findByType(ChatBubbleSelection);

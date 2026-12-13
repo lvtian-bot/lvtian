@@ -6,6 +6,10 @@ jest.mock('react-native-gesture-handler', () => ({
   GestureDetector: ({ children }) => children,
 }));
 
+jest.mock('react-native-worklets', () => ({
+  scheduleOnRN: (callback, ...args) => callback(...args),
+}));
+
 jest.mock('react-native-reanimated', () => {
   const { useRef } = require('react');
   const { View, FlatList } = require('react-native');

@@ -1,5 +1,7 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
+import { GestureDetector } from 'react-native-gesture-handler';
+import { useHorizontalAction, type SwipeDirection } from '../hooks/useHorizontalAction';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { createMaterialTopTabNavigator, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -13,6 +15,34 @@ import { TodoScreen } from './TodoScreen';
 import { WorkRecordsScreen } from './WorkRecordsScreen';
 
 const Tabs = createMaterialTopTabNavigator<{ Records: undefined; TodoScreen: undefined }>();
+
+interface WorkPageProps {
+    direction: SwipeDirection;
+    onSwitch: () => void;
+    children: React.ReactNode;
+}
+
+function WorkPage({ direction, onSwitch, children }: WorkPageProps) {
+    const swipe = useHorizontalAction(direction, onSwitch);
+    return (
+        <GestureDetector gesture={swipe} touchAction="pan-y">
+            <View style={layout.page}>{children}</View>
+        </GestureDetector>
+    );
+}
+
+const layout = StyleSheet.create({ page: { flex: 1 } });
+
+const workPageLayout: NonNullable<React.ComponentProps<typeof Tabs.Navigator>['screenLayout']> =
+    ({ route, navigation, children }) => {
+        const records = route.name === 'Records';
+        return (
+            <WorkPage direction={records ? 'left' : 'right'}
+                onSwitch={() => navigation.navigate(records ? 'TodoScreen' : 'Records')}>
+                {children}
+            </WorkPage>
+        );
+    };
 
 function WorkTabs({ state, descriptors, navigation }: MaterialTopTabBarProps) {
     const styles = getStyles(useAppColors());
@@ -55,7 +85,8 @@ export function WorkOverviewScreen({ navigation }: NativeStackScreenProps<ChatSt
                 <ChatAvatar />
             </View>
             <Tabs.Navigator initialRouteName="Records" backBehavior="none" tabBar={WorkTabs}
-                screenOptions={{ lazy: true, swipeEnabled: true }}>
+                screenOptions={{ lazy: true, swipeEnabled: false }}
+                screenLayout={workPageLayout}>
                 <Tabs.Screen name="Records" component={WorkRecordsScreen} options={{ title: t('workRecords.title') }} />
                 <Tabs.Screen name="TodoScreen" component={TodoScreen} options={{ title: t('tabs.todo') }} />
             </Tabs.Navigator>
