@@ -28,8 +28,14 @@ interface ChatMarkdownBubbleProps {
 
 // 旧安装包和其他平台继续使用原来的 Markdown 视图。
 const gestureModule = 'LvtianChatTableGestures';
-const TableGestures = Platform.OS === 'android' && requireOptionalNativeModule(gestureModule)
-    ? requireNativeView<ViewProps>(gestureModule) : null;
+const gestures = Platform.OS === 'android' ? requireOptionalNativeModule<{ supportsViewport?: boolean }>(gestureModule) : null;
+const TableGestures = gestures ? requireNativeView<ViewProps & { isViewport?: boolean }>(gestureModule) : null;
+
+export function ChatTableViewport(props: ViewProps) {
+    return gestures?.supportsViewport && TableGestures
+        ? <TableGestures {...props} isViewport />
+        : <View {...props} />;
+}
 
 const flags = { hardSoftBreaks: true, latexMath: false, admonitions: false };
 const blockedImage = { uri: '' };
