@@ -500,7 +500,10 @@ class FileSystemService {
 
     async listRecordings(): Promise<LocalRecording[]> {
         const storage = androidRecordingStorage();
-        if (storage) return (await storage.list()).sort((a, b) => b.startedAt - a.startedAt);
+        if (storage) {
+            await storage.requestAccess();
+            return (await storage.list()).sort((a, b) => b.startedAt - a.startedAt);
+        }
         const root = new Directory(Paths.document, 'meeting-recordings');
         if (!root.exists) return [];
         const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(privateIndex));
@@ -528,11 +531,6 @@ class FileSystemService {
             }
         }
         return recordings.sort((a, b) => b.startedAt - a.startedAt);
-    }
-
-    async findSharedRecordings(paths: string[], signal?: AbortSignal): Promise<LocalRecording[]> {
-        if (!paths.length) return [];
-        return await androidRecordingStorage()?.findByPaths(paths, signal) ?? [];
     }
 
     async getRecording(id: string): Promise<LocalRecording | undefined> {
@@ -571,7 +569,7 @@ class FileSystemService {
         const current = await this.getRecording(id);
         if (current) return current;
         const storage = androidRecordingStorage();
-        if (storage) return storage.findForDownload(month + '/' + title + recordingExtension);
+        if (storage) return storage.findForDownload(month, title);
         if (!new File(recordingDirectory(id, month), title + recordingExtension).exists) return;
         return (await this.listRecordings()).find(row => row.title === title && recordingMonth(row.startedAt) === month);
     }
@@ -600,7 +598,7 @@ class FileSystemService {
         if (recording.uri.startsWith('content://')) {
             const storage = androidRecordingStorage();
             if (!storage) throw new Error('Shared recording storage is unavailable');
-            await storage.rename(recording.id, title);
+            await storage.rename(recording, title);
             return;
         }
         const current = new File(recording.uri);
@@ -613,7 +611,7 @@ class FileSystemService {
         if (recording.uri.startsWith('content://')) {
             const storage = androidRecordingStorage();
             if (!storage) throw new Error('Shared recording storage is unavailable');
-            await storage.delete(recording.id);
+            await storage.delete(recording);
             return;
         }
         const current = await privateRecording(recording.id);

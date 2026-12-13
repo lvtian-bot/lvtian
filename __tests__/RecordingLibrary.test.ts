@@ -270,12 +270,11 @@ it('私有录音目录直接按年月存放，删除单条不会影响同月其�
     expect(await fsService.listRecordings()).toEqual([saved]);
 });
 
-it('刷新时按云端相对路径找回手机上更换过地址的同名录音', async () => {
-    const find = jest.spyOn(fsService, 'findSharedRecordings').mockResolvedValue([local]);
-    const items = await recordingLibrary([]);
-    expect(find).toHaveBeenCalledWith(['2026/12/会议.m4a'], undefined);
+it('未曾上传的本机录音也能直接按扫描结果配对，无需从网盘下载', async () => {
+    const items = await recordingLibrary([local]);
     expect(items).toEqual([expect.objectContaining({ local, paired: expect.objectContaining({ name: '会议.m4a' }) })]);
     expect(downloadToFile).not.toHaveBeenCalled();
+    expect(provider.putRecording).not.toHaveBeenCalled();
 });
 
 it.each(['会议-一组', '会议-一组-周五'])('避免为会议写入会被 %s 抢占的总结', async name => {
