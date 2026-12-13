@@ -21,6 +21,7 @@ import { ChatAvatar, ChatHeader } from '../src/components/ChatHeader';
 import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
 import { SettingsRow } from '../src/components/settings';
+import { SpaceScreen } from '../src/screens/SpaceScreen';
 import { MomentsScreen } from '../src/screens/MomentsScreen';
 import { TaskDetailScreen } from '../src/screens/TaskDetailScreen';
 import { TodoScreen } from '../src/screens/TodoScreen';
@@ -137,10 +138,19 @@ const metrics = { frame: { x: 0, y: 0, width: 400, height: 800 }, insets: { top:
 describe('从绿天底栏进入动态', () => {
     let renderer: Renderer.ReactTestRenderer;
     const texts = () => renderer.root.findAll(node => String(node.type) === 'Text').map(node => node.props.children);
-    const tapTab = async (name = 'Moments') => {
+    const tapTab = async (name: string) => {
         const tab = renderer.root.findAllByProps({ testID: `tab-${name}` }).find(node => typeof node.props.onPress === 'function');
         if (!tab) throw new Error(`缺少标签：${name}`);
         await act(async () => { tab.props.onPress(); });
+    };
+    const openRow = async (title: string) => {
+        const row = renderer.root.findByType(SpaceScreen).findAllByType(SettingsRow).find(node => node.props.title === title);
+        if (!row) throw new Error(`缺少入口：${title}`);
+        await act(async () => { row.props.onPress(); });
+    };
+    const openMoments = async () => {
+        await tapTab('Space');
+        await openRow(i18n.t('tabs.moments'));
     };
     const feed = () => renderer.root.findAllByType(FlatList).find(node => node.props.testID === 'moments-feed')!;
     const refreshIndicators = (name: 'Todo' | 'Flash' | 'Moments') => renderer.root
@@ -247,11 +257,11 @@ describe('从绿天底栏进入动态', () => {
 
     it('底栏五项向内留白且录音居中，主聊天显示助理形象，「我」恢复头像区留白', async () => {
         await mount();
-        const names = ['Chat', 'Moments', 'Recording', 'Flash', 'Me'];
+        const names = ['Chat', 'Space', 'Recording', 'Flash', 'Me'];
         const tabButtons = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
             node.props.testID?.startsWith('tab-'));
         expect([...new Set(tabButtons.map(node => node.props.testID))]).toEqual(names.map(name => `tab-${name}`));
-        expect(texts()).toEqual(expect.arrayContaining(['聊天', '动态', '录音', '闪念', '我']));
+        expect(texts()).toEqual(expect.arrayContaining(['聊天', '空间', '录音', '闪念', '我']));
         const tabBar = renderer.root.findAllByProps({ testID: 'main-tab-bar' })[0]!;
         expect(StyleSheet.flatten(tabBar.props.style).paddingHorizontal).toBe(16);
         expect(tabBar.findAllByProps({ testID: 'main-tab-bar-shade' })).toHaveLength(0);
@@ -268,7 +278,7 @@ describe('从绿天底栏进入动态', () => {
             await tapTab(name);
             expect(renderer.root.findAllByProps({ testID: `header-${name}Screen` })).toHaveLength(0);
         }
-        expect(feed().props.ListHeaderComponent).toBeTruthy();
+        expect(feed()).toBeUndefined();
         await tapTab('Me');
         expect(selection()).toBeUndefined();
         expect(tabBar.findAllByProps({ testID: 'main-tab-selected-Me' }).length).toBeGreaterThan(0);
@@ -281,7 +291,7 @@ describe('从绿天底栏进入动态', () => {
     it('底栏闪念使用细线闪电，选中时图标变实心并与文字同步变蓝，新建闪念保留轮廓闪电', async () => {
         const icons = [
             ['Chat', 'chat'],
-            ['Moments', 'text-box'],
+            ['Space', 'compass'],
             ['Recording', 'microphone'],
             ['Flash', 'flash'],
             ['Me', 'account'],
@@ -308,7 +318,7 @@ describe('从绿天底栏进入动态', () => {
         }
     });
 
-    it('聊天、闪念、动态和我的渐隐下沿避开首屏内容，聊天提示不改变渐隐位置', async () => {
+    it('聊天、闪念、空间和我的渐隐下沿避开首屏内容，聊天提示不改变渐隐位置', async () => {
         const top = 28;
         await mount({ ...metrics, insets: { ...metrics.insets, top } });
         const overlay = (screenRoot: Renderer.ReactTestInstance, fadeHeight: number) => {
@@ -367,10 +377,11 @@ describe('从绿天底栏进入动态', () => {
         expectScrollInsets(flashList);
         expect(StyleSheet.flatten(flashList.props.contentContainerStyle).paddingTop).toBe(flashShade.height);
 
-        await tapTab('Moments');
-        const moments = renderer.root.findByType(MomentsScreen);
-        expectScrollInsets(feed());
-        expect(StyleSheet.flatten(feed().props.contentContainerStyle).paddingTop).toBe(overlay(moments, 20).height);
+        await tapTab('Space');
+        const space = renderer.root.findByType(SpaceScreen);
+        const scroll = space.findByType(ScrollView);
+        expectScrollInsets(scroll);
+        expect(StyleSheet.flatten(scroll.props.contentContainerStyle).paddingTop).toBe(overlay(space, 20).height);
 
         await tapTab('Me');
         const me = renderer.root.findByType(MeScreen);
@@ -383,7 +394,7 @@ describe('从绿天底栏进入动态', () => {
     it('非 Android 底栏省略录音，保留其他四个入口', async () => {
         Platform.OS = 'ios';
         await mount();
-        expect(navigation.getRootState()?.routes[0].state?.routeNames).toEqual(['Chat', 'Moments', 'Flash', 'Me']);
+        expect(navigation.getRootState()?.routes[0].state?.routeNames).toEqual(['Chat', 'Space', 'Flash', 'Me']);
     });
 
     it('头像入口默认显示工作记录，切换任务时保留头像、列表和返回路径', async () => {
@@ -404,9 +415,8 @@ describe('从绿天底栏进入动态', () => {
         expect(renderer.root.findByType(TodoScreen).findByType(FlatList)).toBe(tasks);
         await press('返回');
         expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
-        await tapTab('Moments');
-        expect(feed().findByType(TabHomeTitle).props.label).toBe('动态');
-        expect(StyleSheet.flatten(feed().props.contentContainerStyle).paddingTop).toBe(metrics.insets.top + 20);
+        await tapTab('Space');
+        expect(renderer.root.findByType(SpaceScreen).findByType(TabHomeTitle).props.label).toBe('空间');
     });
 
     it('从底栏进入「我」不请求余额，点进「AI 智能体」后才请求', async () => {
@@ -664,7 +674,7 @@ describe('从绿天底栏进入动态', () => {
             .mockResolvedValueOnce(response({ content: '# VPS 归档正文' }));
         const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
         await mount();
-        await tapTab();
+        await openMoments();
         const title = renderer.root.findAllByProps({ accessibilityRole: 'button' })
             .find(node => node.props.children === '摘要标题' && typeof node.props.onPress === 'function');
         expect(title).toBeDefined();
@@ -674,7 +684,9 @@ describe('从绿天底栏进入动态', () => {
         expect(open).not.toHaveBeenCalled();
         await act(async () => navigation.goBack());
 
+        expect(mockFetch).toHaveBeenCalledTimes(2);
         await press('讨论');
+        expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'ChatScreen', params: {
             articleReference: { title: '摘要标题', filePath: first.filePath },
         } });
@@ -687,7 +699,7 @@ describe('从绿天底栏进入动态', () => {
             .mockImplementationOnce(() => new Promise(resolve => { confirmFirst = resolve; }))
             .mockResolvedValueOnce(response({ item: { ...first, rating: 3, revision: 'down' }, status: 'saved' }));
         await mount();
-        await tapTab();
+        await openMoments();
         await press('点赞');
         await press('差评');
         expect(mockFetch).toHaveBeenCalledTimes(2);
@@ -708,8 +720,8 @@ describe('从绿天底栏进入动态', () => {
         const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
         await mount();
         expect(mockFetch).not.toHaveBeenCalled();
-        await tapTab();
-        expect(renderer.root.findByType(MomentsScreen).findByType(TabHomeTitle).props.label).toBe('动态');
+        await openMoments();
+        expect(renderer.root.findByType(MomentsScreen).findAllByType(Text).some(node => node.props.children === '动态')).toBe(true);
         expect(texts().filter(value => value === '摘要标题')).toHaveLength(1);
         expect(texts()).not.toContain('最近剪藏');
         expect(texts()).toContain('刚刚');
@@ -739,15 +751,16 @@ describe('从绿天底栏进入动态', () => {
         expect(texts()).toContain('历史摘要标题');
         expect(alert).toHaveBeenCalledWith('错误', '工作区文件已删除，坚果云文件删除失败。');
         await act(async () => { await i18n.changeLanguage('en'); });
-        expect(renderer.root.findByType(MomentsScreen).findByType(TabHomeTitle).props.label).toBe('Moments');
+        expect(renderer.root.findByType(MomentsScreen).findAllByType(Text).some(node => node.props.children === 'Moments')).toBe(true);
         await act(async () => renderer.unmount());
         await mount();
-        await tapTab();
-        expect(mockFetch).toHaveBeenCalledTimes(4);
+        mockFetch.mockRejectedValueOnce(new Error('offline'));
+        await openMoments();
+        expect(mockFetch).toHaveBeenCalledTimes(5);
         expect(feed().props.data).toEqual([]);
     });
 
-    it('重开先显示缓存，满五分钟仅在前台进入时刷新，加载失败保留缓存', async () => {
+    it('重新打开立即刷新，失败保留缓存，回到前台不重复刷新', async () => {
         const currentTime = jest.mocked(Date.now);
         let onAppStateChange: ((state: AppStateStatus) => void) | undefined;
         jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, handler) => {
@@ -762,26 +775,15 @@ describe('从绿天底栏进入动态', () => {
         };
         mockFetch.mockResolvedValueOnce(response({ ...page, nextCursor: null }));
         await mount();
-        await tapTab();
+        await openMoments();
         expect(mockFetch).toHaveBeenCalledTimes(1);
         await act(async () => renderer.unmount());
 
-        currentTime.mockReturnValue(first.clippedAt + 299_999);
+        currentTime.mockReturnValue(first.clippedAt + 1000);
         await mount();
-        await tapTab();
-        expect(texts()).toContain('摘要标题');
-        expect(mockFetch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Moments')).toHaveLength(0);
-
-        await tapTab('Chat');
-        await changeAppState('background');
-        currentTime.mockReturnValue(first.clippedAt + 300_000);
-        await tapTab();
-        expect(mockFetch).toHaveBeenCalledTimes(1);
-
         let failRefresh: (reason: Error) => void = () => undefined;
         mockFetch.mockImplementationOnce(() => new Promise((_resolve, reject) => { failRefresh = reject; }));
-        await changeAppState('active');
+        await openMoments();
         expect(mockFetch).toHaveBeenCalledTimes(2);
         expect(texts()).toContain('摘要标题');
         expect(refreshIndicators('Moments')).toHaveLength(1);
@@ -808,31 +810,102 @@ describe('从绿天底栏进入动态', () => {
         await onPull();
         expect(mockFetch).toHaveBeenCalledTimes(4);
         expect(texts()).toContain('摘要标题');
+
+        await changeAppState('background');
+        currentTime.mockReturnValue(first.clippedAt + 600_000);
+        await changeAppState('active');
+        expect(mockFetch).toHaveBeenCalledTimes(4);
     });
 
-    it('已在动态时重按底栏只滚回顶部，切出去再进入才检查刷新期限', async () => {
-        const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+    it('空间按需打开系统、工作区、云盘和永久笔记，返回后不发起请求', async () => {
+        const list = { currentPath: '/home/test', parentPath: null, items: [] };
+        const cloud = jest.spyOn(cloudService, 'listDirectory').mockResolvedValue({ files: [], truncated: false });
+        jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
+        await mount();
+        await tapTab('Space');
+        const rows = (screen: Renderer.ReactTestInstance) => screen.findAllByType(SettingsRow).map(row => row.props.title);
+        expect(rows(renderer.root.findByType(SpaceScreen))).toEqual([
+            '动态', '系统文件', '工作区文件', '云盘文件', '永久笔记', '工作区指令', '用户档案', '长期记忆', '智能体身份', '智能体人设',
+        ]);
+        expect(rows(renderer.root.findByType(MeScreen))).not.toContain('系统文件');
+        expect(rows(renderer.root.findByType(MeScreen))).not.toContain('云盘文件');
+        expect(cloud).not.toHaveBeenCalled();
+        expect(mockFetch).not.toHaveBeenCalled();
+        mockFetch.mockResolvedValueOnce(response(list))
+            .mockResolvedValueOnce(response({ workspaceDir: '/custom/work', separator: '/' }))
+            .mockResolvedValueOnce(response({ ...list, currentPath: '/custom/work' }))
+            .mockResolvedValueOnce(response({ ...list, currentPath: '/home/test/nascence/8-永久笔记' }));
+        for (const label of ['系统文件', '工作区文件', '永久笔记', '云盘文件']) {
+            await openRow(label);
+            expect(navigation.getCurrentRoute()?.name).toBe(label === '云盘文件' ? 'CloudFileList' : 'ServerFileList');
+            await act(async () => navigation.goBack());
+            expect(navigation.getCurrentRoute()?.name).toBe('Space');
+        }
+        expect(mockFetch.mock.calls.map(([url]) => decodeURIComponent(String(url).split('/api/files/')[1]))).toEqual([
+            'list', 'info', 'list?path=/custom/work', 'list?path=~/nascence/8-永久笔记',
+        ]);
+        expect(cloud).toHaveBeenCalledTimes(1);
+    });
+
+    it('核心文档每次从当前工作区读取正文，支持 Windows 目录', async () => {
+        await mount();
+        await tapTab('Space');
+        for (const [label, title, root, separator] of [
+            ['工作区指令', 'AGENTS.md', '/work/', '/'],
+            ['用户档案', 'USER.md', '/work', '/'],
+            ['长期记忆', 'MEMORY.md', '/work', '/'],
+            ['长期记忆', 'MEMORY.md', '/work', '/'],
+            ['智能体身份', 'IDENTITY.md', 'D:\\work', '\\'],
+            ['智能体人设', 'SOUL.md', 'D:\\work\\', '\\'],
+        ]) {
+            const filePath = root + (root.endsWith(separator) ? '' : separator) + title;
+            mockFetch.mockClear().mockResolvedValueOnce(response({ workspaceDir: root, separator }))
+                .mockResolvedValueOnce(response({ content: '# ' + title, mtime: Date.now() }));
+            await openRow(label);
+            expect(navigation.getCurrentRoute()).toMatchObject({ name: 'Preview', params: { source: 'server', filePath, title } });
+            expect(mockFetch.mock.calls.map(([url]) => String(url).split('/api/files/')[1])).toEqual([
+                'info', 'content?path=' + encodeURIComponent(filePath),
+            ]);
+            await act(async () => navigation.goBack());
+            expect(navigation.getCurrentRoute()?.name).toBe('Space');
+            expect(mockFetch).toHaveBeenCalledTimes(2);
+        }
+    });
+
+    it('等工作区路径时切回聊天，迟到的结果不再打开文档', async () => {
+        let finish!: (value: Awaited<ReturnType<typeof fetch>>) => void;
+        mockFetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        await mount();
+        await tapTab('Space');
+        await openRow('工作区指令');
+        await tapTab('Chat');
+        await act(async () => { finish(response({ workspaceDir: '/work', separator: '/' })); });
+        expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('反复切入空间不请求数据，每次点动态才刷新', async () => {
         mockFetch.mockResolvedValue(response({ ...page, nextCursor: null }));
         await mount();
-        await tapTab();
-        await act(async () => { await new Promise(requestAnimationFrame); });
-        expect(scroll).not.toHaveBeenCalled();
-        jest.mocked(Date.now).mockReturnValue(first.clippedAt + 300_000);
-
-        await tapTab();
-        await act(async () => { await new Promise(requestAnimationFrame); });
-        expect(scroll).toHaveBeenCalledWith({ offset: 0, animated: true });
-        expect(mockFetch).toHaveBeenCalledTimes(1);
-
+        await tapTab('Space');
         await tapTab('Chat');
-        await tapTab();
+        await tapTab('Space');
+        await tapTab('Space');
+        expect(mockFetch).not.toHaveBeenCalled();
+        expect(feed()).toBeUndefined();
+        await openRow('动态');
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        await press('返回', renderer.root.findByType(MomentsScreen));
+        expect(navigation.getCurrentRoute()?.name).toBe('Space');
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        await openRow('动态');
         expect(mockFetch).toHaveBeenCalledTimes(2);
     });
 
     it('更换配对凭据后不展示旧缓存，未接入摘要接口仍可浏览', async () => {
         mockFetch.mockResolvedValueOnce(response({ ...page, nextCursor: null }));
         await mount();
-        await tapTab();
+        await openMoments();
         expect(texts()).toContain('摘要标题');
         mockFetch.mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null, canEditSummary: false }));
         await act(async () => { useAssistantStore.setState({ serverToken: 'different-test-token' }); });

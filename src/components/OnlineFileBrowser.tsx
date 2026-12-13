@@ -27,6 +27,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     const [directory, setDirectory] = useState<Awaited<ReturnType<typeof listOnlineDirectory>>>();
     const { currentPath, parentPath = null, items = [], truncated: listingTruncated } = directory ?? {};
     const current = useRef(directory);
+    const entryDirectory = useRef<string>(undefined);
     const requestedPath = useRef(initialPath);
     const requestId = useRef(0);
     const focused = useRef(false);
@@ -51,6 +52,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
         try {
             const result = await listOnlineDirectory(source, path ?? '');
             if (id !== requestId.current) return;
+            if (source === 'server' && initialPath) entryDirectory.current ??= result.currentPath;
             current.current = result;
             setDirectory(result);
         } catch (error) {
@@ -65,7 +67,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                 setRefreshing(false);
             }
         }
-    }, [isConfigured, source, t]);
+    }, [initialPath, isConfigured, source, t]);
 
     useFocusEffect(useCallback(() => {
         focused.current = true;
@@ -94,9 +96,13 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
     }, [loadDirectory, openingChild, parentPath]);
 
     useFocusEffect(useCallback(() => {
-        const subscription = BackHandler.addEventListener('hardwareBackPress', goToParent);
+        // 快捷入口的起始目录按系统返回键回到空间，路径栏仍可主动访问上一级。
+        const subscription = BackHandler.addEventListener('hardwareBackPress', () => {
+            if (openingChild === undefined && entryDirectory.current && currentPath === entryDirectory.current) return false;
+            return goToParent();
+        });
         return () => subscription.remove();
-    }, [goToParent]));
+    }, [currentPath, goToParent, openingChild]));
 
     const canGoUp = openingChild !== undefined || parentPath !== null;
     const visiblePath = openingChild ?? currentPath;
@@ -313,7 +319,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath }: Props) 
                     refreshControl={
                         <RefreshControl
                             refreshing={refreshing}
-                            onRefresh={() => loadDirectory(currentPath, true)}
+                            onRefresh={() => loadDirectory(currentPath ?? initialPath, true)}
                             colors={[colors.primary]}
                         />
                     }

@@ -181,7 +181,7 @@ lvtian/
 │   │   └── previewHtml.ts           # 注入 RN WebView 的产物
 │   ├── hooks/                       # 自定义 Hooks (useCloudSync, useFlashNoteList, useTabRefreshControl...)
 │   ├── locales/                     # 国际化语言包 (zh.json, en.json)
-│   ├── navigation/                  # 底部标签：聊天、动态、录音（仅 Android）、闪念、我；文件页由「我」进入
+│   ├── navigation/                  # 底部标签：聊天、空间、录音（仅 Android）、闪念、我。动态和文件页从「空间」进入
 │   ├── screens/                     # 页面级组件 (ChatScreen, TodoScreen, FlashScreen, MomentsScreen, MeScreen, ServerFileScreen, CloudNoteScreen, ConnectorsScreen, PreviewScreen, EditorScreen...)
 │   ├── services/                    # 业务逻辑服务层 (业务中枢)
 │   │   ├── AssistantClient.ts       # 主聊天 WebSocket 客户端与离线补发
