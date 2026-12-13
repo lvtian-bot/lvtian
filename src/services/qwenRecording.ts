@@ -1,3 +1,4 @@
+import i18n from '../i18n';
 import { File, UploadType } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
 import { randomUUID } from 'expo-crypto';
@@ -116,8 +117,8 @@ function clock(ms: number) {
 }
 
 export function transcriptMarkdown(segments: RecordingSegment[]) {
-    return '# 原文\n\n' + segments.map(item => {
-        const speaker = item.speaker ? ' 说话人 ' + item.speaker : '';
+    return '# ' + i18n.t('recordings.transcript') + '\n\n' + segments.map(item => {
+        const speaker = item.speaker ? ' ' + i18n.t('recordings.speaker', { number: item.speaker }) : '';
         const text = item.text.replace(/([\\`*_[\]<>])/g, '\\$1');
         return '**[' + clock(item.start) + '–' + clock(item.end) + ']' + speaker + '**　' + text;
     }).join('\n\n') + '\n';
@@ -129,7 +130,8 @@ function milliseconds(time: string) {
 }
 
 export function parseTranscript(markdown: string): RecordingSegment[] {
-    const pattern = /^\*\*\[([\d:]{8}\.\d{3})–([\d:]{8}\.\d{3})\](?: 说话人 (\d+))?\*\*　(.+)$/;
+    // The number survives language changes, including previously written Chinese documents.
+    const pattern = /^\*\*\[([\d:]{8}\.\d{3})–([\d:]{8}\.\d{3})\](?: [^\d*]+(\d+))?\*\*　(.+)$/;
     const items = markdown.trim().split(/\r?\n/).slice(1).filter(Boolean).map(line => {
         const match = pattern.exec(line);
         if (!match) throw new Error('Invalid transcript');

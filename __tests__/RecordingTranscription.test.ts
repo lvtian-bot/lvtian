@@ -1,3 +1,4 @@
+import i18n from '../src/i18n';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
@@ -44,6 +45,7 @@ async function run(action: 'open' | 'start' | 'restart') {
 }
 
 beforeEach(async () => {
+    await i18n.changeLanguage('zh');
     mode = 'ok';
     submitted = summarized = 0;
     files.clear();
@@ -98,6 +100,29 @@ afterEach(() => { jest.restoreAllMocks(); });
 
 it('原文 Markdown 保留毫秒位置、说话人和特殊符号', () => {
     expect(parseTranscript(transcriptMarkdown(segments))).toEqual(segments);
+});
+
+it('在中英文之间切换仍能读取生成时的原文和说话人编号', async () => {
+    const chinese = transcriptMarkdown(segments);
+    expect(chinese).toContain('# 原文');
+    expect(chinese).toContain('说话人 1');
+    await i18n.changeLanguage('en');
+    expect(parseTranscript(chinese)).toEqual(segments);
+    const english = transcriptMarkdown(segments);
+    expect(english).toContain('# Transcript');
+    expect(english).toContain('Speaker 1');
+    await i18n.changeLanguage('zh');
+    expect(parseTranscript(english)).toEqual(segments);
+});
+
+it.each([original, summary])('单份云端文稿无法读取时保留另一份，不触发转写或总结 %s', async path => {
+    const generated = await run('start');
+    files.set(path, '已被其他文件替换');
+    const reopened = await run('open');
+    expect(reopened.phase).toBe('readFailed');
+    expect(reopened.summary).toBe(path === summary ? undefined : generated.summary);
+    expect(reopened.segments).toEqual(path === original ? undefined : generated.segments);
+    expect([submitted, summarized]).toEqual([1, 1]);
 });
 
 it('直连千问，在原云端目录分别新建 Markdown，重开只读云端，设备不持久化正文', async () => {

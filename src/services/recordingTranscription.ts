@@ -34,11 +34,13 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
     const publish = (phase: Phase) => update({ phase, segments, summary, upload });
     if (!status.configured) return publish(status.hasTranscript ? 'readFailed' : 'needSettings');
     if (status.hasTranscript || status.hasSummary) {
-        if (status.hasTranscript) {
-            const original = await readRecordingNote(id, 'transcript');
-            if (original) segments = parseTranscript(original);
-        }
-        if (status.hasSummary) summary = await readRecordingNote(id, 'summary');
+        const [original, summaryResult] = await Promise.allSettled([
+            status.hasTranscript ? readRecordingNote(id, 'transcript').then(text => text ? parseTranscript(text) : undefined) : undefined,
+            status.hasSummary ? readRecordingNote(id, 'summary') : undefined,
+        ]);
+        if (original.status === 'fulfilled') segments = original.value;
+        if (summaryResult.status === 'fulfilled') summary = summaryResult.value;
+        if (original.status === 'rejected' || summaryResult.status === 'rejected') return publish('readFailed');
         if (summary && segments) return publish('ready');
     }
     const settings = await readRecordingSettings();
