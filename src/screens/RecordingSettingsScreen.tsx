@@ -1,11 +1,11 @@
 import React, { useEffect, useState } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { SettingsFieldInput, SettingsGroup, SettingsRow, SettingsToast, useSettingsToast } from '../components/settings';
+import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsRow, SettingsToast, useSettingsToast } from '../components/settings';
 import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import { pageCardStyles } from '../components/pageCardStyles';
-import { readRecordingSettings, recordingDefaults, saveRecordingField, type RecordingField } from '../services/recordingSettings';
+import { readRecordingSettings, recordingDefaults, saveRecordingField, summaryModels, type RecordingField } from '../services/recordingSettings';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAppColors, themedStyles } from '../utils/appearance';
 
@@ -18,22 +18,24 @@ export function RecordingSettingsScreen() {
     const [values, setValues] = useState(recordingDefaults);
     const [field, setField] = useState<RecordingField | 'folder'>();
     const [draft, setDraft] = useState('');
+    const [preset, setPreset] = useState<string>();
+    const input = field === 'summaryModel' && preset ? preset : draft;
     const [busy, setBusy] = useState(true);
     const [error, setError] = useState('');
     useEffect(() => {
         readRecordingSettings().then(setValues, () => showToast(t('settings.failure'))).finally(() => setBusy(false));
     }, [showToast, t]);
 
-    const close = () => { setField(undefined); setDraft(''); setError(''); };
+    const close = () => { setField(undefined); setPreset(undefined); setDraft(''); setError(''); };
     const save = async () => {
         if (!field || field === 'folder' || busy) return;
-        if (field !== 'apiKey' && draft.trim() && !/^[\w.-]+$/.test(draft.trim())) {
+        if (field !== 'apiKey' && input.trim() && !/^[\w.-]+$/.test(input.trim())) {
             setError(t('settings.error.validation'));
             return;
         }
         setBusy(true);
         try {
-            const value = await saveRecordingField(field, draft);
+            const value = await saveRecordingField(field, input);
             setValues(previous => ({ ...previous, [field]: value }));
             close();
         } catch {
@@ -56,15 +58,31 @@ export function RecordingSettingsScreen() {
                         last={item === 'summaryModel'} onPress={() => {
                             if (busy) return;
                             setField(item);
-                            setDraft(values[item]);
+                            const current = item === 'summaryModel' ? summaryModels.find(model => model.id === values[item]) : undefined;
+                            setPreset(current?.id);
+                            setDraft(current ? '' : values[item]);
                         }} />
                 ))}
             </SettingsGroup>
             {field === 'folder' ? <WebDavFolderEditor field="recordingFolder" onClose={close} /> : field && (
                 <SettingsEditSheet title={t(`recordings.${field}`)} onClose={close} onConfirm={save} busy={busy} error={error}>
-                    <SettingsFieldInput label={t(`recordings.${field}`)} value={draft} autoFocus editable={!busy}
-                        secure={field === 'apiKey'} allowReveal={false} placeholder={recordingDefaults[field]}
-                        onChangeText={value => { setDraft(value); setError(''); }} />
+                    {field === 'summaryModel' && (
+                        <>
+                            {summaryModels.map(model => (
+                                <SettingsChoice key={model.id} disabled={busy} selected={preset === model.id}
+                                    title={model.id === recordingDefaults.summaryModel
+                                        ? t('recordings.defaultModel', { model: model.title }) : model.title}
+                                    onPress={() => { setPreset(model.id); setError(''); }} />
+                            ))}
+                            <SettingsChoice title={t('recordings.customModel')} disabled={busy} selected={!preset}
+                                onPress={() => { setPreset(undefined); setError(''); }} />
+                        </>
+                    )}
+                    {!preset && (
+                        <SettingsFieldInput label={t(`recordings.${field}`)} value={draft} autoFocus editable={!busy}
+                            secure={field === 'apiKey'} allowReveal={false} placeholder={recordingDefaults[field]}
+                            onChangeText={value => { setDraft(value); setError(''); }} />
+                    )}
                 </SettingsEditSheet>
             )}
             <SettingsToast message={toast} />

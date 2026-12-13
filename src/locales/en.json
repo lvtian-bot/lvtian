@@ -774,6 +774,8 @@
   "recordings": {
     "apiKey": "Qwen API Key",
     "transcriptionModel": "Transcription model",
+    "defaultModel": "{{model}} (default)",
+    "customModel": "Custom",
     "summaryModel": "Summary model",
     "waveform": "Waveform",
     "summary": "Summary",

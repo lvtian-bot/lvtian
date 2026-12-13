@@ -769,6 +769,8 @@
   "recordings": {
     "apiKey": "千问 API Key",
     "transcriptionModel": "转写模型",
+    "defaultModel": "{{model}}（默认）",
+    "customModel": "自定义",
     "summaryModel": "总结模型",
     "waveform": "波形",
     "summary": "总结",

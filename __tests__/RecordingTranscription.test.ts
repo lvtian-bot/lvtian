@@ -140,12 +140,23 @@ it('直连千问，在原云端目录分别新建 Markdown，重开只读云端�
     const calls = transport.mock.calls;
     const request = (suffix: string) => calls.find(([url]) => String(url).endsWith(suffix))?.[1];
     expect(request('/asr/transcription')?.body).toContain(recordingDefaults.transcriptionModel);
-    expect(request('/chat/completions')?.body).toContain('qwen3.7-plus');
+    expect(request('/chat/completions')?.body).toContain('qwen3.8-flash');
     expect(request('/file')?.headers).not.toHaveProperty('Authorization');
     expect(calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(2);
     for (const [, options] of calls.filter(([, opts]) => opts?.method === 'PUT')) {
         expect(options?.headers).toMatchObject({ 'If-None-Match': '*' });
     }
+});
+
+it.each(['qwen3.7-plus', 'qwen3.8-max', 'qwen4-max', 'qwen-custom'])('已设置的 %s 仅用于总结', async model => {
+    jest.mocked(SecureStore.getItemAsync).mockImplementation(async name => {
+        if (name === 'recording.summaryModel') return model;
+        return name === 'recording.apiKey' || name === 'WEBDAV_PASSWORD' ? 'fixture' : null;
+    });
+    expect((await run('start')).phase).toBe('ready');
+    const body = (suffix: string) => transport.mock.calls.find(([url]) => String(url).endsWith(suffix))?.[1]?.body;
+    expect(body('/chat/completions')).toContain(model);
+    expect(body('/asr/transcription')).toContain(recordingDefaults.transcriptionModel);
 });
 
 it('总结失败保留原文，重试不再次转写', async () => {
@@ -182,7 +193,7 @@ it('不向非千问上传域名发送文件', async () => {
 });
 
 it('模型留空后恢复默认，密钥不写入普通配置', async () => {
-    expect(await saveRecordingField('summaryModel', '')).toBe('qwen3.7-plus');
+    expect(await saveRecordingField('summaryModel', '')).toBe('qwen3.8-flash');
     expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('recording.summaryModel');
     await saveRecordingField('apiKey', 'fixture');
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith('recording.apiKey', 'fixture');

@@ -1,9 +1,22 @@
 import * as SecureStore from 'expo-secure-store';
 
-export const recordingDefaults = {
+export const summaryModels = [
+    { id: 'qwen3.8-flash', title: 'Qwen3.8-Flash' },
+    { id: 'qwen3.7-plus', title: 'Qwen3.7-Plus' },
+    { id: 'qwen3.8-max', title: 'Qwen3.8-Max' },
+    { id: 'qwen4-max', title: 'Qwen4-Max' },
+] as const;
+
+interface RecordingSettings {
+    apiKey: string;
+    transcriptionModel: string;
+    summaryModel: string;
+}
+
+export const recordingDefaults: RecordingSettings = {
     apiKey: '',
     transcriptionModel: 'qwen-audio-3.1-asr-flash-filetrans',
-    summaryModel: 'qwen3.7-plus',
+    summaryModel: summaryModels[0].id,
 };
 export type RecordingField = keyof typeof recordingDefaults;
 
