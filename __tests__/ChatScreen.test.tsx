@@ -1434,7 +1434,10 @@ describe('ChatScreen 输入区与操作菜单', () => {
     });
 
     it('键入 / 弹出斜杠建议菜单（包含 /new 与技能列表），点击 /new 触发会话重置并展示 Toast', async () => {
-        const resetSpy = jest.spyOn(AssistantClient.getInstance(), 'resetSession').mockResolvedValue(true);
+        let finish!: () => void;
+        const resetSpy = jest.spyOn(AssistantClient.getInstance(), 'resetSession').mockImplementation(
+            () => new Promise(resolve => { finish = () => resolve('success'); }),
+        );
 
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({
@@ -1483,13 +1486,14 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
 
         expect(resetSpy).toHaveBeenCalledWith();
-        // 浮动 Toast 气泡弹出
+        expect(root.findAllByType(Text).map(node => node.props.children)).toContain(i18n.t('assistant.sessionResetting'));
+        await ReactTestRenderer.act(async () => { finish(); });
         const allTextsAfterReset = root.findAllByType(Text).map((node) => String(node.props.children));
         expect(allTextsAfterReset.some((txt) => /上下文已重置|Context has been reset/i.test(txt))).toBe(true);
     });
 
     it('直接在输入框输入 /new 并点击发送，拦截为重置会话，不作为普通文本发送', async () => {
-        const resetSpy = jest.spyOn(AssistantClient.getInstance(), 'resetSession').mockResolvedValue(true);
+        const resetSpy = jest.spyOn(AssistantClient.getInstance(), 'resetSession').mockResolvedValue('success');
         const sendSpy = jest.spyOn(AssistantClient.getInstance(), 'sendMessage');
 
         await ReactTestRenderer.act(async () => {
@@ -1682,7 +1686,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
     it.each(['/new', '/vps-ops'])('长按 %s 后松手只补全并留一个空格，不发送或重置会话', async (command) => {
         const client = AssistantClient.getInstance();
         const send = jest.spyOn(client, 'sendMessage').mockReturnValue('unexpected');
-        const reset = jest.spyOn(client, 'resetSession').mockResolvedValue(true);
+        const reset = jest.spyOn(client, 'resetSession').mockResolvedValue('success');
         jest.spyOn(client, 'fetchSkills').mockResolvedValue([]);
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ skills: [{ name: 'vps-ops', description: 'VPS 运维规程' }] });
@@ -1717,8 +1721,8 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(root.findAllByProps({ testID: 'chat-slash-menu' })).toHaveLength(0);
     });
 
-    it('/new 重置失败时提示失败 Toast，不误报成功', async () => {
-        jest.spyOn(AssistantClient.getInstance(), 'resetSession').mockResolvedValue(false);
+    it.each(['failed', 'unconfirmed'] as const)('/new 区分明确失败和结果未确认，当前结果为 %s', async (result) => {
+        jest.spyOn(AssistantClient.getInstance(), 'resetSession').mockResolvedValue(result);
 
         await ReactTestRenderer.act(async () => {
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
@@ -1740,7 +1744,8 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
 
         const allTexts = root.findAllByType(Text).map((node) => String(node.props.children));
-        expect(allTexts.some((txt) => /重置上下文失败|Failed to reset context/i.test(txt))).toBe(true);
+        expect(allTexts.includes(i18n.t('assistant.sessionResetFailed'))).toBe(result === 'failed');
+        expect(allTexts.includes(i18n.t('assistant.sessionResetUnconfirmed'))).toBe(result === 'unconfirmed');
         expect(allTexts.some((txt) => /上下文已重置|Context has been reset/i.test(txt))).toBe(false);
     });
 

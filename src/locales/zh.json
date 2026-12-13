@@ -688,6 +688,7 @@
     "commandNewDesc": "重置会话上下文",
     "sessionResetToast": "上下文已重置",
     "sessionResetting": "正在重置上下文...",
+    "sessionResetUnconfirmed": "暂未确认重置结果，请勿重复操作",
     "sessionResetFailed": "重置上下文失败，请稍后重试",
     "slashMenuCommands": "命令",
     "slashMenuSkills": "技能",
