@@ -15,6 +15,7 @@ import {
     copyKey, listCloudRecordings, localItem, localKey, matchesCopy, mergeRecordingLibrary, noteOwners, sameTarget,
     type RecordingCopy, type RecordingItem, type RecordingTarget, type RemoteRecording,
 } from './recordingLibrary';
+import { classifyRecordingFailure, RecordingDiagnostic, RecordingTransferError } from './recordingTransferDiagnostics';
 import { finishTransfer, isTransferring, reportProgress } from './recordingTransfers';
 
 interface RecordingTransfer extends RecordingCopy {
@@ -151,36 +152,74 @@ function bindRecording(remote: RemoteRecording, previous?: RecordingTransfer): R
 function assertCurrentFolder(copy: RecordingTarget) {
     const target = activeTarget();
     if (!target || !sameTarget({ ...copy, folder: copy.folder.slice(0, -8) }, target)) {
-        throw new Error('Recording folder changed');
+        throw new RecordingTransferError('target_changed');
     }
 }
 
-async function downloadSelected(item: RecordingItem, remote: RemoteRecording) {
+async function downloadSelected(item: RecordingItem, remote: RemoteRecording, diagnostic: RecordingDiagnostic) {
     const { id } = item;
     assertCurrentFolder(remote);
     const provider = await noteProvider(remote);
     const key = remote.folder + '/' + remote.name;
+    const month = remote.folder.slice(-7);
+    diagnostic.phase = 'check_remote';
     const resource = await provider.getRecordingResource(key);
-    if (!resource?.isFile || !resource.size || (remote.etag && remote.etag !== resource.etag)
-        || (remote.size && remote.size !== resource.size)) throw new Error('Remote recording changed');
+    if (!resource) throw new RecordingTransferError('remote_missing');
+    if (!resource.isFile || !resource.size || (remote.etag && remote.etag !== resource.etag)
+        || (remote.size && remote.size !== resource.size)) throw new RecordingTransferError('remote_changed');
+    diagnostic.phase = 'journal';
     const previous = await readEntry(id);
     if (previous && (previous.deletion || previous.phase !== 'uploaded' || !sameTarget(previous, remote)
-        || copyKey(id, previous) !== key || !matchesCopy(previous, resource))) throw new Error('Recording already linked');
-    if (await fsService.getRecording(id)) throw new Error('Already downloaded');
-    await fsService.importRecording(id, item.title, resource.size, async uri => {
-        await provider.downloadRecording(key, uri, resource.etag, bytes => reportProgress(id, bytes, resource.size));
+        || copyKey(id, previous) !== key || !matchesCopy(previous, resource))) throw new RecordingTransferError('binding_conflict');
+
+    // 同名时沿用列表的年月和完整文件名规则。成功后由列表刷新绑定实际本地 ID 和文稿。
+    const findLocal = async () => {
+        const local = await fsService.findRecordingForDownload(id, item.title, month);
+        assertCurrentFolder(remote);
+        if (local && !sameLocalPath(remote, local)) throw new RecordingTransferError('local_changed');
+        if (local && !new File(local.uri).size) throw new RecordingTransferError('local_unreadable');
+        return local;
+    };
+    diagnostic.phase = 'check_local';
+    if (await findLocal()) return;
+    const verifyRemote = async () => {
+        diagnostic.phase = 'verify_remote';
         const latest = await provider.getRecordingResource(key);
-        if (!latest?.isFile || latest.size !== resource.size || latest.etag !== resource.etag) {
-            throw new Error('Recording changed during download');
+        if (!latest) throw new RecordingTransferError('remote_missing');
+        if (!latest.isFile || latest.size !== resource.size || latest.etag !== resource.etag) {
+            throw new RecordingTransferError('remote_changed');
         }
         assertCurrentFolder(remote);
-        // Save the binding before publishing the local file. A failed import remains cloud-only.
-        await withJournal(async () => {
-            const current = await readEntry(id);
-            if (current?.deletion || (!previous && current)) throw new Error('Recording is busy');
-            await writeEntry(id, bindRecording({ ...remote, size: resource.size, etag: resource.etag }, current));
-        });
-    }, remote.folder.slice(-7));
+    };
+    let binding: RecordingTransfer | undefined;
+    try {
+        await fsService.importRecording(id, item.title, resource.size, async uri => {
+            diagnostic.phase = 'transfer';
+            await provider.downloadRecording(key, uri, resource.etag, bytes => reportProgress(id, bytes, resource.size));
+            await verifyRemote();
+            diagnostic.phase = 'journal';
+            await withJournal(async () => {
+                const current = await readEntry(id);
+                if (current?.deletion || (!previous && current)) throw new RecordingTransferError('busy');
+                binding = bindRecording({ ...remote, size: resource.size, etag: resource.etag }, current);
+                await writeEntry(id, binding);
+            });
+            diagnostic.phase = 'save_local';
+        }, month);
+    } catch (error) {
+        if (classifyRecordingFailure(error).reason !== 'local_name_taken') throw error;
+        diagnostic.phase = 'recheck_local';
+        const local = await findLocal();
+        if (!local) throw error;
+        // 保留已有登记。并发出现的本地文件有自己的 ID，不能留下本次下载预写的多余关联。
+        if (local.id !== id && !previous && binding) {
+            diagnostic.phase = 'journal';
+            await withJournal(async () => {
+                if (JSON.stringify(await readEntry(id)) === JSON.stringify(binding)) await AsyncStorage.removeItem(journalKey(id));
+            });
+        }
+        await verifyRemote();
+    }
 }
 
 async function putAudio(provider: WebDavProvider, key: string, file: File, id: string, size: number) {
@@ -197,25 +236,30 @@ async function putAudio(provider: WebDavProvider, key: string, file: File, id: s
 
 // A manual upload is one explicit attempt. Never turn a list refresh or a failed
 // manual request into a new background PUT.
-async function uploadSelected(recording: LocalRecording, target: RecordingTarget) {
+async function uploadSelected(recording: LocalRecording, target: RecordingTarget, diagnostic: RecordingDiagnostic) {
     const { id } = recording;
-    if (!sameTarget(target, activeTarget())) throw new Error('Recording folder changed');
+    if (!sameTarget(target, activeTarget())) throw new RecordingTransferError('target_changed');
     const provider = await noteProvider(target);
+    diagnostic.phase = 'journal';
     const previous = await withJournal(() => readEntry(id));
-    if (previous?.deletion) throw new Error('Recording is being deleted');
+    if (previous?.deletion) throw new RecordingTransferError('busy');
     if (previous) assertCurrentFolder(previous);
+    diagnostic.phase = 'check_local';
     const local = await fsService.getRecording(id);
-    if (!local || localKey(local, target) !== localKey(recording, target)) throw new Error('Recording changed');
+    if (!local || localKey(local, target) !== localKey(recording, target)) throw new RecordingTransferError('local_changed');
     const folder = `${target.folder}/${recordingMonth(local.startedAt)}`;
     const name = local.title + '.m4a';
-    if (previous?.phase === 'sending' && copyKey(id, previous) !== localKey(local, target)) throw new Error('Upload pending');
+    if (previous?.phase === 'sending' && copyKey(id, previous) !== localKey(local, target)) throw new RecordingTransferError('busy');
+    diagnostic.phase = 'create_folder';
     await provider.createRecordingFolder(folder);
+    diagnostic.phase = 'check_local';
     const file = new File(local.uri);
     const size = file.size;
-    if (!size) throw new Error('Empty recording');
+    if (!size) throw new RecordingTransferError('local_empty');
+    diagnostic.phase = 'check_remote';
     const existing = await provider.getRecordingResource(folder + '/' + name);
     if (existing) {
-        if (!existing.isFile) throw new Error('Name in use');
+        if (!existing.isFile) throw new RecordingTransferError('remote_name_taken');
         if (previous?.phase === 'sending' && matchesCopy(previous, existing)) {
             await withJournal(() => writeEntry(id, { ...previous, etag: existing.etag, phase: 'uploaded' }));
         }
@@ -223,10 +267,11 @@ async function uploadSelected(recording: LocalRecording, target: RecordingTarget
     }
     // Persist the exact path before PUT. The sending
     // phase only probes this path on reconnect and never schedules another PUT.
+    diagnostic.phase = 'journal';
     const sending = await withJournal(async () => {
         const current = await readEntry(id);
         if (!sameTarget(target, activeTarget()) || current?.deletion || current?.phase !== previous?.phase) {
-            throw new Error('Recording changed');
+            throw new RecordingTransferError('local_changed');
         }
         const notes = current && sameLocalPath(current, local) ? current.notes : undefined;
         const entry: RecordingTransfer = { ...target, folder, name, size, notes, phase: 'sending' };
@@ -235,6 +280,7 @@ async function uploadSelected(recording: LocalRecording, target: RecordingTarget
     });
     let result: Awaited<ReturnType<typeof putAudio>>;
     try {
+        diagnostic.phase = 'transfer';
         result = await putAudio(provider, folder + '/' + name, file, id, size);
     } catch (error) {
         // A lost response may still mean success. Keep the journal for a later
@@ -248,8 +294,9 @@ async function uploadSelected(recording: LocalRecording, target: RecordingTarget
             // A rejected conditional create must not grant ownership of the competing file.
             await withJournal(() => previous ? writeEntry(id, previous) : AsyncStorage.removeItem(journalKey(id)));
         }
-        throw new Error('Recording upload failed');
+        throw new RecordingTransferError('http_error', result.status);
     }
+    diagnostic.phase = 'journal';
     await withJournal(() => writeEntry(id, { ...sending, etag: result.etag, phase: 'uploaded' }));
 }
 
@@ -258,14 +305,16 @@ const reconciling = new Set<string>();
 
 export async function transferRecording(item: RecordingItem) {
     if (isTransferring(item.id) || reconciling.has(item.id) || !recordingId.test(item.id)) return;
+    const diagnostic = new RecordingDiagnostic(item.download ? 'recording_download' : 'recording_upload');
     manualTransfers.add(item.id);
     reportProgress(item.id, 0, 0);
     try {
-        if (item.download) await downloadSelected(item, item.download);
-        else if (item.local && item.upload) await uploadSelected(item.local, item.upload);
+        if (item.download) await downloadSelected(item, item.download, diagnostic);
+        else if (item.local && item.upload) await uploadSelected(item.local, item.upload, diagnostic);
         else throw new Error('No recording transfer requested');
         finishTransfer(item.id, true);
-    } catch {
+    } catch (error) {
+        diagnostic.fail(error);
         finishTransfer(item.id, false);
     } finally {
         manualTransfers.delete(item.id);
@@ -306,10 +355,15 @@ export function queueRecordingUpload(recording: LocalRecording): Promise<void> {
             const folder = `${target.folder}/${recordingMonth(recording.startedAt)}`;
             await writeEntry(recording.id, { ...target, folder, phase: 'queued' });
         }
-    }).then(wake);
+    }).then(wake).catch((error: unknown) => {
+        const diagnostic = new RecordingDiagnostic('recording_auto_upload');
+        diagnostic.phase = 'journal';
+        diagnostic.fail(error);
+        throw error;
+    });
 }
 
-function sameLocalPath(entry: RecordingTransfer, recording: LocalRecording) {
+function sameLocalPath(entry: Pick<RecordingCopy, 'folder' | 'name'>, recording: LocalRecording) {
     return entry.folder.endsWith('/' + recordingMonth(recording.startedAt)) && entry.name === recording.title + '.m4a';
 }
 
@@ -355,7 +409,14 @@ function retryRejectedUpload(id: string): Promise<boolean> {
     });
 }
 
-async function processTransfer(id: string): Promise<boolean> {
+async function processTransfer(id: string, diagnostic?: RecordingDiagnostic): Promise<boolean> {
+    const mark = (phase: RecordingDiagnostic['phase']) => {
+        if (diagnostic) diagnostic.phase = phase;
+    };
+    const failed = (reason: RecordingTransferError['reason'], status?: number) => {
+        diagnostic?.fail(new RecordingTransferError(reason, status));
+    };
+    mark('journal');
     const entry = await withJournal(async () => {
         const current = await readEntry(id);
         if (current?.deletion !== 'local') return current;
@@ -367,23 +428,32 @@ async function processTransfer(id: string): Promise<boolean> {
     });
     if (!entry || (entry.phase === 'uploaded' && !entry.deletion) || !canUseCredentials(entry)
         || (entry.phase === 'queued' && !canStartUpload(entry))) return false;
+    mark('prepare');
     const connection = await readWebDavConnection();
     if (!connection || connection.username !== entry.username || webDavOrigin(connection.server) !== webDavOrigin(entry.server)
-        || !canUseCredentials(entry)) return false;
+        || !canUseCredentials(entry)) {
+        failed('credentials_unavailable');
+        return false;
+    }
     const provider = new WebDavProvider({ server: entry.server, username: entry.username, password: connection.password });
     let key = copyKey(id, entry);
 
     if (entry.phase === 'queued') {
+        mark('check_local');
         if (!(await fsService.getRecording(id))) {
+            failed('local_missing');
             await withJournal(() => AsyncStorage.removeItem(journalKey(id)));
             return false;
         }
         if (!canStartUpload(entry)) return false;
+        mark('create_folder');
         await provider.createRecordingFolder(entry.folder);
         let source: { file: File; size: number } | 'renamed' | undefined;
         for (let attempt = 0; attempt < 5; attempt++) {
+            mark('check_local');
             const initial = await fsService.getRecording(id);
             if (!initial) {
+                failed('local_missing');
                 await withJournal(() => AsyncStorage.removeItem(journalKey(id)));
                 return false;
             }
@@ -391,6 +461,7 @@ async function processTransfer(id: string): Promise<boolean> {
             const fileName = `${initial.title}.m4a`;
             key = `${entry.folder}/${fileName}`;
             // Pre-existing files and directories at the chosen path never become part of this transfer.
+            mark('check_remote');
             if (await provider.getRecordingResource(key)) {
                 const collision = await withJournal(async () => {
                     const current = await fsService.getRecording(id);
@@ -402,44 +473,64 @@ async function processTransfer(id: string): Promise<boolean> {
                     source = 'renamed';
                     continue;
                 }
+                failed('remote_name_taken');
                 return false;
             }
+            mark('check_local');
             source = await withJournal(async () => {
                 if (!canStartUpload(entry) || !(await readEntry(id))) return;
                 // Cloud preparation may take time. Resolve the URI again after any local rename.
                 const recording = await fsService.getRecording(id);
                 if (!recording) {
+                    failed('local_missing');
                     await AsyncStorage.removeItem(journalKey(id));
                     return;
                 }
                 const file = new File(recording.uri);
                 const size = file.size;
-                if (!size) return;
+                if (!size) {
+                    failed('local_empty');
+                    return;
+                }
                 // Renamed while the cloud folder was being checked. Check again under the new name.
                 if (`${recording.title}.m4a` !== fileName) return 'renamed' as const;
+                mark('journal');
                 await writeEntry(id, { ...entry, size, name: fileName, phase: 'sending' });
                 return { file, size };
             });
             if (source !== 'renamed') break;
         }
-        if (source === 'renamed') return true;
+        if (source === 'renamed') {
+            failed('local_changed');
+            return true;
+        }
         if (!source) return false;
         const { file, size } = source;
-        if (!file.size) return retryRejectedUpload(id);
+        mark('check_local');
+        if (!file.size) {
+            failed('local_empty');
+            return retryRejectedUpload(id);
+        }
+        mark('transfer');
 
         let result: Awaited<ReturnType<typeof putAudio>>;
         try {
             result = await putAudio(provider, key, file, id, size);
         } catch (error) {
-            if (error instanceof Error && /\bFile does not exist\b/.test(error.message)) return retryRejectedUpload(id);
+            if (error instanceof Error && /\bFile does not exist\b/.test(error.message)) {
+                failed('local_missing');
+                return retryRejectedUpload(id);
+            }
             throw error;
         }
         const { status, uploaded, etag } = result;
+        if (!uploaded) failed('http_error', status);
         if ([401, 403, 404, 409, 423, 429].includes(status)) return retryRejectedUpload(id);
         if (!uploaded) {
             // A transport retry after a lost response can produce 412 after the first PUT committed.
             return true;
         }
+        mark('journal');
         return withJournal(async () => {
             const current = (await readEntry(id))!;
             await writeEntry(id, { ...current, etag, phase: 'uploaded' });
@@ -448,10 +539,15 @@ async function processTransfer(id: string): Promise<boolean> {
     }
 
     // Resolve an ambiguous PUT by inspecting only its known resource. Never send a second PUT after an unclear outcome.
+    mark('confirm_upload');
     const remote = await provider.getRecordingResource(key);
-    if (!remote && entry.phase === 'sending') return true;
-    if (remote?.isFile && (!remote.etag || (entry.phase === 'uploaded' && !entry.etag))) return true;
+    if ((!remote && entry.phase === 'sending')
+        || (remote?.isFile && (!remote.etag || (entry.phase === 'uploaded' && !entry.etag)))) {
+        failed('upload_unconfirmed');
+        return true;
+    }
     const sameVersion = remote?.isFile && (entry.etag ? entry.etag === remote.etag : entry.size === remote.size);
+    if (!sameVersion) failed('remote_changed');
     if (entry.deletion && entry.notes && (!remote || sameVersion)) await removeNotes(provider, entry);
     if (sameVersion && remote.etag) {
         if (entry.deletion) {
@@ -477,18 +573,21 @@ async function processJournal() {
         if (!recordingId.test(id)) continue;
         if (isTransferring(id)) continue;
         let uploading = false;
+        let diagnostic: RecordingDiagnostic | undefined;
         try {
             const entry = await readEntry(id);
             if (!entry || (entry.phase === 'uploaded' && !entry.deletion) || isTransferring(id)) continue;
             uploading = !entry.deletion && entry.phase === 'queued' && canStartUpload(entry);
             reconciling.add(id);
             if (uploading) reportProgress(id, 0, 0);
-            const retry = await processTransfer(id);
+            if (!entry.deletion) diagnostic = new RecordingDiagnostic('recording_auto_upload');
+            const retry = await processTransfer(id, diagnostic);
             pending = retry || pending;
             if (uploading || (!retry && !entry.deletion)) {
                 finishTransfer(id, (await readEntry(id))?.phase === 'uploaded');
             }
-        } catch {
+        } catch (error) {
+            diagnostic?.fail(error);
             if (uploading) finishTransfer(id, false);
             // Keep the write-ahead record intact after a transport or storage failure.
             pending = true;
@@ -686,7 +785,7 @@ export async function saveRecordingTask(id: string, task?: string) {
 async function noteProvider(entry: RecordingTarget) {
     const connection = await readWebDavConnection();
     if (!connection || connection.username !== entry.username || webDavOrigin(connection.server) !== webDavOrigin(entry.server)
-        || !canUseCredentials(entry)) throw new Error('WebDAV connection changed');
+        || !canUseCredentials(entry)) throw new RecordingTransferError('credentials_unavailable');
     return new WebDavProvider({ server: entry.server, username: entry.username, password: connection.password });
 }
 

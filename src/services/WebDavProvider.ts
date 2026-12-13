@@ -374,7 +374,7 @@ export class WebDavProvider implements ICloudProvider {
             status = await mkcol(key);
         }
         if (status !== 405 && (status < 200 || status >= 300)) {
-            throw new Error(`WebDAV MKCOL failed (${status})`);
+            throw Object.assign(new Error(`WebDAV MKCOL failed (${status})`), { status });
         }
     }
 
@@ -468,7 +468,7 @@ export class WebDavProvider implements ICloudProvider {
     private async readResource(key: string, allowRelativeHref = false): Promise<{ size: number; etag?: string; isFile: boolean } | null> {
         return this.requestWithoutRedirect('PROPFIND', key, { Depth: '0' }, async response => {
             if (response.status === 404) return null;
-            if (response.status !== 207) throw new Error(`WebDAV PROPFIND failed (${response.status})`);
+            if (response.status !== 207) throw Object.assign(new Error(`WebDAV PROPFIND failed (${response.status})`), { status: response.status });
             const xml = await response.text();
             const expected = hrefPath(this.getUrl(key));
             const resource = xml.split(/<(?:[\w.-]+:)?response\b[^>]*>/i).slice(1).find(block => {

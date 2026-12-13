@@ -1,3 +1,4 @@
+import type { RecordingFailure, RecordingPhase } from './recordingTransferDiagnostics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Updates from 'expo-updates';
 import { classifyNetworkError } from '../utils/networkErrorCategory';
@@ -106,6 +107,9 @@ export type OperationReasons = {
         | 'http_error'
         | 'download_timeout'
         | 'download_failed';
+    recording_upload: RecordingFailure;
+    recording_auto_upload: RecordingFailure;
+    recording_download: RecordingFailure;
     download: 'backup_restore_failed';
     automatic_task: HttpReadResult;
     moments: HttpReadResult;
@@ -114,6 +118,7 @@ export type OperationReasons = {
 };
 
 export type OperationDiagnosticDetails = {
+    phase?: RecordingPhase;
     httpStatus?: number;
     elapsedMs?: number;
     count?: number;
@@ -234,7 +239,7 @@ function saveOperation<K extends keyof OperationReasons>(
 
     const key = http?.request ?? operation;
     const signature = JSON.stringify([
-        normalizedHttpStatus, http?.phase, http?.networkAtStart, http?.networkAtEnd, http?.errorCategory, http?.retried,
+        normalizedHttpStatus, http?.phase ?? details.phase, http?.networkAtStart, http?.networkAtEnd, http?.errorCategory, http?.retried,
     ]);
     const previous = lastReport.get(key);
     const age = previous ? timestamp - previous.timestamp : Infinity;
@@ -259,6 +264,7 @@ function saveOperation<K extends keyof OperationReasons>(
         httpStatus: normalizedHttpStatus,
         elapsedMs: typeof elapsedMs === 'number' && Number.isFinite(elapsedMs) ? elapsedMs : undefined,
         count: typeof count === 'number' && Number.isInteger(count) ? count : undefined,
+        phase: details.phase,
         ...http,
     });
 

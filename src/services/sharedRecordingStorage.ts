@@ -2,6 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, Paths } from 'expo-file-system';
 import CryptoJS from 'crypto-js';
 import { recordingDate, recordingMonth, recordingTimestamp } from '../utils/recordingTime';
+import { RecordingTransferError } from './recordingTransferDiagnostics';
 import type { LocalRecording } from './FileSystemService';
 
 const indexKey = '@lvtian/recordings';
@@ -114,9 +115,10 @@ async function checkedRename(uri: string, title: string) {
 
 // MediaStore can issue a new URI after a manual move. Look up only exact names
 // from the recording index or the cloud listing, never arbitrary storage paths.
-async function findMoved(index: RecordingIndex, paths: Iterable<string>, signal?: AbortSignal) {
+async function findMoved(index: RecordingIndex, paths: Iterable<string>, signal?: AbortSignal, forDownload = false) {
     const found: LocalRecording[] = [];
-    const registered = new Set(Object.values(index.recordings));
+    let changed = false;
+    const registered = new Map(Object.entries(index.recordings).map(([id, uri]) => [uri, id]));
     for (const path of paths) {
         if (signal?.aborted) break;
         const match = /^(\d{4}\/(?:0[1-9]|1[0-2]))\/([^/\\]+)\.m4a$/.exec(path);
@@ -126,17 +128,33 @@ async function findMoved(index: RecordingIndex, paths: Iterable<string>, signal?
         if (index.pending && stagedName(index.pending) === fileName) continue;
         const media = await mediaStore().queryMediaStore({
             fileName, relativePath: album + '/' + month, mediaType: audio,
-        }).catch(() => undefined);
-        if (!media || media.size <= 0 || media.name !== fileName || registered.has(media.uri)
+        }).catch((error: unknown) => {
+            // 列表允许跳过单个不可查的文件。下载必须分清查询失败和确实不存在。
+            if (forDownload) throw error;
+            return undefined;
+        });
+        if (!media || media.name !== fileName || (!forDownload && registered.has(media.uri))
             || media.uri === index.pending?.uri || media.relativePath?.replace(/\/$/, '') !== 'Music/' + album + '/' + month) continue;
+        if (media.size <= 0) {
+            if (forDownload) throw new RecordingTransferError('local_empty');
+            continue;
+        }
+        if (forDownload && !new File(media.uri).size) throw new RecordingTransferError('local_unreadable');
+        const existing = registered.get(media.uri);
+        if (existing) {
+            const recording = await readRecording(existing, media.uri);
+            if (recording && recording.title === title && recordingMonth(recording.startedAt) === month) found.push(recording);
+            continue;
+        }
         const startedAt = recordingDate(title, month, NaN);
         const id = String(startedAt).padStart(13, '0') + '-' + CryptoJS.SHA256(media.uri).toString().slice(0, 16);
         if (!idPattern.test(id)) continue;
         index.recordings[id] = media.uri;
-        registered.add(media.uri);
+        changed = true;
+        registered.set(media.uri, id);
         found.push({ id, startedAt, title, uri: media.uri });
     }
-    if (found.length) await writeIndex(index);
+    if (changed) await writeIndex(index);
     return found;
 }
 
@@ -202,13 +220,16 @@ export const sharedRecordingStorage = {
         const parent = album + '/' + month;
         const name = title + extension;
         if (await mediaStore().queryMediaStore({ fileName: name, relativePath: parent, mediaType: audio })) {
-            throw new Error('Recording already exists');
+            throw new RecordingTransferError('local_name_taken');
         }
         const uri = await mediaStore().copyToMediaStore(descriptor(name, parent), audio, source.uri);
         try {
             const saved = await readRecording(id, uri);
-            if (!saved || saved.title !== title || recordingMonth(saved.startedAt) !== month
-                || new File(uri).size !== source.size) throw new Error('Download verification failed');
+            // 查重与写入之间出现同名文件时，系统可能自动为新副本加序号。
+            if (!saved) throw new RecordingTransferError('local_unreadable');
+            if (saved.title !== title) throw new RecordingTransferError('local_name_taken');
+            if (recordingMonth(saved.startedAt) !== month) throw new RecordingTransferError('saved_path_mismatch');
+            if (new File(uri).size !== source.size) throw new RecordingTransferError('saved_size_mismatch');
             index.recordings[id] = uri;
             await writeIndex(index);
         } catch (error) {
@@ -231,6 +252,9 @@ export const sharedRecordingStorage = {
         const moved = await findMoved(index, missing);
         return [...result.filter(recording => recording !== null), ...moved];
     }),
+
+    findForDownload: (path: string) => serialized(async () =>
+        (await findMoved(await readIndex(), [path], undefined, true))[0]),
 
     findByPaths: (paths: string[], signal?: AbortSignal) => serialized(async () =>
         findMoved(await readIndex(), paths, signal)),

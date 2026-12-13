@@ -135,7 +135,8 @@ it('下载到同一个年月目录，保留原文件名且不占用新录音保�
     }), 'Audio', sourceUri);
     expect(await storage.pendingRecording()).toBeNull();
     expect(await storage.get(id)).toMatchObject({ title, uri: firstUri });
-    await expect(storage.importFile(id, title, source, '2024/12')).rejects.toThrow('already exists');
+    expect(await storage.findForDownload('2024/12/' + title + '.m4a')).toMatchObject({ id, title, uri: firstUri });
+    await expect(storage.importFile(id, title, source, '2024/12')).rejects.toMatchObject({ reason: 'local_name_taken' });
     expect(MediaStore.copyToMediaStore).toHaveBeenCalledTimes(1);
 });
 
@@ -149,4 +150,36 @@ it('已登记地址失效时，即使离线也能按默认时间名找回移动�
     const recordings = await storage.list();
     expect(recordings).toEqual([expect.objectContaining({ uri: firstUri, startedAt: stamp })]);
     expect(await storage.list()).toEqual(recordings);
+});
+
+it('下载前可按年月和文件名登记已有录音，不把空文件当成可用副本', async () => {
+    const name = title + '.m4a';
+    mockRows.set(firstUri, { name, size: 0 });
+    await expect(storage.findForDownload('2024/12/' + name)).rejects.toMatchObject({ reason: 'local_empty' });
+    mockRows.set(firstUri, { name, size });
+    const found = await storage.findForDownload('2024/12/' + name);
+    expect(found).toMatchObject({ title, uri: firstUri });
+    expect(await storage.list()).toEqual([found]);
+    expect(MediaStore.copyToMediaStore).not.toHaveBeenCalled();
+});
+
+it('系统为下载副本加序号时只清除本次副本，再核对原件', async () => {
+    const other = firstUri + '2';
+    jest.mocked(MediaStore.copyToMediaStore).mockImplementationOnce(async () => {
+        mockRows.set(firstUri, { name: title + '.m4a', size });
+        mockRows.set(other, { name: title + ' (1).m4a', size });
+        return other;
+    });
+    await expect(storage.importFile(id, title, new File(sourceUri), '2024/12')).rejects.toMatchObject({ reason: 'local_name_taken' });
+    expect(await storage.findForDownload('2024/12/' + title + '.m4a')).toMatchObject({ uri: firstUri });
+    expect([...mockRows.keys()]).toEqual([firstUri]);
+});
+
+it('媒体库查询拒绝访问时下载保留具体原因，普通列表仍能跳过该文件', async () => {
+    const path = '2024/12/' + title + '.m4a';
+    const denied = Object.assign(new Error('access denied'), { code: 'EACCES' });
+    jest.mocked(MediaStore.queryMediaStore).mockRejectedValueOnce(denied).mockRejectedValueOnce(denied);
+    await expect(storage.findForDownload(path)).rejects.toBe(denied);
+    await expect(storage.findByPaths([path])).resolves.toEqual([]);
+    expect(MediaStore.copyToMediaStore).not.toHaveBeenCalled();
 });

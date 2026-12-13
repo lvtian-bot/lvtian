@@ -3,6 +3,7 @@ import CryptoJS from 'crypto-js';
 import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
 import { Platform } from 'react-native';
 import { Paths, File, Directory, FileMode } from 'expo-file-system';
+import { RecordingTransferError } from './recordingTransferDiagnostics';
 import { sharedRecordingStorage, type PendingRecording } from './sharedRecordingStorage';
 
 export type UserStorageErrorCode = 'DOWNLOADS_FOLDER_RESTRICTED' | 'WRITE_FAILED';
@@ -88,7 +89,7 @@ async function savePrivate(id: string, title: string, source: File, month?: stri
         title += ' (' + id.slice(-8) + ')';
         destination = new File(directory, title + recordingExtension);
     }
-    if (destination.exists) throw new Error('Recording already exists');
+    if (destination.exists) throw new RecordingTransferError('local_name_taken');
     if (!source.exists || !source.size) throw new Error('Recording file is empty or missing');
     const startedAt = Number(id.slice(0, 13));
     await AsyncStorage.setItem(privateIndex + id, (month ?? recordingMonth(startedAt)) + '/' + title);
@@ -563,14 +564,26 @@ class FileSystemService {
         return savePrivate(id, title, new File(sourceUri));
     }
 
+    async findRecordingForDownload(id: string, title: string, month: string): Promise<LocalRecording | undefined> {
+        if (!recordingIdPattern.test(id) || !isValidRecordingTitle(title) || !/^\d{4}\/(0[1-9]|1[0-2])$/.test(month)) {
+            throw new RecordingTransferError('invalid_recording');
+        }
+        const current = await this.getRecording(id);
+        if (current) return current;
+        const storage = androidRecordingStorage();
+        if (storage) return storage.findForDownload(month + '/' + title + recordingExtension);
+        if (!new File(recordingDirectory(id, month), title + recordingExtension).exists) return;
+        return (await this.listRecordings()).find(row => row.title === title && recordingMonth(row.startedAt) === month);
+    }
+
     async importRecording(id: string, title: string, size: number, download: (uri: string) => Promise<void>,
         month = recordingMonth(Number(id.slice(0, 13)))) {
         if (!recordingIdPattern.test(id) || !isValidRecordingTitle(title)) throw new Error('Invalid recording');
         const temporary = new File(Paths.cache, `recording-${id}.tmp`);
         try {
             await download(temporary.uri);
-            if (!temporary.exists || !temporary.size || temporary.size !== size) throw new Error('Incomplete recording');
-            if (await this.getRecording(id)) throw new Error('Recording already exists');
+            if (!temporary.exists || !temporary.size || temporary.size !== size) throw new RecordingTransferError('incomplete_download');
+            if (await this.getRecording(id)) throw new RecordingTransferError('local_name_taken');
             const storage = androidRecordingStorage();
             if (storage) await storage.importFile(id, title, temporary, month);
             else await savePrivate(id, title, temporary, month);
