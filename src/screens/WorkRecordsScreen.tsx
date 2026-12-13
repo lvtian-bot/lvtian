@@ -15,7 +15,7 @@ import type { TFunction } from 'i18next';
 import { useTranslation } from 'react-i18next';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
-import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
+import { ChatMarkdownBubble, ChatTableViewport } from '../components/ChatMarkdownBubble';
 import { GroupedToolCallsCard, ToolCallsCard } from '../components/ToolCallsCard';
 import { AssistantClient } from '../services/AssistantClient';
 import { useAssistantStore } from '../store/useAssistantStore';
@@ -66,50 +66,52 @@ export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }>
                     {day} {time}{status ? ` · ${status}` : ''}
                 </Text>
             </View>
-            <ScrollView
-                contentContainerStyle={[
-                    styles.detailScroll,
-                    { paddingBottom: insets.bottom + spacing.xxl },
-                ]}
-            >
-                <Text style={[styles.detailTitle, { fontSize: metrics.chatHeading1, lineHeight: metrics.chatLineHeight + 6 }]} selectable>
-                    {turn.title || t('workRecords.untitled', '未命名任务')}
-                </Text>
-                {turn.question && turn.question !== turn.title ? (
-                    <Text style={[styles.detailRequest, body]} selectable>{turn.question}</Text>
-                ) : null}
-
-                <Text style={[styles.detailSection, section]}>
-                    {t('workRecords.steps', '工作过程')}
-                </Text>
-                {turn.tools.length === 0 ? (
-                    <Text style={[styles.detailEmpty, body]}>
-                        {t('workRecords.noTools', '这一轮没有工具调用')}
+            <ChatTableViewport style={styles.markdownViewport}>
+                <ScrollView
+                    contentContainerStyle={[
+                        styles.detailScroll,
+                        { paddingBottom: insets.bottom + spacing.xxl },
+                    ]}
+                >
+                    <Text style={[styles.detailTitle, { fontSize: metrics.chatHeading1, lineHeight: metrics.chatLineHeight + 6 }]} selectable>
+                        {turn.title || t('workRecords.untitled', '未命名任务')}
                     </Text>
-                ) : turn.toolGroups && turn.toolGroups.length > 0 ? (
-                    <GroupedToolCallsCard groups={turn.toolGroups} />
-                ) : (
-                    <ToolCallsCard toolCalls={turn.tools} />
-                )}
+                    {turn.question && turn.question !== turn.title ? (
+                        <Text style={[styles.detailRequest, body]} selectable>{turn.question}</Text>
+                    ) : null}
 
-                <Text style={[styles.detailSection, section]}>
-                    {t('workRecords.conclusion', '结论')}
-                </Text>
-                {turn.answer ? (
-                    <ChatMarkdownBubble
-                        text={turn.answer}
-                        metrics={metrics}
-                        plain
-                        testID="work-record-conclusion"
-                    />
-                ) : (
-                    <Text style={[styles.detailEmpty, body]}>
-                        {turn.status === 'running'
-                            ? t('workRecords.inProgressHint', '正在进行，完成后显示结论')
-                            : t('workRecords.noAnswer', '这一轮没有文字结论')}
+                    <Text style={[styles.detailSection, section]}>
+                        {t('workRecords.steps', '工作过程')}
                     </Text>
-                )}
-            </ScrollView>
+                    {turn.tools.length === 0 ? (
+                        <Text style={[styles.detailEmpty, body]}>
+                            {t('workRecords.noTools', '这一轮没有工具调用')}
+                        </Text>
+                    ) : turn.toolGroups && turn.toolGroups.length > 0 ? (
+                        <GroupedToolCallsCard groups={turn.toolGroups} />
+                    ) : (
+                        <ToolCallsCard toolCalls={turn.tools} />
+                    )}
+
+                    <Text style={[styles.detailSection, section]}>
+                        {t('workRecords.conclusion', '结论')}
+                    </Text>
+                    {turn.answer ? (
+                        <ChatMarkdownBubble
+                            text={turn.answer}
+                            metrics={metrics}
+                            plain
+                            testID="work-record-conclusion"
+                        />
+                    ) : (
+                        <Text style={[styles.detailEmpty, body]}>
+                            {turn.status === 'running'
+                                ? t('workRecords.inProgressHint', '正在进行，完成后显示结论')
+                                : t('workRecords.noAnswer', '这一轮没有文字结论')}
+                        </Text>
+                    )}
+                </ScrollView>
+            </ChatTableViewport>
         </View>
     );
 };
@@ -212,6 +214,7 @@ export const WorkRecordsScreen: React.FC = () => {
 };
 
 const getStyles = themedStyles(colors => StyleSheet.create({
+    markdownViewport: { flex: 1 },
     container: { flex: 1, backgroundColor: colors.background },
     listContent: pageCardStyles(colors).pageInset,
     sectionTitle: {

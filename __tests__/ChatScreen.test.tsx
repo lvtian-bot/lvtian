@@ -92,8 +92,8 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
-    it('按码点或高度折叠历史正文，流式回复结束后才折叠，展开、收起和预览保留完整 Markdown', async () => {
-        const outgoing = { id: 'outgoing', role: 'user', status: 'done', content: '🌿'.repeat(500), seq: 1, timestamp: 1 } as const;
+    it('仅在正文超过一屏时折叠，流式回复结束后才折叠，展开、收起和预览保留完整 Markdown', async () => {
+        const outgoing = { id: 'outgoing', role: 'user', status: 'done', content: '短行\n'.repeat(60), seq: 1, timestamp: 1 } as const;
         const content = '**' + '长'.repeat(520) + '** [文档](</folder/a.md>)';
         const reply = { id: 'reply', role: 'assistant', status: 'processing', content, seq: 2, timestamp: 2 } as const;
         await ReactTestRenderer.act(async () => {
@@ -104,14 +104,14 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const user = () => root.findByProps({ testID: 'user-bubble-outgoing' });
         const assistant = () => root.findByProps({ testID: 'assistant-prose-reply-text-0' });
         const screen = Dimensions.get('window').height;
-        const measure = async (bubble: ReactTestRenderer.ReactTestInstance, height: number, testID = 'chat-text-measure') =>
-            ReactTestRenderer.act(async () => bubble.findByProps({ testID }).props.onLayout({ nativeEvent: { layout: { height } } }));
+        const measure = async (bubble: ReactTestRenderer.ReactTestInstance, height: number) =>
+            ReactTestRenderer.act(async () => bubble.findByProps({ testID: 'chat-text-measure' }).props.onLayout({ nativeEvent: { layout: { height } } }));
         const cap = (bubble: ReactTestRenderer.ReactTestInstance) =>
             StyleSheet.flatten(bubble.findByProps({ testID: 'chat-text-measure' }).parent?.props.style)?.maxHeight;
         await measure(user(), screen);
         await measure(assistant(), screen * 2);
         expect(root.findAllByProps({ testID: 'chat-toggle-text' })).toHaveLength(0);
-        expect(root.findAllByProps({ testID: 'chat-prefix-measure' })).toHaveLength(0);
+        expect(cap(assistant())).toBeUndefined();
         await measure(user(), screen + 1);
         expect(cap(user())).toBe(screen);
         expect(user().findByProps({ testID: 'chat-toggle-text' }).props.accessibilityState.expanded).toBe(false);
@@ -121,12 +121,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const toggle = () => assistant().findByProps({ testID: 'chat-toggle-text' });
         expect(toggle().props.accessibilityState.expanded).toBe(false);
         expect(assistant().props.actions.body.text).toBe(content);
-        const prefix = assistant().findByProps({ testID: 'chat-prefix-measure' }).findByType(EnrichedMarkdownText);
-        expect(prefix.props.markdown).toBe(content.slice(0, 500));
-        await measure(assistant(), screen + 30, 'chat-prefix-measure');
         expect(cap(assistant())).toBe(screen);
-        await measure(assistant(), screen - 40, 'chat-prefix-measure');
-        expect(cap(assistant())).toBe(screen - 40);
         await ReactTestRenderer.act(async () => toggle().props.onPress());
         expect(toggle().props.accessibilityState.expanded).toBe(true);
         expect(cap(assistant())).toBeUndefined();
@@ -134,31 +129,28 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(mockNavigate).toHaveBeenCalledWith('Preview', { source: 'message', text: content });
         await ReactTestRenderer.act(async () => toggle().props.onPress());
         expect(toggle().props.accessibilityState.expanded).toBe(false);
-        expect(cap(assistant())).toBe(screen - 40);
+        expect(cap(assistant())).toBe(screen);
     });
 
-    it('超过 500 字但不足一屏时，保留前 500 个码点的实际高度', async () => {
-        const prefix = '绿'.repeat(499) + '🌿';
-        const message = { id: 'long', role: 'user', status: 'done', content: prefix + '天', seq: 1, timestamp: 1 } as const;
+    it('超过 500 字的 Markdown 仍按完整排版高度判断，重新排版后能在一屏显示就取消折叠', async () => {
+        const content = '字'.repeat(499) + '\n===\n下一段';
+        const reply = { id: 'long', role: 'assistant', status: 'done', content, seq: 1, timestamp: 1 } as const;
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ messages: [message] });
+            useAssistantStore.setState({ messages: [reply] });
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
-        const bubble = currentRenderer!.root.findByProps({ testID: 'user-bubble-long' });
-        const probe = bubble.findByProps({ testID: 'chat-prefix-measure' });
-        expect(probe.findByType(Text).props.children).toBe(prefix);
-        const height = Dimensions.get('window').height - 48;
+        const bubble = currentRenderer!.root.findByProps({ testID: 'assistant-prose-long-text-0' });
         const body = bubble.findByProps({ testID: 'chat-text-measure' });
-        await ReactTestRenderer.act(async () => {
-            probe.props.onLayout({ nativeEvent: { layout: { height } } });
-            body.props.onLayout({ nativeEvent: { layout: { height: height + 24 } } });
+        const measure = (height: number) => ReactTestRenderer.act(async () => {
+            body.props.onLayout({ nativeEvent: { layout: { height } } });
         });
-        expect(StyleSheet.flatten(body.parent?.props.style).maxHeight).toBe(height);
-        expect(body.findByType(Text).props.children).toBe(message.content);
-        // 末尾多出的字仍在同一行时，保留全屏阅读，避免显示没有内容可展开的按钮。
-        await ReactTestRenderer.act(async () => body.props.onLayout({ nativeEvent: { layout: { height } } }));
+        const screen = Dimensions.get('window').height;
+        expect(bubble.findByType(EnrichedMarkdownText).props.markdown).toBe(content);
+        await measure(screen + 10);
+        expect(bubble.findByProps({ testID: 'chat-toggle-text' }).props.accessibilityState.expanded).toBe(false);
+        await measure(screen - 10);
         expect(bubble.findAllByProps({ testID: 'chat-toggle-text' })).toHaveLength(0);
-        expect(bubble.findByProps({ testID: 'chat-read-full' })).toBeDefined();
+        expect(bubble.findAllByProps({ testID: 'chat-read-full' })).toHaveLength(0);
     });
 
     it('聊天输入框上移时保留原有输入区总高，使用较浅的居中柔影且不加边框', async () => {
@@ -380,8 +372,10 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const renderRow = () => root.findByType(FlatList).props.renderItem({ item, index: 0 });
         let row!: ReactTestRenderer.ReactTestRenderer;
         await ReactTestRenderer.act(async () => { row = ReactTestRenderer.create(renderRow()); });
-        const native = row.root.findByType(EnrichedMarkdownText);
-        expect(native.props).toMatchObject({ markdown: content, selectable: false });
+        const blocks = row.root.findAllByType(EnrichedMarkdownText);
+        expect(blocks.map(node => node.props.markdown.trim()).join('\n\n')).toBe(content);
+        for (const block of blocks) expect(block.props.selectable).toBe(false);
+        const native = blocks.find(block => block.props.markdown.includes('https://example.com'))!;
         const separator = () => row.root.findByProps({ testID: 'chat-date-rich-select' }).findByType(Text);
         const clock = separator();
         const open = () => ReactTestRenderer.act(async () => {
@@ -396,7 +390,9 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.update(renderRow()));
 
         expect(root.findAllByType(ChatMessageMenu)).toHaveLength(0);
-        expect(row.root.findByType(EnrichedMarkdownText)).toBe(native);
+        const selectedBlocks = row.root.findAllByType(EnrichedMarkdownText);
+        expect(selectedBlocks).toHaveLength(blocks.length);
+        blocks.forEach((block, index) => expect(selectedBlocks[index]).toBe(block));
         expect(separator()).toBe(clock);
         expect(clock.props.selectable).toBe(false);
         const selection = root.findByType(ChatBubbleSelection);

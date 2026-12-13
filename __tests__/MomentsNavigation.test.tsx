@@ -1,5 +1,7 @@
 import { ChatScreen } from '../src/screens/ChatScreen';
 import React from 'react';
+import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
+import { createGestureController } from 'react-native-gesture-handler/jest-utils';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import Renderer, { act } from 'react-test-renderer';
 import { Alert, AppState, FlatList, Platform, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
@@ -405,7 +407,20 @@ describe('从绿天底栏进入动态', () => {
         expect(navigation.getCurrentRoute()?.name).toBe('Records');
         expect(renderer.root.findAllByType(ChatAvatar)).toHaveLength(2);
         expect(catalog).not.toHaveBeenCalled();
-        await press('任务');
+        const swipePage = async (dx: number, dy: number) => {
+            const pageGesture = renderer.root.findAllByType(GestureDetector).find(node =>
+                (node.props.gesture as PanGesture).config.activeOffsetXStart !== undefined);
+            const gesture = createGestureController(pageGesture!.props.gesture as PanGesture);
+            await act(async () => {
+                gesture.begin({ absoluteX: 200, absoluteY: 200 });
+                gesture.activate();
+                gesture.end({ absoluteX: 200 + dx, absoluteY: 200 + dy });
+            });
+        };
+        await swipePage(-70, 75);
+        expect(navigation.getCurrentRoute()?.name).toBe('Records');
+        await swipePage(-70, 4);
+        expect(navigation.getCurrentRoute()?.name).toBe('TodoScreen');
         const tasks = renderer.root.findByType(TodoScreen).findByType(FlatList);
         expect(tasks.findAllByType(TabHomeTitle)).toHaveLength(0);
         expect(StyleSheet.flatten(tasks.props.contentContainerStyle).paddingTop).toBe(8);

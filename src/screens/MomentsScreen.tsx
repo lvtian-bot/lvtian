@@ -8,7 +8,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
 
-import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
+import { ChatMarkdownBubble, ChatTableViewport } from '../components/ChatMarkdownBubble';
 import { PageTopBar } from '../components/PageTopBar';
 import { EmptyState } from '../components/EmptyState';
 import { feedCardStyles } from '../components/feedCardStyles';
@@ -342,29 +342,31 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     return (
         <SafeAreaView edges={['bottom']} style={feedCardStyles(colors).page}>
             <MomentsHeader indicator={indicator} />
-            <FlatList
-                testID="moments-feed"
-                contentContainerStyle={feedCardStyles(colors).list}
-                automaticallyAdjustContentInsets={false}
-                contentInsetAdjustmentBehavior="never"
-                data={page?.items ?? []}
-                keyExtractor={item => item.id}
-                renderItem={renderItem}
-                refreshControl={refreshControl}
-                onEndReached={failure ? undefined : loadMore}
-                onEndReachedThreshold={0.3}
-                ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0
-                    ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('moments.actionsUnavailable')}</Text> : undefined}
-                ListEmptyComponent={page && !failure
-                    ? <EmptyState text={t('browser.emptyTitle')} /> : undefined}
-                ListFooterComponent={failure
-                    ? <View style={styles.listStatus}>
-                        <Text style={styles.status}>{t('browser.loadingFailedTitle')}</Text>
-                        <Action label={t('common.retry')} metrics={metrics} onPress={() => { load(failure.cursor); }} />
-                    </View>
-                    : loading === 'more' ? <ActivityIndicator color={colors.primaryDark} />
-                        : page?.nextCursor ? <Action label={t('common.loadMore')} metrics={metrics} disabled={!!editing || !!loading} onPress={loadMore} /> : undefined}
-            />
+            <ChatTableViewport style={styles.markdownViewport}>
+                <FlatList
+                    testID="moments-feed"
+                    contentContainerStyle={feedCardStyles(colors).list}
+                    automaticallyAdjustContentInsets={false}
+                    contentInsetAdjustmentBehavior="never"
+                    data={page?.items ?? []}
+                    keyExtractor={item => item.id}
+                    renderItem={renderItem}
+                    refreshControl={refreshControl}
+                    onEndReached={failure ? undefined : loadMore}
+                    onEndReachedThreshold={0.3}
+                    ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0
+                        ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('moments.actionsUnavailable')}</Text> : undefined}
+                    ListEmptyComponent={page && !failure
+                        ? <EmptyState text={t('browser.emptyTitle')} /> : undefined}
+                    ListFooterComponent={failure
+                        ? <View style={styles.listStatus}>
+                            <Text style={styles.status}>{t('browser.loadingFailedTitle')}</Text>
+                            <Action label={t('common.retry')} metrics={metrics} onPress={() => { load(failure.cursor); }} />
+                        </View>
+                        : loading === 'more' ? <ActivityIndicator color={colors.primaryDark} />
+                            : page?.nextCursor ? <Action label={t('common.loadMore')} metrics={metrics} disabled={!!editing || !!loading} onPress={loadMore} /> : undefined}
+                />
+            </ChatTableViewport>
         </SafeAreaView>
     );
 }
@@ -387,6 +389,7 @@ export function MomentsScreen() {
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
+    markdownViewport: { flex: 1 },
     headerSlot: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
     heading: { color: colors.text, fontSize: 18, fontWeight: '600' },
     cardContent: { gap: spacing.sm },
