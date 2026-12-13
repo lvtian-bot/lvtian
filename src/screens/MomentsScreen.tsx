@@ -14,7 +14,7 @@ import { EmptyState } from '../components/EmptyState';
 import { feedCardStyles } from '../components/feedCardStyles';
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
-import { momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
+import { invalidateMoment, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
 import { momentsService, type Moment, type MomentsConnection, type MomentsPage, type RatingDirection } from '../services/MomentsService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import type { RootStackParamList } from '../types/navigation';
@@ -209,6 +209,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     React.useEffect(() => () => { activeEdit.current?.abort(); }, []);
 
     const updateCard = (id: string, replacement?: Moment) => {
+        invalidateMoment(identity, id);
         const update = (current: MomentsPage) => ({
             ...current,
             items: replacement ? current.items.map(card => card.id === id ? replacement : card)

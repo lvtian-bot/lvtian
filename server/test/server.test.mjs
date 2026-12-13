@@ -527,6 +527,15 @@ test('LvtianServer handles /api/files HTTP endpoints with token authentication',
         assert.equal(contentRes.status, 200);
         const contentData = await contentRes.json();
         assert.equal(contentData.content, '初始报告内容');
+        const check = await fetch(`${contentRes.url}&known=${contentData.version}`, { headers: fileHeaders });
+        const unchanged = await check.json();
+        assert.equal(unchanged.unchanged, true);
+        assert.equal(unchanged.mtime, contentData.mtime);
+        assert.equal('content' in unchanged, false);
+        const statUrl = `${baseUrl}/api/files/version?path=${encodeURIComponent(testFile)}`;
+        assert.equal((await fetch(statUrl)).status, 401);
+        const version = await fetch(statUrl, { headers: fileHeaders });
+        assert.match((await version.json()).version, /^[a-f0-9]{64}$/);
 
         // 5. 保存文件 /api/files/content（正常保存）
         const postRes = await fetch(`${baseUrl}/api/files/content`, {

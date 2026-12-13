@@ -17,11 +17,10 @@ import { useSettingsFont } from '../components/settings';
 import i18n from '../i18n';
 import { RootStackParamList } from '../types/navigation';
 import { fsService } from '../services/FileSystemService';
-import { previewMode, readOnlineFile, type OnlineFileSnapshot } from '../services/onlineFiles';
+import { serverAccount, davAccount, previewMode, readOnlineFile, resolvePreviewTarget, type OnlineFileSnapshot } from '../services/onlineFiles';
 import { getChatReplyImageSource, isChatImageName, serverFileService } from '../services/ServerFileService';
 import { chatServerIdentity } from '../services/chatNotifications';
-import { momentsIdentity } from '../services/MomentsCache';
-import { momentsService } from '../services/MomentsService';
+import { momentsIdentity, readMomentPreview } from '../services/MomentsCache';
 import { resolveOnlineMarkdownImages, resolveRelativeDocumentPath } from '../services/previewImages';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAssistantStore } from '../store/useAssistantStore';
@@ -38,6 +37,8 @@ interface LoadState {
     errorMessage: string | null;
     file?: { path: string; name: string };
     image?: ImageSource;
+    pending?: boolean;
+    resolvingPath?: boolean;
 }
 
 // 消息没有文件基准目录。保留预览排版，但不让正文中的图片或其他资源触发请求。
@@ -52,12 +53,22 @@ export const PreviewScreen = () => {
     const navigation = useNavigation<NavigationProp>();
     const { goBack } = navigation;
     const { t } = useTranslation();
-    const { filePath: requestedPath = '', source, title, moment, chatFile } = route.params;
+    const { filePath: requestedPath = '', source, title, moment, chatFile, workspace } = route.params;
     const messageText = route.params.source === 'message' ? route.params.text : undefined;
     const momentId = moment?.id;
     const momentServerIdentity = moment?.serverIdentity;
     const linkedServerIdentity = chatFile?.serverIdentity;
-    const currentTargetKey = `${source}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}`;
+    const endpoint = useAssistantStore(state => source === 'server' ? state.serverUrl : '');
+    const token = useAssistantStore(state => source === 'server' ? state.serverToken : '');
+    const credentials = useAssistantStore(state => source === 'server' ? state.credentialsStatus : '');
+    const dav = useSettingsStore(state => source === 'webdav' ? state.webDavConfig : undefined);
+    const provider = useSettingsStore(state => source === 'webdav' && state.hasHydrated && state.cloudProvider);
+    const account = React.useMemo(() => {
+        if (source === 'server' && credentials === 'ready') return serverAccount(endpoint, token);
+        if (source === 'webdav' && provider === 'webdav' && dav) return davAccount(dav);
+        return '';
+    }, [source, endpoint, token, credentials, dav, provider]);
+    const currentTargetKey = `${account}|${source}|${workspace ? 'workspace' : ''}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}`;
     const insets = useSafeAreaInsets();
     const cacheDirUri = source === 'message' ? undefined : fsService.getCacheDirectoryUri();
 
@@ -75,41 +86,29 @@ export const PreviewScreen = () => {
     const loadRequestIdRef = useRef(0);
     const renderRequestIdRef = useRef(0);
 
+    const resolvingPath = !!currentLoad?.resolvingPath;
+    const lastDisplay = useRef<{ rawText: string; text: string } | undefined>(undefined);
+    const imageReleases = useRef<Array<() => void>>([]);
+    const releaseImages = () => imageReleases.current.splice(0).forEach(release => release());
     const sendContentToWebView = useCallback(async (rawText: string, loadId: number) => {
         if (!webViewRef.current) return;
         const renderId = ++renderRequestIdRef.current;
         const isStale = () => loadRequestIdRef.current !== loadId || renderRequestIdRef.current !== renderId;
 
-        webViewRef.current.postMessage(JSON.stringify({
-            type: 'SET_CONTENT',
-            payload: {
-                content: rawText,
-            },
-        }));
-
+        releaseImages();
+        const show = (text: string) => {
+            if (isStale() || lastDisplay.current?.text === text) return;
+            lastDisplay.current = { rawText, text };
+            webViewRef.current?.postMessage(JSON.stringify({ type: 'SET_CONTENT', payload: { content: text } }));
+        };
+        if (lastDisplay.current?.rawText !== rawText) show(rawText);
         if (source === 'message') return;
-        const { serverUrl, serverToken } = useAssistantStore.getState();
-        const { webDavConfig } = useSettingsStore.getState();
         const resolved = await resolveOnlineMarkdownImages({
-            rawText,
-            filePath,
-            source,
-            serverUrl,
-            serverToken,
-            webDavServer: webDavConfig?.server,
-            webDavUsername: webDavConfig?.username,
-            shouldCancel: isStale,
+            rawText, filePath, source, cacheOnly: resolvingPath, shouldCancel: isStale, showCached: show,
+            retain: release => imageReleases.current.push(release),
         });
-
-        if (!isStale() && resolved !== rawText && webViewRef.current) {
-            webViewRef.current.postMessage(JSON.stringify({
-                type: 'SET_CONTENT',
-                payload: {
-                    content: resolved,
-                },
-            }));
-        }
-    }, [filePath, source]);
+        show(resolved);
+    }, [filePath, source, resolvingPath]);
 
     const loadFile = useCallback(async () => {
         const requestId = ++loadRequestIdRef.current;
@@ -121,10 +120,30 @@ export const PreviewScreen = () => {
         renderRequestIdRef.current += 1;
         setLoadState({ status: 'loading', targetKey: currentTargetKey, errorMessage: null });
         setIsWebViewReady(false);
+        lastDisplay.current = undefined;
 
         try {
             let file: LoadState['file'];
             let snapshot: OnlineFileSnapshot;
+            const preview = (text: string, fromAlias = false) => {
+                if (!isCurrent() || (linkedServerIdentity && !isLinkedServerCurrent())) return;
+                setSnapshot({ content: text });
+                setLoadState({ status: 'ready', targetKey: currentTargetKey, errorMessage: null, file, pending: true, resolvingPath: fromAlias });
+            };
+            const previewPath = (path: string, text: string) => {
+                file = { path, name: title || requestedPath };
+                preview(text, true);
+            };
+            const confirmPath = (path: string, name: string) => {
+                if (file && file.path !== path) {
+                    renderRequestIdRef.current++;
+                    releaseImages();
+                    lastDisplay.current = undefined;
+                    setIsWebViewReady(false);
+                    setLoadState({ status: 'loading', targetKey: currentTargetKey, errorMessage: null });
+                }
+                file = { path, name };
+            };
             if (source === 'message') {
                 // 文件预览将开头的 --- 识别为 Front Matter；在消息中它是正文分隔线。
                 snapshot = { content: messageText?.startsWith('---') ? `\n${messageText}` : messageText ?? '' };
@@ -134,14 +153,22 @@ export const PreviewScreen = () => {
                     return state.credentialsStatus === 'ready' && momentsIdentity(state) === momentServerIdentity;
                 };
                 if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
-                snapshot = await momentsService.read(useAssistantStore.getState(), momentId);
+                snapshot = await readMomentPreview(useAssistantStore.getState(), momentId,
+                    () => isCurrent() && isCurrentServer(), preview);
                 if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
+            } else if (workspace && source === 'server') {
+                const target = await resolvePreviewTarget('workspace', requestedPath,
+                    async () => ({ path: await serverFileService.getWorkspacePath(requestedPath) }), isCurrent, previewPath);
+                if (!isCurrent()) return;
+                confirmPath(target.path, requestedPath);
+                snapshot = await readOnlineFile('server', target.path, preview);
             } else if (linkedServerIdentity) {
                 if (!isLinkedServerCurrent()) throw new Error(t('editor.loadFileFailed'));
-                const linked = await serverFileService.getLinkedFile(requestedPath);
+                const linked = await resolvePreviewTarget('chat', requestedPath,
+                    () => serverFileService.getLinkedFile(requestedPath), () => isCurrent() && isLinkedServerCurrent(), previewPath);
                 if (!isCurrent()) return;
                 if (!isLinkedServerCurrent()) throw new Error(t('editor.loadFileFailed'));
-                file = { path: linked.path, name: linked.name };
+                confirmPath(linked.path, linked.name);
 
                 if (isChatImageName(linked.name)) {
                     const { serverUrl, serverToken } = useAssistantStore.getState();
@@ -158,10 +185,10 @@ export const PreviewScreen = () => {
                     });
                     return;
                 }
-                snapshot = await readOnlineFile('server', linked.path);
+                snapshot = await readOnlineFile('server', linked.path, preview);
                 if (!isLinkedServerCurrent()) throw new Error(t('editor.loadFileFailed'));
             } else {
-                snapshot = await readOnlineFile(source, requestedPath);
+                snapshot = await readOnlineFile(source, requestedPath, preview);
             }
 
             if (!isCurrent()) return;
@@ -169,6 +196,8 @@ export const PreviewScreen = () => {
             setLoadState({ status: 'ready', targetKey: currentTargetKey, errorMessage: null, file });
         } catch (err: unknown) {
             if (!isCurrent()) return;
+            renderRequestIdRef.current += 1;
+            releaseImages();
             setSnapshot({ content: '' });
             const serverErr = err as { code?: string; message?: string };
             const code = serverErr.code;
@@ -178,7 +207,7 @@ export const PreviewScreen = () => {
             }
             setLoadState({ status: 'error', targetKey: currentTargetKey, errorMessage: message });
         }
-    }, [requestedPath, source, messageText, t, momentId, momentServerIdentity, linkedServerIdentity, currentTargetKey, goBack]);
+    }, [requestedPath, source, title, workspace, messageText, t, momentId, momentServerIdentity, linkedServerIdentity, currentTargetKey, goBack]);
 
     const effectiveStatus: LoadStatus = currentLoad?.status ?? 'loading';
     const isReadyForCurrentTarget = effectiveStatus === 'ready';
@@ -206,6 +235,7 @@ export const PreviewScreen = () => {
             return () => {
                 loadRequestIdRef.current += 1;
                 renderRequestIdRef.current += 1;
+                releaseImages();
             };
         }, [loadFile])
     );
@@ -215,6 +245,7 @@ export const PreviewScreen = () => {
         if (source === 'message') {
             if (!/^https?:\/\//i.test(url)) return;
         } else if (!hasScheme) {
+            if (resolvingPath) return;
             const resolvedLink = resolveRelativeDocumentPath(filePath, url, source);
             if (!resolvedLink) return;
             navigation.navigate('Preview', {
@@ -262,7 +293,7 @@ export const PreviewScreen = () => {
         }
     };
 
-    const canEdit = isReadyForCurrentTarget;
+    const canEdit = isReadyForCurrentTarget && !currentLoad?.pending;
 
     return (
         <View style={[styles.container, { paddingBottom: insets.bottom }]}>
@@ -328,7 +359,7 @@ export const PreviewScreen = () => {
             {isReadyForCurrentTarget && (
                 <WebView
                     ref={webViewRef}
-                    key={source}
+                    key={JSON.stringify([source, filePath])}
                     source={{ html: source === 'message' ? messageHtml : previewHtml, baseUrl: cacheDirUri || undefined }}
                     originWhitelist={['*']}
                     allowFileAccess={source !== 'message'}
