@@ -16,8 +16,11 @@ import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet, useSettingsFont } from '../components/settings';
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
+import { useSettingsStore } from '../store/useSettingsStore';
 import { useMeetingRecorder } from '../services/meetingRecorder';
-import { watchRecordingSummaryTitle } from '../services/recordingWebDav';
+import { localItem, type RecordingItem } from '../services/recordingLibrary';
+import { useRecordingTransfers } from '../services/recordingTransfers';
+import { recordingLibrary, transferRecording, watchRecordingSummaryTitle } from '../services/recordingWebDav';
 import { getRecordingDuration } from '../services/recordingDuration';
 import type { RecordingStackParamList, RootStackParamList } from '../types/navigation';
 import { auxFontSizes } from '../utils/fontSize';
@@ -44,6 +47,42 @@ function RecordingSummaryTitle({ recording }: { recording: LocalRecording }) {
     return title ? <Text style={[styles.summary, { fontSize: font.chatBody }]} numberOfLines={2}>{title}</Text> : null;
 }
 
+function RecordingTransferButton({ item, disabled }: { item: RecordingItem; disabled: boolean }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    const { t } = useTranslation();
+    const state = useRecordingTransfers(store => store.items[item.id]);
+    const label = t(item.download ? 'common.download' : 'recordings.upload');
+    if (state && 'progress' in state) {
+        return (
+            <View style={styles.itemOptions} accessible accessibilityRole="progressbar" accessibilityLabel={label}
+                accessibilityValue={{ min: 0, max: 100, now: state.progress }}>
+                <View style={styles.ring}>
+                    {[0, 1].map(half => {
+                        const degrees = Math.min(180, Math.max(0, state.progress * 3.6 - half * 180));
+                        return <View key={half} style={[styles.clip, half ? styles.left : styles.right]}>
+                            <View style={[styles.arc, { transform: [{ rotate: `${degrees - 180}deg` }] }]}>
+                                <View style={styles.fill} />
+                            </View>
+                        </View>;
+                    })}
+                    <View style={styles.hole} />
+                </View>
+            </View>
+        );
+    }
+    if (!item.download && !item.upload) return null;
+    return (
+        <Pressable accessibilityRole="button" accessibilityHint={item.title} disabled={disabled}
+            accessibilityLabel={state ? t('common.retry') + ' ' + label : label}
+            onPress={() => transferRecording(item)}
+            style={({ pressed }) => [styles.itemOptions, pressed && styles.optionPressed]}>
+            <Icon name={state ? 'error' : item.download ? 'cloud-download' : 'cloud-upload'}
+                size={24} color={state ? colors.error : colors.primary} />
+        </Pressable>
+    );
+}
+
 interface RecordingMenu {
     recording: LocalRecording;
     position: { top: number } | { bottom: number };
@@ -57,28 +96,36 @@ export function RecordingsScreen({ navigation }: Props) {
     const isFocused = useIsFocused();
     const { operation, isBusy, rename, confirmDelete } = useRecordingFileActions();
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
-    const [recordings, setRecordings] = useState<LocalRecording[]>([]);
+    const [recordings, setRecordings] = useState<RecordingItem[]>([]);
     const [listError, setListError] = useState(false);
     const [durations, setDurations] = useState<Record<string, number>>({});
     const durationsRef = useRef<Record<string, number>>({});
     const listStyle = useTabFeedListStyle();
-    const listRef = useRef<SectionList<LocalRecording>>(null);
+    const listRef = useRef<SectionList<RecordingItem>>(null);
     useScrollToTop(listRef);
     const [refreshing, setRefreshing] = useState(false);
-    const request = useRef(0);
+    const revision = useRecordingTransfers(state => state.revision);
+    const config = useSettingsStore(state => state.webDavConfig);
+    const provider = useSettingsStore(state => state.cloudProvider);
+    const hydrated = useSettingsStore(state => state.hasHydrated);
+    const request = useRef<AbortController | undefined>(undefined);
     const reload = useCallback(async () => {
-        const current = ++request.current;
+        request.current?.abort();
+        const controller = new AbortController();
+        request.current = controller;
+        const { signal } = controller;
         setRefreshing(true);
         try {
             const list = await fsService.listRecordings();
-            if (request.current !== current) return;
-            setRecordings(list);
+            if (signal.aborted) return;
+            setRecordings(list.map(localItem));
             setListError(false);
-        } catch (error) {
-            console.warn('[recordings history]', error);
-            if (request.current === current) setListError(true);
+            const merged = await recordingLibrary(list, signal);
+            if (!signal.aborted) setRecordings(merged);
+        } catch {
+            if (!signal.aborted) setListError(true);
         } finally {
-            if (request.current === current) setRefreshing(false);
+            if (!signal.aborted) setRefreshing(false);
         }
     }, []);
     const page = useRef<React.ComponentRef<typeof View>>(null);
@@ -114,8 +161,8 @@ export function RecordingsScreen({ navigation }: Props) {
             return;
         }
         reload();
-        return () => { request.current += 1; };
-    }, [isFocused, lastSaved, reload, closeMenu]);
+        return () => { request.current?.abort(); };
+    }, [isFocused, lastSaved, reload, closeMenu, revision, config, provider, hydrated]);
 
     useEffect(() => {
         if (!isFocused) return;
@@ -124,8 +171,8 @@ export function RecordingsScreen({ navigation }: Props) {
             // One at a time keeps the list responsive; results are cached for next time.
             for (const recording of recordings) {
                 if (controller.signal.aborted) return;
-                if (durationsRef.current[recording.id]) continue;
-                const duration = await getRecordingDuration(recording, controller.signal).catch(() => undefined);
+                if (!recording.local || durationsRef.current[recording.id]) continue;
+                const duration = await getRecordingDuration(recording.local, controller.signal).catch(() => undefined);
                 if (controller.signal.aborted) return;
                 if (duration) {
                     durationsRef.current[recording.id] = duration;
@@ -139,7 +186,7 @@ export function RecordingsScreen({ navigation }: Props) {
     const resolvedLanguage = i18n.resolvedLanguage ?? i18n.language;
     const sections = useMemo(() => {
         const monthFormatter = new Intl.DateTimeFormat(resolvedLanguage, { year: 'numeric', month: 'long' });
-        const months = new Map<string, { key: string; title: string; data: LocalRecording[] }>();
+        const months = new Map<string, { key: string; title: string; data: RecordingItem[] }>();
         // The storage service already returns recordings in descending start-time order.
         for (const recording of recordings) {
             const date = new Date(recording.startedAt);
@@ -204,7 +251,8 @@ export function RecordingsScreen({ navigation }: Props) {
                             style={styles.itemBody}
                             activeOpacity={0.65}
                             disabled={operation !== null}
-                            onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}
+                            onPress={() => item.download ? transferRecording(item)
+                                : navigation.navigate('RecordingDetail', { recordingId: item.id })}
                         >
                             <View style={styles.iconBox}>
                                 <Icon name="graphic-eq" size={28} color={colors.textSecondary} />
@@ -212,26 +260,28 @@ export function RecordingsScreen({ navigation }: Props) {
                             <View style={styles.main}>
                                 <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
                                 <Text style={styles.details}>{dateFormatter.format(item.startedAt)}</Text>
-                                <RecordingSummaryTitle recording={item} />
+                                {item.local && <RecordingSummaryTitle recording={item.local} />}
                             </View>
-                            {durations[item.id] ? (
+                            {item.local && durations[item.id] ? (
                                 <Text style={styles.duration}>{formatRecordingTime(durations[item.id])}</Text>
                             ) : null}
                         </TouchableOpacity>
-                        <Pressable
+                        <RecordingTransferButton item={item} disabled={operation !== null} />
+                        {item.local && <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={t('recordings.options')}
                             accessibilityHint={item.title}
                             accessibilityState={{ disabled: operation !== null, expanded: menu?.recording.id === item.id }}
                             disabled={operation !== null}
-                            onPress={event => openMenu(item, event)}
+                            onPress={event => item.local && openMenu(item.local, event)}
                             style={({ pressed }) => [styles.itemOptions, pressed && styles.optionPressed]}
                         >
                             <Icon name="more-vert" size={24} color={colors.textSecondary} />
-                        </Pressable>
+                        </Pressable>}
                     </View>
                 )}
                 refreshControl={refreshControl}
+                ListFooterComponent={listError && recordings.length ? <Text style={styles.message}>{t('recordings.readFailed')}</Text> : undefined}
                 ListEmptyComponent={<Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text>}
             />
             <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
@@ -304,6 +354,13 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     itemOptions: {
         width: 44, minHeight: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
     },
+    ring: { height: 22, width: 22, borderRadius: 11, backgroundColor: colors.border, alignItems: 'center', justifyContent: 'center' },
+    clip: { position: 'absolute', width: 11, height: 22, overflow: 'hidden' },
+    right: { right: 0 },
+    left: { left: 0, transform: [{ rotate: '180deg' }] },
+    arc: { left: -11, width: 22, height: 22, borderRadius: 11, overflow: 'hidden' },
+    fill: { marginLeft: 11, width: 11, height: 22, backgroundColor: colors.primary },
+    hole: { width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface },
     menuLayer: { ...StyleSheet.absoluteFill, zIndex: 2 },
     menu: {
         position: 'absolute', right: 16, minWidth: 144, padding: 4, borderRadius: 14,

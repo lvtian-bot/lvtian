@@ -16,7 +16,7 @@ export function strongWebDavEtag(value: string | undefined): string | undefined 
     return value && /^"[^"\r\n]*"$/.test(value) ? value : undefined;
 }
 
-function propertyEtag(raw: string | undefined): string | undefined {
+export function propertyEtag(raw: string | undefined): string | undefined {
     const value = raw?.replace(/&quot;|&#34;/g, '"').replace(/&amp;/g, '&').trim();
     // Some servers return an unquoted token in DAV:getetag but quote it in HTTP headers.
     if (value && /^[a-z\d._:-]+$/i.test(value)) return `"${value}"`;
@@ -408,16 +408,38 @@ export class WebDavProvider implements ICloudProvider {
         });
     }
 
-    async putRecording(key: string, file: File) {
-        return file.upload(this.getUrl(key), {
-            httpMethod: 'PUT',
-            headers: {
-                Authorization: this.authHeader,
-                'Content-Type': 'audio/mp4',
-                'If-None-Match': '*',
-            },
-            sessionType: 'foreground',
-        });
+    async downloadRecording(key: string, uri: string, etag: string | undefined, onProgress: (bytes: number) => void) {
+        const headers: Record<string, string> = { Authorization: this.authHeader };
+        if (etag) headers['If-Match'] = etag;
+        await downloadToFile(this.getUrl(key), uri, headers, { timeoutMode: 'idle', timeoutMs: 30_000, onProgress });
+    }
+
+    async putRecording(key: string, file: File, onProgress?: (bytes: number) => void) {
+        const controller = new AbortController();
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const resetTimeout = () => {
+            clearTimeout(timer);
+            timer = setTimeout(() => controller.abort(), 60_000);
+        };
+        resetTimeout();
+        try {
+            return await file.upload(this.getUrl(key), {
+                httpMethod: 'PUT',
+                headers: {
+                    Authorization: this.authHeader,
+                    'Content-Type': 'audio/mp4',
+                    'If-None-Match': '*',
+                },
+                sessionType: 'foreground',
+                signal: controller.signal,
+                onProgress: ({ bytesSent }) => {
+                    resetTimeout();
+                    onProgress?.(bytesSent);
+                },
+            });
+        } finally {
+            clearTimeout(timer);
+        }
     }
 
     async getRecordingResource(key: string): Promise<{ size: number; etag?: string; isFile: boolean } | null> {

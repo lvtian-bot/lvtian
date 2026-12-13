@@ -30,7 +30,7 @@ export async function downloadToFile(
     url: string,
     destinationUri: string,
     headers: Record<string, string>,
-    options: { timeoutMs: number; timeoutMode: 'total' | 'idle' },
+    options: { timeoutMs: number; timeoutMode: 'total' | 'idle'; onProgress?: (bytes: number) => void },
 ): Promise<string> {
     const destination = new File(destinationUri);
     const parent = destination.parentDirectory;
@@ -54,7 +54,11 @@ export async function downloadToFile(
     };
     task = File.createDownloadTask(url, temp, {
         headers,
-        onProgress: () => { if (!timedOut && !finished && options.timeoutMode === 'idle') armTimeout(); },
+        onProgress: progress => {
+            if (timedOut || finished) return;
+            if (options.timeoutMode === 'idle') armTimeout();
+            options.onProgress?.(progress.bytesWritten);
+        },
     });
     const operation = task.downloadAsync();
     armTimeout();
