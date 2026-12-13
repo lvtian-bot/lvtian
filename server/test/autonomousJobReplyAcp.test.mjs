@@ -73,7 +73,7 @@ async function until(read, description, timeout = 9000) {
     assert.fail(description);
 }
 
-for (const scenario of ['foreground', 'registered', 'settled', 'delivered', 'forced-reclaim']) {
+for (const scenario of ['foreground', 'registered', 'settled', 'delivered', 'lost-reply', 'forced-reclaim']) {
     test(`abrupt ACP restart reconciles ${scenario} native work without reopening the session`, { timeout: 30_000 }, async t => {
         const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-job-recovery-'));
         let current;
@@ -92,12 +92,17 @@ for (const scenario of ['foreground', 'registered', 'settled', 'delivered', 'for
             await until(() => exists(pathFor('settled')), 'foreground Bash settlement never reached durable DSH history');
             await until(() => exists(pathFor('turn-1')), 'foreground Bash turn never finished durably');
         }
-        if (scenario === 'settled' || scenario === 'delivered') {
+        if (scenario === 'lost-reply') first.engine.onAutonomousJobReply = () => {};
+        if (scenario === 'settled' || scenario === 'delivered' || scenario === 'lost-reply') {
             await fs.writeFile(first.releaseFile, 'finish the job');
             await until(() => exists(pathFor('settled')), 'settlement never reached durable DSH history');
         }
         if (scenario === 'settled') {
             await until(() => exists(`${first.releaseReply}.started`), 'synthetic reply did not begin');
+            assert.deepEqual(persistedReports(first.dataDir), []);
+        }
+        if (scenario === 'lost-reply') {
+            await until(() => exists(pathFor('turn-2')), 'autonomous turn did not finish durably');
             assert.deepEqual(persistedReports(first.dataDir), []);
         }
         if (scenario === 'delivered') {
@@ -119,6 +124,7 @@ for (const scenario of ['foreground', 'registered', 'settled', 'delivered', 'for
                 await until(() => Date.now() > preliminary.before, 'test clock did not move past the initial snapshot');
                 await fs.writeFile(first.releaseFile, 'finish after the reclaim starts');
                 await until(() => exists(pathFor('settled')), 'late settlement never reached durable DSH history');
+                await until(() => exists(pathFor('turn-2')), 'late autonomous reply never reached durable DSH history');
                 assert.equal(await first.server.gracefulDrainAndStop({ timeoutMs: 150 }), false);
             } finally {
                 releaseClose.resolve();
@@ -151,8 +157,8 @@ for (const scenario of ['foreground', 'registered', 'settled', 'delivered', 'for
             assert.equal(reports.length, 1);
             if (scenario === 'registered') assert.match(reports[0].content, /服务已重启，作业结果未确认/);
             if (scenario === 'settled') assert.match(reports[0].content, /作业已结束，未找到汇报/);
-            if (scenario === 'delivered') assert.equal(reports[0].content, '后台结果：已完成');
-            if (scenario === 'forced-reclaim') assert.equal(reports[0].backgroundRecovery?.state, 'settled_without_report');
+            if (scenario === 'delivered' || scenario === 'lost-reply') assert.equal(reports[0].content, '后台结果：已完成');
+            if (scenario === 'forced-reclaim') assert.equal(reports[0].content, '后台结果：已完成');
             return reports[0].id;
         };
         const id = await openAndCheck();

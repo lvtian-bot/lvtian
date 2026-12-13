@@ -78,6 +78,83 @@ test('Bash recovery preserves explicit background work, promotions and calls wit
     ]);
 });
 
+test('only a confirmed attached abort suppresses the extra job notice, never an unknown outcome or a detached job', () => {
+    const events = [start(1), bashCall('call'), bashRegistration('job', 'call'),
+        event('job/settled', { ...bashRegistration('job', 'call').data, status: 'killed', cause: 'kill', producerReported: true }),
+        event('tool/result', { ...bashResult('call', 'aborted', true).data, error: { code: 'ABORTED' } }, 20, 'append'),
+        event('step/end', { turn: 1 }), event('turn/end', { turn: 1, reason: { kind: 'aborted' } })];
+    const collect = rows => collectBackgroundRecovery(session, rows, 10, 30);
+    assert.deepEqual(collect(events), []);
+    for (const change of [
+        a => { a[1] = bashCall('call', { run_in_background: true }); }, a => { a[3].data.producerReported = false; },
+        a => { a[2].data.toolCall.rootCallId = 'other'; }, a => { a[4].data.error.code = 'TOOL_OUTCOME_UNKNOWN'; },
+        a => { a[6].data.reason.kind = 'interrupted'; }, a => { a[4].data.step = 2; },
+        a => a.splice(3, 0, bashResult('call', '[still running after 10ms; moved to background job job]')),
+    ]) {
+        const copy = structuredClone(events); change(copy);
+        assert.equal(collect(copy).length, 1, String(change));
+    }
+    assert.equal(collect(events.toSpliced(3, 1))[0].settled, false);
+});
+
+const reply = (turn, text) => event('assistant/message', { turn, message: { id: `id-${turn}`, role: 'assistant',
+    source: { kind: 'model' }, content: [{ type: 'reasoning', text: 'never expose' }, { type: 'text', text }] } }, 20, 'append');
+
+test('only read final text of a completed autonomous turn inside the window', () => {
+    const prefix = [register('one', 12), settled('one'), start(1), ...notice('one', 'n'),
+        ...['runtime-context', 'time-context', 'skill-catalog', 'agent-instructions'].map(kind =>
+            event('user/message', { source: { kind } }, 20, 'append')),
+        reply(1, 'draft'), bashResult('tool', 'private raw tool result'), event('step/start', { turn: 1 })];
+    const collect = (...tail) => collectBackgroundRecovery(session, [...prefix, ...tail], 10, 30)[0];
+    assert.deepEqual(collect(reply(1, 'final'), complete(1)).finalReply, { turn: 1, text: 'final', jobIds: ['one'] });
+    const interrupted = reply(1, 'partial'); interrupted.data.interrupted = true;
+    const call = reply(1, 'draft'); call.data.message.content.push({ type: 'tool-call' });
+    for (const tail of [[complete(1)], [reply(1, 'unfinished')], [interrupted, complete(1)], [call, complete(1)],
+        [reply(1, 'large'.repeat(30_000)), complete(1)], [reply(1, '  '), complete(1)],
+        [reply(1, 'late'), { ...complete(1), time: 30 }], [reply(1, 'draft'), event('turn/end', { turn: 1, reason: { kind: 'error' } })],
+        [...notice('unknown', 'unrelated'), reply(1, 'mixed'), complete(1)],
+        [event('user/message', { source: { kind: 'user' } }, 20, 'append'), reply(1, 'mixed'), complete(1)]]) {
+        assert.equal(collect(...tail).finalReply, undefined);
+    }
+});
+
+test('bounded recovery IPC retains fallback metadata for older replies instead of truncating text', () => {
+    const events = Array.from({ length: 10 }, (_, i) => {
+        const id = `job-${i}`;
+        return [register(id, 12), settled(id), start(i + 1), ...notice(id, id), reply(i + 1, 'a'.repeat(128 * 1024)), complete(i + 1)];
+    }).flat();
+    const jobs = collectBackgroundRecovery(session, events, 10, 30);
+    assert.equal(jobs.length, 10);
+    assert.deepEqual(jobs[0], { jobId: 'job-0', settled: true, reportTurns: [1] });
+    assert.equal(jobs.at(-1).finalReply.text.length, 128 * 1024);
+    assert.ok(Buffer.byteLength(JSON.stringify(jobs)) < 1024 * 1024);
+});
+
+test('joint reports publish once, retain interrupted progress, and stay deleted across checkpoint retries', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-joint-recovery-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const dataDir = path.join(root, 'data');
+    const initial = new SessionManager(dataDir);
+    initial.setDshSessionId('main', session);
+    initial.addMessage('main', { id: 'active', role: 'assistant', content: 'progress', status: 'processing', timestamp: Date.now() });
+    const jobs = collectBackgroundRecovery(session, [register('a', 12), register('b', 12), settled('a'), settled('b'),
+        start(1), ...notice('a', 'a1'), ...notice('b', 'b1'), reply(1, 'joint'), complete(1)], 10, 30);
+    const read = async () => {
+        await fs.writeFile(path.join(dataDir, 'background-recovery.json'), '{"since":1,"clean":false}');
+        const server = new LvtianServer({ workspace: root, dataDir, host: '127.0.0.1', port: 0 }, new SessionManager(dataDir), new MemoryManager(root), {
+            supportsBackgroundRecovery: () => true, readBackgroundRecovery: async () => jobs, stopAll: async () => {},
+        });
+        await server.start();
+        await server.stop();
+        return new SessionManager(dataDir);
+    };
+    const saved = await read();
+    assert.deepEqual(saved.getOrCreateSession('main').messages.map(m => [m.content, m.errorMessage]),
+        [['progress', 'service_restarted'], ['joint', undefined]]);
+    assert.equal(saved.deleteMessage('main', autonomousReplyId(session, 1)), true);
+    assert.deepEqual((await read()).getOrCreateSession('main').messages.map(m => m.content), ['progress']);
+});
+
 test('exact native claims yield receipt candidates, not guesses based on cancellation, labels, or adjacent jobs', () => {
     assert.deepEqual(collectBackgroundRecovery(session, [
         register('one', 11), register('one-more', 12), register('canceled-notice', 15),
