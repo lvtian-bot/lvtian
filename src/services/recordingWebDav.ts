@@ -5,14 +5,15 @@ import { File } from 'expo-file-system';
 import * as Network from 'expo-network';
 import { AppState, DeviceEventEmitter } from 'react-native';
 import { useSettingsStore } from '../store/useSettingsStore';
-import { cachedCopy, displayKey, invalidateDisplayCopy, openDisplayCopy } from './displayCache';
+import { cachedCopy, displayKey, invalidateDisplayCopy, openDisplayCopy, readDisplayResource } from './displayCache';
 import { recordingMonth } from '../utils/recordingTime';
 import { parseWebDavFolder, webDavOrigin } from '../utils/webDavPaths';
 import { fsService, type LocalRecording } from './FileSystemService';
 import { strongWebDavEtag, WebDavProvider } from './WebDavProvider';
 import { readWebDavConnection } from './webDavCredentials';
 import {
-    copyKey, listCloudRecordings, localItem, localKey, matchesCopy, mergeRecordingLibrary, noteOwners, sameTarget,
+    copyKey, decodeRecordingList, encodeRecordingList, listCloudRecordings, localItem, localKey, matchesCopy,
+    mergeRecordingLibrary, noteOwners, sameTarget,
     type RecordingCopy, type RecordingItem, type RecordingTarget, type RemoteRecording,
 } from './recordingLibrary';
 import { classifyRecordingFailure, RecordingDiagnostic, RecordingTransferError } from './recordingTransferDiagnostics';
@@ -52,8 +53,8 @@ function writeEntry(id: string, entry: RecordingTransfer) {
     return AsyncStorage.setItem(journalKey(id), JSON.stringify(entry));
 }
 
-function activeTarget(): RecordingTarget | undefined {
-    const { hasHydrated, cloudProvider, webDavConfig } = useSettingsStore.getState();
+function activeTarget(state = useSettingsStore.getState()): RecordingTarget | undefined {
+    const { hasHydrated, cloudProvider, webDavConfig } = state;
     const { server, username, recordingFolder } = webDavConfig;
     const folder = parseWebDavFolder(recordingFolder ?? '');
     if (hasHydrated && cloudProvider === 'webdav' && folder && username && webDavOrigin(server)) {
@@ -72,20 +73,55 @@ function canUseCredentials(entry: RecordingTarget): boolean {
         && entry.username === webDavConfig.username);
 }
 
-export async function recordingLibrary(locals: LocalRecording[], signal?: AbortSignal) {
+function listKey(target: RecordingTarget) {
+    return displayKey('recording-list', target.server, target.username, target.folder);
+}
+
+export function recordingLibraryIdentity(state: ReturnType<typeof useSettingsStore.getState>) {
+    const target = activeTarget(state);
+    return target ? listKey(target) : '';
+}
+
+async function readCopies() {
+    const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(journalPrefix));
+    const copies = new Map<string, RecordingTransfer>();
+    for (const [key, value] of await AsyncStorage.multiGet(keys)) {
+        const id = key.slice(journalPrefix.length);
+        const copy = parseEntry(value);
+        if (copy && recordingId.test(id)) copies.set(id, copy);
+    }
+    return copies;
+}
+
+export async function recordingLibrary(locals: LocalRecording[], signal?: AbortSignal, preview?: (items: RecordingItem[]) => void) {
     const target = activeTarget();
     if (!target) return locals.map(localItem);
-    const provider = await noteProvider(target);
-    const files = await listCloudRecordings(provider, target.folder, signal);
+    const current = () => !signal?.aborted && sameTarget(target, activeTarget());
+    let shown = false;
+    const files = await readDisplayResource(listKey(target), {
+        current,
+        missing: () => false, // 云端目录不存在时，列目录返回完整的空列表。
+        async preview(copy) {
+            if (!preview) return;
+            const cached = decodeRecordingList(copy.content, target.folder);
+            if (!cached) return;
+            const copies = await readCopies();
+            if (!current()) return;
+            // 复用同名配对和待删除过滤。临时列表不授予上传权限，也不修改登记。
+            const items = mergeRecordingLibrary(locals, target, copies, cached);
+            preview(items.map(item => item.local ? localItem(item.local) : item));
+            shown = true;
+        },
+        async load() {
+            if (!shown) preview?.(locals.map(localItem));
+            const provider = await noteProvider(target);
+            return listCloudRecordings(provider, target.folder, signal);
+        },
+        encode: result => ({ content: encodeRecordingList(result) }),
+    });
     return withJournal(async () => {
-        const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(journalPrefix));
-        const copies = new Map<string, RecordingTransfer>();
-        for (const [key, value] of await AsyncStorage.multiGet(keys)) {
-            const id = key.slice(journalPrefix.length);
-            const copy = parseEntry(value);
-            if (copy && recordingId.test(id)) copies.set(id, copy);
-        }
-        if (!sameTarget(target, activeTarget()) || signal?.aborted) throw new Error('Recording folder changed');
+        const copies = await readCopies();
+        if (!current()) throw new Error('Recording folder changed');
         const items = mergeRecordingLibrary(locals, target, copies, files);
         // A refresh can bind names, but may not replace a saved deletion version.
         const updates: [string, string][] = [];
@@ -114,13 +150,27 @@ export async function recordingLibrary(locals: LocalRecording[], signal?: AbortS
                 if (kind === 'summary' && (oldName || next.notes?.summary)) changedTitles.add(id);
             }
         }
-        if (signal?.aborted || !sameTarget(target, activeTarget())) throw new Error('Recording folder changed');
+        if (!current()) throw new Error('Recording folder changed');
         if (updates.length) await AsyncStorage.multiSet(updates);
         if (removed.length) await AsyncStorage.multiRemove(removed);
         obsolete.forEach(invalidateDisplayCopy);
         for (const id of changedTitles) DeviceEventEmitter.emit(summarySaved, id, undefined);
         return items;
     });
+}
+
+// 联动删除完成后，旧列表不能在下一次离线打开时重新显示这条录音。
+async function forgetListedRecording(entry: RecordingTransfer, path: string) {
+    const folder = entry.folder.slice(0, -8);
+    const key = listKey({ ...entry, folder });
+    const request = openDisplayCopy(key);
+    try {
+        const copy = await cachedCopy(key);
+        const files = copy && decodeRecordingList(copy.content, folder);
+        if (files?.delete(path)) await request.save({ content: encodeRecordingList(files) });
+    } finally {
+        request.close();
+    }
 }
 
 function bindRecording(remote: RemoteRecording, previous?: RecordingTransfer): RecordingTransfer {
@@ -557,6 +607,7 @@ async function processTransfer(id: string, diagnostic?: RecordingDiagnostic): Pr
             return false;
         }
     }
+    if (entry.deletion && (!remote || (sameVersion && remote.etag))) await forgetListedRecording(entry, key);
     await withJournal(() => AsyncStorage.removeItem(journalKey(id)));
     return false;
 }

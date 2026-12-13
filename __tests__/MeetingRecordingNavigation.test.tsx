@@ -366,6 +366,26 @@ describe('从底栏开录并管理录音', () => {
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'b' } });
     });
 
+    it('切回录音时云端核对尚未结束就能看到缓存，断网保留，重新刷新后更新', async () => {
+        const cloud = {
+            id: 'cloud', title: '上次的会议', startedAt: 1796138000000,
+            download: { folder: '录音/2026/12', username: 'test', server: 'https://example.test', name: '上次的会议.m4a', size: 20 },
+        };
+        let offline!: () => void;
+        const read = jest.spyOn(recordingWebDav, 'recordingLibrary').mockImplementationOnce(async (_list, _signal, preview) => {
+            preview?.([cloud]);
+            return new Promise((_resolve, reject) => { offline = () => reject(new Error('offline')); });
+        });
+        await selectTab('Flash');
+        await selectTab('Recording');
+        expect(texts()).toContain(cloud.title);
+        await act(async () => { offline(); });
+        expect(texts()).toContain(cloud.title);
+        read.mockResolvedValueOnce([]);
+        await act(async () => { renderer.root.findByType(SectionList).props.refreshControl.props.onRefresh(); });
+        expect(texts()).not.toContain(cloud.title);
+    });
+
     it('云端录音点击下载后从同一列表进入播放，上传和重试只由点击触发', async () => {
         const target = { folder: '录音', username: 'test', server: 'https://example.test' };
         const local = { id: 'local', title: '本地', startedAt: 1796137000000, uri: 'file:///local.m4a' };
