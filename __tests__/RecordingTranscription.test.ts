@@ -4,6 +4,7 @@ import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
 import * as SecureStore from 'expo-secure-store';
 import { useSettingsStore } from '../src/store/useSettingsStore';
+import { watchRecordingSummaryTitle, writeRecordingNote } from '../src/services/recordingWebDav';
 import { watchRecordingNotes, type RecordingNotes } from '../src/services/recordingTranscription';
 import { parseTranscript, transcriptMarkdown } from '../src/services/qwenRecording';
 import { recordingDefaults, saveRecordingField } from '../src/services/recordingSettings';
@@ -134,7 +135,8 @@ it('直连千问，在原云端目录分别新建 Markdown，重开只读云端�
     expect(files.get(original)).toEqual(transcriptMarkdown(segments));
     expect(files.get(summary)).toEqual(a.summary);
     const stored = JSON.stringify(await AsyncStorage.multiGet(await AsyncStorage.getAllKeys()));
-    expect(stored).not.toMatch(/周五|fixture/);
+    expect(stored).toContain('周五的安排');
+    expect(stored).not.toMatch(/周五前|# 周五|fixture/);
     expect(await run('open')).toMatchObject({ segments, summary: a.summary });
     expect([submitted, summarized]).toEqual([1, 1]);
     const calls = transport.mock.calls;
@@ -146,6 +148,40 @@ it('直连千问，在原云端目录分别新建 Markdown，重开只读云端�
     for (const [, options] of calls.filter(([, opts]) => opts?.method === 'PUT')) {
         expect(options?.headers).toMatchObject({ 'If-None-Match': '*' });
     }
+});
+
+it('已登记总结时先通知详情页选中总结，再从网盘加载正文', async () => {
+    await run('start');
+    const updates: RecordingNotes[] = [];
+    const unsubscribe = watchRecordingNotes(recording, notes => updates.push(notes), 'open');
+    await new Promise(resolve => setTimeout(resolve, 0));
+    unsubscribe();
+    expect(updates[1]).toMatchObject({ phase: 'loading', hasSummary: true, summary: undefined });
+    expect(updates.at(-1)).toMatchObject({ phase: 'ready', summary: '# 周五的安排\n' });
+});
+
+it.each([
+    ['# **周五**的[安排](https://example.org)\n\n## 概览\n仅留云端', '周五的安排'],
+    ['## 概览\n仅留云端', null],
+])('已有录音补取并缓存一级标题，列表可接收后台生成结果 %s', async (content, expected) => {
+    const update = jest.fn();
+    const unsubscribe = watchRecordingSummaryTitle(recording.id, update);
+    await writeRecordingNote(recording.id, 'summary', content);
+    expect(update).toHaveBeenLastCalledWith(expected);
+    unsubscribe();
+    const stored = JSON.parse((await AsyncStorage.getItem(journal))!);
+    expect(stored.notes.summary.title).toBe(expected);
+    expect(JSON.stringify(stored)).not.toContain('仅留云端');
+    delete stored.notes.summary.title;
+    await AsyncStorage.setItem(journal, JSON.stringify(stored));
+    transport.mockClear();
+    const readTitle = () => new Promise<string | null>(resolve => {
+        const stop = watchRecordingSummaryTitle(recording.id, title => { stop(); resolve(title); });
+    });
+    expect(await readTitle()).toBe(expected);
+    expect(await readTitle()).toBe(expected);
+    expect(transport).toHaveBeenCalledTimes(1);
+    expect(transport.mock.calls[0][1]?.method).toBe('GET');
 });
 
 it.each(['qwen3.7-plus', 'qwen3.8-max', 'qwen4-max', 'qwen-custom'])('已设置的 %s 仅用于总结', async model => {
