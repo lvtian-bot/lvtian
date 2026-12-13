@@ -11,7 +11,7 @@ import { fsService, type LocalRecording } from './FileSystemService';
 import { strongWebDavEtag, WebDavProvider } from './WebDavProvider';
 import { readWebDavConnection } from './webDavCredentials';
 import {
-    copyKey, listCloudRecordings, localItem, localKey, matchesCopy, mergeRecordingLibrary, sameTarget,
+    copyKey, listCloudRecordings, localItem, localKey, matchesCopy, mergeRecordingLibrary, noteOwners, sameTarget,
     type RecordingCopy, type RecordingItem, type RecordingTarget, type RemoteRecording,
 } from './recordingLibrary';
 import { finishTransfer, isTransferring, reportProgress } from './recordingTransfers';
@@ -75,6 +75,9 @@ export async function recordingLibrary(locals: LocalRecording[], signal?: AbortS
     if (!target) return locals.map(localItem);
     const provider = await noteProvider(target);
     const files = await listCloudRecordings(provider, target.folder, signal);
+    const known = new Set(locals.map(recording => localKey(recording, target)));
+    const missing = Array.from(files.keys()).filter(key => !known.has(key)).map(key => key.slice(target.folder.length + 1));
+    const moved = await fsService.findSharedRecordings(missing, signal);
     return withJournal(async () => {
         const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(journalPrefix));
         const copies = new Map<string, RecordingTransfer>();
@@ -84,7 +87,7 @@ export async function recordingLibrary(locals: LocalRecording[], signal?: AbortS
             if (copy && recordingId.test(id)) copies.set(id, copy);
         }
         if (!sameTarget(target, activeTarget()) || signal?.aborted) throw new Error('Recording folder changed');
-        const items = mergeRecordingLibrary(locals, target, copies, files);
+        const items = mergeRecordingLibrary([...locals, ...moved], target, copies, files);
         // A refresh can bind names, but may not replace a saved deletion version.
         const updates: [string, string][] = [];
         const removed: string[] = [];
@@ -702,8 +705,17 @@ export async function writeRecordingNote(id: string, kind: NoteKind, content: st
         const title = kind === 'summary' ? summaryTitle(content) : null;
         const name = noteName(entry, kind, title);
         const key = entry.folder + '/' + name;
-        if (kind === 'summary' && await provider.getRecordingResource(key.slice(0, -3) + '.m4a')) {
-            throw new Error('Name reserved for another transcript');
+        if (kind === 'summary') {
+            // Check the same candidates a fresh listing would prefer to this recording.
+            const competing = new Set<string>();
+            for (const owner of noteOwners(key)) {
+                if (owner === copyKey(id, entry)) break;
+                competing.add(owner);
+            }
+            const listing = await provider.listDirectory(entry.folder);
+            if (listing.truncated || listing.files.some(file => !file.isDirectory && competing.has(file.key))) {
+                throw new Error('Ambiguous recording summary name');
+            }
         }
         const stamp: NoteStamp = { name, digest: CryptoJS.SHA256(content).toString() };
         const notes = { ...entry.notes, [kind]: stamp };

@@ -67,7 +67,8 @@ beforeEach(async () => {
                 files.set(path, String(options.body));
                 return response('', 201);
             }
-            if (options?.method === 'PROPFIND') return response('', 404);
+            if (options?.method === 'PROPFIND') return options.headers && new Headers(options.headers).get('Depth') === '1'
+                ? response('<multistatus/>', 207) : response('', 404);
             return response(files.get(path), files.has(path) ? 200 : 404);
         }
         if (url.includes('/uploads?')) return response({ data: {

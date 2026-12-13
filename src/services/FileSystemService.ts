@@ -529,6 +529,11 @@ class FileSystemService {
         return recordings.sort((a, b) => b.startedAt - a.startedAt);
     }
 
+    async findSharedRecordings(paths: string[], signal?: AbortSignal): Promise<LocalRecording[]> {
+        if (!paths.length) return [];
+        return await androidRecordingStorage()?.findByPaths(paths, signal) ?? [];
+    }
+
     async getRecording(id: string): Promise<LocalRecording | undefined> {
         const storage = androidRecordingStorage();
         return storage ? await storage.get(id) ?? undefined : privateRecording(id);

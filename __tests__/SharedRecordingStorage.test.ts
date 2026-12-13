@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File } from 'expo-file-system';
-import fs, { MediaStore } from 'react-native-fs2';
+import { MediaStore } from 'react-native-fs2';
 import { sharedRecordingStorage } from '../src/services/sharedRecordingStorage';
 
 const mockSources = new Map<string, number>();
@@ -22,8 +22,6 @@ jest.mock('expo-file-system', () => ({
 }));
 
 jest.mock('react-native-fs2', () => ({
-    __esModule: true,
-    default: { ExternalStorageDirectoryPath: '/sdcard', readDir: jest.fn() },
     MediaStore: {
         queryMediaStore: jest.fn(),
         copyToMediaStore: jest.fn(),
@@ -42,7 +40,6 @@ const title = '原始录音';
 beforeEach(async () => {
     jest.clearAllMocks();
     await AsyncStorage.clear();
-    jest.mocked(fs.readDir).mockResolvedValue([]);
     mockSources.clear();
     mockRows.clear();
     mockSources.set(sourceUri, size);
@@ -119,19 +116,13 @@ it('设备未保留原件及公共成品时，从待重试状态恢复', async (
 it('手动整理后只发现年、月目录中的录音，并能通过新 URI 再次打开', async () => {
     const name = '2024-12-03_10-00-00.m4a';
     mockRows.set(firstUri, { name, size });
-    const root = '/sdcard/Music/Lvtian';
-    const item = (path: string, file = false) => ({
-        name: path.split('/').at(-1)!, path, size, mtime: Date.now(), isFile: () => file, isDirectory: () => !file,
-    });
-    jest.mocked(fs.readDir).mockImplementation(async path => {
-        if (path === root) return [item(root + '/2024-12'), item(root + '/2024'), item(root + '/旧.m4a', true)];
-        if (path === root + '/2024') return [item(path + '/12'), item(path + '/13')];
-        return [item(path + '/' + name, true), item(path + '/其他.md', true)];
-    });
-    const rows = await storage.list();
+    const rows = await storage.findByPaths(['2024/12/' + name, '2024-12/' + name, '2024/13/' + name, '2024/12/另一个/' + name]);
     expect(rows).toEqual([{ id: expect.any(String), title: name.slice(0, -4), uri: firstUri,
         startedAt: new Date(2024, 11, 3, 10).getTime() }]);
-    expect(fs.readDir).toHaveBeenCalledTimes(3);
+    expect(MediaStore.queryMediaStore).toHaveBeenCalledTimes(1);
+    expect(MediaStore.queryMediaStore).toHaveBeenCalledWith({
+        fileName: name, relativePath: 'Lvtian/2024/12', mediaType: 'Audio',
+    });
     expect(await storage.get(rows[0].id)).toEqual(rows[0]);
     expect(await storage.list()).toEqual(rows);
 });
@@ -146,4 +137,16 @@ it('下载到同一个年月目录，保留原文件名且不占用新录音保�
     expect(await storage.get(id)).toMatchObject({ title, uri: firstUri });
     await expect(storage.importFile(id, title, source, '2024/12')).rejects.toThrow('already exists');
     expect(MediaStore.copyToMediaStore).toHaveBeenCalledTimes(1);
+});
+
+it('已登记地址失效时，即使离线也能按默认时间名找回移动过的录音', async () => {
+    const stamp = new Date(2024, 11, 3, 10).getTime();
+    await AsyncStorage.setItem('@lvtian/recordings', JSON.stringify({
+        recordings: { [stamp + '-0123456789abcdef']: firstUri + '9' },
+    }));
+    mockRows.set(firstUri, { name: '2024-12-03_10-00-00.m4a', size });
+    jest.mocked(MediaStore.queryMediaStore).mockRejectedValueOnce(new Error('URI expired'));
+    const recordings = await storage.list();
+    expect(recordings).toEqual([expect.objectContaining({ uri: firstUri, startedAt: stamp })]);
+    expect(await storage.list()).toEqual(recordings);
 });

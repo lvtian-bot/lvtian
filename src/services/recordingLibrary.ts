@@ -67,24 +67,29 @@ export function localKey(local: LocalRecording, target: RecordingTarget) {
     return `${target.folder}/${recordingMonth(local.startedAt)}/${local.title}.m4a`;
 }
 
-// A transcript takes precedence over a summary with the same name. For overlapping
-// stems (e.g. "会议" and "会议-一组"), only the longest complete stem owns the note.
+// Exact transcript first, then the longest complete recording stem.
+export function* noteOwners(key: string) {
+    const stem = key.slice(0, -3);
+    const start = key.lastIndexOf('/') + 1;
+    yield stem + '.m4a';
+    for (let end = stem.lastIndexOf('-'); end > start; end = stem.lastIndexOf('-', end - 1)) {
+        yield stem.slice(0, end) + '.m4a';
+    }
+}
+
 function associateDocuments(files: Map<string, ListedAudio>, notes: string[]) {
     const ambiguous = new Set<string>();
     for (const key of notes) {
-        const stem = key.slice(0, -3);
-        const direct = files.get(stem + '.m4a');
-        if (direct) {
-            (direct.documents ??= {}).transcript = key.slice(key.lastIndexOf('/') + 1);
-            continue;
-        }
-        const start = key.lastIndexOf('/') + 1;
-        for (let end = stem.lastIndexOf('-'); end > start; end = stem.lastIndexOf('-', end - 1)) {
-            const file = files.get(stem.slice(0, end) + '.m4a');
+        for (const owner of noteOwners(key)) {
+            const file = files.get(owner);
             if (!file) continue;
             const docs = file.documents ??= {};
-            if (docs.summary) ambiguous.add(file.key);
-            docs.summary = key.slice(start);
+            const name = key.slice(key.lastIndexOf('/') + 1);
+            if (owner === key.slice(0, -3) + '.m4a') docs.transcript = name;
+            else {
+                if (docs.summary) ambiguous.add(file.key);
+                docs.summary = name;
+            }
             break;
         }
     }

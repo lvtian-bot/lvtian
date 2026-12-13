@@ -4,7 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { WebDavProvider } from '../src/services/WebDavProvider';
 import { useSettingsStore } from '../src/store/useSettingsStore';
-import { deleteLocalRecording, readRecordingNote, recordingLibrary, transferRecording, watchRecordingSummaryTitle } from '../src/services/recordingWebDav';
+import { deleteLocalRecording, readRecordingNote, recordingLibrary, transferRecording, watchRecordingSummaryTitle, writeRecordingNote } from '../src/services/recordingWebDav';
 import { useRecordingTransfers } from '../src/services/recordingTransfers';
 import { downloadToFile } from '../src/services/NativeDownloadService';
 import type { CloudFileItem } from '../src/services/CloudService';
@@ -258,4 +258,21 @@ it('私有录音目录直接按年月存放，删除单条不会影响同月其�
     expect(await fsService.listRecordings()).toHaveLength(2);
     await fsService.deleteRecording(first!);
     expect(await fsService.listRecordings()).toEqual([saved]);
+});
+
+it('刷新时按云端相对路径找回手机上更换过地址的同名录音', async () => {
+    const find = jest.spyOn(fsService, 'findSharedRecordings').mockResolvedValue([local]);
+    const items = await recordingLibrary([]);
+    expect(find).toHaveBeenCalledWith(['2026/12/会议.m4a'], undefined);
+    expect(items).toEqual([expect.objectContaining({ local, paired: expect.objectContaining({ name: '会议.m4a' }) })]);
+    expect(downloadToFile).not.toHaveBeenCalled();
+});
+
+it.each(['会议-一组', '会议-一组-周五'])('避免为会议写入会被 %s 抢占的总结', async name => {
+    await AsyncStorage.setItem(key, JSON.stringify(backup));
+    files.push({ ...audio, key: directory + '/' + name + '.m4a' });
+    const create = jest.spyOn(provider, 'createRecordingNote');
+    await expect(writeRecordingNote(local.id, 'summary', '# 一组-周五')).rejects.toThrow('Ambiguous');
+    expect(create).not.toHaveBeenCalled();
+    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toEqual(backup);
 });

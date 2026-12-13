@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, Paths } from 'expo-file-system';
 import CryptoJS from 'crypto-js';
-import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
+import { recordingDate, recordingMonth, recordingTimestamp } from '../utils/recordingTime';
 import type { LocalRecording } from './FileSystemService';
 
 const indexKey = '@lvtian/recordings';
@@ -112,37 +112,32 @@ async function checkedRename(uri: string, title: string) {
     }
 }
 
-// A system file manager can change the MediaStore URI when moving a recording.
-// Discover only accessible M4As in the two directory levels owned by this album.
-async function discoverRecordings(index: RecordingIndex, known: LocalRecording[]) {
-    const fs = (require('react-native-fs2') as typeof import('react-native-fs2')).default;
-    if (!fs?.ExternalStorageDirectoryPath) return;
-    const root = fs.ExternalStorageDirectoryPath + '/Music/' + album;
-    const read = (path: string) => fs.readDir(path).catch(() => []);
-    const paths = new Set(known.map(row => recordingMonth(row.startedAt) + '/' + row.title + extension));
-    const initial = known.length;
-    for (const year of await read(root)) {
-        if (!year.isDirectory() || !yearPart.test(year.name)) continue;
-        for (const month of await read(year.path)) {
-            if (!month.isDirectory() || !monthPart.test(month.name)) continue;
-            const folder = year.name + '/' + month.name;
-            for (const file of await read(month.path)) {
-                if (!file.isFile() || !file.name.endsWith(extension) || paths.has(folder + '/' + file.name)
-                    || (index.pending && stagedName(index.pending) === file.name)) continue;
-                const media = await mediaStore().queryMediaStore({
-                    fileName: file.name, relativePath: album + '/' + folder, mediaType: audio,
-                }).catch(() => undefined);
-                if (!media || media.size <= 0 || media.name !== file.name || media.uri === index.pending?.uri) continue;
-                const title = media.name.slice(0, -extension.length);
-                const startedAt = recordingDate(title, folder, file.mtime);
-                const id = String(startedAt).padStart(13, '0') + '-' + CryptoJS.SHA256(media.uri).toString().slice(0, 16);
-                if (!idPattern.test(id)) continue;
-                index.recordings[id] = media.uri;
-                known.push({ id, startedAt, title, uri: media.uri });
-            }
-        }
+// MediaStore can issue a new URI after a manual move. Look up only exact names
+// from the recording index or the cloud listing, never arbitrary storage paths.
+async function findMoved(index: RecordingIndex, paths: Iterable<string>, signal?: AbortSignal) {
+    const found: LocalRecording[] = [];
+    const registered = new Set(Object.values(index.recordings));
+    for (const path of paths) {
+        if (signal?.aborted) break;
+        const match = /^(\d{4}\/(?:0[1-9]|1[0-2]))\/([^/\\]+)\.m4a$/.exec(path);
+        if (!match) continue;
+        const [, month, title] = match;
+        const fileName = title + extension;
+        if (index.pending && stagedName(index.pending) === fileName) continue;
+        const media = await mediaStore().queryMediaStore({
+            fileName, relativePath: album + '/' + month, mediaType: audio,
+        }).catch(() => undefined);
+        if (!media || media.size <= 0 || media.name !== fileName || registered.has(media.uri)
+            || media.uri === index.pending?.uri || media.relativePath?.replace(/\/$/, '') !== 'Music/' + album + '/' + month) continue;
+        const startedAt = recordingDate(title, month, NaN);
+        const id = String(startedAt).padStart(13, '0') + '-' + CryptoJS.SHA256(media.uri).toString().slice(0, 16);
+        if (!idPattern.test(id)) continue;
+        index.recordings[id] = media.uri;
+        registered.add(media.uri);
+        found.push({ id, startedAt, title, uri: media.uri });
     }
-    if (known.length !== initial) await writeIndex(index);
+    if (found.length) await writeIndex(index);
+    return found;
 }
 
 export const sharedRecordingStorage = {
@@ -224,11 +219,21 @@ export const sharedRecordingStorage = {
 
     list: () => serialized(async () => {
         const index = await readIndex();
-        const result = await Promise.all(Object.entries(index.recordings).map(([id, uri]) => readRecording(id, uri)));
-        const known = result.filter(recording => recording !== null);
-        await discoverRecordings(index, known);
-        return known;
+        const missing = new Set<string>();
+        const result = await Promise.all(Object.entries(index.recordings).map(async ([id, uri]) => {
+            const recording = await readRecording(id, uri).catch(() => null);
+            if (!recording && idPattern.test(id)) {
+                const stamp = Number(id.slice(0, 13));
+                missing.add(recordingMonth(stamp) + '/' + recordingTimestamp(new Date(stamp)) + extension);
+            }
+            return recording;
+        }));
+        const moved = await findMoved(index, missing);
+        return [...result.filter(recording => recording !== null), ...moved];
     }),
+
+    findByPaths: (paths: string[], signal?: AbortSignal) => serialized(async () =>
+        findMoved(await readIndex(), paths, signal)),
 
     get: (id: string) => serialized(async () => readRecording(id, (await readIndex()).recordings[id])),
 
