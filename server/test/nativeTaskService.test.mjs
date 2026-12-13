@@ -446,6 +446,43 @@ test('recurring delivery can be quiet only when its native batch contains exactl
   }
 });
 
+test('only verified DSH tool middle prune pairs may be ignored for quiet decisions', async t => {
+  const f = await fixture(t);
+  await f.service.create({ ...input, prompt: optedInPrompt });
+  const delivery = receipt(f, 'pruned', '2099-02-01T00:00:00.000Z', optedInPrompt);
+  const long = 'a'.repeat(6000);
+  const short = long.slice(0, 4096) + '\n\n[... tool result middle pruned ...]\n\n' + long.slice(-1024);
+  const tool = (seq, turn, text) => surface('tool/result', seq, { turn, step: 1, message: {
+    id: `msg-${turn}`, source: { kind: 'tool', callId: 'read' }, role: 'tool', toolCallId: 'read', isError: false, content: [block(text)],
+  } });
+  const pair = (seq, turn, target) => {
+    const prune = event('compaction/prune', seq, { shadowedRange: { start: target, end: target }, shadowedSeqs: [target], shadowedTokenCount: 1600 });
+    const update = tool(seq + 1, turn, short);
+    update.event.surfaceOp = { op: 'replace', startSeq: target, endSeq: target };
+    update.event.sourceEventSeqs = [target];
+    return [prune, update];
+  };
+  const original = tool(4, 1, long);
+  const output = [assistant(3, [{ type: 'tool-call', id: 'read', name: 'read' }]), original,
+    ...pair(5, 0, 0), ...pair(7, 1, 4), assistant(9, [block(unchanged)])];
+  setQuietDelivery(f, delivery);
+  const records = [tool(0, 0, long), ...runEvents(f, delivery, { output })];
+  const quiet = async () => (await f.service.getReportResult(f.task.id, delivery.messageId)).quiet;
+  f.client.page = async () => ({ records, hasMore: false });
+  assert.equal(await quiet(), true);
+  f.client.page = async ({ beforeSeq }) => beforeSeq === undefined ? { records: records.slice(1), hasMore: true }
+    : { records: records.slice(0, 1), hasMore: false };
+  assert.equal(await quiet(), true, 'can verify a previous turn across page boundaries');
+  for (const corrupt of [r => r.shift(), r => r[5].event.data.shadowedSeqs.push(1), r => r[6].event.sourceEventSeqs = [4],
+    r => r[6].event.data.message.id = 'unknown', r => r[8].event.data.message.isError = true,
+    r => r[8].event.data.message.content = [block('warning')], r => r[4].event.data.message.isError = true,
+    r => r[7].event.type = 'step/end', r => r[6].event.data.error = 'error']) {
+    const changed = structuredClone(records); corrupt(changed);
+    f.client.page = async () => ({ records: changed, hasMore: false });
+    assert.equal(await quiet(), undefined, String(corrupt));
+  }
+});
+
 test('only exact visible no-change with complete unambiguous terminal native facts can be quiet', async t => {
   const f = await fixture(t);
   assert.equal((await f.service.create({ ...input, prompt: optedInPrompt })).status, 'ready');

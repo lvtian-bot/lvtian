@@ -10,7 +10,7 @@ import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import {
     addRecoveryWindow, autonomousReplyId, backgroundRecoveryId, readRecoveryCheckpoint, type BackgroundRecoveryCheckpoint,
 } from './backgroundJobRecovery.js';
-import { backgroundRecoveryText, type BackgroundRecoveryNotice } from './backgroundRecoveryLocale.js';
+import { backgroundRecoveryText, reportPausedText, type BackgroundRecoveryNotice } from './backgroundRecoveryLocale.js';
 import path from 'node:path';
 import { NativeTaskReporting, TaskReportStore, reportMessageId, taskReportPrompt, type TaskReport } from './nativeTaskReporting.js';
 import fs from 'node:fs';
@@ -1538,6 +1538,28 @@ export class LvtianServer {
         this.sessionManager.setPendingBackground(sessionId, updated, true);
     }
 
+    private notifyPausedReport({ id, title }: { id: string; title: string }): boolean {
+        const sessionId = 'main';
+        if (this.isDraining || this.acpEngine.isRunning(sessionId)) return false;
+        const session = this.sessionManager.getOrCreateSession(sessionId);
+        if (session.pendingApprovals.length || session.messages.some(m => m.role === 'user' && m.status === 'queued')) return false;
+        const messageId = `alert-${reportMessageId(id)}`;
+        const existing = session.messages.find(m => m.id === messageId);
+        if (existing && (existing.role !== 'assistant' || existing.source !== 'native_task_report' || existing.reportDeliveryId !== id)) {
+            throw new Error('task_report_alert_identity_conflict');
+        }
+        const message = existing ?? this.sessionManager.addMessage(sessionId, {
+            id: messageId, role: 'assistant', source: 'native_task_report', reportDeliveryId: id,
+            content: reportPausedText(title), timestamp: Date.now(), completedAt: Date.now(), status: 'done',
+        });
+        this.sessionManager.persistDurableMessage(sessionId, messageId);
+        // Only the durable alert owner sends best-effort notifications, never replay them on restart.
+        if (!this.taskReportStore?.acknowledgeAlert(id)) return true;
+        this.broadcastRecentMessage(sessionId, messageId);
+        this.pushCompletedChatReply(sessionId, message);
+        return true;
+    }
+
     /** Deliver through the SAME main ACP agent, never as a synthetic user message.
      * Buffer model output until terminal success, then persist outbox before publishing a stable-ID message. */
     private async reportNativeTask(report: TaskReport): Promise<boolean> {
@@ -1549,6 +1571,7 @@ export class LvtianServer {
         const messageId = reportMessageId(report.id);
         let identityConflict = false;
         let generationFailed = false;
+        let confirmedEmpty = false;
         let engineSessionId: string | undefined;
         let submitted = false;
         let toolsUsed = false;
@@ -1585,6 +1608,7 @@ export class LvtianServer {
                         }
                     },
                 }, undefined, 'task_report');
+                confirmedEmpty = submitted && completed && !toolsUsed && !text.trim();
                 if (!completed || toolsUsed || !text.trim()) {
                     throw new Error('task_report_agent_incomplete');
                 }
@@ -1609,10 +1633,10 @@ export class LvtianServer {
                 store.pause(report.id);
             } else if (generationFailed) {
                 const providerBlocked = failure === 'authentication' || failure === 'quota';
-                const retryable = !toolsUsed && promptSettled && (providerBlocked || failure === 'context_overflow' || failure === 'transient');
+                const retryable = confirmedEmpty || (!toolsUsed && promptSettled && (providerBlocked || failure === 'context_overflow' || failure === 'transient'));
                 if (engineSessionId && submitted && retryable) store.markSubmissionRetryable(report.id, engineSessionId);
-                if (!this.isDraining && engineSessionId && !toolsUsed && (!submitted || failure === 'context_overflow')
-                    && store.reserveRecovery(report.id, engineSessionId)) {
+                if (engineSessionId && !toolsUsed && (!submitted || failure === 'context_overflow' || confirmedEmpty)
+                    && store.reserveRecovery(report.id, engineSessionId, confirmedEmpty) && !this.isDraining) {
                     try {
                         await this.acpEngine.prepareContextHandoff(sessionId, engineSessionId);
                         store.markRecoveryPrepared(report.id, engineSessionId);
@@ -1812,6 +1836,7 @@ export class LvtianServer {
                 service: this.nativeTasks.service, store: this.taskReportStore,
                 ...(this.nativeTasks.watchChanges ? { watchChanges: (onChange, signal) => this.nativeTasks!.watchChanges!(onChange, signal) } : {}),
                 report: report => this.reportNativeTask(report),
+                alert: notice => this.notifyPausedReport(notice),
             });
             this.taskReporting.start();
         }

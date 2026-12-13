@@ -414,9 +414,11 @@ export class NativeTaskService {
     const client = await this.options.clientFactory(); const projection = await client.projections({ sessionId: targetSessionId });
     if (!projection || projection.kind !== 'sequenced') return { result };
     let beforeSeq: number | undefined; const events: SessionWireEvent[] = [];
+    let remainingPages = 20;
     for (let count = 0; count < 20; count++) {
       const page = await client.page({ address: { kind: 'session', sessionId: delivery.targetSessionId }, throughSeq: projection.asOfSeq, maxMessages: 100, ...(beforeSeq !== undefined ? { beforeSeq } : {}) });
       events.unshift(...page.records.map(record => record.event));
+      remainingPages = page.hasMore ? 19 - count : 0;
       const delivered = events.find(event => event.type === 'user/message' && object(event.data).id === delivery.messageId);
       if (delivered && events.some(event => event.type === 'turn/start' && event.seq < delivered.seq)) break;
       if (!page.hasMore) break;
@@ -443,11 +445,24 @@ export class NativeTaskService {
     if (end) { result.status = 'ended'; const reason = object(object(end.data).reason).kind; if (typeof reason === 'string') result.endReason = reason; }
     // An open persisted turn is not proof the process is currently running (or awaiting approval).
     if (reporting && end && result.endReason === 'completed' && !result.truncated
-        && result.assistantText.length === 1 && result.assistantText[0] === NO_TASK_CHANGE
-        && hasOnlyNoChangeOutput(events, start, delivered, end)) {
+        && result.assistantText.length === 1 && result.assistantText[0] === NO_TASK_CHANGE) {
       try {
         const grant = await this.getQuietGrant(row, delivery);
         if (grant) {
+          // A native prune can refer to an older turn outside the current page. Missing originals veto silence.
+          let earliest = start.seq;
+          for (const e of events) if (e.seq > start.seq && e.seq < end.seq && e.type === 'compaction/prune') {
+            const seq = object(object(e.data).shadowedRange).start;
+            if (typeof seq === 'number') earliest = Math.min(earliest, seq);
+          }
+          while (remainingPages-- > 0 && events[0]!.seq > earliest) {
+            const beforeSeq = events[0]!.seq;
+            const page = await client.page({ address: { kind: 'session', sessionId: targetSessionId }, throughSeq: projection.asOfSeq, maxMessages: 100, beforeSeq });
+            if (!page.records.length || page.records.some(record => record.event.seq >= beforeSeq)) return { result };
+            events.unshift(...page.records.map(record => record.event).sort((a, b) => a.seq - b.seq));
+            if (!page.hasMore) break;
+          }
+          if (!hasOnlyNoChangeOutput(events, start, delivered, end)) return { result };
           // The catalog's latest receipt has no sent-prompt snapshot. Query history
           // only for a quiet candidate with an authorization, not ordinary results.
           const historic: ScheduleDeliveryRecord = delivery === row.lastDelivery ? await this.selectedDelivery(row, messageId, true) : delivery;

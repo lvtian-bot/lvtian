@@ -1259,6 +1259,7 @@ export class AcpEngineManager {
                 this.sessionManager.setHandoffPending(sessionId, false);
             }
 
+            if (source === 'task_report' && !response?.stopReason) throw new Error('missing_report_stop_reason');
             this.finalizeRun(sessionId, runtime, response?.stopReason ?? 'end_turn', source);
         } catch (err: unknown) {
             // 若轮换首轮请求异常失败，恢复提要文件以支持用户后续重试注入（被中断停止时不恢复旧提要，避免覆盖新提要）

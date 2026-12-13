@@ -25,6 +25,41 @@ function fixture(t, execute) {
 }
 function enqueue(store, id = 'delivery-1') { store.observe('task-1', 'Git同步', result(id)); return store.next(); }
 
+test('pause alerts survive restart and persistence failure, but do not replay old pauses or task output', async t => {
+    const { store, server, sm, engine } = fixture(t, () => assert.fail('must not regenerate'));
+    const filename = path.join(server.config.dataDir, 'reports.sqlite');
+    const old = enqueue(store, 'historic');
+    store.pause(old.id);
+    store.acknowledgeAlert(old.id);
+    const report = enqueue(store);
+    store.pause(report.id);
+    let pushes = 0;
+    server.pushCompletedChatReply = () => { pushes++; };
+    const reporter = new NativeTaskReporting({ store, alert: n => server.notifyPausedReport(n), report: () => assert.fail() });
+    engine.isRunning = () => true;
+    await reporter.drain();
+    assert.equal(sm.getOrCreateSession('main').messages.length, 0);
+    engine.isRunning = () => false;
+    const persist = sm.persistDurableMessage.bind(sm);
+    sm.persistDurableMessage = () => { throw new Error('disk unavailable'); };
+    await reporter.drain();
+    assert.equal(pushes, 0);
+    sm.persistDurableMessage = persist;
+    const cold = new TaskReportStore(filename);
+    t.after(() => cold.close());
+    server.taskReportStore = cold;
+    server.sessionManager = new SessionManager(server.config.dataDir);
+    const pending = cold.nextAlert(Date.now() + 60000);
+    assert.equal(pending.id, report.id);
+    server.notifyPausedReport(pending);
+    assert.equal(pushes, 1);
+    const messages = new SessionManager(server.config.dataDir).getOrCreateSession('main').messages;
+    assert.equal(messages.length, 1);
+    assert.ok(!messages[0].content.includes('完整10仓明细'));
+    assert.equal(cold.nextAlert(Date.now() + 60000), undefined);
+    assert.equal(cold.next(), undefined);
+});
+
 test('offline report calls actual main agent with full input then publishes only assistant reply', async t => {
     let calls = 0;
     const { store, sm, server } = fixture(t, async (session, id, prompt, cb, attachments, source) => {
