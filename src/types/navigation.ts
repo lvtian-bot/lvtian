@@ -13,7 +13,7 @@ export interface ChatArticleReference {
 
 export type MainTabParamList = {
     Chat: NavigatorScreenParams<ChatStackParamList> | undefined;
-    Moments: undefined;
+    Space: undefined;
     Recording: undefined;
     Flash: undefined;
     Me: undefined;
@@ -30,6 +30,7 @@ export type RecordingStackParamList = {
 
 export type RootStackParamList = {
     MainTabs: NavigatorScreenParams<MainTabParamList>;
+    Moments: undefined;
     TaskDetail: { taskId: string; connectionKey: string };
     RecordMeeting: { autoStart: boolean };
     RecordingSettings: undefined;
@@ -48,6 +49,6 @@ export type RootStackParamList = {
     AgentConfig: undefined; // AI 智能体配置页面
     Connectors: undefined;
     AppSettings: undefined; // App 设置页面（阅读与显示、通知）
-    ServerFileList: { initialPath?: string } | undefined; // 系统文件（由「我」页进入）
-    CloudFileList: { prefix?: string } | undefined; // 云盘文件（由「我」页进入）
+    ServerFileList: { initialPath: string; folder: 'workspace' | 'permanentNotes' } | undefined;
+    CloudFileList: { prefix?: string } | undefined;
 };

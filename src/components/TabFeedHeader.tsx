@@ -36,7 +36,7 @@ export function TabFeedHeader({ label, leading, settingsLabel, onSettings, onSea
     );
 }
 
-// 44 dp 点击区上下各借用 8 dp 留白，保持与动态的 28 dp 标题行对齐。
+// 44 dp 点击区上下各借用 8 dp 留白，保持与空间的 28 dp 标题行对齐。
 const styles = StyleSheet.create({
     row: { flexDirection: 'row', alignItems: 'center', marginTop: -theme.spacing.sm, marginRight: -theme.spacing.sm },
     heading: { flex: 1, paddingTop: theme.spacing.sm },

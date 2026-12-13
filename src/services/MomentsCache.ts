@@ -3,7 +3,6 @@ import Utf8 from 'crypto-js/enc-utf8';
 import { stableHash } from '../utils/identityHash';
 import { isMomentsPage, type MomentsConnection, type MomentsPage } from './MomentsService';
 
-export const MOMENTS_REFRESH_INTERVAL = 5 * 60_000;
 const storageKey = 'lvtian-moments-first-page-v1';
 const maxBytes = 1024 * 1024;
 let writes = Promise.resolve();
