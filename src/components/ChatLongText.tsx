@@ -5,10 +5,8 @@ import Icon from '@expo/vector-icons/MaterialIcons';
 import { themedStyles, useAppColors } from '../utils/appearance';
 
 interface LongTextProps {
-    text: string;
     user: boolean;
     streaming: boolean;
-    lineHeight: number;
     open: () => void;
     expanded: boolean;
     toggle: () => void;
@@ -16,7 +14,7 @@ interface LongTextProps {
 }
 
 // 裁剪视口而非截断原文：保留 Markdown 结构、链接目标和长按复制的完整内容。
-export function ChatLongText({ text, user, streaming, lineHeight, open, expanded, toggle, shift, children }:
+export function ChatLongText({ user, streaming, open, expanded, toggle, shift, children }:
     React.PropsWithChildren<LongTextProps>) {
     const { t } = useTranslation();
     const colors = useAppColors();
@@ -25,17 +23,17 @@ export function ChatLongText({ text, user, streaming, lineHeight, open, expanded
     const [bodyHeight, setBodyHeight] = useState(0);
     const body = useRef<ComponentRef<typeof View>>(null);
     const anchor = useRef<number | undefined>(undefined);
-    // 每个 Unicode 码点最多占两个 UTF-16 单元，只在临界区间精确计数。
-    const long = !streaming && (bodyHeight > height || text.length > 1000 || (text.length > 500 && Array.from(text).length > 500));
+    // 直接限制视口，首帧无需等待正文测量。内层保留完整排版高度。
+    const limited = !streaming && !expanded;
+    const long = !streaming && bodyHeight > height;
     const folded = long && !expanded;
-    const cap = Math.min(lineHeight * 10, height * 0.7);
     const onToggle = () => {
         // 倒序列表默认固定气泡底部。展开时保留首行的位置；收起时保留操作栏的位置。
         if (folded) anchor.current = body.current?.getBoundingClientRect?.().top;
         toggle();
     };
     return <View>
-        <View ref={body} style={folded ? [styles.clip, { maxHeight: cap }] : undefined}
+        <View ref={body} style={limited ? [styles.clip, { maxHeight: height }] : undefined}
             onLayout={() => {
                 const before = anchor.current;
                 if (before === undefined || folded) return;
@@ -46,7 +44,7 @@ export function ChatLongText({ text, user, streaming, lineHeight, open, expanded
             <View style={styles.body} testID="chat-text-measure" onLayout={event => setBodyHeight(event.nativeEvent.layout.height)}>
                 {children}
             </View>
-            {folded && bodyHeight > cap && <View pointerEvents="none" style={[styles.fade, user ? styles.user : styles.assistant]} />}
+            {folded && <View pointerEvents="none" style={[styles.fade, user ? styles.user : styles.assistant]} />}
         </View>
         {long && <View style={styles.actions}>
             <Pressable testID="chat-toggle-text" accessibilityRole="button" accessibilityState={{ expanded }} onPress={onToggle} style={styles.button}>

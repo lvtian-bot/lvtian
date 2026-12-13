@@ -1149,7 +1149,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     });
                     const fold = (key: string, text: string, children: React.ReactNode) => {
                         const id = `${rowKey}:${key}`;
-                        return <ChatLongText text={text} user={isUser} streaming={streaming} lineHeight={metrics.chatLineHeight}
+                        return <ChatLongText user={isUser} streaming={streaming}
                             expanded={expandedParts.has(id)} toggle={() => setExpandedParts(previous => {
                                 const next = new Set(previous);
                                 if (next.has(id)) next.delete(id); else next.add(id);
