@@ -1,13 +1,16 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { useIsFocused, type CompositeScreenProps } from '@react-navigation/native';
+import { useIsFocused, useScrollToTop, type CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 
 import { ActionSheetModal } from '../components/ActionSheetModal';
-import { feedCardStyles } from '../components/feedCardStyles';
+import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../components/feedCardStyles';
+import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
+import { TabFeedHeader } from '../components/TabFeedHeader';
+import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet, useSettingsFont } from '../components/settings';
 import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
@@ -40,9 +43,14 @@ export function RecordingsScreen({ navigation }: Props) {
     const [listError, setListError] = useState(false);
     const [durations, setDurations] = useState<Record<string, number>>({});
     const durationsRef = useRef<Record<string, number>>({});
+    const listStyle = useTabFeedListStyle();
+    const listRef = useRef<SectionList<LocalRecording>>(null);
+    useScrollToTop(listRef);
+    const [refreshing, setRefreshing] = useState(false);
     const request = useRef(0);
     const reload = useCallback(async () => {
         const current = ++request.current;
+        setRefreshing(true);
         try {
             const list = await fsService.listRecordings();
             if (request.current !== current) return;
@@ -51,30 +59,19 @@ export function RecordingsScreen({ navigation }: Props) {
         } catch (error) {
             console.warn('[recordings history]', error);
             if (request.current === current) setListError(true);
+        } finally {
+            if (request.current === current) setRefreshing(false);
         }
     }, []);
     const [folderOpen, setFolderOpen] = useState(false);
     const [menuRecording, setMenuRecording] = useState<LocalRecording>();
     const [editing, setEditing] = useState<{ recording: LocalRecording; title: string }>();
 
-    useLayoutEffect(() => {
-        navigation.setOptions({
-            headerRight: () => (
-                <TouchableOpacity
-                    accessibilityRole="button"
-                    accessibilityLabel={t('recordings.settings')}
-                    hitSlop={8}
-                    style={styles.settings}
-                    onPress={() => setFolderOpen(true)}
-                >
-                    <Icon name="settings" size={24} color={colors.textSecondary} />
-                </TouchableOpacity>
-            ),
-        });
-    }, [navigation, t, colors, styles]);
+    const { refreshControl, indicator } = useTabRefreshControl(refreshing, reload);
 
     useEffect(() => {
         if (!isFocused) {
+            setRefreshing(false);
             setMenuRecording(undefined);
             setEditing(undefined);
             return;
@@ -119,9 +116,9 @@ export function RecordingsScreen({ navigation }: Props) {
         }
         return Array.from(months.values());
     }, [recordings, resolvedLanguage]);
-    const dateText = (recording: LocalRecording) => new Date(recording.startedAt).toLocaleString(
-        resolvedLanguage, { dateStyle: 'medium', timeStyle: 'medium' },
-    );
+    const dateFormatter = useMemo(() => new Intl.DateTimeFormat(resolvedLanguage, {
+        month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+    }), [resolvedLanguage]);
 
     const closeRename = () => {
         if (!isBusy()) setEditing(undefined);
@@ -142,16 +139,21 @@ export function RecordingsScreen({ navigation }: Props) {
                 return next;
             });
             setRecordings(current => current.filter(item => item.id !== recording.id));
-            if (navigation.isFocused()) void reload();
+            if (navigation.isFocused()) reload();
         });
     };
 
     return (
         <View style={feedCardStyles(colors).page}>
             <SectionList
+                ref={listRef}
                 sections={sections}
+                automaticallyAdjustContentInsets={false}
+                contentInsetAdjustmentBehavior="never"
+                ListHeaderComponent={<TabFeedHeader label={t('recordings.title')} leading={indicator}
+                    settingsLabel={t('recordings.settings')} onSettings={() => setFolderOpen(true)} />}
                 keyExtractor={item => item.id}
-                contentContainerStyle={[feedCardStyles(colors).list, { paddingBottom: startButtonBottom + startButtonHeight + theme.spacing.md }]}
+                contentContainerStyle={[listStyle, { paddingBottom: startButtonBottom + startButtonHeight + theme.spacing.md }]}
                 stickySectionHeadersEnabled={false}
                 renderSectionHeader={({ section }) => (
                     <Text accessibilityRole="header" style={styles.sectionTitle}>{section.title}</Text>
@@ -170,7 +172,7 @@ export function RecordingsScreen({ navigation }: Props) {
                             </View>
                             <View style={styles.main}>
                                 <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
-                                <Text style={styles.details}>{dateText(item)}</Text>
+                                <Text style={styles.details}>{dateFormatter.format(item.startedAt)}</Text>
                             </View>
                             {durations[item.id] ? (
                                 <Text style={styles.duration}>{formatRecordingTime(durations[item.id])}</Text>
@@ -189,10 +191,10 @@ export function RecordingsScreen({ navigation }: Props) {
                         </Pressable>
                     </View>
                 )}
-                onRefresh={reload}
-                refreshing={false}
+                refreshControl={refreshControl}
                 ListEmptyComponent={<Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text>}
             />
+            <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
             <View pointerEvents="box-none" style={[styles.startPosition, { bottom: startButtonBottom }]}>
                 <Pressable
                     accessibilityRole="button"
@@ -238,7 +240,6 @@ export function RecordingsScreen({ navigation }: Props) {
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
-    settings: { padding: 8 },
     startPosition: { position: 'absolute', left: 0, right: 0, alignItems: 'center' },
     startButton: {
         width: 84, height: startButtonHeight, borderRadius: startButtonHeight / 2,
@@ -250,8 +251,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         color: colors.textSecondary,
         fontSize: auxFontSizes.secondary,
         fontWeight: '600',
-        paddingHorizontal: theme.spacing.sm,
-        paddingVertical: theme.spacing.sm,
+        paddingBottom: theme.spacing.sm,
     },
     item: { flexDirection: 'row', paddingVertical: 0 },
     itemBody: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 12 },

@@ -82,9 +82,8 @@ const FlashStackScreen = () => {
 
 const RecordingStackScreen = () => {
     const { t } = useTranslation();
-    const options = usePageHeaderOptions();
     return (
-        <RecordingStack.Navigator screenOptions={options}>
+        <RecordingStack.Navigator screenOptions={tabHomeStackOptions}>
             <RecordingStack.Screen
                 name="Recordings"
                 getComponent={() => require('../screens/RecordingsScreen').RecordingsScreen}

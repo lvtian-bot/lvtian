@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import type { FlashNote } from '../services/FlashNoteService';
 import { useSettingsFont } from './settings/useSettingsFont';
 import { formatNoteTimestamp } from '../utils/formatNoteTime';
+import { auxFontSizes } from '../utils/fontSize';
 import { theme } from '../utils/theme';
 import { feedCardStyles } from './feedCardStyles';
 
@@ -45,6 +46,6 @@ export function FlashNoteCard({ item, onPress, onLongPress }: FlashNoteCardProps
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
-    timestamp: { fontSize: 14, color: colors.mutedText, marginBottom: theme.spacing.xs },
+    timestamp: { fontSize: auxFontSizes.caption, color: colors.textSecondary, marginBottom: theme.spacing.xs },
     content: { color: colors.text },
 }));

@@ -164,18 +164,13 @@ export const MeScreen = () => {
                     </SettingsGroup>
                 </View>
 
-                {/* 卡片二：云端与闪念 */}
+                {/* 卡片二：云盘文件 */}
                 <View style={styles.cardWrapper}>
                     <SettingsGroup>
                         <SettingsRow
                             title={t('browser.cloudFiles', '云盘文件')}
                             icon="cloud-outline"
                             onPress={() => navigation.navigate('CloudFileList')}
-                        />
-                        <SettingsRow
-                            title={t('settings.flashNoteConfig', '闪念设置')}
-                            icon="lightning-bolt-outline"
-                            onPress={() => navigation.navigate('FlashNoteConfig')}
                             last
                         />
                     </SettingsGroup>
