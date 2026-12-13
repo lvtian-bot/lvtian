@@ -41,7 +41,7 @@ import * as DocumentPicker from 'expo-document-picker';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import { fsService } from '../services/FileSystemService';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
+import { ChatMarkdownBubble, ChatTableViewport } from '../components/ChatMarkdownBubble';
 import { ChatLongText } from '../components/ChatLongText';
 import { ChatReplyImage } from '../components/ChatReplyImage';
 import { ChatBubbleReveal } from '../components/ChatBubbleReveal';
@@ -1090,7 +1090,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
               倒序列表的 ListHeaderComponent 落在视觉最底部，正好承载“正在工作”指示：
               它随列表滚动、不进消息数据、不参与排序，直到整轮工作结束才消失。
             */}
-            <View style={styles.chatViewport} testID="chat-message-viewport"
+            <ChatTableViewport style={styles.chatViewport} testID="chat-message-viewport"
                 onLayout={event => { viewportHeight.value = event.nativeEvent.layout.height; }}>
             <ChatSendSlideContext.Provider value={sendSlideContext}>
             <FlatList
@@ -1328,7 +1328,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 </View>
             </Animated.View>
             {selecting && <ChatBubbleSelection anchor={selecting} metrics={metrics} copy={text => copyText(text, selecting)} close={closeSelection} />}
-            </View>
+            </ChatTableViewport>
 
             {/* 向上滚动时出现的快速回到底部悬浮小圆钮：置于主容器内保证触摸响应边界完整，并跟随键盘与输入框高度平滑位移 */}
             {readingHistory && !menu && !selecting && (
