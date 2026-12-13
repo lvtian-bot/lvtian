@@ -536,6 +536,26 @@ class FileSystemService {
         return { id, title, startedAt: Number(id.slice(0, 13)), uri: destination.uri };
     }
 
+    // Downloads use the private playback library. They never enter the recorder's
+    // pending-save slot, which would treat an interrupted download as a new capture.
+    async importRecording(id: string, title: string, size: number, download: (uri: string) => Promise<void>) {
+        const directory = recordingDirectory(id);
+        const temporary = new File(Paths.cache, `recording-${id}.tmp`);
+        try {
+            await download(temporary.uri);
+            if (!temporary.exists || !temporary.size || temporary.size !== size) throw new Error('Incomplete recording');
+            if (await this.getRecording(id)) throw new Error('Recording already exists');
+            const safeTitle = isValidRecordingTitle(title) ? title : `meeting-${id}`;
+            directory.create({ idempotent: true, intermediates: true });
+            const destination = new File(directory, safeTitle + recordingExtension);
+            await temporary.move(destination);
+        } finally {
+            // File.move changes the source object's URI.
+            const leftover = new File(Paths.cache, `recording-${id}.tmp`);
+            if (leftover.exists) leftover.delete();
+        }
+    }
+
     async renameRecording(recording: LocalRecording, title: string): Promise<void> {
         if (!isValidRecordingTitle(title)) throw new Error('Invalid recording title');
         if (recording.title === title) return;

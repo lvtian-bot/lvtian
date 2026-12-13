@@ -29,6 +29,8 @@ import { fsService, type LocalRecording } from '../src/services/FileSystemServic
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { meetingRecorder, useMeetingRecorder } from '../src/services/meetingRecorder';
 import * as transcription from '../src/services/recordingTranscription';
+import { finishTransfer, reportProgress } from '../src/services/recordingTransfers';
+import { localItem } from '../src/services/recordingLibrary';
 import * as recordingWebDav from '../src/services/recordingWebDav';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { RootStackParamList } from '../src/types/navigation';
@@ -347,6 +349,48 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).toContain('1月15日 00:00');
         await press('一月首日');
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'b' } });
+    });
+
+    it('云端录音点击下载后从同一列表进入播放，上传和重试只由点击触发', async () => {
+        const target = { folder: '录音', username: 'test', server: 'https://example.test' };
+        const local = { id: 'local', title: '本地', startedAt: 1796137000000, uri: 'file:///local.m4a' };
+        const remote = { id: 'cloud', title: '远程会议', startedAt: 1796138000000 };
+        saved = [local];
+        jest.spyOn(recordingWebDav, 'recordingLibrary').mockImplementation(async list => [
+            ...(list.length === 1 ? [{ ...remote, download: { ...target, name: '远程会议.m4a', size: 20 } }] : []),
+            ...list.map(item => ({ ...localItem(item), upload: item.id === local.id ? target : undefined })),
+        ]);
+        const transfer = jest.spyOn(recordingWebDav, 'transferRecording').mockImplementation(async item => {
+            if (item.download) saved = [{ ...remote, uri: 'file:///cloud.m4a' }, local];
+            finishTransfer(item.id, !!item.download);
+        });
+        await selectTab('Flash');
+        await selectTab('Recording');
+        expect(texts()).toEqual(expect.arrayContaining(['远程会议', 'cloud-upload', 'cloud-download']));
+        expect(transfer).not.toHaveBeenCalled();
+        await press('上传');
+        expect(texts()).toContain('error');
+        await press('重试 上传');
+        expect(transfer).toHaveBeenCalledTimes(2);
+        await act(async () => reportProgress(local.id, 1, 2));
+        expect(renderer.root.findAllByProps({ accessibilityRole: 'progressbar' })
+            .some(node => node.props.accessibilityValue?.now === 50)).toBe(true);
+        await act(async () => finishTransfer(local.id, true));
+        await press('下载');
+        expect(texts()).not.toContain('cloud-download');
+        expect(texts().filter(name => name === remote.title)).toHaveLength(1);
+        await press(remote.title);
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: remote.id } });
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+        jest.spyOn(recordingWebDav, 'hasRecordingCopy').mockResolvedValue(true);
+        const onlyLocal = jest.spyOn(recordingWebDav, 'deleteLocalRecording').mockResolvedValue();
+        const both = jest.spyOn(recordingWebDav, 'deleteRecordingFromApp').mockResolvedValue();
+        await press('删除');
+        const buttons = alert.mock.lastCall?.[2] ?? [];
+        expect(buttons.map(button => button.text)).toEqual(expect.arrayContaining(['取消', '仅删除本地文件', '删除本地和云端文件']));
+        await act(async () => buttons.find(button => button.text === '仅删除本地文件')!.onPress?.());
+        expect(onlyLocal).toHaveBeenCalledWith(saved[0]);
+        expect(both).not.toHaveBeenCalled();
     });
 
     it('Android 13 拒绝通知权限后仍可录音，再次开录不重复请求', async () => {
