@@ -2,6 +2,7 @@ import CryptoJS from 'crypto-js';
 import type { LocalRecording } from './FileSystemService';
 import type { CloudFileItem } from './CloudService';
 import { propertyEtag, type WebDavProvider } from './WebDavProvider';
+import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
 import { isSafeWebDavPath } from '../utils/webDavPaths';
 
 export interface RecordingTarget {
@@ -18,7 +19,17 @@ export interface RecordingCopy extends RecordingTarget {
     deletion?: 'local' | 'remote';
 }
 
+interface Documents {
+    transcript?: string;
+    summary?: string;
+}
+
+interface ListedAudio extends CloudFileItem {
+    documents?: Documents;
+}
+
 export interface RemoteRecording extends RecordingTarget {
+    documents?: Documents;
     name: string;
     size: number;
     etag?: string;
@@ -31,6 +42,7 @@ export interface RecordingItem {
     local?: LocalRecording;
     upload?: RecordingTarget;
     download?: RemoteRecording;
+    paired?: RemoteRecording;
 }
 
 export function localItem(local: LocalRecording): RecordingItem {
@@ -51,82 +63,112 @@ export function matchesCopy(copy: RecordingCopy, file: { size: number; etag?: st
     return !!copy.size && copy.size === file.size;
 }
 
-const month = /^\d{4}-(?:0[1-9]|1[0-2])$/;
+export function localKey(local: LocalRecording, target: RecordingTarget) {
+    return `${target.folder}/${recordingMonth(local.startedAt)}/${local.title}.m4a`;
+}
 
-// Only scan the selected folder and its recording months, including legacy files at the root.
-export async function listCloudRecordings(provider: WebDavProvider, folder: string, signal?: AbortSignal) {
-    const files = new Map<string, CloudFileItem>();
-    const months = new Set<string>();
-    async function scan(path: string) {
-        if (signal?.aborted) throw new Error('List cancelled');
-        const listing = await provider.listDirectory(path).catch((error: unknown) => {
-            if ((error as { status?: number })?.status === 404) return;
-            throw error;
-        });
-        if (!listing) return;
-        if (listing.truncated) throw new Error('Incomplete recording list');
-        for (const file of listing.files) {
-            if (!file.key.startsWith(path + '/') || !isSafeWebDavPath(file.key)) continue;
-            const name = file.key.slice(path.length + 1).replace(/\/$/, '');
-            if (name.includes('/')) continue;
-            if (file.isDirectory) {
-                if (path === folder && month.test(name)) months.add(folder + '/' + name);
-            } else if (/^.+\.m4a$/i.test(name) && !file.key.endsWith('/')) files.set(file.key, file);
+// Exact transcript first, then the longest complete recording stem.
+export function* noteOwners(key: string) {
+    const stem = key.slice(0, -3);
+    const start = key.lastIndexOf('/') + 1;
+    yield stem + '.m4a';
+    for (let end = stem.lastIndexOf('-'); end > start; end = stem.lastIndexOf('-', end - 1)) {
+        yield stem.slice(0, end) + '.m4a';
+    }
+}
+
+function associateDocuments(files: Map<string, ListedAudio>, notes: string[]) {
+    const ambiguous = new Set<string>();
+    for (const key of notes) {
+        for (const owner of noteOwners(key)) {
+            const file = files.get(owner);
+            if (!file) continue;
+            const docs = file.documents ??= {};
+            const name = key.slice(key.lastIndexOf('/') + 1);
+            if (owner === key.slice(0, -3) + '.m4a') docs.transcript = name;
+            else {
+                if (docs.summary) ambiguous.add(file.key);
+                docs.summary = name;
+            }
+            break;
         }
     }
-    await scan(folder);
-    const pending = months.values();
-    await Promise.all(Array.from({ length: Math.min(months.size, 3) }, async () => {
-        for (let next = pending.next(); !next.done; next = pending.next()) await scan(next.value);
-    }));
+    for (const key of ambiguous) delete files.get(key)!.documents!.summary;
+}
+
+export async function listCloudRecordings(provider: WebDavProvider, folder: string, signal?: AbortSignal) {
+    const files = new Map<string, ListedAudio>();
+    const notes: string[] = [];
+    let paths = new Set([folder]);
+    for (const pattern of [yearPart, monthPart, null]) {
+        const pending = paths.values();
+        const next = new Set<string>();
+        await Promise.all(Array.from({ length: Math.min(paths.size, 3) }, async () => {
+            for (let item = pending.next(); !item.done; item = pending.next()) {
+                if (signal?.aborted) throw new Error('List cancelled');
+                const path = item.value;
+                const listing = await provider.listDirectory(path).catch((error: unknown) => {
+                    if ((error as { status?: number })?.status === 404) return;
+                    throw error;
+                });
+                if (!listing) continue;
+                if (listing.truncated) throw new Error('Incomplete recording list');
+                for (const file of listing.files) {
+                    if (!file.key.startsWith(path + '/') || !isSafeWebDavPath(file.key)) continue;
+                    const name = file.key.slice(path.length + 1).replace(/\/$/, '');
+                    if (name.includes('/')) continue;
+                    if (pattern) {
+                        if (file.isDirectory && pattern.test(name)) next.add(path + '/' + name);
+                    } else if (!file.isDirectory && !file.key.endsWith('/')) {
+                        if (/^.+\.m4a$/.test(name)) files.set(file.key, { ...file });
+                        else if (/^.+\.md$/.test(name)) notes.push(file.key);
+                    }
+                }
+            }
+        }));
+        paths = next;
+    }
+    associateDocuments(files, notes);
     return files;
 }
 
-function recordingDate(name: string, folder: string, modified: string) {
-    const legacy = /^meeting-(\d{13})-[a-f0-9]{16}\.m4a$/i.exec(name);
-    if (legacy) return Number(legacy[1]);
-    const date = /^(\d{4})-(\d\d)-(\d\d)_(\d\d)-(\d\d)-(\d\d)\.m4a$/i.exec(name);
-    if (date) return new Date(+date[1], +date[2] - 1, +date[3], +date[4], +date[5], +date[6]).getTime();
-    const stamp = Date.parse(modified);
-    const part = folder.split('/').at(-1)!;
-    if (month.test(part)) {
-        const [year, m] = part.split('-').map(Number);
-        const time = new Date(stamp);
-        if (time.getFullYear() !== year || time.getMonth() + 1 !== m) return new Date(year, m - 1, 1).getTime();
-    }
-    return Number.isFinite(stamp) ? stamp : Date.now();
+function remoteCopy(target: RecordingTarget, file: ListedAudio): RemoteRecording {
+    const split = file.key.lastIndexOf('/');
+    return { ...target, folder: file.key.slice(0, split), name: file.key.slice(split + 1),
+        size: file.size, etag: propertyEtag(file.etag), documents: file.documents };
 }
 
 export function mergeRecordingLibrary(locals: LocalRecording[], target: RecordingTarget,
-    copies: Map<string, RecordingCopy>, files: Map<string, CloudFileItem>): RecordingItem[] {
+    copies: Map<string, RecordingCopy>, files: Map<string, ListedAudio>): RecordingItem[] {
     const items = locals.map(localItem);
-    const byId = new Map(items.map(item => [item.id, item]));
+    const ids = new Set(items.map(item => item.id));
     const linked = new Map<string, string>();
-    for (const item of items) {
-        if (!copies.has(item.id)) item.upload = target;
-    }
     for (const [id, copy] of copies) {
-        if (copy.server !== target.server || copy.username !== target.username ||
-            !(copy.folder === target.folder || copy.folder.startsWith(target.folder + '/'))) continue;
+        if (copy.server !== target.server || copy.username !== target.username) continue;
         const key = copyKey(id, copy);
         const file = files.get(key);
-        const local = byId.get(id);
-        if (file && matchesCopy(copy, { size: file.size, etag: propertyEtag(file.etag) })) {
-            if (local || copy.deletion) files.delete(key);
-            else if (copy.phase === 'uploaded') linked.set(key, id);
-        } else if (local && !copy.deletion) {
-            local.upload = target;
-        }
+        if (!file || !matchesCopy(copy, remoteCopy(target, file))) continue;
+        if (copy.deletion) files.delete(key);
+        else if (!ids.has(id) && copy.phase === 'uploaded') linked.set(key, id);
+    }
+    for (const item of items) {
+        const key = localKey(item.local!, target);
+        const file = files.get(key);
+        if (file) {
+            item.paired = remoteCopy(target, file);
+            files.delete(key);
+        } else if (!copies.get(item.id)?.deletion) item.upload = target;
     }
     for (const [key, file] of files) {
-        const folder = key.slice(0, key.lastIndexOf('/'));
-        const name = key.slice(folder.length + 1);
+        const download = remoteCopy(target, file);
+        const title = download.name.slice(0, -4);
         const existing = linked.get(key);
-        const startedAt = existing ? Number(existing.slice(0, 13)) : recordingDate(name, folder, file.lastModified);
+        const startedAt = recordingDate(title, download.folder.slice(-7),
+            existing ? Number(existing.slice(0, 13)) : Date.parse(file.lastModified));
         const hash = CryptoJS.SHA256(JSON.stringify([target.server, target.username, key, file.etag, file.size])).toString();
-        const id = existing ?? `${String(startedAt).padStart(13, '0')}-${hash.slice(0, 16)}`;
-        items.push({ id, title: name.slice(0, -4), startedAt,
-            download: { ...target, folder, name, size: file.size, etag: propertyEtag(file.etag) } });
+        let id = existing ?? `${String(startedAt).padStart(13, '0')}-${hash.slice(0, 16)}`;
+        if (ids.has(id)) id = id.slice(0, 14) + hash.slice(16, 32);
+        items.push({ id, title, startedAt, download });
     }
     return items.sort((a, b) => b.startedAt - a.startedAt);
 }

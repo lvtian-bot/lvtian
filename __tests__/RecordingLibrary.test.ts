@@ -4,7 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { WebDavProvider } from '../src/services/WebDavProvider';
 import { useSettingsStore } from '../src/store/useSettingsStore';
-import { deleteLocalRecording, recordingLibrary, transferRecording } from '../src/services/recordingWebDav';
+import { deleteLocalRecording, readRecordingNote, recordingLibrary, transferRecording, watchRecordingSummaryTitle, writeRecordingNote } from '../src/services/recordingWebDav';
 import { useRecordingTransfers } from '../src/services/recordingTransfers';
 import { downloadToFile } from '../src/services/NativeDownloadService';
 import type { CloudFileItem } from '../src/services/CloudService';
@@ -13,7 +13,7 @@ jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn() }));
 jest.mock('../src/services/NativeDownloadService', () => ({ downloadToFile: jest.fn() }));
 
 const target = { server: 'https://test.example/dav', username: 'test', folder: '录音' };
-const directory = '录音/2026-12';
+const directory = '录音/2026/12';
 const path = directory + '/会议.m4a';
 const local: LocalRecording = {
     id: '1796137000000-abcde12345678901', title: '会议', startedAt: 1796137000000, uri: 'file:///mock/document/test.m4a',
@@ -36,8 +36,11 @@ beforeEach(async () => {
     files = [audio];
     jest.spyOn(provider, 'listDirectory').mockImplementation(async folder => ({
         truncated: false,
-        files: folder === target.folder ? [{ ...audio, key: directory + '/', isDirectory: true },
-            { ...audio, key: '录音/其他/', isDirectory: true }] : files,
+        files: folder === target.folder ? [{ ...audio, key: '录音/2026/', isDirectory: true },
+            { ...audio, key: '录音/其他/', isDirectory: true }, { ...audio, key: '录音/2026-12/', isDirectory: true },
+            { ...audio, key: '录音/旧录音.m4a' }] : folder === '录音/2026'
+            ? [{ ...audio, key: directory + '/', isDirectory: true }, { ...audio, key: '录音/2026/13/', isDirectory: true }]
+            : files,
     }));
     jest.spyOn(provider, 'getRecordingResource').mockResolvedValue(resource);
     jest.spyOn(provider, 'createRecordingFolder').mockResolvedValue();
@@ -60,19 +63,37 @@ afterEach(async () => {
     for (const recording of await fsService.listRecordings()) await fsService.deleteRecording(recording);
 });
 
-it('刷新只读月份和录音，登记过的本地改名仍合并，陌生同名文件和不同版本独立显示', async () => {
-    files.push({ ...audio, key: directory + '/会议-总结.md' }, { ...audio, key: directory + '/../越界.m4a' });
-    expect(await recordingLibrary([local])).toEqual(expect.arrayContaining([
-        expect.objectContaining({ local, upload: target }), expect.objectContaining({ title: '会议', download: expect.anything() }),
-    ]));
-    expect(provider.listDirectory).toHaveBeenCalledTimes(2);
-    await AsyncStorage.setItem(key, JSON.stringify(backup));
-    const renamed = { ...local, title: '改名' };
-    expect(await recordingLibrary([renamed])).toEqual([{ id: local.id, startedAt: local.startedAt, title: renamed.title, local: renamed }]);
-    files = [{ ...audio, etag: '"other"' }];
-    expect(await recordingLibrary([renamed])).toHaveLength(2);
+it('只读年、月两层目录，同月同名即配对，无需原有登记、大小或版本相同', async () => {
+    files.push({ ...audio, key: directory + '/会议.md' }, { ...audio, key: directory + '/会议-周五安排.md' },
+        { ...audio, key: directory + '/../越界.m4a' });
+    await AsyncStorage.setItem(key, JSON.stringify({ ...backup, folder: '录音/2026-12' }));
+    const update = jest.fn();
+    const unsubscribe = watchRecordingSummaryTitle(local.id, update);
+    const paired = await recordingLibrary([local]);
+    expect(update).toHaveBeenLastCalledWith('周五安排');
+    unsubscribe();
+    expect(paired).toHaveLength(1);
+    expect(paired[0].upload).toBeUndefined();
+    expect(provider.listDirectory).toHaveBeenCalledTimes(3);
+    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({
+        ...backup, notes: { transcript: { name: '会议.md' }, summary: { name: '会议-周五安排.md', title: '周五安排' } },
+    });
+    files = [{ ...audio, size: 500, etag: '"other"' }];
+    expect(await recordingLibrary([local])).toHaveLength(1);
+    expect(JSON.parse((await AsyncStorage.getItem(key))!).etag).toBe(backup.etag);
+    expect(await recordingLibrary([{ ...local, title: '改名' }])).toHaveLength(2);
     expect(provider.putRecording).not.toHaveBeenCalled();
     expect(downloadToFile).not.toHaveBeenCalled();
+});
+
+it('跨月同名分开列出，目录月份优先于修改日期', async () => {
+    const earlier = { ...local, startedAt: new Date(2026, 10, 1).getTime() };
+    files = [{ ...audio, lastModified: '2026-11-11T00:00:00Z' }];
+    const items = await recordingLibrary([earlier]);
+    expect(items).toHaveLength(2);
+    expect(items[0].download?.folder).toBe(directory);
+    expect(new Date(items[0].startedAt).getMonth()).toBe(11);
+    expect(items[1].upload).toEqual(target);
 });
 
 it('云端已删或历史录音未曾备份，都只在点击后上传，同一条连点只传一次', async () => {
@@ -138,13 +159,10 @@ it('云端被替换时不释放本机文件，不覆盖同名对象，切换账�
     await expect(deleteLocalRecording(local)).rejects.toThrow();
     expect(remove).not.toHaveBeenCalled();
     files = [{ ...audio, etag: '"other"' }];
-    const items = await recordingLibrary([local]);
-    const remote = items.find(item => !!item.download)!;
-    const selected = items.find(item => !!item.upload)!;
-    jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
-    jest.mocked(provider.getRecordingResource).mockResolvedValueOnce({ ...resource, etag: '"other"' }).mockResolvedValueOnce(null);
-    await transferRecording(selected);
-    expect(provider.putRecording).toHaveBeenCalledWith(directory + '/会议 (45678901).m4a', expect.anything(), expect.anything());
+    const [item] = await recordingLibrary([local]);
+    expect(item.upload).toBeUndefined();
+    expect(provider.putRecording).not.toHaveBeenCalled();
+    const [remote] = await recordingLibrary([]);
     useSettingsStore.getState().setWebDavConfig({ username: 'other' });
     await transferRecording(remote);
     expect(downloadToFile).not.toHaveBeenCalled();
@@ -156,13 +174,12 @@ it('目录不完整时不误判为仅本地', async () => {
     expect(provider.putRecording).not.toHaveBeenCalled();
 });
 
-it.each([false, true])('手动上传丢失回执时按原目标核对，重试不创建第二份，重名 %s', async collision => {
-    files = collision ? [audio] : [];
+it('手动上传丢失回执时按原目标核对，重试不创建第二份', async () => {
+    files = [];
     jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
     const [selected] = (await recordingLibrary([local])).filter(item => !!item.upload);
-    const name = collision ? '会议 (45678901).m4a' : '会议.m4a';
+    const name = '会议.m4a';
     const lookup = jest.mocked(provider.getRecordingResource);
-    if (collision) lookup.mockResolvedValueOnce(resource);
     lookup.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('Offline'));
     let sending: unknown;
     jest.mocked(provider.putRecording).mockImplementationOnce(async () => {
@@ -178,7 +195,7 @@ it.each([false, true])('手动上传丢失回执时按原目标核对，重试�
     expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({ ...backup, name });
     expect(useRecordingTransfers.getState().items[local.id]).toBeUndefined();
     files.push({ ...audio, key: directory + '/' + name });
-    expect(await recordingLibrary([local])).toHaveLength(collision ? 2 : 1);
+    expect(await recordingLibrary([local])).toHaveLength(1);
 });
 
 it('手动补传后立即核对成功，保留原有文稿并采用新版本', async () => {
@@ -201,4 +218,61 @@ it('手动上传遭遇条件写入冲突，不登记竞争文件为自己的录�
     await transferRecording((await recordingLibrary([local]))[0]);
     expect(await AsyncStorage.getItem(key)).toBeNull();
     expect(useRecordingTransfers.getState().items[local.id]).toEqual({ failed: true });
+});
+
+it('下载手动整理的录音后可读原文和总结，刷新跟随改名，不猜测多份总结', async () => {
+    const stem = '2026-12-13_14-30-05';
+    const base = directory + '/' + stem;
+    files = ['.m4a', '.md', '-项目例会.md'].map(ext => ({ ...audio, key: base + ext }));
+    const [item] = await recordingLibrary([]);
+    expect(item.startedAt).toBe(new Date(2026, 11, 13, 14, 30, 5).getTime());
+    await transferRecording(item);
+    jest.spyOn(provider, 'readRecordingNote').mockImplementation(async note => note);
+    expect(await readRecordingNote(item.id, 'transcript')).toBe(base + '.md');
+    expect(await readRecordingNote(item.id, 'summary')).toBe(base + '-项目例会.md');
+    const saved = await fsService.getRecording(item.id);
+    files[2].key = base + '-新标题.md';
+    await recordingLibrary([saved!]);
+    expect(await readRecordingNote(item.id, 'summary')).toBe(base + '-新标题.md');
+    files.push({ ...audio, key: base + '-另一个标题.md' });
+    await recordingLibrary([saved!]);
+    expect(await readRecordingNote(item.id, 'summary')).toBeUndefined();
+});
+
+it('切换网盘目录刷新不会清除原目录的登记和版本', async () => {
+    const existing = JSON.stringify({ ...backup, folder: '另一目录/2026/12' });
+    await AsyncStorage.setItem(key, existing);
+    files = [];
+    await recordingLibrary([local]);
+    expect(await AsyncStorage.getItem(key)).toBe(existing);
+});
+
+it('私有录音目录直接按年月存放，删除单条不会影响同月其他文件', async () => {
+    const secondId = local.id.slice(0, -1) + '2';
+    const first = await fsService.saveRecording(local.id, local.uri, local.title);
+    const second = new File(Paths.cache, 'another.m4a');
+    second.create();
+    await second.write(bytes);
+    const saved = await fsService.saveRecording(secondId, second.uri, '周五');
+    expect(decodeURI(first!.uri)).toContain('/meeting-recordings/2026/12/会议.m4a');
+    expect(await fsService.listRecordings()).toHaveLength(2);
+    await fsService.deleteRecording(first!);
+    expect(await fsService.listRecordings()).toEqual([saved]);
+});
+
+it('刷新时按云端相对路径找回手机上更换过地址的同名录音', async () => {
+    const find = jest.spyOn(fsService, 'findSharedRecordings').mockResolvedValue([local]);
+    const items = await recordingLibrary([]);
+    expect(find).toHaveBeenCalledWith(['2026/12/会议.m4a'], undefined);
+    expect(items).toEqual([expect.objectContaining({ local, paired: expect.objectContaining({ name: '会议.m4a' }) })]);
+    expect(downloadToFile).not.toHaveBeenCalled();
+});
+
+it.each(['会议-一组', '会议-一组-周五'])('避免为会议写入会被 %s 抢占的总结', async name => {
+    await AsyncStorage.setItem(key, JSON.stringify(backup));
+    files.push({ ...audio, key: directory + '/' + name + '.m4a' });
+    const create = jest.spyOn(provider, 'createRecordingNote');
+    await expect(writeRecordingNote(local.id, 'summary', '# 一组-周五')).rejects.toThrow('Ambiguous');
+    expect(create).not.toHaveBeenCalled();
+    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toEqual(backup);
 });

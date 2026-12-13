@@ -182,12 +182,12 @@ describe('从底栏开录并管理录音', () => {
     let renderer: Renderer.ReactTestRenderer;
     let saved: LocalRecording[] = [];
     const texts = () => renderer.root.findAllByType(Text).map(node => node.props.children).flat();
-    const press = async (label: string) => {
+    const press = async (label: string, event?: { currentTarget: number; nativeEvent: { pageY: number } }) => {
         const button = renderer.root.findAll(node => typeof node.props.onPress === 'function' && (
             node.props.accessibilityLabel === label || node.findAllByType(Text).some(text => text.props.children === label)
         )).at(-1);
         if (!button || button.props.disabled) throw new Error('Button unavailable: ' + label);
-        await act(async () => button.props.onPress());
+        await act(async () => button.props.onPress(event));
     };
     const selectTab = async (tab: 'Flash' | 'Me' | 'Recording') => {
         await act(async () => navigation.navigate('MainTabs', { screen: tab }, { pop: true }));
@@ -675,21 +675,28 @@ describe('从底栏开录并管理录音', () => {
         expect(selected('波形')).toBe(true);
     });
 
-    it('有总结标题时在时间下方显示两行以内的标题，无标题不占位', async () => {
+    it('总结标题独占日期下方一行，最多两行，点击进入播放页，无标题不占位', async () => {
+        const summary = '项目周会讨论下一季度的重点工作安排和需要各团队共同确认的事项';
         saved = [{ id: 'first', startedAt: 2, title: '会议录音', uri: 'content://media/42' },
             { id: 'second', startedAt: 1, title: '另一段录音', uri: 'content://media/43' }];
         jest.spyOn(recordingWebDav, 'watchRecordingSummaryTitle').mockImplementation((id, update) => {
-            update(id === 'first' ? '项目周会' : null);
+            update(id === 'first' ? summary : null);
             return () => undefined;
         });
         await selectTab('Flash');
         await selectTab('Recording');
-        const title = renderer.root.findAllByType(Text).find(node => node.props.children === '项目周会');
+        const title = renderer.root.findAllByType(Text).find(node => node.props.children === summary);
         expect(title?.props.numberOfLines).toBe(2);
         const lines = (name: string) => renderer.root.findAllByType(Text).find(node => node.props.children === name)
             ?.parent?.findAllByType(Text).map(node => node.props.children);
-        expect(lines('会议录音')).toEqual(['会议录音', expect.any(String), '项目周会']);
+        expect(lines('会议录音')).toEqual(['会议录音', expect.any(String)]);
+        expect(lines(summary)).toEqual([summary]);
         expect(lines('另一段录音')).toHaveLength(2);
+        const row = renderer.root.findAll(node => typeof node.props.onPress === 'function'
+            && node.findAllByType(Text).includes(title!)).at(-1);
+        expect(StyleSheet.flatten(row?.props.style)).toMatchObject({ marginLeft: 44 });
+        await press(summary);
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'first' } });
     });
 
     it('列表三点只管理选中的录音，改名和确认删除后仍停留在列表', async () => {
@@ -977,7 +984,7 @@ describe('从底栏开录并管理录音', () => {
         jest.mocked(SecureStore.getItemAsync).mockResolvedValue(password);
         jest.mocked(SecureStore.setItemAsync).mockResolvedValue(undefined);
         useSettingsStore.setState({
-            hasHydrated: true, cloudProvider: 'none', webDavConfig: { server, username },
+            hasHydrated: true, cloudProvider: 'none', webDavConfig: { server, username: '' },
         });
         const uri = `file:///documents/recording-test-${runId}.m4a`;
         const file = new File(uri);
@@ -995,8 +1002,11 @@ describe('从底栏开录并管理录音', () => {
         });
         const waitForStatus = async (url: string, expected: number) => {
             for (let attempt = 0; attempt < 100; attempt++) {
-                const response = await davRequest(url, 'GET', verificationHeaders);
-                if (response.status === expected) return response.body;
+                // A GET racing the DELETE can lose its stream after the server opens the file.
+                const response = await davRequest(url, 'GET', verificationHeaders).catch((error: NodeJS.ErrnoException) => {
+                    if (expected !== 404 || error.code !== 'ECONNRESET') throw error;
+                });
+                if (response?.status === expected) return response.body;
                 await delay(25);
             }
             throw new Error(`No HTTP ${expected} for ${url}`);
@@ -1012,7 +1022,9 @@ describe('从底栏开录并管理录音', () => {
                 expect(field).toBeDefined();
                 await act(async () => field!.props.onChangeText(value));
             };
-            await press(i18n.t('settings.cloudProvider.webdav.serverAddress'));
+            const account = i18n.t('settings.cloudProvider.webdav.username');
+            await press(account);
+            await setField(account, username);
             await press('确定');
             const oldFlashPath = `legacy-${runId}#100%.md`;
             const encodedFlashPath = encodeURIComponent(oldFlashPath);
@@ -1052,10 +1064,22 @@ describe('从底栏开录并管理录音', () => {
             const recordingUrl = `${server}/${encodeURIComponent(recordingFolder)}/${recordingMonth(recording.startedAt)}/${remoteName}`;
             expect(await waitForStatus(recordingUrl, 200)).toEqual(fixture);
             expect((await davRequest(`${server}/${remoteName}`, 'GET', verificationHeaders)).status).toBe(404);
+            const stem = recordingUrl.slice(0, -4);
+            const transcript = stem + '.md';
+            const summary = stem + '-' + encodeURIComponent('项目周会') + '.md';
+            expect((await davRequest(transcript, 'PUT', verificationHeaders, '原文内容')).status).toBe(201);
+            expect((await davRequest(summary, 'PUT', verificationHeaders, '# 项目周会')).status).toBe(201);
+            await act(async () => {
+                const items = await recordingWebDav.recordingLibrary([recording]);
+                expect(items).toHaveLength(1);
+                expect(items[0].paired?.name).toBe(recording.title + '.m4a');
+            });
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'transcript')).toBe('原文内容');
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary')).toBe('# 项目周会');
 
             const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
             jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
-            await press('更多选项');
+            await press('更多选项', { currentTarget: 1, nativeEvent: { pageY: 100 } });
             await press('删除');
             await act(async () => delay(120));
             expect(alert.mock.lastCall?.[0]).toBe('删除录音？');

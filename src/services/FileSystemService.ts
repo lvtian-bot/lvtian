@@ -1,4 +1,6 @@
-import { recordingMonth } from '../utils/recordingTime';
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import CryptoJS from 'crypto-js';
+import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
 import { Platform } from 'react-native';
 import { Paths, File, Directory, FileMode } from 'expo-file-system';
 import { sharedRecordingStorage, type PendingRecording } from './sharedRecordingStorage';
@@ -53,36 +55,45 @@ function androidRecordingStorage() {
 const recordingIdPattern = /^(\d{13})-[0-9a-f]{16}$/;
 const recordingExtension = '.m4a';
 
-function recordingDirectory(id: string): Directory {
-    if (!recordingIdPattern.test(id)) throw new Error('Invalid recording ID');
-    const root = new Directory(Paths.document, 'meeting-recordings');
-    const legacy = new Directory(root, id);
-    if (legacy.exists) return legacy;
-    const date = Number(id.slice(0, 13));
-    const current = new Directory(root, recordingMonth(date), id);
-    if (current.exists) return current;
-    // A timezone change can move the local date across a month boundary.
-    for (const offset of [-1, 1]) {
-        const month = recordingMonth(date + offset * 86400000);
-        if (month === recordingMonth(date)) continue;
-        const previous = new Directory(root, month, id);
-        if (previous.exists) return previous;
-    }
-    return current;
+const privateIndex = 'recording-private:';
+
+function recordingDirectory(id: string, month = recordingMonth(Number(id.slice(0, 13)))) {
+    if (!recordingIdPattern.test(id) || !/^\d{4}\/(0[1-9]|1[0-2])$/.test(month)) throw new Error('Invalid recording path');
+    return new Directory(Paths.document, 'meeting-recordings', ...month.split('/'));
 }
 
-function readRecording(directory: Directory): LocalRecording | undefined {
-    const match = recordingIdPattern.exec(directory.name);
-    if (!match || !directory.exists) return;
-    const file = directory.list().find(candidate =>
-        candidate instanceof File && candidate.name.endsWith(recordingExtension) && candidate.size > 0);
-    if (!file) return;
-    return {
-        id: directory.name,
-        title: file.name.slice(0, -recordingExtension.length),
-        startedAt: Number(match[1]),
-        uri: file.uri,
-    };
+function privateStart(id: string, title: string, folder: string) {
+    const time = Number(id.slice(0, 13));
+    return recordingMonth(time) === folder ? time : recordingDate(title, folder, time);
+}
+
+async function privateRecording(id: string): Promise<LocalRecording | undefined> {
+    const path = await AsyncStorage.getItem(privateIndex + id);
+    if (!path) return;
+    const month = path.slice(0, 7);
+    const title = path.slice(8);
+    if (!isValidRecordingTitle(title)) return;
+    const file = new File(recordingDirectory(id, month), title + recordingExtension);
+    if (!file.exists || !file.size) return;
+    return { id, startedAt: privateStart(id, title, month), title, uri: file.uri };
+}
+
+async function savePrivate(id: string, title: string, source: File, month?: string) {
+    if (!isValidRecordingTitle(title)) throw new Error('Invalid recording title');
+    const directory = recordingDirectory(id, month);
+    directory.create({ idempotent: true, intermediates: true });
+    let destination = new File(directory, title + recordingExtension);
+    if (destination.exists && !month) {
+        // Live captures may share a timestamp. Downloads must keep their exact remote name.
+        title += ' (' + id.slice(-8) + ')';
+        destination = new File(directory, title + recordingExtension);
+    }
+    if (destination.exists) throw new Error('Recording already exists');
+    if (!source.exists || !source.size) throw new Error('Recording file is empty or missing');
+    const startedAt = Number(id.slice(0, 13));
+    await AsyncStorage.setItem(privateIndex + id, (month ?? recordingMonth(startedAt)) + '/' + title);
+    await source.move(destination);
+    return { id, title, startedAt, uri: destination.uri };
 }
 
 export function isValidRecordingTitle(title: string): boolean {
@@ -487,21 +498,45 @@ class FileSystemService {
     }
 
     async listRecordings(): Promise<LocalRecording[]> {
+        const storage = androidRecordingStorage();
+        if (storage) return (await storage.list()).sort((a, b) => b.startedAt - a.startedAt);
         const root = new Directory(Paths.document, 'meeting-recordings');
-        const privateRecordings = root.exists ? root.list().flatMap(directory => {
-            if (!(directory instanceof Directory)) return [];
-            const entries = /^\d{4}-\d{2}$/.test(directory.name) ? directory.list() : [directory];
-            return entries.flatMap(entry => {
-                const recording = entry instanceof Directory && readRecording(entry);
-                return recording ? [recording] : [];
-            });
-        }) : [];
-        const sharedRecordings = await androidRecordingStorage()?.list() ?? [];
-        return [...sharedRecordings, ...privateRecordings].sort((a, b) => b.startedAt - a.startedAt);
+        if (!root.exists) return [];
+        const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(privateIndex));
+        const ids = new Map((await AsyncStorage.multiGet(keys)).map(([key, path]) => [path, key.slice(privateIndex.length)]));
+        const recordings: LocalRecording[] = [];
+        for (const year of root.list()) {
+            if (!(year instanceof Directory) || !yearPart.test(year.name)) continue;
+            for (const month of year.list()) {
+                if (!(month instanceof Directory) || !monthPart.test(month.name)) continue;
+                const folder = year.name + '/' + month.name;
+                for (const file of month.list()) {
+                    if (!(file instanceof File) || !file.name.endsWith(recordingExtension) || !file.size) continue;
+                    const title = file.name.slice(0, -4);
+                    if (!isValidRecordingTitle(title)) continue;
+                    const key = folder + '/' + title;
+                    let id = ids.get(key);
+                    if (!id) {
+                        const time = recordingDate(title, folder, file.modificationTime ?? NaN);
+                        id = String(time).padStart(13, '0') + '-' + CryptoJS.SHA256(key).toString().slice(0, 16);
+                        await AsyncStorage.setItem(privateIndex + id, key);
+                    }
+                    const startedAt = privateStart(id, title, folder);
+                    recordings.push({ id, title, startedAt, uri: file.uri });
+                }
+            }
+        }
+        return recordings.sort((a, b) => b.startedAt - a.startedAt);
+    }
+
+    async findSharedRecordings(paths: string[], signal?: AbortSignal): Promise<LocalRecording[]> {
+        if (!paths.length) return [];
+        return await androidRecordingStorage()?.findByPaths(paths, signal) ?? [];
     }
 
     async getRecording(id: string): Promise<LocalRecording | undefined> {
-        return readRecording(recordingDirectory(id)) ?? await androidRecordingStorage()?.get(id) ?? undefined;
+        const storage = androidRecordingStorage();
+        return storage ? await storage.get(id) ?? undefined : privateRecording(id);
     }
 
     async getPendingRecording(): Promise<PendingRecording | null> {
@@ -525,30 +560,20 @@ class FileSystemService {
         const sharedStorage = androidRecordingStorage();
         if (sharedStorage) return sharedStorage.save(id, sourceUri, title);
 
-        const directory = recordingDirectory(id);
-        directory.create({ idempotent: true, intermediates: true });
-        const destination = new File(directory, title + recordingExtension);
-        if (!destination.exists) {
-            const source = new File(sourceUri);
-            if (!source.exists || source.size === 0) throw new Error('Recording file is empty or missing');
-            await source.move(destination);
-        }
-        return { id, title, startedAt: Number(id.slice(0, 13)), uri: destination.uri };
+        return savePrivate(id, title, new File(sourceUri));
     }
 
-    // Downloads use the private playback library. They never enter the recorder's
-    // pending-save slot, which would treat an interrupted download as a new capture.
-    async importRecording(id: string, title: string, size: number, download: (uri: string) => Promise<void>) {
-        const directory = recordingDirectory(id);
+    async importRecording(id: string, title: string, size: number, download: (uri: string) => Promise<void>,
+        month = recordingMonth(Number(id.slice(0, 13)))) {
+        if (!recordingIdPattern.test(id) || !isValidRecordingTitle(title)) throw new Error('Invalid recording');
         const temporary = new File(Paths.cache, `recording-${id}.tmp`);
         try {
             await download(temporary.uri);
             if (!temporary.exists || !temporary.size || temporary.size !== size) throw new Error('Incomplete recording');
             if (await this.getRecording(id)) throw new Error('Recording already exists');
-            const safeTitle = isValidRecordingTitle(title) ? title : `meeting-${id}`;
-            directory.create({ idempotent: true, intermediates: true });
-            const destination = new File(directory, safeTitle + recordingExtension);
-            await temporary.move(destination);
+            const storage = androidRecordingStorage();
+            if (storage) await storage.importFile(id, title, temporary, month);
+            else await savePrivate(id, title, temporary, month);
         } finally {
             // File.move changes the source object's URI.
             const leftover = new File(Paths.cache, `recording-${id}.tmp`);
@@ -565,7 +590,10 @@ class FileSystemService {
             await storage.rename(recording.id, title);
             return;
         }
-        new File(recording.uri).rename(title + recordingExtension);
+        const current = new File(recording.uri);
+        if (new File(current.parentDirectory, title + recordingExtension).exists) throw new Error('Name in use');
+        current.rename(title + recordingExtension);
+        await AsyncStorage.setItem(privateIndex + recording.id, recordingMonth(recording.startedAt) + '/' + title);
     }
 
     async deleteRecording(recording: LocalRecording): Promise<void> {
@@ -575,8 +603,10 @@ class FileSystemService {
             await storage.delete(recording.id);
             return;
         }
-        const directory = recordingDirectory(recording.id);
-        if (directory.exists) directory.delete();
+        const current = await privateRecording(recording.id);
+        if (!current || current.uri !== recording.uri) throw new Error('Recording has moved');
+        new File(current.uri).delete();
+        await AsyncStorage.removeItem(privateIndex + recording.id);
     }
 
     async exportRecording(recording: LocalRecording): Promise<SaveUserFileResult> {

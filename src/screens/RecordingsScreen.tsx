@@ -28,6 +28,8 @@ import { recordingAccent } from '../utils/recordingPresentation';
 import { formatRecordingTime } from '../utils/recordingTime';
 import { theme } from '../utils/theme';
 
+const iconWidth = 32;
+const iconGap = 12;
 const startButtonHeight = 48;
 const startButtonBottom = theme.spacing.md;
 
@@ -36,7 +38,13 @@ type Props = CompositeScreenProps<
     NativeStackScreenProps<RootStackParamList>
 >;
 
-function RecordingSummaryTitle({ recording }: { recording: LocalRecording }) {
+interface SummaryTitleProps {
+    recording: LocalRecording;
+    disabled: boolean;
+    onPress: () => void;
+}
+
+function RecordingSummaryTitle({ recording, disabled, onPress }: SummaryTitleProps) {
     const focused = useIsFocused();
     const [title, setTitle] = useState<string | null>(null);
     const styles = getStyles(useAppColors());
@@ -44,7 +52,13 @@ function RecordingSummaryTitle({ recording }: { recording: LocalRecording }) {
     useEffect(() => {
         if (focused) return watchRecordingSummaryTitle(recording.id, setTitle);
     }, [focused, recording]);
-    return title ? <Text style={[styles.summary, { fontSize: font.chatBody }]} numberOfLines={2}>{title}</Text> : null;
+    if (!title) return null;
+    return (
+        <TouchableOpacity accessibilityRole="button" style={styles.summaryRow} activeOpacity={0.65}
+            disabled={disabled} onPress={onPress}>
+            <Text style={[styles.summary, { fontSize: font.chatBody }]} numberOfLines={2}>{title}</Text>
+        </TouchableOpacity>
+    );
 }
 
 function RecordingTransferButton({ item, disabled }: { item: RecordingItem; disabled: boolean }) {
@@ -246,38 +260,41 @@ export function RecordingsScreen({ navigation }: Props) {
                 )}
                 renderItem={({ item }) => (
                     <View style={[feedCardStyles(colors).card, styles.item]}>
-                        <TouchableOpacity
-                            accessibilityRole="button"
-                            style={styles.itemBody}
-                            activeOpacity={0.65}
-                            disabled={operation !== null}
-                            onPress={() => item.download ? transferRecording(item)
-                                : navigation.navigate('RecordingDetail', { recordingId: item.id })}
-                        >
-                            <View style={styles.iconBox}>
-                                <Icon name="graphic-eq" size={28} color={colors.textSecondary} />
-                            </View>
-                            <View style={styles.main}>
-                                <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
-                                <Text style={styles.details}>{dateFormatter.format(item.startedAt)}</Text>
-                                {item.local && <RecordingSummaryTitle recording={item.local} />}
-                            </View>
-                            {item.local && durations[item.id] ? (
-                                <Text style={styles.duration}>{formatRecordingTime(durations[item.id])}</Text>
-                            ) : null}
-                        </TouchableOpacity>
-                        <RecordingTransferButton item={item} disabled={operation !== null} />
-                        {item.local && <Pressable
-                            accessibilityRole="button"
-                            accessibilityLabel={t('recordings.options')}
-                            accessibilityHint={item.title}
-                            accessibilityState={{ disabled: operation !== null, expanded: menu?.recording.id === item.id }}
-                            disabled={operation !== null}
-                            onPress={event => item.local && openMenu(item.local, event)}
-                            style={({ pressed }) => [styles.itemOptions, pressed && styles.optionPressed]}
-                        >
-                            <Icon name="more-vert" size={24} color={colors.textSecondary} />
-                        </Pressable>}
+                        <View style={styles.itemHeader}>
+                            <TouchableOpacity
+                                accessibilityRole="button"
+                                style={styles.itemBody}
+                                activeOpacity={0.65}
+                                disabled={operation !== null}
+                                onPress={() => item.download ? transferRecording(item)
+                                    : navigation.navigate('RecordingDetail', { recordingId: item.id })}
+                            >
+                                <View style={styles.iconBox}>
+                                    <Icon name="graphic-eq" size={28} color={colors.textSecondary} />
+                                </View>
+                                <View style={styles.main}>
+                                    <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
+                                    <Text style={styles.details}>{dateFormatter.format(item.startedAt)}</Text>
+                                </View>
+                                {item.local && durations[item.id] ? (
+                                    <Text style={styles.duration}>{formatRecordingTime(durations[item.id])}</Text>
+                                ) : null}
+                            </TouchableOpacity>
+                            <RecordingTransferButton item={item} disabled={operation !== null} />
+                            {item.local && <Pressable
+                                accessibilityRole="button"
+                                accessibilityLabel={t('recordings.options')}
+                                accessibilityHint={item.title}
+                                accessibilityState={{ disabled: operation !== null, expanded: menu?.recording.id === item.id }}
+                                disabled={operation !== null}
+                                onPress={event => item.local && openMenu(item.local, event)}
+                                style={({ pressed }) => [styles.itemOptions, pressed && styles.optionPressed]}
+                            >
+                                <Icon name="more-vert" size={24} color={colors.textSecondary} />
+                            </Pressable>}
+                        </View>
+                        {item.local && <RecordingSummaryTitle recording={item.local} disabled={operation !== null}
+                            onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })} />}
                     </View>
                 )}
                 refreshControl={refreshControl}
@@ -349,8 +366,9 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         fontWeight: '600',
         paddingBottom: theme.spacing.sm,
     },
-    item: { flexDirection: 'row', paddingVertical: 0, paddingRight: 4 },
-    itemBody: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 12 },
+    item: { paddingVertical: 12 },
+    itemHeader: { flexDirection: 'row', alignItems: 'center', marginRight: -8 },
+    itemBody: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 44 },
     itemOptions: {
         width: 44, minHeight: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
     },
@@ -371,10 +389,11 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10,
     },
     optionPressed: { backgroundColor: colors.bgPressed },
-    iconBox: { marginRight: 12, width: 32, alignItems: 'center' },
+    iconBox: { marginRight: iconGap, width: iconWidth, alignItems: 'center' },
     main: { flex: 1 },
     name: { fontWeight: '500', color: colors.text, marginBottom: 2 },
-    summary: { marginTop: 4, color: colors.text },
+    summaryRow: { marginLeft: iconWidth + iconGap, paddingTop: 4 },
+    summary: { color: colors.text },
     details: { fontSize: auxFontSizes.caption, color: colors.textSecondary },
     duration: { marginHorizontal: 8, fontSize: auxFontSizes.caption, color: colors.textSecondary, fontVariant: ['tabular-nums'] },
     message: { color: colors.textSecondary, textAlign: 'center', padding: 16 },

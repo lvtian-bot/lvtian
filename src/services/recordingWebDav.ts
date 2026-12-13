@@ -11,7 +11,7 @@ import { fsService, type LocalRecording } from './FileSystemService';
 import { strongWebDavEtag, WebDavProvider } from './WebDavProvider';
 import { readWebDavConnection } from './webDavCredentials';
 import {
-    copyKey, listCloudRecordings, localItem, matchesCopy, mergeRecordingLibrary, sameTarget,
+    copyKey, listCloudRecordings, localItem, localKey, matchesCopy, mergeRecordingLibrary, noteOwners, sameTarget,
     type RecordingCopy, type RecordingItem, type RecordingTarget, type RemoteRecording,
 } from './recordingLibrary';
 import { finishTransfer, isTransferring, reportProgress } from './recordingTransfers';
@@ -36,9 +36,14 @@ function withJournal<T>(edit: () => Promise<T>): Promise<T> {
     return next;
 }
 
+function parseEntry(data: string | null): RecordingTransfer | undefined {
+    const entry: RecordingTransfer | undefined = data ? JSON.parse(data) : undefined;
+    return entry && /\/\d{4}\/(0[1-9]|1[0-2])$/.test(entry.folder) ? entry : undefined;
+}
+
 async function readEntry(id: string): Promise<RecordingTransfer | undefined> {
     const data = await AsyncStorage.getItem(journalKey(id));
-    return data ? JSON.parse(data) as RecordingTransfer : undefined;
+    return parseEntry(data);
 }
 
 function writeEntry(id: string, entry: RecordingTransfer) {
@@ -70,20 +75,72 @@ export async function recordingLibrary(locals: LocalRecording[], signal?: AbortS
     if (!target) return locals.map(localItem);
     const provider = await noteProvider(target);
     const files = await listCloudRecordings(provider, target.folder, signal);
-    const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(journalPrefix));
-    const copies = new Map<string, RecordingCopy>();
-    for (const [key, value] of await AsyncStorage.multiGet(keys)) {
-        const id = key.slice(journalPrefix.length);
-        if (value && recordingId.test(id)) copies.set(id, JSON.parse(value));
+    const known = new Set(locals.map(recording => localKey(recording, target)));
+    const missing = Array.from(files.keys()).filter(key => !known.has(key)).map(key => key.slice(target.folder.length + 1));
+    const moved = await fsService.findSharedRecordings(missing, signal);
+    return withJournal(async () => {
+        const keys = (await AsyncStorage.getAllKeys()).filter(key => key.startsWith(journalPrefix));
+        const copies = new Map<string, RecordingTransfer>();
+        for (const [key, value] of await AsyncStorage.multiGet(keys)) {
+            const id = key.slice(journalPrefix.length);
+            const copy = parseEntry(value);
+            if (copy && recordingId.test(id)) copies.set(id, copy);
+        }
+        if (!sameTarget(target, activeTarget()) || signal?.aborted) throw new Error('Recording folder changed');
+        const items = mergeRecordingLibrary([...locals, ...moved], target, copies, files);
+        // A refresh can bind names, but may not replace a saved deletion version.
+        const updates: [string, string][] = [];
+        const removed: string[] = [];
+        const changedTitles = new Map<string, string | null>();
+        for (const { local, paired, id } of items) {
+            if (!local || !recordingId.test(id) || isTransferring(id) || reconciling.has(id)) continue;
+            const previous = copies.get(id);
+            if (previous && (previous.phase !== 'uploaded' || previous.deletion)) continue;
+            if (previous && !sameTarget({ ...previous, folder: previous.folder.slice(0, -8) }, target)) continue;
+            const samePath = previous && copyKey(id, previous) === localKey(local, target);
+            if (!paired) {
+                if (previous && !samePath) {
+                    removed.push(journalKey(id));
+                    changedTitles.set(id, null);
+                }
+                continue;
+            }
+            const next = bindRecording(paired, samePath ? previous : undefined);
+            if (JSON.stringify(next) !== JSON.stringify(previous)) updates.push([journalKey(id), JSON.stringify(next)]);
+            if (previous?.notes?.summary?.title !== next.notes?.summary?.title) {
+                changedTitles.set(id, next.notes?.summary?.title ?? null);
+            }
+        }
+        if (signal?.aborted || !sameTarget(target, activeTarget())) throw new Error('Recording folder changed');
+        if (updates.length) await AsyncStorage.multiSet(updates);
+        if (removed.length) await AsyncStorage.multiRemove(removed);
+        for (const [id, title] of changedTitles) DeviceEventEmitter.emit(summarySaved, id, title);
+        return items;
+    });
+}
+
+function bindRecording(remote: RemoteRecording, previous?: RecordingTransfer): RecordingTransfer {
+    const { documents, ...copy } = remote;
+    const entry: RecordingTransfer = previous ?? { ...copy, phase: 'uploaded' };
+    const notes = { ...entry.notes };
+    // Name-only associations follow manual changes on the next complete listing.
+    // Keep verified stamps so a refresh cannot authorize deleting a replacement.
+    if (!notes.transcript?.digest) {
+        if (documents?.transcript) notes.transcript = { name: documents.transcript };
+        else delete notes.transcript;
     }
-    if (!sameTarget(target, activeTarget()) || signal?.aborted) throw new Error('Recording folder changed');
-    return mergeRecordingLibrary(locals, target, copies, files);
+    if (!notes.summary?.digest) {
+        const name = documents?.summary;
+        const prefix = copy.name.slice(0, -4) + '-';
+        if (name) notes.summary = { name, title: name.slice(prefix.length, -3) };
+        else delete notes.summary;
+    }
+    return { ...entry, notes: Object.keys(notes).length ? notes : undefined };
 }
 
 function assertCurrentFolder(copy: RecordingTarget) {
     const target = activeTarget();
-    if (!target || copy.server !== target.server || copy.username !== target.username ||
-        !(copy.folder === target.folder || copy.folder.startsWith(target.folder + '/'))) {
+    if (!target || !sameTarget({ ...copy, folder: copy.folder.slice(0, -8) }, target)) {
         throw new Error('Recording folder changed');
     }
 }
@@ -111,9 +168,9 @@ async function downloadSelected(item: RecordingItem, remote: RemoteRecording) {
         await withJournal(async () => {
             const current = await readEntry(id);
             if (current?.deletion || (!previous && current)) throw new Error('Recording is busy');
-            await writeEntry(id, { ...current, ...remote, size: resource.size, etag: resource.etag, phase: 'uploaded' });
+            await writeEntry(id, bindRecording({ ...remote, size: resource.size, etag: resource.etag }, current));
         });
-    });
+    }, remote.folder.slice(-7));
 }
 
 async function putAudio(provider: WebDavProvider, key: string, file: File, id: string, size: number) {
@@ -137,35 +194,32 @@ async function uploadSelected(recording: LocalRecording, target: RecordingTarget
     const previous = await withJournal(() => readEntry(id));
     if (previous?.deletion) throw new Error('Recording is being deleted');
     if (previous) assertCurrentFolder(previous);
-    const folder = previous?.folder ?? `${target.folder}/${recordingMonth(recording.startedAt)}`;
-    await provider.createRecordingFolder(folder);
     const local = await fsService.getRecording(id);
-    if (!local) throw new Error('Missing recording');
+    if (!local || localKey(local, target) !== localKey(recording, target)) throw new Error('Recording changed');
+    const folder = `${target.folder}/${recordingMonth(local.startedAt)}`;
+    const name = local.title + '.m4a';
+    if (previous?.phase === 'sending' && copyKey(id, previous) !== localKey(local, target)) throw new Error('Upload pending');
+    await provider.createRecordingFolder(folder);
     const file = new File(local.uri);
     const size = file.size;
     if (!size) throw new Error('Empty recording');
-    let name = previous && previous.phase !== 'queued' ? copyKey(id, previous).slice(folder.length + 1) : local.title + '.m4a';
     const existing = await provider.getRecordingResource(folder + '/' + name);
     if (existing) {
-        if (previous && existing.isFile && matchesCopy(previous, existing)) {
-            if (previous.phase === 'sending') {
-                await withJournal(() => writeEntry(id, { ...previous, etag: existing.etag, phase: 'uploaded' }));
-            }
-            return;
+        if (!existing.isFile) throw new Error('Name in use');
+        if (previous?.phase === 'sending' && matchesCopy(previous, existing)) {
+            await withJournal(() => writeEntry(id, { ...previous, etag: existing.etag, phase: 'uploaded' }));
         }
-        // An unrelated file already owns this name. Keep both originals.
-        if (previous?.notes || previous?.phase === 'sending') throw new Error('Recording was replaced');
-        name = `${local.title} (${id.slice(-8)}).m4a`;
-        if (await provider.getRecordingResource(folder + '/' + name)) throw new Error('Name in use');
+        return;
     }
-    // Persist the exact path before PUT, including any collision suffix. The sending
+    // Persist the exact path before PUT. The sending
     // phase only probes this path on reconnect and never schedules another PUT.
     const sending = await withJournal(async () => {
         const current = await readEntry(id);
         if (!sameTarget(target, activeTarget()) || current?.deletion || current?.phase !== previous?.phase) {
             throw new Error('Recording changed');
         }
-        const entry: RecordingTransfer = { ...current, ...target, folder, name, size, etag: undefined, phase: 'sending' };
+        const notes = current && sameLocalPath(current, local) ? current.notes : undefined;
+        const entry: RecordingTransfer = { ...target, folder, name, size, notes, phase: 'sending' };
         await writeEntry(id, entry);
         return entry;
     });
@@ -208,14 +262,15 @@ export async function transferRecording(item: RecordingItem) {
     }
 }
 
-export async function hasRecordingCopy(id: string) {
-    const entry = await readEntry(id);
-    return entry?.phase === 'uploaded' && !entry.deletion;
+export async function hasRecordingCopy(recording: LocalRecording) {
+    const entry = await readEntry(recording.id);
+    return entry?.phase === 'uploaded' && !entry.deletion && sameLocalPath(entry, recording);
 }
 
 export async function deleteLocalRecording(recording: LocalRecording) {
     const { id } = recording;
     const entry = await noteEntry(id);
+    if (!sameLocalPath(entry, recording)) throw new Error('Recording changed');
     assertCurrentFolder(entry);
     const provider = await noteProvider(entry);
     const file = await provider.getRecordingResource(copyKey(id, entry));
@@ -236,11 +291,16 @@ export function queueRecordingUpload(recording: LocalRecording): Promise<void> {
     const target = activeTarget();
     if (!target || !recordingId.test(recording.id)) return Promise.resolve();
     return withJournal(async () => {
-        if (!(await readEntry(recording.id))) {
+        const current = await readEntry(recording.id);
+        if (!current || (current.phase === 'uploaded' && !current.deletion && !sameLocalPath(current, recording))) {
             const folder = `${target.folder}/${recordingMonth(recording.startedAt)}`;
             await writeEntry(recording.id, { ...target, folder, phase: 'queued' });
         }
     }).then(wake);
+}
+
+function sameLocalPath(entry: RecordingTransfer, recording: LocalRecording) {
+    return entry.folder.endsWith('/' + recordingMonth(recording.startedAt)) && entry.name === recording.title + '.m4a';
 }
 
 // Entry point for the confirmed delete button only. Persist the intent before touching the local file.
@@ -248,7 +308,7 @@ export async function deleteRecordingFromApp(recording: LocalRecording): Promise
     await withJournal(async () => {
         if (manualTransfers.has(recording.id)) throw new Error('Recording transfer in progress');
         const entry = await readEntry(recording.id);
-        if (!entry) {
+        if (!entry || (entry.phase !== 'queued' && !sameLocalPath(entry, recording))) {
             await fsService.deleteRecording(recording);
             return;
         }
@@ -377,13 +437,13 @@ async function processTransfer(id: string): Promise<boolean> {
         });
     }
 
-    if (entry.deletion && entry.notes) await removeNotes(provider, id, entry);
-
     // Resolve an ambiguous PUT by inspecting only its known resource. Never send a second PUT after an unclear outcome.
     const remote = await provider.getRecordingResource(key);
     if (!remote && entry.phase === 'sending') return true;
     if (remote?.isFile && (!remote.etag || (entry.phase === 'uploaded' && !entry.etag))) return true;
-    if (remote?.isFile && remote.etag && (entry.etag ? entry.etag === remote.etag : entry.size === remote.size)) {
+    const sameVersion = remote?.isFile && (entry.etag ? entry.etag === remote.etag : entry.size === remote.size);
+    if (entry.deletion && entry.notes && (!remote || sameVersion)) await removeNotes(provider, entry);
+    if (sameVersion && remote.etag) {
         if (entry.deletion) {
             await provider.deleteRecordingResource(key, remote.etag);
         } else {
@@ -473,7 +533,7 @@ export function startRecordingWebDav(): () => void {
 }
 
 type NoteKind = 'transcript' | 'summary';
-interface NoteStamp { digest: string; etag?: string }
+interface NoteStamp { name: string; digest?: string; etag?: string }
 interface NoteState {
     task?: string;
     transcript?: NoteStamp;
@@ -507,7 +567,7 @@ async function loadSummaryTitle(id: string, signal: AbortSignal) {
         return withJournal(async () => {
             const current = await noteEntry(id);
             const summary = current.notes?.summary;
-            if (summary?.digest !== stamp.digest) return;
+            if (!summary || summary.name !== stamp.name || summary.digest !== stamp.digest) return;
             summary.title = title;
             await writeEntry(id, current);
             return title;
@@ -533,16 +593,26 @@ export function watchRecordingSummaryTitle(id: string, update: (title: string | 
     };
 }
 
-function notePath(entry: RecordingTransfer, id: string, kind: NoteKind) {
-    const base = entry.name?.slice(0, -4) ?? `meeting-${id}`;
-    return `${entry.folder}/${base}-${kind === 'summary' ? '总结' : '原文'}.md`;
+function noteName(entry: RecordingTransfer, kind: NoteKind, title?: string | null) {
+    if (!entry.name) throw new Error('Missing recording name');
+    const base = entry.name.slice(0, -4);
+    if (kind === 'transcript') return base + '.md';
+    const cleaned = title?.replace(/[\\/:*?"<>|%#]/g, ' ').replace(/\s+/g, ' ').trim() || '总结';
+    // Reserve room for the audio stem and the extension on byte-limited filesystems.
+    let suffix = '';
+    for (const c of cleaned) {
+        if (encodeURIComponent(base + '-' + suffix + c + '.md').replace(/%../g, '_').length > 255) break;
+        suffix += c;
+    }
+    if (!suffix.trim()) throw new Error('Recording name too long');
+    return base + '-' + suffix.trim() + '.md';
 }
 
-async function removeNotes(provider: WebDavProvider, id: string, entry: RecordingTransfer) {
+async function removeNotes(provider: WebDavProvider, entry: RecordingTransfer) {
     for (const kind of ['transcript', 'summary'] as const) {
         const stamp = entry.notes?.[kind];
-        if (!stamp) continue;
-        const key = notePath(entry, id, kind);
+        if (!stamp?.name || (!stamp.etag && !stamp.digest)) continue;
+        const key = entry.folder + '/' + stamp.name;
         const file = await provider.getRecordingResource(key);
         if (!file?.isFile) continue;
         if (!file.etag) throw new Error('Missing WebDAV version');
@@ -556,8 +626,11 @@ async function removeNotes(provider: WebDavProvider, id: string, entry: Recordin
     }
 }
 
-export async function recordingNoteStatus(id: string) {
-    const entry = await readEntry(id);
+export async function recordingNoteStatus(recording: LocalRecording) {
+    const { id } = recording;
+    // Detail can open before the cloud listing has finished after a local rename.
+    const current = await readEntry(id);
+    const entry = current?.phase === 'uploaded' && !sameLocalPath(current, recording) ? undefined : current;
     return {
         configured: Boolean(entry && entry.phase !== 'queued' ? canUseCredentials(entry)
             : activeTarget() && (!entry || canUseCredentials(entry))),
@@ -576,7 +649,10 @@ export async function prepareRecordingNotes(recording: LocalRecording) {
     while (Date.now() < deadline) {
         const entry = await readEntry(recording.id);
         if (!entry || entry.deletion || !canUseCredentials(entry)) break;
-        if (entry.phase === 'uploaded') return;
+        if (entry.phase === 'uploaded') {
+            if (sameLocalPath(entry, recording)) return;
+            break;
+        }
         await new Promise(resolve => setTimeout(resolve, 1000));
     }
     throw new Error('Recording not uploaded');
@@ -607,15 +683,16 @@ async function noteProvider(entry: RecordingTarget) {
 export async function readRecordingNote(id: string, kind: NoteKind) {
     const entry = await noteEntry(id);
     const stamp = entry.notes?.[kind];
+    if (!stamp && kind === 'summary') return;
     const provider = await noteProvider(entry);
-    const key = notePath(entry, id, kind);
+    const key = entry.folder + '/' + (stamp?.name ?? noteName(entry, kind));
     if (!stamp) {
         if (await provider.getRecordingResource(key)) throw new Error('Name in use');
         return;
     }
     const content = await provider.readRecordingNote(key);
     if (content === undefined) return;
-    if (CryptoJS.SHA256(content).toString() !== stamp.digest) throw new Error('Recording note replaced');
+    if (stamp.digest && CryptoJS.SHA256(content).toString() !== stamp.digest) throw new Error('Recording note replaced');
     return content;
 }
 
@@ -625,8 +702,22 @@ export async function writeRecordingNote(id: string, kind: NoteKind, content: st
     await withJournal(async () => {
         const entry = await noteEntry(id);
         const provider = await noteProvider(entry);
-        const key = notePath(entry, id, kind);
-        const stamp: NoteStamp = { digest: CryptoJS.SHA256(content).toString() };
+        const title = kind === 'summary' ? summaryTitle(content) : null;
+        const name = noteName(entry, kind, title);
+        const key = entry.folder + '/' + name;
+        if (kind === 'summary') {
+            // Check the same candidates a fresh listing would prefer to this recording.
+            const competing = new Set<string>();
+            for (const owner of noteOwners(key)) {
+                if (owner === copyKey(id, entry)) break;
+                competing.add(owner);
+            }
+            const listing = await provider.listDirectory(entry.folder);
+            if (listing.truncated || listing.files.some(file => !file.isDirectory && competing.has(file.key))) {
+                throw new Error('Ambiguous recording summary name');
+            }
+        }
+        const stamp: NoteStamp = { name, digest: CryptoJS.SHA256(content).toString() };
         const notes = { ...entry.notes, [kind]: stamp };
         await writeEntry(id, { ...entry, notes });
         const response = await provider.createRecordingNote(key, content);
@@ -637,7 +728,7 @@ export async function writeRecordingNote(id: string, kind: NoteKind, content: st
         if (response.status < 200 || response.status >= 300) throw new Error('WebDAV note write failed');
         stamp.etag = response.etag;
         if (kind === 'transcript') delete notes.task;
-        else notes.summary = { ...stamp, title: summaryTitle(content) };
+        else notes.summary = { ...stamp, title };
         await writeEntry(id, { ...entry, notes });
         if (kind === 'summary') DeviceEventEmitter.emit(summarySaved, id, notes.summary?.title);
     });
