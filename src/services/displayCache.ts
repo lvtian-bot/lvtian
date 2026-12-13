@@ -159,3 +159,34 @@ export function cachedImage(key: string, name: string) {
         } catch { /* 目录已不可读 */ }
     }
 }
+
+// 页面先挂载，再由服务读取展示副本、核对远端。缓存只经 preview 交给视图，调用方拿到的返回值始终来自远端。
+export async function readDisplayResource<T>(key: string, options: {
+    preview: (copy: DisplayCopy) => void | Promise<void>;
+    load: (copy?: DisplayCopy) => Promise<T>;
+    encode: (result: T) => DisplayCopy;
+    missing: (error: unknown) => boolean;
+    current: () => boolean;
+}): Promise<T> {
+    const request = openDisplayCopy(key);
+    const check = () => {
+        if (!options.current()) throw Object.assign(new Error('Request superseded'), { code: 'UNCONFIGURED' });
+    };
+    try {
+        const copy = await cachedCopy(key);
+        check();
+        if (copy && request.current()) await options.preview(copy);
+        check();
+        const result = await options.load(copy);
+        check();
+        const next = options.encode(result);
+        if (next.content !== copy?.content || next.version !== copy.version) await request.save(next);
+        check();
+        return result;
+    } catch (error) {
+        if (options.missing(error)) request.remove();
+        throw error;
+    } finally {
+        request.close();
+    }
+}

@@ -3,7 +3,7 @@ import { serverFileService } from './ServerFileService';
 import { fsService } from './FileSystemService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
-import { cachedCopy, displayKey, invalidateDisplayCopy, openDisplayCopy } from './displayCache';
+import { cachedCopy, displayKey, invalidateDisplayCopy, readDisplayResource } from './displayCache';
 import { stableHash } from '../utils/identityHash';
 
 export type OnlineSource = 'server' | 'webdav';
@@ -74,31 +74,42 @@ export async function readOnlineFile(source: OnlineSource, path: string, preview
     const account = onlineAccount(source);
     checkAccount(source, account);
     if (!account) return source === 'server' ? serverFileService.readFileContent(path) : configuredCloud().getCloudFileContent(path);
-    const key = displayKey(account, 'text', path);
-    const request = openDisplayCopy(key);
-    try {
-        const cached = await cachedCopy(key);
-        checkAccount(source, account);
-        if (cached && request.current()) preview?.(cached.content);
-        const known = cached?.version;
-        const result = source === 'server'
-            ? known ? await serverFileService.readFileContent(path, undefined, { content: cached.content, version: known })
-                : await serverFileService.readFileContent(path)
-            : known ? await configuredCloud().getCloudFileContent(path, { content: cached.content, etag: known })
-                : await configuredCloud().getCloudFileContent(path);
-        checkAccount(source, account);
-        const version = 'mtime' in result ? result.version : result.etag;
-        if (result.content !== cached?.content || version !== known) {
-            await request.save({ content: result.content, version });
-            checkAccount(source, account);
-        }
-        return result;
-    } catch (error) {
-        if (missingFile(error)) request.remove();
-        throw error;
-    } finally {
-        request.close();
-    }
+    return readDisplayResource<OnlineFileSnapshot & { version?: string }>(displayKey(account, 'text', path), {
+        current: () => { checkAccount(source, account); return true; },
+        missing: missingFile,
+        preview: copy => preview?.(copy.content),
+        load: cached => {
+            if (source === 'server') {
+                return cached?.version
+                    ? serverFileService.readFileContent(path, undefined, { content: cached.content, version: cached.version })
+                    : serverFileService.readFileContent(path);
+            }
+            return cached?.version
+                ? configuredCloud().getCloudFileContent(path, { content: cached.content, etag: cached.version })
+                : configuredCloud().getCloudFileContent(path);
+        },
+        encode: result => ({ content: result.content, version: 'mtime' in result ? result.version : result.etag }),
+    });
+}
+
+// 聊天链接及工作区入口先以逻辑名称定位上一次预览。旧路径仅用于查本机缓存，联网操作必须重新解析。
+export function resolvePreviewTarget<T extends { path: string }>(
+    kind: 'workspace' | 'chat', reference: string, lookup: () => Promise<T>,
+    current: () => boolean, preview: (path: string, content: string) => void,
+) {
+    const account = onlineAccount('server');
+    if (!account) return lookup();
+    const valid = () => current() && account === onlineAccount('server');
+    return readDisplayResource(displayKey(account, kind, reference), {
+        current: valid,
+        missing: missingFile,
+        async preview({ content: path }) {
+            const saved = await cachedCopy(displayKey(account, 'text', path));
+            if (saved && valid()) preview(path, saved.content);
+        },
+        load: lookup,
+        encode: result => ({ content: result.path }),
+    });
 }
 
 function invalidateFile(account: string, path: string) {
@@ -204,7 +215,7 @@ function cloudDirectoryItems(files: CloudFileItem[], prefix: string): OnlineFile
         || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
 }
 
-export async function listOnlineDirectory(source: OnlineSource, path: string): Promise<OnlineDirectory> {
+async function fetchDirectory(source: OnlineSource, path: string): Promise<OnlineDirectory> {
     if (source === 'server') return serverFileService.listDirectory(path || undefined);
     const clean = path.replace(/\/+$/, '');
     const prefix = clean ? clean + '/' : '';
@@ -213,4 +224,39 @@ export async function listOnlineDirectory(source: OnlineSource, path: string): P
         currentPath: prefix, parentPath: clean ? clean.slice(0, clean.lastIndexOf('/') + 1) : null,
         items: cloudDirectoryItems(files, prefix), truncated,
     };
+}
+
+function decodeDirectory(content: string): OnlineDirectory | undefined {
+    try {
+        const value: OnlineDirectory = JSON.parse(content);
+        if (typeof value.currentPath !== 'string' || (value.parentPath !== null && typeof value.parentPath !== 'string')
+            || !Array.isArray(value.items) || !value.items.every(item => typeof item.path === 'string'
+                && typeof item.name === 'string' && typeof item.isDirectory === 'boolean' && typeof item.size === 'number')) return;
+        return value;
+    } catch { return; }
+}
+
+export async function listOnlineDirectory(source: OnlineSource, path: string, options?: {
+    workspace: boolean;
+    current: () => boolean;
+    preview: (directory: OnlineDirectory) => void;
+}): Promise<OnlineDirectory> {
+    const account = onlineAccount(source);
+    const workspace = source === 'server' && options?.workspace;
+    const current = () => Boolean(options?.current() && account === onlineAccount(source));
+    const load = async () => {
+        const target = workspace ? await serverFileService.getWorkspacePath() : path;
+        if (options && !current()) throw new Error('Request superseded');
+        return fetchDirectory(source, target);
+    };
+    if (!options || !account) return load();
+    checkAccount(source, account);
+    return readDisplayResource(displayKey(account, 'directory', workspace ? 'workspace' : 'path', path), {
+        current, missing: missingFile, load,
+        preview: copy => {
+            const listing = decodeDirectory(copy.content);
+            if (listing) options.preview(listing);
+        },
+        encode: result => ({ content: JSON.stringify(result) }),
+    });
 }

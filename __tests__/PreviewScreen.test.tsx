@@ -6,6 +6,7 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import * as Clipboard from 'expo-clipboard';
 import { PreviewScreen } from '../src/screens/PreviewScreen';
+import { serverFileService } from '../src/services/ServerFileService';
 import { fsService } from '../src/services/FileSystemService';
 import * as onlineFiles from '../src/services/onlineFiles';
 import * as previewImages from '../src/services/previewImages';
@@ -182,6 +183,27 @@ describe('PreviewScreen 预览页加固', () => {
         expect(mockNavigate).toHaveBeenCalledWith('Editor', expect.objectContaining({ expectedMtime: 321, initialContent: '临时正文' }));
     });
 
+    it('工作区路径未返回时先显示上次文稿，工作区变更后只读取新路径', async () => {
+        let finish!: (path: string) => void;
+        jest.spyOn(serverFileService, 'getWorkspacePath').mockResolvedValueOnce('/old/USER.md')
+            .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        const read = jest.spyOn(serverFileService, 'readFileContent')
+            .mockResolvedValueOnce({ content: '旧档案', mtime: 1, size: 9 })
+            .mockResolvedValueOnce({ content: '新档案', mtime: 2, size: 9 });
+        const params = { source: 'server', filePath: 'USER.md', workspace: true } as const;
+        await mount(params);
+        await act(async () => renderer?.unmount());
+        await mount(params);
+        await sendWebMessage('ON_READY');
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: '旧档案' } });
+        expect(previewImages.resolveOnlineMarkdownImages).toHaveBeenCalledWith(expect.objectContaining({ cacheOnly: true }));
+        expect(read).toHaveBeenCalledTimes(1);
+        await act(async () => finish('/new/USER.md'));
+        await sendWebMessage('ON_READY');
+        expect(read).toHaveBeenLastCalledWith('/new/USER.md');
+        expect(postedMessages().filter(message => message.type === 'SET_CONTENT').at(-1)).toEqual({ type: 'SET_CONTENT', payload: { content: '新档案' } });
+    });
+
     it('字号更新只推送外观，不重新加载内容', async () => {
         jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '# 标题', mtime: 100 });
         await mount({ filePath: '/docs/test.md', source: 'server' });
@@ -334,6 +356,21 @@ describe('PreviewScreen 预览页加固', () => {
             type: 'SET_CONTENT',
             payload: { content: '# 动态全文' },
         });
+    });
+
+    it('动态文章重新打开时先显示缓存再替换为最新全文', async () => {
+        const identity = momentsIdentity(useAssistantStore.getState());
+        const params = { filePath: '/archive/b.md', source: 'server', moment: { id: 'b.md', serverIdentity: identity } } as const;
+        let finish!: (result: { content: string }) => void;
+        jest.spyOn(momentsService, 'read').mockResolvedValueOnce({ content: '上次全文' })
+            .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        await mount(params);
+        await act(async () => renderer?.unmount());
+        await mount(params);
+        await sendWebMessage('ON_READY');
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: '上次全文' } });
+        await act(async () => finish({ content: '最新全文' }));
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: '最新全文' } });
     });
 
     it('点击相对链接、纯锚点与外部链接时按规范路由或交由系统打开', async () => {

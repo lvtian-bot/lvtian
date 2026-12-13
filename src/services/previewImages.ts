@@ -249,6 +249,7 @@ export interface ResolveOnlineMarkdownImagesOptions {
     filePath: string;
     source: OnlineSource;
     shouldCancel?: () => boolean;
+    cacheOnly?: boolean;
     showCached?: (text: string) => void;
     retain?: (release: () => void) => void;
 }
@@ -302,6 +303,7 @@ export async function resolveOnlineMarkdownImages(options: ResolveOnlineMarkdown
             return { ...entry, previous, version: copy?.version };
         }));
         if (stale()) return rawText;
+        if (options.cacheOnly) return render();
         if (uris.size) options.showCached?.(render());
         for (const { key, path, request, previous, version } of images) {
             if (stale()) return rawText;
