@@ -21,7 +21,7 @@ describe('WebDAV 下载', () => {
     expect(downloadToFile).toHaveBeenCalledWith(
       'https://example.test/dav/folder/%E5%9B%BE%E7%89%87.png',
       'file:///cache/image.png',
-      { Authorization: 'Basic dXNlcjpwYXNz' },
+      { Authorization: 'Basic dXNlcjpwYXNz', 'Cache-Control': 'no-cache' },
       { timeoutMs: 30000, timeoutMode: 'total' },
     );
   });

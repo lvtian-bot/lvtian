@@ -117,17 +117,52 @@ it('在中英文之间切换仍能读取生成时的原文和说话人编号', a
     expect(parseTranscript(english)).toEqual(segments);
 });
 
-it.each([original, summary])('单份云端文稿无法读取时保留另一份，不触发转写或总结 %s', async path => {
+it('文稿以云端为准，正文和列表标题一起更新，不更新联动删除版本', async () => {
+    await run('start');
+    const stamp = await AsyncStorage.getItem(journal);
+    const update = jest.fn();
+    const stop = watchRecordingSummaryTitle(recording.id, update);
+    files.set(summary, '# 最新标题');
+    files.set(original, transcriptMarkdown([{ ...segments[0], text: '修改后的内容' }]));
+    const reopened = await run('open');
+    expect(reopened.summary).toBe('# 最新标题');
+    expect(reopened.segments?.[0].text).toBe('修改后的内容');
+    expect(update).toHaveBeenLastCalledWith('最新标题');
+    expect(await AsyncStorage.getItem(journal)).toBe(stamp);
+    files.delete(summary);
+    expect((await run('open')).summary).toBeUndefined();
+    expect(update).toHaveBeenLastCalledWith(null);
+    expect([submitted, summarized]).toEqual([1, 1]);
+    stop();
+});
+
+it('同一主机切换 WebDAV 服务路径后，旧文稿不能出现在详情和标题里', async () => {
+    await run('start');
+    useSettingsStore.setState({ webDavConfig: { server: server + '/other', username: target.username } });
+    transport.mockClear();
+    const update = jest.fn();
+    const stop = watchRecordingSummaryTitle(recording.id, update);
+    const reopened = await run('open');
+    expect(reopened.phase).toBe('readFailed');
+    expect(reopened.summary).toBeUndefined();
+    expect(reopened.segments).toBeUndefined();
+    expect(update).toHaveBeenLastCalledWith(null);
+    expect(transport).not.toHaveBeenCalled();
+    stop();
+});
+
+it('原文格式损坏时仍保留总结，不触发转写或总结', async () => {
+    const path = original;
     const generated = await run('start');
     files.set(path, '已被其他文件替换');
     const reopened = await run('open');
     expect(reopened.phase).toBe('readFailed');
-    expect(reopened.summary).toBe(path === summary ? undefined : generated.summary);
+    expect(reopened.summary).toBe(generated.summary);
     expect(reopened.segments).toEqual(path === original ? undefined : generated.segments);
     expect([submitted, summarized]).toEqual([1, 1]);
 });
 
-it('直连千问，在原云端目录分别新建 Markdown，重开只读云端，设备不持久化正文', async () => {
+it('直连千问，在原云端目录分别新建 Markdown，重开核对云端，传输登记不保存正文', async () => {
     expect(await run('open')).toMatchObject({ phase: 'ready' });
     expect(transport).not.toHaveBeenCalled();
     const [a, b] = await Promise.all([run('start'), run('start')]);
@@ -171,18 +206,17 @@ it.each([
     expect(update).toHaveBeenLastCalledWith(expected);
     unsubscribe();
     const stored = JSON.parse((await AsyncStorage.getItem(journal))!);
-    expect(stored.notes.summary.title).toBe(expected);
+    expect(stored.notes.summary.title).toBeUndefined();
     expect(JSON.stringify(stored)).not.toContain('仅留云端');
-    delete stored.notes.summary.title;
-    await AsyncStorage.setItem(journal, JSON.stringify(stored));
     transport.mockClear();
-    const readTitle = () => new Promise<string | null>(resolve => {
-        const stop = watchRecordingSummaryTitle(recording.id, title => { stop(); resolve(title); });
-    });
-    expect(await readTitle()).toBe(expected);
-    expect(await readTitle()).toBe(expected);
+    const titles = jest.fn();
+    const stop = watchRecordingSummaryTitle(recording.id, titles);
+    await new Promise(resolve => setTimeout(resolve, 10));
+    expect(titles).toHaveBeenLastCalledWith(expected);
     expect(transport).toHaveBeenCalledTimes(1);
     expect(transport.mock.calls[0][1]?.method).toBe('GET');
+    expect(new Headers(transport.mock.calls[0][1]?.headers).get('If-None-Match')).toBe('"v1"');
+    stop();
 });
 
 it.each(['qwen3.7-plus', 'qwen3.8-max', 'qwen4-max', 'qwen-custom'])('已设置的 %s 仅用于总结', async model => {

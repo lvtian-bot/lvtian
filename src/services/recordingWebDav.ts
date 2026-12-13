@@ -5,6 +5,7 @@ import { File } from 'expo-file-system';
 import * as Network from 'expo-network';
 import { AppState, DeviceEventEmitter } from 'react-native';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { cachedCopy, displayKey, invalidateDisplayCopy, openDisplayCopy } from './displayCache';
 import { recordingMonth } from '../utils/recordingTime';
 import { parseWebDavFolder, webDavOrigin } from '../utils/webDavPaths';
 import { fsService, type LocalRecording } from './FileSystemService';
@@ -91,7 +92,8 @@ export async function recordingLibrary(locals: LocalRecording[], signal?: AbortS
         // A refresh can bind names, but may not replace a saved deletion version.
         const updates: [string, string][] = [];
         const removed: string[] = [];
-        const changedTitles = new Map<string, string | null>();
+        const changedTitles = new Set<string>();
+        const obsolete = new Set<string>();
         for (const { local, paired, id } of items) {
             if (!local || !recordingId.test(id) || isTransferring(id) || reconciling.has(id)) continue;
             const previous = copies.get(id);
@@ -101,20 +103,24 @@ export async function recordingLibrary(locals: LocalRecording[], signal?: AbortS
             if (!paired) {
                 if (previous && !samePath) {
                     removed.push(journalKey(id));
-                    changedTitles.set(id, null);
+                    changedTitles.add(id);
                 }
                 continue;
             }
             const next = bindRecording(paired, samePath ? previous : undefined);
             if (JSON.stringify(next) !== JSON.stringify(previous)) updates.push([journalKey(id), JSON.stringify(next)]);
-            if (previous?.notes?.summary?.title !== next.notes?.summary?.title) {
-                changedTitles.set(id, next.notes?.summary?.title ?? null);
+            for (const kind of ['transcript', 'summary'] as const) {
+                const oldName = previous?.notes?.[kind]?.name;
+                if (samePath && oldName === next.notes?.[kind]?.name) continue;
+                if (previous && oldName) obsolete.add(noteKey(previous, oldName));
+                if (kind === 'summary' && (oldName || next.notes?.summary)) changedTitles.add(id);
             }
         }
         if (signal?.aborted || !sameTarget(target, activeTarget())) throw new Error('Recording folder changed');
         if (updates.length) await AsyncStorage.multiSet(updates);
         if (removed.length) await AsyncStorage.multiRemove(removed);
-        for (const [id, title] of changedTitles) DeviceEventEmitter.emit(summarySaved, id, title);
+        obsolete.forEach(invalidateDisplayCopy);
+        for (const id of changedTitles) DeviceEventEmitter.emit(summarySaved, id, undefined);
         return items;
     });
 }
@@ -123,16 +129,20 @@ function bindRecording(remote: RemoteRecording, previous?: RecordingTransfer): R
     const { documents, ...copy } = remote;
     const entry: RecordingTransfer = previous ?? { ...copy, phase: 'uploaded' };
     const notes = { ...entry.notes };
+    // 刷新登记时淘汰旧版标题，保留原始删除凭据。
+    if (notes.summary && 'title' in notes.summary) {
+        const { name, digest, etag } = notes.summary;
+        notes.summary = { name, digest, etag };
+    }
     // Name-only associations follow manual changes on the next complete listing.
     // Keep verified stamps so a refresh cannot authorize deleting a replacement.
     if (!notes.transcript?.digest) {
         if (documents?.transcript) notes.transcript = { name: documents.transcript };
         else delete notes.transcript;
     }
-    if (!notes.summary?.digest) {
+    if (!notes.summary?.digest || (documents?.summary && documents.summary !== notes.summary.name)) {
         const name = documents?.summary;
-        const prefix = copy.name.slice(0, -4) + '-';
-        if (name) notes.summary = { name, title: name.slice(prefix.length, -3) };
+        if (name) notes.summary = { name };
         else delete notes.summary;
     }
     return { ...entry, notes: Object.keys(notes).length ? notes : undefined };
@@ -537,8 +547,7 @@ interface NoteStamp { name: string; digest?: string; etag?: string }
 interface NoteState {
     task?: string;
     transcript?: NoteStamp;
-    // undefined 表示旧记录尚未提取标题，null 表示已确认没有一级标题。
-    summary?: NoteStamp & { title?: string | null };
+    summary?: NoteStamp;
 }
 
 const summarySaved = 'recording-summary-saved';
@@ -553,42 +562,39 @@ function summaryTitle(content: string): string | null {
         .join('').trim() || null;
 }
 
-// 只为已登记总结的旧录音串行补取标题，避免打开长列表时集中请求网盘。
-async function loadSummaryTitle(id: string, signal: AbortSignal) {
-    const entry = await readEntry(id);
-    const stamp = entry?.notes?.summary;
-    if (!entry || !stamp || entry.deletion || !canUseCredentials(entry)) return;
-    if (stamp.title !== undefined) return stamp.title;
-    const read = titleReads.then(async () => {
-        if (signal.aborted) return;
-        const content = await readRecordingNote(id, 'summary');
-        if (!content) return;
-        const title = summaryTitle(content);
-        return withJournal(async () => {
-            const current = await noteEntry(id);
-            const summary = current.notes?.summary;
-            if (!summary || summary.name !== stamp.name || summary.digest !== stamp.digest) return;
-            summary.title = title;
-            await writeEntry(id, current);
-            return title;
-        });
-    });
-    titleReads = read.then(() => undefined, () => undefined);
-    return read;
+function currentNoteAccount(entry: RecordingTarget) {
+    return canUseCredentials(entry) && useSettingsStore.getState().webDavConfig.server.replace(/\/+$/, '') === entry.server;
 }
 
+function noteKey(entry: RecordingTarget, name: string) {
+    return displayKey('recording', entry.server, entry.username, entry.folder, name);
+}
+
+// 缓存标题不排队。只把后台核对串行化，避免列表挂载时同时请求大量文稿。
 export function watchRecordingSummaryTitle(id: string, update: (title: string | null) => void) {
-    const controller = new AbortController();
-    const subscription = DeviceEventEmitter.addListener(summarySaved, (savedId: string, title: string | null) => {
+    let generation = 0;
+    const refresh = async () => {
+        const current = ++generation;
+        const entry = await readEntry(id);
+        if (generation !== current) return;
+        const name = entry?.notes?.summary?.name;
+        if (!entry || !name || entry.deletion || !currentNoteAccount(entry)) return update(null);
+        const cached = await cachedCopy(noteKey(entry, name));
+        if (generation !== current || !currentNoteAccount(entry)) return;
+        if (cached) update(cached.title ?? null);
+        titleReads = titleReads.then(async () => {
+            if (generation === current) await readRecordingNote(id, 'summary');
+        }).catch(() => { /* 保留临时标题，网络失败不等于远端删除。 */ });
+    };
+    const subscription = DeviceEventEmitter.addListener(summarySaved, (savedId: string, title?: string | null) => {
         if (savedId !== id) return;
-        controller.abort();
-        update(title);
+        generation++;
+        update(title ?? null);
+        if (title === undefined) refresh().catch(() => undefined);
     });
-    loadSummaryTitle(id, controller.signal).then(title => {
-        if (!controller.signal.aborted) update(title ?? null);
-    }).catch(() => { /* 网盘不可用时仍可浏览和播放本地录音。 */ });
+    refresh().catch(() => undefined);
     return () => {
-        controller.abort();
+        generation++;
         subscription.remove();
     };
 }
@@ -614,15 +620,19 @@ async function removeNotes(provider: WebDavProvider, entry: RecordingTransfer) {
         if (!stamp?.name || (!stamp.etag && !stamp.digest)) continue;
         const key = entry.folder + '/' + stamp.name;
         const file = await provider.getRecordingResource(key);
-        if (!file?.isFile) continue;
+        if (!file?.isFile) {
+            if (!file) invalidateDisplayCopy(noteKey(entry, stamp.name));
+            continue;
+        }
         if (!file.etag) throw new Error('Missing WebDAV version');
         if (stamp.etag) {
             if (stamp.etag !== file.etag) continue;
         } else {
             const contents = await provider.readRecordingNote(key);
-            if (!contents || CryptoJS.SHA256(contents).toString() !== stamp.digest) continue;
+            if (!contents || CryptoJS.SHA256(contents.content).toString() !== stamp.digest) continue;
         }
         await provider.deleteRecordingResource(key, file.etag);
+        invalidateDisplayCopy(noteKey(entry, stamp.name));
     }
 }
 
@@ -680,20 +690,46 @@ async function noteProvider(entry: RecordingTarget) {
     return new WebDavProvider({ server: entry.server, username: entry.username, password: connection.password });
 }
 
-export async function readRecordingNote(id: string, kind: NoteKind) {
+export async function readRecordingNote(id: string, kind: NoteKind, preview?: (text: string) => void) {
     const entry = await noteEntry(id);
+    if (!currentNoteAccount(entry)) throw new Error('Recording account changed');
     const stamp = entry.notes?.[kind];
     if (!stamp && kind === 'summary') return;
-    const provider = await noteProvider(entry);
     const key = entry.folder + '/' + (stamp?.name ?? noteName(entry, kind));
     if (!stamp) {
+        const provider = await noteProvider(entry);
         if (await provider.getRecordingResource(key)) throw new Error('Name in use');
         return;
     }
-    const content = await provider.readRecordingNote(key);
-    if (content === undefined) return;
-    if (stamp.digest && CryptoJS.SHA256(content).toString() !== stamp.digest) throw new Error('Recording note replaced');
-    return content;
+    const cacheKey = noteKey(entry, stamp.name);
+    const request = openDisplayCopy(cacheKey);
+    try {
+        const cached = await cachedCopy(cacheKey);
+        if (cached && request.current() && currentNoteAccount(entry)) preview?.(cached.content);
+        const provider = await noteProvider(entry);
+        const remote = await provider.readRecordingNote(key, cached && { content: cached.content, etag: cached.version });
+        const current = await noteEntry(id);
+        if (!currentNoteAccount(entry) || !sameTarget(entry, current) || stamp.name !== current.notes?.[kind]?.name) throw new Error('Recording changed');
+        // 云端始终决定展示内容。原始摘要和 ETag 只用于联动删除，不随读取更新。
+        if (!remote) {
+            if (request.current()) {
+                request.remove();
+                if (kind === 'summary') DeviceEventEmitter.emit(summarySaved, id, null);
+            }
+            return;
+        }
+        const { content, etag: version } = remote;
+        const title = kind === 'summary' ? cached?.content === content && cached.title !== undefined
+            ? cached.title : summaryTitle(content) : undefined;
+        if (content !== cached?.content || version !== cached.version || title !== cached.title) {
+            await request.save({ content, version, title });
+        }
+        if (!currentNoteAccount(entry)) throw new Error('Recording account changed');
+        if (kind === 'summary' && request.current()) DeviceEventEmitter.emit(summarySaved, id, title);
+        return content;
+    } finally {
+        request.close();
+    }
 }
 
 export async function writeRecordingNote(id: string, kind: NoteKind, content: string) {
@@ -728,8 +764,13 @@ export async function writeRecordingNote(id: string, kind: NoteKind, content: st
         if (response.status < 200 || response.status >= 300) throw new Error('WebDAV note write failed');
         stamp.etag = response.etag;
         if (kind === 'transcript') delete notes.task;
-        else notes.summary = { ...stamp, title };
         await writeEntry(id, { ...entry, notes });
-        if (kind === 'summary') DeviceEventEmitter.emit(summarySaved, id, notes.summary?.title);
+        const request = openDisplayCopy(noteKey(entry, name));
+        try {
+            await request.save({ content, version: stamp.etag, title: kind === 'summary' ? title : undefined });
+            if (kind === 'summary' && request.current() && currentNoteAccount(entry)) DeviceEventEmitter.emit(summarySaved, id, title);
+        } finally {
+            request.close();
+        }
     });
 }

@@ -17,7 +17,7 @@ import { useSettingsFont } from '../components/settings';
 import i18n from '../i18n';
 import { RootStackParamList } from '../types/navigation';
 import { fsService } from '../services/FileSystemService';
-import { previewMode, readOnlineFile, type OnlineFileSnapshot } from '../services/onlineFiles';
+import { serverAccount, davAccount, previewMode, readOnlineFile, type OnlineFileSnapshot } from '../services/onlineFiles';
 import { getChatReplyImageSource, isChatImageName, serverFileService } from '../services/ServerFileService';
 import { chatServerIdentity } from '../services/chatNotifications';
 import { momentsIdentity } from '../services/MomentsCache';
@@ -38,6 +38,7 @@ interface LoadState {
     errorMessage: string | null;
     file?: { path: string; name: string };
     image?: ImageSource;
+    pending?: boolean;
 }
 
 // 消息没有文件基准目录。保留预览排版，但不让正文中的图片或其他资源触发请求。
@@ -57,7 +58,17 @@ export const PreviewScreen = () => {
     const momentId = moment?.id;
     const momentServerIdentity = moment?.serverIdentity;
     const linkedServerIdentity = chatFile?.serverIdentity;
-    const currentTargetKey = `${source}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}`;
+    const endpoint = useAssistantStore(state => source === 'server' ? state.serverUrl : '');
+    const token = useAssistantStore(state => source === 'server' ? state.serverToken : '');
+    const credentials = useAssistantStore(state => source === 'server' ? state.credentialsStatus : '');
+    const dav = useSettingsStore(state => source === 'webdav' ? state.webDavConfig : undefined);
+    const provider = useSettingsStore(state => source === 'webdav' && state.hasHydrated && state.cloudProvider);
+    const account = React.useMemo(() => {
+        if (source === 'server' && credentials === 'ready') return serverAccount(endpoint, token);
+        if (source === 'webdav' && provider === 'webdav' && dav) return davAccount(dav);
+        return '';
+    }, [source, endpoint, token, credentials, dav, provider]);
+    const currentTargetKey = `${account}|${source}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}`;
     const insets = useSafeAreaInsets();
     const cacheDirUri = source === 'message' ? undefined : fsService.getCacheDirectoryUri();
 
@@ -75,40 +86,27 @@ export const PreviewScreen = () => {
     const loadRequestIdRef = useRef(0);
     const renderRequestIdRef = useRef(0);
 
+    const imageReleases = useRef<Array<() => void>>([]);
+    const releaseImages = () => imageReleases.current.splice(0).forEach(release => release());
     const sendContentToWebView = useCallback(async (rawText: string, loadId: number) => {
         if (!webViewRef.current) return;
         const renderId = ++renderRequestIdRef.current;
         const isStale = () => loadRequestIdRef.current !== loadId || renderRequestIdRef.current !== renderId;
 
-        webViewRef.current.postMessage(JSON.stringify({
-            type: 'SET_CONTENT',
-            payload: {
-                content: rawText,
-            },
-        }));
-
+        releaseImages();
+        let displayed: string | undefined;
+        const show = (text: string) => {
+            if (isStale() || displayed === text) return;
+            displayed = text;
+            webViewRef.current?.postMessage(JSON.stringify({ type: 'SET_CONTENT', payload: { content: text } }));
+        };
+        show(rawText);
         if (source === 'message') return;
-        const { serverUrl, serverToken } = useAssistantStore.getState();
-        const { webDavConfig } = useSettingsStore.getState();
         const resolved = await resolveOnlineMarkdownImages({
-            rawText,
-            filePath,
-            source,
-            serverUrl,
-            serverToken,
-            webDavServer: webDavConfig?.server,
-            webDavUsername: webDavConfig?.username,
-            shouldCancel: isStale,
+            rawText, filePath, source, shouldCancel: isStale, showCached: show,
+            retain: release => imageReleases.current.push(release),
         });
-
-        if (!isStale() && resolved !== rawText && webViewRef.current) {
-            webViewRef.current.postMessage(JSON.stringify({
-                type: 'SET_CONTENT',
-                payload: {
-                    content: resolved,
-                },
-            }));
-        }
+        show(resolved);
     }, [filePath, source]);
 
     const loadFile = useCallback(async () => {
@@ -125,6 +123,11 @@ export const PreviewScreen = () => {
         try {
             let file: LoadState['file'];
             let snapshot: OnlineFileSnapshot;
+            const preview = (text: string) => {
+                if (!isCurrent() || (linkedServerIdentity && !isLinkedServerCurrent())) return;
+                setSnapshot({ content: text });
+                setLoadState({ status: 'ready', targetKey: currentTargetKey, errorMessage: null, file, pending: true });
+            };
             if (source === 'message') {
                 // 文件预览将开头的 --- 识别为 Front Matter；在消息中它是正文分隔线。
                 snapshot = { content: messageText?.startsWith('---') ? `\n${messageText}` : messageText ?? '' };
@@ -158,10 +161,10 @@ export const PreviewScreen = () => {
                     });
                     return;
                 }
-                snapshot = await readOnlineFile('server', linked.path);
+                snapshot = await readOnlineFile('server', linked.path, preview);
                 if (!isLinkedServerCurrent()) throw new Error(t('editor.loadFileFailed'));
             } else {
-                snapshot = await readOnlineFile(source, requestedPath);
+                snapshot = await readOnlineFile(source, requestedPath, preview);
             }
 
             if (!isCurrent()) return;
@@ -169,6 +172,8 @@ export const PreviewScreen = () => {
             setLoadState({ status: 'ready', targetKey: currentTargetKey, errorMessage: null, file });
         } catch (err: unknown) {
             if (!isCurrent()) return;
+            renderRequestIdRef.current += 1;
+            releaseImages();
             setSnapshot({ content: '' });
             const serverErr = err as { code?: string; message?: string };
             const code = serverErr.code;
@@ -206,6 +211,7 @@ export const PreviewScreen = () => {
             return () => {
                 loadRequestIdRef.current += 1;
                 renderRequestIdRef.current += 1;
+                releaseImages();
             };
         }, [loadFile])
     );
@@ -262,7 +268,7 @@ export const PreviewScreen = () => {
         }
     };
 
-    const canEdit = isReadyForCurrentTarget;
+    const canEdit = isReadyForCurrentTarget && !currentLoad?.pending;
 
     return (
         <View style={[styles.container, { paddingBottom: insets.bottom }]}>

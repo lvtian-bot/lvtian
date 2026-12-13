@@ -736,6 +736,12 @@ class FileSystemService {
         return Paths.cache?.uri ? `${Paths.cache.uri.replace(/\/+$/, '')}/` : '';
     }
 
+    displayCacheDirectory(): Directory {
+        const directory = new Directory(Paths.cache, 'display-v1');
+        if (!directory.exists) directory.create({ intermediates: true, idempotent: true });
+        return directory;
+    }
+
     getCacheFileUri(filename: string): string {
         return new File(Paths.cache, filename).uri;
     }
@@ -745,50 +751,12 @@ class FileSystemService {
         if (file.exists) file.delete();
     }
 
-    getCacheFileInfo(uri: string): { exists: boolean; modificationTime: number | null } {
-        const file = new File(uri);
-        return { exists: file.exists, modificationTime: file.modificationTime };
-    }
-
-    pruneCacheFiles(prefixes: readonly string[], maxAgeMs: number, maxEntries: number): void {
-        try {
-            if (!Paths.cache || prefixes.length === 0) return;
-            const cacheDir = new Directory(Paths.cache);
-            if (!cacheDir.exists || typeof cacheDir.list !== 'function') return;
-
-            const now = Date.now();
-            const validEntries: { file: File; mtime: number }[] = [];
-
-            for (const item of cacheDir.list()) {
-                if (!(item instanceof File)) continue;
-                if (!prefixes.some(prefix => item.name.startsWith(prefix))) continue;
-                const mtime = item.modificationTime;
-                if (mtime === null || now - mtime >= maxAgeMs) {
-                    try {
-                        item.delete();
-                    } catch (deleteError) {
-                        console.warn('[FileSystemService] Failed to delete expired cache file:', item.name, deleteError);
-                    }
-                    continue;
-                }
-                validEntries.push({ file: item, mtime });
+    removeLegacyPreviewImages(): void {
+        const pattern = /^img_(?:server|webdav)_[0-9a-f]{16}(?:\.(?:png|jpe?g|gif|webp|svg|bmp|avif|ico))?$/;
+        for (const item of new Directory(Paths.cache).list()) {
+            if (item instanceof File && pattern.test(item.name)) {
+                try { item.delete(); } catch { /* 仅清理已停用的旧图片缓存 */ }
             }
-
-            const limit = Math.max(0, maxEntries);
-            if (validEntries.length <= limit) return;
-
-            validEntries.sort((a, b) => a.mtime - b.mtime);
-            const excessCount = validEntries.length - limit;
-            for (let i = 0; i < excessCount; i += 1) {
-                const entry = validEntries[i];
-                try {
-                    entry.file.delete();
-                } catch (deleteError) {
-                    console.warn('[FileSystemService] Failed to delete excess cache file:', entry.file.name, deleteError);
-                }
-            }
-        } catch (error) {
-            console.warn('[FileSystemService] Failed to prune cache files:', error);
         }
     }
 

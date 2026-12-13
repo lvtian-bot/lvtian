@@ -1,3 +1,4 @@
+import { useSettingsStore } from '../src/store/useSettingsStore';
 import { WebDavProvider } from '../src/services/WebDavProvider';
 import { cloudService } from '../src/services/CloudService';
 import { deleteOnlineFile, downloadOnlineFile, listOnlineDirectory, previewMode, renameOnlineFile } from '../src/services/onlineFiles';
@@ -18,6 +19,10 @@ function davFile(href: string, etag: string, directory = false) {
 }
 
 describe('在线文件目录与打开方式', () => {
+    beforeEach(() => {
+        useSettingsStore.setState({ hasHydrated: true, cloudProvider: 'webdav',
+            webDavConfig: { server: 'https://example.test/dav', username: 'u' } });
+    });
     afterEach(() => {
         cloudService.setProvider(null);
         jest.restoreAllMocks();

@@ -163,6 +163,25 @@ describe('PreviewScreen 预览页加固', () => {
         });
     });
 
+    it('缓存先展示但不能编辑，远端确认正文相同时只更新保存版本', async () => {
+        let finish!: (result: onlineFiles.OnlineFileSnapshot) => void;
+        jest.spyOn(onlineFiles, 'readOnlineFile').mockImplementationOnce(async (_source, _path, preview) => {
+            preview?.('临时正文');
+            return new Promise(resolve => { finish = resolve; });
+        });
+        await mount({ source: 'server', filePath: '/note.md' });
+        await sendWebMessage('ON_READY');
+        const edit = () => renderer!.root.findAllByType(TouchableOpacity)[1];
+        expect(edit().props.disabled).toBe(true);
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: '临时正文' } });
+        mockWebPostMessage.mockClear();
+        await act(async () => finish({ content: '临时正文', mtime: 321 }));
+        expect(edit().props.disabled).toBe(false);
+        expect(postedMessages()).toEqual([]);
+        await act(async () => edit().props.onPress());
+        expect(mockNavigate).toHaveBeenCalledWith('Editor', expect.objectContaining({ expectedMtime: 321, initialContent: '临时正文' }));
+    });
+
     it('字号更新只推送外观，不重新加载内容', async () => {
         jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '# 标题', mtime: 100 });
         await mount({ filePath: '/docs/test.md', source: 'server' });

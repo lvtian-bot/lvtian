@@ -250,62 +250,18 @@ describe('新版附件读取', () => {
 describe('预览缓存信息', () => {
   afterEach(() => jest.restoreAllMocks());
 
-  it('返回缓存目录 URI 和毫秒时间，供预览与权限判断', () => {
-    mockFile.mockImplementation(() => ({ exists: true, modificationTime: 1700000000123 }) as unknown as File);
+  it('只移除旧版图片缓存，保留下载、目录和同前缀的其他文件', () => {
     expect(fsService.getCacheDirectoryUri()).toBe('file:///cache/');
-    expect(fsService.getCacheFileInfo('file:///cache/image')).toEqual({ exists: true, modificationTime: 1700000000123 });
-  });
-
-  it('清理过期与超量前缀缓存文件，保留其他前缀与目录且容忍单条删除失败', () => {
-    const now = Date.now();
-    const makeEntry = (name: string, modificationTime: number | null, throwOnDelete = false) => {
-      const del = jest.fn(() => {
-        if (throwOnDelete) throw new Error('busy');
-      });
-      const instance = Object.assign(Object.create(File.prototype), {
-        name,
-        modificationTime,
-        delete: del,
-      });
-      return { instance, del };
-    };
-
-    const expired = makeEntry('img_server_old.png', now - 8 * 24 * 60 * 60 * 1000);
-    const nullMtime = makeEntry('img_webdav_unknown', null, true);
-    const olderValid = makeEntry('img_webdav_1.jpg', now - 5_000);
-    const middleValid = makeEntry('img_server_2.png', now - 3_000);
-    const newestValid = makeEntry('img_webdav_3.webp', now - 1_000);
-    const unrelatedFile = makeEntry('other_download.pdf', now - 30 * 24 * 60 * 60 * 1000);
-    const dirDelete = jest.fn();
-    const subDir = Object.assign(Object.create(Directory.prototype), {
-      name: 'img_server_dir',
-      delete: dirDelete,
-    });
-
-    mockDirectory.mockImplementationOnce(() => ({
-      exists: true,
-      list: () => [
-        expired.instance,
-        nullMtime.instance,
-        olderValid.instance,
-        middleValid.instance,
-        newestValid.instance,
-        unrelatedFile.instance,
-        subDir,
-      ],
-    }) as unknown as Directory);
-
-    const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
-    fsService.pruneCacheFiles(['img_server_', 'img_webdav_'], 7 * 24 * 60 * 60 * 1000, 2);
-
-    expect(expired.del).toHaveBeenCalledTimes(1);
-    expect(nullMtime.del).toHaveBeenCalledTimes(1);
-    expect(olderValid.del).toHaveBeenCalledTimes(1);
-    expect(middleValid.del).not.toHaveBeenCalled();
-    expect(newestValid.del).not.toHaveBeenCalled();
-    expect(unrelatedFile.del).not.toHaveBeenCalled();
-    expect(dirDelete).not.toHaveBeenCalled();
-    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const entry = (name: string, directory = false) => Object.assign(
+      Object.create(directory ? Directory.prototype : File.prototype), { name, delete: jest.fn() });
+    const files = [
+      entry('img_server_0123456789abcdef.jpg'), entry('img_webdav_0123456789abcdef'),
+      entry('img_server_other.png'), entry('img_webdav_0123456789abcdef.jpg', true), entry('download.pdf'),
+    ];
+    files[0].delete.mockImplementation(() => { throw new Error('busy'); });
+    mockDirectory.mockImplementationOnce(() => ({ list: () => files }) as unknown as Directory);
+    fsService.removeLegacyPreviewImages();
+    expect(files.map(file => file.delete.mock.calls.length)).toEqual([1, 1, 0, 0, 0]);
   });
 });
 
