@@ -154,6 +154,15 @@ export class ServerFileService {
         return this.request<FileSystemInfo>('/api/files/info', 'server_file_info');
     }
 
+    public async getWorkspacePath(file?: string): Promise<string> {
+        const { workspaceDir, separator } = await this.getSystemInfo();
+        if (!workspaceDir || (separator !== '/' && separator !== '\\')) {
+            throw new ServerFileError('Invalid workspace directory');
+        }
+        if (!file) return workspaceDir;
+        return workspaceDir.endsWith(separator) ? workspaceDir + file : workspaceDir + separator + file;
+    }
+
     /**
      * 列出目录内容
      */

@@ -596,7 +596,7 @@ describe('从底栏开录并管理录音', () => {
         await selectTab('Me');
         const groups = renderer.root.findAllByType(SettingsGroup);
         expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            '云盘文件',
+            'AI 智能体', '连接器',
         ]);
         expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
             'App 设置', '关于',

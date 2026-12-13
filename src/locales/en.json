@@ -3,11 +3,21 @@
     "chat": "Chat",
     "timeline": "Flash",
     "todo": "Tasks",
+    "space": "Space",
     "moments": "Moments",
     "files": "Files",
     "browser": "Notes",
     "settings": "Settings",
     "me": "Me"
+  },
+  "space": {
+    "workspace": "Workspace files",
+    "permanentNotes": "Permanent notes",
+    "instructions": "Workspace instructions",
+    "profile": "User profile",
+    "memory": "Long-term memory",
+    "identity": "Agent identity",
+    "persona": "Agent persona"
   },
   "chatNotifications": {
     "settings": "Notifications",

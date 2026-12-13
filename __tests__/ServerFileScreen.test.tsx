@@ -40,9 +40,10 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
     const list = jest.mocked(serverFileService.listDirectory);
     const texts = () => renderer!.root.findAllByType(Text).map(node => node.props.children);
     const loading = () => renderer!.root.findAllByType(ActivityIndicator).length;
-    const mount = async () => {
+    const mount = async (params?: { folder: 'workspace' | 'permanentNotes'; initialPath: string }) => {
         await act(async () => {
-            renderer = Renderer.create(<NavigationContext.Provider value={navigation}><ServerFileScreen /></NavigationContext.Provider>);
+            renderer = Renderer.create(<NavigationContext.Provider value={navigation}><ServerFileScreen
+                route={{ key: 'files', name: 'ServerFileList', params }} /></NavigationContext.Provider>);
         });
     };
     const focus = async (value: boolean) => {
@@ -262,6 +263,22 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
             await act(async () => pending.resolve(listing('/home/a/child', 'stale-child')));
             expect(texts()).toContain('/home/a');
             expect(texts()).not.toContain('stale-child');
+        } finally {
+            subscribe.mockRestore();
+        }
+    });
+
+    it('快捷入口按系统返回键退出，仍可主动进入上一级', async () => {
+        const subscribe = jest.spyOn(BackHandler, 'addEventListener');
+        try {
+            const folder = '/home/a/work';
+            list.mockResolvedValueOnce(listing(folder, 'file', '/home/a'));
+            await mount({ folder: 'workspace', initialPath: folder });
+            expect(list).toHaveBeenCalledWith(folder);
+            const back = subscribe.mock.calls.at(-1)?.[1];
+            expect(back?.({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(false);
+            await press('browser.parentDir');
+            expect(list).toHaveBeenLastCalledWith('/home/a');
         } finally {
             subscribe.mockRestore();
         }

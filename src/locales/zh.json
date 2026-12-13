@@ -3,11 +3,21 @@
     "chat": "聊天",
     "timeline": "闪念",
     "todo": "任务",
+    "space": "空间",
     "moments": "动态",
     "files": "系统文件",
     "browser": "笔记",
     "settings": "设置",
     "me": "我"
+  },
+  "space": {
+    "workspace": "工作区文件",
+    "permanentNotes": "永久笔记",
+    "instructions": "工作区指令",
+    "profile": "用户档案",
+    "memory": "长期记忆",
+    "identity": "智能体身份",
+    "persona": "智能体人设"
   },
   "chatNotifications": {
     "settings": "通知",
