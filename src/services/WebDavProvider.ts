@@ -368,7 +368,7 @@ export class WebDavProvider implements ICloudProvider {
 
     // Conditional mutations and their metadata reads must stay on the original resource.
     private async requestWithoutRedirect<T>(method: string, key: string, headers: Record<string, string>,
-        read: (response: Response) => Promise<T>): Promise<T> {
+        read: (response: Response) => Promise<T>, body?: string): Promise<T> {
         const controller = new AbortController();
         const timer = setTimeout(() => controller.abort(), 15000);
         try {
@@ -376,6 +376,7 @@ export class WebDavProvider implements ICloudProvider {
                 method,
                 headers: { Authorization: this.authHeader, 'Cache-Control': 'no-cache', ...headers },
                 redirect: 'error',
+                body,
                 signal: controller.signal,
             });
             return await read(response);
@@ -386,6 +387,25 @@ export class WebDavProvider implements ICloudProvider {
 
     async createRecordingFolder(folder: string): Promise<void> {
         await this.ensureCollection(folder, key => this.requestWithoutRedirect('MKCOL', key, {}, async result => result.status));
+    }
+
+    async createRecordingNote(key: string, content: string) {
+        return this.requestWithoutRedirect('PUT', key, {
+            'If-None-Match': '*', 'Content-Type': 'text/markdown; charset=utf-8',
+        }, async response => ({
+            status: response.status, etag: strongWebDavEtag(response.headers.get('etag') ?? undefined),
+        }), content);
+    }
+
+    async readRecordingNote(key: string) {
+        return this.requestWithoutRedirect('GET', key, { 'Cache-Control': 'no-store' }, async response => {
+            if (response.status === 404) return;
+            const limit = 12 * 1024 * 1024;
+            if (!response.ok || Number(response.headers.get('content-length')) > limit) throw new Error('Unreadable note');
+            const text = await response.text();
+            if (!text || text.length > limit) throw new Error('Invalid note');
+            return text;
+        });
     }
 
     async putRecording(key: string, file: File) {

@@ -429,7 +429,7 @@
         "username": "Username",
         "password": "Password",
         "flashNoteFolder": "Flash notes folder",
-        "recordingFolder": "Recordings folder"
+        "recordingFolder": "Cloud recordings folder"
       }
     },
     "customSuffix": "Custom Suffix",
@@ -772,6 +772,24 @@
     "unlimited": "Unlimited"
   },
   "recordings": {
+    "apiKey": "Qwen API Key",
+    "transcriptionModel": "Transcription model",
+    "summaryModel": "Summary model",
+    "waveform": "Waveform",
+    "summary": "Summary",
+    "transcript": "Transcript",
+    "speaker": "Speaker {{number}}",
+    "transcribe": "Transcribe",
+    "feeNotice": "Your recording and transcript will be sent to Qwen for processing. Charges may apply.",
+    "needSettings": "Set the cloud recordings folder and Qwen API key first.",
+    "uploadNotice": "Transcription will first upload this recording to WebDAV.",
+    "uploading": "Uploading",
+    "transcribing": "Transcribing",
+    "summarizing": "Generating summary",
+    "readFailed": "Could not read cloud files",
+    "processFailed": "Processing failed. Check your connection and recording settings.",
+    "uncertain": "Submission status unknown. Transcribing again may incur another charge.",
+    "restart": "Transcribe again",
     "settings": "Recording Settings",
     "title": "Recordings",
     "start": "Start recording",
@@ -813,7 +831,7 @@
     "exported": "M4A file exported",
     "exportFailed": "Could not export. Choose a writable local folder and try again.",
     "confirmDelete": "Delete recording?",
-    "confirmDeleteMessage": "“{{title}}” will be removed from this device.",
+    "confirmDeleteMessage": "The local and cloud recordings and their transcript and summary will be deleted.",
     "discardTitle": "Discard this recording?",
     "discardMessage": "This recording will be deleted when you exit.",
     "discardConfirm": "Exit and delete",

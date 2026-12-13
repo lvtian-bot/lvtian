@@ -30,7 +30,7 @@ jest.mock('react-native-fs2', () => ({
 }));
 
 const storage = sharedRecordingStorage;
-const id = '1733020000000-0123456789abcdef';
+const id = '1733220000000-0123456789abcdef';
 const sourceUri = `file:///documents/Audio/meeting-${id}.m4a`;
 const firstUri = 'content://media/external_primary/audio/media/1';
 const size = 17001;
@@ -44,11 +44,11 @@ beforeEach(async () => {
     mockSources.set(sourceUri, size);
     jest.mocked(MediaStore.queryMediaStore).mockImplementation(async ({ uri, fileName, relativePath }) => {
         const result = uri ? [uri, mockRows.get(uri)] as const
-            : [...mockRows].find(([, row]) => row.name === fileName && relativePath === 'Lvtian');
+            : [...mockRows].find(([, row]) => row.name === fileName && relativePath === 'Lvtian/2024-12');
         if (!result || !result[1]) return undefined;
         // Ignore the URI returned by the library when querying by row, which appends the ID again.
         const resultUri = uri ? result[0] + '/1' : result[0];
-        return { ...result[1], relativePath: 'Music/Lvtian/', mimeType: 'audio/mp4', uri: resultUri };
+        return { ...result[1], relativePath: 'Music/Lvtian/2024-12/', mimeType: 'audio/mp4', uri: resultUri };
     });
     jest.mocked(MediaStore.copyToMediaStore).mockImplementation(async ({ name }, kind, path) => {
         if (!mockSources.has(path) || kind !== 'Audio') throw Error('No source');
@@ -64,12 +64,14 @@ beforeEach(async () => {
 
 it('只登记一个已校验的 MediaStore URI，通过系统媒体列改名和删除', async () => {
     await expect(storage.save(id, sourceUri, title)).resolves.toEqual({
-        id, title, startedAt: 1733020000000, uri: firstUri,
+        id, title, startedAt: 1733220000000, uri: firstUri,
     });
+    expect(jest.mocked(MediaStore.copyToMediaStore).mock.calls[0][0].parentFolder).toBe('Lvtian/2024-12');
     expect(mockSources.has(sourceUri)).toBe(false);
     expect(mockRows.get(firstUri)?.name).toBe(title + '.m4a');
 
     await storage.rename(id, '改名后');
+    expect(jest.mocked(MediaStore.updateMediaFile).mock.calls[1][1].parentFolder).toBe('Lvtian/2024-12');
     expect(mockRows.get(firstUri)?.name).toBe('改名后.m4a');
     await expect(storage.get(id)).resolves.toMatchObject({ title: '改名后', uri: firstUri });
     await storage.delete(id);

@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, Paths } from 'expo-file-system';
+import { recordingMonth } from '../utils/recordingTime';
 import type { LocalRecording } from './FileSystemService';
 
 const indexKey = '@lvtian/recordings';
@@ -18,6 +19,7 @@ export interface PendingRecording {
 interface SaveInProgress extends PendingRecording {
     size: number;
     attempt: number;
+    folder?: string; // Old pending copies were staged directly in Lvtian.
     uri?: string;
 }
 
@@ -63,8 +65,8 @@ function sourceFile(id: string, uri: string) {
     return expected;
 }
 
-function descriptor(name: string) {
-    return { name, mimeType, parentFolder: album };
+function descriptor(name: string, parentFolder: string) {
+    return { name, mimeType, parentFolder };
 }
 
 function stagedName(pending: SaveInProgress) {
@@ -81,7 +83,7 @@ async function findSavedAttempt(pending: SaveInProgress) {
     }
     if (!pending.attempt) return;
     // A restarted app can recover a completed copy even when its native result never reached JS.
-    const media = await mediaStore().queryMediaStore({ fileName: stagedName(pending), relativePath: album, mediaType: audio });
+    const media = await mediaStore().queryMediaStore({ fileName: stagedName(pending), relativePath: pending.folder ?? album, mediaType: audio });
     if (!media) return;
     if (media.size === pending.size) return media.uri;
     if (!await mediaStore().deleteFromMediaStore(media.uri)) throw new Error('Could not remove incomplete recording');
@@ -91,7 +93,10 @@ async function checkedRename(uri: string, title: string) {
     const name = title + extension;
     const before = await mediaStore().queryMediaStore({ uri, mediaType: audio });
     if (before?.name === name) return;
-    await mediaStore().updateMediaFile(uri, descriptor(name), audio);
+    // Updating the display name also sets RELATIVE_PATH in react-native-fs2.
+    const folder = before?.relativePath?.match(/^Music\/(.+?)\/?$/)?.[1];
+    if (!folder) throw new Error('Missing recording folder');
+    await mediaStore().updateMediaFile(uri, descriptor(name, folder), audio);
     // MediaStore may append a numeric suffix if a name already exists in the directory.
     const after = await mediaStore().queryMediaStore({ uri, mediaType: audio });
     const actualName = after?.name ?? '';
@@ -122,7 +127,10 @@ export const sharedRecordingStorage = {
         const previous = await readRecording(id, index.recordings[id]);
         if (previous) return previous;
 
-        const pending = index.pending ?? { id, title, sourceUri, size: source.size, attempt: 0 };
+        const pending: SaveInProgress = index.pending ?? {
+            id, title, sourceUri, size: source.size, attempt: 0,
+            folder: `${album}/${recordingMonth(Number(id.slice(0, 13)))}`,
+        };
         let uri = await findSavedAttempt(pending);
         if (!uri && !source.size) {
             if (!index.pending) return null;
@@ -136,7 +144,7 @@ export const sharedRecordingStorage = {
             pending.attempt += 1;
             index.pending = pending;
             await writeIndex(index);
-            uri = await mediaStore().copyToMediaStore(descriptor(stagedName(pending)), audio, source.uri);
+            uri = await mediaStore().copyToMediaStore(descriptor(stagedName(pending), pending.folder ?? album), audio, source.uri);
         }
         const published = new File(uri);
         if (!published.exists || published.size !== pending.size) throw new Error('Could not verify the published recording');

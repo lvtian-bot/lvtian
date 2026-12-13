@@ -21,7 +21,8 @@ const mockGetRecording = jest.fn<Promise<LocalRecording | undefined>, [string]>(
 const mockDeleteRecording = jest.fn<Promise<void>, [LocalRecording]>();
 
 const base = 'https://test.example/dav';
-const folder = '音频/录音';
+const rootFolder = '音频/录音';
+const folder = rootFolder + '/2026-12';
 const recording: LocalRecording = {
     id: '1796137000000-a1b2c3d4e5f67890',
     title: '测试音频',
@@ -29,7 +30,7 @@ const recording: LocalRecording = {
     startedAt: 1796137000000,
 };
 const otherUri = 'file:///documents/recording.m4a';
-const urlFor = (title: string) => `${base}/%E9%9F%B3%E9%A2%91/%E5%BD%95%E9%9F%B3/${encodeURIComponent(title + '.m4a')}`;
+const urlFor = (title: string) => `${base}/%E9%9F%B3%E9%A2%91/%E5%BD%95%E9%9F%B3/2026-12/${encodeURIComponent(title + '.m4a')}`;
 const url = urlFor(recording.title);
 const legacyUrl = `${base}/%E9%9F%B3%E9%A2%91/%E5%BD%95%E9%9F%B3/meeting-${recording.id}.m4a`;
 const storageKey = 'recording-webdav:' + recording.id;
@@ -80,7 +81,7 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         jest.mocked(SecureStore.getItemAsync).mockResolvedValue('testpassword');
         useSettingsStore.setState({
             hasHydrated: true, cloudProvider: 'webdav',
-            webDavConfig: { server: base + '/', username: 'testuser', flashNoteFolder: '闪念', recordingFolder: folder },
+            webDavConfig: { server: base + '/', username: 'testuser', flashNoteFolder: '闪念', recordingFolder: rootFolder },
         });
         mockGetRecording.mockImplementation(async () => local);
         mockDeleteRecording.mockImplementation(async () => { local = undefined; });
@@ -101,7 +102,7 @@ describe('录音的 WebDAV 上传与确认删除', () => {
     it('以保存事件为唯一入口，空目录及已存在的本机录音均不会上传', async () => {
         useSettingsStore.getState().setWebDavConfig({ recordingFolder: '' });
         await queueRecordingUpload(recording);
-        useSettingsStore.getState().setWebDavConfig({ recordingFolder: folder });
+        useSettingsStore.getState().setWebDavConfig({ recordingFolder: rootFolder });
         await drain();
         expect(File.prototype.upload).not.toHaveBeenCalled();
         expect(transport).not.toHaveBeenCalled();
@@ -139,6 +140,27 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         expect(transport).toHaveBeenLastCalledWith(url, expect.objectContaining({
             method: 'DELETE', headers: expect.objectContaining({ 'If-Match': '"file-etag"' }), redirect: 'error',
         }));
+        expect(await entry()).toBeNull();
+    });
+
+    it.each([true, false])('按登记的版本删除录音和两份 Markdown，保护被替换的总结 %s', async replaced => {
+        const transcriptUrl = url.replace('.m4a', encodeURIComponent('-原文.md'));
+        const summaryUrl = url.replace('.m4a', encodeURIComponent('-总结.md'));
+        const stamp = { digest: 'test', etag: '"file-etag"' };
+        await AsyncStorage.setItem(storageKey, JSON.stringify({
+            server: base, username: 'testuser', folder, phase: 'uploaded', size, etag: stamp.etag,
+            name: recording.title + '.m4a', notes: { transcript: stamp, summary: stamp },
+        }));
+        transport.mockImplementation(async (input, options) => {
+            if (options?.method === 'DELETE') return noBody(204);
+            const targetUrl = String(input);
+            return found({ targetUrl, etag: replaced && targetUrl === summaryUrl ? 'new-file' : 'file-etag' });
+        });
+        await deleteRecordingFromApp(recording);
+        await drain();
+        const removed = transport.mock.calls.filter(([, options]) => options?.method === 'DELETE');
+        expect(removed.map(([path]) => path)).toEqual(replaced ? [transcriptUrl, url] : [transcriptUrl, summaryUrl, url]);
+        for (const [, options] of removed) expect(options?.headers).toMatchObject({ 'If-Match': stamp.etag });
         expect(await entry()).toBeNull();
     });
 
@@ -221,7 +243,7 @@ describe('录音的 WebDAV 上传与确认删除', () => {
 
         local = recording;
         await AsyncStorage.setItem(storageKey, JSON.stringify({
-            server: base, username: 'testuser', folder, phase: 'uploaded', size, etag: '"file-etag"',
+            server: base, username: 'testuser', folder: rootFolder, phase: 'uploaded', size, etag: '"file-etag"',
         }));
         transport.mockResolvedValueOnce(found({ targetUrl: legacyUrl })).mockResolvedValueOnce(noBody(204));
         await deleteRecordingFromApp(recording);

@@ -1,8 +1,10 @@
+import CryptoJS from 'crypto-js';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, type UploadResult } from 'expo-file-system';
 import * as Network from 'expo-network';
 import { AppState } from 'react-native';
 import { useSettingsStore } from '../store/useSettingsStore';
+import { recordingMonth } from '../utils/recordingTime';
 import { parseWebDavFolder, webDavOrigin } from '../utils/webDavPaths';
 import { fsService, type LocalRecording } from './FileSystemService';
 import { strongWebDavEtag, WebDavProvider } from './WebDavProvider';
@@ -15,6 +17,7 @@ interface RecordingTarget {
 }
 
 interface RecordingTransfer extends RecordingTarget {
+    notes?: NoteState;
     phase: 'queued' | 'sending' | 'uploaded';
     size?: number;
     // Remote file name, fixed when the upload starts. Older entries without it use meeting-<id>.m4a.
@@ -73,7 +76,8 @@ export function queueRecordingUpload(recording: LocalRecording): Promise<void> {
     if (!target || !recordingId.test(recording.id)) return Promise.resolve();
     return withJournal(async () => {
         if (!(await readEntry(recording.id))) {
-            await writeEntry(recording.id, { ...target, phase: 'queued' });
+            const folder = `${target.folder}/${recordingMonth(recording.startedAt)}`;
+            await writeEntry(recording.id, { ...target, folder, phase: 'queued' });
         }
     }).then(wake);
 }
@@ -218,6 +222,8 @@ async function processTransfer(id: string): Promise<boolean> {
         });
     }
 
+    if (entry.deletion && entry.notes) await removeNotes(provider, id, entry);
+
     // Resolve an ambiguous PUT by inspecting only its known resource. Never send a second PUT after an unclear outcome.
     const remote = await provider.getRecordingResource(key);
     if (!remote && entry.phase === 'sending') return true;
@@ -295,4 +301,120 @@ export function startRecordingWebDav(): () => void {
         network.remove();
         settings();
     };
+}
+
+type NoteKind = 'transcript' | 'summary';
+interface NoteStamp { digest: string; etag?: string }
+interface NoteState {
+    task?: string;
+    transcript?: NoteStamp;
+    summary?: NoteStamp;
+}
+
+function notePath(entry: RecordingTransfer, id: string, kind: NoteKind) {
+    const base = entry.name?.slice(0, -4) ?? `meeting-${id}`;
+    return `${entry.folder}/${base}-${kind === 'summary' ? '总结' : '原文'}.md`;
+}
+
+async function removeNotes(provider: WebDavProvider, id: string, entry: RecordingTransfer) {
+    for (const kind of ['transcript', 'summary'] as const) {
+        const stamp = entry.notes?.[kind];
+        if (!stamp) continue;
+        const key = notePath(entry, id, kind);
+        const file = await provider.getRecordingResource(key);
+        if (!file?.isFile) continue;
+        if (!file.etag) throw new Error('Missing WebDAV version');
+        if (stamp.etag) {
+            if (stamp.etag !== file.etag) continue;
+        } else {
+            const contents = await provider.readRecordingNote(key);
+            if (!contents || CryptoJS.SHA256(contents).toString() !== stamp.digest) continue;
+        }
+        await provider.deleteRecordingResource(key, file.etag);
+    }
+}
+
+export async function recordingNoteStatus(id: string) {
+    const entry = await readEntry(id);
+    return {
+        configured: Boolean(entry && entry.phase !== 'queued' ? canUseCredentials(entry)
+            : activeTarget() && (!entry || canUseCredentials(entry))),
+        uploaded: entry?.phase === 'uploaded',
+        task: entry && !entry.deletion && canUseCredentials(entry) ? entry.notes?.task : undefined,
+        hasTranscript: Boolean(entry?.notes?.transcript),
+        hasSummary: Boolean(entry?.notes?.summary),
+    };
+}
+
+// A manual request may include a recording made before WebDAV was configured.
+export async function prepareRecordingNotes(recording: LocalRecording) {
+    if (!await readWebDavConnection()) throw new Error('Missing WebDAV credentials');
+    await queueRecordingUpload(recording);
+    const deadline = Date.now() + 10 * 60_000;
+    while (Date.now() < deadline) {
+        const entry = await readEntry(recording.id);
+        if (!entry || entry.deletion || !canUseCredentials(entry)) break;
+        if (entry.phase === 'uploaded') return;
+        await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+    throw new Error('Recording not uploaded');
+}
+
+async function noteEntry(id: string) {
+    const entry = await readEntry(id);
+    if (!entry || entry.deletion || entry.phase !== 'uploaded' || !canUseCredentials(entry)) {
+        throw new Error('Recording unavailable');
+    }
+    return entry;
+}
+
+export async function saveRecordingTask(id: string, task?: string) {
+    await withJournal(async () => {
+        const entry = await noteEntry(id);
+        await writeEntry(id, { ...entry, notes: { ...entry.notes, task } });
+    });
+}
+
+async function noteProvider(entry: RecordingTransfer) {
+    const connection = await readWebDavConnection();
+    if (!connection || connection.username !== entry.username || webDavOrigin(connection.server) !== webDavOrigin(entry.server)
+        || !canUseCredentials(entry)) throw new Error('WebDAV connection changed');
+    return new WebDavProvider({ server: entry.server, username: entry.username, password: connection.password });
+}
+
+export async function readRecordingNote(id: string, kind: NoteKind) {
+    const entry = await noteEntry(id);
+    const stamp = entry.notes?.[kind];
+    const provider = await noteProvider(entry);
+    const key = notePath(entry, id, kind);
+    if (!stamp) {
+        if (await provider.getRecordingResource(key)) throw new Error('Name in use');
+        return;
+    }
+    const content = await provider.readRecordingNote(key);
+    if (content === undefined) return;
+    if (CryptoJS.SHA256(content).toString() !== stamp.digest) throw new Error('Recording note replaced');
+    return content;
+}
+
+export async function writeRecordingNote(id: string, kind: NoteKind, content: string) {
+    // Serialize only the final conditional write with confirmed deletion. Keep the digest
+    // before PUT so a lost response can be reconciled without storing the text on device.
+    await withJournal(async () => {
+        const entry = await noteEntry(id);
+        const provider = await noteProvider(entry);
+        const key = notePath(entry, id, kind);
+        const stamp: NoteStamp = { digest: CryptoJS.SHA256(content).toString() };
+        const notes = { ...entry.notes, [kind]: stamp };
+        await writeEntry(id, { ...entry, notes });
+        const response = await provider.createRecordingNote(key, content);
+        if (response.status === 412) {
+            await writeEntry(id, entry);
+            throw new Error('Name in use');
+        }
+        if (response.status < 200 || response.status >= 300) throw new Error('WebDAV note write failed');
+        stamp.etag = response.etag;
+        if (kind === 'transcript') delete notes.task;
+        await writeEntry(id, { ...entry, notes });
+    });
 }

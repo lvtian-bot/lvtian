@@ -53,7 +53,7 @@ export function useRecordingFileActions() {
 
     const confirmDelete = (recording: LocalRecording, onDeleted: () => void) => {
         if (busy.current) return;
-        Alert.alert(t('recordings.confirmDelete'), t('recordings.confirmDeleteMessage', { title: recording.title }), [
+        Alert.alert(t('recordings.confirmDelete'), recording.title + '\n' + t('recordings.confirmDeleteMessage'), [
             { text: t('common.cancel'), style: 'cancel' },
             {
                 text: t('common.delete'),

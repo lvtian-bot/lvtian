@@ -1,0 +1,78 @@
+import React, { useEffect, useState } from 'react';
+import { ScrollView, StyleSheet } from 'react-native';
+import { useTranslation } from 'react-i18next';
+import { SettingsFieldInput, SettingsGroup, SettingsRow, SettingsToast, useSettingsToast } from '../components/settings';
+import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
+import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
+import { pageCardStyles } from '../components/pageCardStyles';
+import { readRecordingSettings, recordingDefaults, saveRecordingField, type RecordingField } from '../services/recordingSettings';
+import { useSettingsStore } from '../store/useSettingsStore';
+import { useAppColors, themedStyles } from '../utils/appearance';
+
+export function RecordingSettingsScreen() {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    const { t } = useTranslation();
+    const { toast, showToast } = useSettingsToast();
+    const folder = useSettingsStore(state => state.webDavConfig.recordingFolder);
+    const [values, setValues] = useState(recordingDefaults);
+    const [field, setField] = useState<RecordingField | 'folder'>();
+    const [draft, setDraft] = useState('');
+    const [busy, setBusy] = useState(true);
+    const [error, setError] = useState('');
+    useEffect(() => {
+        readRecordingSettings().then(setValues, () => showToast(t('settings.failure'))).finally(() => setBusy(false));
+    }, [showToast, t]);
+
+    const close = () => { setField(undefined); setDraft(''); setError(''); };
+    const save = async () => {
+        if (!field || field === 'folder' || busy) return;
+        if (field !== 'apiKey' && draft.trim() && !/^[\w.-]+$/.test(draft.trim())) {
+            setError(t('settings.error.validation'));
+            return;
+        }
+        setBusy(true);
+        try {
+            const value = await saveRecordingField(field, draft);
+            setValues(previous => ({ ...previous, [field]: value }));
+            close();
+        } catch {
+            setError(t('settings.failure'));
+        } finally {
+            setBusy(false);
+        }
+    };
+    return (
+        <ScrollView style={styles.screen} contentContainerStyle={[pageCardStyles(colors).pageInset, styles.content]}>
+            <SettingsGroup>
+                <SettingsRow title={t('settings.cloudProvider.webdav.recordingFolder')} icon="folder-outline"
+                    value={folder} onPress={() => setField('folder')} last />
+            </SettingsGroup>
+            <SettingsGroup>
+                {(['apiKey', 'transcriptionModel', 'summaryModel'] as const).map(item => (
+                    <SettingsRow key={item} title={t(`recordings.${item}`)}
+                        icon={item === 'apiKey' ? 'key-outline' : item === 'summaryModel' ? 'text-box-outline' : 'microphone-outline'}
+                        value={item === 'apiKey' && values[item] ? '••••••••' : values[item]}
+                        last={item === 'summaryModel'} onPress={() => {
+                            if (busy) return;
+                            setField(item);
+                            setDraft(values[item]);
+                        }} />
+                ))}
+            </SettingsGroup>
+            {field === 'folder' ? <WebDavFolderEditor field="recordingFolder" onClose={close} /> : field && (
+                <SettingsEditSheet title={t(`recordings.${field}`)} onClose={close} onConfirm={save} busy={busy} error={error}>
+                    <SettingsFieldInput label={t(`recordings.${field}`)} value={draft} autoFocus editable={!busy}
+                        secure={field === 'apiKey'} allowReveal={false} placeholder={recordingDefaults[field]}
+                        onChangeText={value => { setDraft(value); setError(''); }} />
+                </SettingsEditSheet>
+            )}
+            <SettingsToast message={toast} />
+        </ScrollView>
+    );
+}
+
+const getStyles = themedStyles(colors => StyleSheet.create({
+    screen: { flex: 1, backgroundColor: colors.background },
+    content: { paddingVertical: 16, gap: 16 },
+}));

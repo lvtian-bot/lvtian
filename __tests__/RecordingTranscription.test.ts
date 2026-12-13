@@ -1,0 +1,164 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { File } from 'expo-file-system';
+import { fetch as expoFetch } from 'expo/fetch';
+import * as SecureStore from 'expo-secure-store';
+import { useSettingsStore } from '../src/store/useSettingsStore';
+import { watchRecordingNotes, type RecordingNotes } from '../src/services/recordingTranscription';
+import { parseTranscript, transcriptMarkdown } from '../src/services/qwenRecording';
+import { recordingDefaults, saveRecordingField } from '../src/services/recordingSettings';
+
+jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn() }));
+jest.mock('expo-crypto', () => ({ randomUUID: () => 'recording-id' }));
+jest.mock('../src/services/recordingDuration', () => ({ getRecordingDuration: async () => 60_000 }));
+
+const recording = {
+    id: '1796137000000-a1b2c3d4e5f67890', title: '改名之后', startedAt: 1796137000000, uri: 'content://media/audio/1',
+};
+const server = 'https://example.org/dav';
+const journal = 'recording-webdav:' + recording.id;
+const target = { server, username: 'test', folder: 'notes/2026-12', name: 'morning.m4a', phase: 'uploaded' };
+const files = new Map<string, string>();
+const transport = jest.mocked(expoFetch);
+const segments = [{ start: 1555, end: 5700, speaker: 1, text: '周五前给出[方案]，*只读*。' }];
+const original = 'notes/2026-12/morning-原文.md';
+const summary = 'notes/2026-12/morning-总结.md';
+let mode: 'ok' | 'lost' | 'failSummary' | 'badHost' | 'failQuery';
+let submitted: number;
+let summarized: number;
+type FetchResponse = Awaited<ReturnType<typeof expoFetch>>;
+
+function response(value: unknown, status = 200): FetchResponse {
+    return { ok: status >= 200 && status < 300, status, headers: new Headers({ etag: '"v1"' }),
+        text: async () => String(value), json: async () => value } as FetchResponse;
+}
+
+async function run(action: 'open' | 'start' | 'restart') {
+    const result = await new Promise<RecordingNotes>(resolve => {
+        watchRecordingNotes(recording, state => {
+            if (!['loading', 'uploading', 'transcribing', 'summarizing'].includes(state.phase)) resolve(state);
+        }, action);
+    });
+    await new Promise(resolve => setTimeout(resolve, 0));
+    return result;
+}
+
+beforeEach(async () => {
+    mode = 'ok';
+    submitted = summarized = 0;
+    files.clear();
+    await AsyncStorage.clear();
+    useSettingsStore.setState({ hasHydrated: true, cloudProvider: 'webdav',
+        webDavConfig: { server, username: target.username, recordingFolder: 'new' } });
+    await AsyncStorage.setItem(journal, JSON.stringify(target));
+    jest.mocked(SecureStore.getItemAsync).mockImplementation(async name =>
+        name === 'recording.apiKey' || name === 'WEBDAV_PASSWORD' ? 'fixture' : null);
+    jest.spyOn(File.prototype, 'size', 'get').mockReturnValue(8000);
+    jest.spyOn(File.prototype, 'upload').mockResolvedValue({ status: 200, body: '', headers: {} });
+    transport.mockReset().mockImplementation(async (input, options) => {
+        const url = String(input);
+        if (url.startsWith(server)) {
+            const path = decodeURIComponent(url.slice(server.length + 1));
+            if (options?.method === 'PUT') {
+                if (files.has(path)) return response('', 412);
+                files.set(path, String(options.body));
+                return response('', 201);
+            }
+            if (options?.method === 'PROPFIND') return response('', 404);
+            return response(files.get(path), files.has(path) ? 200 : 404);
+        }
+        if (url.includes('/uploads?')) return response({ data: {
+            upload_host: mode === 'badHost' ? 'https://aliyuncs.com.example.org' : 'https://media.aliyuncs.com',
+            upload_dir: 'uploads', x_oss_object_acl: 'private',
+        } });
+        if (url.endsWith('/asr/transcription')) {
+            submitted++;
+            if (mode === 'lost') throw new Error('Lost');
+            return response({ output: { task_id: 'job-1' } });
+        }
+        if (url.endsWith('/tasks/job-1')) {
+            if (mode === 'failQuery') throw new Error('Offline');
+            return response({ output: { task_status: 'SUCCEEDED', results: [
+                { subtask_status: 'SUCCEEDED', transcription_url: 'https://result.aliyuncs.com/file' },
+            ] } });
+        }
+        if (url === 'https://result.aliyuncs.com/file') return response({ transcripts: [{ sentences: [
+            { begin_time: 1555, end_time: 5700, text: segments[0].text, speaker_id: 0 },
+        ] }] });
+        if (url.endsWith('chat/completions')) {
+            summarized++;
+            if (mode === 'failSummary') return response({}, 500);
+            return response({ choices: [{ finish_reason: 'stop', message: { content: '# 周五的安排' } }] });
+        }
+        throw new Error('Unexpected request');
+    });
+});
+
+afterEach(() => { jest.restoreAllMocks(); });
+
+it('原文 Markdown 保留毫秒位置、说话人和特殊符号', () => {
+    expect(parseTranscript(transcriptMarkdown(segments))).toEqual(segments);
+});
+
+it('直连千问，在原云端目录分别新建 Markdown，重开只读云端，设备不持久化正文', async () => {
+    expect(await run('open')).toMatchObject({ phase: 'ready' });
+    expect(transport).not.toHaveBeenCalled();
+    const [a, b] = await Promise.all([run('start'), run('start')]);
+    expect(a).toMatchObject({ phase: 'ready', segments, summary: '# 周五的安排\n' });
+    expect(b).toEqual(a);
+    expect(files.get(original)).toEqual(transcriptMarkdown(segments));
+    expect(files.get(summary)).toEqual(a.summary);
+    const stored = JSON.stringify(await AsyncStorage.multiGet(await AsyncStorage.getAllKeys()));
+    expect(stored).not.toMatch(/周五|fixture/);
+    expect(await run('open')).toMatchObject({ segments, summary: a.summary });
+    expect([submitted, summarized]).toEqual([1, 1]);
+    const calls = transport.mock.calls;
+    const request = (suffix: string) => calls.find(([url]) => String(url).endsWith(suffix))?.[1];
+    expect(request('/asr/transcription')?.body).toContain(recordingDefaults.transcriptionModel);
+    expect(request('/chat/completions')?.body).toContain('qwen3.7-plus');
+    expect(request('/file')?.headers).not.toHaveProperty('Authorization');
+    expect(calls.filter(([, options]) => options?.method === 'PUT')).toHaveLength(2);
+    for (const [, options] of calls.filter(([, opts]) => opts?.method === 'PUT')) {
+        expect(options?.headers).toMatchObject({ 'If-None-Match': '*' });
+    }
+});
+
+it('总结失败保留原文，重试不再次转写', async () => {
+    mode = 'failSummary';
+    expect(await run('start')).toMatchObject({ phase: 'processFailed', segments });
+    mode = 'ok';
+    expect(await run('start')).toMatchObject({ phase: 'ready', segments });
+    expect([submitted, summarized]).toEqual([1, 2]);
+});
+
+it('查询断网，重新打开后使用已有任务', async () => {
+    mode = 'failQuery';
+    expect((await run('start')).phase).toBe('processFailed');
+    mode = 'ok';
+    expect(await run('open')).toMatchObject({ phase: 'ready', segments });
+    expect(submitted).toBe(1);
+});
+
+it('提交响应不明，只有明确重新转写才新建任务', async () => {
+    mode = 'lost';
+    expect((await run('start')).phase).toBe('uncertain');
+    mode = 'ok';
+    expect((await run('open')).phase).toBe('uncertain');
+    expect((await run('start')).phase).toBe('uncertain');
+    expect(submitted).toBe(1);
+    expect((await run('restart')).phase).toBe('ready');
+    expect(submitted).toBe(2);
+});
+
+it('不向非千问上传域名发送文件', async () => {
+    mode = 'badHost';
+    expect((await run('start')).phase).toBe('processFailed');
+    expect(File.prototype.upload).not.toHaveBeenCalled();
+});
+
+it('模型留空后恢复默认，密钥不写入普通配置', async () => {
+    expect(await saveRecordingField('summaryModel', '')).toBe('qwen3.7-plus');
+    expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('recording.summaryModel');
+    await saveRecordingField('apiKey', 'fixture');
+    expect(SecureStore.setItemAsync).toHaveBeenCalledWith('recording.apiKey', 'fixture');
+});

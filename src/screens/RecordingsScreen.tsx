@@ -12,7 +12,6 @@ import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { TabFeedHeader } from '../components/TabFeedHeader';
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet, useSettingsFont } from '../components/settings';
-import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { useMeetingRecorder } from '../services/meetingRecorder';
@@ -63,7 +62,6 @@ export function RecordingsScreen({ navigation }: Props) {
             if (request.current === current) setRefreshing(false);
         }
     }, []);
-    const [folderOpen, setFolderOpen] = useState(false);
     const [menuRecording, setMenuRecording] = useState<LocalRecording>();
     const [editing, setEditing] = useState<{ recording: LocalRecording; title: string }>();
 
@@ -151,7 +149,7 @@ export function RecordingsScreen({ navigation }: Props) {
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
                 ListHeaderComponent={<TabFeedHeader label={t('recordings.title')} leading={indicator}
-                    settingsLabel={t('recordings.settings')} onSettings={() => setFolderOpen(true)} />}
+                    settingsLabel={t('recordings.settings')} onSettings={() => navigation.navigate('RecordingSettings')} />}
                 keyExtractor={item => item.id}
                 contentContainerStyle={[listStyle, { paddingBottom: startButtonBottom + startButtonHeight + theme.spacing.md }]}
                 stickySectionHeadersEnabled={false}
@@ -234,7 +232,6 @@ export function RecordingsScreen({ navigation }: Props) {
                     <SettingsRow icon="close" title={t('common.cancel')} onPress={closeRename} last />
                 </SettingsSheet>
             )}
-            {folderOpen && <WebDavFolderEditor field="recordingFolder" onClose={() => setFolderOpen(false)} />}
         </View>
     );
 }

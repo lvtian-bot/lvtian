@@ -50,6 +50,7 @@
 - [ ] 暂时保留聊天键盘补丁，跟进 react-native-keyboard-controller [#1557](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1557) 和 [#1824](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1824)。待正式版聊天列表支持按固定底栏高度逐帧避让，真机验证动画同步和历史消息阅读位置后移除。[聊天键盘避让](分享与原生插件/原生定制替代方案.md#聊天键盘避让)
 
 - [x] 闪念和录音沿用动态的滚动标题、状态栏渐隐、刷新提示和回顶交互。闪念设置从「我」移至闪念右上角，录音保留月份分组并简化时间显示。导航与刷新回归通过，渐隐观感待真机核对。✅ 2026-12-13
+- [x] Android 录音可在波形、总结、原文间切换并按发言回听。App 直连千问，新录音按月归档，Markdown 仅存 WebDAV。录音和网盘模拟测试通过，实机、真实网盘与模型联调待核对。[本地录音](录音/本地录音.md#转文字与总结) ✅ 2026-12-13
 
 ## Bug 修复
 

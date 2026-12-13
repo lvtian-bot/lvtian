@@ -32,6 +32,7 @@ export type RootStackParamList = {
     MainTabs: NavigatorScreenParams<MainTabParamList>;
     TaskDetail: { taskId: string; connectionKey: string };
     RecordMeeting: { autoStart: boolean };
+    RecordingSettings: undefined;
     RecordingDetail: { recordingId: string };
     Preview: { filePath: string; source: 'server' | 'webdav'; title?: string;
         chatFile?: { serverIdentity: string };
