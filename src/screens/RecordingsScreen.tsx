@@ -1,19 +1,20 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-    BackHandler, Pressable, SectionList, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View,
-    type GestureResponderEvent,
+    BackHandler, Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View,
 } from 'react-native';
+import Swipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useIsFocused, useScrollToTop, type CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 
 import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../components/feedCardStyles';
+import { pageCardStyles } from '../components/pageCardStyles';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { TabFeedHeader } from '../components/TabFeedHeader';
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
-import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet, useSettingsFont } from '../components/settings';
+import { useSettingsFont } from '../components/settings';
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -97,9 +98,59 @@ function RecordingTransferButton({ item, disabled }: { item: RecordingItem; disa
     );
 }
 
-interface RecordingMenu {
-    recording: LocalRecording;
-    position: { top: number } | { bottom: number };
+type SwipeRef = React.RefObject<SwipeableMethods | null>;
+
+interface RecordingCardProps {
+    recording?: LocalRecording;
+    disabled: boolean;
+    active: React.RefObject<SwipeRef | null>;
+    onDelete: (recording: LocalRecording) => void;
+    children: React.ReactNode;
+}
+
+function RecordingCard({ recording, disabled, active, onDelete, children }: RecordingCardProps) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    const { t } = useTranslation();
+    const row = useRef<SwipeableMethods>(null);
+    const [open, setOpen] = useState(false);
+    const container = [pageCardStyles(colors).surface, styles.card];
+    const content = [pageCardStyles(colors).contentInset, styles.item];
+    if (!recording) return <View style={[container, content]}>{children}</View>;
+
+    return (
+        <Swipeable
+            ref={row}
+            enabled={!disabled}
+            containerStyle={container}
+            childrenContainerStyle={content}
+            overshootRight={false}
+            onSwipeableWillOpen={() => {
+                if (active.current !== row) active.current?.current?.close();
+                active.current = row;
+                setOpen(true);
+            }}
+            onSwipeableWillClose={() => {
+                if (active.current === row) active.current = null;
+                setOpen(false);
+            }}
+            renderRightActions={() => (
+                <Pressable accessibilityRole="button" accessibilityLabel={t('common.delete')}
+                    accessibilityHint={recording.title} accessible={open} disabled={disabled || !open}
+                    importantForAccessibility={open ? 'yes' : 'no-hide-descendants'}
+                    style={({ pressed }) => [styles.deleteButton, pressed && styles.startPressed]}
+                    onPress={() => {
+                        row.current?.close();
+                        onDelete(recording);
+                    }}>
+                    <Icon name="delete-outline" size={24} color={colors.white} />
+                    <Text style={styles.deleteLabel}>{t('common.delete')}</Text>
+                </Pressable>
+            )}
+        >
+            {children}
+        </Swipeable>
+    );
 }
 
 export function RecordingsScreen({ navigation }: Props) {
@@ -108,7 +159,7 @@ export function RecordingsScreen({ navigation }: Props) {
     const { t, i18n } = useTranslation();
     const font = useSettingsFont();
     const isFocused = useIsFocused();
-    const { operation, isBusy, rename, confirmDelete } = useRecordingFileActions();
+    const { operation, confirmDelete } = useRecordingFileActions();
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
     const [recordings, setRecordings] = useState<RecordingItem[]>([]);
     const [listError, setListError] = useState(false);
@@ -142,41 +193,29 @@ export function RecordingsScreen({ navigation }: Props) {
             if (!signal.aborted) setRefreshing(false);
         }
     }, []);
-    const page = useRef<React.ComponentRef<typeof View>>(null);
-    const window = useWindowDimensions();
-    const [menu, setMenu] = useState<RecordingMenu>();
-    const closeMenu = useCallback(() => setMenu(undefined), []);
-    const openMenu = (recording: LocalRecording, event: GestureResponderEvent) => {
-        const bounds = page.current?.getBoundingClientRect?.();
-        const button = typeof event.currentTarget === 'number' ? undefined : event.currentTarget.getBoundingClientRect?.();
-        const center = (button ? button.top + button.height / 2 : event.nativeEvent.pageY) - (bounds?.top ?? 0);
-        const below = (bounds?.height ?? window.height) - center;
-        const menuHeight = 8 + 2 * Math.max(48, font.chatLineHeight * window.fontScale + 16);
-        const position = below < menuHeight + 20 && center > below ? { bottom: below + 16 } : { top: center + 16 };
-        setMenu({ recording, position });
-    };
+    const activeRow = useRef<SwipeRef | null>(null);
+    const closeRow = useCallback(() => activeRow.current?.current?.close(), []);
     useEffect(() => {
-        if (!menu) return;
+        if (!isFocused) return;
         const back = BackHandler.addEventListener('hardwareBackPress', () => {
-            closeMenu();
+            if (!activeRow.current?.current) return false;
+            closeRow();
             return true;
         });
         return () => back.remove();
-    }, [menu, closeMenu]);
-    const [editing, setEditing] = useState<{ recording: LocalRecording; title: string }>();
+    }, [isFocused, closeRow]);
 
     const { refreshControl, indicator } = useTabRefreshControl(refreshing, reload);
 
     useEffect(() => {
         if (!isFocused) {
             setRefreshing(false);
-            closeMenu();
-            setEditing(undefined);
+            closeRow();
             return;
         }
         reload();
         return () => { request.current?.abort(); };
-    }, [isFocused, lastSaved, reload, closeMenu, revision, config, provider, hydrated]);
+    }, [isFocused, lastSaved, reload, closeRow, revision, config, provider, hydrated]);
 
     useEffect(() => {
         if (!isFocused) return;
@@ -218,15 +257,6 @@ export function RecordingsScreen({ navigation }: Props) {
         month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
     }), [resolvedLanguage]);
 
-    const closeRename = () => {
-        if (!isBusy()) setEditing(undefined);
-    };
-    const saveRename = async () => {
-        if (editing && await rename(editing.recording, editing.title)) {
-            setEditing(undefined);
-            if (navigation.isFocused()) await reload();
-        }
-    };
     const deleteFromList = (recording: LocalRecording) => {
         if (!navigation.isFocused()) return;
         confirmDelete(recording, () => {
@@ -242,11 +272,10 @@ export function RecordingsScreen({ navigation }: Props) {
     };
 
     return (
-        <View ref={page} style={feedCardStyles(colors).page} onLayout={closeMenu}>
+        <View style={feedCardStyles(colors).page} onLayout={closeRow}>
             <SectionList
                 ref={listRef}
-                onScrollBeginDrag={closeMenu}
-                importantForAccessibility={menu ? 'no-hide-descendants' : 'auto'}
+                onScrollBeginDrag={closeRow}
                 sections={sections}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
@@ -259,10 +288,15 @@ export function RecordingsScreen({ navigation }: Props) {
                     <Text accessibilityRole="header" style={styles.sectionTitle}>{section.title}</Text>
                 )}
                 renderItem={({ item }) => (
-                    <View style={[feedCardStyles(colors).card, styles.item]}>
+                    <RecordingCard recording={item.local} disabled={operation !== null}
+                        active={activeRow} onDelete={deleteFromList}>
                         <View style={styles.itemHeader}>
                             <TouchableOpacity
                                 accessibilityRole="button"
+                                accessibilityActions={item.local ? [{ name: 'delete', label: t('common.delete') }] : undefined}
+                                onAccessibilityAction={event => {
+                                    if (event.nativeEvent.actionName === 'delete' && item.local && !operation) deleteFromList(item.local);
+                                }}
                                 style={styles.itemBody}
                                 activeOpacity={0.65}
                                 disabled={operation !== null}
@@ -281,28 +315,17 @@ export function RecordingsScreen({ navigation }: Props) {
                                 ) : null}
                             </TouchableOpacity>
                             <RecordingTransferButton item={item} disabled={operation !== null} />
-                            {item.local && <Pressable
-                                accessibilityRole="button"
-                                accessibilityLabel={t('recordings.options')}
-                                accessibilityHint={item.title}
-                                accessibilityState={{ disabled: operation !== null, expanded: menu?.recording.id === item.id }}
-                                disabled={operation !== null}
-                                onPress={event => item.local && openMenu(item.local, event)}
-                                style={({ pressed }) => [styles.itemOptions, pressed && styles.optionPressed]}
-                            >
-                                <Icon name="more-vert" size={24} color={colors.textSecondary} />
-                            </Pressable>}
                         </View>
                         {item.local && <RecordingSummaryTitle recording={item.local} disabled={operation !== null}
                             onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })} />}
-                    </View>
+                    </RecordingCard>
                 )}
                 refreshControl={refreshControl}
                 ListFooterComponent={listError && recordings.length ? <Text style={styles.message}>{t('recordings.readFailed')}</Text> : undefined}
                 ListEmptyComponent={<Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text>}
             />
             <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
-            <View pointerEvents="box-none" importantForAccessibility={menu ? 'no-hide-descendants' : 'auto'}
+            <View pointerEvents="box-none"
                 style={[styles.startPosition, { bottom: startButtonBottom }]}>
                 <Pressable
                     accessibilityRole="button"
@@ -314,40 +337,6 @@ export function RecordingsScreen({ navigation }: Props) {
                     <Icon name="graphic-eq" size={30} color={colors.white} />
                 </Pressable>
             </View>
-            {menu && (
-                <View style={styles.menuLayer}>
-                    <Pressable testID="recording-menu-backdrop" style={StyleSheet.absoluteFill} accessible={false} onPress={closeMenu} />
-                    <View accessibilityRole="menu" style={[styles.menu, menu.position]}>
-                        <Pressable accessibilityRole="menuitem" style={({ pressed }) => [styles.action, pressed && styles.optionPressed]}
-                            onPress={() => {
-                                closeMenu();
-                                setEditing({ recording: menu.recording, title: menu.recording.title });
-                            }}>
-                            <Icon name="edit" size={20} color={colors.text} />
-                            <Text style={{ color: colors.text, fontSize: font.chatBody }}>{t('recordings.rename')}</Text>
-                        </Pressable>
-                        <Pressable accessibilityRole="menuitem" style={({ pressed }) => [styles.action, pressed && styles.optionPressed]}
-                            onPress={() => {
-                                closeMenu();
-                                deleteFromList(menu.recording);
-                            }}>
-                            <Icon name="delete-outline" size={20} color={colors.error} />
-                            <Text style={{ color: colors.error, fontSize: font.chatBody }}>{t('common.delete')}</Text>
-                        </Pressable>
-                    </View>
-                </View>
-            )}
-            {editing && (
-                <SettingsSheet visible title={t('recordings.rename')} onClose={closeRename}>
-                    <SettingsFieldInput
-                        label={t('recordings.rename')}
-                        value={editing.title}
-                        onChangeText={title => setEditing(current => current && { ...current, title })}
-                    />
-                    <SettingsPrimaryButton label={t('common.save')} onPress={saveRename} />
-                    <SettingsRow icon="close" title={t('common.cancel')} onPress={closeRename} last />
-                </SettingsSheet>
-            )}
         </View>
     );
 }
@@ -366,7 +355,8 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         fontWeight: '600',
         paddingBottom: theme.spacing.sm,
     },
-    item: { paddingVertical: 12 },
+    card: { marginBottom: theme.spacing.sm, overflow: 'hidden' },
+    item: { paddingVertical: 12, backgroundColor: colors.surface },
     itemHeader: { flexDirection: 'row', alignItems: 'center', marginRight: -8 },
     itemBody: { flex: 1, flexDirection: 'row', alignItems: 'center', minHeight: 44 },
     itemOptions: {
@@ -379,15 +369,11 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     arc: { left: -11, width: 22, height: 22, borderRadius: 11, overflow: 'hidden' },
     fill: { marginLeft: 11, width: 11, height: 22, backgroundColor: colors.primary },
     hole: { width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface },
-    menuLayer: { ...StyleSheet.absoluteFill, zIndex: 2 },
-    menu: {
-        position: 'absolute', right: 16, minWidth: 144, padding: 4, borderRadius: 14,
-        backgroundColor: colors.surface, elevation: 8, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
+    deleteButton: {
+        minWidth: 80, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center',
+        backgroundColor: colors.error, gap: 2,
     },
-    action: {
-        flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48,
-        paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10,
-    },
+    deleteLabel: { color: colors.white, fontSize: auxFontSizes.secondary, fontWeight: '600' },
     optionPressed: { backgroundColor: colors.bgPressed },
     iconBox: { marginRight: iconGap, width: iconWidth, alignItems: 'center' },
     main: { flex: 1 },

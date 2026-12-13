@@ -4,7 +4,7 @@
 
 ## 实现与边界
 
-- `FileSystemService` 使用 `File`、`Directory` 和 `Paths`，负责本地文件、聊天附件、头像、缓存文件路径、连接日志轮换（`appendConnectionLog`）及 SAF 目录导出（`saveTextToUserStorage`）；Android 10+ 公共录音存储由 `sharedRecordingStorage.ts` 在 `FileSystemService` 体系内经 `react-native-fs2` 的 MediaStore API 处理。
+- `FileSystemService` 使用 `File`、`Directory` 和 `Paths`，负责本地文件、聊天附件、头像、缓存文件路径、连接日志轮换（`appendConnectionLog`）及 SAF 目录导出（`saveTextToUserStorage`）；Android 10+ 公共录音存储由 `sharedRecordingStorage.ts` 在 `FileSystemService` 体系内经 `lvtian-recording-storage` 调用系统 MediaStore 处理。公共下载仍使用 `react-native-fs2` 的 MediaStore API。
 - 直接使用 `expo-file-system` 的模块包括 `FileSystemService.ts`、`ShadowFileService.ts`、`NativeDownloadService.ts`、`displayCache.ts`、`WebDavProvider.ts`、`recordingWebDav.ts` 与 `sharedRecordingStorage.ts`。
 - `ShadowFileService` 保留 `document/.shadows/` 下原有的路径哈希及文件名，不迁移、重命名或清空旧影子副本。写入完成后才报告成功。
 - `NativeDownloadService` 使用 `File.createDownloadTask`，服务端与 WebDAV 下载共用；任务先写入同目录临时文件，成功后替换目标。覆盖前备份原文件，替换失败尝试恢复；同一目标的替换过程串行，防止并发回滚覆盖成功结果。原生任务取消后，等待其停止再清理残留，避免写入与清理竞态。
