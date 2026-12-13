@@ -24,7 +24,9 @@ import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsRow } from '
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
 import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { FabButton } from '../src/components/FabButton';
-import Swipeable from 'react-native-gesture-handler/ReanimatedSwipeable';
+import { RecordingCard } from '../src/screens/RecordingsScreen';
+import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
+import { createGestureController } from 'react-native-gesture-handler/jest-utils';
 import { RecordingClock } from '../src/components/RecordingClock';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
@@ -35,20 +37,6 @@ import { localItem } from '../src/services/recordingLibrary';
 import * as recordingWebDav from '../src/services/recordingWebDav';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { RootStackParamList } from '../src/types/navigation';
-
-jest.mock('react-native-gesture-handler/ReanimatedSwipeable', () => {
-    const react = jest.requireActual<typeof React>('react');
-    interface MockSwipeProps {
-        ref: React.Ref<{ close: () => void }>;
-        children: React.ReactNode;
-        onSwipeableWillClose: () => void;
-        renderRightActions: () => React.ReactNode;
-    }
-    return function MockSwipeable(props: MockSwipeProps) {
-        react.useImperativeHandle(props.ref, () => ({ close: props.onSwipeableWillClose }));
-        return <>{props.children}{props.renderRightActions()}</>;
-    };
-});
 
 const mockGetNotificationPermission = jest.fn();
 const mockRequestNotificationPermission = jest.fn();
@@ -207,12 +195,17 @@ describe('从底栏开录并管理录音', () => {
     const selectTab = async (tab: 'Flash' | 'Me' | 'Recording') => {
         await act(async () => navigation.navigate('MainTabs', { screen: tab }, { pop: true }));
     };
-    const swipeLeft = async (title: string) => {
-        const row = renderer.root.findAllByType(Swipeable).find(item =>
+    const swipeLeft = async (title: string, dx = -70, dy = 0, cancel = false) => {
+        const row = renderer.root.findAllByType(RecordingCard).find(item =>
             item.findAllByType(Text).some(node => node.props.children === title));
-        expect(row?.props.overshootRight).toBe(false);
-        expect(row?.props.renderLeftActions).toBeUndefined();
-        await act(async () => row?.props.onSwipeableWillOpen('left'));
+        await act(async () => {
+            const gesture = createGestureController(row!.findByType(GestureDetector).props.gesture as PanGesture);
+            gesture.begin({ absoluteX: 200, absoluteY: 300 });
+            gesture.activate();
+            const end = { absoluteX: 200 + dx, absoluteY: 300 + dy };
+            if (cancel) gesture.cancel(end);
+            else gesture.end(end);
+        });
     };
     const currentPlayer = () => jest.mocked(useAudioPlayer).mock.results.at(-1)?.value as
         AudioPlayer & { publish: (status: Partial<AudioStatus>) => void };
@@ -390,7 +383,7 @@ describe('从底栏开录并管理录音', () => {
         await selectTab('Recording');
         expect(texts()).toEqual(expect.arrayContaining(['远程会议', 'cloud-upload', 'cloud-download']));
         expect(transfer).not.toHaveBeenCalled();
-        expect(renderer.root.findAllByType(Swipeable)).toHaveLength(1);
+        expect(renderer.root.findAllByType(RecordingCard)).toHaveLength(1);
         await press('上传');
         expect(texts()).toContain('error');
         await press('重试 上传');
@@ -401,7 +394,7 @@ describe('从底栏开录并管理录音', () => {
         await act(async () => finishTransfer(local.id, true));
         await press('下载');
         expect(texts()).not.toContain('cloud-download');
-        expect(renderer.root.findAllByType(Swipeable)).toHaveLength(2);
+        expect(renderer.root.findAllByType(RecordingCard)).toHaveLength(2);
         expect(texts().filter(name => name === remote.title)).toHaveLength(1);
         await press(remote.title);
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: remote.id } });
@@ -743,8 +736,17 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).not.toContain('重命名');
         expect(renderer.root.findAllByProps({ accessibilityLabel: '更多选项' })).toHaveLength(0);
         expect(exposed()).toEqual([]);
+        await swipeLeft(first.title, -55, 90);
+        await swipeLeft(first.title, -55, 55);
+        await swipeLeft(first.title, 90);
+        await swipeLeft(first.title, -12);
+        await swipeLeft(first.title, -90, 0, true);
+        expect(exposed()).toEqual([]);
         await swipeLeft(first.title);
         expect(exposed()).toEqual([first.title]);
+        await swipeLeft(first.title, 70);
+        expect(exposed()).toEqual([]);
+        await swipeLeft(first.title);
         await act(async () => {
             expect(back.mock.calls.at(-1)?.[1]({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(true);
         });

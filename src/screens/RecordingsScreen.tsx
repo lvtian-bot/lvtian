@@ -3,7 +3,10 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
     BackHandler, Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View,
 } from 'react-native';
-import Swipeable, { type SwipeableMethods } from 'react-native-gesture-handler/ReanimatedSwipeable';
+import { GestureDetector, usePanGesture, type PanGestureConfig } from 'react-native-gesture-handler';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
+import { scheduleOnRN } from 'react-native-worklets';
+import { completedSwipe, horizontalGate } from '../hooks/useHorizontalAction';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useIsFocused, useScrollToTop, type CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -98,58 +101,71 @@ function RecordingTransferButton({ item, disabled }: { item: RecordingItem; disa
     );
 }
 
-type SwipeRef = React.RefObject<SwipeableMethods | null>;
-
 interface RecordingCardProps {
-    recording?: LocalRecording;
+    recording: LocalRecording;
     disabled: boolean;
-    active: React.RefObject<SwipeRef | null>;
+    open: boolean;
+    setOpenId: (id?: string) => void;
     onDelete: (recording: LocalRecording) => void;
     children: React.ReactNode;
 }
 
-function RecordingCard({ recording, disabled, active, onDelete, children }: RecordingCardProps) {
+export function RecordingCard({ recording, disabled, open, setOpenId, onDelete, children }: RecordingCardProps) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
-    const row = useRef<SwipeableMethods>(null);
-    const [open, setOpen] = useState(false);
-    const container = [pageCardStyles(colors).surface, styles.card];
-    const content = [pageCardStyles(colors).contentInset, styles.item];
-    if (!recording) return <View style={[container, content]}>{children}</View>;
+    const id = recording.id;
+    const direction = open ? 'right' : 'left';
+    const width = useSharedValue(80);
+    const offset = useSharedValue(0);
+    const start = useSharedValue({ x: 0, y: 0 });
+    const translation = useAnimatedStyle(() => ({ transform: [{ translateX: offset.value }] }));
+    useEffect(() => {
+        offset.value = withTiming(open ? -width.value : 0);
+    }, [open, offset, width]);
 
+    const config = useMemo<PanGestureConfig>(() => ({
+        ...horizontalGate(direction),
+        enabled: !disabled,
+        onBegin: ({ absoluteX, absoluteY }) => {
+            'worklet';
+            start.value = { x: absoluteX, y: absoluteY };
+        },
+        onUpdate: ({ absoluteX }) => {
+            'worklet';
+            const delta = absoluteX - start.value.x;
+            offset.value = Math.max(-width.value, Math.min(0, (open ? -width.value : 0) + delta));
+        },
+        onDeactivate: ({ absoluteX, absoluteY, canceled }) => {
+            'worklet';
+            const toggle = !canceled && completedSwipe(direction, absoluteX - start.value.x, absoluteY - start.value.y);
+            const next = toggle ? !open : open;
+            offset.value = withTiming(next ? -width.value : 0);
+            if (toggle) scheduleOnRN(setOpenId, next ? id : undefined);
+        },
+    }), [direction, disabled, id, offset, open, setOpenId, start, width]);
+    const drag = usePanGesture(config);
     return (
-        <Swipeable
-            ref={row}
-            enabled={!disabled}
-            containerStyle={container}
-            childrenContainerStyle={content}
-            overshootRight={false}
-            onSwipeableWillOpen={() => {
-                if (active.current !== row) active.current?.current?.close();
-                active.current = row;
-                setOpen(true);
-            }}
-            onSwipeableWillClose={() => {
-                if (active.current === row) active.current = null;
-                setOpen(false);
-            }}
-            renderRightActions={() => (
+        <GestureDetector gesture={drag} touchAction="pan-y">
+            <View style={[pageCardStyles(colors).surface, styles.card]}>
                 <Pressable accessibilityRole="button" accessibilityLabel={t('common.delete')}
                     accessibilityHint={recording.title} accessible={open} disabled={disabled || !open}
                     importantForAccessibility={open ? 'yes' : 'no-hide-descendants'}
+                    onLayout={event => { width.value = event.nativeEvent.layout.width; }}
                     style={({ pressed }) => [styles.deleteButton, pressed && styles.startPressed]}
                     onPress={() => {
-                        row.current?.close();
+                        setOpenId();
                         onDelete(recording);
                     }}>
                     <Icon name="delete-outline" size={24} color={colors.white} />
                     <Text style={styles.deleteLabel}>{t('common.delete')}</Text>
                 </Pressable>
-            )}
-        >
-            {children}
-        </Swipeable>
+                <Animated.View style={[pageCardStyles(colors).contentInset, styles.item, translation]}>
+                    {children}
+                    {open && <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={() => setOpenId()} />}
+                </Animated.View>
+            </View>
+        </GestureDetector>
     );
 }
 
@@ -193,17 +209,20 @@ export function RecordingsScreen({ navigation }: Props) {
             if (!signal.aborted) setRefreshing(false);
         }
     }, []);
-    const activeRow = useRef<SwipeRef | null>(null);
-    const closeRow = useCallback(() => activeRow.current?.current?.close(), []);
+    const [openId, setOpenId] = useState<string>();
+    useEffect(() => {
+        if (openId && !recordings.some(item => item.local?.id === openId)) setOpenId(undefined);
+    }, [recordings, openId]);
+    const closeRow = useCallback(() => setOpenId(undefined), []);
     useEffect(() => {
         if (!isFocused) return;
         const back = BackHandler.addEventListener('hardwareBackPress', () => {
-            if (!activeRow.current?.current) return false;
+            if (!openId) return false;
             closeRow();
             return true;
         });
         return () => back.remove();
-    }, [isFocused, closeRow]);
+    }, [isFocused, closeRow, openId]);
 
     const { refreshControl, indicator } = useTabRefreshControl(refreshing, reload);
 
@@ -287,9 +306,9 @@ export function RecordingsScreen({ navigation }: Props) {
                 renderSectionHeader={({ section }) => (
                     <Text accessibilityRole="header" style={styles.sectionTitle}>{section.title}</Text>
                 )}
-                renderItem={({ item }) => (
-                    <RecordingCard recording={item.local} disabled={operation !== null}
-                        active={activeRow} onDelete={deleteFromList}>
+                extraData={openId}
+                renderItem={({ item }) => {
+                    const content = <>
                         <View style={styles.itemHeader}>
                             <TouchableOpacity
                                 accessibilityRole="button"
@@ -318,8 +337,18 @@ export function RecordingsScreen({ navigation }: Props) {
                         </View>
                         {item.local && <RecordingSummaryTitle recording={item.local} disabled={operation !== null}
                             onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })} />}
-                    </RecordingCard>
-                )}
+                    </>;
+                    return item.local ? (
+                        <RecordingCard recording={item.local} disabled={operation !== null}
+                            open={openId === item.local.id} setOpenId={setOpenId} onDelete={deleteFromList}>
+                            {content}
+                        </RecordingCard>
+                    ) : (
+                        <View style={[pageCardStyles(colors).surface, styles.card, pageCardStyles(colors).contentInset, styles.item]}>
+                            {content}
+                        </View>
+                    );
+                }}
                 refreshControl={refreshControl}
                 ListFooterComponent={listError && recordings.length ? <Text style={styles.message}>{t('recordings.readFailed')}</Text> : undefined}
                 ListEmptyComponent={<Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text>}
@@ -370,6 +399,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     fill: { marginLeft: 11, width: 11, height: 22, backgroundColor: colors.primary },
     hole: { width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface },
     deleteButton: {
+        position: 'absolute', right: 0, top: 0, bottom: 0,
         minWidth: 80, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center',
         backgroundColor: colors.error, gap: 2,
     },
