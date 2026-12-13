@@ -142,6 +142,7 @@ it('云端被替换时不释放本机文件，不覆盖同名对象，切换账�
     const remote = items.find(item => !!item.download)!;
     const selected = items.find(item => !!item.upload)!;
     jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
+    jest.mocked(provider.getRecordingResource).mockResolvedValueOnce({ ...resource, etag: '"other"' }).mockResolvedValueOnce(null);
     await transferRecording(selected);
     expect(provider.putRecording).toHaveBeenCalledWith(directory + '/会议 (45678901).m4a', expect.anything(), expect.anything());
     useSettingsStore.getState().setWebDavConfig({ username: 'other' });
@@ -153,4 +154,51 @@ it('目录不完整时不误判为仅本地', async () => {
     jest.mocked(provider.listDirectory).mockResolvedValue({ files: [], truncated: true });
     await expect(recordingLibrary([local])).rejects.toThrow();
     expect(provider.putRecording).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('手动上传丢失回执时按原目标核对，重试不创建第二份，重名 %s', async collision => {
+    files = collision ? [audio] : [];
+    jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
+    const [selected] = (await recordingLibrary([local])).filter(item => !!item.upload);
+    const name = collision ? '会议 (45678901).m4a' : '会议.m4a';
+    const lookup = jest.mocked(provider.getRecordingResource);
+    if (collision) lookup.mockResolvedValueOnce(resource);
+    lookup.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('Offline'));
+    let sending: unknown;
+    jest.mocked(provider.putRecording).mockImplementationOnce(async () => {
+        sending = JSON.parse((await AsyncStorage.getItem(key))!);
+        throw new Error('Response lost');
+    });
+    await transferRecording(selected);
+    expect(sending).toMatchObject({ phase: 'sending', folder: directory, name, size: 3 });
+    expect(useRecordingTransfers.getState().items[local.id]).toEqual({ failed: true });
+    await transferRecording(selected);
+    expect(provider.putRecording).toHaveBeenCalledTimes(1);
+    expect(lookup).toHaveBeenLastCalledWith(directory + '/' + name);
+    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({ ...backup, name });
+    expect(useRecordingTransfers.getState().items[local.id]).toBeUndefined();
+    files.push({ ...audio, key: directory + '/' + name });
+    expect(await recordingLibrary([local])).toHaveLength(collision ? 2 : 1);
+});
+
+it('手动补传后立即核对成功，保留原有文稿并采用新版本', async () => {
+    files = [];
+    const notes = { summary: { digest: 'kept' } };
+    await AsyncStorage.setItem(key, JSON.stringify({ ...backup, notes }));
+    jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
+    jest.mocked(provider.getRecordingResource).mockResolvedValueOnce(null).mockResolvedValueOnce({ ...resource, etag: '"new"' });
+    jest.mocked(provider.putRecording).mockRejectedValueOnce(new Error('Response lost'));
+    await transferRecording((await recordingLibrary([local]))[0]);
+    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({ ...backup, notes, etag: '"new"' });
+    expect(provider.putRecording).toHaveBeenCalledTimes(1);
+});
+
+it('手动上传遭遇条件写入冲突，不登记竞争文件为自己的录音', async () => {
+    files = [];
+    jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
+    jest.mocked(provider.getRecordingResource).mockResolvedValueOnce(null);
+    jest.mocked(provider.putRecording).mockResolvedValueOnce({ status: 412, headers: {}, body: '' });
+    await transferRecording((await recordingLibrary([local]))[0]);
+    expect(await AsyncStorage.getItem(key)).toBeNull();
+    expect(useRecordingTransfers.getState().items[local.id]).toEqual({ failed: true });
 });

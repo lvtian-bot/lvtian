@@ -147,19 +147,46 @@ async function uploadSelected(recording: LocalRecording, target: RecordingTarget
     let name = previous && previous.phase !== 'queued' ? copyKey(id, previous).slice(folder.length + 1) : local.title + '.m4a';
     const existing = await provider.getRecordingResource(folder + '/' + name);
     if (existing) {
-        if (previous && existing.isFile && matchesCopy(previous, existing)) return;
+        if (previous && existing.isFile && matchesCopy(previous, existing)) {
+            if (previous.phase === 'sending') {
+                await withJournal(() => writeEntry(id, { ...previous, etag: existing.etag, phase: 'uploaded' }));
+            }
+            return;
+        }
         // An unrelated file already owns this name. Keep both originals.
-        if (previous?.notes) throw new Error('Recording with notes was replaced');
+        if (previous?.notes || previous?.phase === 'sending') throw new Error('Recording was replaced');
         name = `${local.title} (${id.slice(-8)}).m4a`;
+        if (await provider.getRecordingResource(folder + '/' + name)) throw new Error('Name in use');
     }
-    if (!sameTarget(target, activeTarget())) throw new Error('Recording folder changed');
-    const result = await putAudio(provider, folder + '/' + name, file, id, size);
-    if (!result.uploaded) throw new Error('Recording upload failed');
-    await withJournal(async () => {
+    // Persist the exact path before PUT, including any collision suffix. The sending
+    // phase only probes this path on reconnect and never schedules another PUT.
+    const sending = await withJournal(async () => {
         const current = await readEntry(id);
-        if (current?.deletion) throw new Error('Recording is being deleted');
-        await writeEntry(id, { ...current, ...target, folder, name, size, etag: result.etag, phase: 'uploaded' });
+        if (!sameTarget(target, activeTarget()) || current?.deletion || current?.phase !== previous?.phase) {
+            throw new Error('Recording changed');
+        }
+        const entry: RecordingTransfer = { ...current, ...target, folder, name, size, etag: undefined, phase: 'sending' };
+        await writeEntry(id, entry);
+        return entry;
     });
+    let result: Awaited<ReturnType<typeof putAudio>>;
+    try {
+        result = await putAudio(provider, folder + '/' + name, file, id, size);
+    } catch (error) {
+        // A lost response may still mean success. Keep the journal for a later
+        // check if the network is down, even if the app is closed before retry.
+        await processTransfer(id).catch(() => undefined);
+        if ((await readEntry(id))?.phase === 'uploaded') return;
+        throw error;
+    }
+    if (!result.uploaded) {
+        if (result.status >= 400 && result.status < 500) {
+            // A rejected conditional create must not grant ownership of the competing file.
+            await withJournal(() => previous ? writeEntry(id, previous) : AsyncStorage.removeItem(journalKey(id)));
+        }
+        throw new Error('Recording upload failed');
+    }
+    await withJournal(() => writeEntry(id, { ...sending, etag: result.etag, phase: 'uploaded' }));
 }
 
 const manualTransfers = new Set<string>();
