@@ -217,7 +217,7 @@ function handleMessage(event: MessageEvent) {
             }
             case 'UPDATE_SETTINGS': {
                 updateTheme(data.payload.theme === 'dark');
-                applyWebAppearance(data.payload);
+                applyWebAppearance(data.payload, 'preview');
                 break;
             }
             case 'SET_LOCALE': {
