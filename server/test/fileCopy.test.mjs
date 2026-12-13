@@ -51,3 +51,26 @@ test('临时文件就绪后仍检查另一端是否刚保存了原文件', async
     assert.equal(await fs.readFile(file, 'utf8'), '另一端刚保存的内容');
     assert.deepEqual(await fs.readdir(dir), ['note.md']);
 });
+
+test('文件快显核对正文摘要，保留最新保存版本，图片版本能识别同名替换', async t => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-preview-'));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const manager = new FileManager(dir, dir);
+    const file = path.join(dir, 'note.md');
+    await fs.writeFile(file, '第一版');
+    const first = await manager.previewText(file, null);
+    assert.equal(first.content, '第一版');
+    await fs.utimes(file, 200, 200);
+    const same = await manager.previewText(file, first.version);
+    assert.equal(same.unchanged, true);
+    assert.equal(same.mtime, 200000);
+    assert.equal('content' in same, false);
+    const prior = await manager.getFileDownloadInfo(file);
+    await fs.rename(file, file + '.old');
+    await fs.writeFile(file, '第二版');
+    await fs.utimes(file, 200, 200);
+    assert.equal((await manager.previewText(file, first.version)).content, '第二版');
+    assert.notEqual((await manager.getFileDownloadInfo(file)).version, prior.version);
+    await fs.unlink(file);
+    await assert.rejects(manager.previewText(file, first.version), { code: 'ENOENT' });
+});

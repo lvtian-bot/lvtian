@@ -67,16 +67,18 @@ it('只读年、月两层目录，同月同名即配对，无需原有登记、�
     files.push({ ...audio, key: directory + '/会议.md' }, { ...audio, key: directory + '/会议-周五安排.md' },
         { ...audio, key: directory + '/../越界.m4a' });
     await AsyncStorage.setItem(key, JSON.stringify({ ...backup, folder: '录音/2026-12' }));
+    jest.spyOn(provider, 'readRecordingNote').mockResolvedValue({ content: '# 周五安排' });
     const update = jest.fn();
     const unsubscribe = watchRecordingSummaryTitle(local.id, update);
     const paired = await recordingLibrary([local]);
+    await new Promise(resolve => setTimeout(resolve, 10));
     expect(update).toHaveBeenLastCalledWith('周五安排');
     unsubscribe();
     expect(paired).toHaveLength(1);
     expect(paired[0].upload).toBeUndefined();
     expect(provider.listDirectory).toHaveBeenCalledTimes(3);
     expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({
-        ...backup, notes: { transcript: { name: '会议.md' }, summary: { name: '会议-周五安排.md', title: '周五安排' } },
+        ...backup, notes: { transcript: { name: '会议.md' }, summary: { name: '会议-周五安排.md' } },
     });
     files = [{ ...audio, size: 500, etag: '"other"' }];
     expect(await recordingLibrary([local])).toHaveLength(1);
@@ -227,7 +229,7 @@ it('下载手动整理的录音后可读原文和总结，刷新跟随改名，�
     const [item] = await recordingLibrary([]);
     expect(item.startedAt).toBe(new Date(2026, 11, 13, 14, 30, 5).getTime());
     await transferRecording(item);
-    jest.spyOn(provider, 'readRecordingNote').mockImplementation(async note => note);
+    jest.spyOn(provider, 'readRecordingNote').mockImplementation(async note => ({ content: note }));
     expect(await readRecordingNote(item.id, 'transcript')).toBe(base + '.md');
     expect(await readRecordingNote(item.id, 'summary')).toBe(base + '-项目例会.md');
     const saved = await fsService.getRecording(item.id);

@@ -2,6 +2,7 @@ import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { ActivityIndicator, Alert, BackHandler, FlatList, Text, TouchableOpacity } from 'react-native';
 import { NavigationContext } from '@react-navigation/native';
+import { fsService } from '../src/services/FileSystemService';
 import { ServerFileScreen } from '../src/screens/ServerFileScreen';
 import { serverFileService } from '../src/services/ServerFileService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -67,6 +68,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
     };
 
     beforeEach(() => {
+        for (const file of fsService.displayCacheDirectory().list()) file.delete();
         focused = true;
         listeners = { focus: new Set(), blur: new Set() };
         // Use the real useFocusEffect; navigation events and isFocused are its only mocked inputs.
@@ -103,6 +105,21 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await focus(true); // Duplicate initial focus events do not issue another request.
         expect(getInfo).not.toHaveBeenCalled();
         expect(list).toHaveBeenCalledTimes(1);
+    });
+
+    it('再次进入目录先展示上次列表，远端确认前不可用缓存版本改名或删除', async () => {
+        await mount();
+        await act(async () => renderer!.unmount());
+        const pending = deferred<ServerDirectoryListing>();
+        list.mockReturnValueOnce(pending.promise);
+        await mount();
+        expect(texts()).toContain('file');
+        expect(loading()).toBe(0);
+        expect(renderer!.root.findAllByType(TouchableOpacity).some(node => node.props.onLongPress)).toBe(false);
+        await act(async () => pending.resolve(listing('/home/a', 'updated')));
+        expect(texts()).not.toContain('file');
+        expect(texts()).toContain('updated');
+        expect(renderer!.root.findAllByType(TouchableOpacity).some(node => node.props.onLongPress)).toBe(true);
     });
 
     it('长按只显示文件操作，取消确认不删除，确认后刷新目录', async () => {

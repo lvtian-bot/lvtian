@@ -1077,6 +1077,17 @@ describe('从底栏开录并管理录音', () => {
             });
             expect(await recordingWebDav.readRecordingNote(recording.id, 'transcript')).toBe('原文内容');
             expect(await recordingWebDav.readRecordingNote(recording.id, 'summary')).toBe('# 项目周会');
+            const cached = jest.fn();
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBe('# 项目周会');
+            expect(cached).toHaveBeenCalledWith('# 项目周会');
+            expect((await davRequest(summary, 'PUT', verificationHeaders, '# 更新后的议程')).status).toBe(204);
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBe('# 更新后的议程');
+            expect((await davRequest(summary, 'DELETE', verificationHeaders)).status).toBe(204);
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBeUndefined();
+            expect(cached).toHaveBeenLastCalledWith('# 更新后的议程');
+            cached.mockClear();
+            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBeUndefined();
+            expect(cached).not.toHaveBeenCalled();
 
             const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
             jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });

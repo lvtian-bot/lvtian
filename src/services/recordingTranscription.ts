@@ -37,17 +37,26 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
     publish('loading');
     if (!status.configured) return publish(status.hasTranscript || status.hasSummary ? 'readFailed' : 'needSettings');
     if (status.hasTranscript || status.hasSummary) {
+        // 缓存只送到视图，不能作为后续付费处理、写入或任务恢复的依据。
+        let displayedText: string | undefined;
+        const showOriginal = (text?: string) => {
+            if (displayedText === text) return;
+            segments = undefined;
+            if (text) segments = parseTranscript(text);
+            displayedText = text;
+            publish('loading');
+        };
+        const showSummary = (text?: string) => {
+            if (summary === text) return;
+            summary = text;
+            publish('loading');
+        };
         const [original, summaryResult] = await Promise.allSettled([
-            status.hasTranscript ? readRecordingNote(id, 'transcript').then(text => text ? parseTranscript(text) : undefined) : undefined,
-            status.hasSummary ? readRecordingNote(id, 'summary').then(text => {
-                // 总结可先于较长的原文到达，读完即可展示。
-                if (text) {
-                    summary = text;
-                    publish('loading');
-                }
-            }) : undefined,
+            status.hasTranscript ? readRecordingNote(id, 'transcript', text => {
+                try { showOriginal(text); } catch { /* 无效副本不阻止远端读取 */ }
+            }).then(showOriginal) : undefined,
+            status.hasSummary ? readRecordingNote(id, 'summary', showSummary).then(showSummary) : undefined,
         ]);
-        if (original.status === 'fulfilled') segments = original.value;
         if (original.status === 'rejected' || summaryResult.status === 'rejected') return publish('readFailed');
         if (summary && segments) return publish('ready');
     }
@@ -112,7 +121,7 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
     }
 }
 
-// One job per recording, even after navigating away. Completed content lives only in the open view.
+// 同一录音的处理任务只启动一次，离开播放页后仍可完成。
 export function watchRecordingNotes(recording: LocalRecording, listener: Listener, action: 'open' | 'start' | 'restart') {
     const { id } = recording;
     let job = jobs.get(id);

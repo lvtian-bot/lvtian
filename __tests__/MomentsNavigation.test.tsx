@@ -508,7 +508,7 @@ describe('从绿天底栏进入动态', () => {
         await press('返回', renderer.root.findByType(TaskDetailScreen));
         expect(navigation.getCurrentRoute()?.name).toBe('TodoScreen');
         expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
-        expect(catalog).toHaveBeenCalledTimes(1);
+        expect(catalog).toHaveBeenCalledTimes(2);
     });
 
     it('闪念自动和手动刷新共用标题旁的进度，仍复用进行中的请求并保留冷却和冲突提示', async () => {
@@ -862,7 +862,7 @@ describe('从绿天底栏进入动态', () => {
             mockFetch.mockClear().mockResolvedValueOnce(response({ workspaceDir: root, separator }))
                 .mockResolvedValueOnce(response({ content: '# ' + title, mtime: Date.now() }));
             await openRow(label);
-            expect(navigation.getCurrentRoute()).toMatchObject({ name: 'Preview', params: { source: 'server', filePath, title } });
+            expect(navigation.getCurrentRoute()).toMatchObject({ name: 'Preview', params: { source: 'server', filePath: title, workspace: true, title } });
             expect(mockFetch.mock.calls.map(([url]) => String(url).split('/api/files/')[1])).toEqual([
                 'info', 'content?path=' + encodeURIComponent(filePath),
             ]);
@@ -878,9 +878,24 @@ describe('从绿天底栏进入动态', () => {
         await mount();
         await tapTab('Space');
         await openRow('工作区指令');
+        expect(navigation.getCurrentRoute()?.name).toBe('Preview');
+        await act(async () => navigation.goBack());
         await tapTab('Chat');
         await act(async () => { finish(response({ workspaceDir: '/work', separator: '/' })); });
         expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+    });
+
+    it('工作区路径尚未返回时已经进入目录，退出后不会再发目录请求', async () => {
+        let finish!: (value: Awaited<ReturnType<typeof fetch>>) => void;
+        mockFetch.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        await mount();
+        await tapTab('Space');
+        await openRow('工作区文件');
+        expect(navigation.getCurrentRoute()?.name).toBe('ServerFileList');
+        await act(async () => navigation.goBack());
+        await act(async () => { finish(response({ workspaceDir: '/work', separator: '/' })); });
+        expect(navigation.getCurrentRoute()?.name).toBe('Space');
         expect(mockFetch).toHaveBeenCalledTimes(1);
     });
 

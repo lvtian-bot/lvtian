@@ -36,9 +36,10 @@ export type RootStackParamList = {
     RecordingSettings: undefined;
     RecordingDetail: { recordingId: string };
     Preview: { filePath: string; source: 'server' | 'webdav'; title?: string;
+        workspace?: boolean;
         chatFile?: { serverIdentity: string };
         moment?: { id: string; serverIdentity: string } }
-        | { source: 'message'; text: string; filePath?: never; title?: never; chatFile?: never; moment?: never };
+        | { source: 'message'; text: string; filePath?: never; title?: never; workspace?: never; chatFile?: never; moment?: never };
     Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number; expectedEtag?: string };
     FlashSearch: undefined;
     FlashNoteEditor: { flashNoteId: string; noteFilePath?: string; initialContent?: string };
@@ -49,6 +50,6 @@ export type RootStackParamList = {
     AgentConfig: undefined; // AI 智能体配置页面
     Connectors: undefined;
     AppSettings: undefined; // App 设置页面（阅读与显示、通知）
-    ServerFileList: { initialPath: string; folder: 'workspace' | 'permanentNotes' } | undefined;
+    ServerFileList: { initialPath?: string; folder: 'workspace' | 'permanentNotes' } | undefined;
     CloudFileList: { prefix?: string } | undefined;
 };

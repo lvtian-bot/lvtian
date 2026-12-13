@@ -372,9 +372,9 @@ describe('TodoScreen 服务器只读自动任务', () => {
 
     it('详情刷新发现任务转为inactive时关闭详情并移出活动列表', async () => {
         await mount(); await press(task.title);
-        catalog.mockResolvedValueOnce({ tasks: [{ ...task, status: 'inactive' }], generation: 0 });
+        catalog.mockResolvedValue({ tasks: [{ ...task, status: 'inactive' }], generation: 0 });
         await act(async () => { renderer.root.findAllByType(FlatList)[1].props.onRefresh(); });
-        expect(catalog).toHaveBeenCalledTimes(2);
+        expect(catalog).toHaveBeenCalledTimes(3);
         expect(texts()).not.toContain('任务详情');
         expect(texts()).not.toContain(task.title);
         expect(texts()).toContain('暂无开启的任务');
@@ -530,21 +530,21 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(texts()).toContain('下拉更新任务');
     });
 
-    it.each([false, true])('切回页保留%s空列表缓存，TTL内不重读，过期静默更新', async empty => {
+    it.each([false, true])('切回页保留%s空列表缓存，每次进入都核对任务', async empty => {
         let now = Date.now();
         jest.spyOn(Date, 'now').mockImplementation(() => now);
         catalog.mockResolvedValue({ tasks: empty ? [] : [task], generation: 0 });
         await mount();
         const content = empty ? '暂无开启的任务' : task.title;
         await leave(); await back();
-        expect(catalog).toHaveBeenCalledTimes(1);
+        expect(catalog).toHaveBeenCalledTimes(2);
         expect(texts()).toContain(content);
         expect(refreshVisible()).toBe(false);
         now += TASK_CACHE_TTL_MS + 1;
         const pending = deferred<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>>();
         catalog.mockReturnValueOnce(pending.promise);
         await leave(); await back();
-        expect(catalog).toHaveBeenCalledTimes(2);
+        expect(catalog).toHaveBeenCalledTimes(3);
         expect(texts()).toContain(content);
         expect(homeRefreshControl().props.refreshing).toBe(false);
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
@@ -560,11 +560,9 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
         await act(async () => { pending.resolve({ tasks: [{ ...task, title: '新列表' }], generation: 0 }); });
         await act(async () => { renderer.unmount(); });
-        await mount();
-        expect(texts()).toContain('新列表');
-        expect(catalog).toHaveBeenCalledTimes(1);
         catalog.mockRejectedValueOnce(new AutomaticTaskError('unauthorized'));
-        await pullHome();
+        await mount();
+        expect(catalog).toHaveBeenCalledTimes(2);
         expect(texts()).toContain('新列表');
         expect(texts().some(text => text.includes('已有内容可能不是最新状态'))).toBe(true);
         // A previous denial must not be hidden by TTL on the next focus.
@@ -655,7 +653,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         await mount();
         expect(texts()).toContain(task.title);
         expect(texts()).not.toContain('旧请求不得显示');
-        expect(catalog).toHaveBeenCalledTimes(1);
+        expect(catalog).toHaveBeenCalledTimes(2);
         expect(catalog.mock.calls[0][0]!.signal!.aborted).toBe(true);
     });
 
