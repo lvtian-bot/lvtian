@@ -891,20 +891,12 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         if (trimmed === '/new') {
             releaseFrozenComposer();
             finishComposer();
-            const doReset = async () => {
-                try {
-                    const ok = await AssistantClient.getInstance().resetSession();
-                    if (ok) {
-                        showToast(t('assistant.sessionResetToast', '上下文已重置'));
-                    } else {
-                        showToast(t('assistant.sessionResetFailed', '重置上下文失败，请稍后重试'));
-                    }
-                } catch (err) {
-                    console.warn('[ChatScreen] resetSession failed:', err);
-                    showToast(t('assistant.sessionResetFailed', '重置上下文失败，请稍后重试'));
-                }
-            };
-            doReset();
+            showToast(t('assistant.sessionResetting'));
+            AssistantClient.getInstance().resetSession().then(result => {
+                if (result === 'success') showToast(t('assistant.sessionResetToast'));
+                else if (result === 'failed') showToast(t('assistant.sessionResetFailed'));
+                else showToast(t('assistant.sessionResetUnconfirmed'));
+            }).catch(() => showToast(t('assistant.sessionResetUnconfirmed')));
             return;
         }
 

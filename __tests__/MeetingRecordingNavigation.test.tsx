@@ -693,7 +693,7 @@ describe('从底栏开录并管理录音', () => {
         expect(selected('波形')).toBe(true);
     });
 
-    it('录音文件名与日期同色，各档字号比总结标题小 2，日期字号不变', async () => {
+    it('日期上方文件名保持正文字号，日期下方总结标题与时间同色且各档小 2', async () => {
         const recording = { id: 'style', startedAt: 1, title: '会议录音', uri: 'content://media/42' };
         saved = [recording];
         jest.spyOn(recordingWebDav, 'watchRecordingSummaryTitle').mockImplementation((_id, update) => {
@@ -712,10 +712,12 @@ describe('从底栏开录并管理录音', () => {
                 const summary = textNodes.find(node => node.props.children === '项目周会')!;
                 const dateStyle = StyleSheet.flatten(date.props.style);
                 expect(dateStyle.fontSize).toBe(12);
-                expect(StyleSheet.flatten(name.props.style)).toMatchObject({
-                    color: dateStyle.color, fontSize: expected, fontWeight: '500',
+                const nameStyle = StyleSheet.flatten(name.props.style);
+                expect(nameStyle).toMatchObject({ fontSize: expected + 2, fontWeight: '500' });
+                expect(nameStyle.color).not.toBe(dateStyle.color);
+                expect(StyleSheet.flatten(summary.props.style)).toMatchObject({
+                    color: dateStyle.color, fontSize: expected,
                 });
-                expect(StyleSheet.flatten(summary.props.style).fontSize).toBe(expected + 2);
             }
         } finally {
             await act(async () => useSettingsStore.getState().setFontSize(original));

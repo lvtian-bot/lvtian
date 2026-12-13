@@ -60,7 +60,7 @@ function RecordingSummaryTitle({ recording, disabled, onPress }: SummaryTitlePro
     return (
         <TouchableOpacity accessibilityRole="button" style={styles.summaryRow} activeOpacity={0.65}
             disabled={disabled} onPress={onPress}>
-            <Text style={[styles.summary, { fontSize: font.chatBody }]} numberOfLines={2}>{title}</Text>
+            <Text style={[styles.summary, { fontSize: font.chatBody - 2 }]} numberOfLines={2}>{title}</Text>
         </TouchableOpacity>
     );
 }
@@ -326,7 +326,7 @@ export function RecordingsScreen({ navigation }: Props) {
                                     <Icon name="graphic-eq" size={28} color={colors.textSecondary} />
                                 </View>
                                 <View style={styles.main}>
-                                    <Text style={[styles.name, { fontSize: font.chatBody - 2 }]} numberOfLines={1}>{item.title}</Text>
+                                    <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
                                     <Text style={styles.details}>{dateFormatter.format(item.startedAt)}</Text>
                                 </View>
                                 {item.local && durations[item.id] ? (
@@ -407,9 +407,9 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     optionPressed: { backgroundColor: colors.bgPressed },
     iconBox: { marginRight: iconGap, width: iconWidth, alignItems: 'center' },
     main: { flex: 1 },
-    name: { fontWeight: '500', color: colors.textSecondary, marginBottom: 2 },
+    name: { fontWeight: '500', color: colors.text, marginBottom: 2 },
     summaryRow: { marginLeft: iconWidth + iconGap, paddingTop: 4 },
-    summary: { color: colors.text },
+    summary: { color: colors.textSecondary },
     details: { fontSize: auxFontSizes.caption, color: colors.textSecondary },
     duration: { marginHorizontal: 8, fontSize: auxFontSizes.caption, color: colors.textSecondary, fontVariant: ['tabular-nums'] },
     message: { color: colors.textSecondary, textAlign: 'center', padding: 16 },

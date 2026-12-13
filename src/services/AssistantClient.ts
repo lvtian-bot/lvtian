@@ -34,6 +34,9 @@ const HEARTBEAT_TIMEOUT_MS = 3500;
 const FOREGROUND_PROBE_TIMEOUT_MS = 1500;
 const RECENT_SERVER_MESSAGE_MS = 15000;
 const STALE_CONNECTION_MS = 30000;
+const SESSION_RESET_TIMEOUT_MS = 180_000;
+type ResetOutcome = OperationReasons['chat_reset'];
+type SessionResetResult = 'success' | 'failed' | 'unconfirmed';
 const MAX_AUTO_SEND_RETRIES = 3;
 const SEND_ACK_TIMEOUTS_MS = [6000, 6000, 8000, 10000] as const;
 const SEND_RETRY_DELAYS_MS = [3000, 6000, 10000] as const;
@@ -80,7 +83,9 @@ export class AssistantClient {
     private cancellingMessages: Map<string, AssistantMessage> = new Map();
     private currentAppState: AppStateStatus = (AppState.currentState as AppStateStatus) || 'active';
     private appStateSubscription: { remove: () => void } | null = null;
-    private pendingResetCallbacks: Map<string, Array<(success: boolean) => void>> = new Map();
+    private readonly pendingResets = new Map<string, Promise<SessionResetResult>>();
+    // 回执只有会话 ID。超时后用 null 占位，直到旧回执到达或连接关闭。
+    private readonly resetAcks = new Map<string, ((outcome: ResetOutcome) => void) | null>();
     private serverSynced = false;
     private sendingId?: string;
     private inFlightSentId?: string;
@@ -98,6 +103,7 @@ export class AssistantClient {
         useAssistantStore.subscribe((state, previous) => {
             if (state.serverUrl !== previous.serverUrl || state.serverToken !== previous.serverToken) {
                 this.skillsRequest = undefined;
+                this.pendingResets.clear();
             }
             if (state.outboxStatus === 'ready' && previous.outboxStatus !== 'ready' && this.serverSynced) {
                 this.flushPendingCancelQueue();
@@ -691,6 +697,8 @@ export class AssistantClient {
     }
 
     private cleanUpWs(): void {
+        for (const finish of this.resetAcks.values()) finish?.('disconnected');
+        this.resetAcks.clear();
         this.nativeSocket?.stop();
         this.nativeSocket = undefined;
         this.releaseSendLock();
@@ -1156,72 +1164,76 @@ export class AssistantClient {
     /**
      * 重置会话上下文（无感新建会话，复用底层交接流水线）
      */
-    public async resetSession(sessionId = 'main'): Promise<boolean> {
-        // 1. 若 WebSocket 处于连接状态，仅通过 WS 发送并等待 session_reset_ack 回执，避免与 HTTP 兜底产生双重重置
-        if (this.ws && this.ws.readyState === WebSocket.OPEN) {
-            return new Promise<boolean>((resolve) => {
-                let resolved = false;
-                const finish = (ok: boolean) => {
-                    if (resolved) return;
-                    resolved = true;
-                    clearTimeout(timer);
-                    const list = this.pendingResetCallbacks.get(sessionId) || [];
-                    this.pendingResetCallbacks.set(
-                        sessionId,
-                        list.filter((cb) => cb !== finish)
-                    );
-                    resolve(ok);
-                };
+    public resetSession(sessionId = 'main'): Promise<SessionResetResult> {
+        const pending = this.pendingResets.get(sessionId);
+        if (pending) return pending;
 
-                const timer = setTimeout(() => {
-                    // WS 等待超时直接判定失败（与修改权限模式统一放宽至 60 秒，覆盖即时心智提炼耗时），不追加破坏性的 HTTP 重试
-                    console.warn('[AssistantClient] resetSession WS 回执超时');
-                    finish(false);
-                }, 60000);
-
-                const list = this.pendingResetCallbacks.get(sessionId) || [];
-                list.push(finish);
-                this.pendingResetCallbacks.set(sessionId, list);
-
-                const sent = this.sendRaw({
-                    type: 'reset_session',
-                    sessionId,
-                });
-                if (!sent) {
-                    finish(false);
-                }
-            });
-        }
-
-        // 2. 若 WebSocket 未连接（离线/纯 HTTP 模式），走 HTTP 接口兜底
-        return this.resetSessionHttpFallback(sessionId);
+        const startedAt = Date.now();
+        const { serverUrl, serverToken } = useAssistantStore.getState();
+        // 只在发起时选择一次通道。旧回执尚未到达时，下一次手动操作用独立 HTTP 响应。
+        const useSocket = this.ws?.readyState === WebSocket.OPEN && !this.resetAcks.has(sessionId)
+            && this.activeUrl === serverUrl && this.activeToken === serverToken;
+        const reset = useSocket ? this.resetSessionWs(sessionId) : this.resetSessionHttpFallback(sessionId);
+        const request = reset.then((outcome): SessionResetResult => {
+            recordOperation('chat_reset', outcome, { elapsedMs: Date.now() - startedAt });
+            if (this.pendingResets.get(sessionId) !== request) return 'unconfirmed';
+            this.pendingResets.delete(sessionId);
+            return outcome === 'success' || outcome === 'failed' ? outcome : 'unconfirmed';
+        });
+        this.pendingResets.set(sessionId, request);
+        return request;
     }
 
-    private async resetSessionHttpFallback(sessionId: string): Promise<boolean> {
-        const store = useAssistantStore.getState();
-        const rawUrl = store.serverUrl;
-        const token = store.serverToken;
-        if (rawUrl && token) {
+    private resetSessionWs(sessionId: string): Promise<ResetOutcome> {
+        return new Promise(resolve => {
+            const finish = (outcome: ResetOutcome) => {
+                clearTimeout(timer);
+                if (outcome === 'timeout') this.resetAcks.set(sessionId, null);
+                else this.resetAcks.delete(sessionId);
+                resolve(outcome);
+            };
+            const timer = setTimeout(() => finish('timeout'), SESSION_RESET_TIMEOUT_MS);
+            this.resetAcks.set(sessionId, finish);
             try {
-                return await requestAssistantHttp({ serverUrl: rawUrl, serverToken: token }, {
-                    path: '/api/session/reset',
-                    method: 'POST',
-                    payload: { sessionId },
-                    // 与修改权限模式统一放宽至 60 秒，覆盖服务端心智提炼的最大耗时
-                    timeoutMs: 60_000,
-                    allowHttp: true,
-                    diagnostic: startHttpReadDiagnostic('chat_session_reset'),
-                    async read({ ok, status }) {
-                        if (status === 401) throw new AssistantHttpError('unauthorized', status);
-                        if (!ok) throw new AssistantHttpError('http_error', status);
-                        return true;
-                    },
-                });
-            } catch (err) {
-                console.warn('[AssistantClient] resetSession 异常:', err);
+                if (!this.sendRaw({ type: 'reset_session', sessionId })) finish('failed');
+            } catch {
+                finish('failed');
             }
+        });
+    }
+
+    private async resetSessionHttpFallback(sessionId: string): Promise<ResetOutcome> {
+        const { serverUrl, serverToken } = useAssistantStore.getState();
+        if (!serverUrl || !serverToken) return 'failed';
+        try {
+            return await requestAssistantHttp<ResetOutcome>({ serverUrl, serverToken }, {
+                path: '/api/session/reset',
+                method: 'POST',
+                payload: { sessionId },
+                timeoutMs: SESSION_RESET_TIMEOUT_MS,
+                allowHttp: true,
+                diagnostic: startHttpReadDiagnostic('chat_session_reset'),
+                async read({ ok, status }, readJson) {
+                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
+                    if (!ok) throw new AssistantHttpError('http_error', status);
+                    const body = await readJson();
+                    if (!body || typeof body !== 'object' || !('success' in body)
+                        || !('sessionId' in body) || body.sessionId !== sessionId || typeof body.success !== 'boolean') {
+                        throw new AssistantHttpError('invalid_response', status);
+                    }
+                    return body.success ? 'success' : 'failed';
+                },
+            });
+        } catch (error) {
+            if (error instanceof AssistantHttpError) {
+                if (error.code === 'timeout') return 'timeout';
+                if (error.code === 'network') return 'disconnected';
+                if (error.code === 'invalid_endpoint' || error.code === 'invalid_token' || error.code === 'unauthorized'
+                    || (error.code === 'http_error' && error.status !== undefined
+                        && error.status >= 400 && error.status < 500 && error.status !== 408)) return 'failed';
+            }
+            return 'unconfirmed';
         }
-        return false;
     }
 
     // 鉴权预取和打开菜单共享在途请求，结束后再次打开仍会刷新当前工作区。
@@ -1848,10 +1860,9 @@ export class AssistantClient {
             }
 
             case 'session_reset_ack': {
-                console.log('[AssistantClient] 会话上下文重置已完成:', msg.sessionId);
-                const callbacks = this.pendingResetCallbacks.get(msg.sessionId) || [];
-                this.pendingResetCallbacks.delete(msg.sessionId);
-                callbacks.forEach((cb) => cb(msg.success !== false));
+                const finish = this.resetAcks.get(msg.sessionId);
+                this.resetAcks.delete(msg.sessionId);
+                finish?.(msg.success === true ? 'success' : msg.success === false ? 'failed' : 'unconfirmed');
                 break;
             }
 

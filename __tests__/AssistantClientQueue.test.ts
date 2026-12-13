@@ -1079,37 +1079,104 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
         }
     });
 
-    test('resetSession 在 WS 已连接时仅通过 WS 等待回执，超时不发起二次 HTTP 请求', async () => {
-        jest.useFakeTimers();
-        const sendRawSpy = jest.spyOn(client as unknown as { sendRaw: (msg: unknown) => boolean }, 'sendRaw').mockReturnValue(true);
+    describe('resetSession', () => {
         const fetchSpy = jest.mocked(fetch);
-        fetchSpy.mockReset();
-
-        // 模拟 ws 为 OPEN
-        (client as unknown as { ws: { readyState: number } }).ws = {
-            readyState: 1, // WebSocket.OPEN
-        };
-
-        try {
-            const resetPromise = client.resetSession();
-            expect(sendRawSpy).toHaveBeenCalledWith({
-                type: 'reset_session',
-                sessionId: 'main',
+        const openSocket = () => {
+            const send = jest.fn();
+            const { serverUrl, serverToken } = useAssistantStore.getState();
+            Object.assign(client, {
+                ws: { readyState: WebSocket.OPEN, send, close: jest.fn() },
+                activeUrl: serverUrl, activeToken: serverToken,
             });
+            return send;
+        };
+        const acknowledge = (success: boolean) => {
+            (client as unknown as { handleServerMessage(msg: ServerMessage): void }).handleServerMessage({
+                type: 'session_reset_ack', sessionId: 'main', success,
+            });
+        };
+        const reply = (status: number, data: unknown) => ({
+            status, ok: status === 200, redirected: false, json: async () => data,
+        } as unknown as Awaited<ReturnType<typeof fetch>>);
 
-            // 快进 60 秒触发超时（与修改权限模式统一放宽至 60 秒）
-            jest.advanceTimersByTime(60000);
+        beforeEach(() => {
+            jest.useFakeTimers();
+            fetchSpy.mockReset();
+        });
 
-            const ok = await resetPromise;
-            expect(ok).toBe(false);
-            // 绝不触发 HTTP 兜底
-            expect(fetchSpy).not.toHaveBeenCalled();
-        } finally {
-            (client as unknown as { ws: null }).ws = null;
-            sendRawSpy.mockRestore();
+        afterEach(() => {
             fetchSpy.mockReset();
             jest.useRealTimers();
-        }
+        });
+
+        test('超过一分钟后仍可收到成功回执，重复触发只发一次，诊断记录耗时', async () => {
+            const send = openSocket();
+            const reset = client.resetSession();
+            await jest.advanceTimersByTimeAsync(73_417);
+            expect(client.resetSession()).toBe(reset);
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(JSON.parse(send.mock.calls[0][0])).toEqual({ type: 'reset_session', sessionId: 'main' });
+            acknowledge(true);
+            await expect(reset).resolves.toBe('success');
+            const reports = (await readOperationReports()).map(row => JSON.parse(row));
+            expect(reports).toContainEqual(expect.objectContaining({
+                operation: 'chat_reset', outcome: 'success', elapsedMs: 73_417,
+            }));
+            expect(fetchSpy).not.toHaveBeenCalled();
+        });
+
+        test('三分钟未收到回执只提示未确认，不自动重发，迟到的成功回执不能确认下一次操作', async () => {
+            const send = openSocket();
+            const reset = client.resetSession();
+            await jest.advanceTimersByTimeAsync(179_999);
+            expect(client.resetSession()).toBe(reset);
+            await jest.advanceTimersByTimeAsync(1);
+            await expect(reset).resolves.toBe('unconfirmed');
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(fetchSpy).not.toHaveBeenCalled();
+
+            fetchSpy.mockResolvedValueOnce(reply(400, {}));
+            const next = client.resetSession();
+            acknowledge(true);
+            await expect(next).resolves.toBe('failed');
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            const last = client.resetSession();
+            acknowledge(false);
+            await expect(last).resolves.toBe('failed');
+            expect(send).toHaveBeenCalledTimes(2);
+        });
+
+        test('发出后断开连接立即结束等待，不转 HTTP 重发', async () => {
+            openSocket();
+            const reset = client.resetSession();
+            client.disconnect();
+            await expect(reset).resolves.toBe('unconfirmed');
+            expect(fetchSpy).not.toHaveBeenCalled();
+        });
+
+        test('HTTP 请求也等待三分钟，途中连接恢复不重复发送', async () => {
+            fetchSpy.mockReturnValueOnce(new Promise(() => {}));
+            const reset = client.resetSession();
+            const send = openSocket();
+            await jest.advanceTimersByTimeAsync(179_999);
+            expect(client.resetSession()).toBe(reset);
+            await jest.advanceTimersByTimeAsync(1);
+            await expect(reset).resolves.toBe('unconfirmed');
+            expect(fetchSpy).toHaveBeenCalledTimes(1);
+            expect(send).not.toHaveBeenCalled();
+        });
+
+        test('HTTP 区分成功、拒绝与结果未知，响应异常不重试', async () => {
+            fetchSpy.mockResolvedValueOnce(reply(200, { success: true, sessionId: 'main' }))
+                .mockResolvedValueOnce(reply(401, {}))
+                .mockResolvedValueOnce(reply(504, {}))
+                .mockResolvedValueOnce(reply(200, { success: true, sessionId: 'other' }))
+                .mockRejectedValueOnce(new Error('network'));
+            for (const outcome of ['success', 'failed', 'unconfirmed', 'unconfirmed', 'unconfirmed']) {
+                await expect(client.resetSession()).resolves.toBe(outcome);
+            }
+            expect(fetchSpy).toHaveBeenCalledTimes(5);
+        });
     });
 
     test('发出后无回执最多自动重试 3 次（6s/6s/8s/10s）后转失败并放行后续消息', async () => {

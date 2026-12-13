@@ -90,6 +90,7 @@ export type OperationReasons = {
         | 'model_network_error'
         | 'model_rejected';
     chat_http: HttpReadResult;
+    chat_reset: 'success' | 'failed' | 'timeout' | 'disconnected' | 'unconfirmed';
     cloud_sync:
         | 'upload_conflict'
         | 'upload_failed'

@@ -691,6 +691,7 @@
     "commandNewDesc": "Reset session context",
     "sessionResetToast": "Context has been reset",
     "sessionResetting": "Resetting context...",
+    "sessionResetUnconfirmed": "Reset result not yet confirmed. Please do not repeat the request.",
     "sessionResetFailed": "Failed to reset context, please retry",
     "slashMenuCommands": "Commands",
     "slashMenuSkills": "Skills",
