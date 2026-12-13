@@ -19,13 +19,13 @@ export function ChatLongText({ user, streaming, open, expanded, toggle, shift, c
     const { t } = useTranslation();
     const colors = useAppColors();
     const styles = getStyles(colors);
-    const { height } = useWindowDimensions();
+    const collapsedHeight = useWindowDimensions().height * 0.75;
     const [bodyHeight, setBodyHeight] = useState(0);
     const body = useRef<ComponentRef<typeof View>>(null);
     const anchor = useRef<number | undefined>(undefined);
     // 直接限制视口，首帧无需等待正文测量。内层保留完整排版高度。
     const limited = !streaming && !expanded;
-    const long = !streaming && bodyHeight > height;
+    const long = !streaming && bodyHeight > collapsedHeight;
     const folded = long && !expanded;
     const onToggle = () => {
         // 倒序列表默认固定气泡底部。展开时保留首行的位置；收起时保留操作栏的位置。
@@ -33,7 +33,7 @@ export function ChatLongText({ user, streaming, open, expanded, toggle, shift, c
         toggle();
     };
     return <View>
-        <View ref={body} style={limited ? [styles.clip, { maxHeight: height }] : undefined}
+        <View ref={body} style={limited ? [styles.clip, { maxHeight: collapsedHeight }] : undefined}
             onLayout={() => {
                 const before = anchor.current;
                 if (before === undefined || folded) return;
