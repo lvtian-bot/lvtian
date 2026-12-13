@@ -1,3 +1,4 @@
+import { recordingMonth } from '../utils/recordingTime';
 import { Platform } from 'react-native';
 import { Paths, File, Directory, FileMode } from 'expo-file-system';
 import { sharedRecordingStorage, type PendingRecording } from './sharedRecordingStorage';
@@ -54,7 +55,20 @@ const recordingExtension = '.m4a';
 
 function recordingDirectory(id: string): Directory {
     if (!recordingIdPattern.test(id)) throw new Error('Invalid recording ID');
-    return new Directory(Paths.document, 'meeting-recordings', id);
+    const root = new Directory(Paths.document, 'meeting-recordings');
+    const legacy = new Directory(root, id);
+    if (legacy.exists) return legacy;
+    const date = Number(id.slice(0, 13));
+    const current = new Directory(root, recordingMonth(date), id);
+    if (current.exists) return current;
+    // A timezone change can move the local date across a month boundary.
+    for (const offset of [-1, 1]) {
+        const month = recordingMonth(date + offset * 86400000);
+        if (month === recordingMonth(date)) continue;
+        const previous = new Directory(root, month, id);
+        if (previous.exists) return previous;
+    }
+    return current;
 }
 
 function readRecording(directory: Directory): LocalRecording | undefined {
@@ -476,8 +490,11 @@ class FileSystemService {
         const root = new Directory(Paths.document, 'meeting-recordings');
         const privateRecordings = root.exists ? root.list().flatMap(directory => {
             if (!(directory instanceof Directory)) return [];
-            const recording = readRecording(directory);
-            return recording ? [recording] : [];
+            const entries = /^\d{4}-\d{2}$/.test(directory.name) ? directory.list() : [directory];
+            return entries.flatMap(entry => {
+                const recording = entry instanceof Directory && readRecording(entry);
+                return recording ? [recording] : [];
+            });
         }) : [];
         const sharedRecordings = await androidRecordingStorage()?.list() ?? [];
         return [...sharedRecordings, ...privateRecordings].sort((a, b) => b.startedAt - a.startedAt);

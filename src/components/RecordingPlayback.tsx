@@ -7,7 +7,8 @@ import { useTranslation } from 'react-i18next';
 
 import { PlaybackWaveform } from './PlaybackWaveform';
 import { RecordingClock } from './RecordingClock';
-import { fsService } from '../services/FileSystemService';
+import { RecordingViews } from './RecordingViews';
+import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { recordingVerticalSpacing } from '../utils/recordingPresentation';
 import { theme } from '../utils/theme';
 import { formatRecordingTime } from '../utils/recordingTime';
@@ -19,10 +20,10 @@ const progressTrackInset = 20;
 type Props = {
     uri: string;
     enabled?: boolean;
-    layout?: 'inline' | 'screen';
+    recording?: LocalRecording;
 };
 
-export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Props) {
+export function RecordingPlayback({ uri, enabled = true, recording }: Props) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
@@ -38,7 +39,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
     const canPlay = useRef(enabled);
     const currentTime = scrubTime ?? status.currentTime;
     const progress = status.duration > 0 ? Math.min(1, Math.max(0, currentTime / status.duration)) : 0;
-    const screen = layout === 'screen';
+    const screen = Boolean(recording);
     const canSeek = enabled && status.isLoaded && status.duration > 0;
 
     const reportFailure = useCallback((error: unknown) => {
@@ -127,7 +128,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
         >
             <Icon
                 name={status.playing ? 'pause' : 'play-arrow'}
-                size={screen ? 42 : 26}
+                size={screen ? 34 : 26}
                 color={screen ? colors.onPrimary : colors.text}
             />
         </Pressable>
@@ -167,18 +168,28 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
         </Pressable>
     );
 
-    if (screen) {
+    if (recording) {
         const waveformPadding = recordingVerticalSpacing(height, 16, 4);
-        const controlsInset = recordingVerticalSpacing(height, 45, 24);
+        const controlsInset = recordingVerticalSpacing(height, 20, 4);
+        const playFrom = async (position: number) => {
+            try {
+                await player.seekTo(Math.min(position, status.duration));
+                if (canPlay.current && !player.playing) player.play();
+            } catch (error) {
+                reportFailure(error);
+            }
+        };
         return (
             <View style={styles.screen}>
-                <RecordingClock
-                    milliseconds={currentTime * 1000}
-                    status={t(status.playing ? 'recordings.playbackActive' : 'recordings.playbackReady')}
-                />
-                <View style={[styles.waveformSpace, { paddingBottom: waveformPadding, paddingTop: waveformPadding + progressTrackInset }]}>
-                    <PlaybackWaveform uri={enabled ? sourceUri : undefined} duration={status.duration} progress={progress} />
-                </View>
+                <RecordingViews recording={recording} currentTime={currentTime} playFrom={canSeek ? playFrom : undefined}>
+                    <RecordingClock
+                        milliseconds={currentTime * 1000}
+                        status={t(status.playing ? 'recordings.playbackActive' : 'recordings.playbackReady')}
+                    />
+                    <View style={[styles.waveformSpace, { paddingBottom: waveformPadding, paddingTop: waveformPadding + progressTrackInset }]}>
+                        <PlaybackWaveform uri={enabled ? sourceUri : undefined} duration={status.duration} progress={progress} />
+                    </View>
+                </RecordingViews>
                 {failed && <Text accessibilityRole="alert" style={styles.error}>{t('recordings.playbackFailed')}</Text>}
                 <View style={[styles.controls, { paddingBottom: controlsInset }]}>
                     <View
@@ -196,7 +207,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
                         {track}
                     </View>
                     <View style={styles.times}>
-                        <Text style={styles.timeMain}>00:00:00</Text>
+                        <Text style={styles.timeMain}>{formatRecordingTime(currentTime * 1000, true)}</Text>
                         <Pressable
                             accessibilityRole="button"
                             accessibilityLabel={t('recordings.playbackSpeed', { rate })}
@@ -244,7 +255,7 @@ export function RecordingPlayback({ uri, enabled = true, layout = 'inline' }: Pr
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
-    screen: { flexGrow: 1 },
+    screen: { flex: 1 },
     waveformSpace: { flexGrow: 1, justifyContent: 'center' },
     controls: { marginHorizontal: 16, paddingHorizontal: 20 },
     row: { flexDirection: 'row', alignItems: 'center', gap: 14 },
@@ -252,7 +263,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         width: 48, height: 48, borderRadius: 24, backgroundColor: colors.inputBg,
         alignItems: 'center', justifyContent: 'center',
     },
-    playMain: { width: 82, height: 82, borderRadius: 41, backgroundColor: colors.primaryDark },
+    playMain: { width: 60, height: 60, borderRadius: 30, backgroundColor: colors.primaryDark },
     pressed: { opacity: 0.72 },
     disabled: { opacity: 0.5 },
     position: { flex: 1 },

@@ -1,3 +1,8 @@
+export function recordingMonth(startedAt: number): string {
+    const date = new Date(startedAt);
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}`;
+}
+
 export function formatRecordingTime(milliseconds: number, showHours = false): string {
     const seconds = Math.floor(Math.max(0, milliseconds) / 1000);
     const hours = Math.floor(seconds / 3600);
