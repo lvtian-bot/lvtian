@@ -55,6 +55,11 @@ export class TaskReportStore {
             WHERE state='pending' AND attempts>0
                 AND NOT EXISTS (SELECT 1 FROM metadata WHERE key='reportSubmissionGuardEnabled');
             INSERT OR IGNORE INTO metadata VALUES ('reportSubmissionGuardEnabled', 1);
+            CREATE TABLE IF NOT EXISTS report_alerts (reportId TEXT PRIMARY KEY, retryAt INTEGER NOT NULL DEFAULT 0);
+            CREATE TRIGGER IF NOT EXISTS queue_report_alert AFTER UPDATE OF state ON reports
+                WHEN NEW.state='paused' AND OLD.state!='paused' BEGIN
+                    INSERT OR IGNORE INTO report_alerts(reportId) VALUES (NEW.id);
+                END;
             COMMIT;
         `);
         this.db.prepare('INSERT OR IGNORE INTO metadata VALUES (?, ?)').run('enabledAt', now);
@@ -120,11 +125,13 @@ export class TaskReportStore {
         this.db.prepare('UPDATE report_submissions SET retryable=1 WHERE reportId=? AND engineSessionId=?')
             .run(id, engineSessionId);
     }
-    reserveRecovery(id: string, engineSessionId: string): boolean {
+    reserveRecovery(id: string, engineSessionId: string, confirmedEmpty = false): boolean {
         this.db.prepare(`INSERT OR IGNORE INTO report_recovery (reportId, engineSessionId)
             SELECT id, ? FROM reports WHERE id=? AND state='pending' AND attempts<?
-            AND EXISTS (SELECT 1 FROM report_submissions WHERE reportId=reports.id AND engineSessionId=? AND retryable=1)`)
-            .run(engineSessionId, id, MAX_REPORT_ATTEMPTS, engineSessionId);
+            AND EXISTS (SELECT 1 FROM report_submissions WHERE reportId=reports.id AND engineSessionId=? AND retryable=1)
+            ON CONFLICT(reportId) DO UPDATE SET engineSessionId=excluded.engineSessionId, prepared=0
+            WHERE ?=1 AND prepared=1 AND engineSessionId<>excluded.engineSessionId`)
+            .run(engineSessionId, id, MAX_REPORT_ATTEMPTS, engineSessionId, Number(confirmedEmpty));
         return this.db.prepare(`SELECT 1 FROM report_recovery JOIN reports ON reports.id=reportId
             WHERE reportId=? AND engineSessionId=? AND state='pending' AND attempts<? AND prepared=0
             AND NOT EXISTS (SELECT 1 FROM report_submissions WHERE reportId=reports.id AND retryable=0)`)
@@ -136,6 +143,16 @@ export class TaskReportStore {
     }
     pause(id: string): void {
         this.db.prepare("UPDATE reports SET state='paused',retryAt=0 WHERE id=? AND state IN ('pending','generated')").run(id);
+    }
+    nextAlert(now = Date.now()): { id: string; title: string } | undefined {
+        return this.db.prepare(`SELECT id,title FROM report_alerts a JOIN reports ON id=a.reportId
+            WHERE state='paused' AND a.retryAt<=? ORDER BY a.rowid LIMIT 1`).get(now) as { id: string; title: string } | undefined;
+    }
+    deferAlert(id: string): void {
+        this.db.prepare('UPDATE report_alerts SET retryAt=? WHERE reportId=?').run(Date.now() + 30000, id);
+    }
+    acknowledgeAlert(id: string): boolean {
+        return Boolean(this.db.prepare('DELETE FROM report_alerts WHERE reportId=? RETURNING reportId').get(id));
     }
     holdProvider(reason: 'authentication' | 'quota'): void {
         this.db.prepare('INSERT OR REPLACE INTO metadata VALUES (?, ?)').run(PROVIDER_HOLD_KEY, reason === 'authentication' ? 1 : 2);
@@ -180,6 +197,7 @@ export interface TaskReportingOptions {
     watchChanges?: (onChange: () => void, signal: AbortSignal) => Promise<void>;
     /** Returns false when main is busy/draining; no prompt has been accepted. */
     report: (report: TaskReport) => Promise<boolean>;
+    alert?: (notice: { id: string; title: string }) => void;
     intervalMs?: number;
 }
 
@@ -234,6 +252,17 @@ export class NativeTaskReporting {
         }
     }
     private async drain(): Promise<void> {
+        if (!this.closed && this.options.alert) {
+            const notice = this.options.store.nextAlert();
+            if (notice) {
+                try {
+                    this.options.alert(notice);
+                } catch {
+                    this.options.store.deferAlert(notice.id);
+                    console.warn('[TaskReporting] Pause notice deferred');
+                }
+            }
+        }
         let next = this.options.store.next();
         while (next && !this.closed) {
             const progressed = await this.options.report(next);

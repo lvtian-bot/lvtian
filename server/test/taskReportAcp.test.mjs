@@ -167,6 +167,42 @@ function engineError(message) {
     return acp.RequestError.internalError(undefined, `turn failed: ${message}`);
 }
 
+for (const success of [true, false]) test(`confirmed empty turns retry at most three times; final success=${success}`, async t => {
+    const sessions = [];
+    const { sm, store, server } = fixture(t, async c => {
+        sessions.push(c.params.sessionId);
+        if (sessions.length === 2) await emit(c, '  ');
+        if (success && sessions.length === 3) await emit(c, '最终报告');
+    });
+    const report = enqueue(store, '未公开的结果');
+    assert.equal(await server.reportNativeTask(report), true);
+    assert.equal(await server.reportNativeTask(store.next()), true);
+    assert.equal(await server.reportNativeTask(store.next()), success);
+    assert.equal(store.next(Date.now() + 600000), undefined);
+    assert.equal(sessions.length, 3);
+    assert.equal(new Set(sessions).size, 3);
+    const messages = sm.getOrCreateSession('main').messages;
+    if (success) {
+        assert.deepEqual(messages.map(m => m.content), ['最终报告']);
+        assert.equal(store.nextAlert(), undefined);
+        return;
+    }
+    const alert = store.nextAlert();
+    assert.deepEqual({ ...alert }, { id: report.id, title: '每日仓库同步' });
+    assert.equal(messages.length, 0);
+    server.isDraining = true;
+    assert.equal(server.notifyPausedReport(alert), false);
+    server.isDraining = false;
+    let pushes = 0;
+    server.pushCompletedChatReply = () => { pushes++; };
+    assert.equal(server.notifyPausedReport(alert), true);
+    assert.equal(server.notifyPausedReport(alert), true);
+    assert.equal(pushes, 1);
+    assert.deepEqual(messages.map(m => m.content), ['⚠️ 后台任务「每日仓库同步」的结果汇报失败，已保留原始执行记录，请查看任务详情。']);
+    store.pause(report.id);
+    assert.equal(store.nextAlert(), undefined);
+});
+
 test('context overflow retires the old report session and delivers once with preserved chat history', async t => {
     const sessions = [];
     const { sm, store, server } = fixture(t, async c => {
