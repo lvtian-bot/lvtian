@@ -21,9 +21,7 @@ PACKAGE = 'com.lvtian'
 DATA = f'/data/user/0/{PACKAGE}/files'
 PRIVATE = f'{DATA}/meeting-recordings'
 TEMP = f'{DATA}/Audio'
-LEGACY_TITLE = 'Legacy recording E2E'
-RENAMED = 'Public recording E2E'
-EXPORT = '/sdcard/Documents/Lvtian-export-test'
+IMPORTED_TITLE = 'Imported-E2E'
 RATE = 44100
 AUDIO = emulator.AudioFormat(samplingRate=RATE, channels=emulator.AudioFormat.Mono,
                             format=emulator.AudioFormat.AUD_FMT_S16)
@@ -105,6 +103,15 @@ def install(apk, api):
         shell(f'pm grant {PACKAGE} android.permission.POST_NOTIFICATIONS')
 
 
+def recording_root(api):
+    return 'Recordings/Lvtian' if api >= 31 else 'Music/Lvtian'
+
+
+def grant_audio_read(api):
+    permission = 'READ_MEDIA_AUDIO' if api >= 33 else 'READ_EXTERNAL_STORAGE'
+    shell(f'pm grant {PACKAGE} android.permission.{permission}')
+
+
 def emulator_token():
     for home in (Path(os.environ['XDG_RUNTIME_DIR']), Path(os.environ['ANDROID_EMULATOR_HOME']), Path.home() / '.android'):
         for path in (home / 'avd' / 'running').glob('pid_*.ini'):
@@ -165,7 +172,7 @@ def record(rpc, metadata, fail_copy=False):
 
 
 def files(folder):
-    return shell(f'find {shlex.quote(folder)} -type f -name "*.m4a"', check=False).splitlines()
+    return shell(f'find {shlex.quote(folder)} -type f -name "*.m4a" 2>/dev/null', check=False).splitlines()
 
 
 def inspect_file(path, work, name):
@@ -239,9 +246,15 @@ def play(title):
         time.sleep(0.5)
     raise AssertionError(f'Android playback did not advance for {title}: {candidates}')
 
-def open_recording_menu():
-    find('More options', '更多选项', click=True, field='content-desc')
-    find('Rename', '重命名')
+
+def reveal_delete(title):
+    row = find(title)
+    left, top, right, bottom = map(int, re.findall(r'-?\d+', row['bounds']))
+    y = (top + bottom) // 2
+    shell(f'input swipe {right - 12} {y} {left + 12} {y} 350')
+    find('Delete', '删除', field='content-desc', click=True)
+    find('Delete recording?', '删除录音？')
+    assert any(label(n).split('\n')[0] == title for n in nodes()), 'Wrong recording selected'
 
 
 def verify_player_layout():
@@ -258,7 +271,7 @@ def verify_player_layout():
     _, _, _, top = map(int, re.findall(r'-?\d+', status['bounds']))
     _, bottom, _, _ = map(int, re.findall(r'-?\d+', track['bounds']))
     for _ in range(6):
-        width, height, before = pixels()
+        width, _, before = pixels()
         # Exclude the blue slider and look for decoded peak bars across the waveform.
         def blue_at(x, y):
             r, g, b = before[(y * width + x) * 3:(y * width + x) * 3 + 3]
@@ -270,80 +283,21 @@ def verify_player_layout():
         time.sleep(1)
     else:
         raise AssertionError(f'Expected real decoded waveform bars across the plot, found {columns} columns')
-    open_recording_menu()
-    _, _, after = pixels()
-    # The popup ends in the upper third; the waveform, seek track and transport remain in place.
-    offset = height * width * 3 * 2 // 5
-    assert before[offset:] == after[offset:], 'The player layout shifted under its popup'
-    print(f'Decoded waveform used {columns} visible columns and the overlay preserved the underlying pixels', flush=True)
-    shell('input keyevent 4')
+    print(f'Decoded waveform used {columns} visible columns', flush=True)
     left, top, right, bottom = map(int, re.findall(r'-?\d+', track['bounds']))
     y = (top + bottom) // 2
     shell(f'input swipe {left + (right - left) // 4} {y} {left + (right - left) * 3 // 4} {y} 450')
     find('00:00:07', seconds=8)
     print('Dragging the seek bar moved the paused position to 7 seconds', flush=True)
-    open_recording_menu()
-
-def rename():
-    open_recording_menu()
-    find('Rename', '重命名', click=True)
-    for _ in range(3):
-        editor = find('android.widget.EditText', click=True, field='class')
-        current = editor.get('text') or ''
-        if current:
-            shell('input keyevent 123; input keyevent ' + ' '.join(['67'] * len(current)))
-        time.sleep(0.5)
-        shell('input text ' + shlex.quote(RENAMED.replace(' ', '%s')))
-        editor = find('android.widget.EditText', field='class')
-        if editor.get('text') == RENAMED:
-            break
-    else:
-        raise AssertionError(f'The rename field did not receive the full title: {editor.get("text")}')
-    find('Save', '保存', click=True)
-    find('More options', '更多选项', field='content-desc')
-    find(RENAMED)
-
-
-def export_original():
-    shell(f'mkdir -p {EXPORT}')
-    find('Export original file', '导出原文件', click=True)
-    try:
-        find('Documents', '文档', click=True, seconds=4)
-    except AssertionError:
-        find('Show roots', 'Open navigation drawer', '显示根目录', click=True)
-        model = shell('getprop ro.product.model')
-        try:
-            find(model, 'Internal storage', '内部存储空间', click=True, seconds=3)
-        except AssertionError:
-            shell('input keyevent 4')
-            find('More options', '更多选项', click=True)
-            find('Show internal storage', '显示内部存储空间', click=True)
-            find('Show roots', 'Open navigation drawer', '显示根目录', click=True)
-            find(model, 'Internal storage', '内部存储空间', click=True)
-        find('Documents', '文档', click=True)
-    find(PurePosixPath(EXPORT).name, click=True)
-    find('Use this folder', '使用此文件夹', 'Allow access to "Lvtian-export-test"', click=True)
-    find('Allow', '允许', click=True)
-    find('M4A file exported', '已导出 M4A 文件')
-    find('OK', '确定', click=True)
 
 
 def enter_setting(value, *labels):
     try:
-        caption = find(*labels, seconds=3)
+        find(*labels, click=True, seconds=3)
     except AssertionError:
-        shell('input swipe 265 800 265 470 280')
-        caption = find(*labels)
-    caption_bottom = int(re.findall(r'-?\d+', caption['bounds'])[-1])
-    editors = [node for node in nodes() if node.get('class') == 'android.widget.EditText']
-    editor = next((node for node in editors if int(re.findall(r'-?\d+', node['bounds'])[1]) >= caption_bottom), None)
-    if editor is None:
-        shell('input swipe 265 800 265 600 280')
-        caption = find(*labels)
-        caption_bottom = int(re.findall(r'-?\d+', caption['bounds'])[-1])
-        editor = next(node for node in nodes() if node.get('class') == 'android.widget.EditText'
-                      and int(re.findall(r'-?\d+', node['bounds'])[1]) >= caption_bottom)
-    tap(editor)
+        shell('input swipe 265 800 265 320 280')
+        find(*labels, click=True)
+    editor = find('android.widget.EditText', click=True, field='class')
     time.sleep(0.5)
     current = editor.get('text') or ''
     if current:
@@ -351,6 +305,7 @@ def enter_setting(value, *labels):
     shell('input text ' + shlex.quote(value))
     if shell('dumpsys input_method | grep -m1 "mInputShown=true"', check=False):
         shell('input keyevent 4')
+    find('OK', '确定', click=True)
 
 
 def wait_for(predicate, description, seconds=70):
@@ -367,23 +322,14 @@ def configure_webdav(port):
     shell('cmd connectivity airplane-mode disable; svc wifi enable')
     wait_for(lambda: 'COMPLETED' in shell('cmd wifi status'), 'The emulator Wi-Fi did not reconnect')
     find('Me', '我', click=True)
-    try:
-        find('Cloud Sync', '云端同步', click=True, seconds=5)
-    except AssertionError:
-        shell('input swipe 260 834 260 310 350')
-        find('Cloud Sync', '云端同步', click=True)
+    find('Lvtian', '绿天', click=True)
     enter_setting(f'http://127.0.0.1:{port}/repo', 'Server Address', '服务器地址 (Server)')
     enter_setting('testuser', 'Username', '账户 (Username)')
     enter_setting('testpassword', 'Password', '密码 (Password)')
-    enter_setting('notes', 'Flash notes folder', '闪念笔记文件夹')
-    enter_setting('calls/audio', 'Recordings folder', '录音文件夹')
-    try:
-        find('Validate and Save', '验证并保存配置', click=True, seconds=5)
-    except AssertionError:
-        shell('input swipe 265 830 265 510 280')
-        find('Validate and Save', '验证并保存配置', click=True)
-    shell('input swipe 265 420 265 830 300')
-    find('WebDAV · Connected', 'WebDAV · 已连接', seconds=45)
+    shell('input keyevent 4')
+    history()
+    find('Recording settings', '录音设置', field='content-desc', click=True)
+    enter_setting('calls/audio', 'Cloud recordings folder', '云端录音文件夹')
     shell('input keyevent 4')
 
 
@@ -393,7 +339,7 @@ def verify_webdav(work, legacy, rpc, metadata, folder, relative):
     root = work / 'dav'
     repo = root / 'repo'
     notes = repo / 'notes'
-    remote_folder = repo / 'calls/audio'
+    remote_folder = repo / 'calls/audio' / PurePosixPath(relative).parent.name / PurePosixPath(relative).name
     notes.mkdir(parents=True)
     retained_note = notes / 'existing.md'
     retained_note.write_text('Existing flash note', encoding='utf-8')
@@ -413,36 +359,32 @@ def verify_webdav(work, legacy, rpc, metadata, folder, relative):
                               'WebDAV did not receive the original M4A bytes')
             assert sorted(remote_folder.glob('*.m4a')) == sorted([retained_audio, remote])
             print('WebDAV upload matches the original public M4A bytes', flush=True)
-            play(title)
-            open_recording_menu()
-            find('Delete', '删除', click=True)
-            find('Delete recording?', '删除录音？')
+            reveal_delete(title)
             find('Cancel', '取消', click=True)
             assert remote.exists() and files(folder) == created
-            open_recording_menu()
-            find('Delete', '删除', click=True)
-            find('Delete recording?', '删除录音？')
-            find('Delete', '删除', click=True)
-            find(LEGACY_TITLE)
+            reveal_delete(title)
+            find('Delete local and cloud files', '删除本地和云端文件', click=True)
+            find(IMPORTED_TITLE)
             wait_for(lambda: not remote.exists(), 'The confirmed app delete did not remove its WebDAV file')
             assert not files(folder)
             assert retained_audio.read_bytes() == legacy.read_bytes()
             assert retained_note.read_text(encoding='utf-8') == 'Existing flash note'
             print('Confirmed delete removed only the selected local and WebDAV recording', flush=True)
-            shell('input keyevent 4')
         finally:
             run('adb', 'reverse', '--remove', f'tcp:{port}', check=False)
 
 
 def main(api, apk, work, rpc, metadata):
-    relative = 'Music/Lvtian'
+    root = recording_root(api)
+    relative = f"{root}/{shell('date +%Y/%m')}"
     folder = f'/sdcard/{relative}'
     install(apk, api)
     permissions = shell(f'dumpsys package {PACKAGE}')
     assert not re.search(r'android\.permission\.(READ_MEDIA_AUDIO|READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE): granted=true',
                          permissions), permissions
+    grant_audio_read(api)
     launch()
-    legacy = work / f'{LEGACY_TITLE}.m4a'
+    legacy = work / 'Legacy-E2E.m4a'
     run('ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'sine=frequency=523.25:duration=10', '-c:a', 'aac', str(legacy))
     legacy_folder = f'{PRIVATE}/1733020000000-0123456789abcdef'
     legacy_path = f'{legacy_folder}/{legacy.name}'
@@ -451,6 +393,14 @@ def main(api, apk, work, rpc, metadata):
     shell(f'chown -R "$(stat -c %u:%g {DATA})" {PRIVATE}; restorecon -RF {PRIVATE}')
     recording = files(PRIVATE)
     assert recording == [legacy_path], recording
+    # An unrelated owner can put audio into any valid month outside the current one.
+    imported_month = f'{root}/2024/12' if not relative.endswith('/2024/12') else f'{root}/2024/11'
+    imported = f'/sdcard/{imported_month}/{IMPORTED_TITLE}.m4a'
+    shell(f'mkdir -p /sdcard/{imported_month}')
+    run('adb', 'push', str(legacy), imported)
+    shell(f'am broadcast -a android.intent.action.MEDIA_SCANNER_SCAN_FILE -d file://{imported}')
+    wait_for(lambda: 'Row:' in public_rows(imported_month), 'Imported audio was not indexed')
+    assert_public(imported_month, IMPORTED_TITLE)
     time.sleep(15)
 
     if api >= 31:
@@ -468,31 +418,23 @@ def main(api, apk, work, rpc, metadata):
     assert_public(relative, title)
     browse_public(relative, title)
     assert files(PRIVATE) == [legacy_path]
-    shell('input keyevent 4')
-    history()
-    play(LEGACY_TITLE)
+    assert not any(legacy.stem in label(n) for n in nodes())
+    play(IMPORTED_TITLE)
     verify_player_layout()
-    export_original()
-    exported = files(EXPORT)
-    assert len(exported) == 1 and inspect_file(exported[0], work, 'exported') == hashlib.sha256(legacy.read_bytes()).hexdigest(), exported
+    assert not any(label(n) in ('Export original file', '导出原文件') for n in nodes())
     shell('input keyevent 4')
     play(title)
-
-    rename()
-    renamed = f'{folder}/{RENAMED}.m4a'
-    assert files(folder) == [renamed]
-    assert_public(relative, RENAMED)
-    assert inspect_file(renamed, work, 'renamed') == digest
-    open_recording_menu()
-    assert not any(label(n) in ('Export original file', '导出原文件') for n in nodes())
+    shell('input keyevent 4')
+    reveal_delete(title)
+    find('Cancel', '取消', click=True)
+    assert inspect_file(original, work, 'after-cancel') == digest
+    reveal_delete(title)
     find('Delete', '删除', click=True)
-    find('Delete recording?', '删除录音？')
-    find('Delete', '删除', click=True)
-    find(LEGACY_TITLE)
+    find(IMPORTED_TITLE)
     assert not files(folder) and files(PRIVATE) == [legacy_path]
+    assert inspect_file(imported, work, 'imported') == hashlib.sha256(legacy.read_bytes()).hexdigest()
     assert inspect_file(legacy_path, work, 'legacy') == hashlib.sha256(legacy.read_bytes()).hexdigest()
 
-    shell('input keyevent 4')
     if api == 36:
         verify_webdav(work, legacy, rpc, metadata, folder, relative)
     record(rpc, metadata, fail_copy=True)
@@ -517,13 +459,14 @@ def main(api, apk, work, rpc, metadata):
     assert files(folder) == recovered
     assert inspect_file(recovered[0], work, 'after-uninstall') == staged_digest
     install(apk, api)
+    grant_audio_read(api)
     launch()
     history()
-    find('No recordings yet', '暂无录音')
+    find(recovered_title)
+    find(IMPORTED_TITLE)
     assert files(folder) == recovered
 
     # Lose the source of a failed save, then verify the next recording can still start.
-    shell('input keyevent 4')
     record(rpc, metadata, fail_copy=True)
     find('Retry saving', '重试保存')
     lost = files(TEMP)

@@ -2,14 +2,13 @@ import { useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
-import { fsService, isValidRecordingTitle, type LocalRecording } from '../services/FileSystemService';
+import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { forgetRecordingDuration } from '../services/recordingDuration';
 import { deleteLocalRecording, deleteRecordingFromApp, hasRecordingCopy } from '../services/recordingWebDav';
 
 const failureKeys = {
     delete: 'recordings.deleteFailed',
     export: 'recordings.exportFailed',
-    rename: 'recordings.renameFailed',
 } as const;
 type Operation = keyof typeof failureKeys;
 
@@ -33,16 +32,6 @@ export function useRecordingFileActions() {
             busy.current = false;
             setOperation(null);
         }
-    };
-
-    const rename = async (recording: LocalRecording, title: string) => {
-        if (busy.current) return false;
-        const name = title.trim();
-        if (!isValidRecordingTitle(name)) {
-            Alert.alert(t('recordings.invalidTitle'));
-            return false;
-        }
-        return run('rename', () => fsService.renameRecording(recording, name));
     };
 
     const exportOriginal = (recording: LocalRecording) => run('export', async () => {
@@ -73,5 +62,5 @@ export function useRecordingFileActions() {
         ]);
     };
 
-    return { operation, isBusy: () => busy.current, rename, exportOriginal, confirmDelete };
+    return { operation, exportOriginal, confirmDelete };
 }

@@ -104,6 +104,12 @@ function stagedName(pending: SaveInProgress) {
     return 'meeting-' + pending.id + '-' + pending.attempt + extension;
 }
 
+function matchesSavedName(name: string, title: string) {
+    if (name === title + extension) return true;
+    return name.startsWith(title) && name.endsWith(extension) &&
+        /^ \(\d+\)$/.test(name.slice(title.length, -extension.length));
+}
+
 async function findSavedAttempt(pending: SaveInProgress) {
     if (!pending.attempt) return;
     const month = pending.month ?? recordingMonth(Number(pending.id.slice(0, 13)));
@@ -113,7 +119,7 @@ async function findSavedAttempt(pending: SaveInProgress) {
         return;
     }
     if (media.month !== month || media.size !== pending.size ||
-        (media.name !== stagedName(pending) && media.name !== pending.title + extension)) {
+        (media.name !== stagedName(pending) && (pending.uri !== media.uri || !matchesSavedName(media.name, pending.title)))) {
         throw new Error('Published recording changed before saving completed');
     }
     return media.uri;
@@ -124,11 +130,7 @@ async function checkedRename(media: MediaRecording, title: string) {
     if (media.name === name) return;
     await mediaStore().modify(media.uri, media.month, media.name, name);
     const after = await mediaStore().get(media.uri);
-    const actualName = after?.name ?? '';
-    const stem = actualName.slice(0, -extension.length);
-    const suffix = stem.slice(title.length);
-    if (after?.month !== media.month || (actualName !== name &&
-        !(actualName.endsWith(extension) && stem.startsWith(title) && /^ \(\d+\)$/.test(suffix)))) {
+    if (after?.month !== media.month || !matchesSavedName(after.name, title)) {
         throw new Error('Could not verify the recording filename');
     }
 }
@@ -192,7 +194,7 @@ export const sharedRecordingStorage = {
         index.pending = pending;
         await writeIndex(index);
 
-        await checkedRename(published, pending.title);
+        if (!matchesSavedName(published.name, pending.title)) await checkedRename(published, pending.title);
         const saved = await readRecording(id, uri);
         if (!saved) throw new Error('Could not reopen the saved recording');
         index.recordings[id] = uri;

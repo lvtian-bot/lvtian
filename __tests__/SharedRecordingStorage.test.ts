@@ -103,6 +103,30 @@ it('发布后丢失回执时跳过暂存文件，重试可找回成品', async (
     expect(mockRows.size).toBe(1);
 });
 
+it('重名录音改名后中断，重试沿用原地址的系统编号，不重复复制或改名', async () => {
+    mockNative.modify.mockImplementationOnce(async uri => {
+        mockRows.set(uri, { ...media, name: title + ' (1).m4a' });
+        throw Error('Interrupted');
+    });
+    await expect(storage.save(id, sourceUri, title)).rejects.toThrow('Interrupted');
+    expect(await storage.list()).toEqual([]);
+    await expect(storage.save(id, sourceUri, title)).resolves.toMatchObject({ id, title: title + ' (1)', uri: firstUri });
+    expect(mockNative.copy).toHaveBeenCalledTimes(1);
+    expect(mockNative.modify).toHaveBeenCalledTimes(1);
+    expect(await storage.pendingRecording()).toBeNull();
+});
+
+it('重试不接管已改成其他名字的文件', async () => {
+    mockNative.modify.mockImplementationOnce(async uri => {
+        mockRows.set(uri, { ...media, name: title + ' (其他).m4a' });
+        throw Error('Interrupted');
+    });
+    await expect(storage.save(id, sourceUri, title)).rejects.toThrow('Interrupted');
+    await expect(storage.save(id, sourceUri, title)).rejects.toThrow('Published recording changed');
+    expect(mockSources.get(sourceUri)).toBe(size);
+    expect(mockNative.modify).toHaveBeenCalledTimes(1);
+});
+
 it('设备未保留原件及公共成品时，从待重试状态恢复', async () => {
     mockNative.copy.mockRejectedValueOnce(new Error('Copy failed'));
     await expect(storage.save(id, sourceUri, title)).rejects.toThrow('Copy failed');
