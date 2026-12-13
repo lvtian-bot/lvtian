@@ -19,6 +19,8 @@ import { AppNavigator } from '../src/navigation/AppNavigator';
 import { RecordingDetailScreen } from '../src/screens/RecordingDetailScreen';
 import { TabNavigator } from '../src/navigation/TabNavigator';
 import { SettingsFieldInput, SettingsGroup, SettingsRow, SettingsSheet } from '../src/components/settings';
+import { TabHomeTitle } from '../src/components/TabHomeTitle';
+import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { FabButton } from '../src/components/FabButton';
 import { ActionSheetModal } from '../src/components/ActionSheetModal';
 import { RecordingClock } from '../src/components/RecordingClock';
@@ -252,6 +254,25 @@ describe('从底栏开录并管理录音', () => {
         jest.useRealTimers();
     });
 
+    it('录音标题和设置随列表滚动，渐隐下缘对齐标题，刷新结束收起进度', async () => {
+        const list = renderer.root.findByType(SectionList);
+        expect(list.props.automaticallyAdjustContentInsets).toBe(false);
+        expect(list.props.contentInsetAdjustmentBehavior).toBe('never');
+        expect(StyleSheet.flatten(list.props.contentContainerStyle).paddingTop).toBe(metrics.insets.top + 20);
+        expect(renderer.root.findByType(HomeStatusBarShade).props.fadeHeight).toBe(20);
+        const title = list.findByType(TabHomeTitle);
+        expect(title.props.label).toBe('录音');
+        expect(list.findAllByProps({ accessibilityLabel: '录音设置' }).length).toBeGreaterThan(0);
+        let finish!: (items: LocalRecording[]) => void;
+        jest.mocked(fsService.listRecordings).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+        await act(async () => { list.props.refreshControl.props.onRefresh(); });
+        expect(title.findAllByProps({ testID: 'tab-refresh-indicator' }).length).toBeGreaterThan(0);
+        await act(async () => { finish([]); });
+        expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
+        await press('录音设置');
+        expect(texts()).toContain('录音文件夹');
+    });
+
     it('录音按本地年月分组，同月录音和月份都按录制时间倒序排列', async () => {
         saved = [
             { id: 'a', title: '一月中旬', startedAt: new Date(2026, 0, 15).getTime(), uri: 'file:///a.m4a' },
@@ -271,6 +292,7 @@ describe('从底栏开录并管理录音', () => {
             { title: '2025年1月', ids: ['d'] },
         ]);
         expect(texts()).toContain('2026年1月');
+        expect(texts()).toContain('1月15日 00:00');
         await press('一月首日');
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'b' } });
     });
@@ -453,7 +475,7 @@ describe('从底栏开录并管理录音', () => {
         await selectTab('Me');
         const groups = renderer.root.findAllByType(SettingsGroup);
         expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            '云盘文件', '闪念设置',
+            '云盘文件',
         ]);
         expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
             'App 设置', '关于',
@@ -822,6 +844,7 @@ describe('从底栏开录并管理录音', () => {
             await flashNoteService.addNote('留空时使用服务器原地址');
             expect((await waitForStatus(oldFlashUrl, 200)).toString()).toContain('留空时使用服务器原地址');
             await act(async () => navigation.goBack());
+            await selectTab('Flash');
             await press('闪念设置');
             await press('闪念笔记文件夹');
             await setField('闪念笔记文件夹', flashFolder);

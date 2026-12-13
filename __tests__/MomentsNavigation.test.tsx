@@ -189,6 +189,21 @@ describe('从绿天底栏进入动态', () => {
         });
     };
 
+    it('从闪念标题进入设置并原路返回，再点闪念标签只滚回顶部', async () => {
+        const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+        await mount();
+        await tapTab('Flash');
+        await press('闪念设置');
+        expect(navigation.getCurrentRoute()?.name).toBe('FlashNoteConfig');
+        await act(async () => navigation.goBack());
+        expect(navigation.getCurrentRoute()?.name).toBe('FlashScreen');
+        const syncCount = jest.mocked(flashNoteService.syncAll).mock.calls.length;
+        await tapTab('Flash');
+        await act(async () => { await new Promise(requestAnimationFrame); });
+        expect(scroll).toHaveBeenCalledWith({ offset: 0, animated: true });
+        expect(flashNoteService.syncAll).toHaveBeenCalledTimes(syncCount);
+    });
+
     it('闪念长按复制时，仅在剪贴板确认写入后提示成功', async () => {
         await mount();
         await tapTab('Flash');
@@ -345,11 +360,10 @@ describe('从绿天底栏进入动态', () => {
         await tapTab('Flash');
         const flash = renderer.root.findByType(FlashScreen);
         const flashList = flash.findByType(FlatList);
-        const flashTools = flash.findAllByType(View).find(node => node.props.pointerEvents === 'box-none'
-            && typeof node.props.onLayout === 'function')!;
-        await act(async () => flashTools.props.onLayout({ nativeEvent: { layout: { height: 64 } } }));
-        const flashShade = overlay(flash, 64 + theme.spacing.sm);
-        expect(StyleSheet.flatten(flashTools.props.style).zIndex).toBeGreaterThan(flashShade.zIndex);
+        const flashShade = overlay(flash, 20);
+        expect(flashList.findByType(TabHomeTitle).props.label).toBe('闪念');
+        expect(flashList.findAllByProps({ accessibilityLabel: '搜索闪念' }).length).toBeGreaterThan(0);
+        expect(flashList.findAllByProps({ accessibilityLabel: '闪念设置' }).length).toBeGreaterThan(0);
         expectScrollInsets(flashList);
         expect(StyleSheet.flatten(flashList.props.contentContainerStyle).paddingTop).toBe(flashShade.height);
 
@@ -487,7 +501,7 @@ describe('从绿天底栏进入动态', () => {
         expect(catalog).toHaveBeenCalledTimes(1);
     });
 
-    it('闪念同步时不显示转圈，仍复用进行中的请求并保留冷却和冲突提示', async () => {
+    it('闪念自动和手动刷新共用标题旁的进度，仍复用进行中的请求并保留冷却和冲突提示', async () => {
         const online = jest.spyOn(Network, 'getNetworkStateAsync').mockResolvedValue({ isConnected: true });
         jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
         jest.spyOn(cloudService, 'headFile').mockResolvedValue(null);
@@ -503,21 +517,21 @@ describe('从绿天底栏进入动态', () => {
         jest.mocked(flashNoteService.syncAll).mockRestore();
         await tapTab('Flash');
         expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(0);
+        expect(refreshIndicators('Flash')).toHaveLength(1);
 
         await act(async () => { expect(await syncService.uploadFile('unrelated.md')).toBe(true); });
-        expect(refreshIndicators('Flash')).toHaveLength(0);
+        expect(refreshIndicators('Flash')).toHaveLength(1);
 
         await act(async () => renderer.unmount());
         await mount();
         await tapTab('Flash');
         expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(0);
+        expect(refreshIndicators('Flash')).toHaveLength(1);
 
         await onPull('Flash');
         await onPull('Flash');
         expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(0);
+        expect(refreshIndicators('Flash')).toHaveLength(1);
         await act(async () => { finishAuto(successful); });
         expect(refreshIndicators('Flash')).toHaveLength(0);
         expect(texts()).not.toContain('✅');
@@ -541,7 +555,7 @@ describe('从绿天底栏进入动态', () => {
         batch.mockImplementationOnce(() => new Promise(resolve => { finishManual = resolve; }));
         await onPull('Flash');
         expect(batch).toHaveBeenCalledTimes(2);
-        expect(refreshIndicators('Flash')).toHaveLength(0);
+        expect(refreshIndicators('Flash')).toHaveLength(1);
         await act(async () => { finishManual({ ...successful, conflicts: 1, conflictedFiles: ['notes/conflicted.md'] }); });
         expect(refreshIndicators('Flash')).toHaveLength(0);
         expect(texts()).toContain('⚠️');
