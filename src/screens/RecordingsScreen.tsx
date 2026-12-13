@@ -1,12 +1,14 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import {
+    BackHandler, Pressable, SectionList, StyleSheet, Text, TouchableOpacity, useWindowDimensions, View,
+    type GestureResponderEvent,
+} from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useIsFocused, useScrollToTop, type CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 
-import { ActionSheetModal } from '../components/ActionSheetModal';
 import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../components/feedCardStyles';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { TabFeedHeader } from '../components/TabFeedHeader';
@@ -15,6 +17,7 @@ import { SettingsFieldInput, SettingsPrimaryButton, SettingsRow, SettingsSheet, 
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { useMeetingRecorder } from '../services/meetingRecorder';
+import { watchRecordingSummaryTitle } from '../services/recordingWebDav';
 import { getRecordingDuration } from '../services/recordingDuration';
 import type { RecordingStackParamList, RootStackParamList } from '../types/navigation';
 import { auxFontSizes } from '../utils/fontSize';
@@ -29,6 +32,22 @@ type Props = CompositeScreenProps<
     NativeStackScreenProps<RecordingStackParamList, 'Recordings'>,
     NativeStackScreenProps<RootStackParamList>
 >;
+
+function RecordingSummaryTitle({ recording }: { recording: LocalRecording }) {
+    const focused = useIsFocused();
+    const [title, setTitle] = useState<string | null>(null);
+    const styles = getStyles(useAppColors());
+    const font = useSettingsFont();
+    useEffect(() => {
+        if (focused) return watchRecordingSummaryTitle(recording.id, setTitle);
+    }, [focused, recording]);
+    return title ? <Text style={[styles.summary, { fontSize: font.chatBody }]} numberOfLines={2}>{title}</Text> : null;
+}
+
+interface RecordingMenu {
+    recording: LocalRecording;
+    position: { top: number } | { bottom: number };
+}
 
 export function RecordingsScreen({ navigation }: Props) {
     const colors = useAppColors();
@@ -62,7 +81,27 @@ export function RecordingsScreen({ navigation }: Props) {
             if (request.current === current) setRefreshing(false);
         }
     }, []);
-    const [menuRecording, setMenuRecording] = useState<LocalRecording>();
+    const page = useRef<React.ComponentRef<typeof View>>(null);
+    const window = useWindowDimensions();
+    const [menu, setMenu] = useState<RecordingMenu>();
+    const closeMenu = useCallback(() => setMenu(undefined), []);
+    const openMenu = (recording: LocalRecording, event: GestureResponderEvent) => {
+        const bounds = page.current?.getBoundingClientRect?.();
+        const button = typeof event.currentTarget === 'number' ? undefined : event.currentTarget.getBoundingClientRect?.();
+        const center = (button ? button.top + button.height / 2 : event.nativeEvent.pageY) - (bounds?.top ?? 0);
+        const below = (bounds?.height ?? window.height) - center;
+        const menuHeight = 8 + 2 * Math.max(48, font.chatLineHeight * window.fontScale + 16);
+        const position = below < menuHeight + 20 && center > below ? { bottom: below + 16 } : { top: center + 16 };
+        setMenu({ recording, position });
+    };
+    useEffect(() => {
+        if (!menu) return;
+        const back = BackHandler.addEventListener('hardwareBackPress', () => {
+            closeMenu();
+            return true;
+        });
+        return () => back.remove();
+    }, [menu, closeMenu]);
     const [editing, setEditing] = useState<{ recording: LocalRecording; title: string }>();
 
     const { refreshControl, indicator } = useTabRefreshControl(refreshing, reload);
@@ -70,13 +109,13 @@ export function RecordingsScreen({ navigation }: Props) {
     useEffect(() => {
         if (!isFocused) {
             setRefreshing(false);
-            setMenuRecording(undefined);
+            closeMenu();
             setEditing(undefined);
             return;
         }
         reload();
         return () => { request.current += 1; };
-    }, [isFocused, lastSaved, reload]);
+    }, [isFocused, lastSaved, reload, closeMenu]);
 
     useEffect(() => {
         if (!isFocused) return;
@@ -142,9 +181,11 @@ export function RecordingsScreen({ navigation }: Props) {
     };
 
     return (
-        <View style={feedCardStyles(colors).page}>
+        <View ref={page} style={feedCardStyles(colors).page} onLayout={closeMenu}>
             <SectionList
                 ref={listRef}
+                onScrollBeginDrag={closeMenu}
+                importantForAccessibility={menu ? 'no-hide-descendants' : 'auto'}
                 sections={sections}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
@@ -171,6 +212,7 @@ export function RecordingsScreen({ navigation }: Props) {
                             <View style={styles.main}>
                                 <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
                                 <Text style={styles.details}>{dateFormatter.format(item.startedAt)}</Text>
+                                <RecordingSummaryTitle recording={item} />
                             </View>
                             {durations[item.id] ? (
                                 <Text style={styles.duration}>{formatRecordingTime(durations[item.id])}</Text>
@@ -180,9 +222,9 @@ export function RecordingsScreen({ navigation }: Props) {
                             accessibilityRole="button"
                             accessibilityLabel={t('recordings.options')}
                             accessibilityHint={item.title}
-                            accessibilityState={{ disabled: operation !== null, expanded: menuRecording?.id === item.id }}
+                            accessibilityState={{ disabled: operation !== null, expanded: menu?.recording.id === item.id }}
                             disabled={operation !== null}
-                            onPress={() => setMenuRecording(item)}
+                            onPress={event => openMenu(item, event)}
                             style={({ pressed }) => [styles.itemOptions, pressed && styles.optionPressed]}
                         >
                             <Icon name="more-vert" size={24} color={colors.textSecondary} />
@@ -193,7 +235,8 @@ export function RecordingsScreen({ navigation }: Props) {
                 ListEmptyComponent={<Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text>}
             />
             <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
-            <View pointerEvents="box-none" style={[styles.startPosition, { bottom: startButtonBottom }]}>
+            <View pointerEvents="box-none" importantForAccessibility={menu ? 'no-hide-descendants' : 'auto'}
+                style={[styles.startPosition, { bottom: startButtonBottom }]}>
                 <Pressable
                     accessibilityRole="button"
                     accessibilityLabel={t('recordings.start')}
@@ -204,22 +247,28 @@ export function RecordingsScreen({ navigation }: Props) {
                     <Icon name="graphic-eq" size={30} color={colors.white} />
                 </Pressable>
             </View>
-            {menuRecording && (
-                <ActionSheetModal
-                    visible
-                    title={menuRecording.title}
-                    onCancel={() => setMenuRecording(undefined)}
-                    actions={[
-                        {
-                            label: t('recordings.rename'),
-                            icon: 'edit',
-                            onPress: () => {
-                                if (navigation.isFocused()) setEditing({ recording: menuRecording, title: menuRecording.title });
-                            },
-                        },
-                        { label: t('common.delete'), icon: 'delete-outline', destructive: true, onPress: () => deleteFromList(menuRecording) },
-                    ]}
-                />
+            {menu && (
+                <View style={styles.menuLayer}>
+                    <Pressable testID="recording-menu-backdrop" style={StyleSheet.absoluteFill} accessible={false} onPress={closeMenu} />
+                    <View accessibilityRole="menu" style={[styles.menu, menu.position]}>
+                        <Pressable accessibilityRole="menuitem" style={({ pressed }) => [styles.action, pressed && styles.optionPressed]}
+                            onPress={() => {
+                                closeMenu();
+                                setEditing({ recording: menu.recording, title: menu.recording.title });
+                            }}>
+                            <Icon name="edit" size={20} color={colors.text} />
+                            <Text style={{ color: colors.text, fontSize: font.chatBody }}>{t('recordings.rename')}</Text>
+                        </Pressable>
+                        <Pressable accessibilityRole="menuitem" style={({ pressed }) => [styles.action, pressed && styles.optionPressed]}
+                            onPress={() => {
+                                closeMenu();
+                                deleteFromList(menu.recording);
+                            }}>
+                            <Icon name="delete-outline" size={20} color={colors.error} />
+                            <Text style={{ color: colors.error, fontSize: font.chatBody }}>{t('common.delete')}</Text>
+                        </Pressable>
+                    </View>
+                </View>
             )}
             {editing && (
                 <SettingsSheet visible title={t('recordings.rename')} onClose={closeRename}>
@@ -250,15 +299,25 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         fontWeight: '600',
         paddingBottom: theme.spacing.sm,
     },
-    item: { flexDirection: 'row', paddingVertical: 0 },
+    item: { flexDirection: 'row', paddingVertical: 0, paddingRight: 4 },
     itemBody: { flex: 1, flexDirection: 'row', alignItems: 'center', paddingVertical: 12 },
     itemOptions: {
         width: 44, minHeight: 44, borderRadius: 12, alignItems: 'center', justifyContent: 'center',
+    },
+    menuLayer: { ...StyleSheet.absoluteFill, zIndex: 2 },
+    menu: {
+        position: 'absolute', right: 16, minWidth: 144, padding: 4, borderRadius: 14,
+        backgroundColor: colors.surface, elevation: 8, borderColor: colors.border, borderWidth: StyleSheet.hairlineWidth,
+    },
+    action: {
+        flexDirection: 'row', alignItems: 'center', gap: 12, minHeight: 48,
+        paddingHorizontal: 14, paddingVertical: 8, borderRadius: 10,
     },
     optionPressed: { backgroundColor: colors.bgPressed },
     iconBox: { marginRight: 12, width: 32, alignItems: 'center' },
     main: { flex: 1 },
     name: { fontWeight: '500', color: colors.text, marginBottom: 2 },
+    summary: { marginTop: 4, color: colors.text },
     details: { fontSize: auxFontSizes.caption, color: colors.textSecondary },
     duration: { marginHorizontal: 8, fontSize: auxFontSizes.caption, color: colors.textSecondary, fontVariant: ['tabular-nums'] },
     message: { color: colors.textSecondary, textAlign: 'center', padding: 16 },

@@ -17,6 +17,7 @@ export interface RecordingNotes {
     upload?: boolean;
     segments?: RecordingSegment[];
     summary?: string;
+    hasSummary?: boolean;
 }
 
 type Listener = (state: RecordingNotes) => void;
@@ -31,15 +32,22 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
     const upload = !status.uploaded;
     let segments: RecordingSegment[] | undefined;
     let summary: string | undefined;
-    const publish = (phase: Phase) => update({ phase, segments, summary, upload });
-    if (!status.configured) return publish(status.hasTranscript ? 'readFailed' : 'needSettings');
+    const publish = (phase: Phase) => update({ phase, segments, summary, upload, hasSummary: status.hasSummary || !!summary });
+    // 先告知详情页本机登记状态，选择初始标签无需等待网盘。
+    publish('loading');
+    if (!status.configured) return publish(status.hasTranscript || status.hasSummary ? 'readFailed' : 'needSettings');
     if (status.hasTranscript || status.hasSummary) {
         const [original, summaryResult] = await Promise.allSettled([
             status.hasTranscript ? readRecordingNote(id, 'transcript').then(text => text ? parseTranscript(text) : undefined) : undefined,
-            status.hasSummary ? readRecordingNote(id, 'summary') : undefined,
+            status.hasSummary ? readRecordingNote(id, 'summary').then(text => {
+                // 总结可先于较长的原文到达，读完即可展示。
+                if (text) {
+                    summary = text;
+                    publish('loading');
+                }
+            }) : undefined,
         ]);
         if (original.status === 'fulfilled') segments = original.value;
-        if (summaryResult.status === 'fulfilled') summary = summaryResult.value;
         if (original.status === 'rejected' || summaryResult.status === 'rejected') return publish('readFailed');
         if (summary && segments) return publish('ready');
     }

@@ -1,8 +1,9 @@
 import CryptoJS from 'crypto-js';
+import MarkdownIt from 'markdown-it';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, type UploadResult } from 'expo-file-system';
 import * as Network from 'expo-network';
-import { AppState } from 'react-native';
+import { AppState, DeviceEventEmitter } from 'react-native';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { recordingMonth } from '../utils/recordingTime';
 import { parseWebDavFolder, webDavOrigin } from '../utils/webDavPaths';
@@ -308,7 +309,60 @@ interface NoteStamp { digest: string; etag?: string }
 interface NoteState {
     task?: string;
     transcript?: NoteStamp;
-    summary?: NoteStamp;
+    // undefined 表示旧记录尚未提取标题，null 表示已确认没有一级标题。
+    summary?: NoteStamp & { title?: string | null };
+}
+
+const summarySaved = 'recording-summary-saved';
+const markdown = new MarkdownIt();
+let titleReads = Promise.resolve();
+
+function summaryTitle(content: string): string | null {
+    const tokens = markdown.parse(content, {});
+    const index = tokens.findIndex(token => token.type === 'heading_open' && token.tag === 'h1' && token.level === 0);
+    if (index < 0) return null;
+    return tokens[index + 1]?.children?.map(token => token.type === 'softbreak' ? ' ' : token.content)
+        .join('').trim() || null;
+}
+
+// 只为已登记总结的旧录音串行补取标题，避免打开长列表时集中请求网盘。
+async function loadSummaryTitle(id: string, signal: AbortSignal) {
+    const entry = await readEntry(id);
+    const stamp = entry?.notes?.summary;
+    if (!entry || !stamp || entry.deletion || !canUseCredentials(entry)) return;
+    if (stamp.title !== undefined) return stamp.title;
+    const read = titleReads.then(async () => {
+        if (signal.aborted) return;
+        const content = await readRecordingNote(id, 'summary');
+        if (!content) return;
+        const title = summaryTitle(content);
+        return withJournal(async () => {
+            const current = await noteEntry(id);
+            const summary = current.notes?.summary;
+            if (summary?.digest !== stamp.digest) return;
+            summary.title = title;
+            await writeEntry(id, current);
+            return title;
+        });
+    });
+    titleReads = read.then(() => undefined, () => undefined);
+    return read;
+}
+
+export function watchRecordingSummaryTitle(id: string, update: (title: string | null) => void) {
+    const controller = new AbortController();
+    const subscription = DeviceEventEmitter.addListener(summarySaved, (savedId: string, title: string | null) => {
+        if (savedId !== id) return;
+        controller.abort();
+        update(title);
+    });
+    loadSummaryTitle(id, controller.signal).then(title => {
+        if (!controller.signal.aborted) update(title ?? null);
+    }).catch(() => { /* 网盘不可用时仍可浏览和播放本地录音。 */ });
+    return () => {
+        controller.abort();
+        subscription.remove();
+    };
 }
 
 function notePath(entry: RecordingTransfer, id: string, kind: NoteKind) {
@@ -415,6 +469,8 @@ export async function writeRecordingNote(id: string, kind: NoteKind, content: st
         if (response.status < 200 || response.status >= 300) throw new Error('WebDAV note write failed');
         stamp.etag = response.etag;
         if (kind === 'transcript') delete notes.task;
+        else notes.summary = { ...stamp, title: summaryTitle(content) };
         await writeEntry(id, { ...entry, notes });
+        if (kind === 'summary') DeviceEventEmitter.emit(summarySaved, id, notes.summary?.title);
     });
 }

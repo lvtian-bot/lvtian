@@ -64,7 +64,8 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
         return () => unsubscribe.current?.();
     }, [run]);
     const { summary, segments, phase } = notes;
-    const selected = selection ?? (summary ? 'summary' : 'waveform');
+    const resolvingTab = phase === 'loading' && notes.hasSummary === undefined;
+    const selected = selection ?? (summary || notes.hasSummary ? 'summary' : resolvingTab ? undefined : 'waveform');
     const busy = phase === 'loading' || phase === 'uploading' || phase === 'transcribing' || phase === 'summarizing';
     const active = segments ? activeIndex(segments, currentTime * 1000) : -1;
     const message = phase === 'loading' ? t('common.loading') : phase === 'ready' ? '' : t(`recordings.${phase}`);

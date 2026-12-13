@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, Platform, SectionList, StyleSheet, Text, TextInput } from 'react-native';
+import { Alert, AppState, BackHandler, Dimensions, Platform, SectionList, StyleSheet, Text, TextInput } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -29,7 +29,7 @@ import { fsService, type LocalRecording } from '../src/services/FileSystemServic
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { meetingRecorder, useMeetingRecorder } from '../src/services/meetingRecorder';
 import * as transcription from '../src/services/recordingTranscription';
-import { startRecordingWebDav } from '../src/services/recordingWebDav';
+import * as recordingWebDav from '../src/services/recordingWebDav';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { RootStackParamList } from '../src/types/navigation';
 
@@ -609,6 +609,45 @@ describe('从底栏开录并管理录音', () => {
         expect(player.replace).toHaveBeenCalledTimes(1);
     });
 
+    it('登记有总结时加载中直接选中总结，手动切换后正文返回不抢回标签', async () => {
+        let publish: (notes: transcription.RecordingNotes) => void;
+        jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_recording, listener) => {
+            publish = listener;
+            listener({ phase: 'loading' });
+            return () => undefined;
+        });
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        await press('结束录音');
+        await press(saved[0].title);
+        const selected = (label: string) => renderer.root.findAllByProps({ accessibilityLabel: label })[0].props.accessibilityState.selected;
+        expect(selected('波形')).toBe(false);
+        expect(renderer.root.findAllByType(RecordingClock)).toHaveLength(0);
+        await act(async () => publish({ phase: 'loading', hasSummary: true }));
+        expect(selected('总结')).toBe(true);
+        expect(texts()).toContain(i18n.t('common.loading'));
+        await press('波形');
+        await act(async () => publish({ phase: 'ready', summary: '# 已加载' }));
+        expect(selected('波形')).toBe(true);
+    });
+
+    it('有总结标题时在时间下方显示两行以内的标题，无标题不占位', async () => {
+        saved = [{ id: 'first', startedAt: 2, title: '会议录音', uri: 'content://media/42' },
+            { id: 'second', startedAt: 1, title: '另一段录音', uri: 'content://media/43' }];
+        jest.spyOn(recordingWebDav, 'watchRecordingSummaryTitle').mockImplementation((id, update) => {
+            update(id === 'first' ? '项目周会' : null);
+            return () => undefined;
+        });
+        await selectTab('Flash');
+        await selectTab('Recording');
+        const title = renderer.root.findAllByType(Text).find(node => node.props.children === '项目周会');
+        expect(title?.props.numberOfLines).toBe(2);
+        const lines = (name: string) => renderer.root.findAllByType(Text).find(node => node.props.children === name)
+            ?.parent?.findAllByType(Text).map(node => node.props.children);
+        expect(lines('会议录音')).toEqual(['会议录音', expect.any(String), '项目周会']);
+        expect(lines('另一段录音')).toHaveLength(2);
+    });
+
     it('列表三点只管理选中的录音，改名和确认删除后仍停留在列表', async () => {
         const first = { id: 'first', startedAt: 2, title: '首次会议', uri: 'content://media/42' };
         const second = { id: 'second', startedAt: 1, title: '另一段录音', uri: 'content://media/43' };
@@ -620,19 +659,20 @@ describe('从底栏开录并管理录音', () => {
             saved = saved.filter(item => item.id !== recording.id);
         });
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
-        const openMenu = async (title: string) => {
+        const back = jest.spyOn(BackHandler, 'addEventListener');
+        const openMenu = async (title: string, above = false) => {
             const trigger = renderer.root.findAll(node => node.props.accessibilityLabel === '更多选项'
                 && node.props.accessibilityHint === title && typeof node.props.onPress === 'function').at(-1);
             expect(trigger).toBeDefined();
-            await act(async () => trigger?.props.onPress());
+            const top = above ? Dimensions.get('window').height - 60 : 80;
+            await act(async () => trigger?.props.onPress({ currentTarget: {
+                getBoundingClientRect: () => ({ top, height: 48 }),
+            } }));
             expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
-            expect(renderer.root.findByType(ActionSheetModal).props.title).toBe(title);
-            expect(renderer.root.findByType(ActionSheetModal).props.actions.map((item: { label: string }) => item.label))
-                .toEqual(['重命名', '删除']);
-        };
-        const choose = async (label: string) => {
-            await press(label);
-            await act(async () => jest.advanceTimersByTime(100));
+            expect(renderer.root.findAllByType(ActionSheetModal)).toHaveLength(0);
+            const menu = renderer.root.findAllByProps({ accessibilityRole: 'menu' })[0];
+            expect(StyleSheet.flatten(menu.props.style)).toMatchObject(above ? { bottom: 52 } : { top: 120 });
+            expect(menu.findAllByType(Text).map(node => node.props.children)).toEqual(['edit', '重命名', 'delete-outline', '删除']);
         };
 
         await selectTab('Flash');
@@ -640,7 +680,15 @@ describe('从底栏开录并管理录音', () => {
         const listRoute = navigation.getCurrentRoute()?.key;
         expect(texts()).not.toContain('chevron-right');
         await openMenu(first.title);
-        await choose('重命名');
+        await act(async () => {
+            expect(back.mock.calls.at(-1)?.[1]({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(true);
+        });
+        expect(renderer.root.findAllByProps({ accessibilityRole: 'menu' })).toHaveLength(0);
+        await openMenu(first.title);
+        await act(async () => renderer.root.findAllByProps({ testID: 'recording-menu-backdrop' })[0].props.onPress());
+        expect(renderer.root.findAllByProps({ accessibilityRole: 'menu' })).toHaveLength(0);
+        await openMenu(first.title);
+        await press('重命名');
         expect(renderer.root.findByType(SettingsSheet).props.visible).toBe(true);
         await act(async () => renderer.root.findByType(TextInput).props.onChangeText('   '));
         await press('保存');
@@ -653,15 +701,15 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).not.toContain(first.title);
         expect(navigation.getCurrentRoute()?.key).toBe(listRoute);
 
-        await openMenu(second.title);
-        await choose('删除');
+        await openMenu(second.title, true);
+        await press('删除');
         expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
         expect(alert.mock.lastCall?.[1]).toContain(second.title);
         await act(async () => alert.mock.lastCall?.[2]?.[0].onPress?.());
         expect(remove).not.toHaveBeenCalled();
         expect(texts()).toContain(second.title);
-        await openMenu(second.title);
-        await choose('删除');
+        await openMenu(second.title, true);
+        await press('删除');
         await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
         expect(remove).toHaveBeenCalledTimes(1);
         expect(remove).toHaveBeenCalledWith(second);
@@ -910,7 +958,7 @@ describe('从底栏开录并管理录音', () => {
             throw new Error(`No HTTP ${expected} for ${url}`);
         };
 
-        const stop = startRecordingWebDav();
+        const stop = recordingWebDav.startRecordingWebDav();
         try {
             await selectTab('Me');
             await press('绿天');
