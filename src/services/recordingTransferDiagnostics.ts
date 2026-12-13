@@ -6,7 +6,7 @@ export type RecordingPhase = 'prepare' | 'check_local' | 'check_remote' | 'creat
 
 export type RecordingFailure = 'target_changed' | 'credentials_unavailable' | 'remote_changed' | 'remote_missing'
     | 'remote_name_taken' | 'local_changed' | 'local_missing' | 'local_empty' | 'local_name_taken' | 'local_unreadable'
-    | 'invalid_recording' | 'incomplete_download' | 'saved_size_mismatch' | 'saved_path_mismatch' | 'binding_conflict' | 'busy'
+    | 'invalid_recording' | 'local_copy_failed' | 'incomplete_download' | 'saved_size_mismatch' | 'saved_path_mismatch' | 'binding_conflict' | 'busy'
     | 'upload_unconfirmed' | 'http_error' | 'permission_denied' | 'storage_full' | 'network' | 'unknown'
     | ReturnType<typeof classifyNetworkError>;
 

@@ -4,7 +4,7 @@ import { File, Paths } from 'expo-file-system';
 import { PermissionsAndroid, Platform } from 'react-native';
 import CryptoJS from 'crypto-js';
 import { recordingDate, recordingMonth } from '../utils/recordingTime';
-import { RecordingTransferError } from './recordingTransferDiagnostics';
+import { classifyRecordingFailure, RecordingTransferError } from './recordingTransferDiagnostics';
 import type { LocalRecording } from './FileSystemService';
 
 const indexKey = '@lvtian/recordings';
@@ -226,7 +226,10 @@ export const sharedRecordingStorage = {
         if (await mediaStore().find(month, name)) throw new RecordingTransferError('local_name_taken');
         const uri = await mediaStore().copy(source.uri, month, name).catch(async (error: unknown) => {
             // 查重后才出现重名时，原生层会清掉系统自动编号的副本并抛出普通异常。
-            if (await mediaStore().find(month, name)) throw new RecordingTransferError('local_name_taken');
+            const existing = await mediaStore().find(month, name).catch(() => null);
+            if (existing) throw new RecordingTransferError('local_name_taken');
+            // 二次查询失败也要保留首次复制失败的原因。
+            if (classifyRecordingFailure(error).reason === 'unknown') throw new RecordingTransferError('local_copy_failed');
             throw error;
         });
         try {

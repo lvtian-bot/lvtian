@@ -204,3 +204,13 @@ it('系统无法读取或复制文件时保留实际错误，不误报重名', a
     await expect(storage.importFile(id, title, new File(sourceUri), month)).rejects.toBe(denied);
     expect(mockNative.modify).not.toHaveBeenCalled();
 });
+
+it('复制和后续查重都失败时保留首次错误，无具体错误码时标明系统复制失败', async () => {
+    const full = Object.assign(new Error('write failed'), { code: 'ENOSPC' });
+    mockNative.find.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('query failed'));
+    mockNative.copy.mockRejectedValueOnce(full);
+    await expect(storage.importFile(id, title, new File(sourceUri), month)).rejects.toBe(full);
+    mockNative.copy.mockRejectedValueOnce(new Error('List is empty'));
+    await expect(storage.importFile(id, title, new File(sourceUri), month)).rejects.toMatchObject({ reason: 'local_copy_failed' });
+    expect(mockNative.modify).not.toHaveBeenCalled();
+});
