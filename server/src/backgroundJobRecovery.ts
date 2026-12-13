@@ -55,6 +55,8 @@ export interface BackgroundRecoveryJob {
     reportTurns: number[];
     /** Candidate ordinary reply receipts. A native turn end alone is not delivery. */
     foregroundReceipts?: string[];
+    /** Once per standalone report, attached to its first job only. */
+    finalReply?: { turn: number; text: string; jobIds: string[] };
 }
 
 export function autonomousReplyId(sessionId: string, turn: number): string {
@@ -76,11 +78,16 @@ export function collectBackgroundRecovery(
     const jobs = new Map<string, BackgroundRecoveryJob>();
     const attachedBashCalls = new Map<string, { step: number; jobIds: string[] }>();
     const attachedBashResults = new Set<string>();
+    const rootBash = new Set<string>();
+    const promoted = new Set<string>();
     const reads = new Map<string, string>();
-    const inbox = { 'next-step': [] as string[], 'next-turn': [] as string[] };
+    const inbox: Record<'next-step' | 'next-turn', { id: string; source: { kind: string; form?: string } }[]> = { 'next-step': [], 'next-turn': [] };
+    const nativeContext = new Set(['runtime-context', 'time-context', 'agent-instructions', 'skill-catalog']);
+    let previous: SessionEvent | undefined;
     let turn: {
         number: number; mixed: boolean; claimed: Set<string>; notices: Set<string>;
         foregroundReads: Set<string>; finalMessageId?: string;
+        unsafe: boolean; finalText?: string; aborted: Set<string>;
     } | undefined;
     const retainReceiptCandidates = () => {
         // The App receipt proves delivery even if the tail of the native turn was torn by the crash.
@@ -88,12 +95,15 @@ export function collectBackgroundRecovery(
     };
     for (const event of events) {
         if (event.time >= before) continue;
+        const prior = previous;
+        previous = event;
         switch (event.type) {
             case 'job/registered':
                 if (event.data.owner === sessionId && event.time >= since) {
                     jobs.set(event.data.jobId, { jobId: event.data.jobId, settled: false, reportTurns: [] });
                     if (event.data.kind === 'bash' && event.data.toolCall) {
                         attachedBashCalls.get(event.data.toolCall.callId)?.jobIds.push(event.data.jobId);
+                        if (event.data.toolCall.callId === event.data.toolCall.rootCallId) rootBash.add(event.data.jobId);
                     }
                 }
                 break;
@@ -106,15 +116,18 @@ export function collectBackgroundRecovery(
             case 'turn/start':
                 turn = {
                     number: event.data.turn, mixed: false, claimed: new Set(), notices: new Set(),
-                    foregroundReads: new Set(),
+                    foregroundReads: new Set(), unsafe: event.time < since, aborted: new Set(),
                 };
                 reads.clear();
                 attachedBashCalls.clear();
                 break;
             case 'agent/inbox/spliced': {
                 const { target, start, removedCount, inserted, outcome } = event.data;
-                const removed = inbox[target].splice(start, removedCount ?? 0, ...inserted.map(message => message.id));
-                if (!outcome && turn) for (const id of removed) turn.claimed.add(id);
+                const removed = inbox[target].splice(start, removedCount ?? 0, ...inserted.map(({ id, source }) => ({ id, source })));
+                if (!outcome && turn) for (const { id, source } of removed) {
+                    if (source.kind !== 'tool-jobs' || source.form !== 'notice') turn.mixed = true;
+                    else turn.claimed.add(id);
+                }
                 break;
             }
             case 'user/message': {
@@ -124,11 +137,14 @@ export function collectBackgroundRecovery(
                     const first = event.data.content[0];
                     // rc.5's native notice starts with this exact job id; never infer it from a label or timestamp.
                     const id = first?.type === 'text' ? /^background job ([\w-]+)(?=\s|[.:]|$)/.exec(first.text)?.[1] : undefined;
-                    if (id && turn.claimed.has(event.data.id) && jobs.get(id)?.settled) turn.notices.add(id);
-                } else if (source.kind !== 'runtime-context') turn.mixed = true;
+                    if (id && turn.claimed.delete(event.data.id) && jobs.get(id)?.settled) turn.notices.add(id);
+                    else turn.unsafe = true;
+                    turn.finalText = undefined;
+                } else if (!nativeContext.has(source.kind) || turn.claimed.has(event.data.id)) turn.mixed = true;
                 break;
             }
             case 'tool/call':
+                if (turn) turn.finalText = undefined;
                 if (turn?.number === event.data.turn && (event.data.name === 'job_output' || event.data.name === 'bash')) {
                     try {
                         const args: unknown = JSON.parse(event.data.arguments);
@@ -144,15 +160,27 @@ export function collectBackgroundRecovery(
                 }
                 break;
             case 'tool/result': {
-                if (turn?.number !== event.data.turn || event.data.message.isError) break;
+                if (!turn || turn.number !== event.data.turn) break;
                 const { toolCallId } = event.data.message;
                 const bash = attachedBashCalls.get(toolCallId);
+                if (event.data.message.isError) {
+                    // A foreground abort is not a missing background report. Unknown outcomes stay visible.
+                    if (event.surfaceOp === 'append' && event.data.error?.code === 'ABORTED'
+                        && bash?.step === event.data.step && bash.jobIds.length === 1
+                        && prior?.type === 'job/settled' && prior.data.owner === sessionId && prior.data.kind === 'bash'
+                        && prior.data.status === 'killed' && prior.data.cause === 'kill' && prior.data.producerReported
+                        && rootBash.has(prior.data.jobId) && !promoted.has(prior.data.jobId)
+                        && prior.data.jobId === bash.jobIds[0] && prior.data.toolCall?.callId === toolCallId
+                        && prior.data.toolCall.rootCallId === toolCallId) turn.aborted.add(prior.data.jobId);
+                    break;
+                }
                 const output = event.data.message.content?.[0];
                 if (bash && bash.step === event.data.step && bash.jobIds.length && output?.type === 'text') {
                     // rc.5 registers attached commands as jobs too. The only detached result for a
                     // call that started attached is the native promotion footer with the exact job ID.
                     const promotedId = /(?:^|\n)\[still running after [\d.e+-]+ms; moved to background job ([\w-]+)\]$/
                         .exec(output.text.trimEnd())?.[1];
+                    if (promotedId) promoted.add(promotedId);
                     for (const jobId of bash.jobIds) if (jobId !== promotedId) attachedBashResults.add(jobId);
                 }
                 const id = reads.get(toolCallId);
@@ -160,17 +188,29 @@ export function collectBackgroundRecovery(
                 break;
             }
             case 'step/start':
-                if (turn?.number === event.data.turn) turn.finalMessageId = undefined;
+                if (turn?.number === event.data.turn) {
+                    turn.finalMessageId = undefined;
+                    turn.finalText = undefined;
+                }
                 break;
             case 'assistant/message':
                 if (turn?.number === event.data.turn) {
                     turn.finalMessageId = !event.data.interrupted && event.data.message.content.some(
                         block => block.type === 'text' && block.text.trim().length > 0,
                     ) ? event.data.message.id : undefined;
+                    turn.finalText = undefined;
+                    const msg = event.data.message;
+                    if (turn.finalMessageId && turn.notices.size && event.surfaceOp === 'append'
+                        && msg.role === 'assistant' && msg.source.kind === 'model'
+                        && msg.content.every(block => block.type === 'text' || block.type === 'reasoning')) {
+                        const text = msg.content.map(block => block.type === 'text' ? block.text : '').join('');
+                        if (Buffer.byteLength(text) <= 128 * 1024) turn.finalText = text;
+                    }
                 }
                 break;
             case 'turn/end':
                 if (!turn || turn.number !== event.data.turn) break;
+                if (event.data.reason.kind === 'aborted') for (const id of turn.aborted) attachedBashResults.add(id);
                 // A normal response may include these results. The parent must prove it was saved.
                 if (turn.mixed && event.data.reason.kind === 'completed' && turn.finalMessageId) {
                     const receipt = engineMessageReceipt(sessionId, turn.finalMessageId);
@@ -180,13 +220,31 @@ export function collectBackgroundRecovery(
                     }
                 } else {
                     retainReceiptCandidates();
+                    if (event.data.reason.kind === 'completed' && !turn.mixed && !turn.unsafe && !turn.claimed.size
+                        && turn.finalText && Number.isSafeInteger(turn.number) && turn.number > 0) {
+                        const jobIds = [...turn.notices];
+                        const first = jobs.get(jobIds[0]!);
+                        if (first && jobIds.every(id => !attachedBashResults.has(id))) {
+                            first.finalReply = { turn: turn.number, text: turn.finalText, jobIds };
+                        }
+                    }
                 }
                 turn = undefined;
                 break;
         }
     }
     retainReceiptCandidates();
-    return [...jobs.values()].filter(job => !job.settled || !attachedBashResults.has(job.jobId));
+    const results = [...jobs.values()].filter(job => !job.settled || !attachedBashResults.has(job.jobId));
+    // Bound additional IPC data and prefer recent replies; missing text retains the status fallback.
+    let budget = 1024 * 1024;
+    for (let i = results.length - 1; i >= 0; i--) {
+        const job = results[i]!;
+        if (!job.finalReply) continue;
+        const bytes = Buffer.byteLength(JSON.stringify(job.finalReply));
+        if (bytes > budget || bytes > 256 * 1024) delete job.finalReply;
+        else budget -= bytes;
+    }
+    return results;
 }
 
 const RECOVERY_TIMEOUT = 5000;
@@ -208,7 +266,8 @@ export function registerBackgroundRecoveryReader(ctx: Context): () => void {
             const query = ctx.get('sessionQuery');
             if (!query) throw new Error('query_unavailable');
             using snapshot = await query.observeSession(sessionId as SessionId, { projectionMode: 'none', signal });
-            if (snapshot.header.id !== sessionId) throw new Error('unexpected_session');
+            if (snapshot.header.id !== sessionId || snapshot.header.parentSession || snapshot.header.origin === 'subagent'
+                || (snapshot.header.delegationDepth ?? 0) !== 0) throw new Error('unexpected_session');
             return collectBackgroundRecovery(sessionId, snapshot.events.slice(snapshot.inheritedEventCount), since, before);
         }).then(respond, error => {
             const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'

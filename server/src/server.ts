@@ -154,10 +154,21 @@ export class LvtianServer {
                 ]);
                 const foregroundReceipts = new Set(session.messages.filter(message => message.status === 'done')
                     .map(message => message.nativeReplyReceipt).filter(Boolean));
-                for (const job of jobs) {
+                const missing = new Map(jobs.filter(job => !known.has(backgroundRecoveryId(window.sessionId, job.jobId))
+                    && !job.reportTurns.some(turn => known.has(autonomousReplyId(window.sessionId, turn)))
+                    && !job.foregroundReceipts?.some(receipt => foregroundReceipts.has(receipt))).map(job => [job.jobId, job]));
+                // Recover a joint reply only if every referenced job is missing, never replay a deleted sibling.
+                for (const { finalReply } of missing.values()) {
+                    if (!finalReply || !finalReply.jobIds.every(id => {
+                        const job = missing.get(id);
+                        return job?.settled && job.reportTurns.length === 1 && job.reportTurns[0] === finalReply.turn;
+                    })) continue;
+                    const { turn, text } = finalReply;
+                    this.publishAutonomousJobReply('main', { engineSessionId: window.sessionId, turn, text });
+                    for (const id of finalReply.jobIds) missing.delete(id);
+                }
+                for (const job of missing.values()) {
                     const id = backgroundRecoveryId(window.sessionId, job.jobId);
-                    if (known.has(id) || job.reportTurns.some(turn => known.has(autonomousReplyId(window.sessionId, turn)))
-                        || job.foregroundReceipts?.some(receipt => foregroundReceipts.has(receipt))) continue;
                     const backgroundRecovery: BackgroundRecoveryNotice = {
                         state: job.settled ? 'settled_without_report' : 'unconfirmed',
                         ...(/^[\w-]{1,128}$/.test(job.jobId) ? { jobId: job.jobId } : {}),
@@ -168,7 +179,6 @@ export class LvtianServer {
                         content: backgroundRecoveryText(backgroundRecovery), status: 'done', timestamp, completedAt: timestamp,
                     });
                     this.sessionManager.persistDurableMessage('main', id);
-                    known.add(id);
                     this.broadcastRecentMessage('main', id);
                     this.pushCompletedChatReply('main', message);
                 }
