@@ -26,6 +26,10 @@
     }
   },
   "chat": {
+    "expandText": "Show more",
+    "collapseText": "Collapse",
+    "readFull": "Full screen",
+    "fullMessage": "Full message",
     "quote": "Quote",
     "codeCopied": "Copied",
     "copyError": "Copy failed",

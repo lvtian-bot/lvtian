@@ -36,7 +36,8 @@ export type RootStackParamList = {
     RecordingDetail: { recordingId: string };
     Preview: { filePath: string; source: 'server' | 'webdav'; title?: string;
         chatFile?: { serverIdentity: string };
-        moment?: { id: string; serverIdentity: string } };
+        moment?: { id: string; serverIdentity: string } }
+        | { source: 'message'; text: string; filePath?: never; title?: never; chatFile?: never; moment?: never };
     Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number; expectedEtag?: string };
     FlashSearch: undefined;
     FlashNoteEditor: { flashNoteId: string; noteFilePath?: string; initialContent?: string };

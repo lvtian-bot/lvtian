@@ -92,6 +92,35 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
+    it('按码点或高度折叠历史正文，流式回复结束后才折叠，展开、收起和预览保留完整 Markdown', async () => {
+        const outgoing = { id: 'outgoing', role: 'user', status: 'done', content: '🌿'.repeat(500), seq: 1, timestamp: 1 } as const;
+        const content = '**' + '长'.repeat(520) + '** [文档](</folder/a.md>)';
+        const reply = { id: 'reply', role: 'assistant', status: 'processing', content, seq: 2, timestamp: 2 } as const;
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ messages: [outgoing, reply] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        const user = () => root.findByProps({ testID: 'user-bubble-outgoing' });
+        const assistant = () => root.findByProps({ testID: 'assistant-prose-reply-text-0' });
+        expect(root.findAllByProps({ testID: 'chat-toggle-text' })).toHaveLength(0);
+        await ReactTestRenderer.act(async () => user().findByProps({ testID: 'chat-text-measure' }).props
+            .onLayout({ nativeEvent: { layout: { height: 5000 } } }));
+        expect(user().findByProps({ testID: 'chat-toggle-text' }).props.accessibilityState.expanded).toBe(false);
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ messages: [outgoing, { ...reply, status: 'done' }] });
+        });
+        const toggle = () => assistant().findByProps({ testID: 'chat-toggle-text' });
+        expect(toggle().props.accessibilityState.expanded).toBe(false);
+        expect(assistant().props.actions.body.text).toBe(content);
+        await ReactTestRenderer.act(async () => toggle().props.onPress());
+        expect(toggle().props.accessibilityState.expanded).toBe(true);
+        await ReactTestRenderer.act(async () => assistant().findByProps({ testID: 'chat-read-full' }).props.onPress());
+        expect(mockNavigate).toHaveBeenCalledWith('Preview', { source: 'message', text: content });
+        await ReactTestRenderer.act(async () => toggle().props.onPress());
+        expect(toggle().props.accessibilityState.expanded).toBe(false);
+    });
+
     it('聊天输入框上移时保留原有输入区总高，使用较浅的居中柔影且不加边框', async () => {
         await ReactTestRenderer.act(async () => {
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);

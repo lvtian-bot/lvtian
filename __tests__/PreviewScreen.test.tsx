@@ -124,6 +124,30 @@ describe('PreviewScreen 预览页加固', () => {
         jest.restoreAllMocks();
     });
 
+    it('消息使用统一预览，只显示正文，不读文件、不解析图片、不打开非网页链接', async () => {
+        const read = jest.spyOn(onlineFiles, 'readOnlineFile');
+        const canOpen = jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
+        const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+        const text = '---\n# 标题\n![图](https://example.org/a.png)';
+        await mount({ source: 'message', text });
+        await sendWebMessage('ON_READY');
+        expect(allTexts()).toContain('chat.fullMessage');
+        expect(allTexts()).not.toContain('common.edit');
+        expect(postedMessages()).toContainEqual({ type: 'SET_CONTENT', payload: { content: `\n${text}` } });
+        const web = renderer!.root.findByType(WebView).props;
+        expect(web.allowFileAccess).toBe(false);
+        expect(web.source.baseUrl).toBeUndefined();
+        expect(web.source.html).toContain("img-src 'none'");
+        expect(web.onShouldStartLoadWithRequest({ url: 'file:///a' })).toBe(false);
+        for (const url of ['../foo.md', '/secret', 'file:///a', 'other:foo', '//example.org']) await sendWebMessage('LINK_CLICK', url);
+        expect(canOpen).not.toHaveBeenCalled();
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
+        expect(previewImages.resolveOnlineMarkdownImages).not.toHaveBeenCalled();
+        await sendWebMessage('LINK_CLICK', 'https://example.org');
+        expect(open).toHaveBeenCalledWith('https://example.org');
+    });
+
     it('空文件加载完成后也会推送 SET_CONTENT 到 WebView（不白屏），并配置缓存目录权限', async () => {
         jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '', mtime: 100 });
         await mount({ filePath: '/docs/empty.md', source: 'server', title: 'empty.md' });

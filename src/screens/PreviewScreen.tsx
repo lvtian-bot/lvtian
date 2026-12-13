@@ -40,6 +40,10 @@ interface LoadState {
     image?: ImageSource;
 }
 
+// 消息没有文件基准目录。保留预览排版，但不让正文中的图片或其他资源触发请求。
+const messageHtml = previewHtml.replace(/^(?:<!doctype html>)?/i,
+    `$&<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'none'; base-uri 'none'">`);
+
 export const PreviewScreen = () => {
     const colors = useAppColors();
     const styles = getStyles(colors);
@@ -48,13 +52,14 @@ export const PreviewScreen = () => {
     const navigation = useNavigation<NavigationProp>();
     const { goBack } = navigation;
     const { t } = useTranslation();
-    const { filePath: requestedPath, source, title, moment, chatFile } = route.params;
+    const { filePath: requestedPath = '', source, title, moment, chatFile } = route.params;
+    const messageText = route.params.source === 'message' ? route.params.text : undefined;
     const momentId = moment?.id;
     const momentServerIdentity = moment?.serverIdentity;
     const linkedServerIdentity = chatFile?.serverIdentity;
     const currentTargetKey = `${source}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}`;
     const insets = useSafeAreaInsets();
-    const cacheDirUri = fsService.getCacheDirectoryUri();
+    const cacheDirUri = source === 'message' ? undefined : fsService.getCacheDirectoryUri();
 
     const [{ content, etag: fileEtag, mtime: fileMtime }, setSnapshot] = useState<OnlineFileSnapshot>({ content: '' });
     const [loadState, setLoadState] = useState<LoadState>({
@@ -64,7 +69,7 @@ export const PreviewScreen = () => {
     });
     const currentLoad = loadState.targetKey === currentTargetKey ? loadState : undefined;
     const filePath = currentLoad?.file?.path ?? requestedPath;
-    const fileTitle = currentLoad?.file?.name || title || filePath.split('/').pop() || filePath;
+    const fileTitle = source === 'message' ? t('chat.fullMessage') : currentLoad?.file?.name || title || filePath.split('/').pop() || filePath;
     const [isWebViewReady, setIsWebViewReady] = useState(false);
     const webViewRef = useRef<ComponentRef<typeof WebView>>(null);
     const loadRequestIdRef = useRef(0);
@@ -82,6 +87,7 @@ export const PreviewScreen = () => {
             },
         }));
 
+        if (source === 'message') return;
         const { serverUrl, serverToken } = useAssistantStore.getState();
         const { webDavConfig } = useSettingsStore.getState();
         const resolved = await resolveOnlineMarkdownImages({
@@ -119,7 +125,10 @@ export const PreviewScreen = () => {
         try {
             let file: LoadState['file'];
             let snapshot: OnlineFileSnapshot;
-            if (momentId && momentServerIdentity) {
+            if (source === 'message') {
+                // 文件预览将开头的 --- 识别为 Front Matter；在消息中它是正文分隔线。
+                snapshot = { content: messageText?.startsWith('---') ? `\n${messageText}` : messageText ?? '' };
+            } else if (momentId && momentServerIdentity) {
                 const isCurrentServer = () => {
                     const state = useAssistantStore.getState();
                     return state.credentialsStatus === 'ready' && momentsIdentity(state) === momentServerIdentity;
@@ -169,7 +178,7 @@ export const PreviewScreen = () => {
             }
             setLoadState({ status: 'error', targetKey: currentTargetKey, errorMessage: message });
         }
-    }, [requestedPath, source, t, momentId, momentServerIdentity, linkedServerIdentity, currentTargetKey, goBack]);
+    }, [requestedPath, source, messageText, t, momentId, momentServerIdentity, linkedServerIdentity, currentTargetKey, goBack]);
 
     const effectiveStatus: LoadStatus = currentLoad?.status ?? 'loading';
     const isReadyForCurrentTarget = effectiveStatus === 'ready';
@@ -203,7 +212,9 @@ export const PreviewScreen = () => {
 
     const handleLinkClick = async (url: string) => {
         const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url);
-        if (!hasScheme) {
+        if (source === 'message') {
+            if (!/^https?:\/\//i.test(url)) return;
+        } else if (!hasScheme) {
             const resolvedLink = resolveRelativeDocumentPath(filePath, url, source);
             if (!resolvedLink) return;
             navigation.navigate('Preview', {
@@ -264,7 +275,7 @@ export const PreviewScreen = () => {
                         {fileTitle}
                     </Text>
                 </View>
-                {moment ? <View style={styles.headerButton} /> : <TouchableOpacity
+                {moment || source === 'message' ? <View style={styles.headerButton} /> : <TouchableOpacity
                     onPress={() => navigation.navigate('Editor', {
                         filePath,
                         source,
@@ -317,11 +328,13 @@ export const PreviewScreen = () => {
             {isReadyForCurrentTarget && (
                 <WebView
                     ref={webViewRef}
-                    source={{ html: previewHtml, baseUrl: cacheDirUri || undefined }}
+                    key={source}
+                    source={{ html: source === 'message' ? messageHtml : previewHtml, baseUrl: cacheDirUri || undefined }}
                     originWhitelist={['*']}
-                    allowFileAccess={true}
-                    allowFileAccessFromFileURLs={true}
-                    allowUniversalAccessFromFileURLs={true}
+                    allowFileAccess={source !== 'message'}
+                    allowFileAccessFromFileURLs={source !== 'message'}
+                    allowUniversalAccessFromFileURLs={source !== 'message'}
+                    onShouldStartLoadWithRequest={source === 'message' ? request => request.url === 'about:blank' : undefined}
                     allowingReadAccessToURL={cacheDirUri || undefined}
                     onMessage={onWebViewMessage}
                     style={styles.webview}

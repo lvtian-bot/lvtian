@@ -42,6 +42,7 @@ import Ionicons from '@expo/vector-icons/Ionicons';
 import { fsService } from '../services/FileSystemService';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { ChatMarkdownBubble } from '../components/ChatMarkdownBubble';
+import { ChatLongText } from '../components/ChatLongText';
 import { ChatReplyImage } from '../components/ChatReplyImage';
 import { ChatBubbleReveal } from '../components/ChatBubbleReveal';
 import { CHAT_SEND_SLIDE_MS, ChatMessageCell, ChatSendSlideContext, type ChatComposerShift } from '../components/ChatMessageCell';
@@ -168,6 +169,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const chatInputRef = useRef<ComponentRef<typeof TextInput>>(null);
     const contentInsetsRef = useRef<{ top: number; bottom: number }>({ top: 0, bottom: 0 });
     const scrollOffset = useRef<number | undefined>(undefined);
+    const [expandedParts, setExpandedParts] = useState<ReadonlySet<string>>(() => new Set());
     const [sendSlides, setSendSlides] = useState<ReadonlyMap<string, 'measuring' | 'sliding'>>(() => new Map());
     const sendSlideTimers = useRef(new Map<string, ReturnType<typeof setTimeout>>());
     const activeSlideIdsRef = useRef(new Set<string>());
@@ -326,6 +328,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const serverIdentity = serverUrl && serverToken && credentialsStatus === 'ready'
         ? chatServerIdentity(serverUrl, serverToken) : undefined;
     const [draftQuote, setDraftQuote] = useState<{ serverIdentity: string; quote: ChatQuote }>();
+    useEffect(() => { setExpandedParts(new Set()); }, [serverIdentity, clearedSeq]);
     const quote = draftQuote && draftQuote.serverIdentity === serverIdentity && draftQuote.quote.seq > clearedSeq
         ? draftQuote.quote : undefined;
     const quoteAuthor = (source: ChatQuote) => source.role === 'user' ? t('tabs.me') : assistantDisplayName ?? t('about.appName');
@@ -1144,6 +1147,23 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const actions = (key: string, text: string, markdown = false) => ({
                         open: openMessageMenu, onQuote, body: { id: item.id, rowKey, key, text, markdown, user: isUser },
                     });
+                    const fold = (key: string, text: string, children: React.ReactNode) => {
+                        const id = `${rowKey}:${key}`;
+                        return <ChatLongText text={text} user={isUser} streaming={streaming} lineHeight={metrics.chatLineHeight}
+                            expanded={expandedParts.has(id)} toggle={() => setExpandedParts(previous => {
+                                const next = new Set(previous);
+                                if (next.has(id)) next.delete(id); else next.add(id);
+                                return next;
+                            })}
+                            shift={delta => {
+                                const bottom = getInvertedChatScrollTarget(contentInsetsRef.current.top);
+                                const offset = Math.max(bottom, (scrollOffset.current ?? bottom) + delta);
+                                flatListRef.current?.scrollToOffset({ offset, animated: false });
+                            }}
+                            open={() => navigation.navigate('Preview', { source: 'message', text })}>
+                            {children}
+                        </ChatLongText>;
+                    };
                     const statusText = item.status === 'error' && item.errorMessage ? translateErrorMessage(item.errorMessage)
                         : item.status === 'done' && item.stopReason && item.stopReason !== 'end_turn'
                             ? t('assistant.replyTruncated', '回复因达到最大长度被截断') : '';
@@ -1167,10 +1187,11 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         testID={`assistant-prose-${item.id}-${part.key}`}
                                         style={[styles.bubble, styles.assistantBubble]}
                                     >
-                                        <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{part.text}</Text>
+                                        {fold(part.key, part.text, <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{part.text}</Text>)}
                                     </ChatBubbleSurface>
                                 ) : (
                                     <ChatMarkdownBubble actions={actions(part.key, part.text, true)} key={part.key} text={part.text} streaming={streaming} metrics={metrics}
+                                        wrapBody={body => fold(part.key, part.text, body)}
                                         localImages={{ serverIdentity, enabled: item.status !== 'processing', onPreview: setPreviewImage }}
                                         onOpenFile={openChatFile}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
@@ -1228,7 +1249,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
                                 {isUser ? (
                                     <ChatBubbleTextArea>
-                                        <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{item.content}</Text>
+                                        {fold('body', item.content, <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{item.content}</Text>)}
                                     </ChatBubbleTextArea>
                                 ) : (
                                     <ChatBubbleTextArea style={styles.assistantContentContainer}>
