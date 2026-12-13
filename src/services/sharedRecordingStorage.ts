@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File, Paths } from 'expo-file-system';
-import { recordingMonth } from '../utils/recordingTime';
+import CryptoJS from 'crypto-js';
+import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
 import type { LocalRecording } from './FileSystemService';
 
 const indexKey = '@lvtian/recordings';
@@ -55,7 +56,11 @@ async function readRecording(id: string, uri: string | undefined): Promise<Local
     // Expo File.name uses the URI's last path segment, which is a numeric ID for MediaStore.
     const media = await mediaStore().queryMediaStore({ uri, mediaType: audio });
     if (!media || media.size <= 0 || !media.name.endsWith(extension)) return null;
-    return { id, title: media.name.slice(0, -extension.length), startedAt: Number(id.slice(0, 13)), uri };
+    const month = media.relativePath?.match(/^Music\/Lvtian\/(\d{4}\/(?:0[1-9]|1[0-2]))\/?$/)?.[1];
+    if (!month) return null;
+    const title = media.name.slice(0, -extension.length);
+    const stamp = Number(id.slice(0, 13));
+    return { id, title, startedAt: recordingMonth(stamp) === month ? stamp : recordingDate(title, month, stamp), uri };
 }
 
 function sourceFile(id: string, uri: string) {
@@ -105,6 +110,39 @@ async function checkedRename(uri: string, title: string) {
     if (actualName !== name && !(actualName.endsWith(extension) && stem.startsWith(title) && /^ \(\d+\)$/.test(suffix))) {
         throw new Error('Could not verify the recording filename');
     }
+}
+
+// A system file manager can change the MediaStore URI when moving a recording.
+// Discover only accessible M4As in the two directory levels owned by this album.
+async function discoverRecordings(index: RecordingIndex, known: LocalRecording[]) {
+    const fs = (require('react-native-fs2') as typeof import('react-native-fs2')).default;
+    if (!fs?.ExternalStorageDirectoryPath) return;
+    const root = fs.ExternalStorageDirectoryPath + '/Music/' + album;
+    const read = (path: string) => fs.readDir(path).catch(() => []);
+    const paths = new Set(known.map(row => recordingMonth(row.startedAt) + '/' + row.title + extension));
+    const initial = known.length;
+    for (const year of await read(root)) {
+        if (!year.isDirectory() || !yearPart.test(year.name)) continue;
+        for (const month of await read(year.path)) {
+            if (!month.isDirectory() || !monthPart.test(month.name)) continue;
+            const folder = year.name + '/' + month.name;
+            for (const file of await read(month.path)) {
+                if (!file.isFile() || !file.name.endsWith(extension) || paths.has(folder + '/' + file.name)
+                    || (index.pending && stagedName(index.pending) === file.name)) continue;
+                const media = await mediaStore().queryMediaStore({
+                    fileName: file.name, relativePath: album + '/' + folder, mediaType: audio,
+                }).catch(() => undefined);
+                if (!media || media.size <= 0 || media.name !== file.name || media.uri === index.pending?.uri) continue;
+                const title = media.name.slice(0, -extension.length);
+                const startedAt = recordingDate(title, folder, file.mtime);
+                const id = String(startedAt).padStart(13, '0') + '-' + CryptoJS.SHA256(media.uri).toString().slice(0, 16);
+                if (!idPattern.test(id)) continue;
+                index.recordings[id] = media.uri;
+                known.push({ id, startedAt, title, uri: media.uri });
+            }
+        }
+    }
+    if (known.length !== initial) await writeIndex(index);
 }
 
 export const sharedRecordingStorage = {
@@ -162,10 +200,34 @@ export const sharedRecordingStorage = {
         return saved;
     }),
 
+    // A download must never occupy the pending slot for a live recording.
+    importFile: (id: string, title: string, source: File, month: string) => serialized(async () => {
+        if (!/^\d{4}\/(0[1-9]|1[0-2])$/.test(month)) throw new Error('Invalid recording path');
+        const index = await readIndex();
+        const parent = album + '/' + month;
+        const name = title + extension;
+        if (await mediaStore().queryMediaStore({ fileName: name, relativePath: parent, mediaType: audio })) {
+            throw new Error('Recording already exists');
+        }
+        const uri = await mediaStore().copyToMediaStore(descriptor(name, parent), audio, source.uri);
+        try {
+            const saved = await readRecording(id, uri);
+            if (!saved || saved.title !== title || recordingMonth(saved.startedAt) !== month
+                || new File(uri).size !== source.size) throw new Error('Download verification failed');
+            index.recordings[id] = uri;
+            await writeIndex(index);
+        } catch (error) {
+            await mediaStore().deleteFromMediaStore(uri);
+            throw error;
+        }
+    }),
+
     list: () => serialized(async () => {
-        const { recordings } = await readIndex();
-        const result = await Promise.all(Object.entries(recordings).map(([id, uri]) => readRecording(id, uri)));
-        return result.filter(recording => recording !== null);
+        const index = await readIndex();
+        const result = await Promise.all(Object.entries(index.recordings).map(([id, uri]) => readRecording(id, uri)));
+        const known = result.filter(recording => recording !== null);
+        await discoverRecordings(index, known);
+        return known;
     }),
 
     get: (id: string) => serialized(async () => readRecording(id, (await readIndex()).recordings[id])),
@@ -180,6 +242,7 @@ export const sharedRecordingStorage = {
         const index = await readIndex();
         const uri = index.recordings[id];
         if (!uri) return;
+        if (!await readRecording(id, uri)) throw new Error('Recording has moved');
         await mediaStore().deleteFromMediaStore(uri);
         if (new File(uri).exists) throw new Error('Could not delete the recording');
         delete index.recordings[id];

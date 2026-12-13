@@ -15,16 +15,16 @@ jest.mock('expo-crypto', () => ({ randomUUID: () => 'recording-id' }));
 jest.mock('../src/services/recordingDuration', () => ({ getRecordingDuration: async () => 60_000 }));
 
 const recording = {
-    id: '1796137000000-a1b2c3d4e5f67890', title: '改名之后', startedAt: 1796137000000, uri: 'content://media/audio/1',
+    id: '1796137000000-a1b2c3d4e5f67890', title: 'morning', startedAt: 1796137000000, uri: 'content://media/audio/1',
 };
 const server = 'https://example.org/dav';
 const journal = 'recording-webdav:' + recording.id;
-const target = { server, username: 'test', folder: 'notes/2026-12', name: 'morning.m4a', phase: 'uploaded' };
+const target = { server, username: 'test', folder: 'notes/2026/12', name: 'morning.m4a', phase: 'uploaded' };
 const files = new Map<string, string>();
 const transport = jest.mocked(expoFetch);
 const segments = [{ start: 1555, end: 5700, speaker: 1, text: '周五前给出[方案]，*只读*。' }];
-const original = 'notes/2026-12/morning-原文.md';
-const summary = 'notes/2026-12/morning-总结.md';
+const original = 'notes/2026/12/morning.md';
+const summary = 'notes/2026/12/morning-周五的安排.md';
 let mode: 'ok' | 'lost' | 'failSummary' | 'badHost' | 'failQuery';
 let submitted: number;
 let summarized: number;
@@ -233,4 +233,13 @@ it('模型留空后恢复默认，密钥不写入普通配置', async () => {
     expect(SecureStore.deleteItemAsync).toHaveBeenCalledWith('recording.summaryModel');
     await saveRecordingField('apiKey', 'fixture');
     expect(SecureStore.setItemAsync).toHaveBeenCalledWith('recording.apiKey', 'fixture');
+});
+
+it.each(['2026-12-13_14-30-05', '项目例会'])('原文沿用录音名，总结在 %s 后追加一级标题', async stem => {
+    await AsyncStorage.setItem(journal, JSON.stringify({ ...target, name: stem + '.m4a' }));
+    await writeRecordingNote(recording.id, 'transcript', '对话');
+    await writeRecordingNote(recording.id, 'summary', '## 概览\n\n# **下周**安排\n\n正文');
+    expect([...files.keys()]).toEqual([target.folder + '/' + stem + '.md', target.folder + '/' + stem + '-下周安排.md']);
+    await expect(writeRecordingNote(recording.id, 'summary', '# 下周安排')).rejects.toThrow('Name in use');
+    expect(files.get(target.folder + '/' + stem + '-下周安排.md')).toContain('正文');
 });

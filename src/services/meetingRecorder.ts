@@ -5,6 +5,7 @@ import type { AudioRecorder, RecorderState, RecordingStatus } from 'expo-audio';
 import { create } from 'zustand';
 
 import { fsService, type LocalRecording } from './FileSystemService';
+import { recordingTimestamp } from '../utils/recordingTime';
 import { queueRecordingUpload } from './recordingWebDav';
 
 type Phase = 'idle' | 'starting' | 'recording' | 'paused' | 'saving' | 'saveFailed' | 'discarding' | 'discardFailed';
@@ -54,13 +55,6 @@ let session: Session | undefined;
 let timer: ReturnType<typeof setInterval> | undefined;
 let appStateSubscription: ReturnType<typeof AppState.addEventListener> | undefined;
 let notificationRequested = false;
-
-function defaultTitle(date: Date): string {
-    const twoDigits = (number: number) => String(number).padStart(2, '0');
-    const day = [date.getFullYear(), twoDigits(date.getMonth() + 1), twoDigits(date.getDate())].join('-');
-    const time = [date.getHours(), date.getMinutes(), date.getSeconds()].map(twoDigits).join('-');
-    return day + '_' + time;
-}
 
 async function notificationIsAllowed(): Promise<boolean> {
     if (Number(Platform.Version) < 33) return true;
@@ -190,7 +184,7 @@ async function start(isScreenActive: () => boolean) {
         const date = new Date();
         const suffix = Array.from(getRandomValues(new Uint8Array(8)), byte =>
             byte.toString(16).padStart(2, '0')).join('');
-        const active = { id: date.getTime() + '-' + suffix, title: defaultTitle(date) };
+        const active = { id: date.getTime() + '-' + suffix, title: recordingTimestamp(date) };
         await recorder.prepareToRecordAsync({
             ...RecordingPresets.HIGH_QUALITY,
             numberOfChannels: 1,

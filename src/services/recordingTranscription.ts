@@ -27,7 +27,7 @@ const unknownTask = 'submission-unknown';
 
 async function processNotes(recording: LocalRecording, start: boolean, restart: boolean, update: Listener) {
     const { id } = recording;
-    const status = await recordingNoteStatus(id);
+    const status = await recordingNoteStatus(recording);
     let task = status.task;
     const upload = !status.uploaded;
     let segments: RecordingSegment[] | undefined;
@@ -60,9 +60,8 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
             publish('uploading');
             await prepareRecordingNotes(recording);
         }
-        // Check for name collisions before sending a paid request.
-        if (!summary && !status.hasSummary) await readRecordingNote(id, 'summary');
         if (!segments) {
+            // Only the transcript name is known before the paid request.
             if (!status.hasTranscript) await readRecordingNote(id, 'transcript');
             if (!task || task === unknownTask) {
                 publish('uploading');
@@ -83,7 +82,7 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
             publish('transcribing');
             const deadline = Date.now() + 60 * 60_000;
             while (!segments) {
-                if (Date.now() > deadline || (await recordingNoteStatus(id)).task !== task) return publish('processFailed');
+                if (Date.now() > deadline || (await recordingNoteStatus(recording)).task !== task) return publish('processFailed');
                 const result = await pollTranscription(task, settings);
                 if (result === null) {
                     await saveRecordingTask(id);

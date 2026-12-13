@@ -53,7 +53,7 @@ export function useRecordingFileActions() {
 
     const confirmDelete = async (recording: LocalRecording, onDeleted: () => void) => {
         if (busy.current) return;
-        const hasCopy = await hasRecordingCopy(recording.id).catch(() => false);
+        const hasCopy = await hasRecordingCopy(recording).catch(() => false);
         const remove = async (localOnly: boolean) => {
             const deleted = await run('delete', async () => {
                 if (localOnly) await deleteLocalRecording(recording);
