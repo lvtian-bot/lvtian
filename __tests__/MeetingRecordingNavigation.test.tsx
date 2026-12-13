@@ -675,21 +675,28 @@ describe('从底栏开录并管理录音', () => {
         expect(selected('波形')).toBe(true);
     });
 
-    it('有总结标题时在时间下方显示两行以内的标题，无标题不占位', async () => {
+    it('总结标题独占日期下方一行，最多两行，点击进入播放页，无标题不占位', async () => {
+        const summary = '项目周会讨论下一季度的重点工作安排和需要各团队共同确认的事项';
         saved = [{ id: 'first', startedAt: 2, title: '会议录音', uri: 'content://media/42' },
             { id: 'second', startedAt: 1, title: '另一段录音', uri: 'content://media/43' }];
         jest.spyOn(recordingWebDav, 'watchRecordingSummaryTitle').mockImplementation((id, update) => {
-            update(id === 'first' ? '项目周会' : null);
+            update(id === 'first' ? summary : null);
             return () => undefined;
         });
         await selectTab('Flash');
         await selectTab('Recording');
-        const title = renderer.root.findAllByType(Text).find(node => node.props.children === '项目周会');
+        const title = renderer.root.findAllByType(Text).find(node => node.props.children === summary);
         expect(title?.props.numberOfLines).toBe(2);
         const lines = (name: string) => renderer.root.findAllByType(Text).find(node => node.props.children === name)
             ?.parent?.findAllByType(Text).map(node => node.props.children);
-        expect(lines('会议录音')).toEqual(['会议录音', expect.any(String), '项目周会']);
+        expect(lines('会议录音')).toEqual(['会议录音', expect.any(String)]);
+        expect(lines(summary)).toEqual([summary]);
         expect(lines('另一段录音')).toHaveLength(2);
+        const row = renderer.root.findAll(node => typeof node.props.onPress === 'function'
+            && node.findAllByType(Text).includes(title!)).at(-1);
+        expect(StyleSheet.flatten(row?.props.style)).toMatchObject({ marginLeft: 44 });
+        await press(summary);
+        expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'first' } });
     });
 
     it('列表三点只管理选中的录音，改名和确认删除后仍停留在列表', async () => {
