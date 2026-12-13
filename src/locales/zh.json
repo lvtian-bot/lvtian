@@ -26,6 +26,10 @@
     }
   },
   "chat": {
+    "expandText": "展开全文",
+    "collapseText": "收起",
+    "readFull": "全屏阅读",
+    "fullMessage": "消息全文",
     "quote": "引用",
     "codeCopied": "已复制",
     "copyError": "复制失败",
