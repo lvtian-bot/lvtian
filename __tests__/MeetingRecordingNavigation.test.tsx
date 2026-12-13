@@ -693,6 +693,35 @@ describe('从底栏开录并管理录音', () => {
         expect(selected('波形')).toBe(true);
     });
 
+    it('录音文件名与日期同色，各档字号比总结标题小 2，日期字号不变', async () => {
+        const recording = { id: 'style', startedAt: 1, title: '会议录音', uri: 'content://media/42' };
+        saved = [recording];
+        jest.spyOn(recordingWebDav, 'watchRecordingSummaryTitle').mockImplementation((_id, update) => {
+            update('项目周会');
+            return () => undefined;
+        });
+        await selectTab('Flash');
+        await selectTab('Recording');
+        const original = useSettingsStore.getState().fontSize;
+        try {
+            for (const [size, expected] of [['small', 12], ['standard', 14], ['large', 16]] as const) {
+                await act(async () => useSettingsStore.getState().setFontSize(size));
+                const textNodes = renderer.root.findAllByType(Text);
+                const name = textNodes.find(node => node.props.children === recording.title)!;
+                const date = name.parent!.findAllByType(Text)[1];
+                const summary = textNodes.find(node => node.props.children === '项目周会')!;
+                const dateStyle = StyleSheet.flatten(date.props.style);
+                expect(dateStyle.fontSize).toBe(12);
+                expect(StyleSheet.flatten(name.props.style)).toMatchObject({
+                    color: dateStyle.color, fontSize: expected, fontWeight: '500',
+                });
+                expect(StyleSheet.flatten(summary.props.style).fontSize).toBe(expected + 2);
+            }
+        } finally {
+            await act(async () => useSettingsStore.getState().setFontSize(original));
+        }
+    });
+
     it('总结标题独占日期下方一行，最多两行，点击进入播放页，无标题不占位', async () => {
         const summary = '项目周会讨论下一季度的重点工作安排和需要各团队共同确认的事项';
         saved = [{ id: 'first', startedAt: 2, title: '会议录音', uri: 'content://media/42' },
