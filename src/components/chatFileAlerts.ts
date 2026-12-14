@@ -14,7 +14,7 @@ export function confirmChatFileDownload(t: TFunction, file: Pick<OnlineFileItem,
             if (!isCurrent()) return;
             const result = await downloadOnlineFile('server', file);
             if (result.status === 'saved' && isCurrent()) {
-                Alert.alert(t('common.tip'), t(result.location === 'downloads' ? 'browser.savedToDownloads' : 'browser.savedToSelectedFolder'));
+                Alert.alert(t('common.tip'), t('browser.savedToSelectedFolder'));
             }
         } catch (error: unknown) {
             if (isCurrent()) showChatFileError(t, error, 'browser.error.DOWNLOAD_FAILED');

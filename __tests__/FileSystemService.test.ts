@@ -1,11 +1,6 @@
 import { Platform } from 'react-native';
 import { File, Directory } from 'expo-file-system';
-import { MediaStore } from 'react-native-fs2';
 import { fsService, UserStorageError } from '../src/services/FileSystemService';
-
-jest.mock('react-native-fs2', () => ({
-  MediaStore: { MEDIA_DOWNLOAD: 'Download', copyToMediaStore: jest.fn() },
-}));
 
 jest.mock('expo-file-system', () => {
   const MockDirectory = jest.fn().mockImplementation((..._args) => ({
@@ -32,20 +27,81 @@ type PrivateFileSystemService = {
   migrateLegacyStorage(): void;
 };
 
-it('Android 10 直接使用系统下载目录和原文件名', async () => {
+it('Android 10 下载统一由用户选择目录并按原文件名保存，受限下载目录给出明确提示', async () => {
   const originalOS = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
   const originalVersion = Object.getOwnPropertyDescriptor(Platform, 'Version')!;
   Object.defineProperty(Platform, 'OS', { value: 'android', configurable: true });
   Object.defineProperty(Platform, 'Version', { value: 29, configurable: true });
   const uri = 'file:///cache/download.pdf';
-  mockFile.mockImplementationOnce(() => ({ uri, type: 'application/pdf' }) as File);
-  jest.mocked(MediaStore.copyToMediaStore).mockResolvedValueOnce('content://media/external_primary/downloads/42');
+  const document = 'content://com.android.externalstorage.documents/document/primary%3ADocuments%2F报告.pdf';
+  const chunk = new Uint8Array([1, 2, 3]);
+  const sourceHandle = {
+    readBytes: jest.fn().mockResolvedValueOnce(chunk).mockResolvedValueOnce(new Uint8Array()),
+    close: jest.fn(),
+  };
+  const outputHandle = { writeBytes: jest.fn().mockResolvedValue(undefined), close: jest.fn() };
+  const destination = { uri: document, name: '报告.pdf', open: jest.fn(() => outputHandle), exists: true, delete: jest.fn() };
+  const createFile = jest.fn(() => destination);
+  mockFile
+    .mockImplementationOnce(() => ({ uri, type: 'application/pdf' }) as File)
+    .mockImplementationOnce(() => ({ open: jest.fn(() => sourceHandle) }) as unknown as File);
+  jest.mocked(Directory.pickDirectoryAsync).mockResolvedValueOnce({
+    uri: 'content://com.android.externalstorage.documents/tree/primary%3ADocuments',
+    createFile,
+  } as unknown as Directory);
   try {
-    await expect(fsService.saveDownload(uri, '报告.pdf')).resolves.toEqual({ status: 'saved', location: 'downloads' });
-    expect(MediaStore.copyToMediaStore).toHaveBeenCalledWith(
-      { name: '报告.pdf', parentFolder: '', mimeType: 'application/pdf' }, 'Download', uri,
-    );
-    expect(Directory.pickDirectoryAsync).not.toHaveBeenCalled();
+    await expect(fsService.saveDownload(uri, '报告.pdf')).resolves.toEqual({
+      status: 'saved',
+      uri: document,
+      fileName: '报告.pdf',
+    });
+    expect(createFile).toHaveBeenCalledWith('报告.pdf', 'application/pdf');
+    expect(outputHandle.writeBytes).toHaveBeenCalledWith(chunk);
+    expect(outputHandle.close).toHaveBeenCalledTimes(1);
+    expect(sourceHandle.close).toHaveBeenCalledTimes(1);
+
+    const emptyTypeUri = 'file:///cache/archive.bin';
+    const emptyDoc = 'content://com.android.externalstorage.documents/document/primary%3ADocuments%2Farchive.bin';
+    const emptySource = {
+      readBytes: jest.fn().mockResolvedValueOnce(new Uint8Array()),
+      close: jest.fn(),
+    };
+    const emptyOutput = { writeBytes: jest.fn(), close: jest.fn() };
+    const emptyDest = { uri: emptyDoc, name: 'archive.bin', open: jest.fn(() => emptyOutput), exists: true, delete: jest.fn() };
+    const emptyCreateFile = jest.fn(() => emptyDest);
+    mockFile
+      .mockImplementationOnce(() => ({ uri: emptyTypeUri, type: '' }) as File)
+      .mockImplementationOnce(() => ({ open: jest.fn(() => emptySource) }) as unknown as File);
+    jest.mocked(Directory.pickDirectoryAsync).mockResolvedValueOnce({
+      uri: 'content://com.android.externalstorage.documents/tree/primary%3ADocuments',
+      createFile: emptyCreateFile,
+    } as unknown as Directory);
+    await expect(fsService.saveDownload(emptyTypeUri, 'archive.bin')).resolves.toEqual({
+      status: 'saved',
+      uri: emptyDoc,
+      fileName: 'archive.bin',
+    });
+    expect(emptyCreateFile).toHaveBeenCalledWith('archive.bin', 'application/octet-stream');
+
+    mockFile.mockImplementationOnce(() => ({ uri, type: 'application/pdf' }) as File);
+    jest.mocked(Directory.pickDirectoryAsync).mockResolvedValueOnce({
+      uri: 'content://com.android.providers.downloads.documents/tree/downloads',
+      createFile: jest.fn(),
+    } as unknown as Directory);
+    await expect(fsService.saveDownload(uri, '报告.pdf')).rejects.toMatchObject({
+      code: 'DOWNLOADS_FOLDER_RESTRICTED',
+    });
+
+    mockFile.mockImplementationOnce(() => ({ uri, type: 'application/pdf' }) as File);
+    jest.mocked(Directory.pickDirectoryAsync).mockResolvedValueOnce({
+      uri: 'content://com.android.externalstorage.documents/tree/primary%3ADownload',
+      createFile: () => {
+        throw new Error("The selected folder isn't writable");
+      },
+    } as unknown as Directory);
+    await expect(fsService.saveDownload(uri, '报告.pdf')).rejects.toMatchObject({
+      code: 'DOWNLOADS_FOLDER_RESTRICTED',
+    });
   } finally {
     Object.defineProperty(Platform, 'OS', originalOS);
     Object.defineProperty(Platform, 'Version', originalVersion);

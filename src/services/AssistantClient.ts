@@ -7,7 +7,6 @@ import { parseChatSkills } from './chatSkillCache';
 import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails } from './connectionDiagnostics';
 import { recordOperation, setOperationDiagnosticNetwork, startHttpReadDiagnostic, type OperationReasons } from './operationDiagnostics';
 import { AssistantHttpError, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
-import { trackSocketReceive } from './nativeSocketDiagnostics';
 import {
     parseAssistantConnectionInput,
     validateAssistantServerUrl,
@@ -72,7 +71,6 @@ export class AssistantClient {
     private connectionRequest = 0;
     private connectionId = 0;
     private connectionTrace?: string;
-    private nativeSocket?: ReturnType<typeof trackSocketReceive>;
     private networkState: Network.NetworkState | null = null;
     private lastKnownNetworkType?: Network.NetworkStateType;
     private networkSubscription: { remove: () => void } | null = null;
@@ -250,7 +248,7 @@ export class AssistantClient {
         // Android may suspend JS timers in the background. Keep the original phase deadline.
         const elapsedMs = now - this.phaseStartedAt;
         if (elapsedMs >= 0 && elapsedMs < PHASE_TIMEOUT_MS[phase]) return true;
-        this.logConnection('timeout', this.nativeReceiveDetails());
+        this.logConnection('timeout');
         return false;
     }
 
@@ -275,7 +273,7 @@ export class AssistantClient {
         useAssistantStore.getState().setConnectionPhase(phase);
         this.phaseTimer = setTimeout(() => {
             if (this.ws !== ws) return;
-            this.logConnection('timeout', this.nativeReceiveDetails());
+            this.logConnection('timeout');
             this.retryConnection();
         }, PHASE_TIMEOUT_MS[phase]);
     }
@@ -298,11 +296,6 @@ export class AssistantClient {
         if (this.isExplicitlyClosed) return;
         useAssistantStore.getState().setConnectionState('reconnecting');
         this.scheduleReconnect();
-    }
-
-    private nativeReceiveDetails(): ConnectionEventDetails {
-        if (this.connectionPhase !== 'sync') return {};
-        return this.nativeSocket?.snapshot() ?? { nativeObserved: false };
     }
 
     /** Diagnostic fields are fixed labels and durations; never include URLs, tokens or message data. */
@@ -624,7 +617,6 @@ export class AssistantClient {
             // 长连接不再在 URL 查询参数中携带 token，避免在反向代理等访问日志中泄露长效凭据
             const ws = new WebSocket(endpoint.wsUrl);
             this.ws = ws;
-            this.nativeSocket = trackSocketReceive(ws);
             this.startPhaseTimeout(ws, 'handshake');
             this.logConnection('connect_start');
 
@@ -649,7 +641,6 @@ export class AssistantClient {
                 if (this.connectionPhase === 'sync') {
                     this.logConnection('sync_frame_arrived', {
                         payloadChars: typeof event.data === 'string' ? event.data.length : undefined,
-                        ...this.nativeReceiveDetails(),
                     });
                 }
                 try {
@@ -664,13 +655,13 @@ export class AssistantClient {
             ws.onerror = (socketEvent) => {
                 if (this.ws !== ws) return;
                 const message = socketEvent && 'message' in socketEvent ? socketEvent.message : undefined;
-                this.logConnection('socket_error', { errorCategory: classifySocketError(message), ...this.nativeReceiveDetails() });
+                this.logConnection('socket_error', { errorCategory: classifySocketError(message) });
                 this.retryConnection();
             };
 
             ws.onclose = (closeEvent) => {
                 if (this.ws !== ws) return;
-                this.logConnection('socket_close', { closeCode: closeEvent?.code, ...this.nativeReceiveDetails() });
+                this.logConnection('socket_close', { closeCode: closeEvent?.code });
                 this.retryConnection(closeEvent?.code);
             };
         } catch (err: unknown) {
@@ -699,8 +690,6 @@ export class AssistantClient {
     private cleanUpWs(): void {
         for (const finish of this.resetAcks.values()) finish?.('disconnected');
         this.resetAcks.clear();
-        this.nativeSocket?.stop();
-        this.nativeSocket = undefined;
         this.releaseSendLock();
         this.serverSynced = false;
         this.lastServerMessageAt = undefined;
@@ -1609,15 +1598,12 @@ export class AssistantClient {
             case 'sync_result': {
                 this.logConnection('sync_received', {
                     messageCount: msg.messages.length, payloadChars, snapshot: msg.replaceCache === true,
-                    ...this.nativeReceiveDetails(),
                 });
                 const alreadySynced = this.serverSynced;
                 const replaceCache = msg.replaceCache ?? this.awaitingFullSnapshot;
                 // Unsolicited reports update the visible chat while preserving its applied cursor and loaded history.
                 this.applyChatSync(msg, replaceCache, alreadySynced);
 
-                this.nativeSocket?.stop();
-                this.nativeSocket = undefined;
                 this.clearPhaseTimeout();
                 this.releaseSendLock();
                 this.serverSynced = true;

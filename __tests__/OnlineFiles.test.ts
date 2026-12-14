@@ -88,10 +88,10 @@ describe('在线文件目录与打开方式', () => {
         jest.spyOn(fsService, 'getCacheFileUri').mockReturnValue(uri);
         const cleanup = jest.spyOn(fsService, 'deleteCacheFile').mockImplementation(() => {});
         const save = jest.spyOn(fsService, 'saveDownload')
-            .mockResolvedValueOnce({ status: 'saved', location: 'downloads' })
+            .mockResolvedValueOnce({ status: 'saved', uri: 'content://saved/file.md', fileName: 'file.md' })
             .mockRejectedValueOnce(new Error('storage full'));
 
-        await expect(downloadOnlineFile('server', file)).resolves.toEqual({ status: 'saved', location: 'downloads' });
+        await expect(downloadOnlineFile('server', file)).resolves.toEqual({ status: 'saved', uri: 'content://saved/file.md', fileName: 'file.md' });
         await expect(downloadOnlineFile('webdav', file)).rejects.toThrow('storage full');
         expect(server).toHaveBeenCalledWith(file.path, uri);
         expect(cloud).toHaveBeenCalledWith(file.path, uri);
