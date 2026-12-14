@@ -1,9 +1,7 @@
 import { createInstance } from 'i18next';
 
-export type BackgroundRecoveryNotice = {
-    state: 'settled_without_report' | 'unconfirmed';
-    jobId?: string;
-};
+import type { BackgroundRecoveryNotice } from './protocol.js';
+export type { BackgroundRecoveryNotice } from './protocol.js';
 
 const resources = {
     zh: { translation: {

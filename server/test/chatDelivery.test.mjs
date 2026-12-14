@@ -75,6 +75,7 @@ test('已收件的排队消息创建回复失败后仍排队，重启恢复原�
     assert.equal(executions.length, 0);
     assert.equal(main.currentSeq, seq);
     assert.deepEqual(events.map(e => e.status), ['queued', 'queued']);
+    assert.deepEqual(server.chat.withdrawUnreceived('main', 'u'), events[0]);
     assert.deepEqual(reopen().messages.map(m => m.status), ['queued', 'queued']);
     fail(() => false);
     server.chat.processNextQueuedMessage('main');

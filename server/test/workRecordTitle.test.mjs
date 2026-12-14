@@ -129,16 +129,19 @@ test('real ACP gives completed main replies Flash metadata (title, summary, >=6 
         hasHistoryWindow: true,
     });
     assert.equal(reconnected.snapshot.replaceCache, false);
+    const visible = { ...first };
+    delete visible.nativeReplyReceipt;
     assert.deepEqual(reconnected.snapshot.messages, [
         {
-            ...first,
+            ...visible,
             workRecordTitle: titleFrame.title,
             workRecordSummary: titleFrame.summary,
-            workRecordTitleSeq: titleFrame.seq,
         },
     ]);
     const reloaded = new SessionManager(dataDir).getOrCreateSession('main').messages;
-    assert.deepEqual(reloaded.find(message => message.id === first.id), reconnected.snapshot.messages[0]);
+    assert.deepEqual(reloaded.find(message => message.id === first.id), {
+        ...first, workRecordTitle: titleFrame.title, workRecordSummary: titleFrame.summary, workRecordTitleSeq: titleFrame.seq,
+    });
     assert.equal(reloaded.find(message => message.replyTo === 'second').workRecordTitle, undefined);
     assert.equal(reloaded.find(message => message.id === 'old-reply').workRecordTitle, undefined);
 

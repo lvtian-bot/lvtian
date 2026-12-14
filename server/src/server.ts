@@ -1,6 +1,6 @@
 import { ChatExecution } from './chatExecution.js';
 import { quoteSource } from './chatQuote.js';
-import { CHAT_PAGE_BYTES, chatHistoryPage, compactChatMessage, compactChatTool } from './chatHistory.js';
+import { CHAT_PAGE_BYTES, chatAttachments, chatHistoryPage, compactChatMessage, compactChatTool, publicChatMessage } from './chatHistory.js';
 import http from 'node:http';
 import { ChatReplyImages } from './chatReplyImages.js';
 import { sendJson } from './httpJson.js';
@@ -61,6 +61,15 @@ import {
     ChatSyncCursor,
     type AssistantMessage,
 } from './protocol.js';
+
+function validChatAttachment(file: ChatAttachment): boolean {
+    return file != null && typeof file.name === 'string'
+        && (file.mimeType === undefined || typeof file.mimeType === 'string')
+        && (file.data === undefined || typeof file.data === 'string')
+        && (file.content === undefined || typeof file.content === 'string')
+        && (file.type === 'image' ? Boolean(file.data)
+            : file.type === 'file' && (file.content !== undefined || Boolean(file.data)));
+}
 
 const require = createRequire(import.meta.url);
 const WS = require('ws');
@@ -377,7 +386,7 @@ export class LvtianServer {
         return {
             type: 'sync_result', sessionId, ...reconcile,
             ...(history && { historyBefore: history.historyBefore }),
-            messages: history?.messages ?? changes,
+            messages: history?.messages ?? (compact ? changes : visible.map(publicChatMessage)),
             syncEpoch: this.chatSyncEpoch,
             replaceCache: Boolean(history) || (!canResume && boundary === 0),
         };
@@ -546,7 +555,7 @@ export class LvtianServer {
                 res.writeHead(404).end();
                 return;
             }
-            await sendJson(req, res, 200, message, { 'Cache-Control': 'no-store' });
+            await sendJson(req, res, 200, publicChatMessage(message), { 'Cache-Control': 'no-store' });
             return;
         }
 
@@ -932,6 +941,8 @@ export class LvtianServer {
     }
 
     private async handleClientMessage(ws: AuthenticatedSocket, msg: ClientMessage): Promise<void> {
+        if (!msg || typeof msg.type !== 'string') return;
+        if ('sessionId' in msg && typeof msg.sessionId !== 'string') return;
         // 收到客户端任何上行报文均标记连接存活，避免被心跳检测误杀
         ws.isAlive = true;
 
@@ -1013,12 +1024,19 @@ export class LvtianServer {
                     });
                     break;
                 }
-                this.handleChat(ws, rawSessionId, msg.messageId, msg.content, msg.attachments,
+                if (typeof msg.messageId !== 'string' || !msg.messageId.trim()) return;
+                if (typeof msg.content !== 'string' || (msg.attachments !== undefined
+                    && (!Array.isArray(msg.attachments) || !msg.attachments.every(validChatAttachment)))) {
+                    this.send(ws, { type: 'message_ack', messageId: msg.messageId, seq: 0, status: 'error', error: 'invalid_message' });
+                    return;
+                }
+                this.handleChat(ws, rawSessionId, msg.messageId, msg.content, chatAttachments(msg.attachments),
                     undefined, msg.type === 'chat_quote' ? msg.quoteId || '' : undefined);
                 break;
             }
 
             case 'withdraw_unreceived': {
+                if (typeof msg.messageId !== 'string' || !msg.messageId.trim()) return;
                 const sessionId = msg.sessionId || 'main';
                 if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) break;
                 this.send(ws, this.chat.withdrawUnreceived(sessionId, msg.messageId));
@@ -1026,6 +1044,7 @@ export class LvtianServer {
             }
 
             case 'cancel_queued': {
+                if (typeof msg.messageId !== 'string' || !msg.messageId.trim()) return;
                 const rawSessionId = msg.sessionId || 'main';
                 if (!/^[a-zA-Z0-9_-]+$/.test(rawSessionId)) {
                     console.warn(`[Server] 拒绝非法 sessionId 撤销排队报文: ${rawSessionId}`);
@@ -1275,7 +1294,7 @@ export class LvtianServer {
             if (ws.isAuthenticated && ws.sessionId === sessionId) {
                 this.send(ws, {
                     type: 'sync_result', sessionId, ...snapshot,
-                    messages: ws.compactHistory ? compact : snapshot.messages,
+                    messages: ws.compactHistory ? compact : snapshot.messages.map(publicChatMessage),
                 });
             }
         });

@@ -1,5 +1,5 @@
 import type { SessionData } from './sessionManager.js';
-import type { AssistantMessage, ChatHistoryCursor, ChatHistoryPage, ToolCallState } from './protocol.js';
+import type { AssistantMessage, ChatMessage, ChatAttachment, ChatHistoryCursor, ChatHistoryPage, ToolCallState } from './protocol.js';
 
 const PAGE_SIZE = 50;
 export const CHAT_PAGE_BYTES = 128 * 1024;
@@ -8,12 +8,21 @@ export function compactChatTool({ input, output, ...tool }: ToolCallState, messa
     return input !== undefined || output !== undefined ? { ...tool, detailMessageId: messageId } : tool;
 }
 
-export function compactChatMessage(message: AssistantMessage): AssistantMessage {
-    if (!message.toolCalls?.some(tool => tool.input !== undefined || tool.output !== undefined)) return message;
-    return {
-        ...message,
-        toolCalls: message.toolCalls.map(tool => compactChatTool(tool, message.id)),
-    };
+// 已保存的附件也可能带有发送设备的本地路径。
+export function chatAttachments(attachments?: ChatAttachment[]): ChatAttachment[] | undefined {
+    return attachments?.map(({ uri: _uri, ...data }: ChatAttachment & { uri?: unknown }) => data);
+}
+
+export function publicChatMessage(message: AssistantMessage): ChatMessage {
+    const { nativeReplyReceipt: _receipt, workRecordTitleSeq: _seq, reportDeliveryId: _delivery, ...data } = message;
+    if (data.attachments) data.attachments = chatAttachments(data.attachments);
+    return data;
+}
+
+export function compactChatMessage(message: AssistantMessage): ChatMessage {
+    const data = publicChatMessage(message);
+    if (data.toolCalls) data.toolCalls = data.toolCalls.map(tool => compactChatTool(tool, message.id));
+    return data;
 }
 
 interface HistoryOrder {

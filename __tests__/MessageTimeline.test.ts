@@ -1,6 +1,6 @@
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
-import type { AssistantMessage, ServerMessage, ToolCallState } from '../src/types/assistantProtocol';
+import type { AssistantMessage, ChatMessage, ServerMessage, ToolCallState } from '../src/types/assistantProtocol';
 import { getAssistantMessageParts } from '../src/utils/assistantMessageParts';
 
 const tool = (id: string, status: ToolCallState['status'] = 'running'): ToolCallState => ({ id, name: 'read', status });
@@ -103,7 +103,7 @@ test('client streaming and reconnect reconciliation render the same ordered hist
     const expected = ['先检查', 'tool:first:done', `image:${imageId}`, '再修改', 'tool:second:running', '完成'];
     expect(display(live)).toEqual(expected);
     useAssistantStore.setState({ messages: [] });
-    receive({ type: 'sync_result', sessionId: 'main', messages: [JSON.parse(JSON.stringify(live)) as AssistantMessage],
+    receive({ type: 'sync_result', sessionId: 'main', messages: [JSON.parse(JSON.stringify(live)) as ChatMessage],
         taskState: 'processing', currentSeq: seq,
     });
     expect(display(useAssistantStore.getState().messages[0])).toEqual(expected);
