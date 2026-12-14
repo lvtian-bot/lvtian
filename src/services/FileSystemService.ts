@@ -1,6 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import CryptoJS from 'crypto-js';
-import { requireNativeModule } from 'expo';
 import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
 import { Platform } from 'react-native';
 import { Paths, File, Directory, FileMode } from 'expo-file-system';
@@ -19,14 +18,6 @@ export class UserStorageError extends Error {
 export type SaveUserFileResult =
     | { status: 'saved'; uri: string; fileName: string }
     | { status: 'cancelled' };
-
-export type SaveDownloadResult =
-    | { status: 'saved'; location: 'downloads' | 'selected' }
-    | { status: 'cancelled' };
-
-interface DownloadMediaStorage {
-    saveDownload(source: string, name: string, mimeType: string): Promise<string>;
-}
 
 function isPickerCancelledError(error: unknown): boolean {
     if (!error || typeof error !== 'object') {
@@ -629,17 +620,16 @@ class FileSystemService {
         return this.exportBinaryFile(recording.uri, recording.title + recordingExtension, 'audio/mp4');
     }
 
-    async saveDownload(cacheUri: string, fileName: string): Promise<SaveDownloadResult> {
+    private isRestrictedDownloadsError(error: unknown): boolean {
+        if (Platform.OS !== 'android') return false;
+        const message = error instanceof Error ? error.message : String(error);
+        return message.includes("isn't writable") || message.includes('com.android.providers.downloads.documents');
+    }
+
+    async saveDownload(cacheUri: string, fileName: string): Promise<SaveUserFileResult> {
         const source = new File(cacheUri);
         const mimeType = source.type || 'application/octet-stream';
-        if (Platform.OS === 'android' && Number(Platform.Version) >= 29) {
-            const storage = requireNativeModule<DownloadMediaStorage>('LvtianRecordingStorage');
-            await storage.saveDownload(source.uri, fileName, mimeType);
-            return { status: 'saved', location: 'downloads' };
-        }
-
-        const exported = await this.exportBinaryFile(source.uri, fileName, mimeType);
-        return exported.status === 'saved' ? { status: 'saved', location: 'selected' } : exported;
+        return this.exportBinaryFile(source.uri, fileName, mimeType);
     }
 
     private async exportBinaryFile(uri: string, fileName: string, mimeType: string): Promise<SaveUserFileResult> {
@@ -652,8 +642,16 @@ class FileSystemService {
         }
         if (!directory?.uri) return { status: 'cancelled' };
 
-        const destination = directory.createFile(fileName, mimeType);
+        if (
+            Platform.OS === 'android' &&
+            directory.uri.includes('com.android.providers.downloads.documents')
+        ) {
+            throw new UserStorageError('DOWNLOADS_FOLDER_RESTRICTED');
+        }
+
+        let destination: File | undefined;
         try {
+            destination = directory.createFile(fileName, mimeType);
             // Overwriting with File.copy deletes the document before opening its URI.
             const source = new File(uri).open(FileMode.ReadOnly);
             try {
@@ -672,10 +670,16 @@ class FileSystemService {
             }
             return { status: 'saved', uri: destination.uri, fileName: destination.name };
         } catch (error) {
-            try {
-                if (destination.exists) destination.delete();
-            } catch (cleanupError) {
-                console.warn('[file export cleanup]', cleanupError);
+            if (destination) {
+                try {
+                    if (destination.exists) destination.delete();
+                } catch (cleanupError) {
+                    console.warn('[file export cleanup]', cleanupError);
+                }
+            }
+            if (error instanceof UserStorageError) throw error;
+            if (this.isRestrictedDownloadsError(error)) {
+                throw new UserStorageError('DOWNLOADS_FOLDER_RESTRICTED');
             }
             throw error;
         }
@@ -735,12 +739,7 @@ class FileSystemService {
             return { status: 'saved', uri: targetFile.uri, fileName };
         } catch (error: unknown) {
             if (error instanceof UserStorageError) throw error;
-            const message = error instanceof Error ? error.message : String(error);
-            if (
-                Platform.OS === 'android' &&
-                (message.includes("isn't writable") ||
-                    message.includes('com.android.providers.downloads.documents'))
-            ) {
+            if (this.isRestrictedDownloadsError(error)) {
                 throw new UserStorageError('DOWNLOADS_FOLDER_RESTRICTED');
             }
             throw new UserStorageError('WRITE_FAILED');

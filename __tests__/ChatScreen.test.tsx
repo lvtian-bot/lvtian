@@ -431,7 +431,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
         const openUrl = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-        const download = jest.spyOn(onlineFiles, 'downloadOnlineFile').mockResolvedValue({ status: 'saved', location: 'downloads' });
+        const download = jest.spyOn(onlineFiles, 'downloadOnlineFile').mockResolvedValue({ status: 'saved', uri: 'content://saved/表.xlsx', fileName: '表.xlsx' });
 
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ credentialsStatus: 'ready', messages: [item] });

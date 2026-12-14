@@ -20,7 +20,7 @@
 
 ## Bug 修复
 
-- [x] 核实并消除 Android 16 KB 内存页兼容隐患。已核对 0.4.8 正式 APK 中仅 `react-native-fs2` 的 `arm64-v8a/libfs2.so` 为 4 KB 对齐；已将 Android 10+ 公共下载并入 `lvtian-recording-storage`、卸载 `react-native-fs2` 与 `react-native-nitro-modules`、补充 APK 16 KB 对齐检查门禁，并同步移除 `lvtian-socket-diagnostics`；真机下载保存与连接日志导出待新 APK 核对。✅ 2026-12-14
+- [x] 核实并消除 Android 16 KB 内存页兼容隐患。已核对 0.4.8 正式 APK 中仅 `react-native-fs2` 的 `arm64-v8a/libfs2.so` 为 4 KB 对齐；在线文件下载统一改由用户通过系统目录选择器保存，本机录音保持默认保存到系统录音目录，已卸载 `react-native-fs2` 与 `react-native-nitro-modules`、补充 APK 16 KB 对齐检查门禁并移除 `lvtian-socket-diagnostics`；真机下载选目录保存与连接日志导出待新 APK 核对。✅ 2026-12-14
 
 - [x] 录音页先合并当前本机录音和上次的云端列表，后台核对后更新。断网和目录不完整时保留缓存，账号和录音目录分别隔离。见[统一文件缓存管理](系统文件/统一文件缓存管理.md)。✅ 2026-12-14
 

@@ -42,9 +42,6 @@ class RecordingStorageModule : Module() {
     AsyncFunction("copy") Coroutine { source: String, month: String, name: String ->
       withContext(Dispatchers.IO) { store().copy(source, month, name) }
     }
-    AsyncFunction("saveDownload") Coroutine { source: String, name: String, mimeType: String ->
-      withContext(Dispatchers.IO) { store().saveDownload(source, name, mimeType) }
-    }
     AsyncFunction("modify") Coroutine { uri: String, month: String, name: String, newName: String? ->
       withContext(Dispatchers.IO) {
         val storage = store()
@@ -103,39 +100,6 @@ private class RecordingStore(private val context: Context) {
     require(name.length > 4 && name.endsWith(".m4a") && '/' !in name && '\\' !in name)
   }
 
-  private fun checkDownloadName(name: String) {
-    require(name.isNotBlank() && name != "." && name != ".." && '/' !in name && '\\' !in name && name.none { it.code < 32 })
-  }
-
-  private fun fileInput(source: String): File {
-    val local = Uri.parse(source)
-    require(local.scheme == "file")
-    return File(requireNotNull(local.path)).canonicalFile
-  }
-
-  private fun publishFile(targetCollection: Uri, input: File, name: String, mimeType: String, relativePath: String): Uri {
-    val size = input.length()
-    val values = ContentValues().apply {
-      put(MediaColumns.DISPLAY_NAME, name)
-      put(MediaColumns.MIME_TYPE, mimeType)
-      put(MediaColumns.RELATIVE_PATH, relativePath)
-      put(MediaColumns.IS_PENDING, 1)
-    }
-    val uri = requireNotNull(resolver.insert(targetCollection, values))
-    try {
-      val copied = input.inputStream().use { stream ->
-        requireNotNull(resolver.openOutputStream(uri, "w")).use { output -> stream.copyTo(output) }
-      }
-      check(copied == size && input.length() == size)
-      val publish = ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }
-      check(resolver.update(uri, publish, null, null) == 1)
-      return uri
-    } catch (error: Exception) {
-      runCatching { resolver.delete(uri, null, null) }
-      throw error
-    }
-  }
-
   fun query(uri: String? = null, month: String? = null, name: String? = null): List<Map<String, Any>> {
     val columns = arrayOf(BaseColumns._ID, MediaColumns.RELATIVE_PATH, MediaColumns.DISPLAY_NAME,
       MediaColumns.SIZE, MediaColumns.DATE_MODIFIED)
@@ -171,30 +135,34 @@ private class RecordingStore(private val context: Context) {
   fun copy(source: String, month: String, name: String): String {
     require(monthPattern.matches(month))
     checkName(name)
-    val input = fileInput(source)
+    val local = Uri.parse(source)
+    require(local.scheme == "file")
+    val input = File(requireNotNull(local.path)).canonicalFile
     require((input.parentFile == File(context.filesDir, "Audio").canonicalFile && sourcePattern.matches(input.name)) ||
       (input.parentFile == context.cacheDir.canonicalFile && downloadPattern.matches(input.name)))
     val size = input.length()
     require(size > 0)
-    val uri = publishFile(collection, input, name, "audio/mp4", "$root$month/")
-    return try {
+    val values = ContentValues().apply {
+      put(MediaColumns.DISPLAY_NAME, name)
+      put(MediaColumns.MIME_TYPE, "audio/mp4")
+      put(MediaColumns.RELATIVE_PATH, "$root$month/")
+      put(MediaColumns.IS_PENDING, 1)
+    }
+    val uri = requireNotNull(resolver.insert(collection, values))
+    try {
+      val copied = input.inputStream().use { stream ->
+        requireNotNull(resolver.openOutputStream(uri, "w")).use { output -> stream.copyTo(output) }
+      }
+      check(copied == size && input.length() == size)
+      val publish = ContentValues().apply { put(MediaColumns.IS_PENDING, 0) }
+      check(resolver.update(uri, publish, null, null) == 1)
       val row = query(uri.toString(), month, name).single()
       check(row["size"] == size)
-      uri.toString()
+      return uri.toString()
     } catch (error: Exception) {
       runCatching { resolver.delete(uri, null, null) }
       throw error
     }
-  }
-
-  fun saveDownload(source: String, name: String, mimeType: String): String {
-    checkDownloadName(name)
-    val input = fileInput(source)
-    val cacheRoot = context.cacheDir.canonicalFile
-    require(input.isFile && input.parentFile == cacheRoot)
-    val resolvedMime = mimeType.trim().ifEmpty { "application/octet-stream" }
-    val downloads = MediaStore.Downloads.getContentUri(MediaStore.VOLUME_EXTERNAL_PRIMARY)
-    return publishFile(downloads, input, name, resolvedMime, Environment.DIRECTORY_DOWNLOADS + "/").toString()
   }
 
   fun modify(uri: String, month: String, name: String, newName: String?) {

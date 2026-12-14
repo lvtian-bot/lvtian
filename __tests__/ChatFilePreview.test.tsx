@@ -84,7 +84,7 @@ describe('聊天文本预览', () => {
         const read = jest.spyOn(serverFileService, 'readFileContent');
         const download = jest.spyOn(onlineFiles, 'downloadOnlineFile');
         if (outcome === 'error') download.mockRejectedValue(new Error('download failed'));
-        else download.mockResolvedValue({ status: 'saved', location: 'downloads' });
+        else download.mockResolvedValue({ status: 'saved', uri: 'content://saved/报告.md', fileName: '报告.md' });
 
         await renderPreview();
         expect(read).not.toHaveBeenCalled();

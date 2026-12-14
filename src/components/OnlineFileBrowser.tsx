@@ -176,7 +176,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
             if (action === 'download') {
                 const result = await downloadOnlineFile(source, item);
                 if (result.status === 'saved' && generation === focusGeneration.current) {
-                    Alert.alert(t('common.tip'), t(result.location === 'downloads' ? 'browser.savedToDownloads' : 'browser.savedToSelectedFolder'));
+                    Alert.alert(t('common.tip'), t('browser.savedToSelectedFolder'));
                 }
             } else {
                 if (action === 'delete') await deleteOnlineFile(source, item);

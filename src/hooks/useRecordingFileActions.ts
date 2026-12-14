@@ -2,7 +2,7 @@ import { useRef, useState } from 'react';
 import { Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 
-import { fsService, type LocalRecording } from '../services/FileSystemService';
+import { fsService, UserStorageError, type LocalRecording } from '../services/FileSystemService';
 import { forgetRecordingDuration } from '../services/recordingDuration';
 import { deleteLocalRecording, deleteRecordingFromApp, hasRecordingCopy } from '../services/recordingWebDav';
 
@@ -26,7 +26,11 @@ export function useRecordingFileActions() {
             return true;
         } catch (error) {
             console.warn(`[recording ${kind}]`, error);
-            Alert.alert(t(failureKeys[kind]));
+            if (kind === 'export' && error instanceof UserStorageError && error.code === 'DOWNLOADS_FOLDER_RESTRICTED') {
+                Alert.alert(t(failureKeys.export), t('browser.error.DOWNLOADS_FOLDER_RESTRICTED'));
+            } else {
+                Alert.alert(t(failureKeys[kind]));
+            }
             return false;
         } finally {
             busy.current = false;
