@@ -1,9 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import path from 'node:path';
+import { readFileSync } from 'node:fs';
 import { Context } from '@deepseek-ai/cordis';
 import { AuthorizationService } from '@deepseek-ai/dsh-authorization';
 import { credentialKey, credentialRef, type CredentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials';
-import { LocalCredentialProvider } from '@deepseek-ai/dsh-credentials-local';
+import { LocalCredentialProvider, parseCredentialsDocument, resolveSpec } from '@deepseek-ai/dsh-credentials-local';
 import { LlmRuntime } from '@deepseek-ai/dsh-llm';
 import * as piAi from '@deepseek-ai/dsh-llm-pi-ai';
 import type { AccountUsageService } from './accountUsage.js';
@@ -12,6 +12,24 @@ const codexKey = credentialKey('llm-pi-ai', 'openai-codex');
 const deepSeekRef = credentialRef('DEEPSEEK_API_KEY');
 const devicePage = 'https://auth.openai.com/codex/device';
 const attemptLifetimeMs = 15 * 60_000;
+
+// 额度查询只读最新文件，不启动会迁移文件的凭据服务，也不刷新授权。
+export function readUsageCredentials(dshHome: string) {
+    const { filename } = resolveSpec({ dshHome });
+    let text = '';
+    try {
+        text = readFileSync(filename, 'utf8');
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    }
+    // 解析失败交给 HTTP 层统一报错，不能当作缺少配置而改查其他账号。
+    const { records, refs } = parseCredentialsDocument(text, filename);
+    const chat = records.get(codexKey);
+    return {
+        codexPayload: chat?.kind === 'grant' ? chat.payload : undefined,
+        deepSeekKey: (refs.get(deepSeekRef) ?? process.env[deepSeekRef])?.trim() || undefined,
+    };
+}
 
 export type ChatGptAuthorization =
     | { id: string; status: 'starting' | 'authorized' | 'cancelled' | 'expired' | 'failed' }
@@ -38,7 +56,7 @@ export class ModelCredentialsService {
     private async createRuntime(attempt?: AuthorizationAttempt): Promise<Context> {
         const ctx = new Context();
         try {
-            const config = { path: path.join(this.dshHome, '.credentials.yaml') };
+            const config = { dshHome: this.dshHome };
             if (attempt) {
                 const pending = attempt;
                 class AuthorizationCredentials extends LocalCredentialProvider {

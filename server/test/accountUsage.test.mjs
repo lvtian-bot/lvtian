@@ -59,6 +59,13 @@ async function createTestServer(t, {
     chatgptBaseUrl = 'https://chatgpt.test',
     injectAccountUsage = true,
 } = {}) {
+    const previous = process.env.DEEPSEEK_API_KEY;
+    if (deepSeekApiKey === undefined) delete process.env.DEEPSEEK_API_KEY;
+    else process.env.DEEPSEEK_API_KEY = deepSeekApiKey;
+    t.after(() => {
+        if (previous === undefined) delete process.env.DEEPSEEK_API_KEY;
+        else process.env.DEEPSEEK_API_KEY = previous;
+    });
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-usage-'));
     const data = path.join(root, 'data');
     const dshHome = path.join(root, 'home', '.dsh');
@@ -75,7 +82,6 @@ async function createTestServer(t, {
     const accountUsage = injectAccountUsage
         ? new AccountUsageService({
               dshHomeDir: dshHome,
-              getDeepSeekApiKey: () => deepSeekApiKey,
               getDeepSeekBaseUrl: () => 'https://api.deepseek.test',
               chatgptBaseUrl,
               fetchFn,
@@ -127,6 +133,34 @@ test('GET /api/account-usage 校验鉴权、HTTP 方法与 scope 参数', async 
     assert.equal((await request('', { headers: { Authorization: '' } })).status, 401);
     assert.equal((await request('', { method: 'POST' })).status, 405);
     assert.equal((await request('?scope=invalid')).status, 400);
+});
+
+test('额度查询只接受 DSH 原生格式，凭据异常时不改用环境中的其他账号', async t => {
+    const calls = [];
+    const { credentialsPath, request } = await createTestServer(t, {
+        deepSeekApiKey: 'fixture-env',
+        fetchFn: async (_url, init) => {
+            calls.push(new Headers(init.headers).get('Authorization'));
+            return Response.json({ is_available: true, balance_infos: [] });
+        },
+    });
+    assert.equal((await request()).status, 200);
+    assert.deepEqual(calls, ['Bearer fixture-env']);
+    for (const raw of [
+        yaml.stringify({ version: 1, refs: { DEEPSEEK_API_KEY: { value: 'fixture-old' } } }),
+        yaml.stringify({ version: 1, refs: { DEEPSEEK_API_KEY: { secret: 'fixture-old' } } }),
+        'version: [',
+    ]) {
+        await writeFile(credentialsPath, raw);
+        const response = await request('?refresh=1');
+        assert.equal(response.status, 503);
+        assert.deepEqual(await response.json(), { code: 'account_usage_unavailable' });
+        assert.equal(await readFile(credentialsPath, 'utf8'), raw);
+    }
+    assert.equal(calls.length, 1);
+    await writeFile(credentialsPath, makeCredentialsYaml({ deepSeekKeyRef: 'fixture-file' }));
+    assert.equal((await request()).status, 200);
+    assert.deepEqual(calls, ['Bearer fixture-env', 'Bearer fixture-file']);
 });
 
 test('正常读取 DeepSeek 余额与 ChatGPT Pro Lite 周额度：仅调 wham/usage、用 DSH 原生 UA、不泄露隐私且只读凭据', async t => {
@@ -531,14 +565,10 @@ test('主聊天数据目录优先使用环境设置，兼容自定义标准目�
 
 test('LvtianServer 未显式注入 accountUsage 时按 dshProfileDir 读取对应目录凭据', async t => {
     const prevDshHome = process.env.DSH_HOME;
-    const prevDeepSeekKey = process.env.DEEPSEEK_API_KEY;
     delete process.env.DSH_HOME;
-    delete process.env.DEEPSEEK_API_KEY;
     t.after(() => {
         if (prevDshHome !== undefined) process.env.DSH_HOME = prevDshHome;
         else delete process.env.DSH_HOME;
-        if (prevDeepSeekKey !== undefined) process.env.DEEPSEEK_API_KEY = prevDeepSeekKey;
-        else delete process.env.DEEPSEEK_API_KEY;
     });
 
     const expiredJwt = makeJwt({
