@@ -115,7 +115,7 @@ for (const scenario of ['foreground', 'registered', 'settled', 'delivered', 'los
             const close = connection.close;
             const releaseClose = Promise.withResolvers();
             connection.close = async () => { await releaseClose.promise; await close(); };
-            first.engine.activeSessions.set('main', assistantMessageId);
+            first.engine.activeSessions.set('main', { assistantMessageId });
             const shuttingDown = first.engine.reclaimConnection({ sessionId: 'main', assistantMessageId });
             try {
                 first.engine.activeSessions.delete('main');

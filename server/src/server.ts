@@ -1,4 +1,5 @@
-import { quoteSource, resolveQuote } from './chatQuote.js';
+import { ChatExecution } from './chatExecution.js';
+import { quoteSource } from './chatQuote.js';
 import { CHAT_PAGE_BYTES, chatHistoryPage, compactChatMessage, compactChatTool } from './chatHistory.js';
 import http from 'node:http';
 import { ChatReplyImages } from './chatReplyImages.js';
@@ -25,13 +26,9 @@ import {
 import { SessionManager } from './sessionManager.js';
 import { createWeixinChat, type WeixinChat } from './weixinChat.js';
 import { MemoryManager } from './memoryManager.js';
-import { AcpEngineManager, EngineStatusPayload, type EngineFailure } from './acpEngineManager.js';
+import { AcpEngineManager, type EngineFailure } from './acpEngineManager.js';
 import { FileManager, FileManagerError } from './fileManager.js';
 import { ContextConsolidator } from './contextConsolidator.js';
-import {
-    buildWorkRecordTools, resolveToolGroups, WORK_REPLY_LIMIT, WORK_REQUEST_LIMIT,
-    type WorkRecordTitleInput,
-} from './workRecordTitle.js';
 import { ClipperMomentsClient, MomentsArchive } from './moments.js';
 import { handleMomentsHttp } from './momentsHttp.js';
 import { AccountUsageService } from './accountUsage.js';
@@ -60,7 +57,6 @@ import {
 import {
     ClientMessage,
     ServerMessage,
-    ToolCallState,
     ChatAttachment,
     ChatSyncCursor,
     type AssistantMessage,
@@ -207,6 +203,20 @@ export class LvtianServer {
     private acpEngine: AcpEngineManager;
     private fileManager: FileManager;
     private readonly chatReplyImages: ChatReplyImages;
+    private readonly chat: ChatExecution;
+
+    private createChatExecution(): ChatExecution {
+        return new ChatExecution(this.sessionManager, this.acpEngine, {
+            isDraining: () => this.isDraining,
+            broadcast: (id, event) => this.broadcastSession(id, event),
+            pushReply: (id, message) => this.pushCompletedChatReply(id, message),
+            saveImage: image => this.chatReplyImages.save(image),
+            weixin: () => this.weixin,
+            reports: () => this.taskReportStore,
+            wakeReports: () => this.taskReporting?.wake(),
+        });
+    }
+
     private contextConsolidator: ContextConsolidator;
     private httpServer: http.Server;
     private wss: WebSocketServer;
@@ -244,6 +254,7 @@ export class LvtianServer {
         this.sessionManager = sessionManager;
         this.memoryManager = memoryManager;
         this.acpEngine = acpEngine;
+        this.chat = this.createChatExecution();
         this.acpEngine.onAutonomousJobReply = (sessionId, reply) => this.publishAutonomousJobReply(sessionId, reply);
         this.acpEngine.onUncleanMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
         this.fileManager = fileManager || new FileManager(config.workspace);
@@ -625,7 +636,7 @@ export class LvtianServer {
                 }
 
                 // 3. 交接窗口内被任务运行门禁排队的聊天消息，须在交接结束后显式唤醒队列推进（对齐 /api/session/reset）
-                this.scheduleProcessQueue('main');
+                this.chat.scheduleProcessQueue('main');
 
                 await sendJson(req, res, 200, { success: true, permissionMode: targetMode, changed });
             } catch (err: unknown) {
@@ -717,7 +728,7 @@ export class LvtianServer {
                     return;
                 }
                 await this.acpEngine.triggerHandover(targetSessionId, 'manual_new_session');
-                this.scheduleProcessQueue(targetSessionId);
+                this.chat.scheduleProcessQueue(targetSessionId);
                 await sendJson(req, res, 200, { success: true, sessionId: targetSessionId });
             } catch (err: unknown) {
                 await sendJson(req, res, 400, {
@@ -978,7 +989,7 @@ export class LvtianServer {
                 }
                 const sessionId = rawSessionId;
                 ws.sessionId = sessionId;
-                if (this.sessionManager.getOrCreateSession(sessionId).messages.some(m => m.status === 'queued')) this.scheduleProcessQueue(sessionId);
+                if (this.sessionManager.getOrCreateSession(sessionId).messages.some(m => m.status === 'queued')) this.chat.scheduleProcessQueue(sessionId);
                 ws.compactHistory = msg.historyVersion === 1;
                 console.info('[Server:connection]', ws.connectionId, 'sync_requested', {
                     trace: ws.connectionTrace, compact: ws.compactHistory, hasCursor: Boolean(msg.cursor),
@@ -1010,14 +1021,7 @@ export class LvtianServer {
             case 'withdraw_unreceived': {
                 const sessionId = msg.sessionId || 'main';
                 if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) break;
-                const target = this.sessionManager.getOrCreateSession(sessionId).messages.find(m => m.id === msg.messageId);
-                if (target) this.send(ws, { type: 'message_ack', messageId: target.id, seq: target.seq,
-                    status: target.status === 'error' ? 'error' : 'sent', content: target.content, timestamp: target.timestamp,
-                    replyTo: target.replyTo, quote: target.quote, attachments: target.attachments, error: target.errorMessage });
-                else {
-                    this.sessionManager.deleteMessage(sessionId, msg.messageId, true);
-                    this.send(ws, { type: 'message_deleted', sessionId, messageId: msg.messageId });
-                }
+                this.send(ws, this.chat.withdrawUnreceived(sessionId, msg.messageId));
                 break;
             }
 
@@ -1028,26 +1032,8 @@ export class LvtianServer {
                     break;
                 }
                 const sessionId = rawSessionId;
-                const session = this.sessionManager.getOrCreateSession(sessionId);
-                const target = session.messages.find((m) => m.id === msg.messageId);
-                if (target && target.status === 'queued') {
-                    this.sessionManager.deleteMessage(sessionId, msg.messageId);
-                    this.broadcastSession(sessionId, {
-                        type: 'message_deleted',
-                        sessionId,
-                        messageId: msg.messageId,
-                    });
-                    if (sessionId === 'main' && target.channel === 'weixin' && !this.acpEngine.isRunning(sessionId)) {
-                        void this.weixin?.cancelTyping();
-                    }
-                } else {
-                    this.send(ws, {
-                        type: 'cancel_failed',
-                        sessionId,
-                        messageId: msg.messageId,
-                        reason: target ? 'already_started' : 'not_found',
-                    });
-                }
+                const failure = this.chat.cancelQueued(sessionId, msg.messageId);
+                if (failure) this.send(ws, failure);
                 break;
             }
 
@@ -1057,62 +1043,12 @@ export class LvtianServer {
                     console.warn(`[Server] 拒绝非法 sessionId 终止报文: ${rawSessionId}`);
                     break;
                 }
-                const sessionId = rawSessionId;
-                const stopped = this.acpEngine.stop(sessionId);
-                if (sessionId === 'main') void this.weixin?.cancelTyping();
-                // 手动终止时，将该会话中处于排队中的消息一并终止，避免前序已停后排队任务意外冒头
-                const session = this.sessionManager.getOrCreateSession(sessionId);
-                for (const m of session.messages) {
-                    if (m.status === 'queued') {
-                        this.sessionManager.updateMessage(sessionId, m.id, (msgItem) => {
-                            msgItem.status = 'error';
-                            msgItem.errorMessage = 'task_stopped';
-                        });
-                        this.broadcastSession(sessionId, {
-                            type: 'message_ack',
-                            messageId: m.id,
-                            seq: session.currentSeq,
-                            role: 'user',
-                            content: m.content,
-                            status: 'error',
-                            error: 'task_stopped',
-                        });
-                    }
-                }
-                // 已因无进展超时的执行仍可能处于取消宽限期；手动 stop 不能广播另一种失败原因。
-                const latestAssistant = [...session.messages].reverse().find(m => m.role === 'assistant');
-                const timedOut = session.taskState === 'error' && latestAssistant?.errorMessage === 'task_timeout';
-                const seq = this.sessionManager.nextSeq(sessionId);
-                this.broadcastSession(sessionId, {
-                    type: 'task_status',
-                    seq,
-                    sessionId,
-                    state: timedOut ? 'error' : 'stopped',
-                    error: timedOut ? 'task_timeout' : stopped ? 'task_stopped' : undefined,
-                });
+                this.chat.stop(rawSessionId);
                 break;
             }
 
             case 'approval_response': {
-                // 人工审批响应：应答按 approvalId 直接路由给引擎管理器（并发审批各自独立记账），
-                // 待审批登记按 ID 移除——并发场景登记队列中其余审批不受影响
-                const sessionId = ws.sessionId || 'main';
-                // ACP 引擎下拒绝审批不终止任务（引擎收到拒绝后自行收尾），
-                // 允许与拒绝均恢复执行中状态，最终由引擎终态回调修正；审批已被
-                // 引擎管理器移除（超时/停止竞态）时不得覆盖其终态
-                const handled = this.acpEngine.handleApproval(sessionId, msg.approvalId, msg.approved, msg.choiceId);
-                if (handled || msg.choiceId === undefined) {
-                    this.sessionManager.clearPendingApproval(sessionId, msg.approvalId);
-                }
-                if (handled) {
-                    const seq = this.sessionManager.setTaskState(sessionId, 'processing');
-                    this.broadcastSession(sessionId, {
-                        type: 'task_status',
-                        seq,
-                        sessionId,
-                        state: 'processing',
-                    });
-                }
+                this.chat.respondToApproval(ws.sessionId || 'main', msg);
                 break;
             }
 
@@ -1124,7 +1060,7 @@ export class LvtianServer {
                 }
                 const sessionId = rawSessionId;
                 await this.acpEngine.triggerHandover(sessionId, 'manual_new_session');
-                this.scheduleProcessQueue(sessionId);
+                this.chat.scheduleProcessQueue(sessionId);
                 this.send(ws, {
                     type: 'session_reset_ack',
                     sessionId,
@@ -1144,67 +1080,8 @@ export class LvtianServer {
         channel?: AssistantMessage['channel'],
         quoteId?: string,
     ): boolean {
-        const sendReceipt = (receipt: ServerMessage) => { if (ws) this.send(ws, receipt); };
-        const reject = (error: string) => {
-            sendReceipt({ type: 'message_ack', messageId: userMessageId, seq: 0, status: 'error', error });
-            return false;
-        };
-
-        if (this.isDraining) return reject('service_upgrading');
-
-        const session = this.sessionManager.getOrCreateSession(sessionId);
-        if (session.deletedMessages?.some(m => m.id === userMessageId)) {
-            sendReceipt({ type: 'message_deleted', sessionId, messageId: userMessageId });
-            return true;
-        }
-
-        const existing = session.messages.find(m => m.id === userMessageId);
-        if (existing) {
-            sendReceipt({
-                type: 'message_ack', messageId: userMessageId, seq: existing.seq, role: 'user',
-                channel: existing.channel, content: existing.content, timestamp: existing.timestamp,
-                replyTo: existing.replyTo, quote: existing.quote, attachments: existing.attachments, error: existing.errorMessage,
-                status: existing.status === 'queued' ? 'queued' : existing.status === 'error' ? 'error' : 'sent',
-            });
-            // On iLink redelivery the previous attempt may have failed only at the disk barrier.
-            if (channel === 'weixin') {
-                this.sessionManager.persistDurableMessage(sessionId, userMessageId);
-                if (existing.status === 'queued') {
-                    this.acpEngine.notifyChatSupplement(sessionId);
-                    this.scheduleProcessQueue(sessionId);
-                }
-            }
-            return true;
-        }
-
-        const quote = typeof quoteId === 'string' && quoteId ? resolveQuote(session.messages, quoteId) : undefined;
-        if (quoteId !== undefined && !quote) return reject('quote_unavailable');
-
-        // iLink acknowledges a batch with its next cursor. Persist recoverable input before it can advance.
-        const queued = channel === 'weixin' || this.acpEngine.isRunning(sessionId)
-            || session.messages.some(m => m.role === 'user' && m.status === 'queued');
-        const input: Omit<AssistantMessage, 'seq'> = {
-            id: userMessageId, role: 'user', ...(channel ? { channel } : {}), content, timestamp: Date.now(),
-            status: queued ? 'queued' : 'sent', ...(attachments ? { attachments } : {}), ...(quote ? { quote } : {}),
-        };
-        if (!queued) return this.executeAssistantPrompt(sessionId, input) || reject('chat_receipt_not_persisted');
-
-        let userMsg: AssistantMessage;
-        try {
-            userMsg = this.sessionManager.addMessage(sessionId, input);
-        } catch {
-            return reject('chat_receipt_not_persisted');
-        }
-        if (channel === 'weixin') {
-            this.sessionManager.persistDurableMessage(sessionId, userMsg.id);
-            this.scheduleProcessQueue(sessionId);
-        }
-        this.broadcastSession(sessionId, {
-            type: 'message_ack', messageId: userMsg.id, seq: userMsg.seq, role: 'user',
-            channel, content, timestamp: userMsg.timestamp, attachments, quote, status: 'queued',
-        });
-        this.acpEngine.notifyChatSupplement(sessionId);
-        return true;
+        return this.chat.receive(receipt => { if (ws) this.send(ws, receipt); },
+            sessionId, userMessageId, content, attachments, channel, quoteId);
     }
 
     private queueWeixinReply(message: AssistantMessage): void {
@@ -1213,259 +1090,6 @@ export class LvtianServer {
         } catch {
             void this.weixin?.cancelTyping();
             console.warn('[WeChat] Could not queue reply; reply retained in App');
-        }
-    }
-
-    private executeAssistantPrompt(sessionId: string, input: Omit<AssistantMessage, 'seq'>): boolean {
-        const assistantMessageId = `asst-${randomUUID()}`;
-        let turn;
-        try {
-            turn = this.sessionManager.beginChatTurn(sessionId, input, assistantMessageId);
-        } catch {
-            return false;
-        }
-        const { user, reply: asstMsg, seq: statusSeq } = turn;
-        const { id: replyTo, content, attachments, channel, quote } = user;
-        this.broadcastSession(sessionId, {
-            type: 'message_ack', messageId: replyTo, seq: user.seq, role: 'user',
-            channel, content, timestamp: user.timestamp, attachments, quote, status: 'sent',
-        });
-
-        // 广播助理消息占位（思考中），并带上服务端创建时刻，客户端不另用设备时钟
-        this.broadcastSession(sessionId, {
-            type: 'event_chunk',
-            seq: asstMsg.seq,
-            sessionId,
-            messageId: assistantMessageId,
-            delta: '',
-            channel,
-            replyTo,
-            status: 'thinking',
-            timestamp: asstMsg.timestamp,
-        });
-
-        this.broadcastSession(sessionId, {
-            type: 'task_status',
-            seq: statusSeq,
-            sessionId,
-            state: 'processing',
-        });
-
-        let finished = false;
-        let receivedModelOutput = false;
-        const titleInput: WorkRecordTitleInput | undefined = sessionId === 'main' && replyTo
-            ? { request: content.trim().slice(0, WORK_REQUEST_LIMIT), reply: '' }
-            : undefined;
-        let titleSupplements = '';
-        // 4. 调用 ACP 引擎管理器驱动底层任务 (捕获异步异常，避免 unhandled rejection 导致主进程崩溃)
-        this.acpEngine.execute(
-            sessionId,
-            assistantMessageId,
-            content,
-            {
-            quote,
-            onWorkRecordReply: titleInput ? excerpt => { titleInput.reply = excerpt; } : undefined,
-            takeSupplement: () => {
-                if (!replyTo || this.isDraining) return;
-                if (channel === 'weixin' && !this.weixin?.owns(replyTo)) return;
-                const next = this.sessionManager.takeQueuedMessage(sessionId, replyTo, candidate =>
-                    candidate.channel !== 'weixin' || this.weixin?.owns(candidate.id) === true,
-                );
-                if (!next) return;
-                if (titleInput && next.content.trim()) {
-                    const supplementLimit = WORK_REQUEST_LIMIT / 2 - 2;
-                    titleSupplements = [titleSupplements, next.content.trim().slice(-supplementLimit)]
-                        .filter(Boolean).join('\n\n').slice(-supplementLimit);
-                }
-                this.broadcastSession(sessionId, { type: 'message_ack', messageId: next.id,
-                    seq: next.seq, role: 'user', status: 'sent', content: next.content, timestamp: next.timestamp,
-                    channel: next.channel, replyTo, quote: next.quote });
-                // Capture exactly the prose already delivered when the engine takes this input.
-                // A tool boundary is not a reliable boundary for the subsequent answer.
-                const updated = this.sessionManager.updateMessage(sessionId, assistantMessageId, message => {
-                    message.supplementBoundaries = [...(message.supplementBoundaries ?? []), {
-                        messageId: next.id, timestamp: next.timestamp, textOffset: message.content.length,
-                        ...(message.replyImages?.length ? { replyImageCount: message.replyImages.length } : {}),
-                    }];
-                });
-                if (updated) this.broadcastSession(sessionId, {
-                    type: 'event_chunk', sessionId, messageId: assistantMessageId, seq: updated.seq,
-                    supplementBoundaries: updated.supplementBoundaries,
-                });
-                const remaining = this.sessionManager.getOrCreateSession(sessionId).messages.filter(m => m.status === 'queued').length;
-                return { ...next, remaining };
-            },
-            onDelta: (delta: string) => {
-                receivedModelOutput ||= delta.trim().length > 0;
-                const updated = this.sessionManager.appendDelta(sessionId, assistantMessageId, delta);
-                if (updated) {
-                    this.broadcastSession(sessionId, {
-                        type: 'event_chunk',
-                        seq: updated.seq,
-                        sessionId,
-                        messageId: assistantMessageId,
-                        delta,
-                    });
-                }
-            },
-            onImage: image => {
-                const id = this.chatReplyImages.save(image);
-                const updated = this.sessionManager.appendReplyImage(sessionId, assistantMessageId, id);
-                if (updated) {
-                    receivedModelOutput = true;
-                    this.broadcastSession(sessionId, {
-                        type: 'event_chunk', sessionId, messageId: assistantMessageId, seq: updated.seq,
-                        replyImages: updated.replyImages,
-                    });
-                }
-            },
-            onToolCall: (toolCall: ToolCallState) => {
-                const updated = this.sessionManager.setToolCall(sessionId, assistantMessageId, toolCall);
-                if (updated) {
-                    this.broadcastSession(sessionId, {
-                        type: 'event_chunk',
-                        seq: updated.seq,
-                        sessionId,
-                        messageId: assistantMessageId,
-                        toolCall,
-                        status: 'running_tool',
-                    });
-                }
-            },
-            onApprovalRequest: (request) => {
-                const seq = this.sessionManager.setTaskState(sessionId, 'awaiting_approval', request);
-                this.broadcastSession(sessionId, {
-                    type: 'approval_request',
-                    seq,
-                    sessionId,
-                    approvalId: request.approvalId,
-                    prompt: request.prompt,
-                    toolName: request.toolName,
-                    params: request.params,
-                    choices: request.choices,
-                });
-            },
-            onStatusChange: (status, payload?: EngineStatusPayload) => {
-                if (status === 'thinking' || status === 'running_tool') {
-                    return;
-                }
-                if (finished) return;
-                finished = true;
-                const completedAt = status === 'done' ? Date.now() : undefined;
-                if (sessionId === 'main' && this.taskReportStore) {
-                    try {
-                        if (completedAt && receivedModelOutput) this.taskReportStore.confirmProviderAvailable();
-                        if (payload?.failure === 'authentication' || payload?.failure === 'quota') {
-                            this.taskReportStore.holdProvider(payload.failure);
-                        }
-                    } catch { console.warn('[TaskReporting] Could not update model availability'); }
-                }
-                const requestedState = status === 'done' ? 'completed' : status;
-                const errorMessage = payload?.code ?? (status === 'stopped' ? 'task_stopped' : undefined);
-                const message = this.sessionManager.finishChatTurn(sessionId, assistantMessageId, requestedState, {
-                    ...(completedAt ? { completedAt } : {}),
-                    ...(completedAt && payload?.nativeReplyReceipt ? { nativeReplyReceipt: payload.nativeReplyReceipt } : {}),
-                    ...(errorMessage ? { errorMessage } : {}),
-                    ...(payload?.stopReason ? { stopReason: payload.stopReason } : {}),
-                });
-                const session = this.sessionManager.getOrCreateSession(sessionId);
-                this.broadcastSession(sessionId, {
-                    type: 'task_status', seq: session.currentSeq, sessionId,
-                    state: session.taskState, error: message?.errorMessage,
-                    stopReason: message?.stopReason, completedAt: message?.completedAt,
-                });
-
-                if (message?.status === 'done') this.pushCompletedChatReply(sessionId, message);
-                if (sessionId === 'main' && (message?.status !== 'done' || !message.content.trim())) {
-                    void this.weixin?.cancelTyping();
-                }
-                this.scheduleProcessQueue(sessionId);
-                if (message?.status === 'done' && titleInput) {
-                    if (titleSupplements) {
-                        titleInput.request = [titleInput.request.slice(0, WORK_REQUEST_LIMIT / 2), titleSupplements]
-                            .filter(Boolean).join('\n\n');
-                    }
-                    titleInput.reply = titleInput.reply.trim().slice(0, WORK_REPLY_LIMIT);
-                    const { orderedToolIds, tools, groupTools } = buildWorkRecordTools(
-                        message.toolCalls,
-                        message.toolCallPositions,
-                    );
-                    if (tools.length > 0) {
-                        titleInput.tools = tools;
-                        titleInput.groupTools = groupTools;
-                    }
-                    this.publishWorkRecordTitle(sessionId, message, titleInput, orderedToolIds);
-                }
-            },
-        },
-        attachments,
-    ).catch((err: unknown) => {
-            if (finished) return;
-            finished = true;
-            console.error('[Server] 执行任务发生未捕获异常:', err);
-            if (sessionId === 'main') void this.weixin?.cancelTyping();
-            this.sessionManager.finishChatTurn(sessionId, assistantMessageId, 'error', { errorMessage: 'engine_error' });
-            this.broadcastSession(sessionId, {
-                type: 'task_status', seq: this.sessionManager.getOrCreateSession(sessionId).currentSeq,
-                sessionId, state: 'error', error: 'engine_error',
-            });
-            this.scheduleProcessQueue(sessionId);
-        });
-        return true;
-    }
-
-    private async publishWorkRecordTitle(
-        sessionId: string,
-        message: AssistantMessage,
-        input: WorkRecordTitleInput,
-        orderedToolIds: string[],
-    ): Promise<void> {
-        try {
-            const generated = await this.acpEngine.requestWorkRecordTitle(input);
-            if (!generated) return;
-            const toolGroups = generated.toolGroupRanges
-                ? resolveToolGroups(generated.toolGroupRanges, orderedToolIds)
-                : undefined;
-            const saved = this.sessionManager.setWorkRecordTitle(sessionId, message, {
-                title: generated.title,
-                ...(generated.summary ? { summary: generated.summary } : {}),
-                ...(toolGroups?.length ? { toolGroups } : {}),
-            });
-            if (saved?.workRecordTitleSeq !== undefined && saved.workRecordTitle) {
-                this.broadcastSession(sessionId, {
-                    type: 'work_record_title',
-                    sessionId,
-                    messageId: saved.id,
-                    seq: saved.workRecordTitleSeq,
-                    title: saved.workRecordTitle,
-                    ...(saved.workRecordSummary ? { summary: saved.workRecordSummary } : {}),
-                    ...(saved.workRecordToolGroups?.length ? { toolGroups: saved.workRecordToolGroups } : {}),
-                });
-            }
-        } catch {
-            console.warn('[WorkRecordTitle] Could not publish title');
-        }
-    }
-
-    private scheduleProcessQueue(sessionId: string): void {
-        setTimeout(() => {
-            this.processNextQueuedMessage(sessionId);
-        }, 50);
-    }
-
-    private processNextQueuedMessage(sessionId: string): void {
-        if (this.isDraining || this.acpEngine.isRunning(sessionId)) {
-            return;
-        }
-        const nextQueued = this.sessionManager.getOrCreateSession(sessionId).messages
-            .find(message => message.role === 'user' && message.status === 'queued');
-        if (!nextQueued) {
-            if (sessionId === 'main') this.taskReporting?.wake();
-            return;
-        }
-        // 只有成功保存本轮回复占位后才会出队。失败时引擎尚未启动，可以安全重试。
-        if (!this.executeAssistantPrompt(sessionId, nextQueued)) {
-            setTimeout(() => this.processNextQueuedMessage(sessionId), 3000).unref();
         }
     }
 
@@ -1565,7 +1189,7 @@ export class LvtianServer {
             store.delivered(report.id);
             this.broadcastRecentMessage(sessionId, messageId);
             this.pushCompletedChatReply(sessionId, message);
-            this.scheduleProcessQueue(sessionId);
+            this.chat.scheduleProcessQueue(sessionId);
             return true;
         } catch {
             if (identityConflict) {
@@ -1579,7 +1203,7 @@ export class LvtianServer {
                     try {
                         await this.acpEngine.prepareContextHandoff(sessionId, engineSessionId);
                         store.markRecoveryPrepared(report.id, engineSessionId);
-                        this.scheduleProcessQueue(sessionId);
+                        this.chat.scheduleProcessQueue(sessionId);
                         return true;
                     } catch {
                         console.error('[TaskReporting] Could not persist the report session handoff');
@@ -1607,7 +1231,7 @@ export class LvtianServer {
                 type: 'task_status', seq: current.currentSeq, sessionId, state: current.taskState,
                 ...(current.taskState === 'error' ? { error: 'engine_error' } : {}),
             });
-            this.scheduleProcessQueue(sessionId);
+            this.chat.scheduleProcessQueue(sessionId);
             return false;
         }
     }
@@ -1753,7 +1377,7 @@ export class LvtianServer {
         this.reconcileBackgroundReports(backgroundRecoveryBefore).catch(() => {
             console.warn('[Server] Could not reconcile background jobs; saved checkpoint retained');
         });
-        if (main.messages.some(m => m.status === 'queued')) this.scheduleProcessQueue('main');
+        if (main.messages.some(m => m.status === 'queued')) this.chat.scheduleProcessQueue('main');
         if (this.weixin) {
             try {
                 this.weixin.start(

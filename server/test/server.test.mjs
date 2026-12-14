@@ -1174,7 +1174,7 @@ test('超时取消宽限期收到手动 stop：广播和持久化不改写为 ta
     const error = await waitForMsg(received, m => m.type === 'task_status' && m.state === 'error', 'stop preserves timeout');
     assert.equal(error.error, 'task_timeout');
     await delay(250);
-    assert.ok(!received.some(m => m.type === 'task_status' && (m.state === 'stopped' || m.error === 'task_stopped')));
+    assert.deepEqual(received.filter(m => m.type === 'task_status').map(m => m.state), ['processing', 'error']);
     assert.equal(sessionManager.getOrCreateSession('main').messages.find(m => m.role === 'assistant').errorMessage, 'task_timeout');
 });
 
@@ -1272,6 +1272,54 @@ test('审批拒绝后任务不终止：状态恢复执行中并由引擎正常�
     ws.close();
     await server.stop();
     fs.rmSync(tmp, { recursive: true, force: true });
+});
+
+test('停止后立即再发，等待原执行退出再出队，迟到的正常结束不能改写停止结果', { timeout: 5000 }, async t => {
+    const release = Promise.withResolvers();
+    let runs = 0;
+    const { server, sessionManager, tmp, port } = await buildWiredServer({
+        promptBehavior: async (_c, notify) => {
+            const index = ++runs;
+            await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回复' + index } });
+            if (index === 1) await release.promise;
+            return { stopReason: 'end_turn' };
+        },
+    });
+    const received = [];
+    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    t.after(async () => {
+        release.resolve();
+        ws.close();
+        await server.stop();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    const send = messageId => ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId, content: messageId }));
+    const stop = () => ws.send(JSON.stringify({ type: 'stop', sessionId: 'main' }));
+    send('first');
+    await waitForMsg(received, m => m.delta === '回复1', '首轮正文');
+    stop();
+    stop();
+    send('next');
+    await waitForMsg(received, m => m.messageId === 'next' && m.status === 'queued', '新消息已排队');
+    await delay(100);
+    assert.equal(runs, 1);
+    release.resolve();
+    await waitForMsg(received, m => m.type === 'task_status' && m.state === 'completed', '自动推进下一轮');
+    stop();
+    ws.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
+    const sync = await waitForMsg(received, m => m.type === 'sync_result', '再次停止后对账');
+    assert.equal(sync.taskState, 'completed');
+    assert.equal(runs, 2);
+    assert.deepEqual(received.filter(m => m.type === 'task_status').map(m => m.state),
+        ['processing', 'stopped', 'processing', 'completed']);
+    const log = fs.readFileSync(path.join(tmp, 'sessions/main/events.jsonl'), 'utf8').trim().split('\n').map(line => JSON.parse(line));
+    assert.deepEqual(log.filter(e => e.t !== 'snapshot' && e.taskState).map(e => [e.t, e.taskState]),
+        [['msg', 'processing'], ['msg', 'stopped'], ['msg', 'processing'], ['msg', 'completed']]);
+    const session = sessionManager.getOrCreateSession('main');
+    assert.equal(session.messages.find(m => m.replyTo === 'first').errorMessage, 'task_stopped');
+    assert.equal(session.messages.find(m => m.replyTo === 'next').content, '回复2');
+    const cold = new SessionManager(tmp).getOrCreateSession('main');
+    assert.deepEqual(cold.messages, session.messages);
 });
 
 test('停止报文广播 stopped 终态并停止后续增量广播', async () => {

@@ -291,3 +291,34 @@ test('user overflow prepares a new session without replaying the failed user req
     assert.equal(new Set(sessions).size, 2);
     assert.equal(sm.isHandoffPending('main'), false);
 });
+
+test('后台报告占用主会话时用户输入排队，报告中断后只启动一轮用户对话', { timeout: 4000 }, async t => {
+    const started = Promise.withResolvers();
+    const release = Promise.withResolvers();
+    const completed = Promise.withResolvers();
+    let calls = 0;
+    const { sm, store, server } = fixture(t, async c => {
+        if (++calls === 1) {
+            await emit(c, '未完成的报告');
+            started.resolve();
+            await release.promise;
+            return 'refusal';
+        }
+        await emit(c, '用户的回复');
+        return 'end_turn';
+    });
+    server.broadcastSession = (_id, event) => {
+        if (event.type === 'task_status' && event.state === 'completed') completed.resolve();
+    };
+    const reporting = server.reportNativeTask(enqueue(store, '后台结果'));
+    await started.promise;
+    server.handleChat(undefined, 'main', 'question', '用户消息');
+    const session = sm.getOrCreateSession('main');
+    assert.equal(session.messages[0].status, 'queued');
+    release.resolve();
+    assert.equal(await reporting, false);
+    await completed.promise;
+    assert.equal(calls, 2);
+    assert.deepEqual(session.messages.map(m => [m.status, m.content]), [['sent', '用户消息'], ['done', '用户的回复']]);
+    assert.equal(session.messages[1].replyTo, 'question');
+});
