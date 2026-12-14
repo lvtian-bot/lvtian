@@ -1,5 +1,7 @@
 import { fetch } from 'expo/fetch';
-import { AssistantClient } from '../src/services/AssistantClient';
+import {
+    fetchModelSelection, fetchPermissionMode, updateModelSelection, updatePermissionMode,
+} from '../src/services/agentRemoteSettings';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 
@@ -14,7 +16,7 @@ function mockResponse(body: unknown, status = 200): FetchResponse {
     } as unknown as FetchResponse;
 }
 
-describe('AssistantClient 模型切换请求的结果分类', () => {
+describe('远程权限、模型和推理强度设置', () => {
     const fetchMock = jest.mocked(fetch);
 
     beforeEach(() => {
@@ -25,13 +27,31 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         jest.useRealTimers();
     });
 
+    test('权限模式只接受已知值，切换时沿用服务地址的路径前缀', async () => {
+        const server = 'ws://127.0.0.1:3000/agent/';
+        fetchMock.mockResolvedValueOnce(mockResponse({ permissionMode: 'workspace-write' }))
+            .mockResolvedValueOnce(mockResponse({ permissionMode: 'unknown' }))
+            .mockResolvedValueOnce(mockResponse({ success: true, changed: true }));
+        expect(await fetchPermissionMode(server, 'test')).toBe('workspace-write');
+        expect(await fetchPermissionMode(server, 'test')).toBeNull();
+        expect(await updatePermissionMode(server, 'test', 'danger-full-access')).toMatchObject({
+            success: true, changed: true,
+        });
+        expect(fetchMock.mock.calls.map(([url, request]) => [url, request?.method])).toEqual([
+            ['http://127.0.0.1:3000/agent/api/permission', 'GET'],
+            ['http://127.0.0.1:3000/agent/api/permission', 'GET'],
+            ['http://127.0.0.1:3000/agent/api/permission', 'POST'],
+        ]);
+        expect(JSON.parse(String(fetchMock.mock.calls[2][1]?.body))).toEqual({ permissionMode: 'danger-full-access' });
+    });
+
     test('保留模型目录原生名称和失败的提供商，拒绝损坏的目录', async () => {
         const route = { provider: 'custom', model: 'example' };
         const snapshot = { ...route, options: [{ ...route, name: 'Example', providerName: 'Test' }], failedProviders: ['other'] };
         fetchMock.mockResolvedValueOnce(mockResponse(snapshot))
             .mockResolvedValueOnce(mockResponse({ ...route, options: [null] }))
             .mockResolvedValueOnce(mockResponse(route));
-        const read = () => AssistantClient.fetchModelSelection('http://127.0.0.1:3000', 'token-a');
+        const read = () => fetchModelSelection('http://127.0.0.1:3000', 'token-a');
         expect(await read()).toEqual(snapshot);
         expect(await read()).toBeNull();
         expect(await read()).toBeNull();
@@ -42,7 +62,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         const reasoning = { selected: null, options: [{ id: 'deep', name: 'Deep' }] };
         fetchMock.mockResolvedValueOnce(mockResponse({ success: true, ...route, reasoning }))
             .mockResolvedValueOnce(mockResponse({ success: true, ...route }));
-        const save = () => AssistantClient.updateModelSelection('http://127.0.0.1:3000', 'token-a', 'custom', 'example', null);
+        const save = () => updateModelSelection('http://127.0.0.1:3000', 'token-a', 'custom', 'example', null);
         expect(await save()).toMatchObject({ success: true, reasoning });
         expect(fetchMock.mock.calls[0][0]).toBe('http://127.0.0.1:3000/api/model/reasoning');
         expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({ ...route, effort: null });
@@ -53,7 +73,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         fetchMock.mockResolvedValueOnce(
             mockResponse({ success: true, changed: true, provider: 'deepseek-official', model: 'deepseek-flash' })
         );
-        const res = await AssistantClient.updateModelSelection(
+        const res = await updateModelSelection(
             'http://127.0.0.1:3000',
             'token-a',
             'deepseek-official',
@@ -68,7 +88,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         '未收到目标模型的确认时返回失败 (%p)',
         async (body) => {
             fetchMock.mockResolvedValueOnce(mockResponse(body));
-            const res = await AssistantClient.updateModelSelection(
+            const res = await updateModelSelection(
                 'http://127.0.0.1:3000',
                 'token-a',
                 'deepseek-official',
@@ -82,7 +102,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         // 超时时服务端可能已经应用并保存新配置。
         jest.useFakeTimers();
         fetchMock.mockImplementationOnce(() => new Promise(() => undefined));
-        const pending = AssistantClient.updateModelSelection(
+        const pending = updateModelSelection(
             'http://127.0.0.1:3000',
             'token-a',
             'openai-codex',
@@ -97,7 +117,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
 
     test('底层请求超时异常同样归类为 REQUEST_UNCONFIRMED', async () => {
         fetchMock.mockRejectedValueOnce(new Error('Request timed out'));
-        const res = await AssistantClient.updateModelSelection(
+        const res = await updateModelSelection(
             'http://127.0.0.1:3000',
             'token-a',
             'openai-codex',
@@ -109,7 +129,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
 
     test('权限切换请求超时中止同样归类为 REQUEST_UNCONFIRMED（与模型切换共用分类）', async () => {
         fetchMock.mockRejectedValueOnce(new Error('Request timed out'));
-        const res = await AssistantClient.updatePermissionMode(
+        const res = await updatePermissionMode(
             'http://127.0.0.1:3000',
             'token-a',
             'danger-full-access'
@@ -120,7 +140,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
 
     test('其他网络异常仍归类为 NETWORK_ERROR', async () => {
         fetchMock.mockRejectedValueOnce(new TypeError('Network request failed'));
-        const res = await AssistantClient.updateModelSelection(
+        const res = await updateModelSelection(
             'http://127.0.0.1:3000',
             'token-a',
             'openai-codex',
@@ -134,7 +154,7 @@ describe('AssistantClient 模型切换请求的结果分类', () => {
         fetchMock.mockResolvedValueOnce(
             mockResponse({ code: 'TASK_RUNNING', error: '当前有正在执行的任务' }, 409)
         );
-        const res = await AssistantClient.updateModelSelection(
+        const res = await updateModelSelection(
             'http://127.0.0.1:3000',
             'token-a',
             'openai-codex',

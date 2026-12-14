@@ -8,7 +8,9 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { auxFontSizes } from '../utils/fontSize';
 import { useAssistantStore } from '../store/useAssistantStore';
-import { AssistantClient } from '../services/AssistantClient';
+import {
+    fetchModelSelection, fetchPermissionMode, updateModelSelection, updatePermissionMode, type PermissionMode,
+} from '../services/agentRemoteSettings';
 import { modelDisplayCache, permissionDisplayCache } from '../services/agentSettingsDisplayCache';
 import { displayCacheIdentity } from '../services/serverDisplayCache';
 import { groupModels } from '../utils/modelCatalog';
@@ -28,7 +30,6 @@ import { AccountUsageGroups } from '../components/settings/AccountUsageGroups';
 import { accountUsageIdentity, useAccountUsageStore } from '../store/useAccountUsageStore';
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
-type PermissionMode = 'workspace-write' | 'danger-full-access';
 
 const PERMISSION_MODES: PermissionMode[] = ['workspace-write', 'danger-full-access'];
 
@@ -136,8 +137,8 @@ export const AgentConfigScreen = () => {
     const permissionSetting = useAgentRemoteSetting<PermissionMode>({
         cache: permissionDisplayCache,
         writeLocal: setPermissionMode,
-        fetchRemote: AssistantClient.fetchPermissionMode,
-        applyRemote: (url, token, mode) => AssistantClient.updatePermissionMode(url, token, mode),
+        fetchRemote: fetchPermissionMode,
+        applyRemote: updatePermissionMode,
         isSameValue: (a, b) => a === b,
         confirmBeforeApply: (mode) =>
             mode === 'danger-full-access'
@@ -187,7 +188,7 @@ export const AgentConfigScreen = () => {
         cache: modelDisplayCache,
         writeLocal: ({ provider, model }) => useAssistantStore.getState().setAgentModelSelection({ provider, model }),
         fetchRemote: async (url, token) => {
-            const data = await AssistantClient.fetchModelSelection(url, token);
+            const data = await fetchModelSelection(url, token);
             if (!data?.failedProviders?.length) return data;
             // 仅沿用读取出错的提供商。正常返回空目录时清除旧选项。
             const cached = await modelDisplayCache.read(displayCacheIdentity(url, token));
@@ -198,8 +199,8 @@ export const AgentConfigScreen = () => {
         applyRemote: async (url, token, selection) => {
             const { provider, model, reasoning } = selection;
             const result = reasoning
-                ? await AssistantClient.updateModelSelection(url, token, provider, model, reasoning.selected)
-                : await AssistantClient.updateModelSelection(url, token, provider, model);
+                ? await updateModelSelection(url, token, provider, model, reasoning.selected)
+                : await updateModelSelection(url, token, provider, model);
             return { ...result, confirmedValue: { ...selection, reasoning: result.reasoning } };
         },
         isSameValue: (actual, target) => actual.provider === target.provider && actual.model === target.model

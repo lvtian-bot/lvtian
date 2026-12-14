@@ -1,5 +1,6 @@
 import type { ChatAttachment } from '../types/assistantProtocol';
 
+export const ATTACHMENT_FILE_SIZE_LIMIT = 10 * 1024 * 1024;
 export const ATTACHMENT_ENCODED_BUDGET = 20 * 1024 * 1024;
 
 /** Count the actual JSON payload, including metadata, escaping and array separators.
