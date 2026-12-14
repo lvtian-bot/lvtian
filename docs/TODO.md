@@ -16,6 +16,7 @@
 - [ ] 用成熟库替代 expo-audio 原生补丁。待找到能检测麦克风中途被抢占的正式版方案，跟进 react-native-audio-api [PR #1488](https://github.com/software-mansion/react-native-audio-api/pull/1488)。移除补丁前须在真机上验证锁屏时被抢占后能及时停止并保存已有录音。通知栏停止可选。[录音中断与保存](分享与原生插件/原生定制替代方案.md#录音中断与保存)
 - [ ] 暂时保留聊天键盘补丁，跟进 react-native-keyboard-controller [#1557](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1557) 和 [#1824](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1824)。待正式版聊天列表支持按固定底栏高度逐帧避让，真机验证动画同步和历史消息阅读位置后移除。[聊天键盘避让](分享与原生插件/原生定制替代方案.md#聊天键盘避让)
 - [ ] [优化绿天工作区默认模板](TODO/优化绿天工作区默认模板.md)：参照本地工作区的模板区更新默认模板，按建议稿精简内置系统指令。待开发。
+- [ ] [个人 Agent 记忆机制研究](TODO/个人%20Agent%20记忆机制研究.md)：研究 Harness 如何从原始会话形成情景记忆，再选择、修正和遗忘。已有研究稿，下一步用脱敏样本比较漏记和误记，尚未实施。
 
 ## Bug 修复
 
