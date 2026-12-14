@@ -20,7 +20,7 @@ import {
     type WorkRecordGenerationResult, type WorkRecordTitleInput,
 } from './workRecordTitle.js';
 import {
-    getDshPermissionMode, readDshModelSelection, resolveDshProfilePatchPath,
+    dshHomeFromProfile, getDshPermissionMode, readDshModelSelection, resolveDshProfilePatchPath, resolveMainDshHome,
     DEFAULT_MODEL_OPTION, setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
 import { readReasoningEffort, reasoningSetting, saveReasoningEffort, type ReasoningOption } from './reasoningSettings.js';
@@ -1440,13 +1440,12 @@ export class AcpEngineManager {
         const { command, argsPrefix } = resolveDshInvocation();
         const envExtra: Record<string, string> = {};
         if (this.dshProfileDir) {
-            envExtra.DSH_PROFILE_DIR = this.dshProfileDir;
-            const normalized = path.resolve(this.dshProfileDir);
-            const marker = path.join('.dsh', 'profiles', 'acp');
-            if (normalized.endsWith(marker)) {
-                envExtra.HOME = normalized.slice(0, -marker.length).replace(/[/\\]+$/, '') || '/';
-            }
+            envExtra.DSH_PROFILE_DIR = path.resolve(this.dshProfileDir);
+            const profileHome = dshHomeFromProfile(this.dshProfileDir);
+            if (profileHome) envExtra.HOME = path.dirname(profileHome);
         }
+        // 子进程在工作区启动，避免相对路径随 cwd 改变而指向另一套凭据。
+        envExtra.DSH_HOME = resolveMainDshHome(this.dshProfileDir);
         envExtra.DSH_PERMISSION_MODE = getDshPermissionMode(this.dshProfileDir);
 
         const googleWorkspace = this.googleWorkspace;

@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import os from 'node:os';
+import { resolveDshHome } from '@deepseek-ai/dsh-home-paths';
 import yaml from 'yaml';
 
 export type DshPermissionMode = 'workspace-write' | 'danger-full-access';
@@ -21,13 +21,16 @@ export function resolveDshProfilePatchPath(customDir?: string): string {
     return path.join(baseDir, 'cordis.patch.yml');
 }
 
+// 只有标准的 .dsh/profiles/acp 布局才能从自定义 profile 反推主目录。
+export function dshHomeFromProfile(customDir?: string): string | undefined {
+    if (!customDir) return undefined;
+    const profile = path.resolve(customDir);
+    return profile.endsWith(path.sep + path.join('.dsh', 'profiles', 'acp'))
+        ? path.dirname(path.dirname(profile)) : undefined;
+}
+
 export function resolveMainDshHome(customDir?: string): string {
-    const configuredHome = process.env.DSH_HOME?.trim();
-    if (configuredHome) return path.resolve(configuredHome);
-    const profile = customDir && path.resolve(customDir);
-    const acpSuffix = path.join('.dsh', 'profiles', 'acp');
-    if (profile && profile.endsWith(path.sep + acpSuffix)) return path.dirname(path.dirname(profile));
-    return path.join(os.homedir(), '.dsh');
+    return resolveDshHome(process.env.DSH_HOME?.trim() || dshHomeFromProfile(customDir));
 }
 
 /**

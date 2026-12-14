@@ -9,8 +9,8 @@ import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { AcpEngineManager } from '../dist/acpEngineManager.js';
-import { AccountUsageService, resolveDshHomeDir } from '../dist/accountUsage.js';
-import { setDshModelSelection } from '../dist/dshConfigManager.js';
+import { AccountUsageService } from '../dist/accountUsage.js';
+import { resolveMainDshHome, setDshModelSelection } from '../dist/dshConfigManager.js';
 
 function makeJwt(claims) {
     const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
@@ -513,6 +513,22 @@ test('上游响应体读取卡死时触发超时并释放单飞锁，后续正�
     assert.equal(second.chatgpt.windows[0].remainingPercent, 88);
 });
 
+test('主聊天数据目录优先使用环境设置，兼容自定义标准目录和 DSH 路径展开', t => {
+    const previous = process.env.DSH_HOME;
+    t.after(() => {
+        if (previous === undefined) delete process.env.DSH_HOME;
+        else process.env.DSH_HOME = previous;
+    });
+    const profile = path.resolve('custom', '.dsh', 'profiles', 'acp');
+    process.env.DSH_HOME = '   ';
+    assert.equal(resolveMainDshHome(profile), path.resolve('custom', '.dsh'));
+    assert.equal(resolveMainDshHome(path.resolve('custom.dsh', 'profiles', 'acp')), path.join(os.homedir(), '.dsh'));
+    process.env.DSH_HOME = ' relative-home ';
+    assert.equal(resolveMainDshHome(profile), path.resolve('relative-home'));
+    process.env.DSH_HOME = '~/custom-home';
+    assert.equal(resolveMainDshHome(profile), path.join(os.homedir(), 'custom-home'));
+});
+
 test('LvtianServer 未显式注入 accountUsage 时按 dshProfileDir 读取对应目录凭据', async t => {
     const prevDshHome = process.env.DSH_HOME;
     const prevDeepSeekKey = process.env.DEEPSEEK_API_KEY;
@@ -524,12 +540,6 @@ test('LvtianServer 未显式注入 accountUsage 时按 dshProfileDir 读取对�
         if (prevDeepSeekKey !== undefined) process.env.DEEPSEEK_API_KEY = prevDeepSeekKey;
         else delete process.env.DEEPSEEK_API_KEY;
     });
-
-    const customHome = path.join('/tmp', 'example-home');
-    assert.equal(
-        resolveDshHomeDir(path.join(customHome, '.dsh', 'profiles', 'acp')),
-        path.join(customHome, '.dsh'),
-    );
 
     const expiredJwt = makeJwt({
         'https://api.openai.com/auth': { chatgpt_plan_type: 'team' },

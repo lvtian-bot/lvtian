@@ -1,10 +1,9 @@
 import { createHash } from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { attributionHeaders } from '@deepseek-ai/dsh-llm';
 import yaml from 'yaml';
-import type { DshModelSelection } from './dshConfigManager.js';
+import { resolveMainDshHome, type DshModelSelection } from './dshConfigManager.js';
 
 export interface ChatGptUsageWindow {
     limitWindowSeconds: number;
@@ -82,20 +81,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function nonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
-}
-
-export function resolveDshHomeDir(dshProfileDir?: string): string {
-    const envHome = nonEmptyString(process.env.DSH_HOME);
-    if (envHome) return envHome;
-    if (dshProfileDir) {
-        const normalized = path.resolve(dshProfileDir);
-        const marker = path.join('.dsh', 'profiles', 'acp');
-        if (normalized.endsWith(marker)) {
-            const home = normalized.slice(0, -marker.length).replace(/[/\\]+$/, '') || '/';
-            return path.join(home, '.dsh');
-        }
-    }
-    return path.join(os.homedir(), '.dsh');
 }
 
 function normalizeDeepSeekBaseUrl(raw: string): string {
@@ -243,7 +228,7 @@ export class AccountUsageService {
     private deepSeekInFlight: { keyFingerprint: string; promise: Promise<DeepSeekUsageSection> } | null = null;
 
     constructor(private readonly options: AccountUsageOptions = {}) {
-        this.dshHomeDir = options.dshHomeDir ?? resolveDshHomeDir();
+        this.dshHomeDir = options.dshHomeDir ?? resolveMainDshHome();
         this.fetchFn = options.fetchFn ?? globalThis.fetch;
         this.now = options.now ?? Date.now;
         this.chatGptCacheTtlMs = options.chatGptCacheTtlMs ?? DEFAULT_CHATGPT_CACHE_TTL_MS;

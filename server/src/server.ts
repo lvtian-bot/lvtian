@@ -34,7 +34,7 @@ import {
 } from './workRecordTitle.js';
 import { ClipperMomentsClient, MomentsArchive } from './moments.js';
 import { handleMomentsHttp } from './momentsHttp.js';
-import { AccountUsageService, resolveDshHomeDir } from './accountUsage.js';
+import { AccountUsageService } from './accountUsage.js';
 import { handleAccountUsageHttp } from './accountUsageHttp.js';
 import { ModelCredentialsService } from './modelCredentials.js';
 import { handleModelCredentialsHttp, isModelCredentialsPath } from './modelCredentialsHttp.js';
@@ -53,6 +53,7 @@ import {
     getDshModelSelection,
     readDshModelSelection,
     resolveDshProfilePatchPath,
+    resolveMainDshHome,
     DshPermissionMode,
     DshModelSelection,
 } from './dshConfigManager.js';
@@ -256,7 +257,7 @@ export class LvtianServer {
                 return this.acpEngine.prepareContextSummary(selection ?? DEFAULT_MODEL_OPTION);
             },
         });
-        const dshHomeDir = resolveDshHomeDir(config.dshProfileDir);
+        const dshHomeDir = resolveMainDshHome(config.dshProfileDir);
         this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir });
         this.modelCredentials = new ModelCredentialsService(dshHomeDir, this.accountUsage);
         const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();

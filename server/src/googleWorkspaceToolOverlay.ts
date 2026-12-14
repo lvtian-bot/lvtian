@@ -1,8 +1,6 @@
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
-import yaml from 'yaml';
+import { writeDshOverlay } from './dshOverlay.js';
 
 export function googleWorkspaceSkillOverlayEntry() {
     return {
@@ -16,18 +14,8 @@ export function googleWorkspaceSkillOverlayEntry() {
 }
 
 export async function prepareGoogleWorkspaceToolOverlay(dataDir: string): Promise<string> {
-    const content = yaml.stringify([{ insert: [{
+    return writeDshOverlay(path.join(dataDir, 'context'), 'acp-workspace-tools', [{ insert: [{
         id: 'lvtian-google-workspace-tools',
         name: fileURLToPath(new URL('./googleWorkspaceToolPlugin.js', import.meta.url)),
     }, googleWorkspaceSkillOverlayEntry()] }]);
-    const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
-    const root = path.join(dataDir, 'context');
-    await mkdir(root, { recursive: true, mode: 0o700 });
-    const target = path.join(root, `acp-workspace-tools-${digest}.patch.yml`);
-    try {
-        await writeFile(target, content, { flag: 'wx', mode: 0o600 });
-    } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST' || await readFile(target, 'utf8') !== content) throw error;
-    }
-    return target;
 }

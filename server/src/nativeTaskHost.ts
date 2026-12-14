@@ -1,10 +1,11 @@
 import { spawn, type ChildProcess } from 'node:child_process';
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import yaml from 'yaml';
+import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
+import { writeDshOverlay } from './dshOverlay.js';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import { googleWorkspaceSkillOverlayEntry } from './googleWorkspaceToolOverlay.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
@@ -38,12 +39,6 @@ function managedOverlay(storageRoot: string, sessionsRoot: string): string {
     return `- id: session-log-deepseek\n  disabled: true\n- id: session-telemetry-otel\n  disabled: true\n- id: storage-json\n  config:\n    root: ${JSON.stringify(storageRoot)}\n- id: session-persistence-jsonl\n  config:\n    root: ${JSON.stringify(sessionsRoot)}\n`;
 }
 
-async function replaceManagedOverlay(target: string, content: string): Promise<void> {
-    const temporary = `${target}.${process.pid}.tmp`;
-    await fs.writeFile(temporary, content, { mode: 0o600 });
-    await fs.rename(temporary, target);
-}
-
 async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskHostOptions['mainModelSource']>): Promise<string> {
     const plugin = fileURLToPath(new URL('./nativeTaskModel.js', import.meta.url));
     const homePatch = path.join(source.dshHome, 'cordis.patch.yml');
@@ -51,7 +46,7 @@ async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskH
     // file or the environment inherited by task tools.
     const readProviders = `process.getBuiltinModule('node:module').createRequire(${JSON.stringify(plugin)})`
         + `(${JSON.stringify(plugin)}).readModelProviders(${JSON.stringify(source.profilePatch)}, ${JSON.stringify(homePatch)})`;
-    const content = yaml.stringify([
+    return writeDshOverlay(root, 'managed-model', [
         { insert: [
             { id: 'lvtian-native-task-model', name: plugin, config: { mainProfilePatch: source.profilePatch } },
             {
@@ -70,15 +65,7 @@ async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskH
         },
         { id: 'llm-deepseek', isolate: { credentials: 'lvtian-native-task-model-auth' } },
         { id: 'web-deepseek-api', isolate: { credentials: 'lvtian-native-task-model-auth' } },
-    ]);
-    const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
-    const overlay = path.join(root, `managed-model-${digest}.patch.yml`);
-    try { await fs.writeFile(overlay, content, { flag: 'wx', mode: 0o600 }); }
-    catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        if (await fs.readFile(overlay, 'utf8') !== content) throw new Error('native_host_model_overlay_conflict');
-    }
-    return overlay;
+    ], 'native_host_model_overlay_conflict');
 }
 
 /** Owns only a native Harness process. It never computes a task's execution time. */
@@ -123,7 +110,7 @@ export class NativeTaskHost {
                 if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
                 const existing = await fs.readFile(overlay, 'utf8');
                 if (existing === legacyManagedOverlay) {
-                    await replaceManagedOverlay(overlay, overlayContent);
+                    await writeFileAtomic(overlay, overlayContent, { mode: 0o600, dirMode: 0o700 });
                 } else if (existing !== overlayContent) {
                     throw new Error('native_host_overlay_conflict');
                 }
@@ -151,29 +138,18 @@ export class NativeTaskHost {
                 sessionsTarget: sessionsRoot,
                 sessionsState: path.join(root, 'sessions-workspace-migration.json'),
             });
-            const drainContent = yaml.stringify([{ insert: [{ id: 'lvtian-native-task-upgrade-drain',
-                name: fileURLToPath(new URL('./nativeTaskUpgradeDrain.js', import.meta.url)) }] }]);
-            const drainDigest = createHash('sha256').update(drainContent).digest('hex').slice(0, 16);
-            const drainOverlay = path.join(root, `managed-upgrade-drain-${drainDigest}.patch.yml`);
-            try { await fs.writeFile(drainOverlay, drainContent, { flag: 'wx', mode: 0o600 }); }
-            catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-                if (await fs.readFile(drainOverlay, 'utf8') !== drainContent) throw new Error('native_host_drain_overlay_conflict');
-            }
+            const drainOverlay = await writeDshOverlay(root, 'managed-upgrade-drain', [{ insert: [{
+                id: 'lvtian-native-task-upgrade-drain',
+                name: fileURLToPath(new URL('./nativeTaskUpgradeDrain.js', import.meta.url)),
+            }] }], 'native_host_drain_overlay_conflict');
             const workspaceTools = this.workspaceTools;
             let workspaceOverlay: string | undefined;
             if (workspaceTools) {
-                const content = yaml.stringify([{ insert: [{ id: 'lvtian-native-workspace-tools',
+                workspaceOverlay = await writeDshOverlay(root, 'managed-workspace-tools', [{ insert: [{
+                    id: 'lvtian-native-workspace-tools',
                     name: fileURLToPath(new URL('./googleWorkspaceToolPlugin.js', import.meta.url)),
                     config: { scheduled: true },
-                }, googleWorkspaceSkillOverlayEntry()] }]);
-                const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
-                workspaceOverlay = path.join(root, `managed-workspace-tools-${digest}.patch.yml`);
-                try { await fs.writeFile(workspaceOverlay, content, { flag: 'wx', mode: 0o600 }); }
-                catch (error) {
-                    if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-                    if (await fs.readFile(workspaceOverlay, 'utf8') !== content) throw new Error('native_host_workspace_overlay_conflict');
-                }
+                }, googleWorkspaceSkillOverlayEntry()] }], 'native_host_workspace_overlay_conflict');
             }
             const contextOverlay = await prepareWorkspaceContextOverlay(root, { scheduledWorkspace: path.resolve(this.options.workspace) });
             const webOverlay = await prepareWebAccessOverlay(root);
