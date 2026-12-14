@@ -264,13 +264,13 @@ for (const issue of ['Your authentication token has expired. Please try refreshi
         const later = Date.now() + 3 * 86400000;
         for (let days = 1; days <= 3; days++) assert.equal(store.next(Date.now() + days * 86400000), undefined);
         assert.equal(reportSessions.length, 1);
-        server.executeAssistantPrompt('main', '检查主聊天');
+        server.handleChat(undefined, 'main', 'check', '检查主聊天');
         await userFinished;
         assert.equal(await server.reportNativeTask(store.next(later)), true, 'retire the old session without sending');
         assert.equal(reportSessions.length, 1);
         assert.equal(await server.reportNativeTask(store.next(later)), true);
         assert.equal(new Set(reportSessions).size, 2);
-        assert.deepEqual(sm.getOrCreateSession('main').messages.map(m => m.content), ['主聊天已恢复', '后台报告补送成功']);
+        assert.deepEqual(sm.getOrCreateSession('main').messages.map(m => m.content), ['检查主聊天', '主聊天已恢复', '后台报告补送成功']);
     });
 }
 

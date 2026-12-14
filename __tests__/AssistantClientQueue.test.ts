@@ -3,6 +3,7 @@ import { fetch } from 'expo/fetch';
 import { AssistantClient } from '../src/services/AssistantClient';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+import * as outbox from '../src/services/chatOutbox';
 import { readOutbox, writeOutbox } from '../src/services/chatOutbox';
 import { fsService } from '../src/services/FileSystemService';
 import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
@@ -52,6 +53,58 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
         expect(state.pendingSendQueue[0].messageId).toBe(msgId);
         expect(state.pendingSendQueue[0].content).toBe('离线发送的消息');
         expect(state.pendingSendQueue[0].attempted).toBe(false);
+    });
+
+    test('旧队列读取失败时新消息不出网，点重发重新读取，按原 ID 等待旧消息回执', async () => {
+        const old = { messageId: 'first', sessionId: 'main', content: '旧指令' };
+        const get = jest.spyOn(outbox, 'readOutbox').mockResolvedValueOnce({
+            pendingSendQueue: [old], pendingCancelQueue: [],
+        });
+        const peer = client as unknown as {
+            sendRaw: () => boolean; serverSynced: boolean; handleServerMessage: (msg: ServerMessage) => void;
+        };
+        const send = jest.spyOn(peer, 'sendRaw').mockReturnValue(true);
+        const connect = jest.spyOn(client, 'connect').mockImplementation(async () => {});
+        try {
+            useAssistantStore.setState({ outboxStatus: 'blocked', connectionState: 'connected' });
+            peer.serverSynced = true;
+            const id = client.sendMessage('新指令');
+            expect(useAssistantStore.getState().pendingSendQueue[0]).toMatchObject({ failed: true, attempted: false });
+            expect(send).not.toHaveBeenCalled();
+            await expect(client.retryPendingMessage(id)).resolves.toEqual({ ok: true });
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(send).toHaveBeenCalledWith(expect.objectContaining({ messageId: old.messageId }));
+            peer.handleServerMessage({ type: 'message_ack', messageId: old.messageId, status: 'sent', seq: 1 });
+            expect(send).toHaveBeenLastCalledWith(expect.objectContaining({ messageId: id }));
+        } finally {
+            peer.serverSynced = false;
+            get.mockRestore();
+            send.mockRestore();
+            connect.mockRestore();
+        }
+    });
+
+    test('手动重发读取队列时，新发消息不能越过已点重发的指令', async () => {
+        const get = jest.spyOn(outbox, 'readOutbox').mockResolvedValueOnce({ pendingSendQueue: [], pendingCancelQueue: [] });
+        const peer = client as unknown as { sendRaw: () => boolean; serverSynced: boolean };
+        const send = jest.spyOn(peer, 'sendRaw').mockReturnValue(true);
+        const connect = jest.spyOn(client, 'connect').mockImplementation(async () => {});
+        try {
+            useAssistantStore.setState({ outboxStatus: 'blocked', connectionState: 'connected' });
+            peer.serverSynced = true;
+            const first = client.sendMessage('先重发这条');
+            const retry = client.retryPendingMessage(first);
+            client.sendMessage('等上条确认后再发');
+            expect(send).not.toHaveBeenCalled();
+            await expect(retry).resolves.toEqual({ ok: true });
+            expect(send).toHaveBeenCalledTimes(1);
+            expect(send).toHaveBeenCalledWith(expect.objectContaining({ messageId: first }));
+        } finally {
+            peer.serverSynced = false;
+            get.mockRestore();
+            send.mockRestore();
+            connect.mockRestore();
+        }
     });
 
     test('整条引用随离线队列保存和补发，服务端回执同时保留插话归属', async () => {

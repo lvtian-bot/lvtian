@@ -1080,7 +1080,7 @@ export class AcpEngineManager {
             // 初始状态更新须在预留的释放范围内：落盘或回调抛错时 finally 仍会释放预留，
             // 否则失败的请求会把会话永久锁在「进行中」，后续消息全部被静默拒绝
             const previousTaskState = this.sessionManager.getOrCreateSession(sessionId).taskState;
-            this.sessionManager.setTaskState(sessionId, 'processing');
+            if (previousTaskState !== 'processing') this.sessionManager.setTaskState(sessionId, 'processing');
             callbacks.onStatusChange('thinking');
 
             await this.ensureEngine();
@@ -1905,7 +1905,9 @@ export class AcpEngineManager {
         if (source === 'task_report' || stopReason === 'max_tokens') payload.stopReason = stopReason;
         if (runtime.nativeReplyReceipt) payload.nativeReplyReceipt = runtime.nativeReplyReceipt;
         runtime.callbacks.onStatusChange('done', Object.keys(payload).length ? payload : undefined);
-        this.sessionManager.setTaskState(sessionId, 'completed');
+        // 普通聊天回调同时保存回复和状态，保存失败时不能再把中断改回完成。
+        const state = this.sessionManager.getOrCreateSession(sessionId).taskState;
+        if (state === 'processing' || state === 'awaiting_approval') this.sessionManager.setTaskState(sessionId, 'completed');
         // 唯真实交互推进主聊天活跃时间
         if (source === 'user') this.sessionManager.recordActivity(sessionId);
     }

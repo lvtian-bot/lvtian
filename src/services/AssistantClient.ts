@@ -1,7 +1,7 @@
 import { AppState, type AppStateStatus } from 'react-native';
 import * as Network from 'expo-network';
 import i18n from '../i18n';
-import { useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
+import { retryOutbox, useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
 import { fsService } from './FileSystemService';
 import { parseChatSkills } from './chatSkillCache';
 import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails } from './connectionDiagnostics';
@@ -817,13 +817,14 @@ export class AssistantClient {
         const isConnected = this.ws && this.ws.readyState === WebSocket.OPEN && store.connectionState === 'connected';
         const messageId = customMessageId || `msg-${Date.now()}-${++AssistantClient.messageSeq}`;
 
+        const blocked = store.outboxStatus === 'blocked';
         const localMessage: AssistantMessage = {
             id: messageId,
             seq: 0,
             role: 'user',
             content,
             timestamp: Date.now(),
-            status: 'sending',
+            status: blocked ? 'error' : 'sending',
             attachments, quote,
         };
 
@@ -831,6 +832,7 @@ export class AssistantClient {
         store.addToPendingSendQueue({
             sessionId: 'main', messageId, content, attachments, quote, attempted: false,
             submittedOnline: isConnected && !store.isServerUpgrading ? true : undefined,
+            ...(blocked ? { failed: true } : {}),
         });
         store.addOrUpdateMessage(localMessage);
         if (isConnected) this.flushPendingSendQueue();
@@ -1090,7 +1092,12 @@ export class AssistantClient {
                 errorMessage: undefined,
                 attachments: resolvedAttachments, quote: latest.quote,
             });
-            const isConnected = this.ws && this.ws.readyState === WebSocket.OPEN && store.connectionState === 'connected';
+            // 先把本条恢复到原队列位置，再读旧队列。读取完成会同步唤醒发送，不能让后发消息抢先。
+            if (store.outboxStatus !== 'ready' && !await retryOutbox()) {
+                return { ok: false, errorMessage: i18n.t('assistant.sendInterrupted') };
+            }
+            const isConnected = this.ws && this.ws.readyState === WebSocket.OPEN
+                && useAssistantStore.getState().connectionState === 'connected';
             if (isConnected) this.flushPendingSendQueue();
             else if (!this.ws || this.ws.readyState === WebSocket.CLOSED) this.connect();
             return { ok: true };
@@ -1505,6 +1512,7 @@ export class AssistantClient {
         }
         // 服务端下发的有效消息优先覆盖更新
         for (const m of validServerMessages) {
+            if (m.role === 'user') store.noteOutboxReceipt(m.id, 'accepted');
             msgMap.set(m.id, m);
             this.sendRetries.delete(m.id);
             if (pendingIds.has(m.id)) {
@@ -1515,6 +1523,7 @@ export class AssistantClient {
         // 服务端增量删除对账：剔除服务端已删除的排队消息，并同步清理本地待发队列与撤销暂存副本
         if (msg.deletedMessageIds && msg.deletedMessageIds.length > 0) {
             for (const delId of msg.deletedMessageIds) {
+                store.noteOutboxReceipt(delId, 'deleted');
                 this.olderChat?.deletedIds.add(delId);
                 msgMap.delete(delId);
                 this.sendRetries.delete(delId);
@@ -1678,6 +1687,7 @@ export class AssistantClient {
                 }
 
                 this.sendRetries.delete(msg.messageId);
+                store.noteOutboxReceipt(msg.messageId, 'accepted');
                 const isQueued = msg.status === 'queued';
                 // 受理后以服务端时刻为准：显示不再依赖设备时钟，跨端显示一致
                 const acceptedAt = typeof msg.timestamp === 'number' && msg.timestamp > 0
@@ -1816,6 +1826,7 @@ export class AssistantClient {
             }
 
             case 'message_deleted': {
+                store.noteOutboxReceipt(msg.messageId, 'deleted');
                 this.olderChat?.deletedIds.add(msg.messageId);
                 this.sendRetries.delete(msg.messageId);
                 const releasedLock = this.releaseSendLock(msg.messageId);
@@ -1834,6 +1845,7 @@ export class AssistantClient {
             }
 
             case 'cancel_failed': {
+                store.noteOutboxReceipt(msg.messageId, 'cancel_failed');
                 store.removeFromPendingCancelQueue(msg.messageId);
                 const backup = this.cancellingMessages.get(msg.messageId);
                 // 仅当失败原因是任务已开始执行 (already_started) 时才恢复备份气泡；

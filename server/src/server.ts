@@ -61,7 +61,6 @@ import {
     ClientMessage,
     ServerMessage,
     ToolCallState,
-    TaskExecutionState,
     ChatAttachment,
     ChatSyncCursor,
     type AssistantMessage,
@@ -1184,31 +1183,27 @@ export class LvtianServer {
         // iLink acknowledges a batch with its next cursor. Persist recoverable input before it can advance.
         const queued = channel === 'weixin' || this.acpEngine.isRunning(sessionId)
             || session.messages.some(m => m.role === 'user' && m.status === 'queued');
+        const input: Omit<AssistantMessage, 'seq'> = {
+            id: userMessageId, role: 'user', ...(channel ? { channel } : {}), content, timestamp: Date.now(),
+            status: queued ? 'queued' : 'sent', attachments, quote,
+        };
+        if (!queued) return this.executeAssistantPrompt(sessionId, input) || reject('chat_receipt_not_persisted');
+
         let userMsg: AssistantMessage;
         try {
-            userMsg = this.sessionManager.addMessage(sessionId, {
-                id: userMessageId, role: 'user', ...(channel ? { channel } : {}), content, timestamp: Date.now(),
-                status: queued ? 'queued' : 'sent', attachments, quote,
-            });
-        } catch (error) {
-            console.error('[Server] 保存消息失败:', error);
-            return reject(error instanceof Error ? error.message : String(error));
+            userMsg = this.sessionManager.addMessage(sessionId, input);
+        } catch {
+            return reject('chat_receipt_not_persisted');
         }
-
-        this.broadcastSession(sessionId, {
-            type: 'message_ack', messageId: userMsg.id, seq: userMsg.seq, role: 'user',
-            channel, content, timestamp: userMsg.timestamp, attachments, quote, status: queued ? 'queued' : 'sent',
-        });
-
         if (channel === 'weixin') {
             this.sessionManager.persistDurableMessage(sessionId, userMsg.id);
             this.scheduleProcessQueue(sessionId);
         }
-        if (queued) {
-            this.acpEngine.notifyChatSupplement(sessionId);
-        } else {
-            this.executeAssistantPrompt(sessionId, content, attachments, userMsg.id, channel, quote);
-        }
+        this.broadcastSession(sessionId, {
+            type: 'message_ack', messageId: userMsg.id, seq: userMsg.seq, role: 'user',
+            channel, content, timestamp: userMsg.timestamp, attachments, quote, status: 'queued',
+        });
+        this.acpEngine.notifyChatSupplement(sessionId);
         return true;
     }
 
@@ -1221,41 +1216,20 @@ export class LvtianServer {
         }
     }
 
-    private executeAssistantPrompt(
-        sessionId: string,
-        content: string,
-        attachments?: ChatAttachment[],
-        replyTo?: string,
-        channel?: AssistantMessage['channel'],
-        quote?: AssistantMessage['quote'],
-    ): void {
+    private executeAssistantPrompt(sessionId: string, input: Omit<AssistantMessage, 'seq'>): boolean {
         const assistantMessageId = `asst-${randomUUID()}`;
-        let asstMsg;
+        let turn;
         try {
-            asstMsg = this.sessionManager.addMessage(sessionId, {
-                id: assistantMessageId,
-                role: 'assistant',
-                ...(channel ? { channel } : {}),
-                replyTo,
-                content: '',
-                timestamp: Date.now(),
-                status: 'processing',
-            });
-        } catch (err) {
-            const errStr = err instanceof Error ? err.message : String(err);
-            console.error(`[Server] 添加助理消息失败:`, err);
-            if (sessionId === 'main') void this.weixin?.cancelTyping();
-            const seq = this.sessionManager.setTaskState(sessionId, 'error');
-            this.broadcastSession(sessionId, {
-                type: 'task_status',
-                seq,
-                sessionId,
-                state: 'error',
-                error: errStr,
-            });
-            this.scheduleProcessQueue(sessionId);
-            return;
+            turn = this.sessionManager.beginChatTurn(sessionId, input, assistantMessageId);
+        } catch {
+            return false;
         }
+        const { user, reply: asstMsg, seq: statusSeq } = turn;
+        const { id: replyTo, content, attachments, channel, quote } = user;
+        this.broadcastSession(sessionId, {
+            type: 'message_ack', messageId: replyTo, seq: user.seq, role: 'user',
+            channel, content, timestamp: user.timestamp, attachments, quote, status: 'sent',
+        });
 
         // 广播助理消息占位（思考中），并带上服务端创建时刻，客户端不另用设备时钟
         this.broadcastSession(sessionId, {
@@ -1270,8 +1244,6 @@ export class LvtianServer {
             timestamp: asstMsg.timestamp,
         });
 
-        // 设置会话状态为 processing 并向所有连接广播，确保移动端稳定维持执行态
-        const statusSeq = this.sessionManager.setTaskState(sessionId, 'processing');
         this.broadcastSession(sessionId, {
             type: 'task_status',
             seq: statusSeq,
@@ -1279,6 +1251,7 @@ export class LvtianServer {
             state: 'processing',
         });
 
+        let finished = false;
         let receivedModelOutput = false;
         const titleInput: WorkRecordTitleInput | undefined = sessionId === 'main' && replyTo
             ? { request: content.trim().slice(0, WORK_REQUEST_LIMIT), reply: '' }
@@ -1376,24 +1349,8 @@ export class LvtianServer {
                 if (status === 'thinking' || status === 'running_tool') {
                     return;
                 }
-                if (status === 'stopped') {
-                    this.sessionManager.updateMessage(sessionId, assistantMessageId, (m) => {
-                        m.status = 'error';
-                        m.errorMessage = payload?.code || 'task_stopped';
-                    });
-                    const seq = this.sessionManager.setTaskState(sessionId, 'stopped');
-                    this.broadcastSession(sessionId, {
-                        type: 'task_status',
-                        seq,
-                        sessionId,
-                        state: 'stopped',
-                        error: payload?.code,
-                    });
-                    if (sessionId === 'main') void this.weixin?.cancelTyping();
-                    this.scheduleProcessQueue(sessionId);
-                    return;
-                }
-
+                if (finished) return;
+                finished = true;
                 const completedAt = status === 'done' ? Date.now() : undefined;
                 if (sessionId === 'main' && this.taskReportStore) {
                     try {
@@ -1403,33 +1360,24 @@ export class LvtianServer {
                         }
                     } catch { console.warn('[TaskReporting] Could not update model availability'); }
                 }
-                const message = this.sessionManager.updateMessage(sessionId, assistantMessageId, (m) => {
-                    m.status = status === 'done' ? 'done' : 'error';
-                    if (completedAt) {
-                        m.completedAt = completedAt;
-                        if (payload?.nativeReplyReceipt) m.nativeReplyReceipt = payload.nativeReplyReceipt;
-                    }
-                    if (payload?.code) m.errorMessage = payload.code;
-                    if (payload?.stopReason) m.stopReason = payload.stopReason;
-                });
-
-                const taskState: TaskExecutionState = status === 'done' ? 'completed' : 'error';
-                const seq = this.sessionManager.setTaskState(sessionId, taskState);
-                this.broadcastSession(sessionId, {
-                    type: 'task_status',
-                    seq,
-                    sessionId,
-                    state: taskState,
-                    error: payload?.code,
-                    stopReason: payload?.stopReason,
+                const requestedState = status === 'done' ? 'completed' : status;
+                const message = this.sessionManager.finishChatTurn(sessionId, assistantMessageId, requestedState, {
                     completedAt,
+                    nativeReplyReceipt: completedAt ? payload?.nativeReplyReceipt : undefined,
+                    errorMessage: payload?.code ?? (status === 'stopped' ? 'task_stopped' : undefined),
+                    stopReason: payload?.stopReason,
+                });
+                const session = this.sessionManager.getOrCreateSession(sessionId);
+                this.broadcastSession(sessionId, {
+                    type: 'task_status', seq: session.currentSeq, sessionId,
+                    state: session.taskState, error: message?.errorMessage,
+                    stopReason: message?.stopReason, completedAt: message?.completedAt,
                 });
 
-                this.pushCompletedChatReply(sessionId, message);
-                if (sessionId === 'main' && (status !== 'done' || !message?.content.trim())) {
+                if (message?.status === 'done') this.pushCompletedChatReply(sessionId, message);
+                if (sessionId === 'main' && (message?.status !== 'done' || !message.content.trim())) {
                     void this.weixin?.cancelTyping();
                 }
-                // 本轮结束，检查会话排队队列并推进下一项
                 this.scheduleProcessQueue(sessionId);
                 if (message?.status === 'done' && titleInput) {
                     if (titleSupplements) {
@@ -1451,23 +1399,18 @@ export class LvtianServer {
         },
         attachments,
     ).catch((err: unknown) => {
-            const errorMsg = err instanceof Error ? err.message : String(err);
-            console.error(`[Server] 执行任务发生未捕获异常:`, err);
+            if (finished) return;
+            finished = true;
+            console.error('[Server] 执行任务发生未捕获异常:', err);
             if (sessionId === 'main') void this.weixin?.cancelTyping();
-            this.sessionManager.updateMessage(sessionId, assistantMessageId, (m) => {
-                m.status = 'error';
-                m.errorMessage = errorMsg;
-            });
-            const seq = this.sessionManager.setTaskState(sessionId, 'error');
+            this.sessionManager.finishChatTurn(sessionId, assistantMessageId, 'error', { errorMessage: 'engine_error' });
             this.broadcastSession(sessionId, {
-                type: 'task_status',
-                seq,
-                sessionId,
-                state: 'error',
-                error: errorMsg,
+                type: 'task_status', seq: this.sessionManager.getOrCreateSession(sessionId).currentSeq,
+                sessionId, state: 'error', error: 'engine_error',
             });
             this.scheduleProcessQueue(sessionId);
         });
+        return true;
     }
 
     private async publishWorkRecordTitle(
@@ -1513,32 +1456,16 @@ export class LvtianServer {
         if (this.isDraining || this.acpEngine.isRunning(sessionId)) {
             return;
         }
-        let nextQueued;
-        try { nextQueued = this.sessionManager.takeQueuedMessage(sessionId); }
-        catch {
-            setTimeout(() => this.processNextQueuedMessage(sessionId), 3000).unref();
-            return;
-        }
+        const nextQueued = this.sessionManager.getOrCreateSession(sessionId).messages
+            .find(message => message.role === 'user' && message.status === 'queued');
         if (!nextQueued) {
             if (sessionId === 'main') this.taskReporting?.wake();
             return;
         }
-
-        // 2. 广播消息受理状态变更，通知前端该排队消息已开始流转
-        this.broadcastSession(sessionId, {
-            type: 'message_ack',
-            messageId: nextQueued.id,
-            seq: nextQueued.seq,
-            role: 'user',
-            channel: nextQueued.channel,
-            content: nextQueued.content,
-            attachments: nextQueued.attachments,
-            quote: nextQueued.quote,
-            status: 'sent',
-        });
-
-        // 3. 启动助理执行
-        this.executeAssistantPrompt(sessionId, nextQueued.content, nextQueued.attachments, nextQueued.id, nextQueued.channel, nextQueued.quote);
+        // 只有成功保存本轮回复占位后才会出队。失败时引擎尚未启动，可以安全重试。
+        if (!this.executeAssistantPrompt(sessionId, nextQueued)) {
+            setTimeout(() => this.processNextQueuedMessage(sessionId), 3000).unref();
+        }
     }
 
     /** Preserve results that arrived after the handoff summary was prepared. */

@@ -37,6 +37,8 @@ let cacheRepair = Promise.resolve();
 let outboxRead = Promise.resolve();
 let cacheWrite = Promise.resolve();
 let outboxGeneration = 0;
+// 对账可能早于本地队列返回。删除后气泡已不存在，合并时仍要记住服务端的决定。
+const outboxReceipts = new Map<string, 'accepted' | 'deleted' | 'cancel_failed'>();
 const outboxWrites = new Map<string, Promise<void>>();
 let operationTail: Promise<unknown> = Promise.resolve();
 function serialize<T>(operation: () => Promise<T>): Promise<T> {
@@ -127,7 +129,8 @@ interface AssistantState {
     chatHistoryBefore?: ChatHistoryCursor | null;
     credentialsStatus: 'loading' | 'ready' | 'error';
     credentialsError: CredentialsErrorCode | null;
-    outboxStatus: 'loading' | 'ready';
+    outboxStatus: 'loading' | 'blocked' | 'ready';
+    noteOutboxReceipt: (id: string, result: 'accepted' | 'deleted' | 'cancel_failed') => void;
     markChatAuthoritative: () => void;
     permissionMode: 'workspace-write' | 'danger-full-access';
     /** 服务端当前模型选择（provider 路由 + 模型 ID），未拉取到时为 null */
@@ -194,6 +197,9 @@ export const useAssistantStore = create<AssistantState>()(
                 credentialsStatus: 'loading',
                 credentialsError: null,
                 outboxStatus: 'ready',
+                noteOutboxReceipt: (id, result) => {
+                    if (get().outboxStatus !== 'ready') outboxReceipts.set(id, result);
+                },
                 markChatAuthoritative: () => { cacheSuperseded = true; },
                 permissionMode: 'workspace-write',
                 agentModelSelection: null,
@@ -564,54 +570,94 @@ function startChatStorage(url: string, token: string): void {
             }
         });
         cacheRead = Promise.resolve(useAssistantStore.persist.rehydrate()).catch(() => {});
-        outboxRead = initializeOutbox().catch(() => {});
+        outboxReceipts.clear();
+        outboxRead = initializeOutbox();
     }
 }
 
-async function initializeOutbox(): Promise<void> {
+// 超时只结束本次等待。原读取仍可恢复队列，切换服务或主动重试后旧结果失效。
+function initializeOutbox(manualRetry = false): Promise<void> {
     const state = useAssistantStore.getState();
-    if (!state.serverUrl || state.credentialsStatus !== 'ready') return;
+    if (!state.serverUrl || state.credentialsStatus !== 'ready') return Promise.resolve();
     const key = outboxKey(state.serverUrl, state.serverToken);
     const generation = ++outboxGeneration;
     useAssistantStore.setState({ outboxStatus: 'loading' });
-    try {
-        // An unreadable queue is disposable; continue with messages created in
-        // this session and replace the unusable record when storage allows it.
-        const saved = await readOutbox(key).catch((error: unknown) => {
-            const msg = error instanceof Error ? error.message : '';
-            const reason = msg === 'outbox_timeout'
-                ? 'outbox_read_timeout'
-                : msg === 'invalid_outbox'
-                    ? 'outbox_invalid'
-                    : 'outbox_read_failed';
-            recordOperation('chat_storage', reason);
-            return { pendingSendQueue: [], pendingCancelQueue: [] };
-        });
+    const isCurrent = () => {
         const current = useAssistantStore.getState();
-        if (generation !== outboxGeneration || key !== outboxKey(current.serverUrl, current.serverToken)) return;
-        const cancelled = new Set([...saved.pendingCancelQueue, ...current.pendingCancelQueue]);
-        const messages = new Map(saved.pendingSendQueue.map(item => [item.messageId, item]));
-        for (const item of current.pendingSendQueue) messages.set(item.messageId, item);
-        for (const id of cancelled) messages.delete(id);
-        if (cacheSuperseded) {
-            for (const message of current.messages) {
-                if (message.status === 'sent' || message.status === 'queued'
-                    || (message.status === 'error' && (message.seq ?? 0) > 0)) {
-                    messages.delete(message.id);
-                }
+        return generation === outboxGeneration && current.serverUrl === state.serverUrl && current.serverToken === state.serverToken;
+    };
+    const block = (reason: 'outbox_read_timeout' | 'outbox_invalid' | 'outbox_read_failed') => {
+        if (!isCurrent()) return;
+        recordOperation('chat_storage', reason);
+        useAssistantStore.setState(current => {
+            const failed = new Set(current.pendingSendQueue.filter(item => !item.withdrawal).map(item => item.messageId));
+            return {
+                outboxStatus: 'blocked',
+                pendingSendQueue: current.pendingSendQueue.map(item => failed.has(item.messageId) ? { ...item, failed: true } : item),
+                messages: current.messages.map(m => failed.has(m.id) ? { ...m, status: 'error' as const } : m),
+            };
+        });
+    };
+    let timer: ReturnType<typeof setTimeout>;
+    const deadline = new Promise<void>(resolve => {
+        timer = setTimeout(() => {
+            block('outbox_read_timeout');
+            resolve();
+        }, 10_000);
+    });
+    const read = Promise.resolve(outboxWrites.get(key))
+        .then(() => readOutbox(key, manualRetry))
+        .then(saved => {
+            if (isCurrent()) mergeOutbox(saved);
+        }, (error: unknown) => {
+            block(error instanceof Error && error.message === 'invalid_outbox' ? 'outbox_invalid' : 'outbox_read_failed');
+        });
+    return Promise.race([read, deadline]).finally(() => clearTimeout(timer));
+}
+
+export async function retryOutbox(): Promise<boolean> {
+    const state = useAssistantStore.getState();
+    if (state.outboxStatus === 'blocked') outboxRead = initializeOutbox(true);
+    const generation = outboxGeneration;
+    await outboxRead;
+    return generation === outboxGeneration && useAssistantStore.getState().outboxStatus === 'ready';
+}
+
+function mergeOutbox(saved: ChatOutbox): void {
+    const current = useAssistantStore.getState();
+    const cancelled = new Set([...saved.pendingCancelQueue, ...current.pendingCancelQueue]);
+    const messages = new Map(saved.pendingSendQueue.map(item => [item.messageId, item]));
+    for (const item of current.pendingSendQueue) messages.set(item.messageId, item);
+    for (const id of cancelled) messages.delete(id);
+    if (cacheSuperseded) {
+        for (const message of current.messages) {
+            if (message.status === 'sent' || message.status === 'queued'
+                || (message.status === 'error' && (message.seq ?? 0) > 0)) {
+                messages.delete(message.id);
             }
         }
-        const pendingSendQueue = Array.from(messages.values());
-        const displayed = new Set(current.messages.map(message => message.id));
-        const pendingMessages: AssistantMessage[] = pendingSendQueue.filter(item => !item.withdrawal && !displayed.has(item.messageId)).map(item => ({
-            id: item.messageId, seq: 0, role: 'user', content: item.content, timestamp: Date.now(),
-            status: item.failed ? 'error' : 'sending', attachments: item.attachments, quote: item.quote,
-        }));
-        useAssistantStore.setState({
-            messages: [...current.messages, ...pendingMessages], pendingSendQueue,
-            pendingCancelQueue: Array.from(cancelled), outboxStatus: 'ready',
-        });
-    } catch { /* connection and in-memory messages remain usable */ }
+    }
+    for (const [id, result] of outboxReceipts) {
+        if (result !== 'accepted') cancelled.delete(id);
+        const item = messages.get(id);
+        if (result === 'deleted' && (item?.withdrawal === 'edit' || item?.withdrawal === 'draft')) {
+            messages.set(id, { ...item, withdrawal: 'draft' });
+        } else messages.delete(id);
+    }
+    outboxReceipts.clear();
+    const pendingSendQueue = Array.from(messages.values());
+    const displayed = new Set(current.messages.map(message => message.id));
+    const restored: AssistantMessage[] = pendingSendQueue.filter(item => !item.withdrawal && !displayed.has(item.messageId)).map(item => ({
+        id: item.messageId, seq: 0, role: 'user', content: item.content, timestamp: Date.now(),
+        status: item.failed ? 'error' : 'sending', attachments: item.attachments, quote: item.quote,
+    }));
+    const firstPending = current.messages.findIndex(m => messages.has(m.id));
+    const ordered = [...current.messages];
+    ordered.splice(firstPending < 0 ? ordered.length : firstPending, 0, ...restored);
+    useAssistantStore.setState({
+        messages: ordered, pendingSendQueue,
+        pendingCancelQueue: Array.from(cancelled), outboxStatus: 'ready',
+    });
 }
 
 function persistOutbox(key: string, outbox: ChatOutbox): void {
