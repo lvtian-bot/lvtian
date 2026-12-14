@@ -10,6 +10,7 @@ export async function prepareWorkspaceContextOverlay(dataDir: string, options?: 
             ...(!options ? [{ id: 'lvtian-workspace-instructions', name: fileURLToPath(new URL('./workspaceInstructionsPlugin.js', import.meta.url)) }] : []),
             { id: 'lvtian-workspace-context', name: fileURLToPath(new URL('./workspaceContextPlugin.js', import.meta.url)),
                 ...(options ? { config: options } : {}) },
+            ...(!options ? [{ id: 'lvtian-directory-delegation', name: fileURLToPath(new URL('./directoryDelegationPlugin.js', import.meta.url)) }] : []),
         ] },
     ], 'workspace_context_overlay_conflict');
 }

@@ -26,6 +26,7 @@ import {
 import { readReasoningEffort, reasoningSetting, saveReasoningEffort, type ReasoningOption } from './reasoningSettings.js';
 import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
+import { bindDirectoryDelegation } from './directoryDelegationIpc.js';
 import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import { engineMessageReceipt, readBackgroundRecovery, type BackgroundRecoveryJob } from './backgroundJobRecovery.js';
@@ -133,6 +134,7 @@ export interface EngineConnection {
     context: acp.ClientContext;
     catalog?: ReturnType<typeof createChatCatalogClient>;
     notifyChatSupplement?: (sessionId: string) => void;
+    prepareDirectoryDelegation?: ReturnType<typeof bindDirectoryDelegation>;
     probeBackgroundDrain?: (timeoutMs: number) => Promise<boolean>;
     readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryJob[]>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
@@ -1221,6 +1223,10 @@ export class AcpEngineManager {
 
             const promptBlocks = chatPromptBlocks(this.workspace, fullPrompt, attachments);
 
+            if (sessionId === 'main' && source === 'user' && this.connection?.prepareDirectoryDelegation) {
+                await this.connection.prepareDirectoryDelegation(engineSessionId, workspaceLifetime.signal);
+                workspaceLifetime.signal.throwIfAborted();
+            }
             if (callbacks.beforePrompt && !callbacks.beforePrompt(engineSessionId)) {
                 this.sessionManager.setTaskState(sessionId, previousTaskState);
                 return;
@@ -1467,6 +1473,7 @@ export class AcpEngineManager {
             shell: false,
         });
         let notifyChatSupplement: EngineConnection['notifyChatSupplement'];
+        const prepareDirectoryDelegation = this.autonomousJobReplies ? bindDirectoryDelegation(child) : undefined;
         let probeBackgroundDrain: EngineConnection['probeBackgroundDrain'];
         if (this.autonomousJobReplies) {
             const pipe = child.stdio[3];
@@ -1619,6 +1626,7 @@ export class AcpEngineManager {
             context,
             closed,
             catalog: this.autonomousJobReplies ? createChatCatalogClient(child) : undefined,
+            prepareDirectoryDelegation,
             notifyChatSupplement,
             probeBackgroundDrain,
             readBackgroundRecovery: this.autonomousJobReplies ? (id, since, before) => readBackgroundRecovery(child, id, since, before) : undefined,
