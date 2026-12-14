@@ -939,24 +939,13 @@ export class SessionManager {
         return session.currentSeq;
     }
 
-    public getPendingApproval(sessionId: string): ApprovalRequest | undefined {
+    /** 审批队列和任务状态只写一次，重连时读取同一份结果。 */
+    public resolveApproval(sessionId: string, approvalId: string) {
         const session = this.getOrCreateSession(sessionId);
-        return session.pendingApprovals[0];
-    }
-
-    /** 清除待审批登记：带 approvalId 时仅移除该项（并发审批互不影响），不带时清空队列 */
-    public clearPendingApproval(sessionId: string, approvalId?: string): void {
-        const session = this.getOrCreateSession(sessionId);
-        session.pendingApprovals = approvalId
-            ? session.pendingApprovals.filter((a) => a.approvalId !== approvalId)
-            : [];
-        this.appendEvent(sessionId, {
-            t: 'state',
-            at: Date.now(),
-            seq: session.currentSeq,
-            taskState: session.taskState,
-            approvals: session.pendingApprovals,
-        });
+        const pendingApprovals = session.pendingApprovals.filter(a => a.approvalId !== approvalId);
+        session.pendingApprovals = pendingApprovals;
+        const seq = this.setTaskState(sessionId, pendingApprovals.length ? 'awaiting_approval' : 'processing');
+        return { seq, state: session.taskState, pendingApprovals };
     }
 
     public setDshSessionId(sessionId: string, dshSessionId: string, workspaceContextVersion = WORKSPACE_CONTEXT_VERSION): void {
@@ -993,8 +982,6 @@ export class SessionManager {
         deletedMessageIds?: string[];
         taskState: TaskExecutionState;
         pendingApprovals: ApprovalRequest[];
-        /** 兼容保留：待审批队列的第一项 */
-        pendingApproval?: ApprovalRequest;
         currentSeq: number;
     } {
         const session = this.getOrCreateSession(sessionId);
@@ -1012,7 +999,6 @@ export class SessionManager {
             deletedMessageIds: deletedMessageIds && deletedMessageIds.length > 0 ? deletedMessageIds : undefined,
             taskState: session.taskState,
             pendingApprovals: session.pendingApprovals,
-            pendingApproval: session.pendingApprovals[0],
             currentSeq: session.currentSeq,
         };
     }

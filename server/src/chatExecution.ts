@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { AcpEngineManager, EngineCallbacks, EngineStatusPayload } from './acpEngineManager.js';
+import { chatAttachments } from './chatHistory.js';
 import { resolveQuote } from './chatQuote.js';
 import type { ChatReplyImages } from './chatReplyImages.js';
 import type { TaskReportStore } from './nativeTaskReporting.js';
@@ -10,6 +11,16 @@ import {
     buildWorkRecordTools, resolveToolGroups, WORK_REPLY_LIMIT, WORK_REQUEST_LIMIT,
     type WorkRecordTitleInput,
 } from './workRecordTitle.js';
+
+function receipt(message: AssistantMessage): Extract<ServerMessage, { type: 'message_ack' }> {
+    return {
+        type: 'message_ack', messageId: message.id, seq: message.seq, role: 'user',
+        channel: message.channel, content: message.content, timestamp: message.timestamp,
+        replyTo: message.replyTo, quote: message.quote, attachments: chatAttachments(message.attachments),
+        status: message.status === 'queued' ? 'queued' : message.status === 'error' ? 'error' : 'sent',
+        error: message.errorMessage,
+    };
+}
 
 interface ChatTurn {
     sessionId: string;
@@ -63,12 +74,7 @@ export class ChatExecution {
 
         const existing = session.messages.find(m => m.id === userMessageId);
         if (existing) {
-            sendReceipt({
-                type: 'message_ack', messageId: userMessageId, seq: existing.seq, role: 'user',
-                channel: existing.channel, content: existing.content, timestamp: existing.timestamp,
-                replyTo: existing.replyTo, quote: existing.quote, attachments: existing.attachments, error: existing.errorMessage,
-                status: existing.status === 'queued' ? 'queued' : existing.status === 'error' ? 'error' : 'sent',
-            });
+            sendReceipt(receipt(existing));
             // On iLink redelivery the previous attempt may have failed only at the disk barrier.
             if (channel === 'weixin') {
                 this.sessionManager.persistDurableMessage(sessionId, userMessageId);
@@ -102,21 +108,14 @@ export class ChatExecution {
             this.sessionManager.persistDurableMessage(sessionId, userMsg.id);
             this.scheduleProcessQueue(sessionId);
         }
-        this.services.broadcast(sessionId, {
-            type: 'message_ack', messageId: userMsg.id, seq: userMsg.seq, role: 'user',
-            channel, content, timestamp: userMsg.timestamp, attachments, quote, status: 'queued',
-        });
+        this.services.broadcast(sessionId, receipt(userMsg));
         this.acpEngine.notifyChatSupplement(sessionId);
         return true;
     }
 
     withdrawUnreceived(sessionId: string, messageId: string): ServerMessage {
         const target = this.sessionManager.getOrCreateSession(sessionId).messages.find(m => m.id === messageId);
-        if (target) return {
-            type: 'message_ack', messageId, seq: target.seq,
-            status: target.status === 'error' ? 'error' : 'sent', content: target.content, timestamp: target.timestamp,
-            replyTo: target.replyTo, quote: target.quote, attachments: target.attachments, error: target.errorMessage,
-        };
+        if (target) return receipt(target);
         this.sessionManager.deleteMessage(sessionId, messageId, true);
         return { type: 'message_deleted', sessionId, messageId };
     }
@@ -158,23 +157,11 @@ export class ChatExecution {
     }
 
     respondToApproval(sessionId: string, msg: Extract<ClientMessage, { type: 'approval_response' }>): void {
-        // ACP 引擎下拒绝审批不终止任务（引擎收到拒绝后自行收尾），
-        // 允许与拒绝均恢复执行中状态，最终由引擎终态回调修正；审批已被
-        // 引擎管理器移除（超时/停止竞态）时不得覆盖其终态
-        const handled = this.acpEngine.handleApproval(sessionId, msg.approvalId, msg.approved, msg.choiceId);
-        if (handled || (msg.choiceId === undefined && this.sessionManager.getOrCreateSession(sessionId)
-            .pendingApprovals.some(request => request.approvalId === msg.approvalId))) {
-            this.sessionManager.clearPendingApproval(sessionId, msg.approvalId);
-        }
-        if (handled) {
-            const seq = this.sessionManager.setTaskState(sessionId, 'processing');
-            this.services.broadcast(sessionId, {
-                type: 'task_status',
-                seq,
-                sessionId,
-                state: 'processing',
-            });
-        }
+        if (typeof msg.approvalId !== 'string' || typeof msg.approved !== 'boolean') return;
+        if (!this.acpEngine.handleApproval(sessionId, msg.approvalId, msg.approved, msg.choiceId)) return;
+
+        const status = this.sessionManager.resolveApproval(sessionId, msg.approvalId);
+        this.services.broadcast(sessionId, { type: 'task_status', sessionId, ...status });
     }
 
     private executeAssistantPrompt(sessionId: string, input: Omit<AssistantMessage, 'seq'>): boolean {
@@ -186,11 +173,8 @@ export class ChatExecution {
             return false;
         }
         const { user, reply: asstMsg, seq: statusSeq } = started;
-        const { id: replyTo, content, attachments, channel, quote } = user;
-        this.services.broadcast(sessionId, {
-            type: 'message_ack', messageId: replyTo, seq: user.seq, role: 'user',
-            channel, content, timestamp: user.timestamp, attachments, quote, status: 'sent',
-        });
+        const { id: replyTo, content, channel } = user;
+        this.services.broadcast(sessionId, receipt(user));
 
         // 广播助理消息占位（思考中），并带上服务端创建时刻，客户端不另用设备时钟
         this.services.broadcast(sessionId, {
@@ -319,9 +303,8 @@ export class ChatExecution {
             turn.titleSupplements = [turn.titleSupplements, next.content.trim().slice(-supplementLimit)]
                 .filter(Boolean).join('\n\n').slice(-supplementLimit);
         }
-        this.services.broadcast(sessionId, { type: 'message_ack', messageId: next.id,
-            seq: next.seq, role: 'user', status: 'sent', content: next.content, timestamp: next.timestamp,
-            channel: next.channel, replyTo, quote: next.quote });
+        // 初次入队已发送附件，补充被接收时不用再次广播文件内容。
+        this.services.broadcast(sessionId, receipt({ ...next, attachments: undefined }));
         // Capture exactly the prose already delivered when the engine takes this input.
         // A tool boundary is not a reliable boundary for the subsequent answer.
         const updated = this.sessionManager.updateMessage(sessionId, assistantMessageId, message => {

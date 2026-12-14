@@ -166,6 +166,7 @@
 lvtian/
 ├── App.tsx                          # 应用主入口 (Provider 初始化与状态挂载)
 ├── app.config.js                    # Expo 动态配置与内联自定义插件
+├── shared/chatProtocol.d.ts         # 手机端与服务端共用的聊天报文类型
 ├── server/                          # 独立常驻服务端 (DSH / ACP / MCP / 微信 / 文件 / 动态)
 ├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures)
 ├── patches/                         # patch-package 补丁 (expo-audio+58.0.12.patch)

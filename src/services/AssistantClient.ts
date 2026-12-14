@@ -15,6 +15,8 @@ import {
 import { decodeModelSnapshot, decodeReasoning } from '../utils/modelCatalog';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
+    ApprovalRequest,
+    ChatMessage,
     ClientMessage,
     ServerMessage,
     AssistantMessage,
@@ -40,6 +42,43 @@ const MAX_AUTO_SEND_RETRIES = 3;
 const SEND_ACK_TIMEOUTS_MS = [6000, 6000, 8000, 10000] as const;
 const SEND_RETRY_DELAYS_MS = [3000, 6000, 10000] as const;
 type ChatSyncResult = Extract<ServerMessage, { type: 'sync_result' }>;
+
+function validId(id: string): boolean {
+    return typeof id === 'string' && id.trim().length > 0;
+}
+
+function validChatMessage(m: ChatMessage): boolean {
+    return validId(m?.id) && Number.isSafeInteger(m.seq) && m.seq > 0 && Number.isFinite(m.timestamp)
+        && typeof m.content === 'string' && ['user', 'assistant', 'system'].includes(m.role)
+        && ['sent', 'queued', 'processing', 'done', 'error'].includes(m.status);
+}
+
+function validApproval(a: Omit<ApprovalRequest, 'status'>): boolean {
+    return validId(a?.approvalId) && typeof a.prompt === 'string'
+        && (a.choices === undefined || (Array.isArray(a.choices)
+            && a.choices.every(choice => validId(choice?.id) && typeof choice.label === 'string')));
+}
+
+function validTask(state: string, approvals?: ApprovalRequest[]): boolean {
+    return ['idle', 'processing', 'awaiting_approval', 'stopped', 'completed', 'error'].includes(state)
+        && (approvals === undefined || (Array.isArray(approvals)
+            && approvals.every(a => validApproval(a) && a.status === 'pending')));
+}
+
+/** 前台 WebSocket 和后台 HTTP 必须在改写缓存、审批或待发队列之前完成校验。 */
+function validChatSync(msg: ChatSyncResult): boolean {
+    const before = msg?.historyBefore;
+    return msg?.type === 'sync_result' && msg.sessionId === 'main'
+        && Number.isSafeInteger(msg.currentSeq) && msg.currentSeq >= 0
+        && (msg.syncEpoch === undefined || validId(msg.syncEpoch))
+        && (msg.replaceCache === undefined || typeof msg.replaceCache === 'boolean')
+        && (before === undefined || before === null || (validId(before.epoch) && before.epoch === msg.syncEpoch
+            && Number.isSafeInteger(before.timestamp) && Number.isSafeInteger(before.order) && before.order > 0))
+        && validTask(msg.taskState, msg.pendingApprovals)
+        && Array.isArray(msg.messages) && msg.messages.every(validChatMessage)
+        && (msg.deletedMessageIds === undefined
+            || (Array.isArray(msg.deletedMessageIds) && msg.deletedMessageIds.every(validId)));
+}
 
 class RemoteApplyRejectedError extends Error {
     constructor(
@@ -1022,7 +1061,7 @@ export class AssistantClient {
                 sessionId: nextItem.sessionId,
                 messageId: nextItem.messageId,
                 content: nextItem.content,
-                attachments,
+                attachments: attachments?.map(({ uri: _uri, ...data }) => data),
             });
         } catch {
             /* The same ID remains in the outbox for retry. */
@@ -1336,7 +1375,7 @@ export class AssistantClient {
         if (!result) return 0;
         const current = useAssistantStore.getState();
         if (current.chatHistoryBefore !== before || current.clearedSeq !== previous.clearedSeq
-            || !Array.isArray(result.messages)
+            || !Array.isArray(result.messages) || !result.messages.every(validChatMessage)
             || (result.historyBefore !== null && (result.historyBefore?.epoch !== before.epoch
                 || !Number.isSafeInteger(result.historyBefore.timestamp)
                 || !Number.isSafeInteger(result.historyBefore.order)
@@ -1453,9 +1492,7 @@ export class AssistantClient {
                 || current.serverToken !== before.serverToken || current.messages !== before.messages
                 || current.chatSyncCursor !== before.chatSyncCursor || current.currentSeq !== before.currentSeq
                 || current.clearedSeq !== before.clearedSeq || (socket && this.sendingId)
-                || msg?.type !== 'sync_result' || msg.sessionId !== 'main'
-                || typeof msg.syncEpoch !== 'string' || !Number.isSafeInteger(msg.currentSeq)
-                || typeof msg.replaceCache !== 'boolean' || !Array.isArray(msg.messages)) return false;
+                || !validChatSync(msg) || !msg.syncEpoch || msg.replaceCache === undefined) return false;
 
             if (!msg.replaceCache && msg.currentSeq === before.chatSyncCursor?.seq) return false;
             if (socket && msg.syncEpoch === before.chatSyncCursor?.epoch && msg.currentSeq <= before.currentSeq) return false;
@@ -1480,17 +1517,7 @@ export class AssistantClient {
     private applyChatSync(msg: ChatSyncResult, replaceCache: boolean, keepCursor = false): void {
         const store = useAssistantStore.getState();
         store.markChatAuthoritative();
-        // 队列字段优先；回退兼容仅返回单审批的旧服务端
-        const approvals = msg.pendingApprovals ?? (msg.pendingApproval ? [msg.pendingApproval] : []);
-        store.setPendingApprovals(
-            approvals.map((a) => ({
-                approvalId: a.approvalId,
-                prompt: a.prompt,
-                toolName: a.toolName,
-                params: a.params,
-                status: 'pending',
-            }))
-        );
+        store.setPendingApprovals(msg.pendingApprovals ?? []);
 
         // 过滤掉小于等于 clearedSeq 的历史消息（用户已清空的历史边界）
         const validServerMessages = msg.messages.filter(
@@ -1515,7 +1542,7 @@ export class AssistantClient {
             if (m.role === 'user') store.noteOutboxReceipt(m.id, 'accepted');
             msgMap.set(m.id, m);
             this.sendRetries.delete(m.id);
-            if (pendingIds.has(m.id)) {
+            if (m.role === 'user' && pendingIds.has(m.id)) {
                 store.removeFromPendingSendQueue(m.id);
             }
         }
@@ -1562,6 +1589,7 @@ export class AssistantClient {
     private handleServerMessage(msg: ServerMessage, payloadChars?: number): void {
         // An authenticated connection can use any valid incoming message as evidence of liveness.
         if (typeof msg?.type !== 'string') return;
+        if ('sessionId' in msg && msg.type !== 'session_reset_ack' && msg.sessionId !== 'main') return;
         const now = Date.now();
         this.lastServerMessageAt = now;
         if (this.heartbeat?.foreground) {
@@ -1605,6 +1633,7 @@ export class AssistantClient {
             }
 
             case 'sync_result': {
+                if (!validChatSync(msg)) return;
                 this.logConnection('sync_received', {
                     messageCount: msg.messages.length, payloadChars, snapshot: msg.replaceCache === true,
                 });
@@ -1629,6 +1658,11 @@ export class AssistantClient {
             }
 
             case 'message_ack': {
+                if (!validId(msg.messageId) || !Number.isSafeInteger(msg.seq) || msg.seq < 0
+                    || (msg.role !== undefined && msg.role !== 'user')
+                    || (msg.seq === 0 && msg.status !== 'error')
+                    || (msg.status !== undefined && !['sent', 'queued', 'error'].includes(msg.status))
+                    || (msg.content !== undefined && typeof msg.content !== 'string')) return;
                 const existing = store.messages.find((m) => m.id === msg.messageId);
                 const isError = msg.status === 'error';
                 const releasedLock = this.releaseSendLock(msg.messageId);
@@ -1677,7 +1711,7 @@ export class AssistantClient {
                         if (releasedLock) this.flushPendingSendQueue();
                         break;
                     }
-                    if (msg.error === 'quote_unavailable') {
+                    if (msg.error === 'quote_unavailable' || msg.error === 'invalid_message') {
                         this.markPendingMessageFailed(msg.messageId, 'server_rejected');
                         this.flushPendingSendQueue();
                         break;
@@ -1714,25 +1748,15 @@ export class AssistantClient {
             }
 
             case 'event_chunk': {
+                if (!validId(msg.messageId) || !Number.isSafeInteger(msg.seq) || msg.seq <= 0
+                    || (msg.delta !== undefined && typeof msg.delta !== 'string')) return;
                 store.setCurrentSeq(msg.seq);
 
-                // 支持全量文本校准（如终态 final 事件）与增量流式追加。
                 // 创建时间优先用服务端随事件下发的时间：设备时钟落后时，若这里用 Date.now()，
                 // 重连后回答会排到提问之前，工作记录会丢掉结论并退回“进行中”。
                 const existing = store.messages.find((m) => m.id === msg.messageId);
                 const createdAt = existing ? existing.timestamp : (msg.timestamp ?? Date.now());
-                if (msg.content !== undefined) {
-                    store.addOrUpdateMessage({
-                        id: msg.messageId,
-                        seq: msg.seq,
-                        role: 'assistant',
-                        channel: msg.channel ?? existing?.channel,
-                        replyTo: msg.replyTo ?? existing?.replyTo,
-                        content: msg.content,
-                        timestamp: createdAt,
-                        status: 'processing',
-                    });
-                } else if (!existing) {
+                if (!existing) {
                     store.addOrUpdateMessage({
                         id: msg.messageId,
                         seq: msg.seq,
@@ -1775,6 +1799,7 @@ export class AssistantClient {
             }
 
             case 'approval_request': {
+                if (!validApproval(msg) || !Number.isSafeInteger(msg.seq)) return;
                 store.setCurrentSeq(msg.seq);
                 // 追加到待审批队列：同一会话并发多个工具各自请求审批时逐卡展示
                 store.addPendingApproval({
@@ -1790,6 +1815,8 @@ export class AssistantClient {
             }
 
             case 'task_status': {
+                if (!validTask(msg.state, msg.pendingApprovals) || !Number.isSafeInteger(msg.seq)) return;
+                if (msg.pendingApprovals) store.setPendingApprovals(msg.pendingApprovals);
                 store.setCurrentSeq(msg.seq);
                 store.setTaskState(msg.state);
                 if (msg.state === 'completed' || msg.state === 'stopped' || msg.state === 'error') {
@@ -1826,6 +1853,7 @@ export class AssistantClient {
             }
 
             case 'message_deleted': {
+                if (!validId(msg.messageId)) return;
                 store.noteOutboxReceipt(msg.messageId, 'deleted');
                 this.olderChat?.deletedIds.add(msg.messageId);
                 this.sendRetries.delete(msg.messageId);
@@ -1845,6 +1873,7 @@ export class AssistantClient {
             }
 
             case 'cancel_failed': {
+                if (!validId(msg.messageId) || (msg.reason !== 'already_started' && msg.reason !== 'not_found')) return;
                 store.noteOutboxReceipt(msg.messageId, 'cancel_failed');
                 store.removeFromPendingCancelQueue(msg.messageId);
                 const backup = this.cancellingMessages.get(msg.messageId);

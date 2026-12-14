@@ -37,7 +37,7 @@ import { syncService } from '../src/services/SyncService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
-import type { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
+import type { ChatMessage, ServerMessage } from '../src/types/assistantProtocol';
 import type { RootStackParamList } from '../src/types/navigation';
 import { theme } from '../src/utils/theme';
 
@@ -588,9 +588,9 @@ describe('从绿天底栏进入动态', () => {
     });
 
     it('点主聊天头像和名字进入工作记录，实时更新列表、详情标题并可从对账恢复', async () => {
-        const request: AssistantMessage = { id: 'request', seq: 1, role: 'user', status: 'sent',
+        const request: ChatMessage = { id: 'request', seq: 1, role: 'user', status: 'sent',
             content: '那就改吧', timestamp: first.clippedAt };
-        const reply: AssistantMessage = { id: 'reply', seq: 2, role: 'assistant', status: 'done', replyTo: request.id,
+        const reply: ChatMessage = { id: 'reply', seq: 2, role: 'assistant', status: 'done', replyTo: request.id,
             content: '已修复切回前台时的重复重连', timestamp: first.clippedAt + 1, completedAt: first.clippedAt + 60_000 };
         const title = '修复前台重复重连';
         const client = AssistantClient.getInstance();
@@ -628,7 +628,7 @@ describe('从绿天底栏进入动态', () => {
                 status: 'done' as const,
                 summary: `read: file-${i + 1}.ts`,
             }));
-            const req2: AssistantMessage = {
+            const req2: ChatMessage = {
                 id: 'req-2',
                 seq: 5,
                 role: 'user',
@@ -636,7 +636,7 @@ describe('从绿天底栏进入动态', () => {
                 content: '核对 6 份文件',
                 timestamp: first.clippedAt + 120_000,
             };
-            const reply2: AssistantMessage = {
+            const reply2: ChatMessage = {
                 id: 'reply-2',
                 seq: 6,
                 role: 'assistant',

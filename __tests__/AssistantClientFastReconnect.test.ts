@@ -93,6 +93,49 @@ describe('AssistantClient connection recovery', () => {
         return ws;
     }
 
+    it('对账保留长期授权选项，其他设备应答后只保留剩余审批', async () => {
+        const ws = await ready();
+        const first = { approvalId: 'a', prompt: '确认', status: 'pending' as const,
+            choices: [{ id: 'always', label: '始终允许' }] };
+        const second = { ...first, approvalId: 'b' };
+        ws.receive({ ...sync, taskState: 'awaiting_approval', pendingApprovals: [first, second], currentSeq: 1 });
+        expect(useAssistantStore.getState().pendingApprovals).toEqual([first, second]);
+        ws.receive({ type: 'task_status', sessionId: 'main', seq: 2, state: 'awaiting_approval', pendingApprovals: [first] });
+        expect(useAssistantStore.getState().pendingApprovals).toEqual([first]);
+        ws.receive({ type: 'task_status', sessionId: 'main', seq: 3, state: 'processing', pendingApprovals: [] });
+        expect(useAssistantStore.getState().pendingApprovals).toEqual([]);
+    });
+
+    it('异常回执与对账不会提前出队、覆盖消息或推进游标', async () => {
+        const ws = await ready();
+        ws.receive({ ...sync, syncEpoch: 'epoch', currentSeq: 1, replaceCache: true });
+        const id = client.sendMessage('保留待发');
+        const before = useAssistantStore.getState();
+        const malformed = (frame: unknown) => ws.onmessage?.({ data: JSON.stringify(frame) });
+        malformed({ type: 'message_ack', messageId: id, status: 'error' });
+        malformed({ type: 'message_ack', messageId: id, seq: 0, status: 'sent' });
+        malformed({ ...sync, currentSeq: 2, replaceCache: true, deletedMessageIds: [id], messages: [null] });
+        malformed({ ...sync, currentSeq: 2, replaceCache: true, deletedMessageIds: [id], pendingApprovals: [{}] });
+        const current = useAssistantStore.getState();
+        expect(current.pendingSendQueue.map(item => item.messageId)).toEqual([id]);
+        expect(current.messages).toBe(before.messages);
+        expect(current.chatSyncCursor).toEqual({ epoch: 'epoch', seq: 1 });
+        ws.receive({ type: 'message_ack', messageId: id, seq: 2, status: 'sent' });
+        expect(useAssistantStore.getState().pendingSendQueue).toHaveLength(0);
+    });
+
+    it('发送附件时本机路径只留在待发队列', async () => {
+        const ws = await ready();
+        const file = { name: 'a.txt', type: 'file' as const, content: 'text' };
+        const local = { ...file, uri: 'file:///local' };
+        const id = client.sendMessage('附件', [local]);
+        await jest.advanceTimersByTimeAsync(0);
+        expect(JSON.parse(ws.send.mock.calls.at(-1)?.[0])).toMatchObject({ messageId: id, attachments: [file] });
+        expect(ws.send.mock.calls.at(-1)?.[0]).not.toContain(local.uri);
+        expect(useAssistantStore.getState().pendingSendQueue[0].attachments).toEqual([local]);
+        ws.receive({ type: 'message_ack', messageId: id, seq: 1, status: 'sent' });
+    });
+
     it('resumes chat by the last applied sync after reconnecting', async () => {
         const ws = await ready();
         const firstReply = { id: 'first', role: 'assistant' as const, status: 'done' as const,

@@ -2,7 +2,7 @@ import { getChatTimeline } from '../src/utils/chatTimeline';
 import { getAssistantDisplayParts } from '../src/utils/assistantMessageParts';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
-import type { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
+import type { AssistantMessage, ChatMessage, ServerMessage } from '../src/types/assistantProtocol';
 
 const user = (id: string, timestamp: number, replyTo?: string): AssistantMessage => ({
     id, timestamp, seq: timestamp, role: 'user', content: id, status: 'sent', replyTo,
@@ -92,7 +92,8 @@ test('real-time boundary events and reconnect snapshots produce identical rows a
     handle({ type: 'event_chunk', sessionId: 'main', messageId: 'a', seq: 4, supplementBoundaries: [boundary('s', 3, 6)] });
     handle({ type: 'event_chunk', sessionId: 'main', messageId: 'a', seq: 5, delta: 'after' });
     handle({ type: 'task_status', sessionId: 'main', seq: 6, state: 'completed', completedAt: 10 });
-    const snapshot = structuredClone(useAssistantStore.getState().messages);
+    const snapshot = structuredClone(useAssistantStore.getState().messages)
+        .filter((m): m is ChatMessage => m.status !== 'sending');
     const live = visible(snapshot);
     expect(live.map(m => m.content)).toEqual(['u', 'before', 's', 'after']);
     expect(live.at(-1)?.completedAt).toBe(10);

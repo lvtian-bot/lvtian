@@ -1,6 +1,6 @@
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
-import { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
+import { AssistantMessage, ChatMessage, ServerMessage } from '../src/types/assistantProtocol';
 
 const handle = (client: AssistantClient) => (client as unknown as {
     handleServerMessage: (msg: ServerMessage) => void;
@@ -9,7 +9,7 @@ const handle = (client: AssistantClient) => (client as unknown as {
 const userMessage = (patch: Partial<AssistantMessage>): AssistantMessage => ({
     id: 'u1', seq: 10, role: 'user', content: '问题', timestamp: 1000, status: 'sent', ...patch,
 });
-const assistantMessage = (patch: Partial<AssistantMessage>): AssistantMessage => ({
+const assistantMessage = (patch: Partial<ChatMessage>): ChatMessage => ({
     id: 'a1', seq: 11, role: 'assistant', content: '回答', timestamp: 1100, status: 'done', ...patch,
 });
 

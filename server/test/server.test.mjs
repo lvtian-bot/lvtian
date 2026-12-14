@@ -89,9 +89,17 @@ test('background chat sync uses the same cursor and authenticated result as WebS
     const previous = sessions.addMessage('main', {
         id: 'old', role: 'assistant', status: 'done', content: 'previous', timestamp: 1,
     });
+    const internal = { nativeReplyReceipt: 'receipt', reportDeliveryId: 'report', workRecordTitleSeq: 1 };
+    const publicRow = { ...previous };
+    Object.assign(previous, internal);
     const initial = await (await fetch(`${endpoint}/sync`, { headers })).json();
     assert.equal(initial.replaceCache, true);
-    assert.deepEqual(initial.messages, [previous]);
+    assert.deepEqual(initial.messages, [publicRow]);
+    for (const resource of ['message?id=old', 'reply?id=old', 'sync?historyVersion=1']) {
+        const result = await (await fetch(endpoint + '/' + resource, { headers })).json();
+        assert.deepEqual(result.messages?.[0] ?? result, publicRow);
+    }
+    assert.equal(previous.nativeReplyReceipt, internal.nativeReplyReceipt);
     server.publishAutonomousJobReply('main', { engineSessionId: 'session', turn: 2, text: 'result' });
     assert.equal(requests[0].data.type, 'lvtian_chat_sync');
     const [targetId] = JSON.parse(requests[0].data.messageIds);
@@ -1041,6 +1049,28 @@ async function openAuthenticatedClient(port, token, received) {
     return ws;
 }
 
+test('聊天正文和附件先校验再收件，不保存或回传手机路径', async t => {
+    const { server, sessionManager, tmp, port } = await buildWiredServer();
+    const received = [];
+    const ws = await openAuthenticatedClient(port, server.config.token, received);
+    t.after(async () => {
+        ws.terminate();
+        await server.stop();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    for (const data of [{ content: 3 }, { content: '', attachments: [null] }]) {
+        ws.send(JSON.stringify({ type: 'chat', messageId: 'bad', ...data }));
+    }
+    const file = { type: 'file', name: 'test.txt', content: 'text' };
+    ws.send(JSON.stringify({ type: 'chat', messageId: 'ok', content: 'read', attachments: [{ ...file, uri: 'file:///local' }] }));
+    const ack = await waitForMsg(received, m => m.messageId === 'ok', '有效附件回执');
+    assert.deepEqual(ack.attachments, [file]);
+    assert.equal(received.filter(m => m.messageId === 'bad' && m.seq === 0 && m.status === 'error').length, 2);
+    const users = sessionManager.getOrCreateSession('main').messages.filter(m => m.role === 'user');
+    assert.deepEqual(users.map(m => m.id), ['ok']);
+    assert.deepEqual(users[0].attachments, [file]);
+});
+
 test('保存完成回复失败后引擎收尾不能改回完成，重连和重启均保持中断', async t => {
     const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 1 });
     const received = [];
@@ -1244,7 +1274,7 @@ for (const channel of [undefined, 'weixin']) {
 
         const session = sessionManager.getOrCreateSession('main');
         assert.equal(session.taskState, 'completed');
-        assert.equal(session.pendingApproval, undefined, '应答后待审批登记应清空');
+        assert.deepEqual(session.pendingApprovals, [], '应答后待审批登记应清空');
 
         assert.equal(session.messages.find(m => m.role === 'assistant').channel, channel);
     });
@@ -1402,9 +1432,22 @@ test('同一会话并发审批：两卡独立下发、各自应答互不丢弃',
     const session = sessionManager.getOrCreateSession('main');
     assert.equal(session.pendingApprovals.length, 2, '服务端待审批队列应同时登记两项');
 
+    const peerFrames = [];
+    const peer = await openAuthenticatedClient(port, server.config.token, peerFrames);
+    ws.send(JSON.stringify({ type: 'approval_response', approvalId: approvals[1].approvalId, approved: 'false' }));
+    ws.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
+    const restored = await waitForMsg(received, m => m.type === 'sync_result', '无效应答不得移除审批');
+    assert.equal(restored.pendingApprovals.length, 2);
+
     // 先应答第二张卡，再应答第一张卡：先答者不得因登记顺序被丢弃
     ws.send(JSON.stringify({ type: 'approval_response', approvalId: approvals[1].approvalId, approved: false }));
+    const remaining = await waitForMsg(peerFrames, m => m.type === 'task_status' && m.pendingApprovals?.length === 1, '另一设备同步审批');
+    assert.equal(remaining.state, 'awaiting_approval');
+    assert.equal(remaining.pendingApprovals[0].approvalId, approvals[0].approvalId);
+    assert.equal(session.taskState, 'awaiting_approval');
     ws.send(JSON.stringify({ type: 'approval_response', approvalId: approvals[0].approvalId, approved: true }));
+    await waitForMsg(peerFrames, m => m.state === 'processing' && m.pendingApprovals?.length === 0, '审批全部结束');
+    peer.close();
 
     await waitForMsg(received, (m) => m.type === 'task_status' && m.state === 'completed', '完成终态');
     const allDeltas = received.filter((m) => m.type === 'event_chunk' && m.delta).map((m) => m.delta).join('');
