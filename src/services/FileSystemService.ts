@@ -1,3 +1,4 @@
+import { replaceWithBackup } from './NativeDownloadService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import CryptoJS from 'crypto-js';
 import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
@@ -349,7 +350,16 @@ class FileSystemService {
                 parentDir.create({ intermediates: true });
             }
 
-            await file.write(content);
+            // 先写临时文件，防止空间不足或写入异常截断现有笔记。
+            const temp = new File(parentDir, '.write-' + Date.now() + '-' + Math.random().toString(36).slice(2) + '.tmp');
+            let retain = false;
+            try {
+                await temp.write(content);
+                await replaceWithBackup(temp, file, () => { retain = true; });
+            } catch (error) {
+                try { if (!retain && temp.exists && temp.uri !== file.uri) temp.delete(); } catch { /* 保留写入异常 */ }
+                throw error;
+            }
         } catch (error) {
             console.error('Error writing file:', error);
             throw error;

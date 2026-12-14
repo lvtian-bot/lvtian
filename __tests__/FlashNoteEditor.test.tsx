@@ -118,6 +118,21 @@ describe('闪念编辑器', () => {
         }
     });
 
+    it('读取旧文件失败后停留在编辑页并保留草稿，再次保存成功才清除', async () => {
+        await mount({ flashNoteId: 'new' });
+        const key = flashNoteService.getDraftKey({ flashNoteId: 'new' });
+        await act(async () => { input().props.onChangeMarkdown('尚未保存'); });
+        await act(async () => { await jest.advanceTimersByTimeAsync(550); });
+        mockGetMarkdown.mockResolvedValue('尚未保存');
+        jest.mocked(flashNoteService.addNote).mockRejectedValueOnce(new Error('不可读'));
+        await act(async () => { saveButton().props.onPress(); });
+        expect(mockGoBack).not.toHaveBeenCalled();
+        expect(await AsyncStorage.getItem(key)).toContain('尚未保存');
+        await act(async () => { saveButton().props.onPress(); });
+        expect(await AsyncStorage.getItem(key)).toBeNull();
+        expect(mockGoBack).toHaveBeenCalledTimes(1);
+    });
+
     it('新建闪念的预填内容聚焦后可以直接保存', async () => {
         const shared = 'https://example.com';
         mockGetMarkdown.mockResolvedValue(shared);

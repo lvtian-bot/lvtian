@@ -2,7 +2,7 @@ import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { DeviceEventEmitter } from 'react-native';
 import { useFlashNoteList } from '../src/hooks/useFlashNoteList';
-import { flashNoteService, FLASH_NOTES_UPDATED_EVENT } from '../src/services/FlashNoteService';
+import { flashNoteService, FLASH_NOTES_UPDATED_EVENT, BATCH_SYNC_STATUS_CHANGED_EVENT } from '../src/services/FlashNoteService';
 import { fsService } from '../src/services/FileSystemService';
 
 type Note = { id: string };
@@ -28,6 +28,21 @@ describe('切换同步位置后归档下载完成', () => {
     afterEach(async () => {
         await act(async () => renderer.unmount());
         jest.restoreAllMocks();
+    });
+
+    it('主文件上传完成时保留归档文件的冲突提示', async () => {
+        await act(async () => { renderer = Renderer.create(<Timeline />); });
+        await act(async () => {
+            DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, {
+                status: 'conflict', conflicts: [files[1]], uploadErrors: [main],
+            });
+            DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, {
+                status: 'synced', filePath: main, conflicts: [], uploadErrors: [],
+            });
+        });
+        expect(list.syncStatus).toBe('conflict');
+        expect(list.conflictedFiles).toEqual([files[1]]);
+        expect(list.uploadErrorFiles).toEqual([]);
     });
 
     it('首屏只有主文件，同步完成后自动发现归档并保留后续分页深度', async () => {
