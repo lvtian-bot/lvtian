@@ -132,6 +132,31 @@ export async function listCloudRecordings(provider: WebDavProvider, folder: stri
     return files;
 }
 
+// 仅保存列目录所需的元数据，文稿关联和传输登记仍以实时核对为准。
+export function encodeRecordingList(files: Map<string, CloudFileItem>) {
+    return JSON.stringify(Array.from(files.values(), ({ key, size, etag, lastModified }) => ({
+        key, size, etag, lastModified,
+    })));
+}
+
+export function decodeRecordingList(content: string, folder: string) {
+    try {
+        const rows: unknown = JSON.parse(content);
+        if (!Array.isArray(rows)) return;
+        const files = new Map<string, CloudFileItem>();
+        for (const row of rows) {
+            if (!row || typeof row !== 'object') return;
+            const { key, size, etag, lastModified } = row;
+            if (typeof key !== 'string' || !key.startsWith(folder + '/') || !isSafeWebDavPath(key)
+                || !Number.isSafeInteger(size) || size < 0 || typeof etag !== 'string' || typeof lastModified !== 'string') return;
+            const parts = key.slice(folder.length + 1).split('/');
+            if (parts.length !== 3 || !yearPart.test(parts[0]) || !monthPart.test(parts[1]) || !/^.+\.m4a$/.test(parts[2])) return;
+            files.set(key, { key, size, etag, lastModified });
+        }
+        return files;
+    } catch { /* 损坏的副本按未命中处理 */ }
+}
+
 function remoteCopy(target: RecordingTarget, file: ListedAudio): RemoteRecording {
     const split = file.key.lastIndexOf('/');
     return { ...target, folder: file.key.slice(0, split), name: file.key.slice(split + 1),

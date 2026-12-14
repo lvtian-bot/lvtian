@@ -22,9 +22,9 @@ import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useMeetingRecorder } from '../services/meetingRecorder';
-import { localItem, type RecordingItem } from '../services/recordingLibrary';
+import type { RecordingItem } from '../services/recordingLibrary';
 import { useRecordingTransfers } from '../services/recordingTransfers';
-import { recordingLibrary, transferRecording, watchRecordingSummaryTitle } from '../services/recordingWebDav';
+import { recordingLibrary, recordingLibraryIdentity, transferRecording, watchRecordingSummaryTitle } from '../services/recordingWebDav';
 import { getRecordingDuration } from '../services/recordingDuration';
 import type { RecordingStackParamList, RootStackParamList } from '../types/navigation';
 import { auxFontSizes } from '../utils/fontSize';
@@ -32,6 +32,7 @@ import { recordingAccent } from '../utils/recordingPresentation';
 import { formatRecordingTime } from '../utils/recordingTime';
 import { theme } from '../utils/theme';
 
+const emptyRecordings: RecordingItem[] = [];
 const iconWidth = 32;
 const iconGap = 12;
 const startButtonHeight = 48;
@@ -177,7 +178,9 @@ export function RecordingsScreen({ navigation }: Props) {
     const isFocused = useIsFocused();
     const { operation, confirmDelete } = useRecordingFileActions();
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
-    const [recordings, setRecordings] = useState<RecordingItem[]>([]);
+    const identity = useSettingsStore(recordingLibraryIdentity);
+    const [library, setLibrary] = useState<{ identity: string; items: RecordingItem[] }>({ identity, items: [] });
+    const recordings = library.identity === identity ? library.items : emptyRecordings;
     const [listError, setListError] = useState(false);
     const [durations, setDurations] = useState<Record<string, number>>({});
     const durationsRef = useRef<Record<string, number>>({});
@@ -186,9 +189,6 @@ export function RecordingsScreen({ navigation }: Props) {
     useScrollToTop(listRef);
     const [refreshing, setRefreshing] = useState(false);
     const revision = useRecordingTransfers(state => state.revision);
-    const config = useSettingsStore(state => state.webDavConfig);
-    const provider = useSettingsStore(state => state.cloudProvider);
-    const hydrated = useSettingsStore(state => state.hasHydrated);
     const request = useRef<AbortController | undefined>(undefined);
     const reload = useCallback(async () => {
         request.current?.abort();
@@ -199,16 +199,17 @@ export function RecordingsScreen({ navigation }: Props) {
         try {
             const list = await fsService.listRecordings();
             if (signal.aborted) return;
-            setRecordings(list.map(localItem));
+            const show = (items: RecordingItem[]) => {
+                if (!signal.aborted) setLibrary({ identity, items });
+            };
             setListError(false);
-            const merged = await recordingLibrary(list, signal);
-            if (!signal.aborted) setRecordings(merged);
+            show(await recordingLibrary(list, signal, show));
         } catch {
             if (!signal.aborted) setListError(true);
         } finally {
             if (!signal.aborted) setRefreshing(false);
         }
-    }, []);
+    }, [identity]);
     const [openId, setOpenId] = useState<string>();
     useEffect(() => {
         if (openId && !recordings.some(item => item.local?.id === openId)) setOpenId(undefined);
@@ -234,7 +235,7 @@ export function RecordingsScreen({ navigation }: Props) {
         }
         reload();
         return () => { request.current?.abort(); };
-    }, [isFocused, lastSaved, reload, closeRow, revision, config, provider, hydrated]);
+    }, [isFocused, lastSaved, reload, closeRow, revision]);
 
     useEffect(() => {
         if (!isFocused) return;
@@ -285,7 +286,7 @@ export function RecordingsScreen({ navigation }: Props) {
                 delete next[recording.id];
                 return next;
             });
-            setRecordings(current => current.filter(item => item.id !== recording.id));
+            setLibrary(current => ({ ...current, items: current.items.filter(item => item.id !== recording.id) }));
             if (navigation.isFocused()) reload();
         });
     };

@@ -1,23 +1,30 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { File } from 'expo-file-system';
+import { Directory, File, Paths } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import * as SecureStore from 'expo-secure-store';
 import { AppState } from 'react-native';
 import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
 import type { LocalRecording } from '../src/services/FileSystemService';
-import { deleteRecordingFromApp, hasRecordingCopy, queueRecordingUpload, startRecordingWebDav } from '../src/services/recordingWebDav';
+import { cachedCopy, openDisplayCopy } from '../src/services/displayCache';
+import { deleteRecordingFromApp, hasRecordingCopy, queueRecordingUpload, recordingLibraryIdentity, startRecordingWebDav } from '../src/services/recordingWebDav';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-network', () => ({ getNetworkStateAsync: jest.fn(), addNetworkStateListener: jest.fn() }));
 jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn() }));
 jest.mock('../src/services/FileSystemService', () => ({ fsService: {
+    displayCacheDirectory: () => mockDirectory(),
     getRecording: (id: string) => mockGetRecording(id),
     deleteRecording: (recording: LocalRecording) => mockDeleteRecording(recording),
 } }));
 
 type FetchResponse = Awaited<ReturnType<typeof expoFetch>>;
+const mockDirectory = () => {
+    const dir = new Directory(Paths.cache, 'test-recording-list');
+    if (!dir.exists) dir.create();
+    return dir;
+};
 const mockGetRecording = jest.fn<Promise<LocalRecording | undefined>, [string]>();
 const mockDeleteRecording = jest.fn<Promise<void>, [LocalRecording]>();
 
@@ -288,6 +295,23 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         await drain();
         expect(File.prototype.upload).not.toHaveBeenCalled();
         expect(methods()).toEqual(['MKCOL', 'PROPFIND']);
+    });
+
+    it('确认联动删除后从磁盘列表移除对应录音，保留其他条目', async () => {
+        await queueRecordingUpload(recording);
+        await drain();
+        const cacheKey = recordingLibraryIdentity(useSettingsStore.getState());
+        const copy = openDisplayCopy(cacheKey);
+        const item = { key: folder + '/' + recording.title + '.m4a', size, lastModified: '', etag: 'file-etag' };
+        const other = { ...item, key: folder + '/其他录音.m4a' };
+        await copy.save({ content: JSON.stringify([item, other]) });
+        copy.close();
+        transport.mockResolvedValueOnce(found()).mockResolvedValueOnce(noBody(204));
+        await deleteRecordingFromApp(recording);
+        await drain();
+        expect(await entry()).toBeNull();
+        expect(methods()).toContain('DELETE');
+        expect(JSON.parse((await cachedCopy(cacheKey))!.content)).toEqual([other]);
     });
 
     it('换账号后保留原目标的删除待办，直到原账号可用', async () => {

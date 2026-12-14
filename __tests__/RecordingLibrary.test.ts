@@ -4,7 +4,8 @@ import * as SecureStore from 'expo-secure-store';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { WebDavProvider } from '../src/services/WebDavProvider';
 import { useSettingsStore } from '../src/store/useSettingsStore';
-import { deleteLocalRecording, readRecordingNote, recordingLibrary, transferRecording, watchRecordingSummaryTitle, writeRecordingNote } from '../src/services/recordingWebDav';
+import { deleteLocalRecording, readRecordingNote, recordingLibrary, recordingLibraryIdentity, transferRecording, watchRecordingSummaryTitle, writeRecordingNote } from '../src/services/recordingWebDav';
+import { cachedCopy, openDisplayCopy } from '../src/services/displayCache';
 import { useRecordingTransfers } from '../src/services/recordingTransfers';
 import { downloadToFile } from '../src/services/NativeDownloadService';
 import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
@@ -30,6 +31,7 @@ let files: CloudFileItem[];
 beforeEach(async () => {
     await resetOperationDiagnosticsState();
     await AsyncStorage.clear();
+    for (const file of fsService.displayCacheDirectory().list()) file.delete();
     jest.clearAllMocks();
     useRecordingTransfers.setState({ items: {}, revision: 0 });
     useSettingsStore.setState({ hasHydrated: true, cloudProvider: 'webdav',
@@ -63,6 +65,80 @@ beforeEach(async () => {
 afterEach(async () => {
     jest.restoreAllMocks();
     for (const recording of await fsService.listRecordings()) await fsService.deleteRecording(recording);
+});
+
+it('首次先显示本机，重新打开先合并磁盘列表，再按最新完整目录增删', async () => {
+    const preview = jest.fn();
+    const first = await recordingLibrary([], undefined, preview);
+    expect(preview).toHaveBeenCalledWith([]);
+    const cacheKey = recordingLibraryIdentity(useSettingsStore.getState());
+    expect(JSON.parse((await cachedCopy(cacheKey))!.content)).toEqual([audio]);
+    preview.mockClear();
+    const other = { ...local, title: '手机新录音' };
+    files = [{ ...audio, key: directory + '/刚上传.m4a' }];
+    const updated = await recordingLibrary([other], undefined, preview);
+    expect(preview.mock.invocationCallOrder[0]).toBeLessThan(jest.mocked(provider.listDirectory).mock.invocationCallOrder[3]);
+    expect(preview).toHaveBeenCalledTimes(1);
+    expect(preview.mock.calls[0][0]).toEqual([first[0], expect.objectContaining({ local: other })]);
+    expect(preview.mock.calls[0][0][1].upload).toBeUndefined();
+    expect(updated.map(item => item.title)).toEqual(['刚上传', '手机新录音']);
+    files = [];
+    expect(await recordingLibrary([], undefined, preview)).toEqual([]);
+    expect(JSON.parse((await cachedCopy(cacheKey))!.content)).toEqual([]);
+    expect(provider.putRecording).not.toHaveBeenCalled();
+    expect(downloadToFile).not.toHaveBeenCalled();
+});
+
+it('断网及目录截断保留列表，按本机现状去重，不从缓存登记副本或授予上传权限', async () => {
+    await recordingLibrary([]);
+    const preview = jest.fn();
+    jest.mocked(provider.listDirectory).mockRejectedValueOnce(new Error('offline'))
+        .mockResolvedValueOnce({ files: [], truncated: true }).mockRejectedValueOnce(new Error('offline'));
+    await expect(recordingLibrary([local], undefined, preview)).rejects.toThrow('offline');
+    expect(preview).toHaveBeenLastCalledWith([{ id: local.id, title: local.title, startedAt: local.startedAt, local }]);
+    expect(await AsyncStorage.getItem(key)).toBeNull();
+    await expect(recordingLibrary([], undefined, preview)).rejects.toThrow('Incomplete');
+    await expect(recordingLibrary([], undefined, preview)).rejects.toThrow('offline');
+    expect(preview).toHaveBeenLastCalledWith([expect.objectContaining({ title: local.title, download: expect.anything() })]);
+    await AsyncStorage.setItem(key, JSON.stringify({ ...backup, deletion: 'remote' }));
+    jest.mocked(provider.listDirectory).mockRejectedValueOnce(new Error('offline'));
+    await expect(recordingLibrary([], undefined, preview)).rejects.toThrow('offline');
+    expect(preview).toHaveBeenLastCalledWith([]);
+});
+
+it.each([{ username: 'other' }, { server: 'https://test.example/elsewhere' }, { recordingFolder: '第二目录' }])(
+    '身份或目录改变后不显示原来的云端条目 %o', async change => {
+        await recordingLibrary([]);
+        useSettingsStore.getState().setWebDavConfig(change);
+        const preview = jest.fn();
+        jest.mocked(provider.listDirectory).mockRejectedValueOnce(new Error('offline'));
+        await expect(recordingLibrary([], undefined, preview)).rejects.toThrow('offline');
+        expect(preview).toHaveBeenCalledTimes(1);
+        expect(preview).toHaveBeenCalledWith([]);
+    },
+);
+
+it('缓存包含越界路径时退回本机列表，随后用云端结果修复', async () => {
+    const cacheKey = recordingLibraryIdentity(useSettingsStore.getState());
+    const request = openDisplayCopy(cacheKey);
+    await request.save({ content: JSON.stringify([{ ...audio, key: directory + '/../错误.m4a' }]) });
+    request.close();
+    const preview = jest.fn();
+    expect(await recordingLibrary([], undefined, preview)).toHaveLength(1);
+    expect(preview).toHaveBeenCalledWith([]);
+    expect(JSON.parse((await cachedCopy(cacheKey))!.content)).toEqual([audio]);
+});
+
+it('离开页面时中止未完成的目录读取，迟到的空列表不覆盖磁盘副本', async () => {
+    await recordingLibrary([]);
+    const controller = new AbortController();
+    jest.mocked(provider.listDirectory).mockImplementationOnce(async () => {
+        controller.abort();
+        return { files: [], truncated: false };
+    });
+    await expect(recordingLibrary([], controller.signal)).rejects.toThrow();
+    const cacheKey = recordingLibraryIdentity(useSettingsStore.getState());
+    expect(JSON.parse((await cachedCopy(cacheKey))!.content)).toEqual([audio]);
 });
 
 it('只读年、月两层目录，同月同名即配对，无需原有登记、大小或版本相同', async () => {
