@@ -1,6 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 
 interface MigrationState {
     version: 1;
@@ -76,9 +77,7 @@ async function finishCommittedCopying(target: string, staging: string, stateFile
 }
 
 async function writeState(stateFile: string, state: MigrationState): Promise<void> {
-    const temporary = `${stateFile}.${process.pid}.tmp`;
-    await fs.writeFile(temporary, `${JSON.stringify(state)}\n`, { mode: 0o600 });
-    await fs.rename(temporary, stateFile);
+    await writeFileAtomic(stateFile, `${JSON.stringify(state)}\n`, { mode: 0o600, dirMode: 0o700 });
 }
 
 /**

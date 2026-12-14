@@ -1,10 +1,7 @@
 import { createHash } from 'node:crypto';
-import fs from 'node:fs';
-import os from 'node:os';
-import path from 'node:path';
 import { attributionHeaders } from '@deepseek-ai/dsh-llm';
-import yaml from 'yaml';
-import type { DshModelSelection } from './dshConfigManager.js';
+import { readUsageCredentials } from './modelCredentials.js';
+import { resolveMainDshHome, type DshModelSelection } from './dshConfigManager.js';
 
 export interface ChatGptUsageWindow {
     limitWindowSeconds: number;
@@ -55,7 +52,6 @@ export interface AccountUsageSnapshot {
 
 export interface AccountUsageOptions {
     dshHomeDir?: string;
-    getDeepSeekApiKey?: () => string | undefined;
     getDeepSeekBaseUrl?: () => string;
     chatgptBaseUrl?: string;
     fetchFn?: typeof fetch;
@@ -74,7 +70,6 @@ const DEFAULT_DEEPSEEK_CACHE_TTL_MS = 30_000;
 const DEFAULT_REQUEST_TIMEOUT_MS = 10_000;
 const DEFAULT_DEEPSEEK_BASE_URL = 'https://api.deepseek.com';
 const DEFAULT_CHATGPT_BASE_URL = 'https://chatgpt.com';
-const CODEX_CREDENTIAL_RECORD = 'llm-pi-ai/openai-codex';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -82,20 +77,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function nonEmptyString(value: unknown): string | null {
     return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null;
-}
-
-export function resolveDshHomeDir(dshProfileDir?: string): string {
-    const envHome = nonEmptyString(process.env.DSH_HOME);
-    if (envHome) return envHome;
-    if (dshProfileDir) {
-        const normalized = path.resolve(dshProfileDir);
-        const marker = path.join('.dsh', 'profiles', 'acp');
-        if (normalized.endsWith(marker)) {
-            const home = normalized.slice(0, -marker.length).replace(/[/\\]+$/, '') || '/';
-            return path.join(home, '.dsh');
-        }
-    }
-    return path.join(os.homedir(), '.dsh');
 }
 
 function normalizeDeepSeekBaseUrl(raw: string): string {
@@ -205,11 +186,6 @@ function classifyFetchError(err: unknown, timedOut: boolean): string {
     return 'network_error';
 }
 
-interface ParsedCredentialsFile {
-    codexPayload?: Record<string, unknown>;
-    deepSeekKeyRef?: string;
-}
-
 interface CachedChatGptEntry {
     tokenFingerprint: string;
     fetchedAt: number;
@@ -243,7 +219,7 @@ export class AccountUsageService {
     private deepSeekInFlight: { keyFingerprint: string; promise: Promise<DeepSeekUsageSection> } | null = null;
 
     constructor(private readonly options: AccountUsageOptions = {}) {
-        this.dshHomeDir = options.dshHomeDir ?? resolveDshHomeDir();
+        this.dshHomeDir = options.dshHomeDir ?? resolveMainDshHome();
         this.fetchFn = options.fetchFn ?? globalThis.fetch;
         this.now = options.now ?? Date.now;
         this.chatGptCacheTtlMs = options.chatGptCacheTtlMs ?? DEFAULT_CHATGPT_CACHE_TTL_MS;
@@ -263,16 +239,16 @@ export class AccountUsageService {
     ): Promise<AccountUsageSnapshot> {
         const forceRefresh = options?.forceRefresh === true;
         const scope: AccountUsageScope = options?.scope ?? 'all';
-        const credentials = this.readCredentialsFile();
-        const deepSeekKey = this.resolveDeepSeekApiKey(credentials);
+        const { codexPayload: payload, deepSeekKey } = readUsageCredentials(this.dshHomeDir);
+        const codexPayload = isRecord(payload) ? payload : undefined;
 
         const needChatGpt = scope === 'all' || activeModel.provider === 'openai-codex';
         const needDeepSeek = scope === 'all' || activeModel.provider === 'deepseek-official';
 
         const [chatGptResult, deepSeekResult] = await Promise.all([
             needChatGpt
-                ? this.resolveChatGpt(credentials.codexPayload, forceRefresh)
-                : Promise.resolve(this.peekChatGptCache(credentials.codexPayload)),
+                ? this.resolveChatGpt(codexPayload, forceRefresh)
+                : Promise.resolve(this.peekChatGptCache(codexPayload)),
             needDeepSeek
                 ? this.resolveDeepSeek(deepSeekKey, forceRefresh)
                 : Promise.resolve(this.peekDeepSeekCache(deepSeekKey)),
@@ -452,47 +428,6 @@ export class AccountUsageService {
 
         const section = await this.deepSeekInFlight.promise;
         return { section, fetchedAt: this.now() };
-    }
-
-    private readCredentialsFile(): ParsedCredentialsFile {
-        const credentialsPath = path.join(this.dshHomeDir, '.credentials.yaml');
-        if (!fs.existsSync(credentialsPath)) return {};
-        try {
-            const raw = fs.readFileSync(credentialsPath, 'utf8');
-            const parsed = yaml.parse(raw);
-            if (!isRecord(parsed)) return {};
-
-            let codexPayload: Record<string, unknown> | undefined;
-            if (isRecord(parsed.records)) {
-                const record = parsed.records[CODEX_CREDENTIAL_RECORD];
-                if (isRecord(record) && isRecord(record.payload)) {
-                    codexPayload = record.payload;
-                }
-            }
-
-            let deepSeekKeyRef: string | undefined;
-            if (isRecord(parsed.refs)) {
-                const refEntry = parsed.refs.DEEPSEEK_API_KEY;
-                if (typeof refEntry === 'string' && refEntry.trim()) {
-                    deepSeekKeyRef = refEntry.trim();
-                } else if (isRecord(refEntry)) {
-                    const nested = nonEmptyString(refEntry.value) ?? nonEmptyString(refEntry.secret);
-                    if (nested) deepSeekKeyRef = nested;
-                }
-            }
-
-            return { codexPayload, deepSeekKeyRef };
-        } catch {
-            return {};
-        }
-    }
-
-    private resolveDeepSeekApiKey(credentials: ParsedCredentialsFile): string | undefined {
-        if (this.options.getDeepSeekApiKey) {
-            return nonEmptyString(this.options.getDeepSeekApiKey()) ?? undefined;
-        }
-        // Match DSH credentials-local: a managed value takes precedence over the environment fallback.
-        return credentials.deepSeekKeyRef ?? nonEmptyString(process.env.DEEPSEEK_API_KEY) ?? undefined;
     }
 
     private async fetchTextWithTimeout(

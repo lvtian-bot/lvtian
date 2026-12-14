@@ -1,10 +1,8 @@
 import path from 'node:path';
-import fs from 'node:fs/promises';
-import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-import yaml from 'yaml';
+import { writeDshOverlay } from './dshOverlay.js';
 import { NativeTaskHost, type NativeTaskHostOptions } from './nativeTaskHost.js';
 import { NativeTaskClient } from './nativeTaskClient.js';
 import { NativeTaskService } from './nativeTaskService.js';
@@ -147,18 +145,9 @@ export class NativeTaskRuntime {
     /** Only a local module path is written; bearer credentials remain in child environment. */
     async prepareAcpOverlay(): Promise<string> {
         if (this.closed) throw new Error('native_tasks_stopped');
-        await fs.mkdir(this.options.root, { recursive: true, mode: 0o700 });
-        const content = yaml.stringify([{ insert: [{
+        return writeDshOverlay(this.options.root, 'acp-task-bridge', [{ insert: [{
             id: 'lvtian-task-tool-bridge',
             name: fileURLToPath(new URL('./nativeTaskToolBridge.js', import.meta.url)),
-        }] }]);
-        const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
-        const overlay = path.join(this.options.root, `acp-task-bridge-${digest}.patch.yml`);
-        try { await fs.writeFile(overlay, content, { flag: 'wx', mode: 0o600 }); }
-        catch (error) {
-            if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-            if (await fs.readFile(overlay, 'utf8') !== content) throw new Error('native_task_bridge_overlay_conflict');
-        }
-        return overlay;
+        }] }], 'native_task_bridge_overlay_conflict');
     }
 }

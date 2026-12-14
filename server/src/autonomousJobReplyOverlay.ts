@@ -1,14 +1,10 @@
-import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
-import yaml from 'yaml';
+import { writeDshOverlay } from './dshOverlay.js';
 
 /** Register project extensions in the managed ACP child without changing any user profile. */
 export async function prepareAutonomousJobReplyOverlay(dataDir: string): Promise<string> {
-    const root = path.join(dataDir, 'autonomous-job-replies');
-    await fs.mkdir(root, { recursive: true, mode: 0o700 });
-    const content = yaml.stringify([{ insert: [{
+    return writeDshOverlay(path.join(dataDir, 'autonomous-job-replies'), 'acp-autonomous-job-reply', [{ insert: [{
         id: 'lvtian-autonomous-job-reply',
         name: fileURLToPath(new URL('./autonomousJobReplyPlugin.js', import.meta.url)),
     }, {
@@ -23,13 +19,5 @@ export async function prepareAutonomousJobReplyOverlay(dataDir: string): Promise
     }, {
         id: 'lvtian-chat-catalog',
         name: fileURLToPath(new URL('./chatCatalog.js', import.meta.url)),
-    }] }]);
-    const digest = createHash('sha256').update(content).digest('hex').slice(0, 16);
-    const target = path.join(root, `acp-autonomous-job-reply-${digest}.patch.yml`);
-    try { await fs.writeFile(target, content, { flag: 'wx', mode: 0o600 }); }
-    catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-        if (await fs.readFile(target, 'utf8') !== content) throw new Error('autonomous_job_reply_overlay_conflict');
-    }
-    return target;
+    }] }], 'autonomous_job_reply_overlay_conflict');
 }
