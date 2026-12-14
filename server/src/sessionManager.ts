@@ -66,7 +66,7 @@ type SessionLogEvent =
           contextWindowSize?: number;
           activeSessionStartSeq?: number;
       }
-    | { t: 'msg'; at: number; seq: number; m: AssistantMessage }
+    | { t: 'msg'; at: number; seq: number; m: AssistantMessage; reply?: AssistantMessage; taskState?: TaskExecutionState }
     | { t: 'delta'; at: number; seq: number; id: string; d: string }
     | { t: 'state'; at: number; seq: number; taskState: TaskExecutionState; approvals?: ApprovalRequest[] }
     | { t: 'dsh'; at: number; dshSessionId: string; workspaceContextVersion?: number; handoffPending?: boolean }
@@ -99,8 +99,10 @@ export class SessionManager {
     private writeTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
     /** 已在内存生效、尚未落盘的流式增量（会话 → 消息 → 累积文本） */
     private pendingDeltas: Map<string, Map<string, PendingDelta>> = new Map();
-    /** 活跃日志文件的累计字节数（用于轮换判定，避免每次追加 statSync） */
+    /** 活跃日志快照之后的增量字节数，用于轮换判定 */
     private activeLogBytes: Map<string, number> = new Map();
+    /** 短写后未能截断的尾部，恢复前不能向坏行后追加新回执。 */
+    private readonly damagedTails = new Map<string, number>();
 
     constructor(dataDir: string) {
         this.dataDir = dataDir;
@@ -372,12 +374,14 @@ export class SessionManager {
                 }
                 break;
             case 'msg': {
-                const idx = session.messages.findIndex((m) => m.id === ev.m.id);
-                const copy: AssistantMessage = { ...ev.m };
-                if (idx >= 0) {
-                    session.messages[idx] = copy;
-                } else {
-                    session.messages.push(copy);
+                for (const message of ev.reply ? [ev.m, ev.reply] : [ev.m]) {
+                    const idx = session.messages.findIndex(m => m.id === message.id);
+                    if (idx >= 0) session.messages[idx] = { ...message };
+                    else session.messages.push({ ...message });
+                }
+                if (ev.taskState) {
+                    session.taskState = ev.taskState;
+                    session.pendingApprovals = [];
                 }
                 session.currentSeq = Math.max(session.currentSeq, ev.seq);
                 session.updatedAt = ev.at;
@@ -477,20 +481,36 @@ export class SessionManager {
     // ------------------------------------------------------------------
 
     /** 追加一条事件（先冲刷该会话待落盘的流式增量，保证事件顺序） */
-    private appendEvent(sessionId: string, ev: SessionLogEvent): boolean {
+    private appendEvent(sessionId: string, ev: SessionLogEvent, rotate = true): boolean {
         this.flushDeltaBuffer(sessionId);
-        return this.appendRaw(sessionId, this.eventLine(ev));
+        return this.appendRaw(sessionId, this.eventLine(ev), rotate);
     }
 
-    private appendRaw(sessionId: string, line: string): boolean {
+    private appendRaw(sessionId: string, line: string, rotate = true): boolean {
         try {
             this.assertValidSessionId(sessionId);
             const dir = this.ensureSessionDir(sessionId);
             const activePath = path.join(dir, ACTIVE_LOG);
-            fs.appendFileSync(activePath, line, { encoding: 'utf8', mode: 0o600 });
+            const tail = this.damagedTails.get(sessionId);
+            if (tail !== undefined) {
+                fs.truncateSync(activePath, tail);
+                this.damagedTails.delete(sessionId);
+            }
+            const start = fs.statSync(activePath, { throwIfNoEntry: false })?.size ?? 0;
+            try {
+                fs.appendFileSync(activePath, line, { encoding: 'utf8', mode: 0o600 });
+            } catch (error) {
+                // 磁盘写满可能已写入半行。不能让下次成功写入的事件在重放时随坏行一起被丢弃。
+                if ((fs.statSync(activePath, { throwIfNoEntry: false })?.size ?? 0) > start) {
+                    this.damagedTails.set(sessionId, start);
+                    fs.truncateSync(activePath, start);
+                    this.damagedTails.delete(sessionId);
+                }
+                throw error;
+            }
             const bytes = (this.activeLogBytes.get(sessionId) ?? 0) + Buffer.byteLength(line, 'utf8');
             this.activeLogBytes.set(sessionId, bytes);
-            this.maybeRotate(sessionId);
+            if (rotate) this.maybeRotate(sessionId);
             return true;
         } catch (err) {
             console.error(`[SessionManager] 追加会话事件 ${sessionId} 失败: ${err}`);
@@ -626,6 +646,8 @@ export class SessionManager {
         msg: Omit<AssistantMessage, 'seq'>
     ): AssistantMessage {
         const session = this.getOrCreateSession(sessionId);
+        // 冲刷增量可能轮换并快照整个内存。不得让尚可回滚的消息提前进入快照。
+        this.flushDeltaBuffer(sessionId);
         session.currentSeq += 1;
         const fullMsg: AssistantMessage = {
             ...msg,
@@ -648,6 +670,56 @@ export class SessionManager {
         return fullMsg;
     }
 
+    /** 开始和结束各写一行。先写入，再用同一段重放逻辑更新内存，最后才允许快照轮换。 */
+    private commitChatEvent(session: SessionData, event: Extract<SessionLogEvent, { t: 'msg' }>): boolean {
+        if (!this.appendEvent(session.sessionId, event, false)) return false;
+        this.applyEvent(session, event);
+        this.maybeRotate(session.sessionId);
+        return true;
+    }
+
+    public beginChatTurn(sessionId: string, input: Omit<AssistantMessage, 'seq'>, replyId: string) {
+        const session = this.getOrCreateSession(sessionId);
+        const at = Date.now();
+        const user: AssistantMessage = { ...input, status: 'sent', seq: session.currentSeq + 1 };
+        const reply: AssistantMessage = {
+            id: replyId, role: 'assistant', replyTo: user.id, ...(user.channel ? { channel: user.channel } : {}),
+            content: '', timestamp: at, status: 'processing', seq: user.seq + 1,
+        };
+        const seq = reply.seq + 1;
+        if (!this.commitChatEvent(session, { t: 'msg', at, seq, m: user, reply, taskState: 'processing' })) {
+            throw new Error('chat_receipt_not_persisted');
+        }
+        return { user, reply, seq };
+    }
+
+    public finishChatTurn(
+        sessionId: string, replyId: string, taskState: 'completed' | 'error' | 'stopped',
+        details: Pick<AssistantMessage, 'completedAt' | 'errorMessage' | 'stopReason' | 'nativeReplyReceipt'>,
+    ): AssistantMessage | undefined {
+        const session = this.getOrCreateSession(sessionId);
+        const index = session.messages.findIndex(m => m.id === replyId && m.role === 'assistant');
+        if (index < 0) return;
+        const previous = session.messages[index];
+        const at = Date.now();
+        const seq = session.currentSeq + 2;
+        const reply: AssistantMessage = {
+            ...previous, ...details, status: taskState === 'completed' ? 'done' : 'error', seq: seq - 1,
+        };
+        if (!this.commitChatEvent(session, { t: 'msg', at, seq, m: reply, taskState })) {
+            // 引擎可能已产生实际操作。仅记录中断，绝不重新派发指令或宣布完成。
+            const interrupted: AssistantMessage = {
+                ...previous, status: 'error', seq: seq - 1, errorMessage: details.errorMessage ?? 'engine_error',
+            };
+            const failure = { t: 'msg', at, seq, m: interrupted, taskState: 'error' } as const;
+            if (!this.commitChatEvent(session, failure)) {
+                // 持续写入失败时，内存也必须退出处理中。重启后沿用进行中回复的中断修复。
+                this.applyEvent(session, failure);
+            }
+        }
+        return session.messages[index];
+    }
+
     /** Assign the next accepted input once, before any caller can hand it to the engine. */
     public takeQueuedMessage(
         sessionId: string, replyTo?: string, canTake?: (message: AssistantMessage) => boolean,
@@ -656,6 +728,7 @@ export class SessionManager {
         // A turn takes the earliest eligible supplement. Deferred inputs stay in their original queue order.
         const index = session.messages.findIndex(m => m.role === 'user' && m.status === 'queued' && (!canTake || canTake(m)));
         if (index < 0) return;
+        this.flushDeltaBuffer(sessionId);
         const previous = session.messages[index];
         const message: AssistantMessage = { ...previous, status: 'sent', seq: ++session.currentSeq, replyTo };
         session.messages[index] = message;
@@ -753,6 +826,7 @@ export class SessionManager {
         const session = this.getOrCreateSession(sessionId);
         const idx = session.messages.findIndex((m) => m.id === messageId);
         if (idx === -1 && (!reserveMissing || session.deletedMessages?.some(m => m.id === messageId))) return false;
+        this.flushDeltaBuffer(sessionId);
         const removed = idx >= 0 ? session.messages.splice(idx, 1)[0] : undefined;
         session.currentSeq += 1;
         const delSeq = session.currentSeq;

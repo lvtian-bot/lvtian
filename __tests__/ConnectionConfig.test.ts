@@ -212,33 +212,109 @@ describe('independent credentials, disposable chat cache, and durable outbox', (
         expect(JSON.parse(data.get(key)!).pendingSendQueue).toHaveLength(2);
     });
 
-    it('discards an unreadable outbox without blocking credentials', async () => {
+    it.each(['{bad', '{"pendingSendQueue":[]}', JSON.stringify({ pendingSendQueue: [{ ...item, withdrawal: 'bad' }], pendingCancelQueue: [] })])(
+        'keeps unreadable records intact without blocking credentials (%#)', async raw => {
+            const { start, data, storage, key } = setup({ [CONFIG]: config });
+            data.set(key, raw);
+            const store = start();
+            await flush();
+            expect(store.getState()).toMatchObject({ credentialsStatus: 'ready', outboxStatus: 'blocked', pendingSendQueue: [] });
+            expect(data.get(key)).toBe(raw);
+            expect(storage.removeItem).not.toHaveBeenCalledWith(key);
+        });
+
+    it('重发时先隔离已读出的损坏内容，隔离失败则不覆盖原记录', async () => {
         const { start, data, storage, key } = setup({ [CONFIG]: config });
         data.set(key, '{bad');
         const store = start();
         await flush();
-        expect(store.getState()).toMatchObject({ credentialsStatus: 'ready', outboxStatus: 'ready', pendingSendQueue: [] });
-        expect(JSON.parse(data.get(key)!)).toEqual({ pendingSendQueue: [], pendingCancelQueue: [] });
-        expect(storage.removeItem).not.toHaveBeenCalledWith(key);
+        const { retryOutbox } = require('../src/store/useAssistantStore') as typeof import('../src/store/useAssistantStore');
+        const write = storage.setItem.getMockImplementation();
+        storage.setItem.mockImplementation(async (name: string, value: string) => {
+            if (name === key + ':invalid') throw new Error('disk full');
+            data.set(name, value);
+        });
+        await expect(retryOutbox()).resolves.toBe(false);
+        expect(data.get(key)).toBe('{bad');
+        storage.setItem.mockImplementation(write!);
+        await expect(retryOutbox()).resolves.toBe(true);
+        await flush();
+        expect(data.get(key + ':invalid')).toBe('{bad');
+        expect(store.getState().outboxStatus).toBe('ready');
     });
 
-    it('abandons an outbox read that never finishes and saves new messages', async () => {
+    it('3.11 秒后读出的旧队列排在新消息之前，服务端确认和删除的消息不复活', async () => {
         jest.useFakeTimers();
         try {
             const { start, data, storage, key } = setup({ [CONFIG]: config });
             const pendingRead = deferred<string | null>();
+            const raw = JSON.stringify({ pendingSendQueue: [
+                item, { ...item, messageId: 'sent' }, { ...item, messageId: 'deleted' },
+                { ...item, messageId: 'edit', withdrawal: 'edit' },
+                { ...item, messageId: 'cancel', withdrawal: 'cancel' },
+            ], pendingCancelQueue: ['keep', 'done'] });
+            data.set(key, raw);
             storage.getItem.mockImplementation((name: string) => name === key ? pendingRead.promise : Promise.resolve(data.get(name) ?? null));
             const store = start();
             await flush();
-            store.getState().addToPendingSendQueue(item);
-            jest.advanceTimersByTime(3000);
+            store.getState().addToPendingSendQueue({ ...item, messageId: 'new' });
+            store.getState().noteOutboxReceipt('sent', 'accepted');
+            for (const id of ['deleted', 'done', 'edit']) store.getState().noteOutboxReceipt(id, 'deleted');
+            jest.advanceTimersByTime(3110);
             await flush();
-            expect(store.getState()).toMatchObject({ credentialsStatus: 'ready', outboxStatus: 'ready', pendingSendQueue: [item] });
-            expect(JSON.parse(data.get(key)!).pendingSendQueue).toEqual([item]);
-            pendingRead.resolve(JSON.stringify({ pendingSendQueue: [{ ...item, messageId: 'late-old' }], pendingCancelQueue: [] }));
+            expect(store.getState()).toMatchObject({ credentialsStatus: 'ready', outboxStatus: 'loading' });
+            expect(data.get(key)).toBe(raw);
+            pendingRead.resolve(raw);
             await flush();
-            expect(store.getState().pendingSendQueue).toEqual([item]);
+            expect(store.getState().pendingSendQueue).toEqual([
+                item, { ...item, messageId: 'edit', withdrawal: 'draft' },
+                { ...item, messageId: 'cancel', withdrawal: 'cancel' }, { ...item, messageId: 'new' },
+            ]);
+            expect(JSON.parse(data.get(key)!)).toEqual({
+                pendingSendQueue: store.getState().pendingSendQueue, pendingCancelQueue: ['keep'],
+            });
         } finally { jest.useRealTimers(); }
+    });
+
+    it('超时不覆盖队列，迟到的原读取恢复旧消息，新消息等待手动重发', async () => {
+        jest.useFakeTimers();
+        try {
+            const { start, data, storage, key } = setup({ [CONFIG]: config });
+            const pendingRead = deferred<string | null>();
+            data.set(key, queued);
+            storage.getItem.mockImplementation((name: string) => name === key ? pendingRead.promise : Promise.resolve(data.get(name) ?? null));
+            const store = start();
+            await flush();
+            store.getState().addToPendingSendQueue({ ...item, messageId: 'new' });
+            jest.advanceTimersByTime(10_000);
+            await flush();
+            expect(store.getState()).toMatchObject({ credentialsStatus: 'ready', outboxStatus: 'blocked',
+                pendingSendQueue: [{ messageId: 'new', failed: true }] });
+            expect(data.get(key)).toBe(queued);
+            pendingRead.resolve(queued);
+            await flush();
+            expect(store.getState().outboxStatus).toBe('ready');
+            expect(store.getState().pendingSendQueue).toEqual([item, { ...item, messageId: 'new', failed: true }]);
+        } finally { jest.useRealTimers(); }
+    });
+
+    it('读取异常时保留旧队列，重试成功后才允许保存', async () => {
+        const { start, data, storage, key } = setup({ [CONFIG]: config });
+        data.set(key, queued);
+        let unreadable = true;
+        storage.getItem.mockImplementation(async (name: string) => {
+            if (unreadable && name === key) throw new Error('storage temporarily unavailable');
+            return data.get(name) ?? null;
+        });
+        const store = start();
+        await flush();
+        expect(store.getState().outboxStatus).toBe('blocked');
+        const { retryOutbox } = require('../src/store/useAssistantStore') as typeof import('../src/store/useAssistantStore');
+        await expect(retryOutbox()).resolves.toBe(false);
+        expect(data.get(key)).toBe(queued);
+        unreadable = false;
+        await expect(retryOutbox()).resolves.toBe(true);
+        expect(store.getState().pendingSendQueue).toEqual([item]);
     });
 
     it('removes a confirmed message from the separately stored queue', async () => {

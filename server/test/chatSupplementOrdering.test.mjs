@@ -21,7 +21,6 @@ for (const rotateBytes of [undefined, '1']) {
         const add = (id, timestamp, status = 'queued') => sessions.addMessage('main', {
             id, timestamp, status, role: 'user', content: id,
         });
-        add('u', 1, 'sent');
         let callbacks;
         const events = [];
         // Execute the real server callback wiring without opening a port or starting a model.
@@ -32,7 +31,7 @@ for (const rotateBytes of [undefined, '1']) {
             scheduleProcessQueue: () => {},
             chatReplyImages: { save: () => 'b'.repeat(64) },
         });
-        server.executeAssistantPrompt('main', 'u', undefined, 'u');
+        server.executeAssistantPrompt('main', { id: 'u', role: 'user', content: 'u', timestamp: 1, status: 'sent' });
         callbacks.onDelta('already😀');
         add('s1', 3);
         add('s2', 4);

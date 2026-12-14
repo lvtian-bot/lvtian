@@ -1041,6 +1041,36 @@ async function openAuthenticatedClient(port, token, received) {
     return ws;
 }
 
+test('保存完成回复失败后引擎收尾不能改回完成，重连和重启均保持中断', async t => {
+    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 1 });
+    const received = [];
+    const ws = await openAuthenticatedClient(port, server.config.token, received);
+    t.after(async () => {
+        ws.terminate();
+        await server.stop();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    const append = sessionManager.appendEvent.bind(sessionManager);
+    sessionManager.appendEvent = (id, event, rotate) => event.taskState !== 'completed' && append(id, event, rotate);
+    let notifications = 0;
+    server.pushCompletedChatReply = () => { notifications++; };
+    const input = JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'only', content: '执行一次' });
+    ws.send(input);
+    await waitForMsg(received, m => m.type === 'task_status' && m.state === 'error', '保存失败');
+    ws.send(input);
+    ws.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
+    const sync = await waitForMsg(received, m => m.type === 'sync_result', '重新对账');
+    assert.equal(notifications, 0);
+    assert.equal(received.some(m => m.state === 'completed'), false);
+    assert.equal(received.filter(m => m.type === 'event_chunk' && m.delta === 'chunk-1').length, 1);
+    for (const session of [sync, new SessionManager(tmp).getOrCreateSession('main')]) {
+        assert.equal(session.taskState, 'error');
+        assert.deepEqual(session.messages.map(m => m.status), ['sent', 'error']);
+        assert.equal(session.messages[1].content, 'chunk-1');
+        assert.equal(session.messages[1].completedAt, undefined);
+    }
+});
+
 test('主聊天经接线层发送受理回执、流式增量、完成终态和普通回复的系统通知', async t => {
     const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 2 });
     const received = [];
