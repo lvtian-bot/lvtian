@@ -4,6 +4,7 @@ import { Alert, TextInput, TouchableOpacity } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
 import { EditorScreen } from '../src/screens/EditorScreen';
+import { useSettingsStore } from '../src/store/useSettingsStore';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import type { RootStackParamList } from '../src/types/navigation';
 
@@ -100,6 +101,21 @@ describe('闪念编辑器', () => {
         expect(flashNoteService.addNote).toHaveBeenCalledTimes(1);
         expect(flashNoteService.addNote).toHaveBeenCalledWith('第一条闪念');
         expect(mockGoBack).toHaveBeenCalledTimes(1);
+    });
+
+    it('网盘切换后旧编辑页的保存回调不会把闪念提交到新账号', async () => {
+        const original = useSettingsStore.getState().webDavConfig;
+        try {
+            await mount({ flashNoteId: 'new' });
+            await act(async () => { input().props.onChangeMarkdown('旧位置的文字'); });
+            mockGetMarkdown.mockResolvedValue('旧位置的文字');
+            useSettingsStore.getState().setWebDavConfig({ username: 'another-account' });
+            await act(async () => { saveButton().props.onPress(); });
+            expect(flashNoteService.addNote).not.toHaveBeenCalled();
+            expect(mockGoBack).not.toHaveBeenCalled();
+        } finally {
+            useSettingsStore.setState({ webDavConfig: original });
+        }
     });
 
     it('新建闪念的预填内容聚焦后可以直接保存', async () => {

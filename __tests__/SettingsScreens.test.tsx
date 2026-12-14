@@ -124,6 +124,34 @@ describe('设置页面', () => {
         expect(root.findAllByType(SettingsFieldInput)).toHaveLength(0);
     });
 
+    it.each([
+        ['闪念笔记文件夹', 'next'],
+        ['归档目录', 'another-history'],
+        ['存储位置', 'next.md'],
+    ])('已有网盘修改%s需确认，切换失败仍保留原设置', async (title, next) => {
+        useSettingsStore.setState({
+            cloudProvider: 'webdav', webDavConfig: { server: 'https://cloud.example.test/', username: 'A' },
+        });
+        const original = useSettingsStore.getState();
+        const change = jest.spyOn(flashNoteService, 'changeLocation').mockRejectedValue(new Error('offline'));
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(<FlashNoteConfigScreen />);
+        });
+        const root = currentRenderer!.root;
+        const row = root.findAllByType(SettingsRow).find(item => item.props.title === title)!;
+        const sheet = () => root.findByType(SettingsEditSheet);
+        await ReactTestRenderer.act(async () => row.props.onPress());
+        await ReactTestRenderer.act(async () => sheet().findByType(SettingsFieldInput).props.onChangeText(next));
+        await ReactTestRenderer.act(async () => sheet().props.onConfirm());
+        expect(change).not.toHaveBeenCalled();
+        expect(sheet().findAllByType(SettingsFieldInput)).toHaveLength(0);
+        await ReactTestRenderer.act(async () => sheet().props.onConfirm());
+        expect(change).toHaveBeenCalledTimes(1);
+        expect(sheet().props.error).toBeTruthy();
+        expect(useSettingsStore.getState().webDavConfig).toEqual(original.webDavConfig);
+        expect(useSettingsStore.getState().flashNoteConfig).toEqual(original.flashNoteConfig);
+    });
+
     it('闪念路径弹窗预填当前设置，取消丢弃草稿，保存更新对应设置并触发同步', async () => {
         const sync = jest.spyOn(flashNoteService, 'syncAll').mockResolvedValue(undefined);
         await ReactTestRenderer.act(async () => {

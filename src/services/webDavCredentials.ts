@@ -24,10 +24,20 @@ export function readWebDavConnection() {
     });
 }
 
-export function saveWebDavConnection(config: Pick<WebDavSettings, 'server' | 'username'>, password: string) {
+export function saveWebDavConnection(
+    config: Pick<WebDavSettings, 'server' | 'username'>, password: string, beforeCommit?: () => Promise<void>,
+) {
     // A transfer must never pair a newly saved password with a previous server or account.
     return withCredentials(async () => {
+        const previous = beforeCommit ? await SecureStore.getItemAsync(passwordKey) : null;
         await SecureStore.setItemAsync(passwordKey, password);
+        try {
+            await beforeCommit?.();
+        } catch (error) {
+            if (previous === null) await SecureStore.deleteItemAsync(passwordKey);
+            else await SecureStore.setItemAsync(passwordKey, previous);
+            throw error;
+        }
         const { setWebDavConfig, setCloudProvider } = useSettingsStore.getState();
         setWebDavConfig(config);
         setCloudProvider('webdav');

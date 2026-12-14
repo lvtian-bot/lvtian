@@ -73,7 +73,7 @@ class SyncService {
         if (localMetadata?.uploadState === 'failed') {
             if (!this.autoRetryCache.has(filePath)) {
                 this.autoRetryCache.add(filePath);
-                this.retryFileSync(filePath).catch(console.error);
+                await this.retryFileSync(filePath).catch(console.error);
                 return { status: 'checking', conflictType: null };
             }
             // 否则，不再重试，返回 error 状态 (UI 将根据 uploadState='failed' 显示重试 Banner)
@@ -622,8 +622,8 @@ class SyncService {
 
             try {
                 await fsService.moveFile(normalizedPath, backupPath);
-                // 尝试后台上传副本并更新副本影子
-                this.uploadFile(backupPath, { useShadow: true }).catch(e => {
+                // 切换网盘前必须等副本上传结束。
+                await this.uploadFile(backupPath, { useShadow: true }).catch(e => {
                     console.error('[SyncService] Failed to upload backup copy:', e);
                 });
             } catch (e) {
@@ -696,6 +696,15 @@ class SyncService {
                 await fsService.deleteFile(tempRelativePath).catch(() => undefined);
             }
         }
+    }
+
+    forgetFiles(paths: Set<string>) {
+        const metadata = { ...useFileMetadataStore.getState().metadata };
+        for (const path of paths) {
+            this.autoRetryCache.delete(path);
+            delete metadata[path];
+        }
+        useFileMetadataStore.setState({ metadata });
     }
 
     /**

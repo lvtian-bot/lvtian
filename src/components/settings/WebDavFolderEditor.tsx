@@ -1,6 +1,8 @@
 import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
-import { cloudService } from '../../services/CloudService';
+import { flashNoteService } from '../../services/FlashNoteService';
+import { needsFlashSwitch } from '../../services/flashNoteLocation';
+import { FlashSwitchSheet } from './FlashSwitchSheet';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { parseWebDavFolder, webDavOrigin } from '../../utils/webDavPaths';
 import { SettingsEditSheet } from './SettingsEditSheet';
@@ -15,6 +17,7 @@ export function WebDavFolderEditor({ field, onClose }: Props) {
     const { t } = useTranslation();
     const [draft, setDraft] = useState(() => useSettingsStore.getState().webDavConfig[field] ?? '');
     const [error, setError] = useState('');
+    const [warning, setWarning] = useState(false);
     const [busy, setBusy] = useState(false);
     const label = t(field === 'flashNoteFolder'
         ? 'settings.cloudProvider.webdav.flashNoteFolder' : 'settings.cloudProvider.webdav.recordingFolder');
@@ -31,14 +34,32 @@ export function WebDavFolderEditor({ field, onClose }: Props) {
         }
 
         if (path !== (webDavConfig[field] ?? '')) {
-            setBusy(true);
-            setWebDavConfig({ [field]: path });
-            if (field === 'flashNoteFolder' && cloudProvider === 'webdav') {
-                await cloudService.initProvider();
+            if (field === 'recordingFolder') {
+                setWebDavConfig({ recordingFolder: path });
+            } else {
+                const change = { flashNoteFolder: path };
+                if (!warning && needsFlashSwitch(change)) {
+                    setWarning(true);
+                    return;
+                }
+                setBusy(true);
+                try {
+                    await flashNoteService.changeLocation(change);
+                } catch {
+                    setError(t('settings.switchFailed'));
+                    return;
+                } finally {
+                    setBusy(false);
+                }
             }
         }
         onClose();
     };
+
+    if (warning) {
+        return <FlashSwitchSheet onConfirm={save} busy={busy} error={error}
+            onClose={() => { setWarning(false); setError(''); }} />;
+    }
 
     return (
         <SettingsEditSheet title={label} onClose={onClose} onConfirm={save} busy={busy} error={error}>

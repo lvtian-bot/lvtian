@@ -273,7 +273,7 @@ class FileSystemService {
         }
     }
 
-    async listFiles(path: string = ''): Promise<FileItem[]> {
+    async listFiles(path: string = '', { strict = false } = {}): Promise<FileItem[]> {
         const fullPath = this.sanitizePath(path);
         const dir = new Directory(fullPath);
 
@@ -298,6 +298,7 @@ class FileSystemService {
                 };
             });
         } catch (error) {
+            if (strict) throw error;
             console.error('Error listing files:', error);
             return [];
         }
@@ -368,7 +369,7 @@ class FileSystemService {
         }
     }
 
-    async deleteFile(path: string): Promise<void> {
+    async deleteFile(path: string, { fileOnly = false } = {}): Promise<void> {
         const fullPath = this.sanitizePath(path);
         try {
             // Check what provided path points to
@@ -376,6 +377,7 @@ class FileSystemService {
             if (!info.exists) return;
 
             if (info.isDirectory) {
+                if (fileOnly) throw new Error('Expected a file');
                 new Directory(fullPath).delete();
             } else {
                 new File(fullPath).delete();

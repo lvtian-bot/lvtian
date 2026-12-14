@@ -20,6 +20,7 @@ import { useSettingsFont } from '../components/settings';
 import { normalizePath } from '../utils/pathUtils';
 import { stableHash } from '../utils/identityHash';
 import { syncService } from '../services/SyncService';
+import { getFlashLocationKey } from '../services/flashNoteLocation';
 import { flashNoteService } from '../services/FlashNoteService';
 import { readOnlineFile, saveOnlineFile, type OnlineSaveAction } from '../services/onlineFiles';
 import { useAssistantStore } from '../store/useAssistantStore';
@@ -123,12 +124,13 @@ export const EditorScreen = () => {
     const webdavPrefix = source === 'webdav'
         ? stableHash(`${webDavConfig?.server || ''}|${webDavConfig?.username || ''}`)
         : '';
-    const DRAFT_KEY = isFlashMode
-        ? flashNoteService.getDraftKey({
-            flashNoteId: flashNoteId ?? '',
-            noteFilePath,
-            initialContent: paramInitialContent,
-        })
+    const [flashLocation] = useState(() => isFlashMode ? getFlashLocationKey(useSettingsStore.getState()) : '');
+    const [flashDraftKey] = useState(() => isFlashMode ? flashNoteService.getDraftKey({
+        flashNoteId: flashNoteId ?? '',
+        noteFilePath,
+        initialContent: paramInitialContent,
+    }) : '');
+    const DRAFT_KEY = isFlashMode ? flashDraftKey
         : source === 'server'
             ? `editor_draft_server_${serverPrefix}_${filePath}`
             : source === 'webdav'
@@ -391,7 +393,9 @@ export const EditorScreen = () => {
         setIsSaving(true);
         try {
             if (isFlashMode && flashNoteId) {
-                // --- Flash Note Save Logic ---
+                if (flashLocation !== getFlashLocationKey(useSettingsStore.getState())) {
+                    throw new Error('Flash location changed');
+                }
                 if (flashNoteId === 'new') {
                     await flashNoteService.addNote(contentToSave);
                 } else {
@@ -481,7 +485,7 @@ export const EditorScreen = () => {
             setIsSaving(false);
         }
     }, [filePath, markFileAsModified, DRAFT_KEY, navigation, isFlashMode, flashNoteId, source, t,
-        clearFlashDraft, noteFilePath, writeOnlineDraft, clearOnlineDraft]);
+        clearFlashDraft, noteFilePath, writeOnlineDraft, clearOnlineDraft, flashLocation]);
 
     const requestSaveFromWebView = () => {
         webViewRef.current?.postMessage(JSON.stringify({ type: 'GET_CONTENT' }));

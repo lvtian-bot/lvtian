@@ -4,12 +4,13 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import * as Clipboard from 'expo-clipboard';
 import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsPrimaryButton, SettingsRow, SettingsToast, useSettingsToast } from '../components/settings';
+import { FlashSwitchSheet } from '../components/settings/FlashSwitchSheet';
 import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { AssistantClient } from '../services/AssistantClient';
 import { ConnectionConfigError } from '../services/connectionConfig';
-import { cloudService } from '../services/CloudService';
-import { syncService } from '../services/SyncService';
-import { readWebDavPassword, saveWebDavConnection } from '../services/webDavCredentials';
+import { flashNoteService } from '../services/FlashNoteService';
+import { needsFlashSwitch } from '../services/flashNoteLocation';
+import { readWebDavPassword } from '../services/webDavCredentials';
 import { WebDavProvider } from '../services/WebDavProvider';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -140,7 +141,7 @@ export function ConnectionSettingsScreen() {
                     void AssistantClient.getInstance().connect(true);
                 }
             } else {
-                const { cloudProvider, webDavConfig: saved } = useSettingsStore.getState();
+                const { webDavConfig: saved } = useSettingsStore.getState();
                 const server = edit.field === 'server' ? edit.value.trim() : saved.server;
                 const username = edit.field === 'username' ? edit.value.trim() : saved.username;
                 const addressChanged = !sameAddress(server, saved.server);
@@ -148,7 +149,7 @@ export function ConnectionSettingsScreen() {
                     setSaveError(t('settings.error.validation'));
                     return;
                 }
-                const switchingCloud = cloudProvider === 'webdav' && !!saved.server.trim() && addressChanged;
+                const switchingCloud = needsFlashSwitch({ server, username });
                 if (switchingCloud && !switchWarning) {
                     setSwitchWarning(true);
                     return;
@@ -157,10 +158,8 @@ export function ConnectionSettingsScreen() {
                 const password = edit.field === 'password' ? edit.value
                     : addressChanged && saved.server.trim() ? '' : savedPassword;
                 if (server !== saved.server || username !== saved.username || password !== savedPassword) {
-                    if (switchingCloud) await syncService.clearCache({ includeUnsynced: true });
-                    await saveWebDavConnection({ server, username }, password);
+                    await flashNoteService.changeLocation({ server, username }, password);
                     setStoredPassword(password);
-                    await cloudService.initProvider();
                 }
             }
             setGroupError(edit.group);
@@ -329,11 +328,9 @@ export function ConnectionSettingsScreen() {
                 </SettingsEditSheet>
             ) : null}
             {switchWarning ? (
-                <SettingsEditSheet title={t('settings.warning')} onConfirm={confirmEdit}
+                <FlashSwitchSheet onConfirm={confirmEdit}
                     onClose={() => { setSwitchWarning(false); setSaveError(''); }}
-                    busy={saving} error={saveError}>
-                    <Text style={styles.warning}>{t('settings.switchCloudWarning')}</Text>
-                </SettingsEditSheet>
+                    busy={saving} error={saveError} />
             ) : null}
             <SettingsToast message={toast} />
         </View>
@@ -344,6 +341,5 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     container: { flex: 1, backgroundColor: colors.background },
     content: { ...pageCardStyles(colors).pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
-    warning: { color: colors.text, fontSize: auxFontSizes.secondary },
     error: { color: colors.dangerText, fontSize: auxFontSizes.secondary },
 }));

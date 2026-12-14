@@ -1092,6 +1092,7 @@ describe('从底栏开录并管理录音', () => {
             await press('闪念笔记文件夹');
             await setField('闪念笔记文件夹', flashFolder);
             await press('确定');
+            await press('确定');
             await act(async () => navigation.goBack());
             await selectTab('Recording');
             await press('录音设置');
