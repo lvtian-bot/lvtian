@@ -28,10 +28,11 @@ for (const rotateBytes of [undefined, '1']) {
         Object.assign(server, { sessionManager: sessions, isDraining: false,
             acpEngine: { execute: async (_session, _id, _content, hooks) => { callbacks = hooks; } },
             broadcastSession: (_session, event) => events.push(structuredClone(event)),
-            scheduleProcessQueue: () => {},
             chatReplyImages: { save: () => 'b'.repeat(64) },
         });
-        server.executeAssistantPrompt('main', { id: 'u', role: 'user', content: 'u', timestamp: 1, status: 'sent' });
+        server.chat = server.createChatExecution();
+        server.chat.scheduleProcessQueue = () => {};
+        server.chat.executeAssistantPrompt('main', { id: 'u', role: 'user', content: 'u', timestamp: 1, status: 'sent' });
         callbacks.onDelta('already😀');
         add('s1', 3);
         add('s2', 4);

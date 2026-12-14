@@ -874,10 +874,10 @@ async function checkTimeoutAfter(t, exercise) {
     const tick = ms => t.mock.timers.tick(ms);
     const remaining = await exercise(notify, tick);
     tick(remaining - 1);
-    assert.equal(manager.timedOutSessions.has('main'), false);
+    assert.equal(events.some(e => e.payload?.code === 'task_timeout'), false);
     assert.equal(manager.isRunning('main'), true);
     tick(1);
-    assert.equal(manager.timedOutSessions.has('main'), true);
+    assert.equal(events.some(e => e.payload?.code === 'task_timeout'), true);
     await task;
     assert.equal(events.find(e => e.status === 'error')?.payload.code, 'task_timeout');
 }

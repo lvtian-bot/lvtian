@@ -115,7 +115,18 @@ function chatPromptBlocks(workspace: string, fullPrompt: string, attachments?: C
     return promptBlocks;
 }
 
+type InterruptReason = 'task_stopped' | 'approval_timeout' | 'task_timeout';
+
+interface ActiveExecution {
+    assistantMessageId: string;
+    callbacks: EngineCallbacks;
+    done: Promise<void>;
+    finished: boolean;
+}
+
 export interface EngineCallbacks {
+    /** 普通聊天由 ChatExecution 合并保存消息和状态。独立调用和缓冲中的后台汇报由引擎维护状态。 */
+    stateOwner?: 'chat' | 'engine';
     quote?: ChatQuote;
     takeSupplement?: () => { id: string; quote?: ChatQuote; content: string; attachments?: ChatAttachment[]; remaining: number } | undefined;
     onDelta: (delta: string) => void;
@@ -467,10 +478,8 @@ export class AcpEngineManager {
     private executionGeneration = 0;
     private forcedReclaims = 0;
 
-    /** 已受理（含引擎启动、建会话窗口）的会话 → 对应助理消息 ID：execute 入口同步登记，用于并发去重与停止时消息终态化 */
-    private activeSessions: Map<string, string> = new Map();
-    /** 活跃执行任务 Promise（键为 sessionId）：用于交接时显式等待旧执行完全退出 */
-    private activeExecutions: Map<string, Promise<void>> = new Map();
+    /** 从同步预留到回收结束。结果已确定与引擎已释放是两个不同的时点。 */
+    private activeSessions = new Map<string, ActiveExecution>();
     /** 正在执行交接提炼中的会话：交接异步期间锁定会话，防止并发消息在旧引擎执行被销毁 */
     private handoffInProgressSessions: Set<string> = new Set();
     private runtimes: Map<string, SessionRuntime> = new Map();
@@ -480,9 +489,6 @@ export class AcpEngineManager {
     private mainModelTail: Promise<unknown> = Promise.resolve();
     /** 挂起中的审批（键为 approvalId）：同一会话可并发多个审批，各自独立应答与超时 */
     private pendingPermissions: Map<string, PendingPermission> = new Map();
-    private stoppedSessions: Set<string> = new Set();
-    /** 保留超时原因直到原执行彻底退出，不被 cancelled/end_turn 或手动 stop 覆盖。 */
-    private timedOutSessions: Set<string> = new Set();
     /** 审批 ID 序号：Date.now() 毫秒精度不足，并发审批需序列号保证唯一 */
     private approvalSeq = 0;
     /** 停止回收计时器（键为会话 ID）：执行结束即取消，防止误杀同会话的后续请求 */
@@ -668,17 +674,7 @@ export class AcpEngineManager {
         try {
             // 1. 若当前会话或其它受影响会话正在运行，先停止任务并触发 stopped 状态回调广播
             for (const sid of affectedSessions) {
-                if (this.activeSessions.has(sid)) {
-                    const runtime = this.runtimes.get(sid);
-                    this.stop(sid);
-                    if (runtime?.callbacks?.onStatusChange) {
-                        try {
-                            runtime.callbacks.onStatusChange('stopped', { code: 'task_stopped' });
-                        } catch (err) {
-                            console.warn(`[AcpEngine] 交接广播停止状态失败 (非致命): ${err instanceof Error ? err.message : String(err)}`);
-                        }
-                    }
-                }
+                this.stop(sid);
             }
 
             // 2. 关键时序保障：先回收旧引擎连接并等待旧执行彻底收尾退出，确保旧执行不能在连接关闭期间误清除或覆盖新交接状态
@@ -688,7 +684,7 @@ export class AcpEngineManager {
                 console.warn(`[AcpEngine] 交接回收引擎连接异常: ${err instanceof Error ? err.message : String(err)}`);
             }
             const pendingExecutions = Array.from(affectedSessions)
-                .map((sid) => this.activeExecutions.get(sid))
+                .map((sid) => this.activeSessions.get(sid)?.done)
                 .filter(Boolean) as Promise<void>[];
             if (pendingExecutions.length > 0) {
                 await Promise.allSettled(pendingExecutions);
@@ -842,7 +838,7 @@ export class AcpEngineManager {
 
     public handleApproval(sessionId: string, approvalId: string, approved: boolean, choiceId?: string): boolean {
         // 任务已停止：审批已在停止时被统一拒绝，不再受理应答
-        if (this.stoppedSessions.has(sessionId)) {
+        if (this.activeSessions.get(sessionId)?.finished) {
             return false;
         }
         const pending = this.pendingPermissions.get(approvalId);
@@ -856,47 +852,57 @@ export class AcpEngineManager {
         return true;
     }
 
-    /** 手动停止：通知引擎取消当前轮次，并就地终态化消息状态（引擎侧 cancelled 响应到达后跳过重复终态） */
     public stop(sessionId: string): boolean {
-        if (this.timedOutSessions.has(sessionId) || this.scopedRecoveries.has(sessionId)) return true;
-        const runtime = this.runtimes.get(sessionId);
-        if (runtime) {
-            this.stopRunningSession(sessionId, runtime, 'task_stopped');
-            return true;
-        }
-
-        // 引擎启动/建会话窗口：任务已受理但 prompt 尚未发出，标记停止由 execute 的检查点终态化；
-        // 消息同步终态化，避免占位回复停留在「处理中」直到 execute 检查点才收尾
-        if (this.activeSessions.has(sessionId)) {
-            this.stoppedSessions.add(sessionId);
-            const messageId = this.activeSessions.get(sessionId);
-            if (messageId) {
-                this.sessionManager.updateMessage(sessionId, messageId, (m) => {
-                    m.status = 'error';
-                    m.errorMessage = 'task_stopped';
-                });
-                // new/resume 也可能挂起；停止后不能只等待 execute 的检查点。
-                this.scheduleStopRecovery(sessionId, messageId);
-            }
-            this.sessionManager.setTaskState(sessionId, 'stopped');
-            return true;
-        }
-        return false;
+        return this.interrupt(sessionId, 'task_stopped');
     }
 
-    private stopRunningSession(sessionId: string, runtime: SessionRuntime, reason: 'task_stopped' | 'approval_timeout'): void {
-        this.stoppedSessions.add(sessionId);
-        runtime.workspaceLifetime.abort();
-        this.rejectPendingPermission(sessionId, reason);
-        this.sessionManager.updateMessage(sessionId, runtime.assistantMessageId, (m) => {
-            m.status = 'error';
-            m.errorMessage = reason;
-        });
-        this.sessionManager.setTaskState(sessionId, 'stopped');
-        this.connection?.context.notify('session/cancel', { sessionId: runtime.engineSessionId }).catch((err) => {
-            console.warn(`[AcpEngine] 发送取消通知失败: ${err instanceof Error ? err.message : String(err)}`);
-        });
-        this.scheduleStopRecovery(sessionId, runtime.assistantMessageId);
+    /** 启动、建会话、执行和审批等待共用同一取消入口。保留第一次中断的原因。 */
+    private interrupt(sessionId: string, reason: InterruptReason): boolean {
+        const active = this.activeSessions.get(sessionId);
+        if (!active) return false;
+        if (active.finished) return true;
+        const runtime = this.runtimes.get(sessionId);
+        this.clearTaskWatchdog(sessionId);
+        try {
+            this.finishExecution(sessionId, reason === 'task_timeout' ? 'error' : 'stopped', { code: reason });
+        } catch {
+            // 看门狗和审批计时器都可能进入此处，回调异常不能中断服务或跳过取消。
+            console.warn('[AcpEngine] 未能完整处理任务中断结果');
+        } finally {
+            this.scheduleStopRecovery(sessionId, active.assistantMessageId);
+            if (runtime) {
+                this.connection?.context.notify('session/cancel', { sessionId: runtime.engineSessionId })
+                    .catch(() => console.warn('[AcpEngine] 发送取消通知失败'));
+            }
+        }
+        return true;
+    }
+
+    private finishExecution(sessionId: string, status: 'done' | 'error' | 'stopped', payload?: EngineStatusPayload): void {
+        const active = this.activeSessions.get(sessionId);
+        if (!active || active.finished) return;
+        // 工具回调本身可能触发停止。先确定本轮结果，避免递归取消或出现两个结果。
+        active.finished = true;
+        const interrupted = status === 'stopped' || payload?.code === 'task_timeout';
+        if (interrupted) {
+            const runtime = this.runtimes.get(sessionId);
+            runtime?.workspaceLifetime.abort();
+            this.rejectPendingPermission(sessionId, payload?.code ?? 'task_stopped');
+            if (runtime) {
+                try { this.finalizeTools(runtime, 'failed'); }
+                catch { console.warn('[AcpEngine] 未能更新中断工具的状态'); }
+            }
+        }
+        if (active.callbacks.stateOwner !== 'chat') {
+            if (interrupted) {
+                this.sessionManager.updateMessage(sessionId, active.assistantMessageId, message => {
+                    message.status = 'error';
+                    message.errorMessage = payload?.code;
+                });
+            }
+            this.sessionManager.setTaskState(sessionId, status === 'done' ? 'completed' : status);
+        }
+        active.callbacks.onStatusChange(status, payload);
     }
 
     /**
@@ -910,7 +916,7 @@ export class AcpEngineManager {
         clearTimeout(this.stopRecoveryTimers.get(sessionId));
         const timer = setTimeout(() => {
             this.stopRecoveryTimers.delete(sessionId);
-            if (this.activeSessions.get(sessionId) !== assistantMessageId) {
+            if (this.activeSessions.get(sessionId)?.assistantMessageId !== assistantMessageId) {
                 return; // 被停止的执行已结束（同会话新请求占用或空闲），不属于本次回收范围
             }
             const connection = this.connection;
@@ -942,7 +948,7 @@ export class AcpEngineManager {
             // A close acknowledgement need not arrive after the prompt reply. Give it one bounded grace period.
             const timer = setTimeout(() => {
                 this.stopRecoveryTimers.delete(sessionId);
-                if (this.connection === connection && this.activeSessions.get(sessionId) === assistantMessageId) {
+                if (this.connection === connection && this.activeSessions.get(sessionId)?.assistantMessageId === assistantMessageId) {
                     this.forceStopRecovery(sessionId, assistantMessageId);
                 }
             }, this.stopTimeoutMs);
@@ -962,7 +968,7 @@ export class AcpEngineManager {
 
     /** 实质进展重置无进展期限；工具 pending 本身、usage 与重复状态不是活性证明。 */
     private scheduleTaskWatchdog(sessionId: string, assistantMessageId: string): void {
-        if (this.taskTimeoutMs <= 0 || this.stoppedSessions.has(sessionId) || this.timedOutSessions.has(sessionId)) {
+        if (this.taskTimeoutMs <= 0 || this.activeSessions.get(sessionId)?.finished) {
             return;
         }
         clearTimeout(this.taskWatchdogTimers.get(sessionId));
@@ -976,26 +982,11 @@ export class AcpEngineManager {
         }
         const timer = setTimeout(() => {
             this.taskWatchdogTimers.delete(sessionId);
-            if (this.activeSessions.get(sessionId) !== assistantMessageId) {
+            if (this.activeSessions.get(sessionId)?.assistantMessageId !== assistantMessageId) {
                 return; // 该执行已结束，不属于本次回收范围
             }
-            if (this.stoppedSessions.has(sessionId)) return;
             console.warn(`[AcpEngine] 会话 ${sessionId} 连续 ${delayMs}ms 无实质进展，取消当前轮`);
-            this.timedOutSessions.add(sessionId);
-            this.runtimes.get(sessionId)?.workspaceLifetime.abort();
-            this.sessionManager.updateMessage(sessionId, assistantMessageId, (m) => {
-                m.status = 'error';
-                m.errorMessage = 'task_timeout';
-            });
-            this.sessionManager.setTaskState(sessionId, 'error');
-            this.rejectPendingPermission(sessionId, 'task_timeout');
-            const runtime = this.runtimes.get(sessionId);
-            if (runtime) {
-                this.finalizeTools(runtime, 'failed');
-                this.connection?.context.notify('session/cancel', { sessionId: runtime.engineSessionId }).catch(() => undefined);
-            }
-            // 没有可取消的底层会话（启动/解析挂起）也走同一回收宽限期。
-            this.scheduleStopRecovery(sessionId, assistantMessageId);
+            this.interrupt(sessionId, 'task_timeout');
         }, delayMs);
         timer.unref?.();
         this.taskWatchdogTimers.set(sessionId, timer);
@@ -1011,7 +1002,7 @@ export class AcpEngineManager {
         if (this.engineStarting) {
             await this.engineStarting.catch(() => undefined);
         }
-        if (expected && this.activeSessions.get(expected.sessionId) !== expected.assistantMessageId) return;
+        if (expected && this.activeSessions.get(expected.sessionId)?.assistantMessageId !== expected.assistantMessageId) return;
         const conn = this.connection;
         // The watchdog is not a safe drain. Keep the exact old binding until the close finishes.
         const forced = Boolean(expected && conn);
@@ -1061,9 +1052,9 @@ export class AcpEngineManager {
         const donePromise = new Promise<void>((resolve) => {
             resolveDone = resolve;
         });
-        this.activeExecutions.set(sessionId, donePromise);
+        const active: ActiveExecution = { assistantMessageId, callbacks, done: donePromise, finished: false };
+        this.activeSessions.set(sessionId, active);
         this.executionGeneration++;
-        this.activeSessions.set(sessionId, assistantMessageId);
         // 门禁判定以「消息到达时刻」为准：建引擎可能耗时数秒，不能让它把 2h59:59 的消息拖成 3h 后
         const arrivalAt = Date.now();
         this.scheduleTaskWatchdog(sessionId, assistantMessageId);
@@ -1082,22 +1073,13 @@ export class AcpEngineManager {
             // 初始状态更新须在预留的释放范围内：落盘或回调抛错时 finally 仍会释放预留，
             // 否则失败的请求会把会话永久锁在「进行中」，后续消息全部被静默拒绝
             const previousTaskState = this.sessionManager.getOrCreateSession(sessionId).taskState;
-            if (previousTaskState !== 'processing') this.sessionManager.setTaskState(sessionId, 'processing');
+            if (callbacks.stateOwner !== 'chat' && previousTaskState !== 'processing') this.sessionManager.setTaskState(sessionId, 'processing');
             callbacks.onStatusChange('thinking');
 
             await this.ensureEngine();
-            if (this.timedOutSessions.has(sessionId)) return;
+            if (active.finished) return;
             if (!this.connection) {
                 throw new Error('引擎连接不可用（启动失败或已退出）');
-            }
-
-            // 引擎启动等待期间收到手动停止：不再解析会话（避免 stopAll 清理映射后又被本任务重新登记），
-            // 消息已由 stop 同步终态化，这里收尾任务状态并广播 stopped 终态
-            if (this.stoppedSessions.has(sessionId)) {
-                this.stoppedSessions.delete(sessionId);
-                this.sessionManager.setTaskState(sessionId, 'stopped');
-                callbacks.onStatusChange('stopped', { code: 'task_stopped' });
-                return;
             }
 
             const context = this.connection.context;
@@ -1136,7 +1118,7 @@ export class AcpEngineManager {
             }
 
             const resolved = await this.resolveEngineSession(sessionId);
-            if (this.timedOutSessions.has(sessionId)) return;
+            if (active.finished) return;
             const engineSessionId = resolved.id;
             if (resolved.replaced) {
                 // 底层 resume 拿回的是另一个会话（例如旧日志损坏被替换）：按「断档」处理，
@@ -1148,7 +1130,7 @@ export class AcpEngineManager {
             }
             if (sessionId === 'main') {
                 await this.withMainModel(async () => {
-                    if (this.timedOutSessions.has(sessionId) || this.stoppedSessions.has(sessionId)) return;
+                    if (active.finished) return;
                     const selection = readDshModelSelection(resolveDshProfilePatchPath(this.dshProfileDir));
                     if (!selection) return;
                     const session = this.mainSessionModel;
@@ -1159,7 +1141,7 @@ export class AcpEngineManager {
                     const effort = readReasoningEffort(resolveDshProfilePatchPath(this.dshProfileDir), selection);
                     await this.applyMainSessionModel(session, value, effort);
                 });
-                if (this.timedOutSessions.has(sessionId)) return;
+                if (active.finished) return;
             }
             if (earlyReturn && !resolved.replaced) {
                 // 确认旧会话仍可复用：丢弃预生成提要，保持温热会话不切断
@@ -1170,13 +1152,6 @@ export class AcpEngineManager {
                 );
             }
             const needsRelay = shouldRotate || resolved.replaced || handoffPending;
-
-            // 建会话窗口内收到手动停止：不再发送 prompt，直接终态化退出
-            if (this.stoppedSessions.has(sessionId)) {
-                this.stoppedSessions.delete(sessionId);
-                this.sessionManager.setTaskState(sessionId, 'stopped');
-                return;
-            }
 
             const runtime: SessionRuntime = {
                 source,
@@ -1227,7 +1202,7 @@ export class AcpEngineManager {
                 await this.connection.prepareDirectoryDelegation(engineSessionId, workspaceLifetime.signal);
                 workspaceLifetime.signal.throwIfAborted();
             }
-            if (callbacks.beforePrompt && !callbacks.beforePrompt(engineSessionId)) {
+            if (source === 'task_report' && callbacks.beforePrompt && !callbacks.beforePrompt(engineSessionId)) {
                 this.sessionManager.setTaskState(sessionId, previousTaskState);
                 return;
             }
@@ -1241,19 +1216,7 @@ export class AcpEngineManager {
             );
 
             await replyScope?.bridge.drain(engineSessionId);
-            if (this.timedOutSessions.has(sessionId)) return;
-
-            // 检查在此轮 prompt 执行期间是否已被中断停止（例如收到手动取消或交接流程中断）
-            if (this.stoppedSessions.has(sessionId)) {
-                this.stoppedSessions.delete(sessionId);
-                this.sessionManager.setTaskState(sessionId, 'stopped');
-                const runtime = this.runtimes.get(sessionId);
-                if (runtime) {
-                    this.finalizeTools(runtime, 'failed');
-                    this.runtimes.delete(sessionId);
-                }
-                return;
-            }
+            if (active.finished) return;
 
             if (runtime.imageDeliveryError) throw runtime.imageDeliveryError;
 
@@ -1269,7 +1232,7 @@ export class AcpEngineManager {
             this.finalizeRun(sessionId, runtime, response?.stopReason ?? 'end_turn', source);
         } catch (err: unknown) {
             // 若轮换首轮请求异常失败，恢复提要文件以支持用户后续重试注入（被中断停止时不恢复旧提要，避免覆盖新提要）
-            if (shouldRotate && pendingBackground && !this.stoppedSessions.has(sessionId)) {
+            if (shouldRotate && pendingBackground && !active.finished) {
                 this.sessionManager.setPendingBackground(sessionId, pendingBackground);
             }
             const message = err instanceof Error ? err.message : String(err);
@@ -1281,30 +1244,21 @@ export class AcpEngineManager {
             this.runtimes.delete(sessionId);
             this.rejectPendingPermission(sessionId, 'engine_error');
 
-            if (this.timedOutSessions.has(sessionId)) return;
-            if (this.stoppedSessions.has(sessionId)) {
-                this.stoppedSessions.delete(sessionId);
-                this.sessionManager.setTaskState(sessionId, 'stopped');
-                return;
-            }
+            if (active.finished) return;
             const failure = classifyEngineFailure(message);
             if (source === 'user' && failure === 'context_overflow' && promptedEngineSession) {
                 // Earlier steps of a user turn may already have acted. Only a future turn uses the new binding.
                 this.clearTaskWatchdog(sessionId);
                 try { await this.prepareContextHandoff(sessionId, promptedEngineSession); }
                 catch { console.error('[AcpEngine] 未能保存上下文接力状态'); }
-                if (this.stoppedSessions.delete(sessionId)) {
-                    this.sessionManager.setTaskState(sessionId, 'stopped');
-                    return;
-                }
+                if (active.finished) return;
             }
             console.error(`[AcpEngine] 执行任务异常: ${message}`);
-            callbacks.onStatusChange('error', {
+            this.finishExecution(sessionId, 'error', {
                 code: 'engine_error', detail: message, failure,
                 promptSettled: promptedEngineSession !== undefined && err instanceof acp.RequestError
                     && message.startsWith('Internal error: turn failed:'),
             });
-            this.sessionManager.setTaskState(sessionId, 'error');
         } finally {
             // Prompt 已收尾；等待 session/close 确认不再计入本轮无进展期限。
             this.clearTaskWatchdog(sessionId);
@@ -1315,11 +1269,9 @@ export class AcpEngineManager {
                 this.scopedRecoveries.delete(sessionId);
             }
             replyScope?.bridge.release(replyScope.engineSessionId);
-            const timedOut = this.timedOutSessions.delete(sessionId);
             workspaceLifetime.abort();
             this.runtimes.delete(sessionId);
             this.activeSessions.delete(sessionId);
-            this.activeExecutions.delete(sessionId);
             resolveDone();
             this.notifyIdleIfEmpty();
             // 执行已收尾：取消停止回收计时器，避免误杀同会话的后续请求。
@@ -1328,8 +1280,6 @@ export class AcpEngineManager {
                 clearTimeout(recoveryTimer);
                 this.stopRecoveryTimers.delete(sessionId);
             }
-            // 释放执行后才广播终态，让既有排队唤醒逻辑不会在取消宽限期内提前耗尽。
-            if (timedOut) callbacks.onStatusChange('error', { code: 'task_timeout' });
         }
     }
 
@@ -1506,7 +1456,7 @@ export class AcpEngineManager {
                 const sessionId = this.engineSessionIndex.get(frame.sessionId);
                 const runtime = sessionId ? this.runtimes.get(sessionId) : undefined;
                 const active = this.replyBridge === bridge && runtime?.engineSessionId === frame.sessionId
-                    && sessionId && !this.stoppedSessions.has(sessionId) && !this.timedOutSessions.has(sessionId);
+                    && sessionId && !this.activeSessions.get(sessionId)?.finished;
                 const response = { type: 'supplement', requestId: frame.requestId };
                 try {
                     const item = active ? runtime.callbacks.takeSupplement?.() : undefined;
@@ -1530,12 +1480,11 @@ export class AcpEngineManager {
             attachGoogleWorkspaceToolIpc(child, async (engineSessionId, call, signal) => {
                 const runtime = this.runtimes.get('main');
                 if (this.workspaceToolProcess !== child || runtime?.source !== 'user' || runtime.engineSessionId !== engineSessionId
-                    || this.stoppedSessions.has('main') || this.timedOutSessions.has('main')) {
+                    || this.activeSessions.get('main')?.finished) {
                     return JSON.stringify({ error: 'workspace_unavailable' });
                 }
                 return googleWorkspace.tools.call(call, async (prompt, operationSignal, choices) => {
-                    if (this.workspaceToolProcess !== child || this.runtimes.get('main') !== runtime || this.stoppedSessions.has('main')
-                        || this.timedOutSessions.has('main')) return false;
+                    if (this.workspaceToolProcess !== child || this.runtimes.get('main') !== runtime || this.activeSessions.get('main')?.finished) return false;
                     return this.waitForApproval('main', runtime, { prompt, choices }, operationSignal);
                 }, AbortSignal.any([signal, runtime.workspaceLifetime.signal]));
             });
@@ -1719,7 +1668,7 @@ export class AcpEngineManager {
         }
 
         // 用户已停止：引擎取消收尾期间的迟到事件不得把消息与任务改回处理中
-        if (this.stoppedSessions.has(sessionId) || this.timedOutSessions.has(sessionId)) {
+        if (this.activeSessions.get(sessionId)?.finished) {
             return;
         }
 
@@ -1818,7 +1767,7 @@ export class AcpEngineManager {
                     ...(initialOutput ? { output: initialOutput } : {}),
                 };
                 runtime.callbacks.onToolCall({ ...toolCall });
-                if (!terminal) {
+                if (!terminal && !this.activeSessions.get(sessionId)?.finished) {
                     runtime.outstandingTools.set(toolCall.id, toolCall);
                     runtime.callbacks.onStatusChange('running_tool');
                 }
@@ -1875,28 +1824,17 @@ export class AcpEngineManager {
 
     private finalizeRun(sessionId: string, runtime: SessionRuntime, stopReason: string, source: 'user' | 'task_report' = 'user'): void {
         this.runtimes.delete(sessionId);
-        // 已停止任务的进行中工具是被动中断，终态化为失败；无条件 done 会把中断的工具误标为成功，
-        // 且停止守卫拦截后续事件，虚假的成功结果无法再被修正
-        const stopped = this.stoppedSessions.has(sessionId);
-        this.finalizeTools(runtime, stopped ? 'failed' : 'done');
-
-        if (stopped) {
-            this.stoppedSessions.delete(sessionId);
-            this.sessionManager.setTaskState(sessionId, 'stopped');
-            return;
-        }
+        this.finalizeTools(runtime, 'done');
 
         // A reporting round may publish only a naturally completed answer. Preserve
         // the exact ACP reason; user-initiated turns retain their existing semantics.
         if (source === 'task_report' && stopReason !== 'end_turn') {
-            runtime.callbacks.onStatusChange('error', { code: stopReason === 'refusal' ? 'engine_refusal' : 'engine_error', stopReason });
-            this.sessionManager.setTaskState(sessionId, 'error');
+            this.finishExecution(sessionId, 'error', { code: stopReason === 'refusal' ? 'engine_refusal' : 'engine_error', stopReason });
             return;
         }
 
         if (stopReason === 'refusal') {
-            runtime.callbacks.onStatusChange('error', { code: 'engine_refusal' });
-            this.sessionManager.setTaskState(sessionId, 'error');
+            this.finishExecution(sessionId, 'error', { code: 'engine_refusal' });
             return;
         }
 
@@ -1912,10 +1850,7 @@ export class AcpEngineManager {
         const payload: EngineStatusPayload = {};
         if (source === 'task_report' || stopReason === 'max_tokens') payload.stopReason = stopReason;
         if (runtime.nativeReplyReceipt) payload.nativeReplyReceipt = runtime.nativeReplyReceipt;
-        runtime.callbacks.onStatusChange('done', Object.keys(payload).length ? payload : undefined);
-        // 普通聊天回调同时保存回复和状态，保存失败时不能再把中断改回完成。
-        const state = this.sessionManager.getOrCreateSession(sessionId).taskState;
-        if (state === 'processing' || state === 'awaiting_approval') this.sessionManager.setTaskState(sessionId, 'completed');
+        this.finishExecution(sessionId, 'done', Object.keys(payload).length ? payload : undefined);
         // 唯真实交互推进主聊天活跃时间
         if (source === 'user') this.sessionManager.recordActivity(sessionId);
     }
@@ -1932,7 +1867,7 @@ export class AcpEngineManager {
         }
 
         // 用户已停止：迟到的审批请求不注册不广播，直接拒绝，防止任务被改回等待审批
-        if (this.stoppedSessions.has(sessionId) || this.timedOutSessions.has(sessionId)) {
+        if (this.activeSessions.get(sessionId)?.finished) {
             return { outcome: { outcome: 'cancelled' } };
         }
 
@@ -1943,7 +1878,7 @@ export class AcpEngineManager {
         });
 
         // 任务已被停止（手动终止或并发审批超时终止）：应答作废，不向引擎传递授权选择
-        if (this.stoppedSessions.has(sessionId) || this.timedOutSessions.has(sessionId)) {
+        if (this.activeSessions.get(sessionId)?.finished) {
             return { outcome: { outcome: 'cancelled' } };
         }
 
@@ -1978,10 +1913,9 @@ export class AcpEngineManager {
             if (pending) clearTimeout(pending.timer);
             this.pendingPermissions.delete(approvalId);
         }
-        if (this.runtimes.get(sessionId) !== runtime || this.stoppedSessions.has(sessionId) || this.timedOutSessions.has(sessionId)) return false;
+        if (this.runtimes.get(sessionId) !== runtime || this.activeSessions.get(sessionId)?.finished) return false;
         if (decision === 'timeout') {
-            this.stopRunningSession(sessionId, runtime, 'approval_timeout');
-            runtime.callbacks.onStatusChange('stopped', { code: 'approval_timeout' });
+            this.interrupt(sessionId, 'approval_timeout');
             return false;
         }
         return decision;

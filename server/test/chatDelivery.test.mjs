@@ -15,15 +15,22 @@ function fixture(t) {
         sessionManager: sessions, isDraining: false,
         acpEngine: {
             isRunning: () => false, notifyChatSupplement() {},
-            async execute(_session, id, content, hooks) { executions.push({ id, content, hooks }); },
+            async execute(_session, id, content, hooks) {
+                const release = Promise.withResolvers();
+                executions.push({ id, content, hooks, release });
+                await release.promise;
+            },
             async requestWorkRecordTitle() {},
         },
         send: (_socket, event) => events.push(event),
         broadcastSession: (_session, event) => events.push(event),
         chatSyncPush: { wakeDevices: id => notifications.push(id) },
-        scheduleProcessQueue() {},
     });
-    t.after(() => {
+    server.chat = server.createChatExecution();
+    server.chat.scheduleProcessQueue = () => {};
+    t.after(async () => {
+        for (const execution of executions) execution.release.resolve();
+        await new Promise(resolve => setImmediate(resolve));
         sessions.persistSession(main);
         fs.rmSync(dir, { recursive: true, force: true });
     });
@@ -64,13 +71,13 @@ test('已收件的排队消息创建回复失败后仍排队，重启恢复原�
     const seq = main.currentSeq;
     server.acpEngine.isRunning = () => false;
     fail(event => event.taskState === 'processing');
-    server.processNextQueuedMessage('main');
+    server.chat.processNextQueuedMessage('main');
     assert.equal(executions.length, 0);
     assert.equal(main.currentSeq, seq);
     assert.deepEqual(events.map(e => e.status), ['queued', 'queued']);
     assert.deepEqual(reopen().messages.map(m => m.status), ['queued', 'queued']);
     fail(() => false);
-    server.processNextQueuedMessage('main');
+    server.chat.processNextQueuedMessage('main');
     assert.equal(executions.length, 1);
     assert.equal(executions[0].content, '执行一次');
     const recovered = reopen();
@@ -138,4 +145,48 @@ test('追加半行后失败不污染后一次成功写入的记录', t => {
     executions[0].hooks.onDelta('成功');
     executions[0].hooks.onStatusChange('done');
     assert.deepEqual(reopen().messages.map(m => [m.status, m.content]), [['sent', '执行一次'], ['done', '成功']]);
+});
+
+test('已结束的回调不能修改旧回复、领取新消息或清除下一轮审批', t => {
+    const { server, send, executions, main, events, notifications } = fixture(t);
+    send();
+    const first = executions[0].hooks;
+    first.onDelta('保留正文');
+    first.onStatusChange('stopped', { code: 'approval_timeout' });
+    server.handleChat({}, 'main', 'next', '下一轮');
+    const second = executions[1].hooks;
+    second.onApprovalRequest({ approvalId: 'current', prompt: '新审批', status: 'pending' });
+    server.acpEngine.isRunning = () => true;
+    server.handleChat({}, 'main', 'queued', '排队中');
+    const before = structuredClone(main);
+    const count = events.length;
+    first.onDelta('迟到的正文');
+    first.onImage({ data: '', mimeType: 'image/png' });
+    first.onToolCall({ id: 'old', name: 'read', status: 'running' });
+    first.onApprovalRequest({ approvalId: 'old', prompt: '旧审批', status: 'pending' });
+    assert.equal(first.takeSupplement(), undefined);
+    first.onStatusChange('done');
+    assert.deepEqual(main, before);
+    assert.equal(events.length, count);
+    assert.equal(main.pendingApprovals[0].approvalId, 'current');
+    assert.equal(second.takeSupplement().id, 'queued');
+    second.onStatusChange('done');
+    assert.deepEqual(notifications, [executions[1].id]);
+});
+
+test('引擎退出时缺少结束回调只记一次失败，不重做已受理的指令', async t => {
+    const { server, send, main, notifications, events, executions } = fixture(t);
+    let wakes = 0;
+    server.chat.scheduleProcessQueue = () => { wakes++; };
+    send();
+    executions[0].release.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    executions[0].hooks.onStatusChange('done');
+    send();
+    assert.equal(main.taskState, 'error');
+    assert.equal(main.messages[1].errorMessage, 'engine_error');
+    assert.equal(wakes, 1);
+    assert.equal(executions.length, 1);
+    assert.deepEqual(notifications, []);
+    assert.deepEqual(events.filter(e => e.type === 'task_status').map(e => e.state), ['processing', 'error']);
 });
