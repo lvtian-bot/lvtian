@@ -683,7 +683,7 @@ export class SessionManager {
         const at = Date.now();
         const user: AssistantMessage = { ...input, status: 'sent', seq: session.currentSeq + 1 };
         const reply: AssistantMessage = {
-            id: replyId, role: 'assistant', replyTo: user.id, channel: user.channel,
+            id: replyId, role: 'assistant', replyTo: user.id, ...(user.channel ? { channel: user.channel } : {}),
             content: '', timestamp: at, status: 'processing', seq: user.seq + 1,
         };
         const seq = reply.seq + 1;

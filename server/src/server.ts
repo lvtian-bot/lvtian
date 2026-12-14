@@ -1185,7 +1185,7 @@ export class LvtianServer {
             || session.messages.some(m => m.role === 'user' && m.status === 'queued');
         const input: Omit<AssistantMessage, 'seq'> = {
             id: userMessageId, role: 'user', ...(channel ? { channel } : {}), content, timestamp: Date.now(),
-            status: queued ? 'queued' : 'sent', attachments, quote,
+            status: queued ? 'queued' : 'sent', ...(attachments ? { attachments } : {}), ...(quote ? { quote } : {}),
         };
         if (!queued) return this.executeAssistantPrompt(sessionId, input) || reject('chat_receipt_not_persisted');
 
@@ -1361,11 +1361,12 @@ export class LvtianServer {
                     } catch { console.warn('[TaskReporting] Could not update model availability'); }
                 }
                 const requestedState = status === 'done' ? 'completed' : status;
+                const errorMessage = payload?.code ?? (status === 'stopped' ? 'task_stopped' : undefined);
                 const message = this.sessionManager.finishChatTurn(sessionId, assistantMessageId, requestedState, {
-                    completedAt,
-                    nativeReplyReceipt: completedAt ? payload?.nativeReplyReceipt : undefined,
-                    errorMessage: payload?.code ?? (status === 'stopped' ? 'task_stopped' : undefined),
-                    stopReason: payload?.stopReason,
+                    ...(completedAt ? { completedAt } : {}),
+                    ...(completedAt && payload?.nativeReplyReceipt ? { nativeReplyReceipt: payload.nativeReplyReceipt } : {}),
+                    ...(errorMessage ? { errorMessage } : {}),
+                    ...(payload?.stopReason ? { stopReason: payload.stopReason } : {}),
                 });
                 const session = this.sessionManager.getOrCreateSession(sessionId);
                 this.broadcastSession(sessionId, {

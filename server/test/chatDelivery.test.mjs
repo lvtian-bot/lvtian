@@ -100,6 +100,7 @@ for (const fault of ['none', 'completion', 'persistent']) {
             ['processing', done ? 'completed' : 'error']);
         assert.equal(main.taskState, done ? 'completed' : 'error');
         const recovered = reopen();
+        if (fault !== 'persistent') assert.deepEqual(recovered.messages, main.messages);
         const reply = recovered.messages.find(m => m.id === id);
         assert.equal(reply.content, fault === 'persistent' ? '已保存' : '已保存最后一段');
         assert.equal(main.messages.find(m => m.id === id).content, '已保存最后一段');
