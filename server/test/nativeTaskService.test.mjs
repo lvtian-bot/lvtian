@@ -450,8 +450,10 @@ test('only verified DSH tool middle prune pairs may be ignored for quiet decisio
   const f = await fixture(t);
   await f.service.create({ ...input, prompt: optedInPrompt });
   const delivery = receipt(f, 'pruned', '2099-02-01T00:00:00.000Z', optedInPrompt);
-  const long = 'a'.repeat(6000);
-  const short = long.slice(0, 4096) + '\n\n[... tool result middle pruned ...]\n\n' + long.slice(-1024);
+  const head = 'a'.repeat(4095) + '🧭', tail = '🌍' + 'z'.repeat(1023);
+  const long = head + 'x'.repeat(3073) + tail; // 8193 code points
+  const marker = '\n\n[... tool result middle pruned ...]\n\n';
+  const short = head + marker + tail;
   const tool = (seq, turn, text) => surface('tool/result', seq, { turn, step: 1, message: {
     id: `msg-${turn}`, source: { kind: 'tool', callId: 'read' }, role: 'tool', toolCallId: 'read', isError: false, content: [block(text)],
   } });
@@ -476,10 +478,74 @@ test('only verified DSH tool middle prune pairs may be ignored for quiet decisio
   for (const corrupt of [r => r.shift(), r => r[5].event.data.shadowedSeqs.push(1), r => r[6].event.sourceEventSeqs = [4],
     r => r[6].event.data.message.id = 'unknown', r => r[8].event.data.message.isError = true,
     r => r[8].event.data.message.content = [block('warning')], r => r[4].event.data.message.isError = true,
-    r => r[7].event.type = 'step/end', r => r[6].event.data.error = 'error']) {
+    r => r[7].event.type = 'step/end', r => r[6].event.data.error = 'error',
+    r => r[4].event.data.message.content = [block(head + 'x'.repeat(3072) + tail)],
+    r => r[8].event.data.message.content = [block(long.slice(0, 4096) + marker + long.slice(-1024))]]) {
     const changed = structuredClone(records); corrupt(changed);
     f.client.page = async () => ({ records: changed, hasMore: false });
     assert.equal(await quiet(), undefined, String(corrupt));
+  }
+});
+
+test('only a complete native checkpoint replacing prior history is quiet', async t => {
+  const f = await fixture(t);
+  await f.service.create({ ...input, prompt: optedInPrompt });
+  const delivery = receipt(f, 'compacted', '2099-02-01T00:00:00.000Z', optedInPrompt);
+  setQuietDelivery(f, delivery);
+  const compactionId = 'compact-1', summary = [block('Previous context')];
+  const preamble = 'This is an automatically generated checkpoint condensing an earlier span of the conversation to free up context. Treat the captured context as established background and build on it without restating it. Continue the task directly from the messages that follow, without acknowledging this checkpoint.';
+  const checkpoint = event('user/message', 5, {
+    id: 'checkpoint', role: 'user', source: { kind: 'compact-checkpoint', compactionId },
+    content: [block(`${preamble}\n\n<compacted-summary>`), ...summary, block('</compacted-summary>')],
+  });
+  const records = runEvents(f, delivery, { output: [
+    event('compaction/start', 3, { turn: 1, compactionId }),
+    event('compaction/summary', 4, { compactionId, summary, shadowedRange: { start: 8, end: 5 }, shadowedSeqs: [8, 3, 5] }),
+    checkpoint, event('compaction/end', 6, { turn: 1, compactionId }), assistant(7, [block(unchanged)]),
+  ] });
+  for (const record of records) record.event.seq += 10; // old surface nodes can be out of sequence and off-page
+  checkpoint.event.surfaceOp = { op: 'replace', startSeq: 8, endSeq: 5 };
+  checkpoint.event.sourceEventSeqs = [13, 14, 8, 3, 5];
+  const quiet = async rows => {
+    f.client.page = async () => ({ records: rows, hasMore: false });
+    return (await f.service.getReportResult(f.task.id, delivery.messageId)).quiet;
+  };
+  assert.equal(await quiet(records), true);
+  for (const corrupt of [
+    r => r[2].event.type = 'step/start', r => r[3].event.data.compactionId = 'other',
+    r => r[4].event.data.source.kind = 'user', r => r[4].event.surfaceOp.startSeq = 3,
+    r => r[4].event.sourceEventSeqs.shift(), r => r[4].event.data.content.splice(1, 1, block('other')),
+    r => r[4].event.data.content.push(block('extra')), r => r[5].event.data.turn = 0,
+    r => r[5].event.data.error = 'failed', r => r[5].event.type = 'step/end',
+    r => r[3].event.data.shadowedSeqs[1] = r[4].event.sourceEventSeqs[3] = 12,
+    r => r[6].event.data.message.content.unshift(block('warning')),
+    r => r.splice(6, 0, surface('user/message', 17, { source: { kind: 'user' } })),
+    r => { r.splice(3, 2); r[3].event.data.error = 'failed'; },
+  ]) {
+    const changed = structuredClone(records); corrupt(changed);
+    changed.forEach(({ event }, i) => event.seq = 11 + i);
+    assert.equal(await quiet(changed), undefined, String(corrupt));
+  }
+});
+
+test('a model notice must match the previous header and the current native selection', async t => {
+  const f = await fixture(t);
+  await f.service.create({ ...input, prompt: optedInPrompt });
+  const delivery = receipt(f, 'switched', '2099-02-01T00:00:00.000Z', optedInPrompt);
+  setQuietDelivery(f, delivery);
+  const notice = surface('user/message', 4, { id: 'notice', role: 'user',
+    source: { kind: 'model-selection', form: 'notice', summary: 'before → after' },
+    content: [block('[model changed: assistant turns above this point were generated by before; the session continues with after]')],
+  });
+  const records = runEvents(f, delivery, { output: [notice, assistant(5, [block(unchanged)])] });
+  records[1].event.seq = 3;
+  records.splice(1, 0, event('model/selection', 2, { provider: 'demo', model: 'after' }));
+  records.unshift(event('request/header', 0, { header: { config: { provider: 'demo', model: 'before' } } }));
+  for (const corrupt of [null, r => r.shift(), r => r[2].event.data.model = 'other', r => r[2].event.data.error = 'failed',
+    r => r[4].event.data.content.push(block('extra')), r => r[4].event.data.source.summary = 'unverified']) {
+    const changed = structuredClone(records); corrupt?.(changed);
+    f.client.page = async () => ({ records: changed, hasMore: false });
+    assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, corrupt ? undefined : true, String(corrupt));
   }
 });
 
