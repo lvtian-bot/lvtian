@@ -167,7 +167,7 @@ lvtian/
 ├── App.tsx                          # 应用主入口 (Provider 初始化与状态挂载)
 ├── app.config.js                    # Expo 动态配置与内联自定义插件
 ├── server/                          # 独立常驻服务端 (DSH / ACP / MCP / 微信 / 文件 / 动态)
-├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-socket-diagnostics)
+├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures)
 ├── patches/                         # patch-package 补丁 (expo-audio+58.0.12.patch)
 ├── scripts/                         # Web 编辑器与预览构建脚本 (build-editor.js, build-preview.js)
 ├── .github/                         # CI 检查、Android 正式包/OTA 及服务端自动部署流水线
@@ -286,7 +286,6 @@ lvtian/
 *   **闪念时间格式**：`FlashNoteService` 追加写入 `flash_notes.md`，格式严守 `## YYYY-MM-DD HH:mm:ss`。
 *   **文件沙盒权限**：Android 端利用 Scoped Storage。文件操作经 `FileSystemService` 封装，通用文件读写使用 `expo-file-system`，严禁硬编码路径和直接使用第三方 RNFS。Android 公共录音由 `FileSystemService` 通过 `lvtian-recording-storage` 调用系统 MediaStore，仅在指定录音目录内保存、查询、改名和删除。
 *   **文件系统 API**：项目已统一使用 `expo-file-system` 的 `File`、`Directory` 与 `Paths` API；改动文件系统相关代码前先读 `docs/Expo_FileSystem迁移备忘录.md`。
-*   Android 公共下载目录的文件写入，可以在 `FileSystemService` 内使用 `react-native-fs2` 的 MediaStore API。
 
 ### 3.4 国际化强制约束
 
