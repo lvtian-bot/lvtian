@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { flashNoteService } from '../../services/FlashNoteService';
 import { needsFlashSwitch } from '../../services/flashNoteLocation';
-import { FlashSwitchSheet } from './FlashSwitchSheet';
+import { FlashSwitchSheet, flashSwitchErrorKey } from './FlashSwitchSheet';
 import { useSettingsStore } from '../../store/useSettingsStore';
 import { parseWebDavFolder, webDavOrigin } from '../../utils/webDavPaths';
 import { SettingsEditSheet } from './SettingsEditSheet';
@@ -45,8 +45,8 @@ export function WebDavFolderEditor({ field, onClose }: Props) {
                 setBusy(true);
                 try {
                     await flashNoteService.changeLocation(change);
-                } catch {
-                    setError(t('settings.switchFailed'));
+                } catch (err) {
+                    setError(t(flashSwitchErrorKey(err)));
                     return;
                 } finally {
                     setBusy(false);

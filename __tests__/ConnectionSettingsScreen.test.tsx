@@ -273,6 +273,9 @@ describe('绿天连接设置', () => {
         const nextAddress = 'https://new-cloud.example.test/dav/';
         await render();
         await editField('settings.cloudProvider.webdav.serverAddress', nextAddress);
+        expect(sheet().findAllByType(Text).map(item => item.props.children)).toContain(
+            '切换前会先将未同步的闪念上传到原位置，再清除本机的闪念缓存。确认切换吗？',
+        );
         expect(sheet().findAllByType(SettingsFieldInput)).toHaveLength(0);
         expect(syncService.clearCache).not.toHaveBeenCalled();
         expect(saveWebDavConnection).not.toHaveBeenCalled();
@@ -302,7 +305,7 @@ describe('绿天连接设置', () => {
         jest.mocked(fsService.exists).mockResolvedValue(true);
         jest.spyOn(shadowFileService, 'getShadow').mockResolvedValue(null);
         await confirm();
-        expect(sheet().props.error).toBeTruthy();
+        expect(sheet().props.error).toBe('闪念尚未同步，已暂停切换。请先在原位置完成同步。');
         expect(useSettingsStore.getState().webDavConfig.username).toBe('test-account');
         expect(saveWebDavConnection).not.toHaveBeenCalled();
         expect(fsService.deleteFile).not.toHaveBeenCalled();

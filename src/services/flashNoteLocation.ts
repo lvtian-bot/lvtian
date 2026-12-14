@@ -123,7 +123,7 @@ export async function prepareFlashSwitch(before: Settings, after: Settings) {
             || account.username !== before.webDavConfig.username) {
             throw new FlashSyncPendingError();
         }
-        const uploaded = await syncService.uploadFile(path, { withLock: true, useShadow: true });
+        const uploaded = await syncService.uploadFile(path, { withLock: true, useShadow: true }).catch(() => false);
         if (!uploaded) throw new FlashSyncPendingError();
     }
 

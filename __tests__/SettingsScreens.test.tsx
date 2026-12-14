@@ -14,6 +14,7 @@ import { MeScreen } from '../src/screens/MeScreen';
 import { AppSettingsScreen } from '../src/screens/AppSettingsScreen';
 import { FlashNoteConfigScreen } from '../src/screens/FlashNoteConfigScreen';
 import { setChatNotificationPermission } from '../src/services/chatNotifications';
+import { FlashSyncPendingError } from '../src/services/flashNoteLocation';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
@@ -133,7 +134,7 @@ describe('设置页面', () => {
             cloudProvider: 'webdav', webDavConfig: { server: 'https://cloud.example.test/', username: 'A' },
         });
         const original = useSettingsStore.getState();
-        const change = jest.spyOn(flashNoteService, 'changeLocation').mockRejectedValue(new Error('offline'));
+        const change = jest.spyOn(flashNoteService, 'changeLocation').mockRejectedValue(new FlashSyncPendingError());
         await ReactTestRenderer.act(async () => {
             currentRenderer = ReactTestRenderer.create(<FlashNoteConfigScreen />);
         });
@@ -147,7 +148,10 @@ describe('设置页面', () => {
         expect(sheet().findAllByType(SettingsFieldInput)).toHaveLength(0);
         await ReactTestRenderer.act(async () => sheet().props.onConfirm());
         expect(change).toHaveBeenCalledTimes(1);
-        expect(sheet().props.error).toBeTruthy();
+        expect(sheet().props.error).toBe(i18n.t('settings.switchSyncPending'));
+        change.mockRejectedValueOnce(new Error('storage'));
+        await ReactTestRenderer.act(async () => sheet().props.onConfirm());
+        expect(sheet().props.error).toBe(i18n.t('settings.switchFailed'));
         expect(useSettingsStore.getState().webDavConfig).toEqual(original.webDavConfig);
         expect(useSettingsStore.getState().flashNoteConfig).toEqual(original.flashNoteConfig);
     });

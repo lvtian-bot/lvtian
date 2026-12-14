@@ -4,7 +4,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import * as Clipboard from 'expo-clipboard';
 import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsPrimaryButton, SettingsRow, SettingsToast, useSettingsToast } from '../components/settings';
-import { FlashSwitchSheet } from '../components/settings/FlashSwitchSheet';
+import { FlashSwitchSheet, flashSwitchErrorKey } from '../components/settings/FlashSwitchSheet';
 import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { AssistantClient } from '../services/AssistantClient';
 import { ConnectionConfigError } from '../services/connectionConfig';
@@ -167,7 +167,7 @@ export function ConnectionSettingsScreen() {
             setEdit(undefined);
         } catch (err) {
             const key = err instanceof ConnectionConfigError ? connectionErrorKey(err.code)
-                : switchWarning ? 'settings.switchFailed' : 'settings.failure';
+                : switchWarning ? flashSwitchErrorKey(err) : 'settings.failure';
             setSaveError(t(key));
         } finally {
             setSaving(false);

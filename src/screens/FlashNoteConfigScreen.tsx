@@ -8,7 +8,7 @@ import { normalizePath } from '../utils/pathUtils';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { flashNoteService } from '../services/FlashNoteService';
 import { needsFlashSwitch } from '../services/flashNoteLocation';
-import { FlashSwitchSheet } from '../components/settings/FlashSwitchSheet';
+import { FlashSwitchSheet, flashSwitchErrorKey } from '../components/settings/FlashSwitchSheet';
 import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import {
@@ -107,7 +107,7 @@ export const FlashNoteConfigScreen = () => {
                 : t('flashNoteConfigScreen.historySavedToast', '已保存，历史归档已扫描'));
         } catch (error) {
             if (warning && needsFlashSwitch(change)) {
-                setSwitchError(t('settings.switchFailed'));
+                setSwitchError(t(flashSwitchErrorKey(error)));
                 return;
             }
             setWarning(false);

@@ -433,7 +433,8 @@
       "network": "Validation failed: Network error. Please check your internet connection.",
       "notEmpty": "All configuration fields are required."
     },
-    "switchCloudWarning": "Switching cloud service requires clearing local cache of the old service (including unsynced changes). Are you sure?",
+    "switchCloudWarning": "Unsynced flash notes will be uploaded to the original location before the local flash note cache is cleared. Switch now?",
+    "switchSyncPending": "Switching is paused because some flash notes haven’t synced. Finish syncing them to the original location first.",
     "cloudProvider": {
       "subtitle": "Configure WebDAV account to sync flash notes",
       "webdav": {
