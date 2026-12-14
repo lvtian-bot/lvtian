@@ -239,6 +239,7 @@ function buildManager(agentOptions = {}, managerOptions = {}) {
         const closed = run.catch(() => undefined);
         return {
             context: await contextReady,
+            prepareDirectoryDelegation: agentOptions.prepareDirectoryDelegation,
             closed,
             close: async () => {
                 agentOptions.closeLog?.push(connectionCount);
@@ -266,6 +267,23 @@ function collectCallbacks(sink) {
 
 const deltas = (events) => events.filter((e) => e.kind === 'delta').map((e) => e.delta).join('');
 const lastStatus = (events) => [...events].reverse().find((e) => e.kind === 'status')?.status;
+
+test('目录委派准入窗口停止：不发送原提示，也不吞下次请求', async t => {
+    const promptLog = [];
+    const dshProfileDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-profile-'));
+    t.after(() => fs.rmSync(dshProfileDir, { recursive: true, force: true }));
+    let first = true;
+    const { manager, tmp } = buildManager({ promptLog, async prepareDirectoryDelegation() {
+        if (first) { first = false; manager.stop('main'); }
+    } }, { dshProfileDir });
+    t.after(async () => { await manager.stopAll(); fs.rmSync(tmp, { recursive: true, force: true }); });
+    await manager.execute('main', 'cancelled', '取消', collectCallbacks([]));
+    assert.equal(promptLog.length, 0);
+    const events = [];
+    await manager.execute('main', 'next', '继续', collectCallbacks(events));
+    assert.equal(promptLog.length, 1);
+    assert.equal(lastStatus(events), 'done');
+});
 
 test('任务执行：文本增量聚合、终态 completed、引擎会话绑定持久化', async () => {
     const { manager, sessionManager } = buildManager({ chunkCount: 3 });
