@@ -8,7 +8,7 @@ import { DeviceEventEmitter } from 'react-native';
 import { normalizePath } from '../utils/pathUtils';
 import {
     canReadLegacyDraft, flashFiles, flashPaths, getFlashLocationKey, needsFlashSwitch,
-    nextFlashLocation, prepareFlashSwitch, type FlashLocationChange,
+    nextFlashLocation, prepareFlashSwitch, prepareInitialFlashDrafts, type FlashLocationChange,
 } from './flashNoteLocation';
 import { saveWebDavConnection } from './webDavCredentials';
 import { syncService } from './SyncService';
@@ -105,13 +105,13 @@ class FlashNoteService {
         try {
             if (this.activeSync) await this.activeSync;
             while (this.operations.size) await Promise.allSettled(this.operations);
-            const clear = switching
-                ? await prepareFlashSwitch(before, nextFlashLocation(before, change))
-                : undefined;
+            const after = nextFlashLocation(before, change);
+            const clear = switching ? await prepareFlashSwitch(before, after) : undefined;
             if (clear) this.lastSyncTime = 0;
             if ('server' in change) {
                 if (password === undefined) throw new Error('Missing WebDAV credentials');
-                await saveWebDavConnection(change, password, clear);
+                const beforeCommit = clear ?? await prepareInitialFlashDrafts(before, after);
+                await saveWebDavConnection(change, password, beforeCommit);
                 await cloudService.initProvider();
             } else {
                 await clear?.();

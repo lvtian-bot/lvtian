@@ -39,6 +39,7 @@ export function useFlashNoteList<T extends { id: string }>({
     const [data, setData] = useState<T[]>([]);
     const [loading, setLoading] = useState(false);
     const manualRefreshPending = useRef(false);
+    const readVersion = useRef(0);
     const [refreshing, setRefreshing] = useState(false);
 
     // Sync State
@@ -90,12 +91,14 @@ export function useFlashNoteList<T extends { id: string }>({
     }, [parser]);
 
     // 1. Load Paths & Initial Data (Local Only)
-    const fetchLocalData = useCallback(async () => {
+    const fetchLocalData = useCallback(async (depth = initialLoadCount) => {
+        const version = ++readVersion.current;
         try {
             const paths = await flashNoteService.getSortedFilePaths();
-            const initialPaths = paths.slice(0, initialLoadCount);
+            const initialPaths = paths.slice(0, Math.max(initialLoadCount, depth));
             const combinedData: T[] = [];
             for (const path of initialPaths) combinedData.push(...await loadFileContent(path));
+            if (version !== readVersion.current) return;
             if (sorter) combinedData.sort(sorter);
 
             setAllFilePaths(paths);
@@ -106,7 +109,7 @@ export function useFlashNoteList<T extends { id: string }>({
         } catch (error) {
             console.error('Failed to fetch local data:', error);
         } finally {
-            setLoading(false);
+            if (version === readVersion.current) setLoading(false);
         }
     }, [initialLoadCount, loadFileContent, sorter]);
 
@@ -132,10 +135,12 @@ export function useFlashNoteList<T extends { id: string }>({
     const handleLoadMore = async () => {
         if (loading || !hasMore || nextFileIndex >= allFilePaths.length) return;
 
+        const version = readVersion.current;
         setLoading(true);
         try {
             const nextPath = allFilePaths[nextFileIndex];
             const newItems = await loadFileContent(nextPath);
+            if (version !== readVersion.current) return;
 
             setData(prev => {
                 const combined = [...prev, ...newItems];
@@ -184,25 +189,9 @@ export function useFlashNoteList<T extends { id: string }>({
         });
     }, [sorter]);
 
-    // 3. Refresh loaded data (without changing pagination depth)
-    const refreshLoadedData = useCallback(async () => {
-        if (loadedFilePaths.length === 0) {
-            await fetchLocalData();
-            return;
-        }
-
-        try {
-            let combinedData: T[] = [];
-            for (const path of loadedFilePaths) {
-                const items = await loadFileContent(path);
-                combinedData = [...combinedData, ...items];
-            }
-            if (sorter) combinedData.sort(sorter);
-            setData(combinedData);
-        } catch (error) {
-            console.error('Failed to refresh data:', error);
-        }
-    }, [loadedFilePaths, loadFileContent, sorter, fetchLocalData]);
+    // 同步可能带来首屏加载时尚未下载的归档。重新扫描目录，同时保留已有分页深度。
+    const refreshLoadedData = useCallback(() => fetchLocalData(loadedFilePaths.length),
+        [fetchLocalData, loadedFilePaths.length]);
 
     // Listeners
     useEffect(() => {
@@ -224,7 +213,7 @@ export function useFlashNoteList<T extends { id: string }>({
         const initSub = DeviceEventEmitter.addListener(CLOUD_INIT_COMPLETED_EVENT, checkSync);
 
         const uploadSub = DeviceEventEmitter.addListener(UPLOAD_COMPLETED_EVENT, (eventData: { filePath: string; success?: boolean }) => {
-            if (eventData.success && loadedFilePaths.includes(eventData.filePath)) {
+            if (eventData.success && !flashNoteService.isRefreshing() && loadedFilePaths.includes(eventData.filePath)) {
                 refreshLoadedData();
             }
         });

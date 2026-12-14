@@ -35,7 +35,8 @@ export function getFlashLocationKey({ webDavConfig, flashNoteConfig, cloudProvid
 
 export function nextFlashLocation(state: Settings, change: FlashLocationChange): Settings {
     if ('server' in change || 'flashNoteFolder' in change) {
-        return { ...state, webDavConfig: { ...state.webDavConfig, ...change } };
+        const cloudProvider = 'server' in change ? 'webdav' : state.cloudProvider;
+        return { ...state, cloudProvider, webDavConfig: { ...state.webDavConfig, ...change } };
     }
     return { ...state, flashNoteConfig: { ...state.flashNoteConfig, ...change } };
 }
@@ -90,6 +91,31 @@ async function cachePaths(state: Settings) {
         }
     }
     return files;
+}
+
+// 首次配置可分多次填写地址和账号。每次只把当前本机草稿关联到下一步配置，不上传正文。
+export async function prepareInitialFlashDrafts(before: Settings, after: Settings) {
+    const from = '_' + stableHash(getFlashLocationKey(before));
+    const to = '_' + stableHash(getFlashLocationKey(after));
+    if (from === to) return;
+    const keys = new Set(await AsyncStorage.getAllKeys());
+    const drafts = [...keys].filter(key => key.startsWith('editor_draft_flash_') && key.endsWith(from));
+    if (!drafts.length) return;
+
+    return async () => {
+        const copies: [string, string][] = [];
+        const originals: string[] = [];
+        for (const [key, content] of await AsyncStorage.multiGet(drafts)) {
+            const target = key.slice(0, -from.length) + to;
+            if (content === null || keys.has(target)) continue;
+            copies.push([target, content]);
+            originals.push(key);
+        }
+        if (copies.length) {
+            await AsyncStorage.multiSet(copies);
+            await AsyncStorage.multiRemove(originals);
+        }
+    };
 }
 
 const legacyDraftOwner = 'flash_draft_original_location';

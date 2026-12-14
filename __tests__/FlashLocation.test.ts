@@ -268,3 +268,30 @@ it('归档目录读取失败不会按空目录清理', async () => {
     expect(current()).toEqual(account);
     expect(fsService.deleteFile).not.toHaveBeenCalled();
 });
+
+it('首次分步配置网盘保留本机的新建和编辑草稿，随后更换账号不带走草稿', async () => {
+    useSettingsStore.setState({ cloudProvider: 'none', webDavConfig: { server: '', username: '' } });
+    const draft = { flashNoteId: 'new' };
+    const edit = { flashNoteId: '2026-12-14 11:00:00', noteFilePath: main, initialContent: '原文' };
+    await AsyncStorage.setItem(flashNoteService.getDraftKey(draft), '初次配置前');
+    await flashNoteService.changeLocation({ server: account.server, username: '' }, '');
+    await AsyncStorage.setItem(flashNoteService.getDraftKey(edit), '分步配置中');
+    await flashNoteService.changeLocation(account, '');
+    await flashNoteService.syncAll({ waitForInFlight: true });
+    expect(await flashNoteService.findRecoverableDraft(draft)).toMatchObject({ content: '初次配置前' });
+    expect(await flashNoteService.findRecoverableDraft(edit)).toMatchObject({ content: '分步配置中' });
+    await switchUser();
+    expect(await flashNoteService.findRecoverableDraft(draft)).toBeNull();
+    expect(await flashNoteService.findRecoverableDraft(edit)).toBeNull();
+    expect(uploads).toEqual([]);
+});
+
+it('首次配置时草稿写入失败，原配置和本机草稿仍可用', async () => {
+    useSettingsStore.setState({ cloudProvider: 'none', webDavConfig: { server: '', username: '' } });
+    const draft = { flashNoteId: 'new' };
+    await AsyncStorage.setItem(flashNoteService.getDraftKey(draft), '待恢复');
+    jest.mocked(AsyncStorage.multiSet).mockRejectedValueOnce(new Error('storage'));
+    await expect(flashNoteService.changeLocation(account, '')).rejects.toThrow('storage');
+    expect(useSettingsStore.getState().cloudProvider).toBe('none');
+    expect(await flashNoteService.findRecoverableDraft(draft)).toMatchObject({ content: '待恢复' });
+});
