@@ -12,8 +12,7 @@ import {
     validateAssistantServerUrl,
     type ParsedConnectionUrl,
 } from '../utils/assistantEndpointPolicy';
-import { decodeModelSnapshot, decodeReasoning } from '../utils/modelCatalog';
-import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
+import { ATTACHMENT_FILE_SIZE_LIMIT, isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
     ApprovalRequest,
     ChatMessage,
@@ -26,7 +25,6 @@ import {
     ConnectionPhase,
     ToolCallState,
     AgentSkill,
-    ModelSelectionSnapshot,
 } from '../types/assistantProtocol';
 
 const PHASE_TIMEOUT_MS = { handshake: 8000, authentication: 8000, sync: 20000 };
@@ -78,15 +76,6 @@ function validChatSync(msg: ChatSyncResult): boolean {
         && Array.isArray(msg.messages) && msg.messages.every(validChatMessage)
         && (msg.deletedMessageIds === undefined
             || (Array.isArray(msg.deletedMessageIds) && msg.deletedMessageIds.every(validId)));
-}
-
-class RemoteApplyRejectedError extends Error {
-    constructor(
-        readonly result: { success: boolean; changed?: boolean; code?: string; message?: string },
-        readonly httpStatus: number,
-    ) {
-        super('Remote setting rejected');
-    }
 }
 
 export class AssistantClient {
@@ -419,161 +408,6 @@ export class AssistantClient {
     }
 
     /**
-     * 查询服务端当前 DSH 权限模式
-     */
-    public static async fetchPermissionMode(
-        serverUrl: string,
-        token: string
-    ): Promise<'workspace-write' | 'danger-full-access' | null> {
-        if (!AssistantClient.toHttpUrl(serverUrl) || !token.trim()) return null;
-        try {
-            return await requestAssistantHttp({ serverUrl, serverToken: token }, {
-                path: '/api/permission', timeoutMs: 6000, allowHttp: true,
-                diagnostic: startHttpReadDiagnostic('remote_permission_read', true),
-                async read({ ok, status }, readJson) {
-                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
-                    if (!ok) throw new AssistantHttpError('http_error', status);
-                    const data = (await readJson()) as { permissionMode?: unknown } | null;
-                    const mode = data?.permissionMode;
-                    return mode === 'workspace-write' || mode === 'danger-full-access' ? mode : null;
-                },
-            });
-        } catch {
-            return null;
-        }
-    }
-
-    /**
-     * 修改服务端 DSH 权限模式并触发统一会话交接
-     */
-    public static async updatePermissionMode(
-        serverUrl: string,
-        token: string,
-        mode: 'workspace-write' | 'danger-full-access'
-    ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string }> {
-        return AssistantClient.applyRemoteSetting({
-            serverUrl,
-            token,
-            path: '/api/permission',
-            payload: { permissionMode: mode },
-            diagnosticRequest: 'remote_permission_update',
-            rejectedOutcome: 'permission_rejected',
-            unconfirmedOutcome: 'permission_unconfirmed',
-            networkOutcome: 'permission_network_error',
-        });
-    }
-
-    /**
-     * 查询服务端当前模型与可选项
-     */
-    public static async fetchModelSelection(
-        serverUrl: string,
-        token: string
-    ): Promise<ModelSelectionSnapshot | null> {
-        if (!AssistantClient.toHttpUrl(serverUrl) || !token.trim()) return null;
-        try {
-            return await requestAssistantHttp({ serverUrl, serverToken: token }, {
-                path: '/api/model', timeoutMs: 12_000, allowHttp: true,
-                diagnostic: startHttpReadDiagnostic('remote_model_read', true),
-                async read({ ok, status }, readJson) {
-                    if (status === 401) throw new AssistantHttpError('unauthorized', status);
-                    if (!ok) throw new AssistantHttpError('http_error', status);
-                    const data = decodeModelSnapshot(await readJson());
-                    return data?.options ? data : null;
-                },
-            });
-        } catch {
-            return null;
-        }
-    }
-
-    /**
-     * 保存模型并应用到当前 ACP 会话。
-     */
-    public static async updateModelSelection(
-        serverUrl: string,
-        token: string,
-        provider: string,
-        model: string,
-        effort?: string | null,
-    ): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string; reasoning?: ModelSelectionSnapshot['reasoning'] }> {
-        return AssistantClient.applyRemoteSetting({
-            serverUrl,
-            token,
-            path: effort === undefined ? '/api/model' : '/api/model/reasoning',
-            payload: { provider, model, effort },
-            diagnosticRequest: 'remote_model_update',
-            rejectedOutcome: 'model_rejected',
-            unconfirmedOutcome: 'model_unconfirmed',
-            networkOutcome: 'model_network_error',
-            expectedModel: { provider, model, effort },
-        });
-    }
-
-    private static async applyRemoteSetting(options: {
-        serverUrl: string;
-        token: string;
-        path: '/api/permission' | '/api/model' | '/api/model/reasoning';
-        payload: object;
-        diagnosticRequest: 'remote_permission_update' | 'remote_model_update';
-        rejectedOutcome: 'permission_rejected' | 'model_rejected';
-        unconfirmedOutcome: 'permission_unconfirmed' | 'model_unconfirmed';
-        networkOutcome: 'permission_network_error' | 'model_network_error';
-        expectedModel?: { provider: string; model: string; effort?: string | null };
-    }): Promise<{ success: boolean; changed?: boolean; code?: string; message?: string; reasoning?: ModelSelectionSnapshot['reasoning'] }> {
-        const {
-            serverUrl, token, path, payload, diagnosticRequest,
-            rejectedOutcome, unconfirmedOutcome, networkOutcome, expectedModel,
-        } = options;
-        if (!AssistantClient.toHttpUrl(serverUrl) || !token.trim()) return { success: false, code: 'PARAM_INVALID' };
-        try {
-            return await requestAssistantHttp({ serverUrl, serverToken: token }, {
-                path,
-                method: 'POST',
-                payload,
-                // 权限切换或模型切换可能包含服务端即时提炼《心智接力备忘录》或会话交接调用，放宽超时至 60 秒
-                timeoutMs: 60_000,
-                allowHttp: true,
-                diagnostic: startHttpReadDiagnostic(diagnosticRequest),
-                async read({ ok, status }, readJson) {
-                    type RemoteSettingPayload = {
-                        success?: boolean; changed?: boolean; provider?: string; model?: string; code?: string; error?: string; reasoning?: unknown;
-                    };
-                    let data: RemoteSettingPayload | null = null;
-                    try {
-                        data = (await readJson()) as RemoteSettingPayload | null;
-                    } catch (error: unknown) {
-                        if (!(error instanceof AssistantHttpError) || error.code !== 'invalid_response') throw error;
-                    }
-                    if (ok) {
-                        const reasoning = decodeReasoning(data?.reasoning);
-                        if (expectedModel && (data?.success !== true || data.provider !== expectedModel.provider
-                            || data.model !== expectedModel.model
-                            || (expectedModel.effort !== undefined && reasoning?.selected !== expectedModel.effort))) {
-                            throw new RemoteApplyRejectedError({ success: false }, status);
-                        }
-                        return { success: true, changed: data?.changed, ...(reasoning !== undefined ? { reasoning } : {}) };
-                    }
-                    throw new RemoteApplyRejectedError({
-                        success: false,
-                        code: data?.code,
-                        message: data?.error,
-                    }, status);
-                },
-            });
-        } catch (err: unknown) {
-            if (err instanceof RemoteApplyRejectedError) {
-                recordOperation('remote_setting', rejectedOutcome, { httpStatus: err.httpStatus });
-                return err.result;
-            }
-            const isUnconfirmed = err instanceof AssistantHttpError
-                && (err.code === 'timeout' || err.code === 'cancelled' || err.category === 'timeout');
-            recordOperation('remote_setting', isUnconfirmed ? unconfirmedOutcome : networkOutcome);
-            return { success: false, code: isUnconfirmed ? 'REQUEST_UNCONFIRMED' : 'NETWORK_ERROR' };
-        }
-    }
-
-    /**
      * 启动长连接
      */
     public async connect(forceReconnect = false): Promise<void> {
@@ -893,7 +727,7 @@ export class AssistantClient {
                     const isImg = att.type === 'image';
                     const res = await fsService.readAttachment(
                         att.uri,
-                        10 * 1024 * 1024,
+                        ATTACHMENT_FILE_SIZE_LIMIT,
                         isImg ? 'image/jpeg' : att.mimeType,
                         att.name
                     );

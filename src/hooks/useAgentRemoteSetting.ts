@@ -1,15 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert } from 'react-native';
+import type { RemoteSettingResult } from '../services/agentRemoteSettings';
 import { displayCacheIdentity, type ServerDisplayCache } from '../services/serverDisplayCache';
 import { useAssistantStore } from '../store/useAssistantStore';
 
 /** 切换请求的服务端返回；未确认特指超时中止（服务端可能已写入，须重查核对） */
-export interface RemoteApplyResult<T = never> {
+export interface RemoteApplyResult<T = never> extends RemoteSettingResult {
     confirmedValue?: T;
-    success: boolean;
-    changed?: boolean;
-    code?: string;
-    message?: string;
 }
 
 /** 切换前可选的二次确认弹窗内容（如完全权限的高危确认） */

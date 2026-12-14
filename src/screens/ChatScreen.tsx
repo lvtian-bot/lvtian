@@ -36,10 +36,8 @@ import { useTranslation } from 'react-i18next';
 import { useNavigation, type RouteProp } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Clipboard from 'expo-clipboard';
-import * as ImagePicker from 'expo-image-picker';
-import * as DocumentPicker from 'expo-document-picker';
 import Ionicons from '@expo/vector-icons/Ionicons';
-import { fsService } from '../services/FileSystemService';
+import { pickChatImages, pickChatDocument, type ChatAttachmentIssue } from '../services/chatAttachmentPicker';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { ChatMarkdownBubble, ChatTableViewport } from '../components/ChatMarkdownBubble';
 import { ChatLongText } from '../components/ChatLongText';
@@ -391,19 +389,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         pendingAttachmentsRef.current = attachments;
         setPendingAttachments(attachments);
     }, []);
-    const appendPendingAttachments = useCallback((newAttachments: ChatAttachment[]) => {
-        // 服务端上限 30MiB；附件按实际 JSON UTF-8 字节计入 20MiB 预算，为正文及协议预留余量。
-        const attachments = [...pendingAttachmentsRef.current, ...newAttachments];
-        if (isAttachmentBudgetExceeded(attachments)) {
-            Alert.alert(t('common.notice', '提示'), t('chat.attachmentTooLarge', '附件体积过大（上限 10MB）'));
-            return;
-        }
-        releaseFrozenComposer();
-        updatePendingAttachments(attachments);
-    }, [releaseFrozenComposer, t, updatePendingAttachments]);
-    const appendPendingAttachment = useCallback((attachment: ChatAttachment) => {
-        appendPendingAttachments([attachment]);
-    }, [appendPendingAttachments]);
     const [isAttachMenuVisible, setIsAttachMenuVisible] = useState(false);
     const [toastMessage, setToastMessage] = useState<string | null>(null);
     const toastTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -790,97 +775,32 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         }
     }, [serverUrl, serverToken, credentialsStatus]);
 
-    const pickImage = useCallback(async () => {
-        try {
-            const result = await ImagePicker.launchImageLibraryAsync({
-                mediaTypes: ['images'],
-                allowsMultipleSelection: true,
-                selectionLimit: 9,
-                orderedSelection: true,
-                quality: 0.7,
-                base64: true,
-            });
-            if (!result.canceled && result.assets && result.assets.length > 0) {
-                const MAX_SINGLE_SIZE = 10 * 1024 * 1024;
-                const newAttachments: ChatAttachment[] = [];
-                for (let i = 0; i < result.assets.length; i++) {
-                    const asset = result.assets[i];
-                    let base64Data = asset.base64 || undefined;
-                    const approxSize = asset.fileSize ?? (base64Data ? Math.round((base64Data.length * 3) / 4) : 0);
-                    if (approxSize > MAX_SINGLE_SIZE) {
-                        Alert.alert(t('common.notice', '提示'), t('chat.attachmentTooLarge', '附件体积过大（上限 10MB）'));
-                        continue;
-                    }
-                    const name = asset.fileName || `image_${Date.now()}_${i}.jpg`;
-                    // 无内联数据时先读取，避免仅按 URI 元数据计算草稿预算。
-                    let size = approxSize;
-                    if (!base64Data) {
-                        const readResult = await fsService.readAttachment(asset.uri, MAX_SINGLE_SIZE, asset.mimeType || 'image/jpeg', name);
-                        if (!readResult.data) throw new Error('ATTACHMENT_DATA_MISSING');
-                        base64Data = readResult.data;
-                        size = readResult.size;
-                    }
-                    // expo-image-picker 在开启 base64 导出时统一压缩输出为 JPEG 编码，匹配声明类型以防模型 Provider 拒收
-                    const mimeType = asset.base64 ? 'image/jpeg' : (asset.mimeType || 'image/jpeg');
-                    newAttachments.push({
-                        type: 'image',
-                        name,
-                        mimeType,
-                        size,
-                        uri: asset.uri,
-                        data: base64Data,
-                    });
-                }
-                if (newAttachments.length > 0) {
-                    appendPendingAttachments(newAttachments);
-                }
-            }
-        } catch (error: unknown) {
-            if (error instanceof Error && error.message === 'ATTACHMENT_TOO_LARGE') {
-                Alert.alert(t('common.notice', '提示'), t('chat.attachmentTooLarge', '附件体积过大（上限 10MB）'));
-            } else {
-                Alert.alert(t('common.error', '错误'), t('chat.pickImageError', '选择图片失败'));
-            }
-        }
-    }, [appendPendingAttachments, t]);
-
-    const pickDocument = useCallback(async () => {
-        try {
-            const result = await DocumentPicker.getDocumentAsync({
-                copyToCacheDirectory: true,
-            });
-            if (!result.canceled && result.assets && result.assets.length > 0) {
-                const asset = result.assets[0];
-                const name = asset.name || `file_${Date.now()}`;
-                const mimeType = asset.mimeType;
-
-                let readResult: { content?: string; data?: string; size: number };
-                try {
-                    readResult = await fsService.readAttachment(asset.uri, 10 * 1024 * 1024, mimeType, name);
-                } catch (readErr: unknown) {
-                    const errorMsg = readErr instanceof Error ? readErr.message : String(readErr);
-                    if (errorMsg === 'ATTACHMENT_TOO_LARGE') {
-                        Alert.alert(t('common.notice', '提示'), t('chat.attachmentTooLarge', '附件体积过大（上限 10MB）'));
-                    } else {
-                        Alert.alert(t('common.error', '错误'), t('chat.attachmentReadError', '读取附件文件失败'));
-                    }
-                    return;
-                }
-
-                appendPendingAttachment({
-                    type: 'file',
-                    name,
-                    mimeType,
-                    size: readResult.size,
-                    uri: asset.uri,
-                    content: readResult.content,
-                    data: readResult.data,
-                });
-            }
-        } catch {
+    const showAttachmentIssue = (issue: ChatAttachmentIssue) => {
+        if (issue === 'tooLarge') {
+            Alert.alert(t('common.notice', '提示'), t('chat.attachmentTooLarge', '附件体积过大（上限 10MB）'));
+        } else if (issue === 'pickImage') {
+            Alert.alert(t('common.error', '错误'), t('chat.pickImageError', '选择图片失败'));
+        } else if (issue === 'readDocument') {
+            Alert.alert(t('common.error', '错误'), t('chat.attachmentReadError', '读取附件文件失败'));
+        } else {
             Alert.alert(t('common.error', '错误'), t('chat.pickDocumentError', '选择文件失败'));
         }
-    }, [appendPendingAttachment, t]);
+    };
+
+    const handlePickAttachment = async (kind: 'image' | 'file') => {
+        setIsAttachMenuVisible(false);
+        const pick = kind === 'image' ? pickChatImages : pickChatDocument;
+        const picked = await pick(showAttachmentIssue);
+        if (!picked.length) return;
+        // 选择器打开期间草稿可能变化，返回后再按最新附件核对合计大小。
+        const attachments = [...pendingAttachmentsRef.current, ...picked];
+        if (isAttachmentBudgetExceeded(attachments)) {
+            showAttachmentIssue('tooLarge');
+            return;
+        }
+        releaseFrozenComposer();
+        updatePendingAttachments(attachments);
+    };
 
     const handlePlusAction = useCallback(() => {
         setIsAttachMenuVisible((prev) => !prev);
@@ -908,7 +828,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             : '');
         if (!text) return;
         if (isAttachmentBudgetExceeded(attachments)) {
-            Alert.alert(t('common.notice', '提示'), t('chat.attachmentTooLarge', '附件体积过大（上限 10MB）'));
+            showAttachmentIssue('tooLarge');
             return;
         }
         const { top } = contentInsetsRef.current;
@@ -1533,10 +1453,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 <Animated.View testID="chat-attachment-menu" style={[styles.attachMenuPopover, attachMenuPosition]}>
                     <TouchableOpacity
                         style={styles.attachMenuItem}
-                        onPress={() => {
-                            setIsAttachMenuVisible(false);
-                            pickImage();
-                        }}
+                        onPress={() => { handlePickAttachment('image'); }}
                         activeOpacity={0.7}
                         accessibilityRole="button"
                         accessibilityLabel={t('chat.pickImage')}
@@ -1547,10 +1464,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
                     <TouchableOpacity
                         style={styles.attachMenuItem}
-                        onPress={() => {
-                            setIsAttachMenuVisible(false);
-                            pickDocument();
-                        }}
+                        onPress={() => { handlePickAttachment('file'); }}
                         activeOpacity={0.7}
                         accessibilityRole="button"
                         accessibilityLabel={t('chat.pickDocument')}

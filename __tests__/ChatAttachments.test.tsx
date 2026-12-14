@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Alert, StyleSheet, TextInput, TouchableOpacity, View } from 'react-native';
+import { Alert, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import * as ImagePicker from 'expo-image-picker';
 import * as DocumentPicker from 'expo-document-picker';
 import type * as KeyboardController from 'react-native-keyboard-controller';
@@ -97,6 +97,26 @@ describe('聊天附件待发送', () => {
         expect(renderer.root.findByType(TextInput).props.value).toBe('');
         expect(button(i18n.t('common.send'))?.props.disabled).toBe(true);
         expect(button(i18n.t('common.send'))?.props.onPress).toBeUndefined();
+    });
+    it('多选时跳过超限图片，按原顺序保留内联图片和需要读取的图片', async () => {
+        jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce({
+            canceled: false,
+            assets: [
+                { uri: 'file:///first.png', width: 10, height: 10, mimeType: 'image/png', base64: 'aGVsbG8=' },
+                { uri: 'file:///large.jpg', width: 10, height: 10, fileSize: 11 * 1024 * 1024 },
+                { uri: 'content://photos/last', width: 10, height: 10, mimeType: 'image/png', fileName: 'last.png' },
+            ],
+        });
+        jest.mocked(fsService.readAttachment).mockResolvedValueOnce({ data: 'eA==', size: 1 });
+        await choose('pickImage');
+        expect(Alert.alert).toHaveBeenCalledWith(i18n.t('common.notice'), i18n.t('chat.attachmentTooLarge'));
+        expect(fsService.readAttachment).toHaveBeenCalledTimes(1);
+        expect(send).not.toHaveBeenCalled();
+        await pressSend();
+        expect(send).toHaveBeenCalledWith(expect.any(String), [
+            expect.objectContaining({ uri: 'file:///first.png', mimeType: 'image/jpeg', data: 'aGVsbG8=' }),
+            expect.objectContaining({ name: 'last.png', mimeType: 'image/png', data: 'eA==', size: 1 }),
+        ]);
     });
     it('选择文件保留原输入，点击发送时带上读取好的文件内容', async () => {
         jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValue(fileResult());
@@ -246,16 +266,19 @@ describe('聊天附件待发送', () => {
         expect(drafts()).toHaveLength(1);
         expect(Alert.alert).toHaveBeenCalledWith(i18n.t('common.notice'), i18n.t('chat.attachmentTooLarge'));
     });
-    it('选择器尚未返回时输入的新文字不会被清空或自动发送', async () => {
+    it('选择器返回时保留新输入，不恢复已删除的附件或自动发送', async () => {
+        jest.mocked(DocumentPicker.getDocumentAsync).mockResolvedValueOnce(fileResult());
+        await choose('pickDocument');
         let resolvePicker!: (result: ImagePicker.ImagePickerResult) => void;
         jest.mocked(ImagePicker.launchImageLibraryAsync).mockReturnValueOnce(new Promise((resolve) => { resolvePicker = resolve; }));
         await choose('pickImage');
         await type('选择期间继续输入');
+        await ReactTestRenderer.act(async () => button(`${i18n.t('common.delete')} notes.txt`)!.props.onPress());
         await ReactTestRenderer.act(async () => resolvePicker(imageResult()));
         expect(renderer.root.findByType(TextInput).props.value).toBe('选择期间继续输入');
         expect(send).not.toHaveBeenCalled();
         await pressSend();
-        expect(send).toHaveBeenCalledWith('选择期间继续输入', expect.any(Array));
+        expect(send).toHaveBeenCalledWith('选择期间继续输入', [expect.objectContaining({ name: 'photo.jpg' })]);
     });
     it.each(['offline', 'upgrading'] as const)('%s 时点击发送沿用现有持久待发队列，不丢附件和文字', async (state) => {
         jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValue(imageResult());
@@ -272,19 +295,35 @@ describe('聊天附件待发送', () => {
         expect(drafts()).toHaveLength(0);
         expect(renderer.root.findByType(TextInput).props.value).toBe('');
     });
-    it('离线编辑恢复原文和附件，并保留已有输入', async () => {
-        await type('已有草稿');
+    it('离线编辑带引用和附件的消息，发送后恢复先前的文字和图片草稿', async () => {
+        const quote = { id: 'source', role: 'assistant', seq: 1, preview: '原回复' } as const;
+        const file = { type: 'file', name: 'notes.txt', content: 'data' } as const;
         await ReactTestRenderer.act(async () => {
-            const store = useAssistantStore.getState();
-            store.addToPendingSendQueue({ sessionId: 'main', messageId: 'edit', content: '原消息',
-                attempted: false, attachments: [{ type: 'file', name: 'notes.txt', content: 'data' }] });
+            useAssistantStore.setState({
+                connectionState: 'disconnected', credentialsStatus: 'ready', clearedSeq: 0, pendingSendQueue: [],
+            });
+        });
+        await type('已有草稿');
+        jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValueOnce(imageResult());
+        await choose('pickImage');
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.getState().addToPendingSendQueue({
+                sessionId: 'main', messageId: 'edit', content: '原消息', attempted: false, attachments: [file], quote,
+            });
             AssistantClient.getInstance().withdrawPending('edit', 'edit');
         });
         expect(renderer.root.findByType(TextInput).props.value).toBe('原消息');
+        const preview = renderer.root.findByProps({ testID: 'chat-draft-quote' });
+        expect(preview.findAllByType(Text).map(node => node.props.children)).toContain(quote.preview);
         expect(drafts()).toHaveLength(1);
         expect(send).not.toHaveBeenCalled();
+        await type('修改后的消息');
         await pressSend();
+        expect(send).toHaveBeenCalledWith('修改后的消息', [file], undefined, quote);
         expect(renderer.root.findByType(TextInput).props.value).toBe('已有草稿');
+        expect(renderer.root.findAllByProps({ testID: 'chat-draft-quote' })).toHaveLength(0);
+        await pressSend();
+        expect(send).toHaveBeenLastCalledWith('已有草稿', [expect.objectContaining({ name: 'photo.jpg' })]);
     });
     it('发送同步失败保留文字和附件，避免草稿丢失', async () => {
         jest.mocked(ImagePicker.launchImageLibraryAsync).mockResolvedValue(imageResult());

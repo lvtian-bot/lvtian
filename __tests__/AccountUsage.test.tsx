@@ -14,7 +14,7 @@ import { SafeAreaInsetsContext } from 'react-native-safe-area-context';
 import { AccountUsageGroups } from '../src/components/settings/AccountUsageGroups';
 import type { AccountUsageSnapshot } from '../src/types/accountUsage';
 import { AgentConfigScreen } from '../src/screens/AgentConfigScreen';
-import { AssistantClient } from '../src/services/AssistantClient';
+import * as agentRemoteSettings from '../src/services/agentRemoteSettings';
 import { accountUsageIdentity, useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { displayCacheIdentity } from '../src/services/serverDisplayCache';
@@ -258,8 +258,8 @@ describe('AI 智能体页离线快照', () => {
         await usage.loadCached(accountUsageIdentity(connection));
         usage.clear();
         mockFetch.mockReset();
-        jest.spyOn(AssistantClient, 'fetchPermissionMode').mockResolvedValue(null);
-        jest.spyOn(AssistantClient, 'fetchModelSelection').mockResolvedValue(null);
+        jest.spyOn(agentRemoteSettings, 'fetchPermissionMode').mockResolvedValue(null);
+        jest.spyOn(agentRemoteSettings, 'fetchModelSelection').mockResolvedValue(null);
         await i18n.changeLanguage('zh');
     });
 
@@ -322,8 +322,8 @@ describe('AI 智能体页离线快照', () => {
         const current = { provider: 'custom', model: 'one', name: 'One' };
         const next = { provider: 'custom', model: 'two', name: 'Two' };
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-        const update = jest.spyOn(AssistantClient, 'updateModelSelection').mockResolvedValue({ success: true });
-        jest.mocked(AssistantClient.fetchModelSelection).mockResolvedValue({
+        const update = jest.spyOn(agentRemoteSettings, 'updateModelSelection').mockResolvedValue({ success: true });
+        jest.mocked(agentRemoteSettings.fetchModelSelection).mockResolvedValue({
             provider: current.provider, model: current.model, options: [current, next],
         });
         mockFetchResponse(makeSnapshot());
@@ -356,9 +356,9 @@ describe('AI 智能体页离线快照', () => {
         const second = { provider: 'custom', model: 'second' };
         const options = [first, second];
         const reasoning = { selected: null, options: [{ id: 'deep', name: 'Deep' }] };
-        const read = jest.mocked(AssistantClient.fetchModelSelection);
+        const read = jest.mocked(agentRemoteSettings.fetchModelSelection);
         read.mockResolvedValue({ ...first, options, reasoning });
-        const update = jest.spyOn(AssistantClient, 'updateModelSelection')
+        const update = jest.spyOn(agentRemoteSettings, 'updateModelSelection')
             .mockResolvedValueOnce({ success: true, reasoning: { ...reasoning, selected: 'deep' } })
             .mockResolvedValueOnce({ success: true })
             .mockResolvedValueOnce({ success: true, reasoning: { ...reasoning, selected: 'deep' } });
@@ -399,7 +399,7 @@ describe('AI 智能体页离线快照', () => {
         const other = { provider: 'custom', providerName: 'Other', model: 'new-id', name: 'Other Model' };
         const selected = { ...route, name: 'Native Name' };
         mockFetchResponse(makeSnapshot());
-        const read = jest.mocked(AssistantClient.fetchModelSelection);
+        const read = jest.mocked(agentRemoteSettings.fetchModelSelection);
         read.mockResolvedValueOnce({ ...route, options: [selected, other] })
             .mockResolvedValueOnce({ ...route, options: [other], failedProviders: [route.provider] })
             .mockResolvedValueOnce(null)
@@ -442,8 +442,8 @@ describe('AI 智能体页离线快照', () => {
             identity, value: { provider: 'openai-codex', model: 'gpt-6.2-sol' },
         }));
         mockFetchResponse(makeSnapshot());
-        jest.mocked(AssistantClient.fetchPermissionMode).mockResolvedValue('workspace-write');
-        jest.mocked(AssistantClient.fetchModelSelection).mockResolvedValue({
+        jest.mocked(agentRemoteSettings.fetchPermissionMode).mockResolvedValue('workspace-write');
+        jest.mocked(agentRemoteSettings.fetchModelSelection).mockResolvedValue({
             provider: 'deepseek-official', model: 'deepseek-flash', options: [],
         });
         useAssistantStore.setState({ ...settingsConnection, connectionState: 'disconnected' });
@@ -456,7 +456,7 @@ describe('AI 智能体页离线快照', () => {
         });
         const values = () => renderer!.root.findAllByType(SettingsRow).slice(0, 2).map(row => row.props.value);
         expect(values()).toEqual(['完全权限模式', 'GPT-6.2-Sol']);
-        expect(AssistantClient.fetchPermissionMode).not.toHaveBeenCalled();
+        expect(agentRemoteSettings.fetchPermissionMode).not.toHaveBeenCalled();
 
         await act(async () => { useAssistantStore.setState({ connectionState: 'connected' }); });
         expect(values()).toEqual(['安全工作区模式', 'DeepSeek V4.1-Flash']);

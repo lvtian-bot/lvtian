@@ -1,6 +1,7 @@
 import { replaceWithBackup } from './NativeDownloadService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import CryptoJS from 'crypto-js';
+import { ATTACHMENT_FILE_SIZE_LIMIT } from '../utils/attachmentBudget';
 import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
 import { Platform } from 'react-native';
 import { Paths, File, Directory, FileMode } from 'expo-file-system';
@@ -797,7 +798,7 @@ class FileSystemService {
      */
     async readAttachment(
         uri: string,
-        maxSize = 10 * 1024 * 1024,
+        maxSize = ATTACHMENT_FILE_SIZE_LIMIT,
         mimeType?: string,
         fileName?: string
     ): Promise<{ content?: string; data?: string; size: number }> {
