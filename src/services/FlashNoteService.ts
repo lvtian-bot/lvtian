@@ -6,7 +6,11 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { DeviceEventEmitter } from 'react-native';
 import { normalizePath } from '../utils/pathUtils';
-import { isSafeWebDavPath, parseWebDavFolder } from '../utils/webDavPaths';
+import {
+    canReadLegacyDraft, flashFiles, flashPaths, getFlashLocationKey, needsFlashSwitch,
+    nextFlashLocation, prepareFlashSwitch, prepareInitialFlashDrafts, type FlashLocationChange,
+} from './flashNoteLocation';
+import { saveWebDavConnection } from './webDavCredentials';
 import { syncService } from './SyncService';
 import * as Network from 'expo-network';
 import { recordOperation } from './operationDiagnostics';
@@ -79,53 +83,62 @@ export interface BatchSyncStatusPayload {
     uploadErrors: string[];
 }
 
-export function getFlashNoteFolder(state: ReturnType<typeof useSettingsStore.getState>): string {
-    return parseWebDavFolder(state.webDavConfig.flashNoteFolder ?? '') ?? '';
-}
-
-function inFlashNoteFolder(folder: string, path: string): string {
-    const key = normalizePath(path);
-    if (!folder) return key;
-    if (!isSafeWebDavPath(key)) throw new Error('Invalid path inside the flash notes folder');
-    return `${folder}/${key}`;
-}
-
 class FlashNoteService {
-    private getFlashNotePath(settings = useSettingsStore.getState()): string {
-        const { flashNoteConfig } = settings;
-        const path = flashNoteConfig.path ? `${flashNoteConfig.path}/${flashNoteConfig.filename}` : flashNoteConfig.filename;
-        return inFlashNoteFolder(getFlashNoteFolder(settings), path);
+    private switching = false;
+    private operations = new Set<Promise<unknown>>();
+
+    private async track<T>(task: Promise<T>): Promise<T> {
+        this.operations.add(task);
+        try {
+            return await task;
+        } finally {
+            this.operations.delete(task);
+        }
+    }
+
+    // 先等旧连接上的保存、异步上传、冲突处理和整轮同步结束，再核对本机最终内容。
+    async changeLocation(change: FlashLocationChange, password?: string): Promise<void> {
+        if (this.switching) throw new Error('Flash location change in progress');
+        const before = useSettingsStore.getState();
+        const switching = needsFlashSwitch(change, before);
+        this.switching = true;
+        try {
+            if (this.activeSync) await this.activeSync;
+            while (this.operations.size) await Promise.allSettled(this.operations);
+            const after = nextFlashLocation(before, change);
+            const clear = switching ? await prepareFlashSwitch(before, after) : undefined;
+            if (clear) this.lastSyncTime = 0;
+            if ('server' in change) {
+                if (password === undefined) throw new Error('Missing WebDAV credentials');
+                const beforeCommit = clear ?? await prepareInitialFlashDrafts(before, after);
+                await saveWebDavConnection(change, password, beforeCommit);
+                await cloudService.initProvider();
+            } else {
+                await clear?.();
+                if ('flashNoteFolder' in change) {
+                    before.setWebDavConfig(change);
+                    if (before.cloudProvider === 'webdav') await cloudService.initProvider();
+                } else {
+                    before.setFlashNoteConfig(change);
+                }
+            }
+        } finally {
+            this.switching = false;
+        }
+        if ('server' in change || 'flashNoteFolder' in change) {
+            // initProvider 触发的刷新在切换期间被拦截，配置生效后重新发起。
+            this.syncAll().catch(() => undefined);
+        } else {
+            await this.syncAll();
+        }
+    }
+
+    private getFlashNotePath(): string {
+        return flashPaths(useSettingsStore.getState()).main;
     }
 
     async getSortedFilePaths(settings = useSettingsStore.getState()): Promise<string[]> {
-        const { flashNoteConfig } = settings;
-        const normalizedMainPath = this.getFlashNotePath(settings);
-
-        const historyFolderPath = flashNoteConfig.historyFolderPath
-            && inFlashNoteFolder(getFlashNoteFolder(settings), flashNoteConfig.historyFolderPath);
-
-        if (!historyFolderPath || !(await fsService.exists(historyFolderPath))) {
-            return [normalizedMainPath];
-        }
-
-        try {
-            const files = await fsService.listFiles(historyFolderPath);
-            const historyFiles: string[] = [];
-
-            files.forEach(file => {
-                if (file.isDirectory) return;
-                if (!/\.md$/i.test(file.name)) return;
-                const filePath = normalizePath(`${historyFolderPath}/${file.name}`);
-                if (filePath === normalizedMainPath) return; // main file is handled separately
-                historyFiles.push(filePath);
-            });
-
-            historyFiles.sort((a, b) => b.localeCompare(a));
-            return [normalizedMainPath, ...historyFiles];
-        } catch (e) {
-            console.error('Failed to scan history files', e);
-            return [normalizedMainPath];
-        }
+        return flashFiles(settings);
     }
 
     async readLocalNotesForSearch(signal: AbortSignal): Promise<FlashNote[]> {
@@ -152,14 +165,14 @@ class FlashNoteService {
     }
 
     private async saveAndSync(filePath: string, content: string): Promise<void> {
-        const scope = getFlashNoteFolder(useSettingsStore.getState());
+        const scope = getFlashLocationKey(useSettingsStore.getState());
         await this.ensureDirectoryExists(filePath);
         await fsService.writeFile(filePath, content);
         useFileMetadataStore.getState().markFileAsModified(filePath);
         this.lastSyncTime = Date.now(); // suppress redundant syncAll on focus after write
-        this.lastSyncFolder = scope;
+        this.lastSyncLocation = scope;
 
-        syncService.uploadFile(filePath, { useShadow: true, withLock: true }).catch(error => {
+        this.track(syncService.uploadFile(filePath, { useShadow: true, withLock: true })).catch(error => {
             console.error(`[FlashNoteService] Upload failed for ${filePath}:`, error);
         });
 
@@ -202,6 +215,11 @@ class FlashNoteService {
     }
 
     async addNote(content: string): Promise<FlashNote | null> {
+        if (this.switching) throw new Error('Flash location change in progress');
+        return this.track(this.appendNote(content));
+    }
+
+    private async appendNote(content: string): Promise<FlashNote | null> {
         if (!content.trim()) return null;
         const trimmedInput = trimBlankLines(content);
 
@@ -272,6 +290,11 @@ class FlashNoteService {
     }
 
     async updateNote(id: string, newText: string, filePath = this.getFlashNotePath(), originalContent?: string): Promise<FlashNote> {
+        if (this.switching) throw new Error('Flash location change in progress');
+        return this.track(this.updateNoteInFile(id, newText, filePath, originalContent));
+    }
+
+    private async updateNoteInFile(id: string, newText: string, filePath: string, originalContent?: string): Promise<FlashNote> {
         const currentContent = await fsService.readFile(filePath);
         const content = trimBlankLines(newText);
         const found = this.findTargetNoteMatch(currentContent, id, originalContent);
@@ -292,6 +315,11 @@ class FlashNoteService {
     }
 
     async deleteNote(noteId: string, filePath = this.getFlashNotePath(), originalContent?: string): Promise<void> {
+        if (this.switching) throw new Error('Flash location change in progress');
+        return this.track(this.deleteNoteInFile(noteId, filePath, originalContent));
+    }
+
+    private async deleteNoteInFile(noteId: string, filePath: string, originalContent?: string): Promise<void> {
         const currentContent = await fsService.readFile(filePath);
         const found = this.findTargetNoteMatch(currentContent, noteId, originalContent);
         if (!found) return;
@@ -382,18 +410,19 @@ class FlashNoteService {
     }
 
     private activeSync: Promise<void> | undefined;
-    private activeSyncFolder = '';
-    private lastSyncFolder = '';
+    private activeSyncLocation = '';
+    private lastSyncLocation = '';
     private refreshing = false;
     private lastSyncTime: number = 0;
 
     isRefreshing = () => this.refreshing;
 
     async syncAll({ waitForInFlight = false, force = false } = {}): Promise<void> {
+        if (this.switching) return;
         const settings = useSettingsStore.getState();
-        const folder = getFlashNoteFolder(settings);
+        const location = getFlashLocationKey(settings);
         if (this.activeSync) {
-            if (this.activeSyncFolder === folder && !force) {
+            if (this.activeSyncLocation === location && !force) {
                 return waitForInFlight ? this.activeSync : undefined;
             }
             await this.activeSync.catch(() => undefined);
@@ -401,19 +430,18 @@ class FlashNoteService {
         }
 
         // 10s cooldown to prevent rapid tab switching triggers
-        if (!force && this.lastSyncFolder === folder && Date.now() - this.lastSyncTime < 10000) {
+        if (!force && this.lastSyncLocation === location && Date.now() - this.lastSyncTime < 10000) {
             console.log('[FlashNoteService] syncAll skipped: cooldown active');
             return;
         }
 
-        this.activeSyncFolder = folder;
-        this.activeSync = this.runSync(settings, folder).finally(() => { this.activeSync = undefined; });
+        this.activeSyncLocation = location;
+        this.activeSync = this.runSync(settings, location).finally(() => { this.activeSync = undefined; });
         return this.activeSync;
     }
 
-    private async runSync(settings: ReturnType<typeof useSettingsStore.getState>, folder: string): Promise<void> {
-        const { flashNoteConfig } = settings;
-        const scanDirPath = flashNoteConfig.historyFolderPath && inFlashNoteFolder(folder, flashNoteConfig.historyFolderPath);
+    private async runSync(settings: ReturnType<typeof useSettingsStore.getState>, location: string): Promise<void> {
+        const scanDirPath = flashPaths(settings).history;
         const emitStatus = (payload: BatchSyncStatusPayload) => {
             this.refreshing = payload.status === 'checking';
             DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, payload);
@@ -496,7 +524,7 @@ class FlashNoteService {
 
             DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT);
             this.lastSyncTime = Date.now();
-            this.lastSyncFolder = folder;
+            this.lastSyncLocation = location;
             emitStatus({ status: conflicts.length || uploadErrors.length ? 'conflict' : 'synced', conflicts, uploadErrors });
 
         } catch (e) {
@@ -505,7 +533,7 @@ class FlashNoteService {
             const batchStarted = this.refreshing;
             if (batchStarted) {
                 this.lastSyncTime = Date.now();
-                this.lastSyncFolder = folder;
+                this.lastSyncLocation = location;
             }
             emitStatus({ status: 'error', conflicts: [], uploadErrors: [] });
             // Settings callers handle failures that occur before the batch starts.
@@ -514,15 +542,22 @@ class FlashNoteService {
     }
 
     async retryUploadForFile(filePath: string): Promise<boolean> {
-        return syncService.retryFileSync(filePath);
+        if (this.switching) return false;
+        return this.track(syncService.retryFileSync(filePath));
     }
 
     async resolveConflictForFile(filePath: string, strategy: 'useCloud' | 'useLocal' | 'saveCopy'): Promise<void> {
-        return syncService.resolveConflict(filePath, strategy);
+        if (this.switching) return;
+        return this.track(syncService.resolveConflict(filePath, strategy));
     }
 
     /** 根据闪念来源文件、时间戳与正文生成隔离的草稿存储键 */
-    getDraftKey({
+    getDraftKey(params: FlashNoteDraftParams): string {
+        const location = getFlashLocationKey(useSettingsStore.getState());
+        return `${this.legacyDraftKey(params)}_${stableHash(location)}`;
+    }
+
+    private legacyDraftKey({
         flashNoteId,
         noteFilePath,
         initialContent = '',
@@ -540,7 +575,9 @@ class FlashNoteService {
         noteFilePath,
         initialContent = '',
     }: FlashNoteDraftParams): Promise<RecoverableFlashDraft | null> {
-        const targetKey = this.getDraftKey({ flashNoteId, noteFilePath, initialContent });
+        const params = { flashNoteId, noteFilePath, initialContent };
+        const location = getFlashLocationKey(useSettingsStore.getState());
+        const targetKey = this.getDraftKey(params);
         const exactDraft = parseFlashDraftContent(await AsyncStorage.getItem(targetKey));
         if (exactDraft !== null) {
             return {
@@ -549,6 +586,13 @@ class FlashNoteService {
                 targetKey,
                 shouldMigrate: false,
             };
+        }
+
+        if (!await canReadLegacyDraft(location)) return null;
+        const unscopedKey = this.legacyDraftKey(params);
+        const unscoped = parseFlashDraftContent(await AsyncStorage.getItem(unscopedKey));
+        if (unscoped !== null) {
+            return { content: unscoped, sourceKey: unscopedKey, targetKey, shouldMigrate: true };
         }
 
         if (flashNoteId === 'new') {

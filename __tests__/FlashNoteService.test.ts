@@ -278,7 +278,7 @@ describe('闪念草稿键与恢复判定', () => {
         ).resolves.toEqual({
             content: '旧新建弹窗草稿',
             sourceKey: 'flash_note_draft_new',
-            targetKey: 'editor_draft_flash_new',
+            targetKey: flashNoteService.getDraftKey({ flashNoteId: 'new' }),
             shouldMigrate: true,
         });
     });

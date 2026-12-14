@@ -3,9 +3,12 @@ import React, { useState } from 'react';
 import { View, StyleSheet, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { pageCardStyles } from '../components/pageCardStyles';
+import { isSafeWebDavPath } from '../utils/webDavPaths';
 import { normalizePath } from '../utils/pathUtils';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { flashNoteService } from '../services/FlashNoteService';
+import { needsFlashSwitch } from '../services/flashNoteLocation';
+import { FlashSwitchSheet, flashSwitchErrorKey } from '../components/settings/FlashSwitchSheet';
 import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import {
@@ -37,6 +40,8 @@ export const FlashNoteConfigScreen = () => {
     const [activeEditor, setActiveEditor] = useState<Editor | null>(null);
     const [pathDraft, setPathDraft] = useState('');
     const [customSuffix, setCustomSuffix] = useState('');
+    const [warning, setWarning] = useState(false);
+    const [switchError, setSwitchError] = useState('');
     const [saving, setSaving] = useState(false);
 
     const fullPathValue = flashNoteConfig.path
@@ -73,28 +78,39 @@ export const FlashNoteConfigScreen = () => {
 
     const savePath = async () => {
         if (saving) return;
-        if (editingMainPath && !pathDraft.trim()) {
+        const normalized = normalizePath(pathDraft.trim());
+        if (editingMainPath && !normalized) {
             Alert.alert(t('settings.failure'), t('settings.error.notEmpty'));
             return;
         }
 
+        if (!isSafeWebDavPath(normalized)) {
+            Alert.alert(t('settings.failure'), t('settings.error.validation'));
+            return;
+        }
+        const slash = normalized.lastIndexOf('/');
+        const change = editingMainPath
+            ? { path: normalized.substring(0, slash), filename: normalized.slice(slash + 1) }
+            : { historyFolderPath: normalized };
+        if (!warning && needsFlashSwitch(change)) {
+            setWarning(true);
+            return;
+        }
         setSaving(true);
         try {
-            if (editingMainPath) {
-                const lastSlashIndex = pathDraft.lastIndexOf('/');
-                const path = lastSlashIndex > 0 ? pathDraft.substring(0, lastSlashIndex) : '';
-                const filename = lastSlashIndex > 0 ? pathDraft.substring(lastSlashIndex + 1) : pathDraft;
-                setFlashNoteConfig({ path, filename });
-            } else {
-                setFlashNoteConfig({ historyFolderPath: normalizePath(pathDraft) });
-            }
-            await flashNoteService.syncAll();
-
+            await flashNoteService.changeLocation(change);
+            setWarning(false);
+            setSwitchError('');
             closeEditor();
             showToast(editingMainPath
                 ? t('flashNoteConfigScreen.mainSavedToast', '已保存，主文件已同步')
                 : t('flashNoteConfigScreen.historySavedToast', '已保存，历史归档已扫描'));
         } catch (error) {
+            if (warning && needsFlashSwitch(change)) {
+                setSwitchError(t(flashSwitchErrorKey(error)));
+                return;
+            }
+            setWarning(false);
             console.error('Failed to save and sync flash note path:', error);
             Alert.alert(t('settings.failure'), editingMainPath
                 ? t('flashNoteConfigScreen.saveSyncFailed')
@@ -156,7 +172,9 @@ export const FlashNoteConfigScreen = () => {
                 </View>
             </ScrollView>
 
-            {(editingMainPath || activeEditor === 'historyFolder') && (
+            {warning && <FlashSwitchSheet busy={saving} error={switchError} onConfirm={savePath}
+                onClose={() => { setWarning(false); setSwitchError(''); }} />}
+            {!warning && (editingMainPath || activeEditor === 'historyFolder') && (
                 <SettingsEditSheet
                     title={pathEditorLabel}
                     confirmLabel={t('common.save')}

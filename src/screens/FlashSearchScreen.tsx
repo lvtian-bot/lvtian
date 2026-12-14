@@ -9,7 +9,8 @@ import { useTranslation } from 'react-i18next';
 import { FlashNoteCard } from '../components/FlashNoteCard';
 import { feedCardStyles } from '../components/feedCardStyles';
 import { flashSearchStyles } from '../components/flashSearchStyles';
-import { FLASH_NOTES_UPDATED_EVENT, flashNoteService, getFlashNoteFolder, type FlashNote } from '../services/FlashNoteService';
+import { FLASH_NOTES_UPDATED_EVENT, flashNoteService, type FlashNote } from '../services/FlashNoteService';
+import { getFlashLocationKey } from '../services/flashNoteLocation';
 import { useSettingsStore } from '../store/useSettingsStore';
 import type { RootStackParamList } from '../types/navigation';
 import { textInputColors } from '../utils/theme';
@@ -22,8 +23,7 @@ export function FlashSearchScreen({ navigation }: NativeStackScreenProps<RootSta
     const [notes, setNotes] = useState<FlashNote[]>();
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
-    const folder = useSettingsStore(getFlashNoteFolder);
-    const config = useSettingsStore(state => state.flashNoteConfig);
+    const location = useSettingsStore(getFlashLocationKey);
     const keyword = query.trim().toLowerCase();
     const active = !!keyword;
 
@@ -50,7 +50,7 @@ export function FlashSearchScreen({ navigation }: NativeStackScreenProps<RootSta
         load();
         const sub = DeviceEventEmitter.addListener(FLASH_NOTES_UPDATED_EVENT, load);
         return () => { sub.remove(); controller.abort(); };
-    }, [active, focused, folder, config, attempt]);
+    }, [active, focused, location, attempt]);
 
     const results = useMemo(() => keyword ? notes?.filter(note => note.content.toLowerCase().includes(keyword)) : undefined,
         [keyword, notes]);

@@ -10,6 +10,8 @@ import { TabFeedHeader } from '../components/TabFeedHeader';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
+import { getFlashLocationKey } from '../services/flashNoteLocation';
+import { useSettingsStore } from '../store/useSettingsStore';
 import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { flashNoteService, FlashNote } from '../services/FlashNoteService';
 import { ActionSheetModal, ActionItem } from '../components/ActionSheetModal';
@@ -26,6 +28,11 @@ import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
 export const FlashScreen = () => {
+    const location = useSettingsStore(getFlashLocationKey);
+    return <FlashTimeline key={location} />;
+};
+
+const FlashTimeline = () => {
     const colors = useAppColors();
     const listStyle = useTabFeedListStyle();
     const listRef = useRef<FlatList<FlashNote>>(null);

@@ -10,6 +10,9 @@ import i18n from '../src/i18n';
 import { ConnectionSettingsScreen } from '../src/screens/ConnectionSettingsScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { cloudService } from '../src/services/CloudService';
+import { flashNoteService } from '../src/services/FlashNoteService';
+import { fsService } from '../src/services/FileSystemService';
+import { shadowFileService } from '../src/services/ShadowFileService';
 import { syncService } from '../src/services/SyncService';
 import { WebDavProvider } from '../src/services/WebDavProvider';
 import { readWebDavPassword, saveWebDavConnection } from '../src/services/webDavCredentials';
@@ -90,7 +93,8 @@ describe('绿天连接设置', () => {
         });
         savedCloudPassword = cloudPassword;
         jest.mocked(readWebDavPassword).mockImplementation(async () => savedCloudPassword);
-        jest.mocked(saveWebDavConnection).mockImplementation(async (config, nextPassword) => {
+        jest.mocked(saveWebDavConnection).mockImplementation(async (config, nextPassword, beforeCommit) => {
+            await beforeCommit?.();
             savedCloudPassword = nextPassword;
             useSettingsStore.setState({ webDavConfig: config, cloudProvider: 'webdav' });
         });
@@ -98,6 +102,10 @@ describe('绿天连接设置', () => {
         jest.spyOn(AssistantClient, 'getInstance').mockReturnValue({ connect } as unknown as AssistantClient);
         jest.spyOn(WebDavProvider.prototype, 'listFiles').mockResolvedValue([]);
         jest.spyOn(cloudService, 'initProvider').mockResolvedValue(undefined);
+        jest.spyOn(fsService, 'exists').mockResolvedValue(false);
+        jest.spyOn(fsService, 'deleteFile').mockResolvedValue(undefined);
+        jest.spyOn(shadowFileService, 'deleteShadow').mockResolvedValue(undefined);
+        jest.spyOn(flashNoteService, 'syncAll').mockResolvedValue(undefined);
         jest.spyOn(syncService, 'clearCache').mockResolvedValue(undefined);
     });
 
@@ -249,11 +257,11 @@ describe('绿天连接设置', () => {
         savedCloudPassword = null;
         await render();
         await editField('settings.cloudProvider.webdav.username', 'test-account');
-        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: '', username: 'test-account' }, '');
+        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: '', username: 'test-account' }, '', undefined);
 
         await editField('settings.cloudProvider.webdav.password', cloudPassword);
         await editField('settings.cloudProvider.webdav.serverAddress', cloudAddress);
-        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: cloudAddress, username: 'test-account' }, cloudPassword);
+        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: cloudAddress, username: 'test-account' }, cloudPassword, undefined);
         expect(WebDavProvider.prototype.listFiles).not.toHaveBeenCalled();
 
         await verify('cloud');
@@ -265,20 +273,42 @@ describe('绿天连接设置', () => {
         const nextAddress = 'https://new-cloud.example.test/dav/';
         await render();
         await editField('settings.cloudProvider.webdav.serverAddress', nextAddress);
+        expect(sheet().findAllByType(Text).map(item => item.props.children)).toContain(
+            '切换前会先将未同步的闪念上传到原位置，再清除本机的闪念缓存。确认切换吗？',
+        );
         expect(sheet().findAllByType(SettingsFieldInput)).toHaveLength(0);
         expect(syncService.clearCache).not.toHaveBeenCalled();
         expect(saveWebDavConnection).not.toHaveBeenCalled();
         await confirm();
 
-        expect(syncService.clearCache).toHaveBeenCalledWith({ includeUnsynced: true });
-        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: nextAddress, username: 'test-account' }, '');
+        expect(syncService.clearCache).not.toHaveBeenCalled();
+        expect(fsService.deleteFile).toHaveBeenCalledWith('flash_notes.md', { fileOnly: true });
+        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: nextAddress, username: 'test-account' }, '', expect.any(Function));
         await verify('cloud');
         expect(WebDavProvider.prototype.listFiles).not.toHaveBeenCalled();
 
         await editField('settings.cloudProvider.webdav.password', 'replacement-password');
-        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: nextAddress, username: 'test-account' }, 'replacement-password');
+        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: nextAddress, username: 'test-account' }, 'replacement-password', undefined);
         await verify('cloud');
         expect(WebDavProvider.prototype.listFiles).toHaveBeenCalledWith('');
+    });
+
+    it('同地址改账号可以取消，确认时同步失败仍保留原账号', async () => {
+        await render();
+        await editField('settings.cloudProvider.webdav.username', 'another-account');
+        expect(saveWebDavConnection).not.toHaveBeenCalled();
+        expect(sheet().findAllByType(SettingsFieldInput)).toHaveLength(0);
+        await act(async () => sheet().props.onClose());
+        expect(input('settings.cloudProvider.webdav.username').props.value).toBe('another-account');
+        expect(fsService.deleteFile).not.toHaveBeenCalled();
+        await confirm();
+        jest.mocked(fsService.exists).mockResolvedValue(true);
+        jest.spyOn(shadowFileService, 'getShadow').mockResolvedValue(null);
+        await confirm();
+        expect(sheet().props.error).toBe('闪念尚未同步，已暂停切换。请先在原位置完成同步。');
+        expect(useSettingsStore.getState().webDavConfig.username).toBe('test-account');
+        expect(saveWebDavConnection).not.toHaveBeenCalled();
+        expect(fsService.deleteFile).not.toHaveBeenCalled();
     });
 
     it('云端验证失败不会回写或恢复保存的设置', async () => {

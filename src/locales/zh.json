@@ -430,7 +430,8 @@
       "network": "验证失败：网络错误，请检查你的网络连接。",
       "notEmpty": "所有配置项都不能为空"
     },
-    "switchCloudWarning": "切换云服务需要在本地清除旧服务的缓存文件（包括未同步的更改）。是否确认切换？",
+    "switchCloudWarning": "切换前会先将未同步的闪念上传到原位置，再清除本机的闪念缓存。确认切换吗？",
+    "switchSyncPending": "闪念尚未同步，已暂停切换。请先在原位置完成同步。",
     "cloudProvider": {
       "subtitle": "配置 WebDAV 账户以同步闪念笔记",
       "webdav": {
