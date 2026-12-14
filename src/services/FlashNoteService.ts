@@ -3,7 +3,8 @@ import { stableHash } from '../utils/identityHash';
 import { fsService } from './FileSystemService';
 import { cloudService } from './CloudService';
 import { useSettingsStore } from '../store/useSettingsStore';
-import { useFileMetadataStore } from '../store/useFileMetadataStore';
+import { withLocalFile } from './fileQueue';
+import { metadataReady, useFileMetadataStore } from '../store/useFileMetadataStore';
 import { DeviceEventEmitter } from 'react-native';
 import { normalizePath } from '../utils/pathUtils';
 import {
@@ -78,6 +79,7 @@ const parseFlashDraftContent = (raw: string | null): string | null => {
 };
 
 export interface BatchSyncStatusPayload {
+    filePath?: string;
     status: 'checking' | 'synced' | 'conflict' | 'offline' | 'error' | 'not-configured';
     conflicts: string[];
     uploadErrors: string[];
@@ -166,6 +168,7 @@ class FlashNoteService {
 
     private async saveAndSync(filePath: string, content: string): Promise<void> {
         const scope = getFlashLocationKey(useSettingsStore.getState());
+        await metadataReady;
         await this.ensureDirectoryExists(filePath);
         await fsService.writeFile(filePath, content);
         useFileMetadataStore.getState().markFileAsModified(filePath);
@@ -216,24 +219,15 @@ class FlashNoteService {
 
     async addNote(content: string): Promise<FlashNote | null> {
         if (this.switching) throw new Error('Flash location change in progress');
-        return this.track(this.appendNote(content));
+        const filePath = this.getFlashNotePath();
+        return this.track(withLocalFile(filePath, () => this.appendNote(content, filePath)));
     }
 
-    private async appendNote(content: string): Promise<FlashNote | null> {
+    private async appendNote(content: string, filePath: string): Promise<FlashNote | null> {
         if (!content.trim()) return null;
         const trimmedInput = trimBlankLines(content);
 
-        const filePath = this.getFlashNotePath();
-        let currentContent = '';
-
-        try {
-            if (await fsService.exists(filePath)) {
-                currentContent = await fsService.readFile(filePath);
-            }
-        } catch {
-            // Ignore error if file doesn't exist, start fresh
-        }
-
+        const currentContent = await fsService.exists(filePath) ? await fsService.readFile(filePath) : '';
         const timestamp = this.getFormattedTimestamp();
         const { flashNoteConfig } = useSettingsStore.getState();
         const suffix = flashNoteConfig.suffix || '';
@@ -291,7 +285,7 @@ class FlashNoteService {
 
     async updateNote(id: string, newText: string, filePath = this.getFlashNotePath(), originalContent?: string): Promise<FlashNote> {
         if (this.switching) throw new Error('Flash location change in progress');
-        return this.track(this.updateNoteInFile(id, newText, filePath, originalContent));
+        return this.track(withLocalFile(filePath, () => this.updateNoteInFile(id, newText, filePath, originalContent)));
     }
 
     private async updateNoteInFile(id: string, newText: string, filePath: string, originalContent?: string): Promise<FlashNote> {
@@ -316,7 +310,7 @@ class FlashNoteService {
 
     async deleteNote(noteId: string, filePath = this.getFlashNotePath(), originalContent?: string): Promise<void> {
         if (this.switching) throw new Error('Flash location change in progress');
-        return this.track(this.deleteNoteInFile(noteId, filePath, originalContent));
+        return this.track(withLocalFile(filePath, () => this.deleteNoteInFile(noteId, filePath, originalContent)));
     }
 
     private async deleteNoteInFile(noteId: string, filePath: string, originalContent?: string): Promise<void> {
@@ -458,6 +452,7 @@ class FlashNoteService {
                 return;
             }
 
+            if (!await metadataReady) throw new Error('Sync metadata unavailable');
             const localFiles = await this.getSortedFilePaths(settings);
             const mainPath = localFiles[0];
             emitStatus({ status: 'checking', conflicts: [], uploadErrors: [] });
@@ -509,7 +504,8 @@ class FlashNoteService {
 
             const batchResults = await syncService.syncBatchFiles(cloudFiles, fileFilter, {
                 useShadow: true,
-                localFiles: localFiles,
+                localFiles,
+                confirmedMissing: mainFileMeta ? undefined : mainPath,
                 smartMerge: true,
                 withLock: true,
             });

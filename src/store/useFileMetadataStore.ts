@@ -10,11 +10,12 @@ export interface FileMetadata {
     localHash: string | null;   // 本地记录的云端哈希（本地修改时会被篡改以触发同步）
     lastModified: string | null; // ISO string
     uploadState: UploadState;
+    baseDigest?: string; // 与云端版本对应的正文摘要，核对影子副本及中断写入
 }
 
 interface FileMetadataState {
     metadata: Record<string, FileMetadata>;
-    setMetadata: (filePath: string, syncedHash: string | null, localHash: string | null, lastModified: string | null) => void;
+    setMetadata: (filePath: string, syncedHash: string | null, localHash: string | null, lastModified: string | null, baseDigest?: string) => void;
     setUploadState: (filePath: string, state: UploadState) => void;
     markFileAsModified: (filePath: string) => void;
     getMetadata: (filePath: string) => FileMetadata | undefined;
@@ -24,11 +25,14 @@ interface FileMetadataState {
     clearAll: () => void;
 }
 
+let finishLoading!: (loaded: boolean) => void;
+export const metadataReady = new Promise<boolean>(resolve => { finishLoading = resolve; });
+
 export const useFileMetadataStore = create<FileMetadataState>()(
     persist(
         (set, get) => ({
             metadata: {},
-            setMetadata: (filePath, syncedHash, localHash, lastModified) => {
+            setMetadata: (filePath, syncedHash, localHash, lastModified, baseDigest) => {
                 console.log('[Metadata] setMetadata:', filePath, '{ syncedHash:', syncedHash, 'localHash:', localHash, '}');
                 set((state) => ({
                     metadata: {
@@ -37,6 +41,7 @@ export const useFileMetadataStore = create<FileMetadataState>()(
                             syncedHash,
                             localHash,
                             lastModified,
+                            baseDigest,
                             uploadState: null,
                         },
                     },
@@ -113,6 +118,7 @@ export const useFileMetadataStore = create<FileMetadataState>()(
         }),
         {
             name: 'file-metadata-storage',
+            onRehydrateStorage: () => (_state, error) => finishLoading(!error),
             storage: createJSONStorage(() => AsyncStorage),
             partialize: (state) => {
                 // Clone metadata to avoid mutating state

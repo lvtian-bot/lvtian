@@ -1,6 +1,7 @@
 import type { ICloudProvider, CloudFileItem, CloudFileSnapshot } from './CloudService';
 import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
+import { withLocalFile } from './fileQueue';
 import { fsService } from './FileSystemService';
 import { downloadToFile, DownloadTimeoutError } from './NativeDownloadService';
 import CryptoJS from 'crypto-js';
@@ -283,7 +284,7 @@ export class WebDavProvider implements ICloudProvider {
     }
 
     async uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void> {
-        const content = await fsService.readFile(filePath);
+        const content = await withLocalFile(filePath, () => fsService.readFile(filePath));
 
         const headers: Record<string, string> = {
             'Content-Type': 'text/markdown', // Or detect mime type
@@ -291,8 +292,10 @@ export class WebDavProvider implements ICloudProvider {
 
         if (expectedEtag === null) {
             headers['If-None-Match'] = '*';
-        } else if (expectedEtag) {
-            headers['If-Match'] = expectedEtag;
+        } else if (expectedEtag !== undefined) {
+            const version = propertyEtag(expectedEtag);
+            if (!version) throw new Error('Missing strong WebDAV ETag');
+            headers['If-Match'] = version;
         }
 
         let response = await this.request('PUT', key, headers, content);
@@ -313,21 +316,31 @@ export class WebDavProvider implements ICloudProvider {
             });
         }
 
-        // Fetch verification metadata and return the exact uploaded snapshot
-        const metadata = await this.headFile(key);
-        console.log('[WebDav Upload] Upload successful, new ETag:', metadata?.etag, 'for file:', key);
-        if (metadata) {
-            return { ...metadata, content };
+        // 没有写入回执时必须核对正文。单独查询属性可能拿到下一次写入的版本。
+        let etag = strongWebDavEtag(response.headers.get('etag') ?? undefined);
+        let modified = response.headers.get('last-modified');
+        if (!etag) {
+            const snapshot = await this.requestText('GET', key);
+            etag = strongWebDavEtag(snapshot.headers.get('etag') ?? undefined);
+            modified = snapshot.headers.get('last-modified');
+            if (snapshot.status !== 200 || snapshot.text !== content) {
+                throw Object.assign(new Error('Remote content changed after upload'), { code: 'PreconditionFailed' });
+            }
+            if (!etag) throw new Error('Missing strong WebDAV ETag');
         }
+        return { etag, lastModified: modified || new Date().toISOString(), content };
     }
 
-    async downloadFileBytes(key: string, downloadPath: string): Promise<void> {
+    async downloadFileBytes(key: string, downloadPath: string, version?: string): Promise<void> {
         const destPath = downloadPath.startsWith('file://')
             ? downloadPath
             : fsService.getAbsolutePath(downloadPath);
         const url = this.getUrl(key);
         try {
-            await downloadToFile(url, destPath, { Authorization: this.authHeader, 'Cache-Control': 'no-cache' }, {
+            await downloadToFile(url, destPath, {
+                Authorization: this.authHeader, 'Cache-Control': 'no-cache',
+                ...(version ? { 'If-Match': version } : {}),
+            }, {
                 timeoutMs: 30000,
                 timeoutMode: 'total',
             });
@@ -342,12 +355,12 @@ export class WebDavProvider implements ICloudProvider {
     }
 
     async downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }> {
-        await this.downloadFileBytes(key, downloadPath);
+        // 保留原生流式下载，条件请求保证版本变化时不会把两次请求的结果拼在一起。
         const metadata = await this.headFile(key);
-        if (!metadata) {
-            return { etag: '', lastModified: new Date().toISOString() };
-        }
-        return metadata;
+        const etag = propertyEtag(metadata?.etag);
+        if (!metadata || !etag) throw new Error('Missing strong WebDAV ETag');
+        await this.downloadFileBytes(key, downloadPath, etag);
+        return { ...metadata, etag };
     }
 
     async getCloudFileContent(key: string, cached?: CloudFileSnapshot): Promise<CloudFileSnapshot> {
@@ -618,7 +631,7 @@ export class WebDavProvider implements ICloudProvider {
             );
             if (relativeKey === undefined || (!includeSelf && relativeKey.replace(/\/+$/, '') === requested)) continue;
 
-            const etag = gettagMatch ? gettagMatch[1] : '';
+            const etag = propertyEtag(gettagMatch?.[1]) ?? gettagMatch?.[1] ?? '';
             const lastModified = getlastmodifiedMatch ? getlastmodifiedMatch[1] : new Date().toISOString(); // Default for folders
             const size = getcontentlengthMatch ? parseInt(getcontentlengthMatch[1], 10) : 0;
 

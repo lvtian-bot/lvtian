@@ -1,3 +1,4 @@
+import { stableHash } from '../src/utils/identityHash';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { DeviceEventEmitter } from 'react-native';
 import { WebDavProvider } from '../src/services/WebDavProvider';
@@ -23,6 +24,148 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
 
   afterEach(() => {
     jest.restoreAllMocks();
+  });
+
+
+  describe('同步中再次保存', () => {
+    const path = 'flash_notes.md';
+    const base = '## 2026-12-03 11:00:00\n原文';
+    const cloud = base + '\n\n## 2026-12-03 11:01:00\n电脑';
+    const local = base + '\n\n## 2026-12-03 11:02:00\n手机';
+    const fresh = local + '\n\n## 2026-12-03 11:03:00\n刚刚保存';
+    const batch = () => syncService.syncBatchFiles(
+      [{ key: path, etag: 'v2', lastModified: '', size: 100 }], undefined, { useShadow: true, smartMerge: true });
+    const disk = new Map<string, string>();
+    const store = useFileMetadataStore.getState();
+    beforeEach(() => {
+      disk.clear();
+      disk.set(path, local);
+      jest.spyOn(fsService, 'exists').mockImplementation(async p => disk.has(p));
+      jest.spyOn(fsService, 'readFile').mockImplementation(async p => disk.get(p)!);
+      jest.spyOn(fsService, 'writeFile').mockImplementation(async (p, content) => { disk.set(p, content); });
+      jest.spyOn(fsService, 'createDirectory').mockResolvedValue(undefined);
+      jest.spyOn(fsService, 'getAbsolutePath').mockImplementation(p => 'file:///docs/' + p);
+      jest.spyOn(fsService, 'deleteFile').mockImplementation(async p => { disk.delete(p); });
+      jest.spyOn(shadowFileService, 'saveShadow').mockResolvedValue(undefined);
+      jest.spyOn(shadowFileService, 'getShadow').mockResolvedValue(base);
+      jest.spyOn(cloudService, 'headFile').mockResolvedValue({ etag: 'v2', lastModified: '' });
+      jest.spyOn(cloudService, 'downloadFile').mockImplementation(async (_, dest) => {
+        disk.set(dest.replace('file:///docs/', ''), cloud);
+        return { etag: 'v2', lastModified: '' };
+      });
+      jest.spyOn(cloudService, 'uploadFile').mockImplementation(async () => ({
+        etag: 'v3', lastModified: '', content: disk.get(path),
+      }));
+    });
+
+    it.each(['single', 'batch'])('缺少同步记录且正文不同时保留两份（%s）', async mode => {
+      if (mode === 'single') expect(await syncService.syncFile(path, { smartMerge: true })).toBe('conflict');
+      else expect((await batch()).conflictedFiles).toEqual([path]);
+      expect(disk.get(path)).toBe(local);
+      expect(cloudService.uploadFile).not.toHaveBeenCalled();
+      expect(fsService.writeFile).not.toHaveBeenCalled();
+    });
+
+    it('缺少同步记录但正文相同，建立基准，再次同步不重复读写', async () => {
+      disk.set(path, cloud);
+      await batch();
+      expect(shadowFileService.saveShadow).toHaveBeenCalledWith(path, cloud);
+      expect(store.getMetadata(path)?.syncedHash).toBe('v2');
+      await batch();
+      expect(cloudService.downloadFile).toHaveBeenCalledTimes(1);
+      expect(cloudService.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it.each(['merge', 'download', 'useCloud'])('%s 等待下载时保存，不能覆盖新内容', async mode => {
+      const merging = mode === 'merge';
+      store.setMetadata(path, 'v1', merging ? 'LOCAL_MODIFIED' : 'v1', '', stableHash(base));
+      if (!merging) disk.set(path, base);
+      jest.mocked(cloudService.downloadFile).mockImplementationOnce(async (_, dest) => {
+        disk.set(path, fresh);
+        store.markFileAsModified(path);
+        disk.set(dest.replace('file:///docs/', ''), cloud);
+        return { etag: 'v2', lastModified: '' };
+      });
+      if (mode === 'useCloud') await syncService.resolveConflict(path, 'useCloud');
+      else await batch();
+      expect(disk.get(path)).toContain('刚刚保存');
+      if (merging) {
+        expect(disk.get(path)).toContain('电脑');
+        expect(cloudService.uploadFile).toHaveBeenCalledWith(path, path, 'v2');
+      } else {
+        expect(store.getMetadata(path)?.localHash).toBe('LOCAL_MODIFIED');
+      }
+    });
+
+    it('第一条上传未完成时仍能保存第二条，并按最新回执继续上传', async () => {
+      store.setMetadata(path, 'v1', 'v1', '', stableHash(local));
+      const started = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      jest.mocked(cloudService.uploadFile).mockImplementationOnce(async () => {
+        const content = disk.get(path);
+        started.resolve();
+        await resume.promise;
+        return { etag: 'v2', lastModified: '', content };
+      });
+      const upload = jest.spyOn(syncService, 'uploadFile');
+      await flashNoteService.addNote('第一条');
+      await started.promise;
+      await flashNoteService.addNote('第二条');
+      expect(disk.get(path)).toContain('第二条');
+      expect(cloudService.uploadFile).toHaveBeenCalledTimes(1);
+      resume.resolve();
+      await Promise.all(upload.mock.results.map(result => result.value));
+      expect(cloudService.uploadFile).toHaveBeenNthCalledWith(2, path, path, 'v2');
+      expect(store.getMetadata(path)).toMatchObject({ localHash: 'v3', syncedHash: 'v3' });
+      expect(shadowFileService.saveShadow).toHaveBeenLastCalledWith(path, disk.get(path));
+    });
+
+    it('上传后影子写入失败，保留同步记录但不拿旧影子合并', async () => {
+      jest.mocked(shadowFileService.saveShadow).mockRejectedValueOnce(new Error('磁盘已满'));
+      await syncService.uploadFile(path, { useShadow: true, withLock: true });
+      disk.set(path, fresh);
+      store.markFileAsModified(path);
+      expect((await batch()).conflictedFiles).toEqual([path]);
+      expect(cloudService.uploadFile).toHaveBeenCalledTimes(1);
+      expect(disk.get(path)).toBe(fresh);
+    });
+
+    it('目录漏列已有文件时先查询，查询失败不能创建', async () => {
+      const reconcile = () => syncService.syncBatchFiles([], undefined, { localFiles: [path] });
+      jest.mocked(cloudService.headFile).mockRejectedValueOnce(new Error('请求失败'));
+      expect((await reconcile()).errorFiles).toEqual([path]);
+      expect((await reconcile()).conflictedFiles).toEqual([path]);
+      expect(cloudService.uploadFile).not.toHaveBeenCalled();
+    });
+
+    it('存为副本时云端写入失败，原件留在原位置', async () => {
+      jest.mocked(cloudService.uploadFile).mockRejectedValueOnce(new Error('offline'));
+      await syncService.resolveConflict(path, 'saveCopy');
+      expect(cloudService.uploadFile).toHaveBeenCalledWith(expect.stringMatching(/_old_/), expect.any(String), null);
+      expect(disk.get(path)).toBe(local);
+    });
+
+    it('基准副本与同步记录不匹配时禁止自动合并', async () => {
+      store.setMetadata(path, 'v1', 'LOCAL_MODIFIED', '', stableHash('另一份基准'));
+      expect((await batch()).conflicts).toBe(1);
+      expect(cloudService.uploadFile).not.toHaveBeenCalled();
+      expect(disk.get(path)).toBe(local);
+    });
+
+    it('上传途中保存后，回执只确认上传的版本，重启后仍需上传新内容', async () => {
+      store.setMetadata(path, 'v1', 'LOCAL_MODIFIED', '');
+      jest.mocked(cloudService.uploadFile).mockImplementationOnce(async () => {
+        disk.set(path, fresh);
+        store.markFileAsModified(path);
+        return { etag: 'v2', lastModified: '', content: local };
+      });
+      await syncService.uploadFile(path, { withLock: true, useShadow: true });
+      await useFileMetadataStore.persist.rehydrate();
+      expect(store.getMetadata(path)).toMatchObject({ syncedHash: 'v2', localHash: 'LOCAL_MODIFIED' });
+      expect(shadowFileService.saveShadow).toHaveBeenCalledWith(path, local);
+      await batch();
+      expect(store.getMetadata(path)?.localHash).toBe('v3');
+    });
   });
 
   describe('checkSyncStatus', () => {
@@ -269,7 +412,7 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
 
     it('Stage 3 本地较新上传应携带 If-Match，遇 412 后使用刚下载的云端 ETag 完成合并上传', async () => {
       const filePath = 'flash_notes.md';
-      useFileMetadataStore.getState().setMetadata(filePath, 'etag_base', 'LOCAL_MODIFIED', '2026-12-03T10:00:00Z');
+      useFileMetadataStore.getState().setMetadata(filePath, 'etag_base', 'LOCAL_MODIFIED', '2026-12-03T10:00:00Z', stableHash('## 2026-12-03 10:00:00\n基准'));
 
       const diskContent = new Map<string, string>([
         [filePath, '## 2026-12-03 10:00:00\n基准\n\n## 2026-12-03 10:01:00\n本地新增'],
@@ -321,6 +464,7 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
       useFileMetadataStore.getState().setMetadata(localOnlyPath, 'stale_etag', 'LOCAL_MODIFIED', '2026-12-03T10:00:00Z');
 
       jest.spyOn(fsService, 'exists').mockImplementation(async p => p === localOnlyPath);
+      jest.spyOn(cloudService, 'headFile').mockResolvedValue(null);
       const uploadSpy = jest.spyOn(syncService, 'uploadFile').mockResolvedValue(false);
       jest.spyOn(syncService, 'performDownload').mockResolvedValue(false);
 
@@ -354,6 +498,7 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
 
     it('uploadFile 遇到本地文件已被删除 (ENOENT) 时应清理元数据与影子副本', async () => {
       const filePath = 'deleted.md';
+      jest.spyOn(fsService, 'exists').mockResolvedValue(false);
       useFileMetadataStore.getState().setMetadata(filePath, 'etag_1', 'LOCAL_MODIFIED', '2026-12-03T10:00:00Z');
       jest.spyOn(cloudService, 'uploadFile').mockRejectedValueOnce(new Error('ENOENT: no such file'));
       const deleteShadowSpy = jest.spyOn(shadowFileService, 'deleteShadow').mockResolvedValue(undefined);
@@ -418,8 +563,8 @@ describe('SyncService 本地物理文件缺失时的自愈与拉回', () => {
 
     it('下载失败触发重试时应重新按方向同步（拉取云端），绝不无锁上传覆盖云端', async () => {
       const filePath = 'unmanaged.md';
-      // 模拟无同步元数据（或仅拉取失败，无 uploadState === 'failed'）
-      jest.spyOn(fsService, 'exists').mockResolvedValue(true);
+      // 仅拉取失败，本地仍没有文件。已有无记录文件的重试须先核对正文。
+      jest.spyOn(fsService, 'exists').mockResolvedValue(false);
       jest.spyOn(cloudService, 'headFile').mockResolvedValue({
         etag: 'etag_cloud',
         lastModified: '2026-12-03T10:25:00Z',

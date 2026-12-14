@@ -48,6 +48,7 @@ beforeEach(async () => {
         hasHydrated: true, cloudProvider: 'webdav', webDavConfig: account,
         flashNoteConfig: { path: '', filename: main, historyFolderPath: 'history', suffix: '' },
     });
+    jest.spyOn(fsService, 'createDirectory').mockResolvedValue(undefined);
     jest.spyOn(fsService, 'exists').mockImplementation(async path => docs.has(path) || path === 'history');
     jest.spyOn(fsService, 'listFiles').mockImplementation(async () => docs.has(archive)
         ? [{ path: archive, name: 'nov.md', size: 1, mtime: new Date(), isDirectory: false }] : []);
@@ -101,7 +102,7 @@ it('未同步修改在原账号带版本上传，切换后只下载乙的正文�
     jest.mocked(cloudService.headFile).mockResolvedValue(fileVersion);
     await switchUser();
     expect(uploads).toEqual([['A', main, 'v1'], ['A', archive, null]]);
-    expect(cloudService.downloadFile).toHaveBeenCalledWith(main, main);
+    expect(cloudService.downloadFile).toHaveBeenCalledWith(main, expect.stringMatching(/^\.merge_temp\//));
     const notes = await flashNoteService.readLocalNotesForSearch(new AbortController().signal);
     expect(notes.map(note => note.content)).toEqual(['乙的闪念']);
 });
@@ -231,15 +232,14 @@ it('实际 WebDAV 请求只向甲发送待保存的正文，切换后乙仅收�
         if (!original) return new Response(null, { status: 404 });
         if (request?.method === 'PUT') {
             expect(request.body).toBe('甲的文字');
-            expect(headers.get('If-Match')).toBe('v1');
+            expect(headers.get('If-Match')).toBe('"v1"');
             return new Response(null, { status: 204 });
         }
-        return new Response('<d:multistatus xmlns:d="DAV:"><d:response><d:href>/dav/flash_notes.md</d:href>' +
-            '<d:propstat><d:prop><d:getetag>"v2"</d:getetag></d:prop></d:propstat></d:response></d:multistatus>',
-        { status: 207 });
+        expect(request?.method).toBe('GET');
+        return new Response('甲的文字', { headers: { ETag: '"v2"' } });
     });
     await switchUser();
-    expect(requests).toEqual(['A PUT', 'A PROPFIND', 'B PROPFIND']);
+    expect(requests).toEqual(['A PUT', 'A GET', 'B PROPFIND']);
     expect(docs.size).toBe(0);
 });
 

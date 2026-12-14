@@ -1,3 +1,4 @@
+import { syncService } from '../src/services/SyncService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fsService } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
@@ -282,4 +283,27 @@ describe('闪念草稿键与恢复判定', () => {
             shouldMigrate: true,
         });
     });
+});
+
+it.each(['exists', 'readFile'] as const)('新增时 %s 异常，保留原件且不上传', async method => {
+    jest.clearAllMocks();
+    jest.mocked(fsService[method]).mockRejectedValueOnce(new Error('不可读'));
+    await expect(flashNoteService.addNote('新条目')).rejects.toThrow('不可读');
+    expect(fsService.writeFile).not.toHaveBeenCalled();
+    expect(syncService.uploadFile).not.toHaveBeenCalled();
+});
+
+it.each([false, true])('文件存在为 %s，空正文连续新增和编辑删除均保留其他条目', async exists => {
+    let body = '';
+    jest.mocked(fsService.exists).mockImplementation(async () => exists || !!body);
+    jest.mocked(fsService.readFile).mockImplementation(async () => body);
+    jest.mocked(fsService.writeFile).mockImplementation(async (_, content) => { body = content; });
+    const [first, second] = await Promise.all([flashNoteService.addNote('甲'), flashNoteService.addNote('乙')]);
+    expect(body).toContain('甲');
+    expect(body).toContain('乙');
+    await Promise.all([
+        flashNoteService.updateNote(first!.id, '修订', first!.filePath, first!.content),
+        flashNoteService.deleteNote(second!.id, second!.filePath, second!.content),
+    ]);
+    expect(flashNoteService.parseNotes(body).map(note => note.content)).toEqual(['修订']);
 });

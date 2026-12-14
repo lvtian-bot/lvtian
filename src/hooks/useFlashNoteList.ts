@@ -203,10 +203,13 @@ export function useFlashNoteList<T extends { id: string }>({
             if (typeof payload === 'string') {
                 setSyncStatus(payload);
             } else {
-                const { status, conflicts, uploadErrors } = payload;
+                const { filePath, status, conflicts, uploadErrors } = payload;
+                // 单个文件的上传回执只更新它自己的问题，完整对账才替换列表。
+                const update = (next: string[]) => (previous: string[]) => filePath
+                    ? [...previous.filter(path => path !== filePath), ...next] : next;
                 setSyncStatus(status);
-                setConflictedFiles(conflicts || []);
-                setUploadErrorFiles(uploadErrors || []);
+                setConflictedFiles(update(conflicts));
+                setUploadErrorFiles(update(uploadErrors));
             }
         });
 
@@ -247,7 +250,8 @@ export function useFlashNoteList<T extends { id: string }>({
         prependLocal,
         updateLocalById,
         // Sync state
-        syncStatus,
+        syncStatus: syncStatus === 'synced' && (conflictedFiles.length || uploadErrorFiles.length)
+            ? 'conflict' as const : syncStatus,
         conflictType,
         isSyncing,
         refreshing: refreshing || isSyncing,

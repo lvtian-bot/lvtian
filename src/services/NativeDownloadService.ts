@@ -25,6 +25,44 @@ async function withDestinationLock<T>(uri: string, operation: () => Promise<T>):
     }
 }
 
+export async function replaceWithBackup(downloaded: File, destination: File, onRestoreFailure: () => void) {
+    const parent = destination.parentDirectory;
+    await withDestinationLock(destination.uri, async () => {
+        // Expo's overwrite move can delete the existing destination before moving.
+        // Keep a backup until replacement succeeds, so a failed move can be recovered.
+        const backup = new File(parent, `.backup-${Date.now()}-${++downloadSequence}-${Math.random().toString(36).slice(2)}.tmp`);
+        let backedUp = false;
+        let preserveTemp = false;
+        if (destination.exists) {
+            try {
+                await destination.copy(backup);
+                backedUp = true;
+            } catch (error: unknown) {
+                try { if (backup.exists) backup.delete(); } catch { /* preserve original error */ }
+                throw error;
+            }
+        }
+        try {
+            await downloaded.move(destination, { overwrite: true });
+        } catch (error: unknown) {
+            if (backedUp) {
+                try {
+                    await backup.copy(destination, { overwrite: true });
+                } catch (restoreError: unknown) {
+                    preserveTemp = true;
+                    onRestoreFailure();
+                    recordOperation('download', 'backup_restore_failed');
+                    console.error('[NativeDownloadService] Failed to restore download destination; backup retained:', backup.uri, restoreError);
+                }
+            }
+            if (!preserveTemp && backup.exists) backup.delete();
+            throw error;
+        }
+        try { if (backup.exists) backup.delete(); }
+        catch (cleanupError) { console.warn('[NativeDownloadService] Failed to remove backup:', cleanupError); }
+    });
+}
+
 /** Download to a separate file so a failed transfer cannot damage the destination. */
 export async function downloadToFile(
     url: string,
@@ -67,38 +105,7 @@ export async function downloadToFile(
         finished = true;
         if (timeout) clearTimeout(timeout);
         if (!downloaded) throw new Error('Download stopped before completion');
-        await withDestinationLock(destination.uri, async () => {
-            // Expo's overwrite move can delete the existing destination before moving.
-            // Keep a backup until replacement succeeds, so a failed move can be recovered.
-            const backup = new File(parent, `.backup-${Date.now()}-${++downloadSequence}-${Math.random().toString(36).slice(2)}.tmp`);
-            let backedUp = false;
-            if (destination.exists) {
-                try {
-                    await destination.copy(backup);
-                    backedUp = true;
-                } catch (error: unknown) {
-                    try { if (backup.exists) backup.delete(); } catch { /* preserve original error */ }
-                    throw error;
-                }
-            }
-            try {
-                await downloaded.move(destination, { overwrite: true });
-            } catch (error: unknown) {
-                if (backedUp) {
-                    try {
-                        await backup.copy(destination, { overwrite: true });
-                    } catch (restoreError: unknown) {
-                        preserveTemp = true;
-                        recordOperation('download', 'backup_restore_failed');
-                        console.error('[NativeDownloadService] Failed to restore download destination; backup retained:', backup.uri, restoreError);
-                    }
-                }
-                if (!preserveTemp && backup.exists) backup.delete();
-                throw error;
-            }
-            try { if (backup.exists) backup.delete(); }
-            catch (cleanupError) { console.warn('[NativeDownloadService] Failed to remove backup:', cleanupError); }
-        });
+        await replaceWithBackup(downloaded, destination, () => { preserveTemp = true; });
         task.release();
         return destination.uri;
     } catch (error: unknown) {

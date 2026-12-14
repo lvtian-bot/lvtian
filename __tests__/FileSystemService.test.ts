@@ -173,7 +173,7 @@ describe('本地文件异步写入', () => {
   it('写入完成前不报告保存成功', async () => {
     let finishWrite!: () => void;
     const write = jest.fn(() => new Promise<void>(resolve => { finishWrite = resolve; }));
-    mockFile.mockImplementation(() => ({ parentDirectory: { exists: true }, write }) as unknown as File);
+    mockFile.mockImplementation(() => ({ parentDirectory: { exists: true }, write, move: jest.fn() }) as unknown as File);
     let saved = false;
     const saving = fsService.writeFile('note.md', '正文').then(() => { saved = true; });
     await Promise.resolve();
@@ -187,10 +187,20 @@ describe('本地文件异步写入', () => {
   it('异步写入失败时记录错误并向调用方抛出', async () => {
     const failure = new Error('写入失败');
     const write = jest.fn(() => Promise.reject(failure));
-    mockFile.mockImplementation(() => ({ parentDirectory: { exists: true }, write }) as unknown as File);
+    mockFile.mockImplementation(() => ({ parentDirectory: { exists: true }, write, move: jest.fn() }) as unknown as File);
     const log = jest.spyOn(console, 'error').mockImplementation(() => {});
     await expect(fsService.writeFile('note.md', '正文')).rejects.toBe(failure);
     expect(log).toHaveBeenCalledWith('Error writing file:', failure);
+  });
+
+  it('临时文件只写了一部分便失败时保留旧笔记', async () => {
+    const original = { uri: 'file:///docs/note.md', parentDirectory: { exists: true }, exists: true, write: jest.fn(), delete: jest.fn() };
+    const partial = { uri: 'file:///docs/partial.tmp', exists: true, write: jest.fn().mockRejectedValue(new Error('磁盘已满')), delete: jest.fn() };
+    mockFile.mockImplementationOnce(() => original as unknown as File).mockImplementationOnce(() => partial as unknown as File);
+    await expect(fsService.writeFile('note.md', '新正文')).rejects.toThrow('磁盘已满');
+    expect(original.write).not.toHaveBeenCalled();
+    expect(original.delete).not.toHaveBeenCalled();
+    expect(partial.delete).toHaveBeenCalledTimes(1);
   });
 
   it('旧沙盒目录存在时能正确触发自动迁移', () => {
