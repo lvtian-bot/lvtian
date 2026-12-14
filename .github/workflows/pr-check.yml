@@ -165,7 +165,10 @@ jobs:
           printf '\norg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g\nkotlin.daemon.jvmargs=-Xmx1536m\norg.gradle.workers.max=2\n' >> android/gradle.properties
       - name: 编译 Android 调试变体（验证原生编译通过，产物仅作门禁）
         if: ${{ !inputs.recording_emulator && !inputs.gesture_emulator }}
-        run: cd android && ./gradlew assembleDebug --no-daemon
+        run: |
+          cd android
+          ./gradlew assembleDebug --no-daemon
+          python3 ../.github/scripts/check-recording-apk.py app/build/outputs/apk/debug/app-debug.apk --expected-abi arm64-v8a
 
       - name: 编译带有离线 JS 的模拟器验收包
         if: inputs.recording_emulator || inputs.gesture_emulator

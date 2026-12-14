@@ -1,10 +1,14 @@
 import { Platform } from 'react-native';
 import { File, Directory } from 'expo-file-system';
-import { MediaStore } from 'react-native-fs2';
 import { fsService, UserStorageError } from '../src/services/FileSystemService';
 
-jest.mock('react-native-fs2', () => ({
-  MediaStore: { MEDIA_DOWNLOAD: 'Download', copyToMediaStore: jest.fn() },
+const mockSaveDownload = jest.fn();
+
+jest.mock('expo', () => ({
+  requireNativeModule: jest.fn((name: string) => {
+    if (name !== 'LvtianRecordingStorage') throw new Error(`Unexpected native module: ${name}`);
+    return { saveDownload: mockSaveDownload };
+  }),
 }));
 
 jest.mock('expo-file-system', () => {
@@ -39,12 +43,17 @@ it('Android 10 直接使用系统下载目录和原文件名', async () => {
   Object.defineProperty(Platform, 'Version', { value: 29, configurable: true });
   const uri = 'file:///cache/download.pdf';
   mockFile.mockImplementationOnce(() => ({ uri, type: 'application/pdf' }) as File);
-  jest.mocked(MediaStore.copyToMediaStore).mockResolvedValueOnce('content://media/external_primary/downloads/42');
+  mockSaveDownload.mockResolvedValueOnce('content://media/external_primary/downloads/42');
   try {
     await expect(fsService.saveDownload(uri, '报告.pdf')).resolves.toEqual({ status: 'saved', location: 'downloads' });
-    expect(MediaStore.copyToMediaStore).toHaveBeenCalledWith(
-      { name: '报告.pdf', parentFolder: '', mimeType: 'application/pdf' }, 'Download', uri,
-    );
+    expect(mockSaveDownload).toHaveBeenCalledWith(uri, '报告.pdf', 'application/pdf');
+    expect(Directory.pickDirectoryAsync).not.toHaveBeenCalled();
+
+    const emptyTypeUri = 'file:///cache/archive.bin';
+    mockFile.mockImplementationOnce(() => ({ uri: emptyTypeUri, type: '' }) as File);
+    mockSaveDownload.mockResolvedValueOnce('content://media/external_primary/downloads/43');
+    await expect(fsService.saveDownload(emptyTypeUri, 'archive.bin')).resolves.toEqual({ status: 'saved', location: 'downloads' });
+    expect(mockSaveDownload).toHaveBeenLastCalledWith(emptyTypeUri, 'archive.bin', 'application/octet-stream');
     expect(Directory.pickDirectoryAsync).not.toHaveBeenCalled();
   } finally {
     Object.defineProperty(Platform, 'OS', originalOS);

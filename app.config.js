@@ -171,9 +171,6 @@ module.exports = {
                         buildArchs: [androidArchitecture],
                         "usesCleartextTraffic": true,
                         extraProguardRules: [
-                            // Preserve fs2's Kotlin and JNI integration in minified Android builds.
-                            "-keep class com.rnfs2.** { *; }",
-                            "-keep class com.margelo.nitro.fs2.** { *; }",
                             // Expo 通过反射创建这个直接继承 ViewGroup 的视图。
                             "-keep class com.lvtian.chattable.ChatTableGestureView { public <init>(android.content.Context); }",
                         ].join("\n")

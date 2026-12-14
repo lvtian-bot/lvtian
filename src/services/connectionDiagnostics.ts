@@ -15,9 +15,6 @@ export interface ConnectionEventDetails {
     connectionTrace?: string;
     hasCursor?: boolean;
     snapshot?: boolean;
-    nativeObserved?: boolean;
-    nativeSyncAtMs?: number;
-    nativeSyncChars?: number;
 }
 
 interface ConnectionEvent extends ConnectionEventDetails {

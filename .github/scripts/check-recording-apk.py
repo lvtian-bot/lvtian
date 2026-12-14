@@ -16,10 +16,52 @@ REQUIRED_NATIVE_STRINGS = (
     "expo.modules.audio.action.STOP_RECORDING",
 )
 DEX_ENTRY = re.compile(r"classes(?:[0-9]+)?\.dex")
+SO_ENTRY = re.compile(r"lib/([^/]+)/[^/]+\.so")
+SIXTEEN_KB = 16384
+ALIGNED_64BIT_ABIS = frozenset({"arm64-v8a", "x86_64"})
 RUNTIME_RESOURCE = re.compile(
     r'^\s*resource 0x[0-9a-f]+ string/expo_runtime_version[ \t]*\n'
     r'[ \t]*\(\) "([^"\n]+)"[ \t]*$', re.MULTILINE,
 )
+
+
+def check_elf_16kb(name: str, data: bytes) -> None:
+    if len(data) < 64 or data[:4] != b"\x7fELF" or data[4] != 2 or data[5] not in (1, 2):
+        raise ValueError(f"{name}: invalid 64-bit ELF header for 16 KB alignment check")
+    endian = "<" if data[5] == 1 else ">"
+    (e_phoff,) = struct.unpack_from(endian + "Q", data, 32)
+    e_phentsize, e_phnum = struct.unpack_from(endian + "HH", data, 54)
+    if e_phentsize < 56 or e_phoff + e_phentsize * e_phnum > len(data):
+        raise ValueError(f"{name}: invalid ELF program header table for 16 KB alignment check")
+    load_aligns = []
+    for idx in range(e_phnum):
+        off = e_phoff + idx * e_phentsize
+        p_type, _flags, _offset, _vaddr, _paddr, _filesz, _memsz, p_align = struct.unpack_from(
+            endian + "IIQQQQQQ", data, off,
+        )
+        if p_type == 1:  # PT_LOAD
+            load_aligns.append(p_align)
+    if not load_aligns:
+        raise ValueError(f"{name}: ELF has no PT_LOAD segments for 16 KB alignment check")
+    if any(align < SIXTEEN_KB or align % SIXTEEN_KB != 0 for align in load_aligns):
+        formatted = [hex(align) for align in load_aligns]
+        raise ValueError(f"{name}: not 16 KB aligned (PT_LOAD p_align={formatted})")
+
+
+def check_zip_16kb(raw_file, info: zipfile.ZipInfo) -> None:
+    raw_file.seek(info.header_offset)
+    header = raw_file.read(30)
+    if len(header) != 30:
+        raise ValueError(f"{info.filename}: truncated local ZIP header")
+    sig, _ver, _flag, _comp, _mt, _md, _crc, _csz, _usz, fn_len, extra_len = struct.unpack(
+        "<IHHHHHIIIHH", header,
+    )
+    if sig != 0x04034B50:
+        raise ValueError(f"{info.filename}: invalid local ZIP header signature")
+    # zipalign writes alignment padding into the local file header, not the central directory.
+    data_offset = info.header_offset + 30 + fn_len + extra_len
+    if data_offset % SIXTEEN_KB != 0:
+        raise ValueError(f"{info.filename}: uncompressed .so ZIP offset 0x{data_offset:x} is not 16 KB aligned")
 
 
 def check_apk(apk: Path, expected_abi: str | None = None) -> None:
@@ -31,14 +73,24 @@ def check_apk(apk: Path, expected_abi: str | None = None) -> None:
         for name in REQUIRED_NATIVE_STRINGS
     }
     longest = max(map(len, missing))
-    with zipfile.ZipFile(apk) as archive:
+    with zipfile.ZipFile(apk) as archive, apk.open("rb") as raw_file:
+        so_entries = [
+            (info, match.group(1))
+            for info in archive.infolist()
+            if (match := SO_ENTRY.fullmatch(info.filename))
+        ]
         if expected_abi:
-            abis = {
-                name.split("/")[1] for name in archive.namelist()
-                if re.fullmatch(r"lib/[^/]+/[^/]+\.so", name)
-            }
+            abis = {abi for _info, abi in so_entries}
             if abis != {expected_abi}:
                 raise ValueError(f"Expected only {expected_abi} in APK, found {sorted(abis)}")
+        aligned_64bit_count = 0
+        for info, abi in so_entries:
+            if abi not in ALIGNED_64BIT_ABIS:
+                continue
+            check_elf_16kb(info.filename, archive.read(info.filename))
+            if info.compress_type == zipfile.ZIP_STORED:
+                check_zip_16kb(raw_file, info)
+            aligned_64bit_count += 1
         dex_entries = [name for name in archive.namelist() if DEX_ENTRY.fullmatch(name)]
         if not dex_entries:
             raise ValueError("APK contains no application DEX files")
@@ -55,12 +107,15 @@ def check_apk(apk: Path, expected_abi: str | None = None) -> None:
                 if terminator >= 0:
                     missing.pop(dex[offset : terminator + 1], None)
             if not missing:
-                return
-    raise ValueError(
-        "Android recording patch missing from APK DEX: "
-        + ", ".join(missing.values())
-        + ". Check Android expo.autolinking.buildFromSource and package postinstall."
-    )
+                break
+        if missing:
+            raise ValueError(
+                "Android recording patch missing from APK DEX: "
+                + ", ".join(missing.values())
+                + ". Check Android expo.autolinking.buildFromSource and package postinstall."
+            )
+        if aligned_64bit_count:
+            print(f"{apk}: verified {aligned_64bit_count} 64-bit native libraries are 16 KB aligned.")
 
 
 def check_runtime(resources: str, expected: str) -> None:

@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import CryptoJS from 'crypto-js';
+import { requireNativeModule } from 'expo';
 import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
 import { Platform } from 'react-native';
 import { Paths, File, Directory, FileMode } from 'expo-file-system';
@@ -22,6 +23,10 @@ export type SaveUserFileResult =
 export type SaveDownloadResult =
     | { status: 'saved'; location: 'downloads' | 'selected' }
     | { status: 'cancelled' };
+
+interface DownloadMediaStorage {
+    saveDownload(source: string, name: string, mimeType: string): Promise<string>;
+}
 
 function isPickerCancelledError(error: unknown): boolean {
     if (!error || typeof error !== 'object') {
@@ -628,8 +633,8 @@ class FileSystemService {
         const source = new File(cacheUri);
         const mimeType = source.type || 'application/octet-stream';
         if (Platform.OS === 'android' && Number(Platform.Version) >= 29) {
-            const { MediaStore } = require('react-native-fs2') as typeof import('react-native-fs2');
-            await MediaStore.copyToMediaStore({ name: fileName, mimeType, parentFolder: '' }, MediaStore.MEDIA_DOWNLOAD, source.uri);
+            const storage = requireNativeModule<DownloadMediaStorage>('LvtianRecordingStorage');
+            await storage.saveDownload(source.uri, fileName, mimeType);
             return { status: 'saved', location: 'downloads' };
         }
 
