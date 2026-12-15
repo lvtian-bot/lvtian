@@ -750,11 +750,12 @@ export class WebEngineManager {
                 if (!this.autonomousJobReplies) return true;
                 const probe = connection
                     ? connection.probeBackgroundDrain
-                    : (child?.connected ? this.services?.probeBackgroundDrain : undefined);
+                    : (child?.connected && child.exitCode == null && child.signalCode == null ? this.services?.probeBackgroundDrain : undefined);
                 if (!probe) return true;
                 const generation = this.executionGeneration;
                 const ready = await probe(Math.min(500, deadline - performance.now()), scope);
-                if (connection !== this.connection || (!connection && child !== this.liveChild)) return false;
+                if (connection !== this.connection) return false;
+                if (!connection && child !== this.liveChild) continue;
                 if (ready && generation === this.executionGeneration && !this.hasActiveTasks() && this.forcedReclaims === 0
                     && this.handoffInProgressSessions.size === 0 && performance.now() < deadline) return true;
             }

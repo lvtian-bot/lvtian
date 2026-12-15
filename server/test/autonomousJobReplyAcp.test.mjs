@@ -269,3 +269,20 @@ test('connection 断开但宿主子进程仍存活时，waitForSafeReclaim 仍�
     await until(() => persistedReports(dataDir).length === 1, 'detached connection did not deliver autonomous reply');
     assert.deepEqual(persistedReports(dataDir).map(message => message.content), ['后台结果：已完成']);
 });
+
+test('waitForSafeReclaim 在无连接且濒死子进程探测期间退出时继续循环并返回 true', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-dying-child-'));
+    t.after(async () => { await fs.rm(root, { recursive: true, force: true }); });
+    const engine = new WebEngineManager(root, new MemoryManager(root), new SessionManager(path.join(root, 'data')), {
+        autonomousJobReplies: true,
+    });
+    engine.liveChild = { connected: true, exitCode: null, signalCode: null };
+    engine.services = {
+        probeBackgroundDrain: async () => {
+            engine.liveChild = undefined;
+            engine.services = undefined;
+            return false;
+        },
+    };
+    assert.equal(await engine.waitForSafeReclaim(1000, 'all'), true);
+});
