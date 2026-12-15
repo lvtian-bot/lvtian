@@ -88,6 +88,10 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     const system = first.filter(message => message.role === 'system').map(text).join('\n');
     const tools = JSON.parse(await fs.readFile(toolNamesFile, 'utf8'));
     assert.ok(tools.includes('read'));
+    assert.ok(tools.includes('present'), '停用桌面交付提示词后仍提供文件展示工具');
+    assert.doesNotMatch(system, /Use present to publish complete deliverables|append #L24/);
+    assert.ok(system.includes('.lvtian/chat/outbox/'));
+    assert.ok(system.includes('results%2520final.md'));
     assert.ok(!tools.includes('lvtian_subagent_at'), '未连接主聊天私有通道时不提供指定目录委派');
     assert.ok(!tools.includes('memory_search') && !tools.includes('memory_get'));
     const localRules = await fs.readFile(new URL('../prompts/既有工作区规则.md', import.meta.url), 'utf8');
