@@ -12,7 +12,8 @@ test('Web 共享宿主明确调度工作区，重复启动幂等，冲突不覆�
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-context-'));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const target = await prepareWorkspaceContextOverlay(root, { scheduledWorkspace: root });
-    const [policy] = yaml.parse(fs.readFileSync(target, 'utf8'));
+    const [devContext, policy] = yaml.parse(fs.readFileSync(target, 'utf8'));
+    assert.deepEqual(devContext, { id: 'harness-dev-context', disabled: true });
     assert.equal(policy.insert[0].id, 'lvtian-workspace-context');
     assert.ok(policy.insert[0].name.endsWith('workspaceContextPlugin.js'));
     assert.deepEqual(policy.insert[0].config, { scheduledWorkspace: root });

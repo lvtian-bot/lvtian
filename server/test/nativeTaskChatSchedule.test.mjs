@@ -65,6 +65,8 @@ test('main chat schedules an interval and native Schedule delivers after restart
       const hasText = (blocks, value) => blocks.some(block => block.type === 'text' && block.text.includes(value));
       const requestText = JSON.stringify({ messages, system });
       const hasMarker = marker => requestText.includes(marker);
+      assert.ok(!hasMarker('You are interacting with the user through the DeepSeek Harness Web GUI'));
+      assert.ok(!hasMarker('The runtime context names the DeepSeek Harness implementation checkout'));
       const assertShared = () => {
         for (const marker of [...sharedMarkers, rules]) {
           assert.equal(requestText.split(marker).length - 1, 1, `expected one copy of ${marker}`);
