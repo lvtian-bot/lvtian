@@ -30,6 +30,8 @@ import {
 import { readReasoningEffort, reasoningSetting, saveReasoningEffort, type ReasoningOption } from './reasoningSettings.js';
 import { bindDirectoryDelegation } from './directoryDelegationIpc.js';
 import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
+import type { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
+import { attachGoogleSkillAvailability } from './googleWorkspaceToolIpc.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import { engineMessageReceipt, readBackgroundRecovery, type BackgroundRecoveryJob } from './backgroundJobRecovery.js';
 
@@ -418,7 +420,8 @@ export class WebEngineManager {
     private readonly autonomousJobReplies: boolean;
     private readonly workRecordTitles: boolean;
     private replyBridge?: AutonomousJobReplyBridge;
-    private googleWorkspace?: { tools: GoogleWorkspaceTools; dataDir: string };
+    private googleWorkspace?: { tools: GoogleWorkspaceTools; connector: Pick<GoogleWorkspaceConnector, 'watchAvailability'> };
+    onSkillsChanged?: () => void;
     onAutonomousJobReply?: (sessionId: string, reply: AutonomousJobReply) => void;
     onUncleanMainDisconnect?: (engineSessionId: string) => void;
     private privateEnvironment: Readonly<Record<string, string>>;
@@ -1265,8 +1268,8 @@ export class WebEngineManager {
     }
 
     /** Called during server construction, using the same connector as the OAuth routes. */
-    configureGoogleWorkspaceTools(tools: GoogleWorkspaceTools, dataDir: string): void {
-        this.googleWorkspace = { tools, dataDir };
+    configureGoogleWorkspaceTools(tools: GoogleWorkspaceTools, connector: Pick<GoogleWorkspaceConnector, 'watchAvailability'>): void {
+        this.googleWorkspace = { tools, connector };
     }
 
     private readonly approve: WebApproval = async (engineId, toolName, prompt, signal) => {
@@ -1290,7 +1293,12 @@ export class WebEngineManager {
                 return runtime.callbacks.onQuestion?.(engineId, questions,
                     signal ? AbortSignal.any([signal, lifetime]) : lifetime);
             },
-            attach: child => this.attachServices(child, taskTools),
+            attach: child => {
+                this.attachServices(child, taskTools);
+                if (this.googleWorkspace) {
+                    attachGoogleSkillAvailability(child, this.googleWorkspace.connector, () => this.onSkillsChanged?.());
+                }
+            },
             hasWorkspaceTools: () => !!this.googleWorkspace,
             workspaceTool: async (engineId, call, signal) => {
                 const active = this.runtimes.get('main');

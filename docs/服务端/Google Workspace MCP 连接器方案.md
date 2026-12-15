@@ -21,7 +21,7 @@ App 在「我 → 连接器」分别管理 Gmail、Google 日历、Google Drive 
 - **服务端 HTTP 与 OAuth**：[googleWorkspaceHttp.ts](../../server/src/googleWorkspaceHttp.ts)、[googleOAuthCallback.ts](../../server/src/googleOAuthCallback.ts)、[googleWorkspaceConnector.ts](../../server/src/googleWorkspaceConnector.ts)、[googleWorkspaceGrantStore.ts](../../server/src/googleWorkspaceGrantStore.ts)、[googleWorkspaceOAuth.ts](../../server/src/googleWorkspaceOAuth.ts)。
 - **统一服务**。主聊天与原生定时任务共用 OAuth 授权和四项服务的工具范围。账号连接和凭据刷新由同一个服务处理，工具服务统一调用官方 MCP。 [账号连接服务](../../server/src/googleWorkspaceConnector.ts) · [工具服务](../../server/src/googleWorkspaceTools.ts)
 - **共用工具定义**。主聊天与原生任务宿主加载同一个 DSH 工具插件，通过私有进程通道调用父服务。父服务验证主聊天来自用户根会话，定时任务来自当前运行的原生 Schedule 投递。 [工具插件](../../server/src/googleWorkspaceToolPlugin.ts) · [私有进程通道](../../server/src/googleWorkspaceToolIpc.ts)
-- **专用 Skill**：[lvtian-google-workspace](../../server/skills/lvtian-google-workspace/SKILL.md) 随服务端交付，使用 DSH 原生文件系统技能提供器注册。发现 Skill 不会授予工具权限；模型按任务加载正文，邮件分析仍归 `email-process`。
+- **专用 Skill**：[lvtian-google-workspace](../../server/skills/lvtian-google-workspace/SKILL.md) 随服务端交付，不写入工作区。Gmail、日历、Drive、Tasks 中至少一项处于 `connected` 时才列出并允许加载这份内置技能，断开最后一项后移除。已有授权在服务重启后先核验，核验失败时隐藏。宿主只接收是否可用，不接收账户或凭据。连接状态改变会刷新[技能目录](服务端架构与协议.md#41-dsh-web-常驻引擎与会话)，无需重启。具体工具仍逐项校验授权，邮件分析仍归 `email-process`。
 
 ## 三、OAuth 授权与 HTTP 接口
 

@@ -272,4 +272,5 @@ export type ServerMessage =
           sessionId: string;
           success: boolean;
       }
+    | { type: 'skills_changed' }
     | { type: 'pong' };

@@ -12,6 +12,8 @@ export async function prepareWorkspaceContextOverlay(dataDir: string, options: {
         { insert: [{
             id: 'lvtian-workspace-context', name: fileURLToPath(new URL('./workspaceContextPlugin.js', import.meta.url)),
             config: options,
+        }, {
+            id: 'lvtian-bundled-skills', name: fileURLToPath(new URL('./bundledSkillsPlugin.js', import.meta.url)),
         }] },
     ], 'workspace_context_overlay_conflict');
 }

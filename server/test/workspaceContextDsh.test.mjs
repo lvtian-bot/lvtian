@@ -88,6 +88,8 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     const system = first.filter(message => message.role === 'system').map(text).join('\n');
     const tools = JSON.parse(await fs.readFile(toolNamesFile, 'utf8'));
     assert.ok(tools.includes('read'));
+    assert.ok(system.includes('先使用 lvtian-management 技能'));
+    assert.ok(!system.includes('lvtian-server status'), '日常聊天只加载管理入口，不展开操作步骤');
     assert.ok(tools.includes('present'), '停用桌面交付提示词后仍提供文件展示工具');
     assert.doesNotMatch(system, /Use present to publish complete deliverables|append #L24/);
     assert.ok(system.includes('.lvtian/chat/outbox/'));

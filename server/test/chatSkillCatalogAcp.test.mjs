@@ -126,7 +126,9 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     await start();
     assert.equal((await fetch(`${origin}/api/skills`)).status, 401);
     assert.equal(logs.includes('[WebEngine] 启动引擎'), false);
+    const management = { name: 'lvtian-management', description: '查询绿天服务端的版本、状态和日志，处理配置、备份恢复、重启与升级。' };
     const expected = [
+        management,
         { name: 'profile-only', description: 'ACP profile 配置的技能' },
         { name: 'project-agent', description: '项目 Agents 技能' },
         { name: 'same-name', description: '项目 DSH 获胜\n原生多行简介' },
@@ -156,6 +158,9 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     assert.match(JSON.stringify(invoked.find(message => message.source.name === 'same-name').content), /项目 DSH 获胜/);
     const modelCatalog = request.find(message => message.source?.kind === 'skill-catalog').source.entries;
     assert.ok(modelCatalog.some(skill => skill.name === 'model-only'));
+    assert.ok(modelCatalog.some(skill => skill.name === management.name));
+    assert.ok(!modelCatalog.some(skill => skill.name === 'lvtian-google-workspace'));
+    assert.match(JSON.stringify(invoked.find(m => m.source.name === management.name).content), /lvtian-server status/);
     assert.ok(!modelCatalog.some(skill => skill.name === 'user-only'));
     assert.deepEqual(await catalog(), expected);
 
@@ -163,11 +168,12 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     assert.ok(originalBinding);
     await chat('change-cwd', '进入另一个工作区', 2);
     const otherCatalog = [
+        management,
         { name: 'other-workspace', description: '另一个工作区技能' },
-        expected[0],
+        expected[1],
         { name: 'same-name', description: '用户级同名' },
-        expected[3],
         expected[4],
+        expected[5],
     ];
     assert.deepEqual(await catalog(), otherCatalog);
 
