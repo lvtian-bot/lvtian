@@ -257,6 +257,17 @@ test('main chat schedules an interval and native Schedule delivers after restart
       assert.deepEqual(result.assistantText, [quiet ? 'HEARTBEAT_OK' : 'schedule fixture result']);
       const { history } = await request(`/api/tasks/${id}/history`);
       assert.equal(history.records[0].messageId, result.delivery.messageId);
+      const client = await runtime.chatClient();
+      const sessionId = result.delivery.targetSessionId;
+      const { asOfSeq } = await client.projections({ sessionId });
+      const cut = { address: { kind: 'session', sessionId }, throughSeq: asOfSeq };
+      const { records } = await client.events({ ...cut, maxMessages: 100 });
+      // 将最后一条消息单独读出，核对反向翻页能完整还原同一份投递记录。
+      const latest = await client.events({ ...cut, maxMessages: 1 });
+      assert.equal(latest.hasMore, true);
+      const earlier = await client.events({ ...cut, beforeSeq: latest.records[0].event.seq, maxMessages: 100 });
+      assert.deepEqual([...earlier.records, ...latest.records].map(r => r.event.seq), records.map(r => r.event.seq));
+      assert.ok(earlier.records.some(({ event }) => event.type === 'user/message' && event.data.id === result.delivery.messageId));
       const reports = new DatabaseSync(path.join(nativeRoot, 'reports.sqlite'), { readOnly: true });
       try {
         const status = reports.prepare('SELECT state FROM reports WHERE id=?');
@@ -266,10 +277,6 @@ test('main chat schedules an interval and native Schedule delivers after restart
           return quiet && state !== 'observed' ? state : state === 'delivered' ? state : undefined;
         });
         if (quiet && disposition !== 'quiet') {
-          const client = await runtime.getClient();
-          const sid = result.delivery.targetSessionId;
-          const projection = await client.projections({ sessionId: sid });
-          const { records } = await client.page({ address: { kind: 'session', sessionId: sid }, throughSeq: projection.asOfSeq, maxMessages: 100 });
           const { operations } = JSON.parse(await readFile(path.join(nativeRoot, 'operations.json'), 'utf8'));
           const grant = operations.find(item => item.taskId === id)?.quietGrant;
           const events = records.map(({ event: e }) => ({ seq: e.seq, type: e.type, surfaceOp: e.surfaceOp,

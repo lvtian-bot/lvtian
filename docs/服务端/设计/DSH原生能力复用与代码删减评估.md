@@ -2,7 +2,7 @@
 
 ## Web 迁移后复核
 
-**2026-12-15，绿天 `d095c9f`，DSH [0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)。** 主聊天与自动任务已共用 Web 宿主。建议先按 Web 的工具事件精简旧协议兼容代码，同时迁出已弃用的分页入口。DSH 负责执行，绿天需在工作区独立保留完整会话与附件。以下建议尚未实施。
+**2026-12-15，绿天 `d095c9f`，DSH [0.3.0-rc.1](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1)。** 主聊天与自动任务已共用 Web 宿主。复核后，[自动任务分页](../../自动任务/自动任务架构与接口.md#验证入口)已在该版引擎上从弃用的 `session.page` 迁至 `session.events`。DSH 负责执行，绿天在工作区独立保留完整会话与附件。
 
 [主聊天接入 DSH Web](../主聊天接入%20DSH%20Web.md)记录了真实宿主的隔离验证。[当前接入](../../../server/src/webChatSession.ts)已通过同一连接创建和恢复会话，按请求编号识别前台轮次，使用原生模型选择、审批、提问、撤回、停止、图片读取和用量投影。下方旧 ACP 的方法缺失记录仅适用于当时的接入方式。
 
@@ -11,7 +11,6 @@
 | 位置 | 现状 | 建议与验证条件 |
 | --- | --- | --- |
 | [主聊天工具状态](../../../server/src/webEngineManager.ts) | Web 用 `tool/call` 和 `tool/result` 报告开始、结束。管理器仍处理无编号、首条即终态、反复局部更新及 `rawOutput` 等旧形态，还在 `toolProgress` 中保留原始结果直到整轮释放 | 按 Web 类型区分开始、完成和失败，用已有进行中工具表按编号匹配。可望删除通用进度表、整对象序列化比较和备用编号。先让[旧协议替身](../../../server/test/fixtures/chatContract.mjs)在测试侧转换，保留并行、失败、迟到、重复、超时和长等待回归用例 |
-| [自动任务分页](../../../server/src/nativeTaskClient.ts) | 仍调用已弃用的 `session.page`。[上游控制器](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/api/session-controller/src/index.ts#L339-L359)把它与 `session.events` 转交同一实现 | 改用 `session.events`，保留固定读取位置、反向游标、跨页完整性和投递归属检查。主要收益是降低升级风险，当前几乎不减行数 |
 | [任务静默判断](../../../server/src/nativeTaskQuietPolicy.ts) | 本地重复维护工具输出裁剪长度 8,192、4,096、1,024 和分隔串 | 优先使用[原生裁剪包](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/compaction/compaction-tool-result-pruner/src/index.ts)公开的 `DEFAULTS` 和 `PRUNE_MARKER`，直接导入前补齐直接依赖。仍核对来源、替换范围、错误和完整轮次。实际配置或结果不匹配时照常汇报 |
 
 [任务服务](../../../server/src/nativeTaskService.ts)查一条任务的历史或结果前会筛选整个目录。可试用[原生 `schedule.view`](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/schedule/schedule/src/index.ts#L488-L497)按 ID 取一条，仍须验证目标会话属于绿天。列表和创建后的核对仍需目录。批量汇报先比较现有并发共享读取与逐条调用的次数，暂不为此增加另一套缓存。

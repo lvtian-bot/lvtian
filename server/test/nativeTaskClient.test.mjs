@@ -10,7 +10,7 @@ function fixture(overrides = {}) {
   let disposeCount = 0;
   const remote = {
     schedule: Object.fromEntries(['catalog', 'list', 'history', 'create', 'edit'].map(name => [name, async (...args) => { calls.push([name, ...args]); return ok(name === 'catalog' ? [] : { name }); }])),
-    session: Object.fromEntries(['create', 'prompt', 'projections', 'page'].map(name => [name, async (...args) => { calls.push([name, ...args]); return ok({ name }); }])),
+    session: Object.fromEntries(['create', 'prompt', 'projections', 'events'].map(name => [name, async (...args) => { calls.push([name, ...args]); return ok({ name }); }])),
     dispose: async () => { disposeCount++; },
   };
   const fetchCalls = [];
@@ -109,7 +109,7 @@ test('fails and disposes if initial catalog returns !ok', async () => {
 test('forwards all narrow methods and unwraps successful results', async () => {
   const f = fixture();
   const client = await NativeTaskClient.connect(options, f.dependencies);
-  for (const [method, expected] of [['list', 'list'], ['history', 'history'], ['create', 'create'], ['edit', 'edit'], ['createSession', 'create'], ['prompt', 'prompt'], ['projections', 'projections'], ['page', 'page']]) {
+  for (const [method, expected] of [['list', 'list'], ['history', 'history'], ['create', 'create'], ['edit', 'edit'], ['createSession', 'create'], ['prompt', 'prompt'], ['projections', 'projections'], ['events', 'events']]) {
     const request = { sessionId: 'test-session' };
     assert.deepEqual(await client[method](request), { name: expected });
     const call = f.calls.at(-1);

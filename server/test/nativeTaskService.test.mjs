@@ -14,7 +14,7 @@ async function fixture(t, overrides = {}) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvt-native-service-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
   const metadataPath = path.join(root, 'metadata.json');
-  const calls = { create: 0, prompt: 0, page: [], update: [] };
+  const calls = { create: 0, prompt: 0, events: [], update: [] };
   let tasks = [];
   const task = { id: 'task-1', sessionId: 'session-owned', target: { kind: 'session', sessionId: 'session-owned' }, kind: 'at', title: input.title, prompt: input.prompt, scheduledAt: '2099-01-01T08:00:00.000Z', status: 'active' };
   const client = {
@@ -30,7 +30,7 @@ async function fixture(t, overrides = {}) {
     edit: async request => { calls.update.push(request); return request.action === 'delete' ? { id: task.id, deleted: true } : { id: task.id, code: 'schedule_conflict' }; },
     history: async () => ({ id: task.id, records: [], retention: { days: 30, records: 200 }, earlierRecordsUnavailable: false, earlierRecordsPruned: false }),
     projections: async () => ({ kind: 'sequenced', asOfSeq: 100, values: { secret: 'NEVER_RETURN' } }),
-    page: async request => { calls.page.push(request); return { records: [event('tool/call', 5, { name: 'schedule_create', arguments: JSON.stringify({ title: input.title, prompt: input.prompt, at: input.timing.at }) })], hasMore: false, header: { secret: 'NEVER_RETURN' } }; },
+    events: async request => { calls.events.push(request); return { records: [event('tool/call', 5, { name: 'schedule_create', arguments: JSON.stringify({ title: input.title, prompt: input.prompt, at: input.timing.at }) })], hasMore: false, header: { secret: 'NEVER_RETURN' } }; },
     ...overrides,
   };
   const options = { metadataPath, workspace: root, clientFactory: async () => client };
@@ -50,7 +50,7 @@ test('Workspace verification uses the current native delivery without an operati
   const messageId = 'fixture-delivery';
   const sessionId = 'native-only-session';
   let record = [];
-  const f = await fixture(t, { page: async ({ address }) => ({
+  const f = await fixture(t, { events: async ({ address }) => ({
     records: address.sessionId === sessionId ? record : [], hasMore: false,
   }) });
   const verify = (session = sessionId, message = messageId) => f.service.verifiesWorkspaceDelivery(f.client, session, message);
@@ -164,7 +164,7 @@ test('incorrect or duplicate native records cannot confirm create', async t => {
 test('native catalog confirms a successful create without a model call', async t => {
   const f = await fixture(t);
   assert.equal((await f.service.create(input)).status, 'ready');
-  assert.equal(f.calls.page.length, 0);
+  assert.equal(f.calls.events.length, 0);
 });
 test('distinct concurrent requests serialize metadata without losing intents', async t => {
   const f = await fixture(t, { create: async () => ({ accepted: true }) });
@@ -219,9 +219,9 @@ test('historical result resolves a task-owned receipt across native history page
     return { id: f.task.id, records: request.before ? [{ ...old, prompt: 'PRIVATE_DELIVERY_PROMPT' }] : [latest],
       ...(request.before ? {} : { nextBefore: latest.messageId }), retention: { days: 30, records: 200 }, earlierRecordsUnavailable: false, earlierRecordsPruned: false };
   };
-  f.calls.page.length = 0;
-  f.client.page = async request => {
-    f.calls.page.push(request);
+  f.calls.events.length = 0;
+  f.client.events = async request => {
+    f.calls.events.push(request);
     return { records: [event('turn/start', 10, { turn: 1 }), event('user/message', 20, { id: old.messageId }),
       event('assistant/message', 30, { turn: 1, message: { content: [{ type: 'text', text: 'old answer' }] } }),
       event('turn/end', 40, { turn: 1, reason: { kind: 'completed' } }),
@@ -232,7 +232,7 @@ test('historical result resolves a task-owned receipt across native history page
   const result = await f.service.getResult(f.task.id, old.messageId);
   assert.deepEqual(result, { taskId: f.task.id, delivery: old, status: 'ended', turn: 1, endReason: 'completed', assistantText: ['old answer'], truncated: false });
   assert.deepEqual(historyCalls, [{ id: f.task.id, limit: 100 }, { id: f.task.id, limit: 100, before: latest.messageId }]);
-  assert.ok(f.calls.page.every(request => request.address.sessionId === f.task.sessionId && request.throughSeq === 100));
+  assert.ok(f.calls.events.every(request => request.address.sessionId === f.task.sessionId && request.throughSeq === 100));
   historyCalls.length = 0;
   const current = await f.service.getResult(f.task.id);
   assert.equal(current.delivery.messageId, latest.messageId); assert.deepEqual(current.assistantText, ['latest answer']);
@@ -272,12 +272,12 @@ test('historical lookup bounds broken or disappearing cursors without claiming a
 test('cold result uses projection cut and backwards pages, maps only associated assistant text/end', async t => {
   const f = await fixture(t); await f.service.create(input);
   f.setTasks([{ ...f.task, lastDelivery: { messageId: 'delivery', scheduledAt: f.task.scheduledAt, deliveredAt: f.task.scheduledAt, targetSessionId: f.task.sessionId } }]);
-  f.calls.page.length = 0;
-  f.client.page = async request => {
-    f.calls.page.push(request);
+  f.calls.events.length = 0;
+  f.client.events = async request => {
+    f.calls.events.push(request);
     return request.beforeSeq === undefined ? { records: [event('assistant/message', 80, { turn: 2, message: { content: [{ type: 'thinking', text: 'SECRET' }, { type: 'text', text: 'answer' }] } }), event('turn/end', 90, { turn: 2, reason: { kind: 'completed' } })], hasMore: true } : { records: [event('turn/start', 60, { turn: 2 }), event('user/message', 70, { id: 'delivery' })], hasMore: false };
   };
-  const result = await f.service.getResult(f.task.id); assert.equal(result.status, 'ended'); assert.equal(result.endReason, 'completed'); assert.deepEqual(result.assistantText, ['answer']); assert.equal(result.turn, 2); assert.equal(f.calls.page[1].beforeSeq, 80); assert.ok(f.calls.page.every(request => request.throughSeq === 100)); assert.ok(!JSON.stringify(result).includes('SECRET'));
+  const result = await f.service.getResult(f.task.id); assert.equal(result.status, 'ended'); assert.equal(result.endReason, 'completed'); assert.deepEqual(result.assistantText, ['answer']); assert.equal(result.turn, 2); assert.equal(f.calls.events[1].beforeSeq, 80); assert.ok(f.calls.events.every(request => request.throughSeq === 100)); assert.ok(!JSON.stringify(result).includes('SECRET'));
 });
 
 const header = '[LVTIAN_REPORT_ON_CHANGE]';
@@ -299,7 +299,7 @@ function runEvents(f, delivery, { prompt = delivery.prompt, batchMembers, source
 function setQuietDelivery(f, delivery, options = {}) {
   const { prompt: historicPrompt, ...lastDelivery } = delivery;
   f.setTasks([{ ...f.task, prompt: options.currentPrompt ?? historicPrompt, lastDelivery }]);
-  f.client.page = async () => ({ records: runEvents(f, delivery, options), hasMore: false });
+  f.client.events = async () => ({ records: runEvents(f, delivery, options), hasMore: false });
   f.client.history = async () => ({ records: [delivery] });
 }
 
@@ -397,10 +397,10 @@ test('authorized prompt updates do not reclassify a historical receipt using the
   catalogTask = { ...catalogTask, lastDelivery }; f.setTasks([catalogTask]);
   f.client.history = async () => ({ records: [newQuiet, historicalSamePrompt, old] });
   for (const historical of [old, historicalSamePrompt]) {
-    f.client.page = async () => ({ records: runEvents(f, historical), hasMore: false });
+    f.client.events = async () => ({ records: runEvents(f, historical), hasMore: false });
     assert.equal((await f.service.getReportResult(f.task.id, historical.messageId)).quiet, undefined);
   }
-  f.client.page = async () => ({ records: runEvents(f, newQuiet), hasMore: false });
+  f.client.events = async () => ({ records: runEvents(f, newQuiet), hasMore: false });
   assert.equal((await f.service.getReportResult(f.task.id, newQuiet.messageId)).quiet, true);
   const stored = await fs.readFile(f.metadataPath, 'utf8');
   assert.ok(!stored.includes(optedInPrompt) && !stored.includes(header));
@@ -441,7 +441,7 @@ test('recurring delivery can be quiet only when its native batch contains exactl
     ['different prompt', [{ ...member, record: { ...member.record, prompt: `${prompt}\nchanged` } }], undefined],
     ['different occurrence', [{ ...member, occurrenceAt: delivery.deliveredAt }], undefined],
   ]) {
-    f.client.page = async () => ({ records: runEvents(f, delivery, { batchMembers }), hasMore: false });
+    f.client.events = async () => ({ records: runEvents(f, delivery, { batchMembers }), hasMore: false });
     assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, expected, label);
   }
 });
@@ -470,9 +470,9 @@ test('only verified DSH tool middle prune pairs may be ignored for quiet decisio
   setQuietDelivery(f, delivery);
   const records = [tool(0, 0, long), ...runEvents(f, delivery, { output })];
   const quiet = async () => (await f.service.getReportResult(f.task.id, delivery.messageId)).quiet;
-  f.client.page = async () => ({ records, hasMore: false });
+  f.client.events = async () => ({ records, hasMore: false });
   assert.equal(await quiet(), true);
-  f.client.page = async ({ beforeSeq }) => beforeSeq === undefined ? { records: records.slice(1), hasMore: true }
+  f.client.events = async ({ beforeSeq }) => beforeSeq === undefined ? { records: records.slice(1), hasMore: true }
     : { records: records.slice(0, 1), hasMore: false };
   assert.equal(await quiet(), true, 'can verify a previous turn across page boundaries');
   for (const corrupt of [r => r.shift(), r => r[5].event.data.shadowedSeqs.push(1), r => r[6].event.sourceEventSeqs = [4],
@@ -482,7 +482,7 @@ test('only verified DSH tool middle prune pairs may be ignored for quiet decisio
     r => r[4].event.data.message.content = [block(head + 'x'.repeat(3072) + tail)],
     r => r[8].event.data.message.content = [block(long.slice(0, 4096) + marker + long.slice(-1024))]]) {
     const changed = structuredClone(records); corrupt(changed);
-    f.client.page = async () => ({ records: changed, hasMore: false });
+    f.client.events = async () => ({ records: changed, hasMore: false });
     assert.equal(await quiet(), undefined, String(corrupt));
   }
 });
@@ -507,7 +507,7 @@ test('only a complete native checkpoint replacing prior history is quiet', async
   checkpoint.event.surfaceOp = { op: 'replace', startSeq: 8, endSeq: 5 };
   checkpoint.event.sourceEventSeqs = [13, 14, 8, 3, 5];
   const quiet = async rows => {
-    f.client.page = async () => ({ records: rows, hasMore: false });
+    f.client.events = async () => ({ records: rows, hasMore: false });
     return (await f.service.getReportResult(f.task.id, delivery.messageId)).quiet;
   };
   assert.equal(await quiet(records), true);
@@ -544,7 +544,7 @@ test('a model notice must match the previous header and the current native selec
   for (const corrupt of [null, r => r.shift(), r => r[2].event.data.model = 'other', r => r[2].event.data.error = 'failed',
     r => r[4].event.data.content.push(block('extra')), r => r[4].event.data.source.summary = 'unverified']) {
     const changed = structuredClone(records); corrupt?.(changed);
-    f.client.page = async () => ({ records: changed, hasMore: false });
+    f.client.events = async () => ({ records: changed, hasMore: false });
     assert.equal((await f.service.getReportResult(f.task.id, delivery.messageId)).quiet, corrupt ? undefined : true, String(corrupt));
   }
 });

@@ -11,7 +11,7 @@
 
 ## 升级时仍需核对
 
-[任务客户端](../../server/src/nativeTaskClient.ts)仍用已弃用的 `session.page`，当前版本可以改用 `session.events`。[升级等待](../../server/src/nativeTaskUpgradeDrain.ts)依赖 Schedule 内部状态，需要核对停止接收、等待写盘和取消升级后恢复调度。
+[任务客户端](../../server/src/nativeTaskClient.ts)已在 rc.1 改用 `session.events`，升级时复验[跨页读取](../自动任务/自动任务架构与接口.md#验证入口)。[升级等待](../../server/src/nativeTaskUpgradeDrain.ts)依赖 Schedule 内部状态，需要核对停止接收、等待写盘和取消升级后恢复调度。
 
 [任务静默判断](../../server/src/nativeTaskQuietPolicy.ts)部分依赖工具输出格式、上下文整理提示和裁剪规则。引擎调整文本后，即使接口类型未变，也可能把无变化的任务当成需要汇报。历史现象见[后台报告问题记录](../自动任务/后台报告重复重试与主会话超限问题记录.md)。
 
