@@ -10,7 +10,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import yaml from 'yaml';
-import { SessionManager } from '../dist/sessionManager.js';
+import { DatabaseSync } from 'node:sqlite';
 
 test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一目录', { timeout: 40_000 }, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-skills-'));
@@ -116,7 +116,12 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
         assert.equal(skills.filter(skill => skill.name === 'office').length, 1);
         return skills.filter(skill => skill.name !== 'office');
     }
-    const binding = () => new SessionManager(dataDir).getDshSessionId('main');
+    const binding = () => {
+        const db = new DatabaseSync(path.join(workspace, '.lvtian/chat/history.sqlite'), { readOnly: true });
+        try {
+            return JSON.parse(db.prepare("SELECT state FROM sessions WHERE sid='main'").get().state).dshSessionId;
+        } finally { db.close(); }
+    };
 
     await start();
     assert.equal((await fetch(`${origin}/api/skills`)).status, 401);

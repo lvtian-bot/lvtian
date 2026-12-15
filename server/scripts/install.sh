@@ -765,7 +765,8 @@ switch_current_link() {
 }
 
 restore_previous_link() {
-    if ! "${SERVICE_NODE}" "${RELEASE_DIR}/dist/chatMaintenance.js" can-rollback "${PREVIOUS_REAL}"; then
+    # 两个旧版之间的升级没有工作区会话库，也没有新版维护命令。
+    if [ -f "${RELEASE_DIR}/dist/chatDatabase.js" ] && ! "${SERVICE_NODE}" "${RELEASE_DIR}/dist/chatMaintenance.js" can-rollback "${PREVIOUS_REAL}"; then
         echo "chat_history_incompatible_rollback" >&2
         exit 1
     fi
@@ -822,6 +823,13 @@ if [[ "${OLD_PID}" =~ ^[1-9][0-9]*$ ]]; then
         rm -rf "${RELEASE_DIR}"
         die "准备切换期间旧进程已变动 (原 PID=${OLD_PID}, 当前 PID=${CURRENT_MAIN_PID})，已取消本次升级。" "Running process changed during preparation (was PID=${OLD_PID}, now PID=${CURRENT_MAIN_PID}); upgrade canceled."
     fi
+fi
+
+# 显式指定旧安装包时也要检查当前库，不能跳过自动回退保护。
+if [ -n "${PREVIOUS_REAL}" ] && [ -f "${PREVIOUS_REAL}/dist/chatDatabase.js" ] &&
+    ! "${SERVICE_NODE}" "${PREVIOUS_REAL}/dist/chatMaintenance.js" can-rollback "${RELEASE_DIR}"; then
+    echo "chat_history_incompatible_rollback" >&2
+    exit 1
 fi
 
 log_info "正在切换版本到 releases/${RELEASE_ID}..." "Switching current release to releases/${RELEASE_ID}..."
