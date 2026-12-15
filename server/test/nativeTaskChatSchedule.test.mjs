@@ -47,10 +47,10 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const prompt = 'Return an isolated test result.';
   const quietPrompt = '[LVTIAN_REPORT_ON_CHANGE]\nRead probe.txt, then return exactly HEARTBEAT_OK for this isolated no-change check.';
   const quietProbe = path.join(workspace, 'probe.txt');
-  const sharedMarkers = ['fixture-agents-shared', 'fixture-soul-shared', 'fixture-identity-shared', 'fixture-user-shared'];
+  const sharedMarkers = ['fixture-agents-shared', 'fixture-soul-shared', '- **Name:** 小满', 'fixture-user-shared'];
   const mainOnlyMarkers = ['fixture-memory-private', 'fixture-bootstrap-private'];
   const updatedPreference = 'fixture-user-updated';
-  const rules = '你是运行在 DeepSeek Harness 中的个人助理绿天';
+  const rules = '你是运行在绿天（Lvtian）中的个人助理。';
   const codingPersona = 'You are a coding agent powered by the ';
   const plans = new Map();
   let modelError;
