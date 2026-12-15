@@ -85,6 +85,15 @@ test('真实原生任务：升级超时不打断执行，安全收尾后才停�
         await runtime.start();
         await confirmResult(third);
         assert.equal(calls, 3);
+
+        // 原生任务已暂停，但主聊天未能排空时，取消升级应在原宿主恢复到期任务。
+        const fourth = await add('due-before-release', 2);
+        assert.equal(await runtime.holdForUpgrade(2_000), true);
+        await delay(2_200);
+        assert.equal(calls, 3);
+        runtime.releaseUpgradeHold();
+        await confirmResult(fourth);
+        assert.equal(calls, 4);
     } finally {
         finish.resolve();
         await runtime?.stop();
