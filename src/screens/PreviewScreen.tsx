@@ -54,6 +54,7 @@ export const PreviewScreen = () => {
     const { goBack } = navigation;
     const { t } = useTranslation();
     const { filePath: requestedPath = '', source, title, moment, chatFile, workspace } = route.params;
+    const initialLine = route.params.source === 'server' ? route.params.initialLine : undefined;
     const messageText = route.params.source === 'message' ? route.params.text : undefined;
     const momentId = moment?.id;
     const momentServerIdentity = moment?.serverIdentity;
@@ -68,7 +69,7 @@ export const PreviewScreen = () => {
         if (source === 'webdav' && provider === 'webdav' && dav) return davAccount(dav);
         return '';
     }, [source, endpoint, token, credentials, dav, provider]);
-    const currentTargetKey = `${account}|${source}|${workspace ? 'workspace' : ''}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}`;
+    const currentTargetKey = `${account}|${source}|${workspace ? 'workspace' : ''}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}|${initialLine ?? ''}`;
     const insets = useSafeAreaInsets();
     const cacheDirUri = source === 'message' ? undefined : fsService.getCacheDirectoryUri();
 
@@ -99,7 +100,7 @@ export const PreviewScreen = () => {
         const show = (text: string) => {
             if (isStale() || lastDisplay.current?.text === text) return;
             lastDisplay.current = { rawText, text };
-            webViewRef.current?.postMessage(JSON.stringify({ type: 'SET_CONTENT', payload: { content: text } }));
+            webViewRef.current?.postMessage(JSON.stringify({ type: 'SET_CONTENT', payload: { content: text, initialLine } }));
         };
         if (lastDisplay.current?.rawText !== rawText) show(rawText);
         if (source === 'message') return;
@@ -108,7 +109,7 @@ export const PreviewScreen = () => {
             retain: release => imageReleases.current.push(release),
         });
         show(resolved);
-    }, [filePath, source, resolvingPath]);
+    }, [filePath, source, resolvingPath, initialLine]);
 
     const loadFile = useCallback(async () => {
         const requestId = ++loadRequestIdRef.current;
@@ -213,13 +214,6 @@ export const PreviewScreen = () => {
     const isReadyForCurrentTarget = effectiveStatus === 'ready';
     const loadErrorMessage = currentLoad?.errorMessage;
 
-    // Push content (including empty string) once loaded and WebView is ready
-    useEffect(() => {
-        if (isWebViewReady && isReadyForCurrentTarget) {
-            sendContentToWebView(content, loadRequestIdRef.current);
-        }
-    }, [isWebViewReady, isReadyForCurrentTarget, content, sendContentToWebView]);
-
     // 只更新样式，保留滚动位置和已经解析的图片。
     useEffect(() => {
         if (isWebViewReady && isReadyForCurrentTarget) {
@@ -228,6 +222,13 @@ export const PreviewScreen = () => {
             }));
         }
     }, [colors, font, isWebViewReady, isReadyForCurrentTarget]);
+
+    // 首次定位前先应用字号与行高，缓存、远端和图片替换均携带相同的源行。
+    useEffect(() => {
+        if (isWebViewReady && isReadyForCurrentTarget) {
+            sendContentToWebView(content, loadRequestIdRef.current);
+        }
+    }, [isWebViewReady, isReadyForCurrentTarget, content, sendContentToWebView]);
 
     useFocusEffect(
         useCallback(() => {

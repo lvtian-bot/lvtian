@@ -33,7 +33,7 @@ export function useOpenChatFile(
         };
     }, [addListener, closeFile, invalidateRequest, serverIdentity]);
 
-    const openFile = useCallback(async (path: string) => {
+    const openFile = useCallback(async (path: string, initialLine?: number) => {
         const { serverUrl, serverToken, credentialsStatus } = useAssistantStore.getState();
         if (!serverIdentity || credentialsStatus !== 'ready' || chatServerIdentity(serverUrl, serverToken) !== serverIdentity) {
             showChatFileError(t, undefined);
@@ -43,7 +43,7 @@ export function useOpenChatFile(
         const name = path.split(/[\\/]/).at(-1) || path;
         if (isTextPreviewName(name)) {
             setFileState(undefined);
-            navigate('Preview', { filePath: path, title: name, source: 'server', chatFile: { serverIdentity } });
+            navigate('Preview', { filePath: path, title: name, source: 'server', chatFile: { serverIdentity }, initialLine });
             return;
         }
         setFileState({ type: isChatImageName(name) ? 'loading-image' : 'checking-file' });
@@ -63,7 +63,7 @@ export function useOpenChatFile(
             }
             const mode = previewMode(file);
             if (mode === 'text') {
-                navigate('Preview', { filePath: file.path, title: file.name, source: 'server' });
+                navigate('Preview', { filePath: file.path, title: file.name, source: 'server', initialLine });
                 return;
             }
 
