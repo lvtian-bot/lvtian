@@ -1341,13 +1341,22 @@ export class WebEngineManager {
     private async connectWeb(hooks: EngineHooks): Promise<EngineConnection> {
         if (!fs.statSync(this.workspace).isDirectory()) throw new Error('web_workspace_missing');
         if (!this.runtime && !this.managedRuntime) {
+            const mainProfilePatch = this.dshProfileDir ? path.resolve(resolveDshProfilePatchPath(this.dshProfileDir)) : undefined;
+            const mainDshHome = this.dshProfileDir ? (this.privateEnvironment.DSH_HOME ?? resolveMainDshHome(this.dshProfileDir)) : undefined;
+            const hasMainSource = Boolean(
+                mainProfilePatch && mainDshHome && (
+                    fs.existsSync(mainProfilePatch)
+                    || fs.existsSync(path.join(mainDshHome, 'cordis.patch.yml'))
+                    || fs.existsSync(path.join(mainDshHome, '.credentials.yaml'))
+                ),
+            );
             this.managedRuntime = new NativeTaskRuntime({
                 workspace: this.workspace, chatOnly: true,
                 root: path.join(this.sessionManager.dataDir, 'chat-web'),
                 modelEnvironment: this.privateEnvironment,
-                mainModelSource: this.dshProfileDir && fs.existsSync(resolveDshProfilePatchPath(this.dshProfileDir)) ? {
-                    profilePatch: path.resolve(resolveDshProfilePatchPath(this.dshProfileDir)),
-                    dshHome: this.privateEnvironment.DSH_HOME ?? resolveMainDshHome(this.dshProfileDir),
+                mainModelSource: hasMainSource && mainProfilePatch && mainDshHome ? {
+                    profilePatch: mainProfilePatch,
+                    dshHome: mainDshHome,
                 } : undefined,
             });
             this.configureRuntime(this.managedRuntime, false);

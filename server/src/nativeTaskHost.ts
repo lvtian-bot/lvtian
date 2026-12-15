@@ -4,13 +4,12 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 import { getDshPermissionMode } from './dshConfigManager.js';
 import { writeDshOverlay } from './dshOverlay.js';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
-import { readDeepSeekBaseURL } from './nativeTaskModel.js';
+import { BRIDGED_HOST_PLUGINS, readBridgedInsertedPlugins, readPatchedPluginState } from './nativeTaskModel.js';
 import { prepareChatPreset } from './webChatPreset.js';
 import type { WebApproval, WebQuestion } from './nativeTaskClient.js';
 import { prepareWebAccessOverlay } from './webAccessConfig.js';
@@ -48,7 +47,6 @@ export interface NativeTaskHostOptions {
     onUnexpectedExit?: () => void;
 }
 
-const legacyManagedOverlay = '- id: session-log-deepseek\n  disabled: true\n- id: session-telemetry-otel\n  disabled: true\n';
 const migrationCompleteMarker = 'LVTIAN_NATIVE_TASK_MIGRATION_COMPLETE';
 const SQLITE_EXPERIMENTAL_WARNING = /ExperimentalWarning:\s*SQLite is an experimental feature/i;
 const STDERR_LINE_BUFFER_LIMIT = 8192;
@@ -110,41 +108,74 @@ function buildHostEnvironment(
     return env;
 }
 
-function managedOverlay(storageRoot: string, sessionsRoot: string): string {
-    return `- id: session-log-deepseek\n  disabled: true\n- id: session-telemetry-otel\n  disabled: true\n- id: storage-json\n  config:\n    root: ${JSON.stringify(storageRoot)}\n- id: session-persistence-jsonl\n  config:\n    root: ${JSON.stringify(sessionsRoot)}\n`;
+async function prepareHostOverlay(root: string, storageRoot: string, sessionsRoot: string): Promise<string> {
+    return writeDshOverlay(root, 'managed-host', [
+        { id: 'session-log-deepseek', disabled: true },
+        { id: 'session-telemetry-otel', disabled: true },
+        { id: 'storage-json', config: { root: storageRoot } },
+        { id: 'session-persistence-jsonl', config: { root: sessionsRoot } },
+    ], 'native_host_overlay_conflict');
+}
+
+function ensureCredentialsInject(inject: unknown): unknown {
+    if (inject === undefined || inject === null) return ['credentials'];
+    if (Array.isArray(inject)) return inject.includes('credentials') ? [...inject] : [...inject, 'credentials'];
+    if (typeof inject === 'object') {
+        const map = inject as Record<string, unknown>;
+        return Object.hasOwn(map, 'credentials') ? { ...map } : { ...map, credentials: true };
+    }
+    return ['credentials'];
 }
 
 async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskHostOptions['mainModelSource']>): Promise<string> {
     const plugin = fileURLToPath(new URL('./nativeTaskModel.js', import.meta.url));
     const homePatch = path.join(source.dshHome, 'cordis.patch.yml');
-    // Evaluate inside Cordis so adapter config never passes through a generated
-    // file or the environment inherited by task tools.
-    const modelConfig = (method: 'readModelProviders' | 'readDeepSeekBaseURL') => `process.getBuiltinModule('node:module').createRequire(${JSON.stringify(plugin)})`
-        + `(${JSON.stringify(plugin)}).${method}(${JSON.stringify(source.profilePatch)}, ${JSON.stringify(homePatch)})`;
-    const customEndpoint = readDeepSeekBaseURL(source.profilePatch, homePatch);
-    return writeDshOverlay(root, 'managed-model', [
-        { insert: [
-            { id: 'lvtian-native-task-model', name: plugin, config: { mainProfilePatch: source.profilePatch } },
-            {
-                id: 'lvtian-native-task-model-credentials',
-                name: fileURLToPath(new URL('./nativeTaskModelCredentials.js', import.meta.url)),
-                isolate: { credentials: 'lvtian-native-task-model-auth' },
-                config: {
-                    path: path.join(source.dshHome, '.credentials.yaml'),
-                    fallbackPath: path.join(root, 'home', '.credentials.yaml'),
-                },
+    // Evaluate inside Cordis so user plugin config and endpoints never pass through a generated file.
+    const evalBridged = (
+        method: 'readBridgedPluginConfig' | 'readBridgedPluginDisabled' | 'readBridgedInsertedConfig' | 'readBridgedInsertedDisabled',
+        id: string,
+    ) => `process.getBuiltinModule('node:module').createRequire(${JSON.stringify(plugin)})`
+        + `(${JSON.stringify(plugin)}).${method}(${JSON.stringify(source.profilePatch)}, ${JSON.stringify(homePatch)}, ${JSON.stringify(id)}, ctx)`;
+
+    const insertedPlugins: Record<string, unknown>[] = [
+        { id: 'lvtian-native-task-model', name: plugin, config: { mainProfilePatch: source.profilePatch } },
+        {
+            id: 'lvtian-native-task-model-credentials',
+            name: fileURLToPath(new URL('./nativeTaskModelCredentials.js', import.meta.url)),
+            config: {
+                path: path.join(source.dshHome, '.credentials.yaml'),
+                fallbackPath: path.join(root, 'home', '.credentials.yaml'),
             },
-        ] },
-        {
-            id: 'llm-pi-ai', isolate: { credentials: 'lvtian-native-task-model-auth' },
-            config: { providers: { __jsExpr: modelConfig('readModelProviders') } },
         },
-        {
-            id: 'llm-deepseek', isolate: { credentials: 'lvtian-native-task-model-auth' },
-            ...(customEndpoint ? { config: { baseURL: { __jsExpr: modelConfig('readDeepSeekBaseURL') } } } : {}),
-        },
-        { id: 'web-deepseek-api', isolate: { credentials: 'lvtian-native-task-model-auth' } },
-    ], 'native_host_model_overlay_conflict');
+    ];
+    for (const entry of readBridgedInsertedPlugins(source.profilePatch, homePatch)) {
+        const inject = entry.name === '@deepseek-ai/dsh-mcp-client'
+            ? ensureCredentialsInject(entry.inject)
+            : entry.inject;
+        insertedPlugins.push({
+            id: entry.id,
+            name: entry.name,
+            ...(inject !== undefined ? { inject } : {}),
+            ...(entry.hasDisabled ? { disabled: { __jsExpr: evalBridged('readBridgedInsertedDisabled', entry.id) } } : {}),
+            ...(entry.hasConfig ? { config: { __jsExpr: evalBridged('readBridgedInsertedConfig', entry.id) } } : {}),
+        });
+    }
+
+    const patches: object[] = [
+        { id: 'credentials', disabled: true },
+        { insert: insertedPlugins },
+    ];
+    for (const [id, expectedName] of Object.entries(BRIDGED_HOST_PLUGINS)) {
+        const state = readPatchedPluginState(source.profilePatch, homePatch, id, expectedName);
+        if (!state.found || (!state.hasConfig && !state.hasDisabled)) continue;
+        patches.push({
+            id,
+            ...(state.hasDisabled ? { disabled: { __jsExpr: evalBridged('readBridgedPluginDisabled', id) } } : {}),
+            ...(state.hasConfig ? { config: { __jsExpr: evalBridged('readBridgedPluginConfig', id) } } : {}),
+        });
+    }
+
+    return writeDshOverlay(root, 'managed-model', patches, 'native_host_model_overlay_conflict');
 }
 
 /** Owns only a native Harness process. It never computes a task's execution time. */
@@ -189,18 +220,7 @@ export class NativeTaskHost {
         await fs.mkdir(root, { recursive: true, mode: 0o700 });
         await fs.mkdir(agents, { recursive: true, mode: 0o700 });
         try {
-            const overlay = path.join(root, 'managed-host.patch.yml');
-            const overlayContent = managedOverlay(storageRoot, sessionsRoot);
-            try { await fs.writeFile(overlay, overlayContent, { flag: 'wx', mode: 0o600 }); }
-            catch (error) {
-                if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
-                const existing = await fs.readFile(overlay, 'utf8');
-                if (existing === legacyManagedOverlay) {
-                    await writeFileAtomic(overlay, overlayContent, { mode: 0o600, dirMode: 0o700 });
-                } else if (existing !== overlayContent) {
-                    throw new Error('native_host_overlay_conflict');
-                }
-            }
+            const overlay = await prepareHostOverlay(root, storageRoot, sessionsRoot);
             const launcher = this.options.launcher ?? path.join(path.dirname(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json')), 'lib', 'bin.js');
             const runner = this.options.runner ?? fileURLToPath(new URL('./nativeTaskHostRunner.js', import.meta.url));
             const modelOverlay = this.options.mainModelSource ? await prepareModelOverlay(root, this.options.mainModelSource) : undefined;
