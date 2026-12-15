@@ -279,3 +279,27 @@ test('registerInteractions delegates non-chat approvals to next() and enforces f
   decision = 'cancelled';
   assert.equal(await approvalHandler({ agent: knownAgent, toolName: 'bash', reason: 'r' }, () => nextSentinel), 'cancelled');
 });
+
+test('WebSocket close invalidation disposes remote immediately once without waiting for explicit client.dispose', async () => {
+  const listeners = new Map();
+  const socket = {
+    readyState: 1,
+    send() {},
+    close() {},
+    addEventListener(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+    },
+    removeEventListener() {},
+  };
+  const f = fixture({ createWebSocket: () => socket });
+  const client = await NativeTaskClient.connect(options, f.dependencies);
+  f.transport.createWebSocket('ws://127.0.0.1:49152/events');
+  for (const fn of listeners.get('close') ?? []) fn();
+  assert.equal(client.lifetime.aborted, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.disposeCount, 1);
+  await client.dispose();
+  assert.equal(f.disposeCount, 1);
+});

@@ -1382,6 +1382,7 @@ export class LvtianServer {
             // Until both sides have drained, chats remain accepted. Otherwise a
             // declined upgrade would leave older mobile clients waiting for reconnect.
             this.isDraining = ready = true;
+            this.webEngine.pauseRecoveryForShutdown?.();
         } finally {
             this.preparingUpgrade = false;
             if (!ready) this.nativeTasks?.releaseUpgradeHold?.();

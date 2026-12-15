@@ -969,6 +969,12 @@ export class WebEngineManager {
         }
     }
 
+    /** 升级/停机前暂停宿主自动重连，避免 500ms 宽限窗内拉起只为马上被杀掉的新宿主 */
+    public pauseRecoveryForShutdown(): void {
+        if (this.runtime?.chatOnly) this.runtime.pauseRecovery();
+        this.managedRuntime?.pauseRecovery();
+    }
+
     /** 优雅关停：停止全部受理中的任务（含引擎启动窗口）、等待启动中的引擎就位后关闭连接 */
     public async stopAll(): Promise<void> {
         for (const sessionId of [...this.activeSessions.keys()]) {

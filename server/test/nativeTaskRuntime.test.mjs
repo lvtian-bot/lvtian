@@ -174,3 +174,21 @@ test('separates task and chat connections cleanly and disposes both on stopUnres
   assert.equal(stops, 1);
   assert.equal(await runtime.chatClient(), chatClient2);
 });
+
+test('pauseRecovery cancels armed unexpected-exit recovery timer before shutdown', async t => {
+  const runtime = await runtimeFixture();
+  t.after(async () => {
+    await runtime.stop();
+    await rm(runtime.options.root, { recursive: true, force: true });
+  });
+  let starts = 0;
+  runtime.host.start = async () => { starts++; return { origin: 'http://127.0.0.1:3100', token: 'fixture-token' }; };
+  runtime.host.stop = async () => {};
+  t.mock.method(NativeTaskClient, 'connect', async () => ({ catalog: async () => [], dispose: async () => {} }));
+  await runtime.start();
+  assert.equal(starts, 1);
+  runtime.host.options.onUnexpectedExit();
+  runtime.pauseRecovery();
+  await new Promise(resolve => setTimeout(resolve, 550));
+  assert.equal(starts, 1);
+});

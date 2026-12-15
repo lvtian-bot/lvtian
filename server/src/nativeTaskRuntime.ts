@@ -165,8 +165,14 @@ export class NativeTaskRuntime {
         if (!signal.aborted) await client.watchChanges(onChange, signal);
     }
 
+    pauseRecovery(): void {
+        this.upgradeHeld = true;
+        if (this.retry) { clearTimeout(this.retry); this.retry = undefined; }
+    }
+
     async holdForUpgrade(timeoutMs: number): Promise<boolean> {
         this.upgradeHeld = true;
+        if (this.retry) { clearTimeout(this.retry); this.retry = undefined; }
         let held = false;
         try {
             held = await this.host.holdForUpgrade(timeoutMs);

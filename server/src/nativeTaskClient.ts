@@ -209,6 +209,13 @@ export class NativeTaskClient {
     this.#controller.abort();
     for (const socket of this.#sockets) { try { socket.close(); } catch { /* Best-effort physical close. */ } }
     this.#sockets.clear();
+    if (code !== 'disposed') {
+      const remote = this.#remote;
+      this.#remote = undefined;
+      if (remote) {
+        this.#disposePromise ??= Promise.resolve().then(() => remote.dispose()).catch(() => undefined);
+      }
+    }
   }
   async #bounded<T>(operation: string, write: boolean, run: (signal: AbortSignal) => Promise<T>): Promise<T> {
     this.#assertUsable(operation);
