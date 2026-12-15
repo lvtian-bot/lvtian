@@ -20,8 +20,7 @@ export async function prepareChatPreset(root: string, taskTools: boolean, source
     if (!preset || preset.config.id !== 'standard' || !Array.isArray(preset.config.plugins)) {
         throw new Error('web_standard_preset_unavailable');
     }
-    // 当前手机端仅处理权限审批，不能让普通问卷挂起主聊天。普通问卷随客户端接入启用。
-    const owned = new Set(['agent-instructions', 'tool-schedule', 'tool-ask-user']);
+    const owned = new Set(['agent-instructions', 'tool-schedule']);
     const host: object[] = [];
     if (source) {
         // 主聊天与冷启动目录读取共用官方文件提供方。任务预设中同名的局部提供方优先。

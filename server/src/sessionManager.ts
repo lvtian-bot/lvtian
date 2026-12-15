@@ -695,7 +695,7 @@ export class SessionManager {
 
     public finishChatTurn(
         sessionId: string, replyId: string, taskState: 'completed' | 'error' | 'stopped',
-        details: Pick<AssistantMessage, 'completedAt' | 'errorMessage' | 'stopReason' | 'nativeReplyReceipt'>,
+        details: Pick<AssistantMessage, 'quickReplies' | 'completedAt' | 'errorMessage' | 'stopReason' | 'nativeReplyReceipt'>,
     ): AssistantMessage | undefined {
         const session = this.getOrCreateSession(sessionId);
         const index = session.messages.findIndex(m => m.id === replyId && m.role === 'assistant');

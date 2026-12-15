@@ -8,11 +8,13 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
 import WebSocket from 'ws';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type { SessionId } from '@deepseek-ai/dsh-session';
+import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types';
 
+export type WebQuestion = (id: string, questions: AskUserQuestionItem[], signal?: AbortSignal) => Promise<AskUserQuestionAnswer> | undefined;
 export type WebApproval = (id: string, tool: string, reason: string, signal?: AbortSignal) => Promise<boolean | 'cancelled'>;
 export type WebSession = Context['remote']['session'];
 
-function registerApprovals(ctx: Context, approve: WebApproval): void {
+function registerInteractions(ctx: Context, approve: WebApproval, ask?: WebQuestion): void {
   const ids = new WeakMap<object, SessionId>();
   ctx.typert.contexts.registerClient('agent', {
     identity: candidate => ids.get(candidate),
@@ -21,6 +23,11 @@ function registerApprovals(ctx: Context, approve: WebApproval): void {
       ids.set(scope, id);
       return scope;
     },
+  });
+  if (ask) ctx.remote.$on('user-questions/request', (request, next) => {
+    const id = request.agent && ids.get(request.agent);
+    if (!id || request.wait || request.signal?.aborted || request.questions.some(q => q.intent)) return next();
+    return ask(id, request.questions, request.signal) ?? next();
   });
   ctx.remote.$on('approval/request', async request => {
     const id = ids.get(request.agent);
@@ -48,6 +55,7 @@ export interface NativeTaskClientOptions {
   readonly bootToken: string;
   readonly timeoutMs?: number;
   readonly approve?: WebApproval;
+  readonly ask?: WebQuestion;
 }
 export type NativeTaskClientErrorCode = 'invalid_endpoint' | 'invalid_token' | 'authentication_failed' | 'connection_failed' | 'timeout' | 'disposed' | 'remote_failed' | 'dispose_failed' | 'invalid_input';
 export class NativeTaskClientError extends Error {
@@ -72,7 +80,7 @@ function checkedOrigin(input: string): string {
   } catch { throw new NativeTaskClientError('invalid_endpoint', 'connect'); }
 }
 
-async function officialFactory(transport: ClientTransportHooks, signal: AbortSignal, approve?: WebApproval): Promise<NativeTaskRemote> {
+async function officialFactory(transport: ClientTransportHooks, signal: AbortSignal, approve?: WebApproval, ask?: WebQuestion): Promise<NativeTaskRemote> {
   const ctx = new Context();
   try {
     registry.apply(ctx);
@@ -80,7 +88,7 @@ async function officialFactory(transport: ClientTransportHooks, signal: AbortSig
     gateway.apply(ctx);
     await ctx.remote.$mount(sessionContribution);
     await ctx.remote.$mount(scheduleContribution);
-    if (approve) registerApprovals(ctx, approve);
+    if (approve) registerInteractions(ctx, approve, ask);
     signal.throwIfAborted();
     return { schedule: ctx.remote.schedule, session: ctx.remote.session, dispose: async () => { await ctx.fiber.dispose(); } };
   } catch {
@@ -157,7 +165,7 @@ export class NativeTaskClient {
             return socket;
           },
         };
-        const remote = await (dependencies.factory ?? officialFactory)(transport, signal, options.approve);
+        const remote = await (dependencies.factory ?? officialFactory)(transport, signal, options.approve, options.ask);
         // A timed-out factory can still finish; do not leak its context.
         if (signal.aborted) { await remote.dispose(); signal.throwIfAborted(); }
         client.#remote = remote;

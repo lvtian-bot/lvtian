@@ -191,3 +191,62 @@ test('引擎退出时缺少结束回调只记一次失败，不重做已受理�
     assert.deepEqual(notifications, []);
     assert.deepEqual(events.filter(e => e.type === 'task_status').map(e => e.state), ['processing', 'error']);
 });
+
+test('主聊天只向支持原生问答的设备交付，重连恢复，抢答只接受一次，停止后的旧问题失效', async t => {
+    const { server, events, executions, send } = fixture(t);
+    const ws = { isAuthenticated: true, readyState: 1, sessionId: 'main' };
+    server.wss = { clients: new Set([ws]) };
+    server.chatSyncEpoch = 'test-epoch';
+    send();
+    const { hooks, id } = executions[0];
+    const questions = [
+        { id: 'a', question: '给谁看？', options: [{ label: '项目组 (Recommended)' }] },
+        { id: 'b', question: '哪些？', multiSelect: true, options: [{ label: '风险' }, { label: '进度' }] },
+    ];
+    const sync = { type: 'sync', sessionId: 'main', questionVersion: 1, lastSeq: 0, historyVersion: 1 };
+    assert.equal(hooks.onQuestion('engine', questions), undefined);
+    await server.handleClientMessage(ws, sync);
+    const delivery = hooks.onQuestion('engine', questions);
+    const snapshot = events.at(-1);
+    assert.equal(snapshot.type, 'question_state');
+    const [{ requestId, messageId }] = snapshot.pendingQuestions;
+    assert.equal(messageId, id);
+    const another = { isAuthenticated: true, readyState: 1 };
+    await server.handleClientMessage(another, sync);
+    assert.deepEqual(events.at(-1).pendingQuestions, snapshot.pendingQuestions);
+    const answers = [{ id: 'a', selected: ['项目组'] }, { id: 'b', selected: ['进度', '风险'], custom: '预算' }];
+    const answer = { type: 'question_response', requestId, answers };
+    for (const invalid of [[], [answers[0], answers[0]], [{ id: 'a', selected: ['其他'] }, answers[1]],
+        [{ ...answers[0], custom: '冲突' }, answers[1]]]) {
+        await server.handleClientMessage(ws, { ...answer, answers: invalid });
+        assert.equal(events.at(-1).rejectedId, requestId);
+        assert.equal(server.chat.questions.snapshot().length, 1);
+    }
+    await server.handleClientMessage(another, answer);
+    assert.deepEqual(await delivery, { answers });
+    assert.deepEqual(events.at(-1).pendingQuestions, []);
+    await server.handleClientMessage(ws, answer);
+    assert.equal(events.at(-1).rejectedId, requestId);
+    const cancelled = hooks.onQuestion('engine', questions);
+    const anotherId = server.chat.questions.snapshot()[0].requestId;
+    hooks.onStatusChange('stopped');
+    await assert.rejects(cancelled, { name: 'AbortError' });
+    assert.equal(server.chat.questions.respond(anotherId, answers), false);
+});
+
+test('快捷回复跟随成功终态持久化，点选引用原文并开始新一轮', async t => {
+    const { server, events, executions, send, reopen } = fixture(t);
+    send();
+    const { hooks, id } = executions[0];
+    hooks.onDelta('三种方案');
+    hooks.onQuickReplies(['测算差异']);
+    hooks.onStatusChange('done');
+    assert.deepEqual(events.at(-1).quickReplies, ['测算差异']);
+    assert.deepEqual(reopen().messages[1].quickReplies, ['测算差异']);
+    server.chat.receive(() => {}, 'main', 'quick', '测算差异', undefined, undefined, id);
+    assert.equal(executions[1].hooks.quote.id, id);
+    assert.equal(executions[1].hooks.quote.preview, '三种方案');
+    executions[1].hooks.onQuickReplies(['不应展示']);
+    executions[1].hooks.onStatusChange('stopped');
+    assert.equal(reopen().messages.at(-1).quickReplies, undefined);
+});

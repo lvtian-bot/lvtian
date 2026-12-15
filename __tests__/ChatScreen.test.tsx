@@ -547,6 +547,30 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.unmount());
     });
 
+    it('跨话题点选仅发送原回复的整条引用和选项，保留普通草稿并防连点', async () => {
+        const item = { id: 'options', seq: 1, role: 'assistant' as const, status: 'done' as const, timestamp: 1,
+            content: '方案一。方案二。', quickReplies: ['测算差异'] };
+        const recent = { ...item, id: 'later', seq: 2, timestamp: 2, content: '会议时间' };
+        const send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('quick');
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ credentialsStatus: 'ready', pendingSendQueue: [], clearedSeq: 0, messages: [item, recent] });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const root = currentRenderer!.root;
+        await ReactTestRenderer.act(async () => root.findByType(TextInput).props.onChangeText('未发草稿'));
+        let row!: ReactTestRenderer.ReactTestRenderer;
+        await ReactTestRenderer.act(async () => {
+            row = ReactTestRenderer.create(root.findByType(FlatList).props.renderItem({ item, index: 1 }));
+        });
+        const press = row.root.findByProps({ testID: 'quick-reply-0' }).props.onPress;
+        await ReactTestRenderer.act(async () => { press(); press(); });
+        expect(send).toHaveBeenCalledTimes(1);
+        expect(send).toHaveBeenCalledWith('测算差异', undefined, undefined,
+            { id: 'options', seq: 1, role: 'assistant', preview: item.content });
+        expect(root.findByType(TextInput).props.value).toBe('未发草稿');
+        await ReactTestRenderer.act(async () => row.unmount());
+    });
+
     it('工具调用前后的气泡独立选择，复制和引用都保留完整回复', async () => {
         const first = '我先检查。', second = '检查完毕，文件是 `demo.ts`。';
         const item = { id: 'split', seq: 1, role: 'assistant' as const, status: 'done' as const, timestamp: 1,
