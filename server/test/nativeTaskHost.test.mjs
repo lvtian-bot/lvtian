@@ -290,14 +290,22 @@ test('re-reads DSH_PERMISSION_MODE dynamically across host restarts', async () =
 });
 
 test('sanitizes diagnostics and logs redacted post-startup stderr without SQLite experimental noise', async t => {
-  const raw = 'GET http://127.0.0.1:9000/?token=tok123\x00\nAuthorization: Bearer bear456\nCookie: sid=ck789; foo=bar\napi_key=sk-111 {"apiKey": "sk-222"}';
-  const cleaned = sanitizeHostDiagnostic(raw, 400);
+  const raw = [
+    'GET http://127.0.0.1:9000/?token=tok123\x00',
+    'Authorization: Bearer bear456',
+    'Cookie: theme=dark; sid=private-session-credential',
+    'Set-Cookie: a=1; sid=private-set-cookie; HttpOnly',
+    '{"cookie": "theme=dark; sid=private-json", "ok": true}',
+    'api_key=sk-111 {"apiKey": "sk-222"}',
+  ].join('\n');
+  const cleaned = sanitizeHostDiagnostic(raw, 500);
   assert.match(cleaned, /\?token=\[REDACTED\]/);
   assert.match(cleaned, /Bearer \[REDACTED\]|authorization=\[REDACTED\]/i);
   assert.match(cleaned, /cookie=\[REDACTED\]/i);
+  assert.match(cleaned, /"ok": true/);
   assert.match(cleaned, /api_key=\[REDACTED\]/);
   assert.match(cleaned, /apiKey=\[REDACTED\]/);
-  assert.doesNotMatch(cleaned, /tok123|bear456|ck789|sk-111|sk-222|[\x00-\x1f]/);
+  assert.doesNotMatch(cleaned, /tok123|bear456|theme=dark|private-session-credential|private-set-cookie|private-json|sk-111|sk-222|[\x00-\x1f]/);
   assert.equal(sanitizeHostDiagnostic('x'.repeat(50), 20).length, 20);
   assert.ok(sanitizeHostDiagnostic('x'.repeat(50), 20).endsWith('...'));
 

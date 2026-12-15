@@ -58,8 +58,8 @@ export function sanitizeHostDiagnostic(raw: string, maxLength = 500): string {
     const redacted = raw
         .replace(/([?&]token=)[^&\s"'<>]+/gi, '$1[REDACTED]')
         .replace(/\b(Bearer\s+)[^\s"',;}\]]+/gi, '$1[REDACTED]')
-        .replace(/\b((?:set-)?cookie|authorization)["']?\s*[:=]\s*[^\r\n;,}]+/gi, '$1=[REDACTED]')
-        .replace(/\b([a-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd))["']?\s*[:=]\s*["']?[^\s"',;}\]]+/gi, '$1=[REDACTED]');
+        .replace(/\b((?:set-)?cookie|authorization)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\r\n}]+)/gi, '$1=[REDACTED]')
+        .replace(/\b([a-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd))["']?\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;}\]]+)/gi, '$1=[REDACTED]');
     const flattened = redacted.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
     if (flattened.length <= maxLength) return flattened;
     if (maxLength <= 3) return flattened.slice(0, maxLength);
