@@ -88,10 +88,6 @@ async function main() {
             profilePatch: path.resolve(resolveDshProfilePatchPath(config.dshProfileDir)),
             dshHome: resolveMainDshHome(config.dshProfileDir),
         },
-        modelEnvironment: {
-            ...(process.env.DEEPSEEK_API_KEY ? { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY } : {}),
-            DSH_PERMISSION_MODE: getDshPermissionMode(config.dshProfileDir),
-        },
     });
     const nativeTasks = config.nativeTasksEnabled ? runtime : undefined;
     const titleOverlay = await prepareSessionTitleOverlay(config.dataDir);

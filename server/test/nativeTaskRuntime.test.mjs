@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
@@ -122,4 +122,55 @@ test('Web 主聊天预设只注册已有任务工具并保护已修改的配置'
   await assert.rejects(prepareChatPreset(runtime.options.root, true), /overlay_conflict/);
   assert.equal(await readFile(overlay, 'utf8'), 'user modified');
   await runtime.stop();
+});
+
+test('separates task and chat connections cleanly and disposes both on stopUnresponsiveHost', async t => {
+  const runtime = await runtimeFixture();
+  t.after(async () => {
+    await runtime.stop();
+    await rm(runtime.options.root, { recursive: true, force: true });
+  });
+  const connects = [];
+  const disposed = [];
+  const taskClient1 = { catalog: async () => [], dispose: async () => { disposed.push('task1'); } };
+  const chatClient1 = { catalog: async () => [], dispose: async () => { disposed.push('chat1'); } };
+  const taskClient2 = { catalog: async () => [], dispose: async () => { disposed.push('task2'); } };
+  const chatClient2 = { catalog: async () => [], dispose: async () => { disposed.push('chat2'); } };
+  const bySlot = { task: [taskClient1, taskClient2], chat: [chatClient1, chatClient2] };
+  let stops = 0;
+  runtime.configureChat({
+    patches: [],
+    taskTools: false,
+    approve: async () => true,
+    attach() {},
+    hasWorkspaceTools: () => false,
+    workspaceTool: async () => '',
+  });
+  runtime.host.start = async () => ({ origin: 'http://127.0.0.1:3100', token: 'fixture-token' });
+  runtime.host.stop = async () => { stops++; };
+  t.mock.method(NativeTaskClient, 'connect', async opts => {
+    const slot = opts.approve ? 'chat' : 'task';
+    connects.push(slot);
+    return bySlot[slot].shift();
+  });
+
+  await runtime.start();
+  const chatConn = await runtime.chatClient();
+  assert.equal(chatConn, chatClient1);
+  assert.deepEqual(connects, ['task', 'chat']);
+
+  // Failing task client catalog must not disturb chatConn.
+  taskClient1.catalog = async () => { throw new Error('task_rpc_timeout'); };
+  await runtime.service.catalog();
+  assert.deepEqual(disposed, ['task1']);
+  assert.equal(await runtime.chatClient(), chatClient1);
+
+  // stopUnresponsiveHost invoked with chatConn disposes both clients and ignores stale calls.
+  await runtime.stopUnresponsiveHost(chatClient1);
+  assert.equal(stops, 1);
+  assert.ok(disposed.includes('task2'));
+  assert.ok(disposed.includes('chat1'));
+  await runtime.stopUnresponsiveHost(chatClient1);
+  assert.equal(stops, 1);
+  assert.equal(await runtime.chatClient(), chatClient2);
 });

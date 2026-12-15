@@ -8,7 +8,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
 import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
-import { WebChatSession } from '../dist/webChatSession.js';
+import { WebChatSession, TurnFailure } from '../dist/webChatSession.js';
 import { WebEngineManager } from '../dist/webEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -203,4 +203,144 @@ test('Web 仅交付本次输入的正式回复，忽略后台作业、草稿和�
     assert.equal(await session.prompt('one', 'mine', [], new AbortController().signal), 'end_turn');
     assert.deepEqual(updates.map(item => item.kind), ['progress', 'message']);
     assert.equal(updates[1].content.text, '本次回复');
+});
+
+test('首帧到达前收到中止或 cancel 时立即退出且不阻塞等待', async () => {
+    const controller = new AbortController();
+    let cancelCalls = 0;
+    let promptCalls = 0;
+    const subscribed = Promise.withResolvers();
+    const client = {
+        lifetime: new AbortController().signal,
+        chat: {
+            async *follow(_request, signal) {
+                subscribed.resolve();
+                await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+            },
+            prompt: async () => { promptCalls++; return { ok: true, value: { accepted: true } }; },
+            cancel: async () => { cancelCalls++; return { ok: true, value: {} }; },
+        },
+    };
+    const session = new WebChatSession(client, () => {});
+    const wait1 = assert.rejects(session.prompt('one', 'req-1', [], controller.signal));
+    await subscribed.promise;
+    controller.abort();
+    await wait1;
+
+    const session2 = new WebChatSession({
+        ...client,
+        chat: {
+            ...client.chat,
+            async *follow(_request, signal) {
+                await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+            },
+        },
+    }, () => {});
+    const wait2 = assert.rejects(session2.prompt('one', 'req-2', [], new AbortController().signal));
+    await delay(10);
+    await session2.cancel('one');
+    await wait2;
+    assert.equal(promptCalls, 0);
+    assert.equal(cancelCalls, 0);
+});
+
+test('忽略被打断消息、透传 TurnFailure 错误码分类，并在重连快照与挂起附件上及时清理退出', async t => {
+    function event(type, data, surfaceOp) { return { type: 'event', event: { type, data, surfaceOp } }; }
+    const updates = [];
+    const clientErr = {
+        lifetime: new AbortController().signal,
+        chat: {
+            async *follow() {
+                yield { type: 'snapshot', header: { id: 'one' } };
+                yield event('turn/start', { turn: 1 });
+                yield event('user/message', { source: { kind: 'user', rpcId: 'req-err' } }, 'append');
+                yield event('assistant/message', { turn: 1, interrupted: true, message: { id: 'm1', content: [{ type: 'text', text: '半截残缺回复' }] } }, 'append');
+                yield event('assistant/message', { turn: 1, message: { id: 'm2', content: [{ type: 'text', text: '完整部分' }] } }, 'append');
+                yield event('turn/end', { turn: 1, reason: { kind: 'error', error: { message: 'vague backend failure', code: 'CONTEXT_WINDOW_EXCEEDED', status: 400 } } });
+            },
+            prompt: async () => ({ ok: true, value: { accepted: true } }),
+        },
+        projections: async () => null,
+    };
+    const sessionErr = new WebChatSession(clientErr, (_id, item) => updates.push(item));
+    await assert.rejects(
+        sessionErr.prompt('one', 'req-err', [], new AbortController().signal),
+        err => err instanceof TurnFailure && err.code === 'CONTEXT_WINDOW_EXCEEDED' && err.status === 400,
+    );
+    assert.deepEqual(updates.map(item => item.content?.text), ['完整部分']);
+
+    // WebEngineManager 优先依据 TurnFailure.code/status 分类，无需脆弱文本正则。
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-turn-failure-'));
+    t.after(async () => { await fs.rm(root, { recursive: true, force: true }); });
+    const failures = [
+        new TurnFailure('generic failure', 'CONTEXT_WINDOW_EXCEEDED', 400),
+        new TurnFailure('generic failure', 'ACCOUNT_SIGN_IN_REQUIRED', 401),
+    ];
+    const seenFailures = [];
+    const manager = new WebEngineManager(root, new MemoryManager(root), new SessionManager(path.join(root, 'data')), {
+        connectEngine: async () => ({
+            transport: {
+                async create() { return 's-1'; },
+                async resume() { return 's-1'; },
+                async select() {},
+                async prompt() { throw failures.shift(); },
+                async cancel() {},
+                async closeSession() {},
+            },
+            closed: new Promise(() => {}),
+            async close() {},
+        }),
+    });
+    t.after(async () => { await manager.stopAll(); });
+    for (const i of [1, 2]) {
+        await manager.execute('main', `msg-${i}`, 'hi', {
+            onDelta() {},
+            onToolCall() {},
+            onStatusChange(status, payload) {
+                if (status === 'error') seenFailures.push(payload?.failure);
+            },
+        });
+    }
+    assert.deepEqual(seenFailures, ['context_overflow', 'authentication']);
+
+    // 轮次已归属后遇到第二个 snapshot，应先尽力取消底层轮次再抛出 web_chat_subscription_replaced。
+    let cancelCalled = 0;
+    const clientReplace = {
+        lifetime: new AbortController().signal,
+        chat: {
+            async *follow() {
+                yield { type: 'snapshot', header: { id: 'one' } };
+                yield event('turn/start', { turn: 1 });
+                yield event('user/message', { source: { kind: 'user', rpcId: 'req-rep' } }, 'append');
+                yield { type: 'snapshot', header: { id: 'one' } };
+            },
+            prompt: async () => ({ ok: true, value: { accepted: true } }),
+            cancel: async () => { cancelCalled++; return { ok: true, value: {} }; },
+        },
+    };
+    await assert.rejects(
+        new WebChatSession(clientReplace, () => {}).prompt('one', 'req-rep', [], new AbortController().signal),
+        /web_chat_subscription_replaced/,
+    );
+    assert.equal(cancelCalled, 1);
+
+    // 挂起的 remote.attachment 在 dispose() 时须立即退出而非永久阻塞。
+    const clientAttach = {
+        lifetime: new AbortController().signal,
+        chat: {
+            async *follow() {
+                yield { type: 'snapshot', header: { id: 'one' } };
+                yield event('turn/start', { turn: 1 });
+                yield event('user/message', { source: { kind: 'user', rpcId: 'req-att' } }, 'append');
+                yield event('assistant/message', { turn: 1, message: { id: 'img-1', content: [{ type: 'image', attachment: 'att-1' }] } }, 'append');
+            },
+            prompt: async () => ({ ok: true, value: { accepted: true } }),
+            attachment: () => new Promise(() => {}),
+        },
+    };
+    const attachSession = new WebChatSession(clientAttach, () => {});
+    const pendingAttach = assert.rejects(attachSession.prompt('one', 'req-att', [], new AbortController().signal));
+    await delay(25);
+    attachSession.dispose();
+    await pendingAttach;
 });

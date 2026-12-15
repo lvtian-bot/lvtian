@@ -8,13 +8,24 @@ import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
 import WebSocket from 'ws';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
 import type { SessionId } from '@deepseek-ai/dsh-session';
+import type { ApprovalRequestEvent } from '@deepseek-ai/dsh-user-approval/types';
 import type { AskUserQuestionAnswer, AskUserQuestionItem } from '@deepseek-ai/dsh-user-questions/types';
+import { resolveCliLanguage } from './config.js';
 
 export type WebQuestion = (id: string, questions: AskUserQuestionItem[], signal?: AbortSignal) => Promise<AskUserQuestionAnswer> | undefined;
-export type WebApproval = (id: string, tool: string, reason: string, signal?: AbortSignal) => Promise<boolean | 'cancelled'>;
+export type WebApproval = (id: string, tool: string, reason: string, signal?: AbortSignal) => Promise<boolean | 'cancelled' | undefined>;
 export type WebSession = Context['remote']['session'];
 
-function registerInteractions(ctx: Context, approve: WebApproval, ask?: WebQuestion): void {
+export function resolveApprovalPrompt(request: Pick<ApprovalRequestEvent, 'displayReason' | 'reason' | 'toolName'>): string {
+  const language = resolveCliLanguage();
+  const localized = request.displayReason?.[language];
+  if (typeof localized === 'string' && localized.trim()) return localized;
+  const fallback = request.displayReason?.en;
+  if (typeof fallback === 'string' && fallback.trim()) return fallback;
+  return request.reason ?? request.toolName;
+}
+
+export function registerInteractions(ctx: Context, approve: WebApproval, ask?: WebQuestion): void {
   const ids = new WeakMap<object, SessionId>();
   ctx.typert.contexts.registerClient('agent', {
     identity: candidate => ids.get(candidate),
@@ -29,10 +40,12 @@ function registerInteractions(ctx: Context, approve: WebApproval, ask?: WebQuest
     if (!id || request.wait || request.signal?.aborted || request.questions.some(q => q.intent)) return next();
     return ask(id, request.questions, request.signal) ?? next();
   });
-  ctx.remote.$on('approval/request', async request => {
+  ctx.remote.$on('approval/request', async (request, next) => {
     const id = ids.get(request.agent);
-    if (!id || request.signal?.aborted) return 'cancelled';
-    const allowed = await approve(id, request.toolName, request.displayReason?.zh ?? request.reason ?? request.toolName, request.signal);
+    if (!id) return next();
+    if (request.signal?.aborted) return 'cancelled';
+    const allowed = await approve(id, request.toolName, resolveApprovalPrompt(request), request.signal);
+    if (allowed === undefined) return next();
     return request.signal?.aborted || allowed === 'cancelled' ? 'cancelled' : allowed ? 'allowed-once' : 'rejected';
   });
 }
