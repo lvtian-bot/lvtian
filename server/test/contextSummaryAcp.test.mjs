@@ -75,8 +75,8 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
             const body = json.messages ?? json.input;
             const system = JSON.stringify([json.system, json.instructions,
                 ...body.filter(message => message.role === 'system' || message.role === 'developer')]);
-            const kind = system.includes('深谙主人心意') ? 'summary'
-                : system.includes('title for a completed work record') ? 'work-title'
+            const kind = system.includes('为下一次会话写一份交接摘要') ? 'summary'
+                : system.includes('用本轮请求或回复的语言生成工作记录') ? 'work-title'
                     : system.includes('title for an AI coding-assistant session') ? 'session-title' : 'chat';
             calls.push({ isFlash, model: json.model, kind, body, tools: json.tools,
                 authenticated: isFlash ? request.headers['x-api-key'] === 'fixture-dsh-key'

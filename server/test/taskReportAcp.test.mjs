@@ -23,6 +23,7 @@ function fixture(t, onPrompt) {
                 .onRequest(acp.methods.agent.initialize, () => ({ protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: {} }))
                 .onRequest(acp.methods.agent.authenticate, () => ({}))
                 .onRequest(acp.methods.agent.session.new, () => ({ sessionId: `mock-report-session-${++newSessions}` }))
+                .onRequest('session/set_config_option', () => ({ configOptions: [] }))
                 .onRequest(acp.methods.agent.session.resume, c => ({ sessionId: c.params.sessionId }))
                 .onRequest(acp.methods.agent.session.prompt, async c => {
                     const stopReason = await onPrompt(c, sm);
