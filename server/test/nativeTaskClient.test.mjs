@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { NativeTaskClient, NativeTaskClientError } from '../dist/nativeTaskClient.js';
+import { NativeTaskClient, NativeTaskClientError, registerInteractions, resolveApprovalPrompt } from '../dist/nativeTaskClient.js';
 
 const options = { origin: 'http://127.0.0.1:49152', bootToken: 'SECRET_BOOT_TOKEN', timeoutMs: 100 };
 const ok = value => ({ ok: true, value });
@@ -209,4 +209,97 @@ test('dispose cancels pending writes and redacts cleanup errors', async () => {
   const other = await NativeTaskClient.connect(options, g.dependencies);
   g.remote.dispose = async () => { throw new Error('SECRET_COOKIE'); };
   await assert.rejects(other.dispose(), safeError('dispose_failed', 'dispose'));
+});
+
+test('resolveApprovalPrompt respects locale with en/reason/toolName fallbacks', () => {
+  const keys = ['LC_ALL', 'LC_MESSAGES', 'LANG'];
+  const backup = new Map(keys.map(key => [key, Object.hasOwn(process.env, key) ? process.env[key] : undefined]));
+  const request = {
+    toolName: 'bash',
+    reason: 'generic reason',
+    displayReason: { zh: '执行命令', en: 'Run shell command' },
+  };
+  try {
+    delete process.env.LC_ALL;
+    delete process.env.LC_MESSAGES;
+    delete process.env.LANG;
+    assert.equal(resolveApprovalPrompt(request), 'Run shell command');
+
+    process.env.LANG = 'zh_CN.UTF-8';
+    assert.equal(resolveApprovalPrompt(request), '执行命令');
+
+    process.env.LC_ALL = 'en_US.UTF-8';
+    assert.equal(resolveApprovalPrompt(request), 'Run shell command');
+
+    process.env.LC_ALL = 'zh_CN.UTF-8';
+    assert.equal(resolveApprovalPrompt({ toolName: 'bash', reason: 'only reason', displayReason: { en: 'English only' } }), 'English only');
+    assert.equal(resolveApprovalPrompt({ toolName: 'bash', reason: 'only reason' }), 'only reason');
+    assert.equal(resolveApprovalPrompt({ toolName: 'bash' }), 'bash');
+  } finally {
+    for (const [key, prev] of backup) {
+      if (prev === undefined) delete process.env[key];
+      else process.env[key] = prev;
+    }
+  }
+});
+
+test('registerInteractions delegates non-chat approvals to next() and enforces fail-closed outcomes', async () => {
+  let contextDef;
+  const handlers = new Map();
+  const fakeCtx = {
+    extend: () => ({}),
+    typert: { contexts: { registerClient: (_name, def) => { contextDef = def; } } },
+    remote: { $on: (event, fn) => { handlers.set(event, fn); } },
+  };
+  const calls = [];
+  let decision = undefined;
+  registerInteractions(fakeCtx, async (id, tool, reason) => {
+    calls.push([id, tool, reason]);
+    return decision;
+  });
+  const approvalHandler = handlers.get('approval/request');
+  assert.ok(approvalHandler);
+  const knownAgent = contextDef.resolve('chat-session-1');
+  const nextSentinel = Symbol('next');
+
+  // Unknown agent delegates to next().
+  assert.equal(await approvalHandler({ agent: {}, toolName: 'bash', reason: 'r' }, () => nextSentinel), nextSentinel);
+  assert.equal(calls.length, 0);
+
+  // Known agent where approve returns undefined (e.g. session not managed by web chat) delegates to next().
+  decision = undefined;
+  assert.equal(await approvalHandler({ agent: knownAgent, toolName: 'bash', reason: 'r' }, () => nextSentinel), nextSentinel);
+  assert.equal(calls.length, 1);
+
+  // Known agent decisions map strictly.
+  decision = true;
+  assert.equal(await approvalHandler({ agent: knownAgent, toolName: 'bash', reason: 'r' }, () => nextSentinel), 'allowed-once');
+  decision = false;
+  assert.equal(await approvalHandler({ agent: knownAgent, toolName: 'bash', reason: 'r' }, () => nextSentinel), 'rejected');
+  decision = 'cancelled';
+  assert.equal(await approvalHandler({ agent: knownAgent, toolName: 'bash', reason: 'r' }, () => nextSentinel), 'cancelled');
+});
+
+test('WebSocket close invalidation disposes remote immediately once without waiting for explicit client.dispose', async () => {
+  const listeners = new Map();
+  const socket = {
+    readyState: 1,
+    send() {},
+    close() {},
+    addEventListener(event, fn) {
+      const list = listeners.get(event) ?? [];
+      list.push(fn);
+      listeners.set(event, list);
+    },
+    removeEventListener() {},
+  };
+  const f = fixture({ createWebSocket: () => socket });
+  const client = await NativeTaskClient.connect(options, f.dependencies);
+  f.transport.createWebSocket('ws://127.0.0.1:49152/events');
+  for (const fn of listeners.get('close') ?? []) fn();
+  assert.equal(client.lifetime.aborted, true);
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.disposeCount, 1);
+  await client.dispose();
+  assert.equal(f.disposeCount, 1);
 });

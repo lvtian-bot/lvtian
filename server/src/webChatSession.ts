@@ -23,12 +23,41 @@ export interface ChatTransport {
     closeSession(id: string): Promise<void>;
 }
 
-export class TurnFailure extends Error {}
+export class TurnFailure extends Error {
+    constructor(message: string, readonly code?: string, readonly status?: number) {
+        super(message);
+        this.name = 'TurnFailure';
+    }
+}
 
 async function value<T>(result: Promise<RemoteResult<T>>): Promise<T> {
     const response = await result;
     if (!response.ok) throw new Error('DSH Web ' + response.error.code);
     return response.value;
+}
+
+async function raceAbort<T>(promise: Promise<T>, signal: AbortSignal, timeoutMs?: number): Promise<T> {
+    signal.throwIfAborted();
+    // DSH remote.attachment/updateQueue/cancel 不接收取消信号，由调用侧竞态退出并吞掉迟到拒绝。
+    void promise.catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let onAbort: (() => void) | undefined;
+    try {
+        return await Promise.race([
+            promise,
+            new Promise<never>((_, reject) => {
+                onAbort = () => reject(signal.reason instanceof Error ? signal.reason : new DOMException('Aborted', 'AbortError'));
+                signal.addEventListener('abort', onAbort, { once: true });
+                if (timeoutMs !== undefined) {
+                    timer = setTimeout(() => reject(new DOMException('Timed out', 'TimeoutError')), timeoutMs);
+                    timer.unref?.();
+                }
+            }),
+        ]);
+    } finally {
+        if (timer) clearTimeout(timer);
+        if (onAbort) signal.removeEventListener('abort', onAbort);
+    }
 }
 
 function content(block: ChatPromptBlock): PromptContentPart {
@@ -83,25 +112,35 @@ export class WebChatSession implements ChatTransport {
 
     async cancel(id: string): Promise<void> {
         const current = this.watchers.get(id);
-        if (!current?.submission) return;
-        await current.submission;
+        if (!current) return;
+        if (!current.submission) {
+            current.controller.abort();
+            return;
+        }
+        try { await current.submission; }
+        catch { current.controller.abort(); return; }
         if (this.watchers.get(id) !== current) return;
         const sessionId = SessionId(id);
         const remote = this.client.chat;
+        const controlSignal = AbortSignal.any([this.client.lifetime, this.closed.signal]);
         if (!current.owned) {
             // Web 的 cancel 只停止正在执行的一轮，队列会保留。后台作业在先时只撤自己的输入。
-            const state = await value(remote.state({ sessionId }, AbortSignal.timeout(5000)));
+            const state = await value(remote.state({ sessionId }, AbortSignal.any([controlSignal, AbortSignal.timeout(5000)])));
             if (this.watchers.get(id) !== current) return;
             const item = state.queue?.find(entry => entry.rpcId === current.request);
             if (item) {
-                const removed = await remote.updateQueue({ sessionId, itemId: item.id, action: { kind: 'remove' } });
+                const removed = await raceAbort(
+                    remote.updateQueue({ sessionId, itemId: item.id, action: { kind: 'remove' } }),
+                    controlSignal,
+                    5000,
+                );
                 if (removed.ok) return current.controller.abort();
                 if (removed.error.code !== 'session/queue-item-not-found') throw new Error('web_queue_cancel_failed');
             } else if (!state.running) {
                 return current.controller.abort();
             }
         }
-        if (this.watchers.get(id) === current) await value(remote.cancel({ sessionId }));
+        if (this.watchers.get(id) === current) await raceAbort(value(remote.cancel({ sessionId })), controlSignal, 5000);
     }
 
     async closeSession(id: string): Promise<void> {
@@ -115,6 +154,10 @@ export class WebChatSession implements ChatTransport {
         const current: Watcher = { controller, request, owned: false };
         if (this.watchers.has(id)) throw new Error('web_chat_already_running');
         this.watchers.set(id, current);
+        // 首帧到达前尚未向 DSH 提交输入，收到取消信号应立即退出，避免拖到停止超时误杀宿主。
+        const abortBeforeSubmit = () => { if (!current.submission) controller.abort(); };
+        if (signal.aborted) controller.abort();
+        else signal.addEventListener('abort', abortBeforeSubmit, { once: true });
         const lifetime = AbortSignal.any([this.client.lifetime, this.closed.signal, controller.signal]);
         const remote = this.client.chat;
         const feed = remote.follow({ address: { kind: 'session', sessionId }, maxMessages: 1, assistantStream: true }, lifetime);
@@ -125,7 +168,10 @@ export class WebChatSession implements ChatTransport {
             for await (const frame of feed) {
                 lifetime.throwIfAborted();
                 if (frame.type === 'snapshot') {
-                    if (current.submission) throw new Error('web_chat_subscription_replaced');
+                    if (current.submission) {
+                        try { await this.cancel(id); } catch { /* 订阅已重建时先尽力撤回/取消底层轮次。 */ }
+                        throw new Error('web_chat_subscription_replaced');
+                    }
                     signal.throwIfAborted();
                     if (frame.header.id !== sessionId || frame.header.parentSession || frame.header.origin === 'subagent') {
                         throw new Error('web_chat_wrong_session');
@@ -152,13 +198,17 @@ export class WebChatSession implements ChatTransport {
                 if (!current.owned || turn === undefined || (event.surfaceOp && event.surfaceOp !== 'append')) continue;
                 switch (event.type) {
                     case 'assistant/message': {
-                        if (event.data.turn !== turn) break;
+                        if (event.data.turn !== turn || event.data.interrupted) break;
                         const { id: messageId, content } = event.data.message;
                         for (const block of content) {
                             if (block.type === 'text') post({ kind: 'message', messageId, content: block });
                             if (block.type === 'reasoning') post({ kind: 'thinking', content: { type: 'text', text: block.text } });
                             if (block.type === 'image') {
-                                const { data, attachment } = await value(remote.attachment({ sessionId, attachment: block.attachment }));
+                                const { data, attachment } = await raceAbort(
+                                    value(remote.attachment({ sessionId, attachment: block.attachment })),
+                                    lifetime,
+                                    30000,
+                                );
                                 post({ kind: 'message', messageId, content: { type: 'image', data, mimeType: attachment.mediaType } });
                             }
                         }
@@ -175,7 +225,9 @@ export class WebChatSession implements ChatTransport {
                     case 'turn/end': {
                         if (event.data.turn !== turn) break;
                         const reason = event.data.reason;
-                        if (reason.kind === 'error') throw new TurnFailure(reason.error.message);
+                        if (reason.kind === 'error') {
+                            throw new TurnFailure(reason.error.message, reason.error.code, reason.error.status);
+                        }
                         if (reason.kind === 'blocked') return 'refusal';
                         if (reason.kind === 'max-tokens') return 'max_tokens';
                         if (reason.kind !== 'completed') throw new Error('web_turn_' + reason.kind);
@@ -191,6 +243,7 @@ export class WebChatSession implements ChatTransport {
             }
             throw new Error('web_chat_stream_ended');
         } finally {
+            signal.removeEventListener('abort', abortBeforeSubmit);
             controller.abort();
             this.watchers.delete(id);
         }

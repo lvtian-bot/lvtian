@@ -1,4 +1,5 @@
 import type { Context } from '@deepseek-ai/cordis';
+import type {} from '@deepseek-ai/dsh-jobs';
 
 export const inject = ['schedule', 'agents', 'sessions'];
 
@@ -32,16 +33,23 @@ export function apply(ctx: Context): void {
             const runtime = schedule?.runtime;
             const agents = ctx.get('agents');
             const sessions = ctx.get('sessions');
+            const jobs = ctx.get('jobs');
             if (!schedule || !runtime || !agents || !sessions || schedule.stopping !== false || runtime.stopping !== false
                 || typeof runtime.requestDrive !== 'function'
                 || typeof schedule.chain?.then !== 'function' || typeof schedule.notifications?.then !== 'function') {
                 reply(false);
                 return;
             }
+            const isJobNotice = (message: { source: { kind: string; form?: string } }) =>
+                message.source.kind === 'tool-jobs' && message.source.form === 'notice';
+            const hasLiveJobs = () => (jobs?.list().some(job => job.status === 'running' || job.status === 'stopping') ?? false)
+                || agents.list().some(agent => agent.inbox.nextTurn.some(isJobNotice) || (agent.inbox.nextStep?.some(isJobNotice) ?? false));
             let frozen = false;
+            let wakeWait: (() => void) | undefined;
             const lease = {
                 id, release() {
                     held = undefined;
+                    wakeWait?.();
                     if (!frozen) return;
                     schedule.stopping = runtime.stopping = false;
                     runtime.requestDrive();
@@ -50,6 +58,12 @@ export function apply(ctx: Context): void {
             held = lease;
             const busy = (live: ReturnType<typeof agents.list>) => agents.list().some(agent =>
                 !live.includes(agent) || agent.status !== 'idle');
+            const waitForJobPoll = () => new Promise<void>(resolve => {
+                const finish = () => { clearTimeout(timer); wakeWait = undefined; resolve(); };
+                const timer = setTimeout(finish, 100);
+                timer.unref?.();
+                wakeWait = finish;
+            });
             void (async () => {
                 while (held === lease) {
                     // Keep admitting work while waiting. A task can itself use Schedule tools.
@@ -60,17 +74,21 @@ export function apply(ctx: Context): void {
                     const live = agents.list();
                     await Promise.all(live.map(agent => agent.whenIdle()));
                     if (held !== lease) return;
+                    if (hasLiveJobs()) {
+                        await waitForJobPoll();
+                        continue;
+                    }
                     if (schedule.chain !== chain || busy(live)) continue;
                     // Actual deliveries use nextTurn; informational notices use nextStep.
                     if (agents.list().some(agent => agent.inbox.nextTurn.some(message => String(message.source.kind) === 'schedule'))) break;
-                    if (schedule.runtime !== runtime || schedule.stopping || runtime.stopping) break;
+                    if (schedule.runtime !== runtime || schedule.stopping || runtime.stopping || hasLiveJobs()) break;
                     // Same synchronous boundary: no timer or manual admission can enter after this check.
                     schedule.stopping = runtime.stopping = frozen = true;
                     // Native TimeSource discards a wakeup rejected by the closed admission FIFO.
                     await schedule.notifications;
                     const flushed = await Promise.all(live.map(agent => sessions.flush(agent.session)));
                     if (held !== lease) return;
-                    if (flushed.every(Boolean) && !busy(live)) { reply(true); return; }
+                    if (flushed.every(Boolean) && !busy(live) && !hasLiveJobs()) { reply(true); return; }
                     break;
                 }
                 if (held === lease) { lease.release(); reply(false); }

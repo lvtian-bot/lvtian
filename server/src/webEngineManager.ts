@@ -6,6 +6,7 @@ import { chatPrompt } from './chatQuote.js';
 import type { ChatQuote } from './protocol.js';
 import type { ChildProcess } from 'node:child_process';
 import { Readable } from 'node:stream';
+import { sanitizeHostDiagnostic } from './nativeTaskHost.js';
 import { NativeTaskRuntime } from './nativeTaskRuntime.js';
 import { WebChatSession, TurnFailure, type ChatTransport, type ChatUpdate } from './webChatSession.js';
 import type { WebApproval, WebQuestion } from './nativeTaskClient.js';
@@ -56,16 +57,28 @@ export interface EngineStatusPayload {
 
 export type EngineFailure = 'authentication' | 'quota' | 'context_overflow' | 'transient' | 'attachment_too_large' | 'unknown';
 
-function classifyEngineFailure(message: string): EngineFailure {
-    if (/detected context overflow|context[_ ]window[_ ]exceeded|context[_ ]length[_ ]exceeded|exceeds the context window/i.test(message)) {
+function classifyEngineFailure(message: string, code?: string, status?: number): EngineFailure {
+    if (code === 'CONTEXT_WINDOW_EXCEEDED'
+        || /detected context overflow|context[_ ]window[_ ]exceeded|context[_ ]length[_ ]exceeded|exceeds the context window/i.test(message)) {
         return 'context_overflow';
     }
-    if (/\b413\b|request (?:body )?(?:is )?too large|payload too large/i.test(message)) return 'attachment_too_large';
-    if (/usage limit has been reached|quota[_ ]exceeded|insufficient_quota/i.test(message)) return 'quota';
-    if (/authentication token has expired|invalid[_ ]credential|invalid[_ ]api[_ ]key|\b401\b|unauthorized/i.test(message)) {
+    if (status === 413 || code === 'HTTP_413' || /\b413\b|request (?:body )?(?:is )?too large|payload too large/i.test(message)) {
+        return 'attachment_too_large';
+    }
+    if (code === 'QUOTA' || code === 'ACCOUNT_QUOTA'
+        || /usage limit has been reached|quota[_ ]exceeded|insufficient_quota|account[_ ]quota(?:[_ ]exceeded)?/i.test(message)) {
+        return 'quota';
+    }
+    if (status === 401 || code === 'HTTP_401' || code === 'AUTH'
+        || code === 'INVALID_CREDENTIAL' || code === 'MISSING_CREDENTIAL'
+        || code === 'ACCOUNT_SIGN_IN_REQUIRED' || code === 'ACCOUNT_TOKEN_INVALID'
+        || /authentication token has expired|invalid[_ ]credential|missing[_ ]credential|account[_ ]sign[_ ]in[_ ]required|account[_ ]token[_ ]invalid|invalid[_ ]api[_ ]key|\b401\b|unauthorized/i.test(message)) {
         return 'authentication';
     }
-    if (/\b(?:429|502|503|504)\b|rate.?limit|timed?\s*out|timeout|\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN)\b|(?:connection|stream) (?:closed|ended)/i.test(message)) {
+    if (status === 429 || status === 502 || status === 503 || status === 504
+        || code === 'HTTP_429' || code === 'HTTP_502' || code === 'HTTP_503' || code === 'HTTP_504'
+        || code === 'RATE_LIMIT' || code === 'TIMEOUT' || code === 'STREAM_CLOSED' || code === 'TRANSPORT'
+        || /\b(?:429|502|503|504)\b|rate.?limit|timed?\s*out|timeout|\b(?:ECONNRESET|ECONNREFUSED|ETIMEDOUT|EAI_AGAIN)\b|(?:connection|stream) (?:closed|ended)/i.test(message)) {
         return 'transient';
     }
     return 'unknown';
@@ -149,7 +162,7 @@ export interface EngineConnection {
     catalog?: ReturnType<typeof createChatCatalogClient>;
     notifyChatSupplement?: (sessionId: string) => void;
     prepareDirectoryDelegation?: ReturnType<typeof bindDirectoryDelegation>;
-    probeBackgroundDrain?: (timeoutMs: number) => Promise<boolean>;
+    probeBackgroundDrain?: (timeoutMs: number, scope?: 'chat' | 'all') => Promise<boolean>;
     readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryJob[]>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<WorkRecordGenerationResult | undefined>;
@@ -412,6 +425,7 @@ export class WebEngineManager {
     private runtime?: NativeTaskRuntime;
     private managedRuntime?: NativeTaskRuntime;
     private services?: Omit<EngineConnection, 'transport' | 'closed' | 'close'>;
+    private liveChild?: ChildProcess;
     private contextConsolidator: ContextConsolidator | null = null;
     private dshProfileDir?: string;
     private additionalPatches: readonly string[];
@@ -730,15 +744,21 @@ export class WebEngineManager {
         return jobs;
     }
 
-    public async waitForSafeReclaim(timeoutMs: number): Promise<boolean> {
+    public async waitForSafeReclaim(timeoutMs: number, scope: 'chat' | 'all' = 'all'): Promise<boolean> {
         const deadline = performance.now() + timeoutMs;
         while (performance.now() < deadline) {
             if (!this.hasActiveTasks() && !this.engineStarting && this.forcedReclaims === 0 && this.handoffInProgressSessions.size === 0) {
                 const connection = this.connection;
-                if (!connection || !this.autonomousJobReplies) return true;
+                const child = this.liveChild;
+                if (!this.autonomousJobReplies) return true;
+                const probe = connection
+                    ? connection.probeBackgroundDrain
+                    : (child?.connected && child.exitCode == null && child.signalCode == null ? this.services?.probeBackgroundDrain : undefined);
+                if (!probe) return true;
                 const generation = this.executionGeneration;
-                const ready = await connection.probeBackgroundDrain?.(Math.min(500, deadline - performance.now()));
+                const ready = await probe(Math.min(500, deadline - performance.now()), scope);
                 if (connection !== this.connection) return false;
+                if (!connection && child !== this.liveChild) continue;
                 if (ready && generation === this.executionGeneration && !this.hasActiveTasks() && this.forcedReclaims === 0
                     && this.handoffInProgressSessions.size === 0 && performance.now() < deadline) return true;
             }
@@ -953,6 +973,12 @@ export class WebEngineManager {
         }
     }
 
+    /** 升级/停机前暂停宿主自动重连，避免 500ms 宽限窗内拉起只为马上被杀掉的新宿主 */
+    public pauseRecoveryForShutdown(): void {
+        if (this.runtime?.chatOnly) this.runtime.pauseRecovery();
+        this.managedRuntime?.pauseRecovery();
+    }
+
     /** 优雅关停：停止全部受理中的任务（含引擎启动窗口）、等待启动中的引擎就位后关闭连接 */
     public async stopAll(): Promise<void> {
         for (const sessionId of [...this.activeSessions.keys()]) {
@@ -1161,7 +1187,9 @@ export class WebEngineManager {
             this.rejectPendingPermission(sessionId, 'engine_error');
 
             if (active.finished) return;
-            const failure = classifyEngineFailure(message);
+            const failureCode = err instanceof TurnFailure ? err.code : undefined;
+            const failureStatus = err instanceof TurnFailure ? err.status : undefined;
+            const failure = classifyEngineFailure(message, failureCode, failureStatus);
             if (source === 'user' && failure === 'context_overflow' && promptedEngineSession) {
                 // Earlier steps of a user turn may already have acted. Only a future turn uses the new binding.
                 this.clearTaskWatchdog(sessionId);
@@ -1169,7 +1197,12 @@ export class WebEngineManager {
                 catch { console.error('[WebEngine] 未能保存上下文接力状态'); }
                 if (active.finished) return;
             }
-            console.error(`[WebEngine] 执行任务异常: ${failure}`);
+            const detail = sanitizeHostDiagnostic(message, 300);
+            const meta = [
+                failureCode ? `code=${sanitizeHostDiagnostic(failureCode, 64)}` : '',
+                failureStatus !== undefined ? `status=${failureStatus}` : '',
+            ].filter(Boolean).join(' ');
+            console.error(`[WebEngine] 执行任务异常: ${failure}${meta ? ` (${meta})` : ''}${detail ? ` - ${detail}` : ''}`);
             this.finishExecution(sessionId, 'error', {
                 code: 'engine_error', detail: message, failure,
                 promptSettled: promptedEngineSession !== undefined && err instanceof TurnFailure,
@@ -1271,8 +1304,9 @@ export class WebEngineManager {
 
     private readonly approve: WebApproval = async (engineId, toolName, prompt, signal) => {
         const sessionId = this.engineSessionIndex.get(engineId);
-        const runtime = sessionId && this.runtimes.get(sessionId);
-        if (!sessionId || !runtime || runtime.engineSessionId !== engineId || this.activeSessions.get(sessionId)?.finished) return 'cancelled';
+        if (!sessionId) return undefined;
+        const runtime = this.runtimes.get(sessionId);
+        if (!runtime || runtime.engineSessionId !== engineId || this.activeSessions.get(sessionId)?.finished) return 'cancelled';
         const allowed = await this.waitForApproval(sessionId, runtime, { prompt, toolName }, signal);
         if (runtime.workspaceLifetime.signal.aborted || this.runtimes.get(sessionId) !== runtime) return 'cancelled';
         return allowed === true;
@@ -1335,6 +1369,13 @@ export class WebEngineManager {
     }
 
     private attachServices(child: ChildProcess, taskTools: boolean): void {
+        this.liveChild = child;
+        child.once('exit', () => {
+            if (this.liveChild === child) {
+                this.liveChild = undefined;
+                this.services = undefined;
+            }
+        });
         if (taskTools) attachTaskTools(child, this.privateEnvironment, id => {
             const active = this.runtimes.get('main');
             return active?.source === 'user' && active.engineSessionId === id ? active.workspaceLifetime.signal : undefined;
@@ -1350,7 +1391,8 @@ export class WebEngineManager {
             }
             const bridge = new AutonomousJobReplyBridge(reply => {
                 if (this.replyBridge !== bridge) return;
-                const sessionId = this.engineSessionIndex.get(reply.engineSessionId);
+                const sessionId = this.engineSessionIndex.get(reply.engineSessionId)
+                    ?? (this.sessionManager.getDshSessionId('main') === reply.engineSessionId ? 'main' : undefined);
                 if (sessionId && this.sessionManager.getDshSessionId(sessionId) === reply.engineSessionId) {
                     this.onAutonomousJobReply?.(sessionId, reply);
                 }
@@ -1362,9 +1404,9 @@ export class WebEngineManager {
                     child.send({ type: 'supplements_available', sessionId }, () => {});
                 }
             };
-            probeBackgroundDrain = timeoutMs => bridge.probeDrain((requestId, failed) => {
+            probeBackgroundDrain = (timeoutMs, scope = 'all') => bridge.probeDrain((requestId, failed) => {
                 if (!child.connected) { failed(); return; }
-                child.send({ type: 'background_drain_probe', requestId }, error => { if (error) failed(); });
+                child.send({ type: 'background_drain_probe', requestId, scope }, error => { if (error) failed(); });
             }, timeoutMs);
             child.on('message', frame => {
                 if (!frame || typeof frame !== 'object' || !('type' in frame) || frame.type !== 'take_supplement'

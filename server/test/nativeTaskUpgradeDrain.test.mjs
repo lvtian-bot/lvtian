@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises';
 import http from 'node:http';
@@ -102,4 +103,85 @@ test('真实原生任务：升级超时不打断执行，安全收尾后才停�
         assert.equal(await realpath(base), path.join(await realpath(os.tmpdir()), path.basename(base)));
         await rm(base, { recursive: true });
     }
+});
+
+test('holdForUpgrade waits for running jobs and pending job notices before freezing schedule', { timeout: 10_000 }, async () => {
+    const drainUrl = new URL('../dist/nativeTaskUpgradeDrain.js', import.meta.url).href;
+    const script = `
+        import { Context } from '@deepseek-ai/cordis';
+        import { apply } from ${JSON.stringify(drainUrl)};
+
+        const job = { id: 'j1', status: 'running' };
+        const agent = {
+            session: { id: 's1' },
+            status: 'idle',
+            inbox: { nextTurn: [], nextStep: [] },
+            whenIdle: async () => {},
+        };
+        const ctx = new Context();
+        ctx.provide('schedule');
+        ctx.provide('agents');
+        ctx.provide('sessions');
+        ctx.provide('jobs');
+        ctx.set('schedule', {
+            stopping: false,
+            chain: Promise.resolve(),
+            notifications: Promise.resolve(),
+            runtime: { stopping: false, requestDrive() {} },
+        });
+        ctx.set('agents', { list: () => [agent] });
+        ctx.set('sessions', { flush: async () => true });
+        ctx.set('jobs', { list: () => [job] });
+        apply(ctx);
+        process.on('message', msg => {
+            if (msg?.type === 'settle-job') {
+                job.status = 'completed';
+                agent.inbox.nextTurn.push({ source: { kind: 'tool-jobs', form: 'notice' } });
+                process.send({ ack: 'settled' });
+            } else if (msg?.type === 'clear-notice') {
+                agent.inbox.nextTurn = [];
+                process.send({ ack: 'cleared' });
+            } else if (msg?.type === 'exit') {
+                process.exit(0);
+            }
+        });
+        process.send({ ready: true });
+    `;
+    const child = spawn(process.execPath, ['--input-type=module', '-e', script], {
+        stdio: ['ignore', 'pipe', 'pipe', 'ipc'],
+        timeout: 8000,
+    });
+    const waitIpc = predicate => new Promise(resolve => {
+        const onMsg = msg => { if (predicate(msg)) { child.off('message', onMsg); resolve(msg); } };
+        child.on('message', onMsg);
+    });
+    await waitIpc(m => m?.ready === true);
+
+    const replies = [];
+    child.on('message', msg => { if (msg?.type === 'lvtian-upgrade-held') replies.push(msg); });
+
+    // Running job blocks freeze.
+    child.send({ type: 'lvtian-upgrade-hold', id: 'h1' });
+    await delay(250);
+    assert.equal(replies.length, 0);
+    child.send({ type: 'lvtian-upgrade-release', id: 'h1' });
+
+    // Settled job with pending tool-jobs notice in inbox still blocks freeze.
+    const settled = waitIpc(m => m?.ack === 'settled');
+    child.send({ type: 'settle-job' });
+    await settled;
+    child.send({ type: 'lvtian-upgrade-hold', id: 'h2' });
+    await delay(250);
+    assert.equal(replies.length, 0);
+
+    // Clearing the notice lets hold resolve true cleanly.
+    const cleared = waitIpc(m => m?.ack === 'cleared');
+    child.send({ type: 'clear-notice' });
+    await cleared;
+    const held = await waitIpc(m => m?.type === 'lvtian-upgrade-held' && m.id === 'h2');
+    assert.equal(held.ready, true);
+    child.send({ type: 'lvtian-upgrade-release', id: 'h2' });
+    child.send({ type: 'exit' });
+    const [code] = await once(child, 'close');
+    assert.equal(code, 0);
 });

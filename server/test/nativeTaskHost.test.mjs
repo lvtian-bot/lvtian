@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, readFile, mkdir, access, readdir } from 'node:fs/promises';
+import { mkdtemp, writeFile, readFile, mkdir, access, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { NativeTaskHost } from '../dist/nativeTaskHost.js';
+import { NativeTaskHost, isPrivateServerEnvKey, sanitizeHostDiagnostic } from '../dist/nativeTaskHost.js';
+import { setDshPermissionMode } from '../dist/dshConfigManager.js';
 
 async function fixture(source = "console.log('http://127.0.0.1:34567/?token=test-private-token'); setInterval(() => {}, 1000);") {
   const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-host-test-'));
@@ -196,4 +197,140 @@ test('content-addresses upgrade drain overlay so legacy install paths do not blo
     const content = await readFile(path.join(options.root, drainOverlay), 'utf8');
     assert.match(content, /nativeTaskUpgradeDrain\.js/);
   } finally { await host.stop(); }
+});
+
+test('inherits host environment while stripping private server vars and filtering modelEnvironment', async () => {
+  const options = await fixture(`
+    import fs from 'node:fs';
+    import path from 'node:path';
+    fs.writeFileSync(path.join(process.env.DSH_HOME, '..', 'env.json'), JSON.stringify(process.env));
+    console.log('http://127.0.0.1:34567/?token=test-private-token');
+    setInterval(() => {}, 1000);
+  `);
+  const backup = new Map();
+  const keys = [
+    'DBUS_SESSION_BUS_ADDRESS',
+    'LVTIAN_TEST_INHERITED',
+    'LVTIAN_TASK_API_TOKEN',
+    'LVTIAN_WEB_CLIPPER_API_TOKEN',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'LVTIAN_WEIXIN_DIR',
+  ];
+  for (const key of keys) {
+    backup.set(key, Object.hasOwn(process.env, key) ? process.env[key] : undefined);
+  }
+  process.env.DBUS_SESSION_BUS_ADDRESS = 'unix:path=/run/user/1000/bus';
+  process.env.LVTIAN_TEST_INHERITED = 'inherited-value';
+  process.env.LVTIAN_TASK_API_TOKEN = 'secret-task-token';
+  process.env.LVTIAN_WEB_CLIPPER_API_TOKEN = 'secret-clipper-token';
+  process.env.GOOGLE_APPLICATION_CREDENTIALS = '/tmp/secret-sa.json';
+  process.env.LVTIAN_WEIXIN_DIR = '/tmp/secret-weixin';
+
+  assert.equal(isPrivateServerEnvKey('LVTIAN_TASK_API_TOKEN'), true);
+  assert.equal(isPrivateServerEnvKey('LVTIAN_CUSTOM_PUBLIC_VAR'), false);
+
+  const host = new NativeTaskHost({
+    ...options,
+    modelEnvironment: {
+      CUSTOM_MODEL_OPT: 'enabled',
+      LVTIAN_TASK_API_TOKEN: 'leaked-via-override',
+    },
+  });
+  try {
+    await host.start();
+    const env = JSON.parse(await readFile(path.join(options.root, 'env.json'), 'utf8'));
+    assert.equal(env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/user/1000/bus');
+    assert.equal(env.LVTIAN_TEST_INHERITED, 'inherited-value');
+    assert.equal(env.CUSTOM_MODEL_OPT, 'enabled');
+    assert.equal(env.LVTIAN_TASK_API_TOKEN, undefined);
+    assert.equal(env.LVTIAN_WEB_CLIPPER_API_TOKEN, undefined);
+    assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, undefined);
+    assert.equal(env.LVTIAN_WEIXIN_DIR, undefined);
+  } finally {
+    await host.stop();
+    await rm(options.root, { recursive: true, force: true });
+    for (const [key, prev] of backup) {
+      if (prev === undefined) delete process.env[key];
+      else process.env[key] = prev;
+    }
+  }
+});
+
+test('re-reads DSH_PERMISSION_MODE dynamically across host restarts', async () => {
+  const options = await fixture(`
+    import fs from 'node:fs';
+    import path from 'node:path';
+    fs.appendFileSync(path.join(process.env.DSH_HOME, '..', 'modes.log'), String(process.env.DSH_PERMISSION_MODE) + '\\n');
+    console.log('http://127.0.0.1:34567/?token=test-private-token');
+    setInterval(() => {}, 1000);
+  `);
+  const dshHome = path.join(options.root, 'dsh');
+  const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
+  await mkdir(dshProfileDir, { recursive: true });
+  setDshPermissionMode('workspace-write', dshProfileDir);
+  const host = new NativeTaskHost({
+    ...options,
+    mainModelSource: {
+      profilePatch: path.join(dshProfileDir, 'cordis.patch.yml'),
+      dshHome,
+    },
+  });
+  try {
+    await host.start();
+    await host.stop();
+    setDshPermissionMode('danger-full-access', dshProfileDir);
+    await host.start();
+    await host.stop();
+    const modes = (await readFile(path.join(options.root, 'modes.log'), 'utf8')).trim().split('\n');
+    assert.deepEqual(modes, ['workspace-write', 'danger-full-access']);
+  } finally {
+    await host.stop();
+    await rm(options.root, { recursive: true, force: true });
+  }
+});
+
+test('sanitizes diagnostics and logs redacted post-startup stderr without SQLite experimental noise', async t => {
+  const raw = [
+    'GET http://127.0.0.1:9000/?token=tok123\x00',
+    'Authorization: Bearer bear456',
+    'Cookie: theme=dark; sid=private-session-credential',
+    'Set-Cookie: a=1; sid=private-set-cookie; HttpOnly',
+    '{"cookie": "theme=dark; sid=private-json", "ok": true}',
+    'api_key=sk-111 {"apiKey": "sk-222"}',
+  ].join('\n');
+  const cleaned = sanitizeHostDiagnostic(raw, 500);
+  assert.match(cleaned, /\?token=\[REDACTED\]/);
+  assert.match(cleaned, /Bearer \[REDACTED\]|authorization=\[REDACTED\]/i);
+  assert.match(cleaned, /cookie=\[REDACTED\]/i);
+  assert.match(cleaned, /"ok": true/);
+  assert.match(cleaned, /api_key=\[REDACTED\]/);
+  assert.match(cleaned, /apiKey=\[REDACTED\]/);
+  assert.doesNotMatch(cleaned, /tok123|bear456|theme=dark|private-session-credential|private-set-cookie|private-json|sk-111|sk-222|[\x00-\x1f]/);
+  assert.equal(sanitizeHostDiagnostic('x'.repeat(50), 20).length, 20);
+  assert.ok(sanitizeHostDiagnostic('x'.repeat(50), 20).endsWith('...'));
+
+  const warns = [];
+  t.mock.method(console, 'warn', (...args) => warns.push(args.join(' ')));
+  const host = new NativeTaskHost(await fixture(`
+    console.log('http://127.0.0.1:34567/?token=test-private-token');
+    setTimeout(() => {
+      console.error('(node:1) ExperimentalWarning: SQLite is an experimental feature and might change at any time');
+      console.error('upstream failure http://127.0.0.1:9999/?token=abc123 Bearer top-secret');
+    }, 30);
+    setInterval(() => {}, 1000);
+  `));
+  try {
+    await host.start();
+    const deadline = Date.now() + 2000;
+    while (!warns.some(line => line.includes('[NativeTaskHost]')) && Date.now() < deadline) {
+      await new Promise(resolve => setTimeout(resolve, 20));
+    }
+    const logged = warns.filter(line => line.includes('[NativeTaskHost]')).join('\n');
+    assert.match(logged, /\?token=\[REDACTED\]/);
+    assert.match(logged, /Bearer \[REDACTED\]/);
+    assert.doesNotMatch(logged, /abc123|top-secret|ExperimentalWarning/);
+  } finally {
+    await host.stop();
+    await rm(host.options.root, { recursive: true, force: true });
+  }
 });
