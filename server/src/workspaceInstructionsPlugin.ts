@@ -8,6 +8,16 @@ export const inject = ['loader'];
 
 export const SHARED_WORKSPACE_FILES = ['SOUL.md', 'IDENTITY.md', 'USER.md'] as const;
 const PERSONAL_FILES = new Set([...SHARED_WORKSPACE_FILES, 'MEMORY.md', 'BOOTSTRAP.md']);
+const FILE_GUIDANCE = new Map([
+    ['SOUL.md', 'SOUL.md：人格与语气，除非有更高优先级的指令覆盖，否则遵循。'],
+    ['MEMORY.md', 'MEMORY.md：长期有效的非个人档案类事实和决策，相关时使用，除非有更高优先级的指令覆盖。'],
+    ['USER.md', 'USER.md：长期有效的用户偏好和个人档案指令，除非有更高优先级的指令覆盖，否则遵循。'],
+]);
+
+async function* withGuidance(guidance: string, content: AsyncIterable<string>): AsyncIterable<string> {
+    yield guidance + '\n\n';
+    yield* content;
+}
 
 /** 仅约束原生加载器的个人候选。普通工作区指令和文件工具仍使用原来的文件服务。 */
 export async function scopedInstructionFiles(ctx: Context, cwd: string, setupSignal?: AbortSignal,
@@ -17,6 +27,8 @@ export async function scopedInstructionFiles(ctx: Context, cwd: string, setupSig
     const workspace = path.resolve(cwd);
     const canonical = fs.processPath(await fs.resolve(workspace, { signal: setupSignal }));
     const excluded = new WeakSet<FsTarget>();
+    // 仅修饰工作区指令加载器的读取结果，文件工具仍读取原文。
+    const guidance = new WeakMap<FsTarget, string>();
     return {
         async resolve(candidate, options) {
             const target = await fs.resolve(candidate, options);
@@ -30,12 +42,19 @@ export async function scopedInstructionFiles(ctx: Context, cwd: string, setupSig
                     relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative) ||
                     (onlyShared && relative !== name)) {
                     excluded.add(target);
+                } else {
+                    const description = FILE_GUIDANCE.get(name);
+                    if (description) guidance.set(target, description);
                 }
             }
             return target;
         },
         stat: async (target, signal) => excluded.has(target) ? undefined : fs.stat(target, signal),
-        streamText: (target, signal) => fs.streamText(target, signal),
+        async streamText(target, signal) {
+            const content = await fs.streamText(target, signal);
+            const description = guidance.get(target);
+            return description ? withGuidance(description, content) : content;
+        },
     };
 }
 

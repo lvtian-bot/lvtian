@@ -47,8 +47,10 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const prompt = 'Return an isolated test result.';
   const quietPrompt = '[LVTIAN_REPORT_ON_CHANGE]\nRead probe.txt, then return exactly HEARTBEAT_OK for this isolated no-change check.';
   const quietProbe = path.join(workspace, 'probe.txt');
-  const sharedMarkers = ['fixture-agents-shared', 'fixture-soul-shared', '- **Name:** 小满', 'fixture-user-shared'];
-  const mainOnlyMarkers = ['fixture-memory-private', 'fixture-bootstrap-private'];
+  const sharedFiles = ['fixture-agents-shared', 'fixture-soul-shared', '- **Name:** 小满', 'fixture-user-shared'];
+  const mainOnlyFiles = ['fixture-memory-private', 'fixture-bootstrap-private'];
+  const sharedMarkers = [...sharedFiles, 'SOUL.md：人格与语气', 'USER.md：长期有效的用户偏好'];
+  const mainOnlyMarkers = [...mainOnlyFiles, 'MEMORY.md：长期有效的非个人档案类事实和决策'];
   const updatedPreference = 'fixture-user-updated';
   const rules = '你是运行在绿天（Lvtian）中的个人助理。';
   const codingPersona = 'You are a coding agent powered by the ';
@@ -118,7 +120,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
     await mkdir(workspace);
     await writeFile(quietProbe, 'isolated quiet check contents\n');
     for (const [index, name] of ['AGENTS', 'SOUL', 'IDENTITY', 'USER', 'MEMORY', 'BOOTSTRAP'].entries()) {
-      await writeFile(path.join(workspace, name + '.md'), `# ${name}\n\n${[...sharedMarkers, ...mainOnlyMarkers][index]}\n`);
+      await writeFile(path.join(workspace, name + '.md'), `# ${name}\n\n${[...sharedFiles, ...mainOnlyFiles][index]}\n`);
     }
     models.listen(0, '127.0.0.1');
     await once(models, 'listening');
