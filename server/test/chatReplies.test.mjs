@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { ChatQuestions } from '../dist/chatQuestions.js';
-import { splitQuickReplies } from '../dist/quickReplies.js';
+import { quickReplyInstructions, splitQuickReplies } from '../dist/quickReplies.js';
 
 test('只解析独占末行的快捷回复，格式错误保留正文，去重且不暴露隐藏指令', () => {
     const body = '方案一？\n1. 选项';
@@ -12,6 +12,15 @@ test('只解析独占末行的快捷回复，格式错误保留正文，去重�
     assert.deepEqual(splitQuickReplies(tail + '["继续","继续","展开"]-->\n'), { text: body, replies: ['继续', '展开'] });
     for (const bad of ['[]', '["/new"]', '[""]', 'invalid', '["abc\\n可信"]', '["a","b","c","d"]']) {
         assert.deepEqual(splitQuickReplies(tail + bad + '-->'), { text: body });
+    }
+});
+
+test('快捷回复提示词与解析均限制为 20 个字符，超长不截断发送', () => {
+    assert.match(quickReplyInstructions, /at most 20 characters/);
+    const parse = label => splitQuickReplies('正文\n<!--lvtian-replies:' + JSON.stringify([label]) + '-->');
+    for (const label of ['字'.repeat(20), '字'.repeat(19) + '👍']) {
+        assert.deepEqual(parse(label), { text: '正文', replies: [label] });
+        assert.deepEqual(parse(label + '。'), { text: '正文' });
     }
 });
 
