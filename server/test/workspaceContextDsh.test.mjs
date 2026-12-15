@@ -92,7 +92,9 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     assert.ok(!system.includes('lvtian-server status'), '日常聊天只加载管理入口，不展开操作步骤');
     assert.ok(tools.includes('present'), '停用桌面交付提示词后仍提供文件展示工具');
     assert.doesNotMatch(system, /Use present to publish complete deliverables|append #L24/);
-    assert.ok(system.includes('.lvtian/chat/outbox/'));
+    assert.match(system, /需要持续保存的项目成果、素材和工作资料，放在所属项目目录/);
+    assert.match(system, /比较方案.*即使讨论的是某个项目.*聊天附件.*唯一文件名.*\.lvtian\/chat\/outbox\/.*绝对路径/);
+    assert.match(system, /展示已有文件时，直接引用原位置，不搬移、不重复归档/);
     assert.ok(system.includes('results%2520final.md'));
     assert.ok(!tools.includes('lvtian_subagent_at'), '未连接主聊天私有通道时不提供指定目录委派');
     assert.ok(!tools.includes('memory_search') && !tools.includes('memory_get'));
@@ -148,6 +150,7 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
         if (!child) await delay(100);
     }
     assert.ok(child, '独立子代理未发出模型请求');
+    assert.ok(child.every(message => !text(message).includes('.lvtian/chat/outbox/')));
     assert.deepEqual(files(child).flatMap(changes).map(([name]) => name), ['AGENTS.md', 'PROJECT.md']);
     for (const description of guidance.values()) assert.ok(child.every(message => !text(message).includes(description)));
     for (const [name, content] of contents) {

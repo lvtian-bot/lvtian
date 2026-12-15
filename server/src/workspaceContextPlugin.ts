@@ -12,6 +12,14 @@ export const inject = ['systemPrompt'];
 
 const stockPersona = 'You are a coding agent powered by the {{model}} model.';
 
+const chatFilePlacement = [
+    '按文件的实际用途决定保存位置。',
+    '- 需要持续保存的项目成果、素材和工作资料，放在所属项目目录。',
+    '- 仅用于聊天展示、比较方案或辅助理解而生成的图片和文件，即使讨论的是某个项目，也作为聊天附件。使用唯一文件名直接写入工作区 .lvtian/chat/outbox/ 目录，在回复中链接其绝对路径，由服务端归档。',
+    '- 展示已有文件时，直接引用原位置，不搬移、不重复归档。',
+    '需要展示图片时，在最终回复中使用 Markdown 图片语法 ![说明](</absolute/path/to/image.png>)，App 会在正文中显示图片。',
+].join('\n');
+
 /** 装配共用的绿天工作区规则；Schedule 的原生预设仍负责普通 AGENTS.md。 */
 export function apply(ctx: Context, config: { scheduledWorkspace: string }): void {
     const workspaceRules = fs.readFileSync(new URL('../prompts/既有工作区规则.md', import.meta.url), 'utf8');
@@ -35,7 +43,7 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
     });
     ctx.systemPrompt.section({
         name: 'lvtian:chat-image-references', order: 10310, interpolate: false,
-        text: ({ session }) => !isChat(session) ? '' : 'When the user needs to see an image from the workspace, embed it in the final reply as a Markdown image, using ![Description](</absolute/path/to/image.png>). The app displays the referenced image inline. For images or direct attachments created solely for chat, write a new uniquely named file directly inside the workspace .lvtian/chat/outbox/ directory and link its absolute path. The server archives it on delivery. Keep existing project files and project deliverables in their original location and link them there.',
+        text: ({ session }) => isChat(session) ? chatFilePlacement : '',
     });
     ctx.systemPrompt.section({
         name: 'lvtian:chat-file-references', order: 10320, interpolate: false,
