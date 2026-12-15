@@ -104,11 +104,19 @@ export class ChatArchive {
 }
 
 // 只登记交付协议中的绝对路径。保留原文与 UTF-16 锚点，换机时仅投影变动的目标。
+function sourceLine(raw: string) {
+    const match = /#L([1-9]\d*)(?:-L([1-9]\d*))?$/.exec(raw);
+    if (!match) return '';
+    const end = Number(match[2] ?? match[1]);
+    return Number.isSafeInteger(end) && end >= Number(match[1]) ? match[0] : '';
+}
 export interface WorkspaceLink { start: number; end: number; relative: string }
 export function workspaceLinks(content: string, workspace: string): WorkspaceLink[] {
     const links: WorkspaceLink[] = [];
     for (const match of content.matchAll(/\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))\s*\)/g)) {
-        const raw = match[1] ?? match[2];
+        // Keep line references outside the path span, including for archived outbox files.
+        const href = match[1] ?? match[2];
+        const raw = href.slice(0, href.length - sourceLine(href).length);
         let target: string;
         try { target = decodeURIComponent(raw.replace(/^(?:file:\/\/(?:localhost)?|sandbox:)(?=\/)/i, '')); }
         catch { continue; }
@@ -132,7 +140,11 @@ export function relocateLinks(message: AssistantMessage, links: WorkspaceLink[],
         const target = path.join(workspace, relative).split(path.sep).join('/');
         const original = message.content.slice(start, end);
         try { if (decodeURIComponent(original) === target) continue; } catch { continue; }
-        const url = target.split('/').map((part, i) => !i && /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)).join('/');
+        // Existing rows include the decoded fragment in relative. Only the original distinguishes #L32 from %23L32.
+        const suffix = sourceLine(original);
+        if (!target.endsWith(suffix)) continue;
+        const file = target.slice(0, target.length - suffix.length);
+        const url = file.split('/').map((part, i) => !i && /^[A-Za-z]:$/.test(part) ? part : encodeURIComponent(part)).join('/') + suffix;
         content += message.content.slice(last, start) + url;
         last = end;
         offsets.push({ end, shift: url.length - original.length });

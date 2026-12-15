@@ -55,8 +55,9 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
     // Return the snapshot on the reply pipe, behind every already-finalized reply.
     const probeDrain = (value: unknown) => {
         if (isDisabled() || !value || typeof value !== 'object') return;
-        const { type, requestId } = value as { type?: unknown; requestId?: unknown };
+        const { type, requestId, scope } = value as { type?: unknown; requestId?: unknown; scope?: unknown };
         if (type !== 'background_drain_probe' || typeof requestId !== 'number' || !Number.isSafeInteger(requestId)) return;
+        if (scope !== undefined && scope !== 'chat' && scope !== 'all') return;
         let ready = false;
         try {
             const jobs = ctx.get('jobs');
@@ -64,9 +65,32 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
             const isNotice = (message: { source: { kind: string; form?: string } }) =>
                 message.source.kind === 'tool-jobs' && message.source.form === 'notice';
             const isLive = (job: { status: string }) => job.status === 'running' || job.status === 'stopping';
-            ready = !replyDropped && !!jobs && !!agents && !jobs.list().some(isLive)
-                && agents.list().every(agent => agent.status === 'idle' && !jobs.list(agent.session.id).some(isLive)
-                    && !agent.inbox.nextTurn.some(isNotice) && !agent.inbox.nextStep.some(isNotice));
+            if (!replyDropped && jobs && agents) {
+                const allAgents = agents.list();
+                const chatScope = scope === 'chat';
+                const byId = chatScope ? new Map(allAgents.map(agent => [agent.session.id, agent])) : undefined;
+                const isNonChat = (start: (typeof allAgents)[number]): boolean => {
+                    const seen = new Set<string>();
+                    let cursor: (typeof allAgents)[number] | undefined = start;
+                    while (cursor && !seen.has(cursor.session.id)) {
+                        seen.add(cursor.session.id);
+                        const preset = cursor.session.header.agentPreset;
+                        if (preset && preset !== CHAT_PRESET) return true;
+                        const parentId: string | undefined = cursor.session.header.parentSession;
+                        cursor = parentId && byId ? byId.get(parentId as Session['id']) : undefined;
+                    }
+                    return false;
+                };
+                const ignoredOwners = chatScope
+                    ? new Set(allAgents.filter(isNonChat).map(agent => agent.session.id))
+                    : undefined;
+                const targetAgents = ignoredOwners
+                    ? allAgents.filter(agent => !ignoredOwners.has(agent.session.id))
+                    : allAgents;
+                ready = !jobs.list().some(job => isLive(job) && !(ignoredOwners && job.owner && ignoredOwners.has(job.owner)))
+                    && targetAgents.every(agent => agent.status === 'idle' && !jobs.list(agent.session.id).some(isLive)
+                        && !agent.inbox.nextTurn.some(isNotice) && !agent.inbox.nextStep.some(isNotice));
+            }
         } catch {
             ctx.logger.warn('lvtian background delivery state unavailable');
         }

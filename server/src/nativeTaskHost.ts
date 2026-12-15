@@ -5,6 +5,7 @@ import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
+import { getDshPermissionMode } from './dshConfigManager.js';
 import { writeDshOverlay } from './dshOverlay.js';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
@@ -49,6 +50,65 @@ export interface NativeTaskHostOptions {
 
 const legacyManagedOverlay = '- id: session-log-deepseek\n  disabled: true\n- id: session-telemetry-otel\n  disabled: true\n';
 const migrationCompleteMarker = 'LVTIAN_NATIVE_TASK_MIGRATION_COMPLETE';
+const SQLITE_EXPERIMENTAL_WARNING = /ExperimentalWarning:\s*SQLite is an experimental feature/i;
+const STDERR_LINE_BUFFER_LIMIT = 8192;
+
+/** 对宿主诊断与异常信息脱敏、消除控制字符并截断，避免泄露凭据。 */
+export function sanitizeHostDiagnostic(raw: string, maxLength = 500): string {
+    const redacted = raw
+        .replace(/([?&]token=)[^&\s"'<>]+/gi, '$1[REDACTED]')
+        .replace(/\b(Bearer\s+)[^\s"',;}\]]+/gi, '$1[REDACTED]')
+        .replace(/\b((?:set-)?cookie|authorization)["']?\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\r\n}]+)/gi, '$1=[REDACTED]')
+        .replace(/\b([a-z0-9_-]*(?:api[_-]?key|secret|token|password|passwd))["']?\s*[:=]\s*(?:"(?:\\.|[^"\\\r\n])*"|'(?:\\.|[^'\\\r\n])*'|[^\s"',;}\]]+)/gi, '$1=[REDACTED]');
+    const flattened = redacted.replace(/[\x00-\x1f\x7f]+/g, ' ').replace(/\s+/g, ' ').trim();
+    if (flattened.length <= maxLength) return flattened;
+    if (maxLength <= 3) return flattened.slice(0, maxLength);
+    return `${flattened.slice(0, maxLength - 3)}...`;
+}
+
+const PRIVATE_SERVER_ENV_KEYS = new Set([
+    'LVTIAN_TASK_API_TOKEN',
+    'LVTIAN_TASK_API_ORIGIN',
+    'LVTIAN_WEB_CLIPPER_API_TOKEN',
+    'LVTIAN_WEB_CLIPPER_API_URL',
+    'LVTIAN_CHAT_SYNC_FIREBASE_PROJECT',
+    'GOOGLE_APPLICATION_CREDENTIALS',
+    'LVTIAN_WEIXIN_DIR',
+    'LVTIAN_GOOGLE_WORKSPACE_DIR',
+    'LVTIAN_AUTONOMOUS_JOB_REPLY_FD',
+    'NODE_CHANNEL_FD',
+    'NODE_CHANNEL_SERIALIZATION_MODE',
+]);
+const PRIVATE_SERVER_ENV_PREFIX = /^LVTIAN_(?:TASK_API|WEB_CLIPPER|CHAT_SYNC|WEIXIN|GOOGLE_WORKSPACE|UPGRADE|NATIVE_HEARTBEAT|AUTONOMOUS_JOB_REPLY)_/;
+
+/** 过滤绿天服务端私密变量，避免暴露给模型运行的工具或宿主插件。 */
+export function isPrivateServerEnvKey(key: string): boolean {
+    return PRIVATE_SERVER_ENV_KEYS.has(key) || PRIVATE_SERVER_ENV_PREFIX.test(key);
+}
+
+function buildHostEnvironment(
+    options: Pick<NativeTaskHostOptions, 'mainModelSource' | 'modelEnvironment' | 'chat'>,
+    home: string,
+    agents: string,
+): NodeJS.ProcessEnv {
+    const env: NodeJS.ProcessEnv = {};
+    for (const [key, value] of Object.entries(process.env)) {
+        if (value !== undefined && !isPrivateServerEnvKey(key)) env[key] = value;
+    }
+    if (options.mainModelSource?.profilePatch) {
+        env.DSH_PERMISSION_MODE = getDshPermissionMode(path.dirname(options.mainModelSource.profilePatch));
+    }
+    if (options.modelEnvironment) {
+        for (const [key, value] of Object.entries(options.modelEnvironment)) {
+            if (!isPrivateServerEnvKey(key)) env[key] = value;
+        }
+    }
+    env.DSH_HOME = home;
+    env.DSH_AGENTS_HOME = agents;
+    if (options.chat) env.LVTIAN_AUTONOMOUS_JOB_REPLY_FD = '3';
+    else delete env.LVTIAN_AUTONOMOUS_JOB_REPLY_FD;
+    return env;
+}
 
 function managedOverlay(storageRoot: string, sessionsRoot: string): string {
     return `- id: session-log-deepseek\n  disabled: true\n- id: session-telemetry-otel\n  disabled: true\n- id: storage-json\n  config:\n    root: ${JSON.stringify(storageRoot)}\n- id: session-persistence-jsonl\n  config:\n    root: ${JSON.stringify(sessionsRoot)}\n`;
@@ -145,17 +205,7 @@ export class NativeTaskHost {
             const runner = this.options.runner ?? fileURLToPath(new URL('./nativeTaskHostRunner.js', import.meta.url));
             const modelOverlay = this.options.mainModelSource ? await prepareModelOverlay(root, this.options.mainModelSource) : undefined;
             await fs.mkdir(workspaceData, { recursive: true, mode: 0o700 });
-            const env: NodeJS.ProcessEnv = {
-                PATH: process.env.PATH,
-                HOME: process.env.HOME,
-                USERPROFILE: process.env.USERPROFILE,
-                SystemRoot: process.env.SystemRoot,
-                TEMP: process.env.TEMP,
-                TMP: process.env.TMP,
-                ...this.options.modelEnvironment,
-                DSH_HOME: home,
-                DSH_AGENTS_HOME: agents,
-            };
+            const env = buildHostEnvironment(this.options, home, agents);
             const migration = JSON.stringify({
                 storageSource: path.join(home, 'storages'),
                 storageTarget: storageRoot,
@@ -170,7 +220,6 @@ export class NativeTaskHost {
             }] }], 'native_host_drain_overlay_conflict');
             const chat = this.options.chat;
             const chatPatches = chat ? [await prepareChatPreset(root, chat.taskTools, this.options.mainModelSource), ...chat.patches] : [];
-            if (chat) env.LVTIAN_AUTONOMOUS_JOB_REPLY_FD = '3';
             const workspaceTools = this.workspaceTools ?? (chat?.hasWorkspaceTools() ? chat.workspaceTool : undefined);
             const workspaceOverlay = workspaceTools ? await prepareGoogleWorkspaceToolOverlay(root, !!chat) : undefined;
             const contextOverlay = await prepareWorkspaceContextOverlay(root, { scheduledWorkspace: path.resolve(this.options.workspace) });
@@ -204,12 +253,43 @@ export class NativeTaskHost {
                 // must never terminate a partial startup URL from the other.
                 const buffers = new Map<NodeJS.ReadableStream, string>();
                 let settled = false;
+                let started = false;
+                let stderrBuffer = '';
                 let migrationReady = false;
                 let migrationTimer: ReturnType<typeof setTimeout> | undefined;
                 let startupTimer: ReturnType<typeof setTimeout> | undefined;
+                const emitStderrLine = (rawLine: string) => {
+                    const sanitized = sanitizeHostDiagnostic(rawLine);
+                    if (!sanitized || SQLITE_EXPERIMENTAL_WARNING.test(sanitized)) return;
+                    console.warn(`[NativeTaskHost] ${sanitized}`);
+                };
+                const flushStderr = (final: boolean) => {
+                    if (!started || !stderrBuffer) return;
+                    const lines = stderrBuffer.split('\n');
+                    stderrBuffer = final ? '' : (lines.pop() ?? '');
+                    for (const line of lines) emitStderrLine(line);
+                    if (!final && stderrBuffer.length > STDERR_LINE_BUFFER_LIMIT) {
+                        emitStderrLine(stderrBuffer);
+                        stderrBuffer = '';
+                    }
+                };
                 const settle = (result?: NativeTaskHostEndpoint, error?: Error) => {
                     if (settled) return;
                     settled = true;
+                    started = Boolean(result && !error);
+                    if (error) {
+                        const rawStderr = buffers.get(stderr);
+                        if (rawStderr) {
+                            const lines = rawStderr
+                                .split(/\r?\n/)
+                                .map(line => line.trim())
+                                .filter(line => line
+                                    && !SQLITE_EXPERIMENTAL_WARNING.test(line)
+                                    && !line.includes(migrationCompleteMarker));
+                            const diagnostic = lines.length ? sanitizeHostDiagnostic(lines.slice(-5).join(' | '), 500) : '';
+                            if (diagnostic) console.warn(`[NativeTaskHost] 启动失败诊断: ${diagnostic}`);
+                        }
+                    }
                     buffers.clear();
                     if (migrationTimer) clearTimeout(migrationTimer);
                     if (startupTimer) clearTimeout(startupTimer);
@@ -240,10 +320,20 @@ export class NativeTaskHost {
                     if (detectedEndpoint) settle(detectedEndpoint);
                 };
                 child.once('error', () => settle(undefined, new Error('native_host_spawn_failed')));
-                child.once('exit', () => settle(undefined, new Error('native_host_exited')));
+                child.once('exit', () => {
+                    flushStderr(true);
+                    settle(undefined, new Error('native_host_exited'));
+                });
+                stderr.once('end', () => flushStderr(true));
                 for (const stream of [stdout, stderr]) stream.on('data', (chunk: Buffer) => {
-                    if (settled) return;
-                    // Keep startup credentials in memory only; discard other host diagnostics.
+                    if (settled) {
+                        if (started && stream === stderr) {
+                            stderrBuffer += chunk.toString('utf8');
+                            flushStderr(false);
+                        }
+                        return;
+                    }
+                    // Keep startup credentials in memory only; discard other startup diagnostics.
                     const buffer = ((buffers.get(stream) ?? '') + chunk.toString('utf8')).slice(-65536);
                     buffers.set(stream, buffer);
                     if (buffer.includes(migrationCompleteMarker)) markMigrationReady();

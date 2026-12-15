@@ -9,7 +9,7 @@ import { getChatReplyImageSource } from '../services/ServerFileService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import type { FontSizeMetrics } from '../utils/fontSize';
 import { markdownSwipeRegions } from '../utils/markdownSwipeRegions';
-import { chatFilePath } from '../utils/chatMarkdown';
+import { chatFileLink, chatFilePath } from '../utils/chatMarkdown';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { markdownHeadings, markdownSpacing } from '../utils/markdownTypography';
 import type { AppColors } from '../utils/theme';
@@ -24,7 +24,7 @@ interface ChatMarkdownBubbleProps {
     plain?: boolean;
     actions?: BubbleActions;
     localImages?: { enabled: boolean; onPreview: OpenChatReplyImage; serverIdentity?: string };
-    onOpenFile?: (path: string) => void;
+    onOpenFile?: (path: string, initialLine?: number) => void;
     wrapBody?: (body: React.ReactNode) => React.ReactNode;
 }
 
@@ -88,8 +88,8 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
             onTouchStart={({ nativeEvent }) => { touch.current = { x: nativeEvent.pageX, y: nativeEvent.pageY }; }}
             onLinkLongPress={actions ? () => actions.open(actions.body, touch.current.x, touch.current.y) : undefined}
             onLinkPress={({ url }) => {
-                const path = onOpenFile && chatFilePath(url);
-                if (path && onOpenFile && !streaming) onOpenFile(path);
+                const file = onOpenFile && chatFileLink(url);
+                if (file && onOpenFile && !streaming) onOpenFile(file.path, file.initialLine);
                 else if (/^(?:https?:\/\/|mailto:|tel:)/i.test(url)) {
                     Linking.openURL(url).catch(() => {});
                 }

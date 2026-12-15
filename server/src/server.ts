@@ -631,7 +631,7 @@ export class LvtianServer {
                 // 真正的权限变更才回收引擎；先等后台回复写入，再修改配置。
                 const willChange = willDshPermissionChange(targetMode as DshPermissionMode, this.config.dshProfileDir);
                 if (willChange && (this.isDraining || this.webEngine.isRunning('main')
-                    || !await this.webEngine.waitForSafeReclaim(5000) || this.isDraining || this.webEngine.hasActiveTasks())) {
+                    || !await this.webEngine.waitForSafeReclaim(5000, 'chat') || this.isDraining || this.webEngine.hasActiveTasks())) {
                     await sendJson(req, res, 409, {
                         error: '当前有正在执行的任务，请先停止任务后再切换权限模式',
                         code: 'TASK_RUNNING',
@@ -1376,10 +1376,11 @@ export class LvtianServer {
             if (this.nativeTasks && !await this.nativeTasks.holdForUpgrade?.(timeout)) return false;
             const remaining = deadline - performance.now();
             if (remaining <= 0) return false;
-            if (!await this.webEngine.waitForSafeReclaim(remaining) || this.isDraining || this.webEngine.hasActiveTasks()) return false;
+            if (!await this.webEngine.waitForSafeReclaim(remaining, 'all') || this.isDraining || this.webEngine.hasActiveTasks()) return false;
             // Until both sides have drained, chats remain accepted. Otherwise a
             // declined upgrade would leave older mobile clients waiting for reconnect.
             this.isDraining = ready = true;
+            this.webEngine.pauseRecoveryForShutdown?.();
         } finally {
             this.preparingUpgrade = false;
             if (!ready) this.nativeTasks?.releaseUpgradeHold?.();

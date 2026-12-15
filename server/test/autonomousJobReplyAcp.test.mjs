@@ -255,3 +255,34 @@ for (const operation of ['upgrade', 'permission']) {
         assert.deepEqual(persistedReports(dataDir).map(message => message.content), ['后台结果：已完成']);
     });
 }
+
+test('connection 断开但宿主子进程仍存活时，waitForSafeReclaim 仍等待聊天后台作业并投递回复', { timeout: 20_000 }, async t => {
+    const { engine, dataDir, releaseFile, expectNormalTurn } = await startRuntime(t, false);
+    await expectNormalTurn('detached-bg', '启动后台作业');
+    assert.equal(engine.hasActiveTasks(), false);
+    await engine.reclaimConnection();
+    assert.equal(engine.connection, null);
+    assert.equal(await engine.waitForSafeReclaim(250, 'all'), false);
+    assert.equal(persistedReports(dataDir).length, 0);
+    await fs.writeFile(releaseFile, 'settle');
+    assert.equal(await engine.waitForSafeReclaim(5000, 'all'), true);
+    await until(() => persistedReports(dataDir).length === 1, 'detached connection did not deliver autonomous reply');
+    assert.deepEqual(persistedReports(dataDir).map(message => message.content), ['后台结果：已完成']);
+});
+
+test('waitForSafeReclaim 在无连接且濒死子进程探测期间退出时继续循环并返回 true', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-dying-child-'));
+    t.after(async () => { await fs.rm(root, { recursive: true, force: true }); });
+    const engine = new WebEngineManager(root, new MemoryManager(root), new SessionManager(path.join(root, 'data')), {
+        autonomousJobReplies: true,
+    });
+    engine.liveChild = { connected: true, exitCode: null, signalCode: null };
+    engine.services = {
+        probeBackgroundDrain: async () => {
+            engine.liveChild = undefined;
+            engine.services = undefined;
+            return false;
+        },
+    };
+    assert.equal(await engine.waitForSafeReclaim(1000, 'all'), true);
+});

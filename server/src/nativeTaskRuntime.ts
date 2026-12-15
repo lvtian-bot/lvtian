@@ -22,11 +22,14 @@ export class NativeTaskRuntime {
     }
     async chatClient(): Promise<NativeTaskClient> {
         if (!this.chat) throw new Error('web_chat_not_configured');
-        return this.getClient();
+        return this.ensureClient('chat');
     }
 
     private client?: NativeTaskClient;
     private connecting?: Promise<NativeTaskClient>;
+    private chatConn?: NativeTaskClient;
+    private chatConnecting?: Promise<NativeTaskClient>;
+    private hostGeneration = 0;
     private closed = false;
     private upgradeHeld = false;
     private retry?: ReturnType<typeof setTimeout>;
@@ -92,40 +95,67 @@ export class NativeTaskRuntime {
         this.retryMs = Math.min(30000, this.retryMs * 2);
     }
 
-    private async getClient(): Promise<NativeTaskClient> {
+    private getClient(): Promise<NativeTaskClient> {
+        return this.ensureClient('task');
+    }
+
+    private async ensureClient(slot: 'task' | 'chat'): Promise<NativeTaskClient> {
         if (this.closed) throw new Error('native_tasks_stopped');
-        if (this.connecting) return this.connecting;
-        this.connecting = (async () => {
-            const cached = this.client;
+        const inFlight = slot === 'task' ? this.connecting : this.chatConnecting;
+        if (inFlight) return inFlight;
+        const promise = (async () => {
+            const cached = slot === 'task' ? this.client : this.chatConn;
             if (cached) {
                 try {
                     await cached.catalog();
-                    if (cached === this.client) return cached;
+                    const current = slot === 'task' ? this.client : this.chatConn;
+                    if (cached === current) return cached;
                 } catch {
                     await cached.dispose().catch(() => undefined);
-                    if (cached === this.client) this.client = undefined;
+                    if (slot === 'task' && cached === this.client) this.client = undefined;
+                    if (slot === 'chat' && cached === this.chatConn) this.chatConn = undefined;
                 }
             }
             if (this.closed) throw new Error('native_tasks_stopped');
             if (this.upgradeHeld) throw new Error('native_tasks_upgrade_pending');
+            const generation = this.hostGeneration;
             const endpoint = await this.host.start();
-            const client = await NativeTaskClient.connect({ origin: endpoint.origin, bootToken: endpoint.token, approve: this.chat?.approve, ask: this.chat?.ask });
-            if (this.closed) { await client.dispose(); throw new Error('native_tasks_stopped'); }
-            this.client = client;
+            const client = await NativeTaskClient.connect(
+                slot === 'chat'
+                    ? { origin: endpoint.origin, bootToken: endpoint.token, approve: this.chat?.approve, ask: this.chat?.ask }
+                    : { origin: endpoint.origin, bootToken: endpoint.token },
+            );
+            if (this.closed || generation !== this.hostGeneration) {
+                await client.dispose().catch(() => undefined);
+                throw new Error(this.closed ? 'native_tasks_stopped' : 'native_tasks_restarting');
+            }
+            if (slot === 'task') this.client = client;
+            else this.chatConn = client;
             this.retryMs = 500;
             return client;
         })();
-        try { return await this.connecting; }
-        finally { this.connecting = undefined; }
+        if (slot === 'task') this.connecting = promise;
+        else this.chatConnecting = promise;
+        try { return await promise; }
+        finally {
+            if (slot === 'task') { if (this.connecting === promise) this.connecting = undefined; }
+            else { if (this.chatConnecting === promise) this.chatConnecting = undefined; }
+        }
     }
 
     /** 仅供停止超时兜底。旧连接的计时器不得终止重连后的宿主。 */
     async stopUnresponsiveHost(client: NativeTaskClient): Promise<void> {
-        if (this.closed || client !== this.client) return;
+        if (this.closed || (client !== this.client && client !== this.chatConn)) return;
+        this.hostGeneration++;
+        const oldTask = this.client;
+        const oldChat = this.chatConn;
         this.client = undefined;
+        this.chatConn = undefined;
         // 先让 host.start 等待旧进程退出，再断开客户端。卡住的 RPC 不能阻碍进程终止。
         const stopped = this.host.stop();
-        void client.dispose().catch(() => undefined);
+        for (const old of new Set([oldTask, oldChat])) {
+            if (old) void old.dispose().catch(() => undefined);
+        }
         try { await stopped; }
         finally { this.scheduleRecovery(); }
     }
@@ -135,8 +165,14 @@ export class NativeTaskRuntime {
         if (!signal.aborted) await client.watchChanges(onChange, signal);
     }
 
+    pauseRecovery(): void {
+        this.upgradeHeld = true;
+        if (this.retry) { clearTimeout(this.retry); this.retry = undefined; }
+    }
+
     async holdForUpgrade(timeoutMs: number): Promise<boolean> {
         this.upgradeHeld = true;
+        if (this.retry) { clearTimeout(this.retry); this.retry = undefined; }
         let held = false;
         try {
             held = await this.host.holdForUpgrade(timeoutMs);
@@ -160,12 +196,17 @@ export class NativeTaskRuntime {
 
     private async close(): Promise<void> {
         this.closed = true;
+        this.hostGeneration++;
         if (this.retry) { clearTimeout(this.retry); this.retry = undefined; }
         try {
             await this.service.close();
-            await this.connecting?.catch(() => undefined);
-            try { await this.client?.dispose(); }
-            finally { this.client = undefined; await this.host.stop(); }
+            await Promise.allSettled([this.connecting, this.chatConnecting]);
+            try { await Promise.allSettled([this.client?.dispose(), this.chatConn?.dispose()]); }
+            finally {
+                this.client = undefined;
+                this.chatConn = undefined;
+                await this.host.stop();
+            }
         } finally { this.ownerLease.close(); }
     }
 }
