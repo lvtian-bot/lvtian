@@ -69,13 +69,7 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
     delete later.message_id;
     later.item_list[0].msg_id = 'message-item-103';
     const afterApp = inbound(104, 'App 开轮期间的微信消息');
-    const batches = new Map([['', { get_updates_buf: 'first', msgs: [
-        first, first, supplement,
-        { ...inbound(201, '陌生人'), from_user_id: 'someone-else' },
-        { ...inbound(202, '群聊'), group_id: 'group' },
-        { ...inbound(203, '带附件'), item_list: [...first.item_list, { type: 2 }] },
-        { ...inbound(204, '机器人'), message_type: 2 },
-    ] }]]);
+    const batches = new Map();
     const cursors = [];
     const attempts = [];
     const pushed = [];
@@ -163,6 +157,13 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
     };
 
     let app = await start();
+    batches.set('', { get_updates_buf: 'first', msgs: [
+        first, first, supplement,
+        { ...inbound(201, '陌生人'), from_user_id: 'someone-else' },
+        { ...inbound(202, '群聊'), group_id: 'group' },
+        { ...inbound(203, '带附件'), item_list: [...first.item_list, { type: 2 }] },
+        { ...inbound(204, '机器人'), message_type: 2 },
+    ] });
     await waitFor(() => fs.stat(gate + '.started').catch(() => false));
     batches.set('first', { get_updates_buf: 'second', msgs: [later] });
     await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.content === later.item_list[0].text_item.text && p.status === 'queued'));
