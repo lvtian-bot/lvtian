@@ -764,11 +764,15 @@ switch_current_link() {
     TMP_LINK=""
 }
 
+reject_incompatible_chat_version() {
+    die "为保护聊天记录，已停止版本切换。请使用支持当前工作区会话库的绿天版本。" \
+        "Version switching stopped to protect your chat history. Please use a Lvtian version that supports the current workspace’s chat database."
+}
+
 restore_previous_link() {
     # 两个旧版之间的升级没有工作区会话库，也没有新版维护命令。
     if [ -f "${RELEASE_DIR}/dist/chatDatabase.js" ] && ! "${SERVICE_NODE}" "${RELEASE_DIR}/dist/chatMaintenance.js" can-rollback "${PREVIOUS_REAL}"; then
-        echo "chat_history_incompatible_rollback" >&2
-        exit 1
+        reject_incompatible_chat_version
     fi
     if [ -n "${PREVIOUS_TARGET}" ]; then
         switch_current_link "${PREVIOUS_TARGET}"
@@ -828,8 +832,7 @@ fi
 # 显式指定旧安装包时也要检查当前库，不能跳过自动回退保护。
 if [ -n "${PREVIOUS_REAL}" ] && [ -f "${PREVIOUS_REAL}/dist/chatDatabase.js" ] &&
     ! "${SERVICE_NODE}" "${PREVIOUS_REAL}/dist/chatMaintenance.js" can-rollback "${RELEASE_DIR}"; then
-    echo "chat_history_incompatible_rollback" >&2
-    exit 1
+    reject_incompatible_chat_version
 fi
 
 log_info "正在切换版本到 releases/${RELEASE_ID}..." "Switching current release to releases/${RELEASE_ID}..."

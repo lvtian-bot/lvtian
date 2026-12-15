@@ -98,7 +98,7 @@ server.listen(port, host);
 `;
 }
 
-async function createReleaseTarball(root, { version, sha, crashOnStart = false }) {
+async function createReleaseTarball(root, { version, sha, crashOnStart = false, chatDatabase = false }) {
     const serverDir = path.join(root, `src-${version}-${sha.slice(0, 6)}`);
     await mkdir(path.join(serverDir, 'dist'), { recursive: true });
     await mkdir(path.join(serverDir, 'prompts', 'openclaw', 'templates'), { recursive: true });
@@ -106,6 +106,11 @@ async function createReleaseTarball(root, { version, sha, crashOnStart = false }
     await mkdir(path.join(serverDir, 'scripts'), { recursive: true });
 
     await writeFile(path.join(serverDir, 'dist', 'index.js'), makeStubIndexSource(version, crashOnStart));
+    if (chatDatabase) {
+        for (const name of ['chatMaintenance', 'chatDatabase', 'chatRedaction', 'legacyChat', 'chatArchive']) {
+            await copyFile(new URL(`../dist/${name}.js`, import.meta.url), path.join(serverDir, 'dist', name + '.js'));
+        }
+    }
     await writeFile(path.join(serverDir, 'dist', 'build-version.json'), JSON.stringify({ version }) + '\n');
     await writeFile(path.join(serverDir, 'prompts', 'context_consolidation.md'), '# consolidate\n');
     await writeFile(path.join(serverDir, 'prompts', 'openclaw', 'templates', 'AGENTS.md'), '# agents\n');
@@ -313,8 +318,8 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
 
     try {
         const v1 = await createReleaseTarball(root, { version: '0.4.1', sha: '1'.repeat(40) });
-        const v2 = await createReleaseTarball(root, { version: '0.4.2', sha: '2'.repeat(40) });
-        const v3Bad = await createReleaseTarball(root, { version: '0.4.3', sha: '3'.repeat(40), crashOnStart: true });
+        const v2 = await createReleaseTarball(root, { version: '0.4.2', sha: '2'.repeat(40), chatDatabase: true });
+        const v3Bad = await createReleaseTarball(root, { version: '0.4.3', sha: '3'.repeat(40), crashOnStart: true, chatDatabase: true });
 
         // 1. 首次安装
         const installRes = await exec('bash', [INSTALL_SCRIPT, '--tarball', v1.tarPath], { env, timeout: 30_000 });
@@ -393,6 +398,20 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
         assert.equal((await readlink(currentLink)).includes('v0.4.2-'), true);
         const healthAfterRollback = await (await fetch(`http://127.0.0.1:${port}/health`)).json();
         assert.equal(healthAfterRollback.version, '0.4.2');
+
+        // 已切换存储时，拒绝切回旧格式的原因须按终端语言显示，当前进程和版本不变。
+        const dataDir = path.join(homeDir, 'data');
+        await mkdir(dataDir, { recursive: true });
+        await writeFile(path.join(dataDir, 'chat-installation.json'), JSON.stringify({ historyId: 'fixture' }));
+        await writeFile(configFile, JSON.stringify({ ...JSON.parse(customCfg), dataDir, workspace: path.join(homeDir, 'workspace') }));
+        for (const [language, expected] of [[env, '为保护聊天记录'], [enEnv, 'to protect your chat history']]) {
+            await assert.rejects(
+                exec(cliPath, ['upgrade', '--tarball', v1.tarPath], { env: language, timeout: 20_000 }),
+                err => err.code === 1 && err.stderr.includes(expected) && !err.stderr.includes('chat_history_incompatible_rollback'),
+            );
+            assert.ok((await readlink(currentLink)).includes('v0.4.2-'));
+        }
+        await writeFile(configFile, customCfg);
 
         // 5. SHA-256 篡改应被拦截
         await assert.rejects(
