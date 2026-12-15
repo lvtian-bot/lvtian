@@ -1,7 +1,30 @@
 // 只定义手机与服务端之间传输的数据。两端独立发布，新增字段应允许接收方缺省。
 export type TaskExecutionState = 'idle' | 'processing' | 'awaiting_approval' | 'stopped' | 'completed' | 'error';
 
+export interface ChatQuestion {
+    id: string;
+    question: string;
+    header?: string;
+    detail?: string;
+    options?: { label: string; description?: string }[];
+    multiSelect?: boolean;
+}
+
+export interface QuestionRequest {
+    requestId: string;
+    messageId: string;
+    questions: ChatQuestion[];
+}
+
+export interface QuestionAnswer {
+    id: string;
+    selected: string[];
+    custom?: string;
+}
+
 export interface ToolCallState {
+    /** 仅由已成功的原生提问结果生成，供精简历史回看。 */
+    answeredQuestions?: { question: string; answers: string[] }[];
     id: string;
     name: string;
     status: 'running' | 'done' | 'failed';
@@ -63,6 +86,7 @@ export interface ChatQuote {
 }
 
 export interface ChatMessage {
+    quickReplies?: string[];
     quote?: ChatQuote;
     id: string;
     seq: number;
@@ -116,7 +140,7 @@ export interface ChatSyncCursor {
 // 客户端发往服务端的报文
 export type ClientMessage =
     | { type: 'auth'; token: string }
-    | { type: 'sync'; sessionId: string; lastSeq: number; cursor?: ChatSyncCursor; historyVersion?: 1; hasHistoryWindow?: true }
+    | { type: 'sync'; sessionId: string; lastSeq: number; cursor?: ChatSyncCursor; historyVersion?: 1; questionVersion?: 1; hasHistoryWindow?: true }
     | ({
           sessionId: string;
           messageId: string;
@@ -125,6 +149,7 @@ export type ClientMessage =
       } & ({ type: 'chat' } | { type: 'chat_quote'; quoteId: string }))
     | { type: 'withdraw_unreceived'; sessionId: string; messageId: string }
     | { type: 'cancel_queued'; sessionId: string; messageId: string }
+    | { type: 'question_response'; requestId: string; answers: QuestionAnswer[] }
     | { type: 'approval_response'; approvalId: string; approved: boolean; reason?: string; choiceId?: string }
     | { type: 'stop'; sessionId: string }
     | { type: 'reset_session'; sessionId?: string }
@@ -144,6 +169,7 @@ export interface ServiceUpgradingMessage {
 
 export type ServerMessage =
     | ServiceUpgradingMessage
+    | { type: 'question_state'; sessionId: string; pendingQuestions: QuestionRequest[]; rejectedId?: string }
     | {
           type: 'auth_result';
           success: boolean;
@@ -161,6 +187,7 @@ export type ServerMessage =
           messages: ChatMessage[];
           deletedMessageIds?: string[];
           taskState: TaskExecutionState;
+          pendingQuestions?: QuestionRequest[];
           /** 待审批队列全量：同一会话并发多个工具各自请求审批时按序展示 */
           pendingApprovals?: ApprovalRequest[];
           currentSeq: number;
@@ -217,6 +244,7 @@ export type ServerMessage =
           seq: number;
           sessionId: string;
           state: TaskExecutionState;
+          quickReplies?: string[];
           /** 处理审批后同步剩余队列，空数组表示全部处理完毕。 */
           pendingApprovals?: ApprovalRequest[];
           error?: string;

@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { loadBaselineInstructions } from '@deepseek-ai/dsh-agent-instructions';
 import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt';
+import { quickReplyInstructions } from './quickReplies.js';
 import { CHAT_PRESET } from './webChatPreset.js';
 import { scopedInstructionFiles, SHARED_WORKSPACE_FILES } from './workspaceInstructionsPlugin.js';
 
@@ -35,6 +36,10 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
     ctx.systemPrompt.section({
         name: 'lvtian:chat-file-references', order: 10320, interpolate: false,
         text: ({ session }) => !isChat(session) ? '' : 'When delivering a workspace file, include a Markdown link to its actual absolute path. Percent-encode each filename and directory name once (as with encodeURIComponent), keeping path separators as "/" and preserving a Windows drive prefix if present. A literal "%" in a name must become "%25". For example, results%20final.md must be linked as [results%20final.md](</workspace/results%2520final.md>).',
+    });
+    ctx.systemPrompt.section({
+        name: 'lvtian:chat-replies', order: 10330, interpolate: false,
+        text: ({ session }) => isChat(session) ? quickReplyInstructions : '',
     });
     ctx.on('system-prompt/assemble', async (_presentation, { session, signal }, next) => {
         const presentation = await next();

@@ -3,6 +3,7 @@ import type { AssistantMessage } from '../types/assistantProtocol';
 /** A display-only slice. Canonical messages remain intact for sync, copy and work records. */
 export interface ChatTimelineMessage extends AssistantMessage {
     timelineKey?: string;
+    intermediate?: boolean;
     timelineTimestamp?: number;
 }
 
@@ -25,11 +26,19 @@ export function getChatTimeline(messages: AssistantMessage[]): ChatTimelineMessa
         const append = (end: number, imageEnd: number, final: boolean) => {
             const content = message.content.slice(start, end);
             const replyImages = images.slice(imageStart, imageEnd).map(image => ({ ...image, textOffset: image.textOffset - start }));
+            // 同一条回复拆行后，已答问题只跟随其工具锚点出现一次。
+            const toolCalls = message.toolCalls?.filter(tool => {
+                if (!tool.answeredQuestions?.length) return true;
+                const offset = message.toolCallPositions?.find(anchor => anchor.toolCallId === tool.id)?.textOffset ?? 0;
+                return offset >= start && (offset < end || final);
+            });
             // Keep terminal/attachment-only rows, but never introduce empty intermediate rows.
-            if (!content.trim() && !replyImages.length && !final) return;
+            if (!content.trim() && !replyImages.length && !final && !toolCalls?.some(t => t.answeredQuestions?.length)) return;
             const keySuffix = imageStart ? `:image:${imageStart}` : '';
             rows.push({ position, message: {
-                ...message, content, replyImages: replyImages.length ? replyImages : undefined,
+                ...message, content, toolCalls,
+                ...(!final && { intermediate: true, quickReplies: undefined }),
+                replyImages: replyImages.length ? replyImages : undefined,
                 timelineKey: start === 0 && imageStart === 0 ? message.id : `${message.id}:supplement:${start}${keySuffix}`,
                 timelineTimestamp: timestamp,
                 completedAt: final ? message.completedAt : undefined,

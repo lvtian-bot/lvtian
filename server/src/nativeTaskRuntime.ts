@@ -109,7 +109,7 @@ export class NativeTaskRuntime {
             if (this.closed) throw new Error('native_tasks_stopped');
             if (this.upgradeHeld) throw new Error('native_tasks_upgrade_pending');
             const endpoint = await this.host.start();
-            const client = await NativeTaskClient.connect({ origin: endpoint.origin, bootToken: endpoint.token, approve: this.chat?.approve });
+            const client = await NativeTaskClient.connect({ origin: endpoint.origin, bootToken: endpoint.token, approve: this.chat?.approve, ask: this.chat?.ask });
             if (this.closed) { await client.dispose(); throw new Error('native_tasks_stopped'); }
             this.client = client;
             this.retryMs = 500;

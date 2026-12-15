@@ -11,7 +11,7 @@ import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
 import { readDeepSeekBaseURL } from './nativeTaskModel.js';
 import { prepareChatPreset } from './webChatPreset.js';
-import type { WebApproval } from './nativeTaskClient.js';
+import type { WebApproval, WebQuestion } from './nativeTaskClient.js';
 import { prepareWebAccessOverlay } from './webAccessConfig.js';
 
 export interface NativeTaskHostEndpoint {
@@ -24,6 +24,7 @@ export interface ChatHostConfig {
     patches: readonly string[];
     taskTools: boolean;
     approve: WebApproval;
+    ask?: WebQuestion;
     attach: (child: ChildProcess) => void;
     hasWorkspaceTools: () => boolean;
     workspaceTool?: Parameters<typeof attachGoogleWorkspaceToolIpc>[1];

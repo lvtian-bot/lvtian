@@ -15,6 +15,8 @@ import {
 import { ATTACHMENT_FILE_SIZE_LIMIT, isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
     ApprovalRequest,
+    QuestionAnswer,
+    QuestionRequest,
     ChatMessage,
     ClientMessage,
     ServerMessage,
@@ -55,6 +57,16 @@ function validApproval(a: Omit<ApprovalRequest, 'status'>): boolean {
     return validId(a?.approvalId) && typeof a.prompt === 'string'
         && (a.choices === undefined || (Array.isArray(a.choices)
             && a.choices.every(choice => validId(choice?.id) && typeof choice.label === 'string')));
+}
+
+function validQuestions(items: QuestionRequest[]): boolean {
+    return Array.isArray(items) && items.every(item => validId(item?.requestId) && validId(item.messageId)
+        && Array.isArray(item.questions) && item.questions.length > 0
+        && item.questions.every(q => typeof q?.id === 'string' && typeof q.question === 'string'
+            && (q.header === undefined || typeof q.header === 'string')
+            && (q.detail === undefined || typeof q.detail === 'string')
+            && (q.options === undefined || (Array.isArray(q.options) && q.options.every(option =>
+                typeof option?.label === 'string' && (option.description === undefined || typeof option.description === 'string'))))));
 }
 
 function validTask(state: string, approvals?: ApprovalRequest[]): boolean {
@@ -503,7 +515,7 @@ export class AssistantClient {
                 const { clearedSeq: lastSeq, chatSyncCursor: cursor, chatHistoryBefore } = useAssistantStore.getState();
                 this.awaitingFullSnapshot = lastSeq === 0;
                 const sent = this.sendRaw({
-                    type: 'sync', sessionId: 'main', lastSeq, ...(cursor && { cursor }), historyVersion: 1,
+                    type: 'sync', sessionId: 'main', lastSeq, ...(cursor && { cursor }), historyVersion: 1, questionVersion: 1,
                     ...(chatHistoryBefore !== undefined && { hasHistoryWindow: true }),
                 });
                 this.logConnection(sent ? 'sync_requested' : 'sync_request_failed', { hasCursor: Boolean(cursor) });
@@ -995,6 +1007,14 @@ export class AssistantClient {
         this.flushPendingSendQueue();
     }
 
+    /** 回答只对当前在线的工具请求有效，不进入消息补发队列。 */
+    public answerQuestion(requestId: string, answers: QuestionAnswer[]): boolean {
+        const state = useAssistantStore.getState();
+        if (!this.serverSynced || state.connectionState !== 'connected'
+            || !state.pendingQuestions.some(q => q.requestId === requestId)) return false;
+        return this.sendRaw({ type: 'question_response', requestId, answers });
+    }
+
     /**
      * 响应人工审批
      */
@@ -1475,6 +1495,9 @@ export class AssistantClient {
                 const replaceCache = msg.replaceCache ?? this.awaitingFullSnapshot;
                 // Unsolicited reports update the visible chat while preserving its applied cursor and loaded history.
                 this.applyChatSync(msg, replaceCache, alreadySynced);
+                if (!alreadySynced || msg.pendingQuestions !== undefined) {
+                    store.setPendingQuestions(msg.pendingQuestions && validQuestions(msg.pendingQuestions) ? msg.pendingQuestions : []);
+                }
 
                 this.clearPhaseTimeout();
                 this.releaseSendLock();
@@ -1632,6 +1655,12 @@ export class AssistantClient {
                 break;
             }
 
+            case 'question_state': {
+                if (msg.sessionId === 'main' && validQuestions(msg.pendingQuestions)) {
+                    store.setPendingQuestions(msg.pendingQuestions);
+                }
+                break;
+            }
             case 'approval_request': {
                 if (!validApproval(msg) || !Number.isSafeInteger(msg.seq)) return;
                 store.setCurrentSeq(msg.seq);
@@ -1656,6 +1685,7 @@ export class AssistantClient {
                 if (msg.state === 'completed' || msg.state === 'stopped' || msg.state === 'error') {
                     // 任务已终态：未决审批卡随任务结束一并撤除
                     store.setPendingApprovals([]);
+                    store.setPendingQuestions([]);
                     // 精准定位会话中最新一条处于 processing 的助理消息，避免被并发或被拦截的用户气泡干扰
                     const messages = store.messages;
                     const asstMsg = [...messages].reverse().find(
@@ -1666,6 +1696,7 @@ export class AssistantClient {
                         // 这里若记成 done，工作记录会先显示完成、重连对账后又变未完成。
                         store.addOrUpdateMessage({
                             ...asstMsg,
+                            ...(msg.state === 'completed' && msg.quickReplies && { quickReplies: msg.quickReplies }),
                             status: msg.state === 'completed' ? 'done' : 'error',
                             errorMessage: msg.state === 'stopped' ? (msg.error || 'task_stopped') : msg.error,
                             stopReason: msg.stopReason,

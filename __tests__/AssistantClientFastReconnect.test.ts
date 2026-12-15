@@ -124,6 +124,21 @@ describe('AssistantClient connection recovery', () => {
         expect(useAssistantStore.getState().pendingSendQueue).toHaveLength(0);
     });
 
+    it('重新对账恢复待答，回答不进普通队列，结束后不再接受旧问题', async () => {
+        const ws = await ready();
+        const pendingQuestions = [{ requestId: 'q', messageId: 'reply', questions: [{ id: '1', question: '哪个？' }] }];
+        const answers = [{ id: '1', selected: [], custom: '财务版' }];
+        ws.receive({ ...sync, taskState: 'processing', pendingQuestions });
+        expect(client.answerQuestion('q', answers)).toBe(true);
+        expect(ws.send).toHaveBeenLastCalledWith(JSON.stringify({ type: 'question_response', requestId: 'q', answers }));
+        expect(useAssistantStore.getState().pendingSendQueue).toEqual([]);
+        ws.receive({ type: 'question_state', sessionId: 'main', pendingQuestions: [] });
+        expect(client.answerQuestion('q', answers)).toBe(false);
+        ws.receive({ type: 'event_chunk', sessionId: 'main', seq: 1, messageId: 'reply', delta: '结果' });
+        ws.receive({ type: 'task_status', sessionId: 'main', seq: 2, state: 'completed', quickReplies: ['展开'] });
+        expect(useAssistantStore.getState().messages[0].quickReplies).toEqual(['展开']);
+    });
+
     it('发送附件时本机路径只留在待发队列', async () => {
         const ws = await ready();
         const file = { name: 'a.txt', type: 'file' as const, content: 'text' };
@@ -146,7 +161,7 @@ describe('AssistantClient connection recovery', () => {
         const next = TestSocket.instances[1];
         next.open();
         expect(next.send).toHaveBeenCalledWith(JSON.stringify({
-            type: 'sync', sessionId: 'main', lastSeq: 0, cursor: { epoch: 'epoch', seq: 10 }, historyVersion: 1,
+            type: 'sync', sessionId: 'main', lastSeq: 0, cursor: { epoch: 'epoch', seq: 10 }, historyVersion: 1, questionVersion: 1,
         }));
         next.receive({ ...sync, replaceCache: false, syncEpoch: 'epoch', currentSeq: 12,
             messages: [{ ...firstReply, id: 'second', content: 'new reply', timestamp: 2, seq: 12 }] });
@@ -178,7 +193,7 @@ describe('AssistantClient connection recovery', () => {
         const next = TestSocket.instances[1];
         next.open();
         expect(next.send).toHaveBeenCalledWith(JSON.stringify({
-            type: 'sync', sessionId: 'main', lastSeq: 0, cursor: { epoch: 'epoch', seq: 12 }, historyVersion: 1,
+            type: 'sync', sessionId: 'main', lastSeq: 0, cursor: { epoch: 'epoch', seq: 12 }, historyVersion: 1, questionVersion: 1,
         }));
         next.receive({ ...sync, replaceCache: false, syncEpoch: 'epoch', currentSeq: 12 });
         expect(useAssistantStore.getState().messages).toEqual([reply]);

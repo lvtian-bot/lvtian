@@ -103,3 +103,18 @@ test('real-time boundary events and reconnect snapshots produce identical rows a
     expect(visible(useAssistantStore.getState().messages)).toEqual(live);
     client.disconnect();
 });
+
+it('补充消息拆行时，问答摘要按工具位置展示一次，快捷回复仅在末段展示', () => {
+    const reply = answer({
+        content: '先核对。再测算。',
+        supplementBoundaries: [boundary('s', 3, 4)],
+        toolCalls: [{ id: 'question', name: 'ask_user_question', status: 'done',
+            answeredQuestions: [{ question: '哪个？', answers: ['第二个'] }] }],
+        toolCallPositions: [{ toolCallId: 'question', textOffset: 2 }],
+        quickReplies: ['继续'],
+    });
+    const rows = getChatTimeline([user('u', 1), reply, user('s', 3, 'u')]).filter(row => row.id === 'a');
+    expect(rows.map(r => r.toolCalls?.length)).toEqual([1, 0]);
+    expect(rows.map(r => r.quickReplies)).toEqual([undefined, ['继续']]);
+    expect(rows.map(r => r.id)).toEqual(['a', 'a']);
+});

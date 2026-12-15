@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { WebEngineManager, EngineCallbacks, EngineStatusPayload } from './webEngineManager.js';
+import { ChatQuestions } from './chatQuestions.js';
 import { chatAttachments } from './chatHistory.js';
 import { resolveQuote } from './chatQuote.js';
 import type { ChatReplyImages } from './chatReplyImages.js';
@@ -30,10 +31,12 @@ interface ChatTurn {
     titleSupplements: string;
     receivedModelOutput: boolean;
     finished: boolean;
+    quickReplies?: string[];
 }
 
 interface ChatServices {
     isDraining(): boolean;
+    canAsk(): boolean;
     broadcast(sessionId: string, event: ServerMessage): void;
     pushReply(sessionId: string, message: AssistantMessage): void;
     saveImage: ChatReplyImages['save'];
@@ -44,6 +47,9 @@ interface ChatServices {
 
 /** 普通聊天从收件到结束的唯一协调入口。后台汇报沿用独立的领取和交付流程。 */
 export class ChatExecution {
+    readonly questions = new ChatQuestions(pendingQuestions =>
+        this.services.broadcast('main', { type: 'question_state', sessionId: 'main', pendingQuestions }));
+
     constructor(
         private readonly sessionManager: SessionManager,
         private readonly webEngine: WebEngineManager,
@@ -225,6 +231,11 @@ export class ChatExecution {
         return {
             stateOwner: 'chat',
             quote: turn.user.quote,
+            onQuestion: (_id, questions, signal) => {
+                if (turn.finished || sessionId !== 'main' || turn.user.channel || !this.services.canAsk()) return;
+                return this.questions.ask(assistantMessageId, questions, signal);
+            },
+            onQuickReplies: items => { turn.quickReplies = items; },
             onWorkRecordReply: titleInput ? excerpt => { titleInput.reply = excerpt; } : undefined,
             takeSupplement: () => turn.finished ? undefined : this.takeSupplement(turn),
             onDelta: (delta: string) => {
@@ -324,6 +335,7 @@ export class ChatExecution {
     private finishTurn(turn: ChatTurn, status: 'done' | 'error' | 'stopped', payload?: EngineStatusPayload): void {
         if (turn.finished) return;
         turn.finished = true;
+        this.questions.cancel(turn.assistantMessageId);
         const { sessionId, assistantMessageId, titleInput, titleSupplements, receivedModelOutput } = turn;
         const completedAt = status === 'done' ? Date.now() : undefined;
         const reports = sessionId === 'main' ? this.services.reports() : undefined;
@@ -339,6 +351,8 @@ export class ChatExecution {
         const errorMessage = payload?.code ?? (status === 'stopped' ? 'task_stopped' : undefined);
         const message = this.sessionManager.finishChatTurn(sessionId, assistantMessageId, requestedState, {
             ...(completedAt ? { completedAt } : {}),
+            ...(completedAt && !turn.user.channel && turn.quickReplies && (!payload?.stopReason || payload.stopReason === 'end_turn')
+                ? { quickReplies: turn.quickReplies } : {}),
             ...(completedAt && payload?.nativeReplyReceipt ? { nativeReplyReceipt: payload.nativeReplyReceipt } : {}),
             ...(errorMessage ? { errorMessage } : {}),
             ...(payload?.stopReason ? { stopReason: payload.stopReason } : {}),
@@ -348,6 +362,7 @@ export class ChatExecution {
             type: 'task_status', seq: session.currentSeq, sessionId,
             state: session.taskState, error: message?.errorMessage,
             stopReason: message?.stopReason, completedAt: message?.completedAt,
+            ...(message?.quickReplies && { quickReplies: message.quickReplies }),
         });
 
         if (message?.status === 'done') this.services.pushReply(sessionId, message);

@@ -1,11 +1,13 @@
 import { randomUUID } from 'node:crypto';
+import { answeredQuestions } from './chatQuestions.js';
+import { splitQuickReplies } from './quickReplies.js';
 import { chatPrompt } from './chatQuote.js';
 import type { ChatQuote } from './protocol.js';
 import type { ChildProcess } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { NativeTaskRuntime } from './nativeTaskRuntime.js';
 import { WebChatSession, TurnFailure, type ChatTransport, type ChatUpdate } from './webChatSession.js';
-import type { WebApproval } from './nativeTaskClient.js';
+import type { WebApproval, WebQuestion } from './nativeTaskClient.js';
 import { attachTaskTools } from './webTaskTools.js';
 import path from 'node:path';
 import fs from 'node:fs';
@@ -131,6 +133,8 @@ export interface EngineCallbacks {
     onImage?: (image: ChatReplyImage) => void;
     onWorkRecordReply?: (excerpt: string) => void;
     onToolCall: (toolCall: ToolCallState) => void;
+    onQuestion?: WebQuestion;
+    onQuickReplies?: (items?: string[]) => void;
     onApprovalRequest?: (request: ApprovalRequest) => void;
     /** Reports must claim the actual DSH session before a prompt can be written. */
     beforePrompt?: (engineSessionId: string) => boolean;
@@ -1275,6 +1279,14 @@ export class WebEngineManager {
         runtime.configureChat({
             patches: this.additionalPatches, taskTools,
             approve: this.approve,
+            ask: (engineId, questions, signal) => {
+                const runtime = this.runtimes.get('main');
+                if (runtime?.source !== 'user' || runtime.engineSessionId !== engineId
+                    || this.activeSessions.get('main')?.finished) return;
+                const lifetime = runtime.workspaceLifetime.signal;
+                return runtime.callbacks.onQuestion?.(engineId, questions,
+                    signal ? AbortSignal.any([signal, lifetime]) : lifetime);
+            },
             attach: child => this.attachServices(child, taskTools),
             hasWorkspaceTools: () => !!this.googleWorkspace,
             workspaceTool: async (engineId, call, signal) => {
@@ -1457,7 +1469,9 @@ export class WebEngineManager {
                     }
                     break;
                 }
-                const text = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
+                const raw = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
+                const { text, replies } = splitQuickReplies(raw);
+                if (raw.trim()) runtime.callbacks.onQuickReplies?.(replies);
                 if (text) {
                     if (text.trim()) {
                         progress();
@@ -1490,6 +1504,7 @@ export class WebEngineManager {
             }
             case 'toolStart': {
                 const t = update;
+                runtime.callbacks.onQuickReplies?.();
                 runtime.toolSeq++;
                 if (t.toolCallId) toolProgress(t.toolCallId, t);
                 // 初始通知可能直接携带终态（completed/failed）：按终态广播且不入进行中集合，
@@ -1524,6 +1539,12 @@ export class WebEngineManager {
                     break;
                 }
                 toolProgress(tool.id, t);
+                if (t.status === 'completed' && tool.name === 'ask_user_question' && Array.isArray(t.content)) {
+                    const result: unknown = t.content[0];
+                    const summary = result && typeof result === 'object' && 'text' in result && typeof result.text === 'string'
+                        ? answeredQuestions(tool, result.text) : undefined;
+                    if (summary) tool.answeredQuestions = summary;
+                }
                 const newOutput = extractToolOutput(t.content);
                 if (newOutput) {
                     tool.output = newOutput;

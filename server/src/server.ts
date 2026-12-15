@@ -6,6 +6,7 @@ import { ChatReplyImages } from './chatReplyImages.js';
 import { sendJson } from './httpJson.js';
 import { SERVER_VERSION } from './buildVersion.js';
 import { readReasoningEffort, reasoningSetting } from './reasoningSettings.js';
+import { splitQuickReplies } from './quickReplies.js';
 import { randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import {
@@ -86,6 +87,7 @@ interface AuthenticatedSocket extends WebSocket {
     connectionTrace?: string;
     compactHistory?: boolean;
     isAuthenticated?: boolean;
+    supportsQuestions?: boolean;
     isAlive?: boolean;
     sessionId?: string;
 }
@@ -97,10 +99,11 @@ export class LvtianServer {
         const id = autonomousReplyId(reply.engineSessionId, reply.turn);
         const session = this.sessionManager.getOrCreateSession(sessionId);
         if (session.messages.some(message => message.id === id)) return;
-        this.appendPendingReport(sessionId, `[后台作业回复 ${id}]`, reply.text);
+        const { text } = splitQuickReplies(reply.text);
+        this.appendPendingReport(sessionId, `[后台作业回复 ${id}]`, text);
         const timestamp = Date.now();
         const message = this.sessionManager.addMessage(sessionId, {
-            id, role: 'assistant', source: 'autonomous_job_reply', content: reply.text, status: 'done', timestamp, completedAt: timestamp,
+            id, role: 'assistant', source: 'autonomous_job_reply', content: text, status: 'done', timestamp, completedAt: timestamp,
         });
         this.sessionManager.persistDurableMessage(sessionId, id);
         this.broadcastRecentMessage(sessionId, id);
@@ -217,6 +220,8 @@ export class LvtianServer {
     private createChatExecution(): ChatExecution {
         return new ChatExecution(this.sessionManager, this.webEngine, {
             isDraining: () => this.isDraining,
+            canAsk: () => Array.from(this.wss.clients).some((ws: AuthenticatedSocket) =>
+                ws.isAuthenticated && ws.readyState === WS.OPEN && ws.sessionId === 'main' && ws.supportsQuestions),
             broadcast: (id, event) => this.broadcastSession(id, event),
             pushReply: (id, message) => this.pushCompletedChatReply(id, message),
             saveImage: image => this.chatReplyImages.save(image),
@@ -1006,7 +1011,10 @@ export class LvtianServer {
                     trace: ws.connectionTrace, compact: ws.compactHistory, hasCursor: Boolean(msg.cursor),
                 });
                 const cursor = !ws.compactHistory || msg.hasHistoryWindow === true ? msg.cursor : undefined;
-                this.send(ws, this.chatSync(sessionId, msg.lastSeq, cursor, ws.compactHistory));
+                ws.supportsQuestions = sessionId === 'main' && msg.questionVersion === 1;
+                const sync = this.chatSync(sessionId, msg.lastSeq, cursor, ws.compactHistory);
+                if (ws.supportsQuestions) sync.pendingQuestions = this.chat.questions.snapshot();
+                this.send(ws, sync);
                 break;
             }
 
@@ -1063,6 +1071,15 @@ export class LvtianServer {
                     break;
                 }
                 this.chat.stop(rawSessionId);
+                break;
+            }
+
+            case 'question_response': {
+                if (ws.sessionId !== 'main' || !ws.supportsQuestions || typeof msg.requestId !== 'string') break;
+                if (!this.chat.questions.respond(msg.requestId, msg.answers)) {
+                    this.send(ws, { type: 'question_state', sessionId: 'main',
+                        pendingQuestions: this.chat.questions.snapshot(), rejectedId: msg.requestId });
+                }
                 break;
             }
 
@@ -1307,6 +1324,7 @@ export class LvtianServer {
             : payload;
         this.wss.clients.forEach((client: WebSocket) => {
             const ws = client as AuthenticatedSocket;
+            if (msg.type === 'question_state' && !ws.supportsQuestions) return;
             if (ws.isAuthenticated && ws.sessionId === sessionId && ws.readyState === WS.OPEN) {
                 try {
                     ws.send(ws.compactHistory ? compactPayload : payload, (err) => {

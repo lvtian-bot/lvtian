@@ -19,6 +19,7 @@ import {
     ConnectionErrorKind,
     TaskExecutionState,
     ApprovalRequest,
+    QuestionRequest,
     ToolCallState,
     AgentSkill,
     ChatSyncCursor,
@@ -81,6 +82,7 @@ const isMessage = (value: unknown): boolean => isRecord(value)
     && isCounter(value.timestamp)
     && (value.seq === undefined || isCounter(value.seq))
     && ['sending', 'sent', 'queued', 'processing', 'done', 'error'].includes(String(value.status))
+    && validOptionalArray(value.quickReplies, item => typeof item === 'string')
     && validOptionalQuote(value.quote)
     && validOptionalArray(value.attachments, isAttachment)
     && validOptionalArray(value.replyImages, (image) => isRecord(image)
@@ -93,6 +95,8 @@ const isMessage = (value: unknown): boolean => isRecord(value)
         && Array.isArray(group.toolCallIds) && group.toolCallIds.every((id) => typeof id === 'string'))
     && validOptionalArray(value.toolCalls, (tool) => isRecord(tool)
         && typeof tool.id === 'string' && typeof tool.name === 'string'
+        && validOptionalArray(tool.answeredQuestions, item => isRecord(item) && typeof item.question === 'string'
+            && Array.isArray(item.answers) && item.answers.every(a => typeof a === 'string'))
         && ['running', 'done', 'failed'].includes(String(tool.status)))
     && validOptionalArray(value.toolCallPositions, (position) => isRecord(position)
         && typeof position.toolCallId === 'string' && isCounter(position.textOffset))
@@ -124,6 +128,7 @@ interface AssistantState {
     taskState: TaskExecutionState;
     /** 待审批队列：同一会话并发多个工具各自请求审批时按序展示与应答 */
     pendingApprovals: ApprovalRequest[];
+    pendingQuestions: QuestionRequest[];
     currentSeq: number;
     chatSyncCursor?: ChatSyncCursor;
     chatHistoryBefore?: ChatHistoryCursor | null;
@@ -162,6 +167,7 @@ interface AssistantState {
     appendDeltaToMessage: (messageId: string, delta: string) => void;
     setToolCallForMessage: (messageId: string, toolCall: ToolCallState) => void;
     setTaskState: (state: TaskExecutionState) => void;
+    setPendingQuestions: (items: QuestionRequest[]) => void;
     setPendingApprovals: (approvals: ApprovalRequest[]) => void;
     addPendingApproval: (approval: ApprovalRequest) => void;
     removePendingApproval: (approvalId: string) => void;
@@ -189,7 +195,7 @@ export const useAssistantStore = create<AssistantState>()(
                 isNetworkOffline: false,
                 messages: [],
                 taskState: 'idle',
-                pendingApprovals: [],
+                pendingApprovals: [], pendingQuestions: [],
                 currentSeq: 0,
                 chatSyncCursor: undefined,
                 chatHistoryBefore: undefined,
@@ -249,7 +255,7 @@ export const useAssistantStore = create<AssistantState>()(
                                 chatHistoryBefore: undefined,
                                 clearedSeq: 0,
                                 taskState: 'idle',
-                                pendingApprovals: [],
+                                pendingApprovals: [], pendingQuestions: [],
                                 isServerUpgrading: false,
                                 pendingSendQueue: [],
                                 pendingCancelQueue: [],
@@ -292,7 +298,7 @@ export const useAssistantStore = create<AssistantState>()(
                             ...(identityChanged ? {
                                 outboxStatus: 'loading' as const,
                                 messages: [], currentSeq: 0, chatSyncCursor: undefined, chatHistoryBefore: undefined, clearedSeq: 0,
-                                pendingSendQueue: [], pendingCancelQueue: [], pendingApprovals: [],
+                                pendingSendQueue: [], pendingCancelQueue: [], pendingApprovals: [], pendingQuestions: [],
                                 taskState: 'idle' as const, isServerUpgrading: false,
                                 skills: [], agentModelSelection: null, agentModelSelectionUpdatedAt: 0,
                             } : {}),
@@ -402,6 +408,7 @@ export const useAssistantStore = create<AssistantState>()(
 
                 setTaskState: (taskState) => set({ taskState }),
 
+                setPendingQuestions: (pendingQuestions) => set({ pendingQuestions }),
                 setPendingApprovals: (pendingApprovals) => set({ pendingApprovals }),
 
                 addPendingApproval: (approval) =>
@@ -432,7 +439,7 @@ export const useAssistantStore = create<AssistantState>()(
                             chatHistoryBefore: undefined,
                             clearedSeq: maxSeq,
                             taskState: 'idle',
-                            pendingApprovals: [],
+                            pendingApprovals: [], pendingQuestions: [],
                             pendingSendQueue: [],
                             pendingCancelQueue: [],
                         };

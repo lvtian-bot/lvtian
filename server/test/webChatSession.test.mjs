@@ -85,6 +85,33 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
     assert.equal(JSON.parse(await ask('继续')).prompt, '继续');
     assert.ok(connection && engine.connection === connection, '取消审批不应重连共用宿主');
 
+    // 无可应答手机时应释放原轮，不能留下一个等待 30 分钟的工具。
+    const noPhone = await ask('询问无设备');
+    assert.match(noPhone, /error|no.*answer|unavailable/i);
+
+    const batch = [{ id: 'who', selected: ['项目组'] }, { id: 'topics', selected: ['进度', '风险'], custom: '预算' }];
+    let questionReply = '';
+    let summary;
+    await engine.execute('main', 'native-question', '询问对象', {
+        onDelta: text => { questionReply += text; }, onStatusChange() {},
+        onToolCall: tool => { summary = tool.answeredQuestions; },
+        onQuestion: async (engineId, questions) => {
+            assert.equal(engineId, newId);
+            assert.equal(questions[1].multiSelect, true);
+            return { answers: batch };
+        },
+    });
+    assert.deepEqual(JSON.parse(questionReply).answers, batch);
+    assert.deepEqual(summary, [{ question: '给谁看？', answers: ['项目组'] }, { question: '写什么？', answers: ['进度', '风险', '预算'] }]);
+    let quick;
+    let full = '';
+    await engine.execute('main', 'quick', '给出选项', {
+        onDelta: text => { full += text; }, onStatusChange() {}, onToolCall() {},
+        onQuickReplies: choices => { quick = choices; },
+    });
+    assert.equal(full, '已完成。');
+    assert.deepEqual(quick, ['展开说明', '生成表格']);
+
     // 报告库确认可重试时，展示编号不变。Web 必须能接受下一次独立生成请求。
     for (const prompt of ['生成报告', '重新生成报告']) {
         let text = '';

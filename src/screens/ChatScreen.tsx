@@ -65,6 +65,7 @@ import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import { ChatMessageMenu, type MessageAction, type MessageMenuAnchor } from '../components/ChatMessageMenu';
 import { ChatSlashMenu, type SlashItem } from '../components/ChatSlashMenu';
+import { ChatQuestionBubble, AnsweredQuestions, QuickReplies, type QuestionDraft } from '../components/ChatReplies';
 import { ChatApprovalCard } from '../components/ChatApprovalCard';
 import { ChatBubbleSelection } from '../components/ChatBubbleSelection';
 import { ChatBubbleSurface, ChatBubbleTextArea, useBubblePress, type BubbleBody, type BubbleRect } from '../components/ChatBubbleSurface';
@@ -314,6 +315,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         clearedSeq,
         taskState,
         pendingApprovals,
+        pendingQuestions,
         pendingSendQueue,
         skills,
         setServerConfig,
@@ -325,6 +327,24 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const [discussion, setDiscussion] = useState<ChatArticleReference>();
     const serverIdentity = serverUrl && serverToken && credentialsStatus === 'ready'
         ? chatServerIdentity(serverUrl, serverToken) : undefined;
+    const [questionDrafts] = useState(() => new Map<string, QuestionDraft>());
+    useEffect(() => {
+        for (const id of questionDrafts.keys()) {
+            if (!pendingQuestions.some(q => q.requestId === id)) questionDrafts.delete(id);
+        }
+    }, [pendingQuestions, questionDrafts]);
+
+    const usedReplies = useMemo(() => {
+        const used = new Map<string, Set<string>>();
+        for (const m of messages) {
+            if (m.role !== 'user' || !m.quote || m.status === 'error') continue;
+            const labels = used.get(m.quote.id) ?? new Set<string>();
+            labels.add(m.content);
+            used.set(m.quote.id, labels);
+        }
+        return used;
+    }, [messages]);
+
     const [draftQuote, setDraftQuote] = useState<{ serverIdentity: string; quote: ChatQuote }>();
     useEffect(() => { setExpandedParts(new Set()); }, [serverIdentity, clearedSeq]);
     const quote = draftQuote && draftQuote.serverIdentity === serverIdentity && draftQuote.quote.seq > clearedSeq
@@ -352,6 +372,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         }
     }, [inputCapsuleHeight, metrics.chatInput]);
     const [submittedId, setSubmittedId] = useState<string>();
+    const hasDraft = !!inputContent.trim() || pendingAttachments.length > 0;
     const taskRunning = taskState === 'processing' || taskState === 'awaiting_approval';
     const [showTypingIndicator, setShowTypingIndicator] = useState(false);
     useEffect(() => {
@@ -615,11 +636,16 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         && message.content.trim() && !pendingById.has(message.id)
         && (message.role === 'user' ? ['sent', 'done'] : ['done', 'error']).includes(message.status)
         && message.role !== 'system');
-    const quoteMessage = (message: AssistantMessage) => {
-        if (!canQuote(message) || !serverIdentity || message.role === 'system') return;
-        releaseFrozenComposer();
+    const buildQuote = (message: AssistantMessage): ChatQuote | undefined => {
+        if (!canQuote(message) || message.role === 'system') return;
         const preview = (getBackgroundRecoveryText(message, t) ?? message.content).trim().replace(/\s+/g, ' ').slice(0, 160);
-        setDraftQuote({ serverIdentity, quote: { id: message.id, role: message.role, seq: message.seq, preview } });
+        return { id: message.id, role: message.role, seq: message.seq, preview };
+    };
+    const quoteMessage = (message: AssistantMessage) => {
+        const source = buildQuote(message);
+        if (!source || !serverIdentity) return;
+        releaseFrozenComposer();
+        setDraftQuote({ serverIdentity, quote: source });
         setIsAttachMenuVisible(false);
         chatInputRef.current?.focus();
     };
@@ -865,6 +891,17 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         if (!atBottom) scrollToBottom();
     };
 
+    const sendQuickReply = (message: AssistantMessage, label: string) => {
+        const current = useAssistantStore.getState();
+        if (current.serverUrl !== serverUrl || current.serverToken !== serverToken || current.clearedSeq >= message.seq) return;
+        const source = buildQuote(message);
+        if (!source || message.status !== 'done' || !message.quickReplies?.includes(label)) return;
+        // 不借用普通输入框，避免带走未发的附件、引用或分享草稿。
+        const id = AssistantClient.getInstance().sendMessage(label, undefined, undefined, source);
+        setSubmittedId(taskRunning ? undefined : id);
+        scrollToBottom();
+    };
+
     const handleStop = () => {
         const sent = AssistantClient.getInstance().stopExecution();
         if (!sent) {
@@ -1037,7 +1074,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 windowSize={11}
                 renderScrollComponent={renderChatScrollComponent}
                 ListFooterComponent={renderListFooter}
-                ListHeaderComponent={taskRunning && showTypingIndicator
+                ListHeaderComponent={taskRunning && !pendingQuestions.length && showTypingIndicator
                     ? <TypingIndicator /> : undefined}
                 extraData={`${dateNow}-${chatI18n.language}`}
                 renderItem={({ item, index }) => {
@@ -1048,7 +1085,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const recoveryText = getBackgroundRecoveryText(item, t);
                     const assistantParts = isUser ? [] : recoveryText !== undefined
                         ? [{ type: 'text' as const, key: 'text-0', text: recoveryText }]
-                        : getAssistantDisplayParts(item).filter((part) => part.type !== 'tools');
+                        : getAssistantDisplayParts(item).filter(part => part.type !== 'tools'
+                            || part.tools.some(tool => tool.answeredQuestions?.length));
+                    const questions = streaming && !item.intermediate
+                        ? pendingQuestions.filter(q => q.messageId === item.id) : [];
                     const pendingItem = pendingById.get(item.id);
                     const dimUserBubble = isUser && pendingItem && !pendingItem.submittedOnline && !pendingItem.attempted;
                     const source = isUser && item.quote && item.quote.seq > clearedSeq ? item.quote : undefined;
@@ -1080,12 +1120,16 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         : item.status === 'done' && item.stopReason && item.stopReason !== 'end_turn'
                             ? t('assistant.replyTruncated', '回复因达到最大长度被截断') : '';
                     const standalone = hasStandaloneBubble(item);
-                    if (!standalone && !assistantParts.length) return null;
+                    const suggestions = original && item.role === 'assistant' && item.status === 'done' && canQuote(original)
+                        && Array.isArray(item.quickReplies) && item.quickReplies.every(text => typeof text === 'string')
+                        ? item.quickReplies : undefined;
+                    if (!standalone && !assistantParts.length && !questions.length && !suggestions?.length) return null;
                     const separator = formatChatSeparator(item.timelineTimestamp ?? item.timestamp,
                         previousMessageTimes[index], dateNow, chatI18n.language, t);
                     const bubblePressable = (
                         <View style={isUser ? styles.userBubblePressable : styles.assistantMessageGroup}>
                             {!isUser && assistantParts.map((part) => {
+                                if (part.type === 'tools') return <AnsweredQuestions key={part.key} tools={part.tools} />;
                                 if (part.type === 'image') {
                                     return (
                                         <ChatBubbleSurface key={part.key} style={[styles.bubble, styles.assistantBubble, styles.replyImageBubble]}>
@@ -1109,6 +1153,13 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
                                 );
                             })}
+                            {questions.map(request => (
+                                <ChatQuestionBubble key={request.requestId} request={request} drafts={questionDrafts} metrics={metrics}
+                                    online={connectionState === 'connected'}
+                                    onAnswer={(id, answers) => AssistantClient.getInstance().answerQuestion(id, answers)} />
+                            ))}
+                            {original && !!suggestions?.length && <QuickReplies items={suggestions} used={usedReplies.get(item.id)}
+                                metrics={metrics} onSend={text => sendQuickReply(original, text)} />}
                             {standalone && <ChatBubbleSurface actions={actions('body', isUser ? item.content : statusText)}
                                 testID={isUser ? `user-bubble-${item.id}` : `assistant-prose-${item.id}`}
                                 style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble, dimUserBubble && styles.pendingBubble]}
@@ -1414,17 +1465,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             // A prefilled share may exceed the normal typing limit.
                             maxLength={Math.max(5000, inputContent.length)}
                         />
-                        {inputContent.trim() || pendingAttachments.length > 0 ? (
-                            <TouchableOpacity
-                                style={styles.sendBtnActive}
-                                onPress={() => handleSend(inputContent)}
-                                activeOpacity={0.8}
-                                accessibilityRole="button"
-                                accessibilityLabel={t('common.send', '发送')}
-                            >
-                                <Icon name="arrow-upward" size={18} color={colors.onPrimary} />
-                            </TouchableOpacity>
-                        ) : taskRunning ? (
+                        {taskRunning && (!hasDraft || pendingQuestions.length > 0) && (
                             <TouchableOpacity
                                 style={styles.stopBtnActive}
                                 onPress={handleStop}
@@ -1434,7 +1475,18 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             >
                                 <View style={styles.stopSquare} />
                             </TouchableOpacity>
-                        ) : (
+                        )}
+                        {hasDraft ? (
+                            <TouchableOpacity
+                                style={styles.sendBtnActive}
+                                onPress={() => handleSend(inputContent)}
+                                activeOpacity={0.8}
+                                accessibilityRole="button"
+                                accessibilityLabel={t('common.send', '发送')}
+                            >
+                                <Icon name="arrow-upward" size={18} color={colors.onPrimary} />
+                            </TouchableOpacity>
+                        ) : !taskRunning && (
                             <TouchableOpacity
                                 style={[styles.sendBtnActive, !awaitingStart && styles.sendBtnDisabled]}
                                 disabled
