@@ -7,7 +7,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { zstdDecompressSync } from 'node:zlib';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { readModelProviders } from '../dist/nativeTaskModel.js';
@@ -123,7 +123,7 @@ test('scheduled turns use current main model and permissions across switch and r
     async function start() {
       const sessions = new SessionManager(dataDir);
       const memory = new MemoryManager(workspace);
-      const engine = new AcpEngineManager(workspace, memory, sessions, {
+      const engine = new WebEngineManager(workspace, memory, sessions, {
         dshProfileDir,
         // Task reports are outside the test, so their generation cannot call a live model.
         connectEngine: async () => { throw new Error('test_main_model_transport_disabled'); },

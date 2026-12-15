@@ -7,8 +7,11 @@ import { fileURLToPath } from 'node:url';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 import { writeDshOverlay } from './dshOverlay.js';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
-import { googleWorkspaceSkillOverlayEntry } from './googleWorkspaceToolOverlay.js';
+import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
+import { readDeepSeekBaseURL } from './nativeTaskModel.js';
+import { prepareChatPreset } from './webChatPreset.js';
+import type { WebApproval } from './nativeTaskClient.js';
 import { prepareWebAccessOverlay } from './webAccessConfig.js';
 
 export interface NativeTaskHostEndpoint {
@@ -17,7 +20,18 @@ export interface NativeTaskHostEndpoint {
     token: string;
 }
 
+export interface ChatHostConfig {
+    patches: readonly string[];
+    taskTools: boolean;
+    approve: WebApproval;
+    attach: (child: ChildProcess) => void;
+    hasWorkspaceTools: () => boolean;
+    workspaceTool?: Parameters<typeof attachGoogleWorkspaceToolIpc>[1];
+}
+
 export interface NativeTaskHostOptions {
+    chatOnly?: boolean;
+    chat?: ChatHostConfig;
     /** Dedicated persistent root; must not be the main Harness home. */
     root: string;
     workspace: string;
@@ -44,8 +58,9 @@ async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskH
     const homePatch = path.join(source.dshHome, 'cordis.patch.yml');
     // Evaluate inside Cordis so adapter config never passes through a generated
     // file or the environment inherited by task tools.
-    const readProviders = `process.getBuiltinModule('node:module').createRequire(${JSON.stringify(plugin)})`
-        + `(${JSON.stringify(plugin)}).readModelProviders(${JSON.stringify(source.profilePatch)}, ${JSON.stringify(homePatch)})`;
+    const modelConfig = (method: 'readModelProviders' | 'readDeepSeekBaseURL') => `process.getBuiltinModule('node:module').createRequire(${JSON.stringify(plugin)})`
+        + `(${JSON.stringify(plugin)}).${method}(${JSON.stringify(source.profilePatch)}, ${JSON.stringify(homePatch)})`;
+    const customEndpoint = readDeepSeekBaseURL(source.profilePatch, homePatch);
     return writeDshOverlay(root, 'managed-model', [
         { insert: [
             { id: 'lvtian-native-task-model', name: plugin, config: { mainProfilePatch: source.profilePatch } },
@@ -61,9 +76,12 @@ async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskH
         ] },
         {
             id: 'llm-pi-ai', isolate: { credentials: 'lvtian-native-task-model-auth' },
-            config: { providers: { __jsExpr: readProviders } },
+            config: { providers: { __jsExpr: modelConfig('readModelProviders') } },
         },
-        { id: 'llm-deepseek', isolate: { credentials: 'lvtian-native-task-model-auth' } },
+        {
+            id: 'llm-deepseek', isolate: { credentials: 'lvtian-native-task-model-auth' },
+            ...(customEndpoint ? { config: { baseURL: { __jsExpr: modelConfig('readDeepSeekBaseURL') } } } : {}),
+        },
         { id: 'web-deepseek-api', isolate: { credentials: 'lvtian-native-task-model-auth' } },
     ], 'native_host_model_overlay_conflict');
 }
@@ -78,6 +96,11 @@ export class NativeTaskHost {
     private workspaceTools?: Parameters<typeof attachGoogleWorkspaceToolIpc>[1];
 
     constructor(private readonly options: NativeTaskHostOptions) {}
+
+    configureChat(chat: ChatHostConfig): void {
+        if (this.child || this.starting || this.options.chat) throw new Error('web_host_already_started');
+        this.options.chat = chat;
+    }
 
     configureWorkspaceTools(run: Parameters<typeof attachGoogleWorkspaceToolIpc>[1]): void {
         if (this.child || this.starting || this.workspaceTools) throw new Error('native_host_workspace_already_started');
@@ -95,10 +118,12 @@ export class NativeTaskHost {
 
     private async launch(): Promise<NativeTaskHostEndpoint> {
         const root = path.resolve(this.options.root);
+        if (this.options.chat && !(await fs.stat(this.options.workspace)).isDirectory()) throw new Error('web_workspace_missing');
         const home = path.join(root, 'home');
         const agents = path.join(root, 'agents');
         const workspaceData = path.join(path.resolve(this.options.workspace), '.lvtian', 'native-tasks');
-        const storageRoot = path.join(workspaceData, 'storages');
+        // 自动任务关闭时，不能让 Web 的 Schedule 读取并运行已停用的任务库。
+        const storageRoot = path.join(this.options.chatOnly ? root : workspaceData, 'storages');
         const sessionsRoot = path.join(workspaceData, 'sessions');
         await fs.mkdir(root, { recursive: true, mode: 0o700 });
         await fs.mkdir(agents, { recursive: true, mode: 0o700 });
@@ -142,27 +167,25 @@ export class NativeTaskHost {
                 id: 'lvtian-native-task-upgrade-drain',
                 name: fileURLToPath(new URL('./nativeTaskUpgradeDrain.js', import.meta.url)),
             }] }], 'native_host_drain_overlay_conflict');
-            const workspaceTools = this.workspaceTools;
-            let workspaceOverlay: string | undefined;
-            if (workspaceTools) {
-                workspaceOverlay = await writeDshOverlay(root, 'managed-workspace-tools', [{ insert: [{
-                    id: 'lvtian-native-workspace-tools',
-                    name: fileURLToPath(new URL('./googleWorkspaceToolPlugin.js', import.meta.url)),
-                    config: { scheduled: true },
-                }, googleWorkspaceSkillOverlayEntry()] }], 'native_host_workspace_overlay_conflict');
-            }
+            const chat = this.options.chat;
+            const chatPatches = chat ? [await prepareChatPreset(root, chat.taskTools, this.options.mainModelSource), ...chat.patches] : [];
+            if (chat) env.LVTIAN_AUTONOMOUS_JOB_REPLY_FD = '3';
+            const workspaceTools = this.workspaceTools ?? (chat?.hasWorkspaceTools() ? chat.workspaceTool : undefined);
+            const workspaceOverlay = workspaceTools ? await prepareGoogleWorkspaceToolOverlay(root, !!chat) : undefined;
             const contextOverlay = await prepareWorkspaceContextOverlay(root, { scheduledWorkspace: path.resolve(this.options.workspace) });
             const webOverlay = await prepareWebAccessOverlay(root);
             const child = spawn(process.execPath, [
                 runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay,
-                '--patch', drainOverlay, '--patch', contextOverlay, '--patch', webOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []),
+                ...chatPatches.flatMap(file => ['--patch', file]), '--patch', drainOverlay, '--patch', contextOverlay, '--patch', webOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []),
                 ...(workspaceOverlay ? ['--patch', workspaceOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
             ], {
-                cwd: this.options.workspace, env, stdio: ['pipe', 'pipe', 'pipe', 'ipc'],
+                cwd: this.options.workspace, env, stdio: chat ? ['pipe', 'pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe', 'ipc'],
             });
             this.child = child;
+            chat?.attach(child);
             if (workspaceTools) attachGoogleWorkspaceToolIpc(child, async (sessionId, call, signal, deliveryId) => {
                 if (this.child !== child) return JSON.stringify({ error: 'workspace_unavailable' });
+                if (!deliveryId && chat?.workspaceTool) return chat.workspaceTool(sessionId, call, signal);
                 return workspaceTools(sessionId, call, signal, deliveryId);
             });
             const { stdin, stdout, stderr } = child;

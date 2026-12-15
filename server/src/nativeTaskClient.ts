@@ -6,6 +6,29 @@ import sessionContribution from '@deepseek-ai/dsh-api-session-controller/remote'
 import scheduleContribution from '@deepseek-ai/dsh-schedule/remote';
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
 import WebSocket from 'ws';
+import type {} from '@deepseek-ai/dsh-api-remotes/client';
+import type { SessionId } from '@deepseek-ai/dsh-session';
+
+export type WebApproval = (id: string, tool: string, reason: string, signal?: AbortSignal) => Promise<boolean | 'cancelled'>;
+export type WebSession = Context['remote']['session'];
+
+function registerApprovals(ctx: Context, approve: WebApproval): void {
+  const ids = new WeakMap<object, SessionId>();
+  ctx.typert.contexts.registerClient('agent', {
+    identity: candidate => ids.get(candidate),
+    resolve: id => {
+      const scope = ctx.extend({});
+      ids.set(scope, id);
+      return scope;
+    },
+  });
+  ctx.remote.$on('approval/request', async request => {
+    const id = ids.get(request.agent);
+    if (!id || request.signal?.aborted) return 'cancelled';
+    const allowed = await approve(id, request.toolName, request.displayReason?.zh ?? request.reason ?? request.toolName, request.signal);
+    return request.signal?.aborted || allowed === 'cancelled' ? 'cancelled' : allowed ? 'allowed-once' : 'rejected';
+  });
+}
 
 type Schedule = Context['remote']['schedule'];
 type Session = Pick<Context['remote']['session'], 'create' | 'prompt' | 'projections' | 'page'> & Partial<Pick<Context['remote']['session'], 'control' | 'list'>>;
@@ -24,6 +47,7 @@ export interface NativeTaskClientOptions {
   readonly origin: string;
   readonly bootToken: string;
   readonly timeoutMs?: number;
+  readonly approve?: WebApproval;
 }
 export type NativeTaskClientErrorCode = 'invalid_endpoint' | 'invalid_token' | 'authentication_failed' | 'connection_failed' | 'timeout' | 'disposed' | 'remote_failed' | 'dispose_failed' | 'invalid_input';
 export class NativeTaskClientError extends Error {
@@ -48,14 +72,15 @@ function checkedOrigin(input: string): string {
   } catch { throw new NativeTaskClientError('invalid_endpoint', 'connect'); }
 }
 
-async function officialFactory(transport: ClientTransportHooks, signal: AbortSignal): Promise<NativeTaskRemote> {
+async function officialFactory(transport: ClientTransportHooks, signal: AbortSignal, approve?: WebApproval): Promise<NativeTaskRemote> {
   const ctx = new Context();
   try {
     registry.apply(ctx);
-    installConnection(ctx, { interactions: 'none', transport });
+    installConnection(ctx, { interactions: approve ? 'answer' : 'none', transport });
     gateway.apply(ctx);
     await ctx.remote.$mount(sessionContribution);
     await ctx.remote.$mount(scheduleContribution);
+    if (approve) registerApprovals(ctx, approve);
     signal.throwIfAborted();
     return { schedule: ctx.remote.schedule, session: ctx.remote.session, dispose: async () => { await ctx.fiber.dispose(); } };
   } catch {
@@ -88,7 +113,7 @@ export class NativeTaskClient {
       await client.#bounded('connect', false, async signal => {
         const connectUrl = new URL('/connect', origin);
         connectUrl.searchParams.set('token', options.bootToken);
-        connectUrl.searchParams.set('interactions', 'none');
+        connectUrl.searchParams.set('interactions', options.approve ? 'answer' : 'none');
         const response = await fetcher(connectUrl, { redirect: 'manual', signal });
         const cookie = response.headers.get('set-cookie')?.split(';')[0];
         if (response.status !== 302 || !cookie || !/^[!#$%&'*+.^_`|~\w-]+=[a-zA-Z0-9_.-]+$/.test(cookie)) {
@@ -113,6 +138,8 @@ export class NativeTaskClient {
               if (result.status >= 300 && result.status < 400) throw new NativeTaskClientError('connection_failed', 'transport');
               return result;
             } catch {
+              // Web 在用户停止时会撤销在途的审批回执。单个调用的取消不应断开共用连接。
+              if (init?.signal?.aborted && !client.#controller.signal.aborted) throw init.signal.reason;
               client.#invalidate(client.#failure ?? 'connection_failed');
               throw new NativeTaskClientError(client.#failure ?? 'connection_failed', 'transport');
             }
@@ -130,7 +157,7 @@ export class NativeTaskClient {
             return socket;
           },
         };
-        const remote = await (dependencies.factory ?? officialFactory)(transport, signal);
+        const remote = await (dependencies.factory ?? officialFactory)(transport, signal, options.approve);
         // A timed-out factory can still finish; do not leak its context.
         if (signal.aborted) { await remote.dispose(); signal.throwIfAborted(); }
         client.#remote = remote;
@@ -142,6 +169,13 @@ export class NativeTaskClient {
       try { await client.dispose(); } catch { /* Preserve the safe connection error. */ }
       throw error instanceof NativeTaskClientError ? error : new NativeTaskClientError('connection_failed', 'connect');
     }
+  }
+
+  get lifetime(): AbortSignal { return this.#controller.signal; }
+  get chat(): WebSession {
+    this.#assertUsable('chat');
+    if (!this.#remote || !('follow' in this.#remote.session)) throw new NativeTaskClientError('connection_failed', 'chat');
+    return this.#remote.session as WebSession;
   }
 
   #assertUsable(operation: string): void {

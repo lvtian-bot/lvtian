@@ -14,6 +14,7 @@ export function apply(ctx, config) {
     class LocalAdapter extends LlmAdapter {
         issuedTools = new Set();
 
+        async listModels(provider) { return [await this.resolveModel(provider, 'synthetic')]; }
         async resolveModel(provider, model) {
             return { provider, id: model, name: model, systemPromptUpdate: 'in-history' };
         }

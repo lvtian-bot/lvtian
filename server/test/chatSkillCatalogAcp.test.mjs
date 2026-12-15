@@ -12,7 +12,7 @@ import { WebSocket } from 'ws';
 import yaml from 'yaml';
 import { SessionManager } from '../dist/sessionManager.js';
 
-test('生产 App 技能接口与真实主聊天 ACP 的技能调用使用同一目录', { timeout: 40_000 }, async t => {
+test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一目录', { timeout: 40_000 }, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-skills-'));
     const workspace = path.join(root, 'workspace');
     const nextWorkspace = path.join(workspace, 'other');
@@ -71,6 +71,10 @@ test('生产 App 技能接口与真实主聊天 ACP 的技能调用使用同一�
         { id: 'skill-filesystem', config: { customSkillDirs: [customSkills] } },
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
+    ]));
+    const webProfile = path.join(dataDir, 'chat-web', 'home', 'profiles', 'web');
+    await mkdir(webProfile, { recursive: true });
+    await writeFile(path.join(webProfile, 'cordis.patch.yml'), yaml.stringify([
         { insert: [{ id: 'local-skill-capture', name: fileURLToPath(new URL('./fixtures/chatSkillCapturePlugin.mjs', import.meta.url)),
             config: { captureFile, nextWorkspace } }] },
     ]));
@@ -107,13 +111,16 @@ test('生产 App 技能接口与真实主聊天 ACP 的技能调用使用同一�
     async function catalog() {
         const response = await fetch(`${origin}/api/skills`, { headers: { Authorization: `Bearer ${token}` } });
         assert.equal(response.status, 200, logs);
-        return (await response.json()).skills;
+        const { skills } = await response.json();
+        // Web 内置的 office 技能不属于此测试的文件目录。
+        assert.equal(skills.filter(skill => skill.name === 'office').length, 1);
+        return skills.filter(skill => skill.name !== 'office');
     }
     const binding = () => new SessionManager(dataDir).getDshSessionId('main');
 
     await start();
     assert.equal((await fetch(`${origin}/api/skills`)).status, 401);
-    assert.equal(logs.includes('[AcpEngine] 启动引擎'), false);
+    assert.equal(logs.includes('[WebEngine] 启动引擎'), false);
     const expected = [
         { name: 'profile-only', description: 'ACP profile 配置的技能' },
         { name: 'project-agent', description: '项目 Agents 技能' },
@@ -170,7 +177,7 @@ test('生产 App 技能接口与真实主聊天 ACP 的技能调用使用同一�
     }
     assert.deepEqual(await catalog(), otherCatalog);
     assert.equal(binding(), originalBinding);
-    assert.equal(logs.match(/\[AcpEngine\] 启动引擎/g)?.length, 1);
+    assert.equal(logs.match(/\[WebEngine\] 启动引擎/g)?.length, 1);
 
     await stop();
     await start();

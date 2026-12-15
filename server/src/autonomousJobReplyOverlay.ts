@@ -2,9 +2,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeDshOverlay } from './dshOverlay.js';
 
-/** Register project extensions in the managed ACP child without changing any user profile. */
+/** Register project extensions in the managed Web child without changing any user profile. */
 export async function prepareAutonomousJobReplyOverlay(dataDir: string): Promise<string> {
-    return writeDshOverlay(path.join(dataDir, 'autonomous-job-replies'), 'acp-autonomous-job-reply', [{ insert: [{
+    return writeDshOverlay(path.join(dataDir, 'autonomous-job-replies'), 'web-autonomous-job-reply', [{ insert: [{
         id: 'lvtian-autonomous-job-reply',
         name: fileURLToPath(new URL('./autonomousJobReplyPlugin.js', import.meta.url)),
     }, {

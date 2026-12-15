@@ -4,7 +4,8 @@ import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { PromptContentPart } from '@deepseek-ai/dsh-attachment';
 import type {} from '@deepseek-ai/dsh-tools';
-import type { ChatPromptBlock } from './acpEngineManager.js';
+import { CHAT_PRESET } from './webChatPreset.js';
+import type { ChatPromptBlock } from './webEngineManager.js';
 
 export const inject = ['llm', 'attachments', 'tools'];
 
@@ -29,7 +30,7 @@ interface NativeWait {
     delivery?: Promise<void>;
 }
 
-/** Admit supplements while the foreground ACP turn owns an awaited hook. */
+/** Admit supplements while the foreground Web turn owns an awaited hook. */
 export function apply(ctx: Context): (() => void) | void {
     if (!process.send || process.env.LVTIAN_AUTONOMOUS_JOB_REPLY_FD !== '3') return;
     const turns = new WeakMap<Agent, SupplementTurn>();
@@ -122,8 +123,8 @@ export function apply(ctx: Context): (() => void) | void {
 
     const stopStep = ctx.on('agent/pre-step', async ({ agent, turn, messages, signal }, next) => {
         const decision = await next();
-        if (decision.kind !== 'enter' || agent.session.header.parentSession) return decision;
-        if (messages.some(m => m.source.kind === 'user' && !('rpcId' in m.source))) {
+        if (decision.kind !== 'enter' || agent.session.header.parentSession || agent.session.header.agentPreset !== CHAT_PRESET) return decision;
+        if (messages.some(m => m.source.kind === 'user')) {
             turns.set(agent, { number: turn, signal });
         }
         const active = turns.get(agent);

@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as acp from '@agentclientprotocol/sdk';
 import WebSocket from 'ws';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from './fixtures/chatContract.mjs';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { LvtianServer } from '../dist/server.js';
@@ -17,7 +17,7 @@ function fixture(t, onPrompt) {
     const mm = new MemoryManager(root);
     const store = new TaskReportStore(path.join(root, 'reports.sqlite'), 0);
     let newSessions = 0;
-    const engine = new AcpEngineManager(root, mm, sm, {
+    const engine = new WebEngineManager(root, mm, sm, {
         connectEngine: async app => {
             const mock = acp.agent({ name: 'report-contract-test' })
                 .onRequest(acp.methods.agent.initialize, () => ({ protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: {} }))

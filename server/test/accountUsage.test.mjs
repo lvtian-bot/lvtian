@@ -8,7 +8,7 @@ import yaml from 'yaml';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { AccountUsageService } from '../dist/accountUsage.js';
 import { resolveMainDshHome, setDshModelSelection } from '../dist/dshConfigManager.js';
 
@@ -96,7 +96,7 @@ async function createTestServer(t, {
 
     const sm = new SessionManager(data);
     const mm = new MemoryManager(data);
-    const engine = new AcpEngineManager(data, mm, sm, {
+    const engine = new WebEngineManager(data, mm, sm, {
         connectEngine: async () => { throw new Error('Must not start main chat'); },
     });
     const server = new LvtianServer(

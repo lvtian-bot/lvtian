@@ -21,13 +21,7 @@ test('真实 DSH：后台作业唤醒只汇报最终正文，混合用户轮不�
     const { ids } = JSON.parse(stdout);
     assert.equal(ids.length, 4);
     const engineSessionId = 'fixture-main';
-    const ownership = (id, autonomous) => ({ kind: 'ownership', engineSessionId, id, autonomous });
     assert.deepEqual(wire.trimEnd().split('\n').map(JSON.parse), [
-        ownership(ids[0], true),
-        ownership('fixture-tool-call', true),
-        ownership(ids[1], true),
         { kind: 'reply', engineSessionId, turn: 1, text: '已完成，结果如下：\n第二行。' },
-        ownership(ids[2], false),
-        ownership(ids[3], false),
     ]);
 });

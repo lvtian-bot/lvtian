@@ -1,4 +1,5 @@
 import fs from 'node:fs';
+import { CHAT_PRESET } from './webChatPreset.js';
 import { registerBackgroundRecoveryReader } from './backgroundJobRecovery.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent';
@@ -19,11 +20,12 @@ interface TurnState {
 }
 
 function isRoot(session: Session): boolean {
-    const { parentSession, origin, delegationDepth } = session.header;
+    const { parentSession, origin, delegationDepth, agentPreset } = session.header;
+    if (agentPreset && agentPreset !== CHAT_PRESET) return false;
     return !parentSession && origin !== 'subagent' && (delegationDepth ?? 0) === 0;
 }
 
-/** Main-chat ACP overlay: observe typed DSH events and export only finalized background-job replies. */
+/** 主聊天 Web 插件: observe typed DSH events and export only finalized background-job replies. */
 export function apply(ctx: Context): void | (() => void) {
     if (process.env.LVTIAN_AUTONOMOUS_JOB_REPLY_FD !== '3') return;
     const output = fs.createWriteStream('', { fd: 3, autoClose: false });
@@ -38,8 +40,7 @@ export function apply(ctx: Context): void | (() => void) {
 function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () => boolean): () => void {
 
     let replyDropped = false;
-    function send(frame: { kind: 'ownership'; engineSessionId: string; id: string; autonomous: boolean }
-        | { kind: 'reply'; engineSessionId: string; turn: number; text: string }
+    function send(frame: { kind: 'reply'; engineSessionId: string; turn: number; text: string }
         | { kind: 'drain-status'; requestId: number; ready: boolean }): void {
         const line = `${JSON.stringify(frame)}\n`;
         const bytes = Buffer.byteLength(line, 'utf8');
@@ -81,8 +82,6 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
         if (message.source.kind === 'tool-jobs' && message.source.form === 'notice') state.claimedNotice = true;
         else state.mixed = true;
     });
-    // DSH ACP queues committed message/tool updates from this same event. Publish ownership
-    // first; transient agent/assistant-stream events have attempt ids, not ACP message ids.
     const stopSession = ctx.on('session/event', (session, event) => {
         if (isDisabled() || !isRoot(session)) return;
         if (event.type === 'turn/start') {
@@ -99,12 +98,8 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
             // If the final step failed to produce a message, never recycle a preliminary one.
             state.finalText = undefined;
             state.finalTooLarge = false;
-        } else if (event.type === 'tool/call' && event.data.turn === state.turn) {
-            const autonomous = state.claimedNotice && state.enteredNotice && !state.mixed;
-            send({ kind: 'ownership', engineSessionId: session.id, id: event.data.callId, autonomous });
         } else if (event.type === 'assistant/message' && event.data.turn === state.turn) {
             const autonomous = state.claimedNotice && state.enteredNotice && !state.mixed;
-            send({ kind: 'ownership', engineSessionId: session.id, id: event.data.message.id, autonomous });
             state.finalText = undefined;
             state.finalTooLarge = false;
             if (!autonomous || event.data.interrupted) return;

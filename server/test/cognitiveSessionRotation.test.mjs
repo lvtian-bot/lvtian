@@ -6,7 +6,7 @@ import path from 'node:path';
 import * as acp from '@agentclientprotocol/sdk';
 import { SessionManager } from '../dist/sessionManager.js';
 import { ContextConsolidator } from '../dist/contextConsolidator.js';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from './fixtures/chatContract.mjs';
 import { MemoryManager } from '../dist/memoryManager.js';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -329,10 +329,10 @@ test('ContextConsolidator scanAllSessions 扫描多个会话并仅提炼符合�
 });
 
 // ------------------------------------------------------------------
-// AcpEngineManager 会话轮换完整端到端测试
+// WebEngineManager 会话轮换完整端到端测试
 // ------------------------------------------------------------------
 
-test('AcpEngineManager 心流温热期持续复用底层 DSH 会话（不切断、KV Cache 保温）', async () => {
+test('WebEngineManager 心流温热期持续复用底层 DSH 会话（不切断、KV Cache 保温）', async () => {
     const tmpDir = createTempDir('lvtian-engine-warm-');
     try {
         const mm = new MemoryManager(tmpDir);
@@ -340,7 +340,7 @@ test('AcpEngineManager 心流温热期持续复用底层 DSH 会话（不切断�
         const tracker = {};
         const mockApp = createMockEngine(tracker);
 
-        const engine = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: connectMockEngine(mockApp),
         });
 
@@ -375,7 +375,7 @@ test('AcpEngineManager 心流温热期持续复用底层 DSH 会话（不切断�
     }
 });
 
-test('AcpEngineManager 存在 pendingBackground 时清爽唤醒并切新 DSH 会话', async () => {
+test('WebEngineManager 存在 pendingBackground 时清爽唤醒并切新 DSH 会话', async () => {
     const tmpDir = createTempDir('lvtian-engine-rotate-');
     try {
         const mm = new MemoryManager(tmpDir);
@@ -383,7 +383,7 @@ test('AcpEngineManager 存在 pendingBackground 时清爽唤醒并切新 DSH 会
         const tracker = {};
         const mockApp = createMockEngine(tracker);
 
-        const engine = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: connectMockEngine(mockApp),
         });
 
@@ -443,7 +443,7 @@ test('AcpEngineManager 存在 pendingBackground 时清爽唤醒并切新 DSH 会
     }
 });
 
-test('AcpEngineManager 消费 usage_update 并按双重门禁在唤醒时切新会话', async () => {
+test('WebEngineManager 消费 usage_update 并按双重门禁在唤醒时切新会话', async () => {
     const tmpDir = createTempDir('lvtian-engine-dual-gate-');
     try {
         const mm = new MemoryManager(tmpDir);
@@ -464,7 +464,7 @@ test('AcpEngineManager 消费 usage_update 并按双重门禁在唤醒时切新�
 
         const mockApp = createMockEngine(tracker);
 
-        const engine = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine = new WebEngineManager(tmpDir, mm, sm, {
             idleTimeoutMs: 50, // 50ms 门禁
             minCapacityRatio: 0.2, // 20% 门禁
             connectEngine: connectMockEngine(mockApp),
@@ -734,7 +734,7 @@ test('ContextConsolidator 排除正在执行 (processing/awaiting_approval) 的�
     }
 });
 
-test('AcpEngineManager 轮换首轮请求异常时保留 pendingBackground 支持重试注入', async () => {
+test('WebEngineManager 轮换首轮请求异常时保留 pendingBackground 支持重试注入', async () => {
     const tmpDir = createTempDir('lvtian-engine-retry-memo-');
     try {
         const mm = new MemoryManager(tmpDir);
@@ -757,7 +757,7 @@ test('AcpEngineManager 轮换首轮请求异常时保留 pendingBackground 支�
                 return { stopReason: 'end_turn' };
             });
 
-        const engine = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: connectMockEngine(mockEngine),
         });
 
@@ -840,7 +840,7 @@ test('预生成后主人提前回来：丢弃提要、保持原 DSH 会话，不
         const mm = new MemoryManager(tmpDir);
         const sm = new SessionManager(tmpDir);
         const tracker = {};
-        const engine = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine = new WebEngineManager(tmpDir, mm, sm, {
             idleTimeoutMs: 3 * 60 * 60 * 1000,
             minCapacityRatio: 0.2,
             connectEngine: connectMockEngine(createMockEngine(tracker)),
@@ -926,7 +926,7 @@ test('底层 resume 返回另一个会话时按断档处理：注入原文锚定
         const mm = new MemoryManager(tmpDir);
         const sm = new SessionManager(tmpDir);
         const tracker = {};
-        const engine1 = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine1 = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: connectMockEngine(createMockEngine(tracker)),
         });
         sm.addMessage('main', { id: 'u-1', role: 'user', content: '请记住暗号是青竹', timestamp: Date.now(), status: 'sent' });
@@ -941,7 +941,7 @@ test('底层 resume 返回另一个会话时按断档处理：注入原文锚定
 
         // 换一个引擎连接，模拟 resume 时旧会话损坏被替换成全新会话
         const tracker2 = { resumeReplacementId: 'engine-replacement-1' };
-        const engine2 = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine2 = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: connectMockEngine(createMockEngine(tracker2)),
         });
         await engine2.execute('main', 'asst-2', '暗号是什么？', {
@@ -968,7 +968,7 @@ test('提前窗口内回来且旧会话被替换：保留预生成提要并注�
         const mm = new MemoryManager(tmpDir);
         const sm = new SessionManager(tmpDir);
         const tracker = {};
-        const engine1 = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine1 = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: connectMockEngine(createMockEngine(tracker)),
         });
         sm.addMessage('main', { id: 'u-1', role: 'user', content: '较早的结论：方案定稿为 A 路线', timestamp: Date.now(), status: 'sent' });
@@ -987,7 +987,7 @@ test('提前窗口内回来且旧会话被替换：保留预生成提要并注�
 
         // 旧会话恢复时被引擎替换成新会话
         const tracker2 = { resumeReplacementId: 'engine-replacement-early' };
-        const engine2 = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine2 = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: connectMockEngine(createMockEngine(tracker2)),
         });
         await engine2.execute('main', 'asst-2', '我回来了', {
@@ -1013,7 +1013,7 @@ test('档案不再拼入 ACP 用户输入，普通回复不会机械写入每日
         const mm = new MemoryManager(tmpDir);
         const sm = new SessionManager(tmpDir);
         const tracker = {};
-        const engine = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: connectMockEngine(createMockEngine(tracker)),
         });
 
@@ -1051,7 +1051,7 @@ test('旧上下文绑定首次迁移一次并持久化，新会话接力不包�
         sm.addMessage('main', { id: 'old-user', role: 'user', content: '继续核对上次未完成的清单', timestamp: Date.now() });
         sm = new SessionManager(root);
         const tracker = {};
-        engine = new AcpEngineManager(root, mm, sm, { connectEngine: connectMockEngine(createMockEngine(tracker)) });
+        engine = new WebEngineManager(root, mm, sm, { connectEngine: connectMockEngine(createMockEngine(tracker)) });
         const callbacks = { onDelta() {}, onToolCall() {}, onStatusChange() {} };
         await engine.execute('main', 'migration-1', '继续', callbacks);
         assert.equal(tracker.resumedSessions.length, 0);

@@ -39,8 +39,9 @@ export async function scopedInstructionFiles(ctx: Context, cwd: string, setupSig
     };
 }
 
-export function apply(ctx: Context): void {
+export function apply(ctx: Context, options?: { preset?: string }): void {
     ctx.on('agent/created', async ({ agent, signal }) => {
+        if (options?.preset && agent.session.header.agentPreset !== options.preset) return;
         const entry = [...ctx.loader.entries()].find(({ options }) =>
             options.id === 'agent-instructions' && options.name === '@deepseek-ai/dsh-agent-instructions');
         if (!entry) throw new Error('DSH agent-instructions configuration is missing');

@@ -44,11 +44,11 @@ async function requestModel(llm: Context['llm'], request: Request, signal: Abort
     return { summary: assembler.blocks().flatMap(block => block.type === 'text' ? [block.text] : []).join('').trim() };
 }
 
-/** The managed ACP process uses its registered adapters without starting an agent turn. */
+/** The managed Web process uses its registered adapters without starting an agent turn. */
 export function apply(ctx: Context): (() => void) | void {
     if (!process.send) return;
     const lifetime = new AbortController();
-    // ACP initialize can finish before DSH's credentials and adapters finish mounting.
+    // Web initialization can finish before DSH's credentials and adapters finish mounting.
     let markReady!: () => void;
     const ready = new Promise<void>(resolve => { markReady = resolve; });
     const cancelReady = ctx.appReady?.onReady(markReady);

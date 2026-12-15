@@ -6,17 +6,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
-import { prepareWorkspaceContextOverlay } from '../dist/workspaceContextConfig.js';
 
 const text = message => message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
 const files = request => request.filter(message => message.source?.kind === 'agent-instructions');
 const directInput = request => request.findLast(message => message.source?.kind === 'user');
 const changes = message => message.source.changes.map(({ path: file, action }) => [path.basename(file), action]);
 
-test('真实主聊天 ACP：原文、按需读日记、同会话刷新和恢复、独立子代理范围', { timeout: 45_000 }, async t => {
+test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复、独立子代理范围', { timeout: 45_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-acp-context-'));
     const workspace = path.join(root, 'workspace');
     const dataDir = path.join(root, 'data');
@@ -56,17 +55,17 @@ test('真实主聊天 ACP：原文、按需读日记、同会话刷新和恢复�
         { id: 'agent-default-model', config: { provider: 'lvtian-context-test', model: 'synthetic' } },
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
+        { id: 'session-title-llm', disabled: true },
         { id: 'agent-instructions', config: { maxBytes: 65536, instructionFileCandidates: ['AGENTS.md', 'PROJECT.md'] } },
         { insert: [{ id: 'local-context-capture', name: fileURLToPath(new URL('./fixtures/contextCapturePlugin.mjs', import.meta.url)),
             config: { captureFile, toolNamesFile, dailyPath: dailyPaths[0] } }] },
     ]));
-    const overlay = await prepareWorkspaceContextOverlay(dataDir);
     let sessions;
     function startEngine() {
         sessions = new SessionManager(dataDir);
-        engine = new AcpEngineManager(workspace, memory, sessions, {
+        engine = new WebEngineManager(workspace, memory, sessions, {
             dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
-            additionalPatches: [synthetic, overlay],
+            additionalPatches: [synthetic],
             privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), HOME: root, USERPROFILE: root },
         });
     }

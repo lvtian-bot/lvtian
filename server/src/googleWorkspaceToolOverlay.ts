@@ -1,4 +1,3 @@
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeDshOverlay } from './dshOverlay.js';
 
@@ -13,9 +12,10 @@ export function googleWorkspaceSkillOverlayEntry() {
     };
 }
 
-export async function prepareGoogleWorkspaceToolOverlay(dataDir: string): Promise<string> {
-    return writeDshOverlay(path.join(dataDir, 'context'), 'acp-workspace-tools', [{ insert: [{
-        id: 'lvtian-google-workspace-tools',
+export async function prepareGoogleWorkspaceToolOverlay(root: string, chat: boolean): Promise<string> {
+    return writeDshOverlay(root, 'managed-workspace-tools', [{ insert: [{
+        id: 'lvtian-native-workspace-tools',
         name: fileURLToPath(new URL('./googleWorkspaceToolPlugin.js', import.meta.url)),
-    }, googleWorkspaceSkillOverlayEntry()] }]);
+        config: { scheduled: true, chat },
+    }, googleWorkspaceSkillOverlayEntry()] }], 'native_host_workspace_overlay_conflict');
 }

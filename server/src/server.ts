@@ -26,7 +26,7 @@ import {
 import { SessionManager } from './sessionManager.js';
 import { createWeixinChat, type WeixinChat } from './weixinChat.js';
 import { MemoryManager } from './memoryManager.js';
-import { AcpEngineManager, type EngineFailure } from './acpEngineManager.js';
+import { WebEngineManager, type EngineFailure } from './webEngineManager.js';
 import { FileManager, FileManagerError } from './fileManager.js';
 import { ContextConsolidator } from './contextConsolidator.js';
 import { ClipperMomentsClient, MomentsArchive } from './moments.js';
@@ -136,7 +136,7 @@ export class LvtianServer {
     }
 
     private async reconcileBackgroundReports(before: number): Promise<void> {
-        if (!this.acpEngine.supportsBackgroundRecovery?.()) return;
+        if (!this.webEngine.supportsBackgroundRecovery?.()) return;
         let previous: BackgroundRecoveryCheckpoint | undefined;
         try { previous = readRecoveryCheckpoint(JSON.parse(fs.readFileSync(this.backgroundRecoveryFile, 'utf8'))); }
         catch (error) { if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error; }
@@ -150,7 +150,7 @@ export class LvtianServer {
         this.writeBackgroundCheckpoint({ since: before, clean: false, pending });
         for (const window of pending) {
             try {
-                const jobs = await this.acpEngine.readBackgroundRecovery(window.sessionId, window.since, window.before);
+                const jobs = await this.webEngine.readBackgroundRecovery(window.sessionId, window.since, window.before);
                 if (this.isDraining) return;
                 const session = this.sessionManager.getOrCreateSession('main');
                 const known = new Set([
@@ -209,13 +209,13 @@ export class LvtianServer {
     }
     private sessionManager: SessionManager;
     private memoryManager: MemoryManager;
-    private acpEngine: AcpEngineManager;
+    private webEngine: WebEngineManager;
     private fileManager: FileManager;
     private readonly chatReplyImages: ChatReplyImages;
     private readonly chat: ChatExecution;
 
     private createChatExecution(): ChatExecution {
-        return new ChatExecution(this.sessionManager, this.acpEngine, {
+        return new ChatExecution(this.sessionManager, this.webEngine, {
             isDraining: () => this.isDraining,
             broadcast: (id, event) => this.broadcastSession(id, event),
             pushReply: (id, message) => this.pushCompletedChatReply(id, message),
@@ -249,7 +249,7 @@ export class LvtianServer {
         config: ServerConfig,
         sessionManager: SessionManager,
         memoryManager: MemoryManager,
-        acpEngine: AcpEngineManager,
+        webEngine: WebEngineManager,
         fileManager?: FileManager,
         contextConsolidator?: ContextConsolidator,
         private readonly nativeTasks?: Pick<NativeTaskRuntime, 'service' | 'start' | 'stop'>
@@ -262,10 +262,10 @@ export class LvtianServer {
         this.config = config;
         this.sessionManager = sessionManager;
         this.memoryManager = memoryManager;
-        this.acpEngine = acpEngine;
+        this.webEngine = webEngine;
         this.chat = this.createChatExecution();
-        this.acpEngine.onAutonomousJobReply = (sessionId, reply) => this.publishAutonomousJobReply(sessionId, reply);
-        this.acpEngine.onUncleanMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
+        this.webEngine.onAutonomousJobReply = (sessionId, reply) => this.publishAutonomousJobReply(sessionId, reply);
+        this.webEngine.onUncleanMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
         this.fileManager = fileManager || new FileManager(config.workspace);
         this.chatReplyImages = new ChatReplyImages(config.dataDir, this.fileManager);
         this.moments = new MomentsArchive(config.workspace);
@@ -273,7 +273,7 @@ export class LvtianServer {
             prepareModel: async () => {
                 if (this.isDraining) return;
                 const selection = readDshModelSelection(resolveDshProfilePatchPath(config.dshProfileDir));
-                return this.acpEngine.prepareContextSummary(selection ?? DEFAULT_MODEL_OPTION);
+                return this.webEngine.prepareContextSummary(selection ?? DEFAULT_MODEL_OPTION);
             },
         });
         const dshHomeDir = resolveMainDshHome(config.dshProfileDir);
@@ -286,7 +286,7 @@ export class LvtianServer {
         ));
         if (this.googleWorkspace.redirectUri) {
             const workspaceTools = new GoogleWorkspaceTools(this.googleWorkspace);
-            this.acpEngine.configureGoogleWorkspaceTools(workspaceTools, config.dataDir);
+            this.webEngine.configureGoogleWorkspaceTools(workspaceTools, config.dataDir);
             this.nativeTasks?.configureWorkspaceTools?.({
                 tools: workspaceTools,
             });
@@ -627,8 +627,8 @@ export class LvtianServer {
 
                 // 真正的权限变更才回收引擎；先等后台回复写入，再修改配置。
                 const willChange = willDshPermissionChange(targetMode as DshPermissionMode, this.config.dshProfileDir);
-                if (willChange && (this.isDraining || this.acpEngine.isRunning('main')
-                    || !await this.acpEngine.waitForSafeReclaim(5000) || this.isDraining || this.acpEngine.hasActiveTasks())) {
+                if (willChange && (this.isDraining || this.webEngine.isRunning('main')
+                    || !await this.webEngine.waitForSafeReclaim(5000) || this.isDraining || this.webEngine.hasActiveTasks())) {
                     await sendJson(req, res, 409, {
                         error: '当前有正在执行的任务，请先停止任务后再切换权限模式',
                         code: 'TASK_RUNNING',
@@ -641,7 +641,7 @@ export class LvtianServer {
 
                 // 2. 仅当配置真正发生变更时触发会话交接，避免无谓中断与提炼开销
                 if (changed) {
-                    await this.acpEngine.triggerHandover('main', `permission_switch_to_${targetMode}`);
+                    await this.webEngine.triggerHandover('main', `permission_switch_to_${targetMode}`);
                 }
 
                 // 3. 交接窗口内被任务运行门禁排队的聊天消息，须在交接结束后显式唤醒队列推进（对齐 /api/session/reset）
@@ -670,7 +670,7 @@ export class LvtianServer {
 
             const patch = resolveDshProfilePatchPath(this.config.dshProfileDir);
             const target = body ? { provider: body.provider, model: body.model } : readDshModelSelection(patch) ?? DEFAULT_MODEL_OPTION;
-            const catalog = this.isDraining ? null : await this.acpEngine.listMainModels(target).catch(() => null);
+            const catalog = this.isDraining ? null : await this.webEngine.listMainModels(target).catch(() => null);
             if (!catalog || (body && catalog.failedProviders.includes(target.provider)) || (setEffort && catalog.efforts === null)) {
                 await sendJson(req, res, 503, { code: 'MODEL_CATALOG_UNAVAILABLE' });
                 return;
@@ -691,7 +691,7 @@ export class LvtianServer {
                 return;
             }
             try {
-                const result = await this.acpEngine.setMainModel(target, efforts, setEffort ? body.effort : undefined);
+                const result = await this.webEngine.setMainModel(target, efforts, setEffort ? body.effort : undefined);
                 if (!result) {
                     await sendJson(req, res, 409, { code: 'MODEL_CHANGED' });
                     return;
@@ -714,12 +714,12 @@ export class LvtianServer {
             return;
         }
 
-        // 主聊天斜杠菜单使用同一 ACP 进程的技能目录。
+        // 主聊天斜杠菜单使用同一 Web 进程的技能目录。
         if (pathname === '/api/skills' && req.method === 'GET') {
             res.setHeader('Cache-Control', 'no-store');
             try {
                 if (this.isDraining) throw new Error('chat_skills_unavailable');
-                const skills = await this.acpEngine.listMainChatSkills();
+                const skills = await this.webEngine.listMainChatSkills();
                 await sendJson(req, res, 200, { skills }, { 'Cache-Control': 'no-store' });
             } catch {
                 res.writeHead(503).end();
@@ -736,7 +736,7 @@ export class LvtianServer {
                     await sendJson(req, res, 400, { error: '非法 sessionId', code: 'PARAM_INVALID' });
                     return;
                 }
-                await this.acpEngine.triggerHandover(targetSessionId, 'manual_new_session');
+                await this.webEngine.triggerHandover(targetSessionId, 'manual_new_session');
                 this.chat.scheduleProcessQueue(targetSessionId);
                 await sendJson(req, res, 200, { success: true, sessionId: targetSessionId });
             } catch (err: unknown) {
@@ -1078,7 +1078,7 @@ export class LvtianServer {
                     break;
                 }
                 const sessionId = rawSessionId;
-                await this.acpEngine.triggerHandover(sessionId, 'manual_new_session');
+                await this.webEngine.triggerHandover(sessionId, 'manual_new_session');
                 this.chat.scheduleProcessQueue(sessionId);
                 this.send(ws, {
                     type: 'session_reset_ack',
@@ -1122,7 +1122,7 @@ export class LvtianServer {
 
     private notifyPausedReport({ id, title }: { id: string; title: string }): boolean {
         const sessionId = 'main';
-        if (this.isDraining || this.acpEngine.isRunning(sessionId)) return false;
+        if (this.isDraining || this.webEngine.isRunning(sessionId)) return false;
         const session = this.sessionManager.getOrCreateSession(sessionId);
         if (session.pendingApprovals.length || session.messages.some(m => m.role === 'user' && m.status === 'queued')) return false;
         const messageId = `alert-${reportMessageId(id)}`;
@@ -1142,12 +1142,12 @@ export class LvtianServer {
         return true;
     }
 
-    /** Deliver through the SAME main ACP agent, never as a synthetic user message.
+    /** Deliver through the SAME main Web agent, never as a synthetic user message.
      * Buffer model output until terminal success, then persist outbox before publishing a stable-ID message. */
     private async reportNativeTask(report: TaskReport): Promise<boolean> {
         const sessionId = 'main';
         const store = this.taskReportStore;
-        if (!store || this.isDraining || this.acpEngine.isRunning(sessionId)) return false;
+        if (!store || this.isDraining || this.webEngine.isRunning(sessionId)) return false;
         const session = this.sessionManager.getOrCreateSession(sessionId);
         if (session.messages.some(m => m.role === 'user' && m.status === 'queued') || session.pendingApprovals.length) return false;
         const messageId = reportMessageId(report.id);
@@ -1170,17 +1170,17 @@ export class LvtianServer {
                 let text = '';
                 let completed = false;
                 generationFailed = true;
-                await this.acpEngine.execute(sessionId, messageId, taskReportPrompt(report), {
+                await this.webEngine.execute(sessionId, messageId, taskReportPrompt(report), {
                     beforePrompt: id => {
                         engineSessionId = id;
                         submitted = store.claimSubmission(report.id, id);
                         return submitted;
                     },
                     onDelta: delta => { text += delta; },
-                    onToolCall: () => { toolsUsed = true; this.acpEngine.stop(sessionId); },
+                    onToolCall: () => { toolsUsed = true; this.webEngine.stop(sessionId); },
                     onApprovalRequest: request => {
                         toolsUsed = true;
-                        this.acpEngine.handleApproval(sessionId, request.approvalId, false);
+                        this.webEngine.handleApproval(sessionId, request.approvalId, false);
                     },
                     onStatusChange: (status, payload) => {
                         if (status === 'done' && payload?.stopReason === 'end_turn') completed = true;
@@ -1220,7 +1220,7 @@ export class LvtianServer {
                 if (engineSessionId && !toolsUsed && (!submitted || failure === 'context_overflow' || confirmedEmpty)
                     && store.reserveRecovery(report.id, engineSessionId, confirmedEmpty) && !this.isDraining) {
                     try {
-                        await this.acpEngine.prepareContextHandoff(sessionId, engineSessionId);
+                        await this.webEngine.prepareContextHandoff(sessionId, engineSessionId);
                         store.markRecoveryPrepared(report.id, engineSessionId);
                         this.chat.scheduleProcessQueue(sessionId);
                         return true;
@@ -1360,7 +1360,7 @@ export class LvtianServer {
             if (this.nativeTasks && !await this.nativeTasks.holdForUpgrade?.(timeout)) return false;
             const remaining = deadline - performance.now();
             if (remaining <= 0) return false;
-            if (!await this.acpEngine.waitForSafeReclaim(remaining) || this.isDraining || this.acpEngine.hasActiveTasks()) return false;
+            if (!await this.webEngine.waitForSafeReclaim(remaining) || this.isDraining || this.webEngine.hasActiveTasks()) return false;
             // Until both sides have drained, chats remain accepted. Otherwise a
             // declined upgrade would leave older mobile clients waiting for reconnect.
             this.isDraining = ready = true;
@@ -1430,12 +1430,12 @@ export class LvtianServer {
             this.consolidationInterval = null;
         }
 
-        // 优雅关停 ACP 引擎：停止全部受理中任务、关闭引擎连接并回收子进程，防止僵尸进程常驻
+        // 优雅关停 Web 引擎：停止全部受理中任务、关闭引擎连接并回收子进程，防止僵尸进程常驻
         this.isDraining = true;
         const reportingStopped = this.taskReporting?.stop();
         const weixinStopped = this.weixin?.stop();
         const credentialsStopped = this.modelCredentials.close();
-        try { await this.acpEngine.stopAll(); }
+        try { await this.webEngine.stopAll(); }
         finally {
             await Promise.all([reportingStopped, weixinStopped, credentialsStopped]);
             await this.nativeTasks?.stop();

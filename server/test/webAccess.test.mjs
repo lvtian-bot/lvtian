@@ -9,7 +9,7 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { zstdDecompressSync } from 'node:zlib';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
@@ -184,9 +184,9 @@ test('受管 web overlay 生成幂等、防篡改且已在服务端入口挂载'
     await assert.rejects(prepareWebAccessOverlay(root), /web_access_overlay_conflict/);
     assert.equal(await fs.readFile(overlay, 'utf8'), 'tampered');
 
-    const indexSource = await fs.readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
-    assert.match(indexSource, /const webOverlay = await prepareWebAccessOverlay\(config\.dataDir\)/);
-    assert.match(indexSource, /additionalPatches: \[[^\n]*, webOverlay, titleOverlay\],/);
+    const host = await fs.readFile(new URL('../src/nativeTaskHost.ts', import.meta.url), 'utf8');
+    assert.match(host, /const webOverlay = await prepareWebAccessOverlay\(root\)/);
+    assert.match(host, /'--patch', webOverlay/);
 });
 
 test('真实 DSH 合成配置：acp 与 web profile 统一覆盖为 Search API + 本机 http Fetch', async t => {
@@ -211,7 +211,7 @@ test('真实 DSH 合成配置：acp 与 web profile 统一覆盖为 Search API +
     assert.equal(await fs.readFile(conflictProfile, 'utf8'), conflictYaml);
 });
 
-test('真实主聊天 ACP：忽略旧 profile web 配置，搜索走 Search API 且抓网页走本机 http', { timeout: 45_000 }, async t => {
+test('真实主聊天 Web：忽略旧 profile web 配置，搜索走 Search API 且抓网页走本机 http', { timeout: 45_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-acp-web-access-'));
     const workspace = path.join(root, 'workspace');
     const dataDir = path.join(root, 'data');
@@ -244,11 +244,12 @@ test('真实主聊天 ACP：忽略旧 profile web 配置，搜索走 Search API 
     await fs.writeFile(synthetic, yaml.stringify([
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
+        { id: 'session-title-llm', disabled: true },
     ]));
     const webOverlay = await prepareWebAccessOverlay(dataDir);
     const memory = new MemoryManager(workspace);
     const sessions = new SessionManager(dataDir);
-    engine = new AcpEngineManager(workspace, memory, sessions, {
+    engine = new WebEngineManager(workspace, memory, sessions, {
         dshProfileDir,
         additionalPatches: [synthetic, webOverlay],
         privateEnvironment: {

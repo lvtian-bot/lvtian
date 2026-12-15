@@ -66,7 +66,7 @@ async function listSkills(ctx: Context, sessionId: SessionId | undefined, signal
     const skills = ctx.get('skills');
     if (!skills) return [];
 
-    // The ACP host runs in the configured workspace and creates agents without a preset.
+    // Use the shared Web host's workspace before the first chat session.
     let cwd = process.cwd();
     let agent = sessionId === undefined ? undefined : ctx.agents.get(sessionId);
     if (sessionId !== undefined && !agent) {
@@ -85,7 +85,7 @@ async function listSkills(ctx: Context, sessionId: SessionId | undefined, signal
     return catalog.filter(isUserInvocable).map(({ name, description }) => ({ name, description }));
 }
 
-/** Serve the App catalog over the existing private channel to the main ACP process. */
+/** Serve the App catalog over the existing private channel to the main Web process. */
 export function apply(ctx: Context): (() => void) | void {
     if (!process.send) return;
     const lifetime = new AbortController();

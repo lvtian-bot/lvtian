@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -31,7 +31,7 @@ async function startRuntime(t, holdReply = false, reuseRoot) {
     const config = { workspace: root, dataDir, dshProfileDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(root);
-    const engine = new AcpEngineManager(root, memory, sessions, {
+    const engine = new WebEngineManager(root, memory, sessions, {
         dshProfileDir, privateEnvironment: {
             DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_JOB_RELEASE: releaseFile,
             ...(holdReply ? { LVTIAN_TEST_REPLY_RELEASE: releaseReply } : {}),
@@ -74,7 +74,7 @@ async function until(read, description, timeout = 9000) {
 }
 
 for (const scenario of ['foreground', 'registered', 'settled', 'delivered', 'lost-reply', 'forced-reclaim']) {
-    test(`abrupt ACP restart reconciles ${scenario} native work without reopening the session`, { timeout: 30_000 }, async t => {
+    test(`abrupt Web restart reconciles ${scenario} native work without reopening the session`, { timeout: 30_000 }, async t => {
         const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-job-recovery-'));
         let current;
         t.after(async () => {
@@ -169,21 +169,17 @@ for (const scenario of ['foreground', 'registered', 'settled', 'delivered', 'los
     });
 }
 
-test('real ACP job leaves chat available and publishes one persistent reply after settlement', { timeout: 20_000 }, async t => {
+test('real Web job leaves chat available and publishes one persistent reply after settlement', { timeout: 20_000 }, async t => {
     const { root, engine, sessions, dataDir, releaseFile, expectNormalTurn } = await startRuntime(t);
     await expectNormalTurn('first-response', '启动一个测试任务');
     await expectNormalTurn('second-response', '后台等待期间继续聊天');
     assert.equal(engine.isRunning('main'), false);
     assert.ok(!sessions.getOrCreateSession('main').messages.some(message => message.id.startsWith('job-reply-')));
     sessions.setPendingBackground('main', '已有摘要：作业仍在运行', true);
-    // Exercise the installed ACP implementation, not just the mock's close handler.
-    const context = engine.connection?.context;
-    assert.ok(context);
-    const project = await context.request('session/new', { cwd: root, mcpServers: [] });
-    await context.request('session/close', { sessionId: project.sessionId });
-    await assert.rejects(context.request('session/prompt', { sessionId: project.sessionId, prompt: [] }));
-    const resumed = await context.request('session/resume', { sessionId: project.sessionId, cwd: root });
-    assert.ok(Array.isArray(resumed.configOptions));
+    const transport = engine.connection?.transport;
+    const project = await transport.create(root);
+    assert.notEqual(project, sessions.getDshSessionId('main'));
+    assert.equal(await transport.resume(project), project);
     const waitLimit = Date.now() + 6000;
     await fs.writeFile(releaseFile, 'settle');
     while (!sessions.getOrCreateSession('main').messages.some(message => message.id.startsWith('job-reply-')) && Date.now() < waitLimit) {
@@ -197,7 +193,7 @@ test('real ACP job leaves chat available and publishes one persistent reply afte
 });
 
 for (const operation of ['upgrade', 'permission']) {
-    test(`${operation} preserves real ACP jobs through settlement and durable reply`, { timeout: 20_000 }, async t => {
+    test(`${operation} preserves real Web jobs through settlement and durable reply`, { timeout: 20_000 }, async t => {
         const { engine, server, dataDir, releaseFile, releaseReply, expectNormalTurn } = await startRuntime(t, true);
         await expectNormalTurn('start-background', '启动后台作业');
         assert.equal(engine.hasActiveTasks(), false);

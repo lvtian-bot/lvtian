@@ -1,21 +1,30 @@
 import path from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { writeDshOverlay } from './dshOverlay.js';
-import { NativeTaskHost, type NativeTaskHostOptions } from './nativeTaskHost.js';
+import { NativeTaskHost, type ChatHostConfig, type NativeTaskHostOptions } from './nativeTaskHost.js';
 import { NativeTaskClient } from './nativeTaskClient.js';
 import { NativeTaskService } from './nativeTaskService.js';
 import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 
 const workspaceUnavailable = JSON.stringify({ error: 'workspace_unavailable' });
 
-export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'workspace' | 'modelEnvironment' | 'mainModelSource'>;
+export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'workspace' | 'modelEnvironment' | 'mainModelSource' | 'chatOnly'>;
 
 /** Process/connection supervision only. All time rules and delivery belong to Harness. */
 export class NativeTaskRuntime {
     readonly service: NativeTaskService;
     private readonly host: NativeTaskHost;
+    get chatOnly(): boolean { return !!this.options.chatOnly; }
+    private chat?: ChatHostConfig;
+    configureChat(chat: ChatHostConfig): void {
+        this.host.configureChat(chat);
+        this.chat = chat;
+    }
+    async chatClient(): Promise<NativeTaskClient> {
+        if (!this.chat) throw new Error('web_chat_not_configured');
+        return this.getClient();
+    }
+
     private client?: NativeTaskClient;
     private connecting?: Promise<NativeTaskClient>;
     private closed = false;
@@ -93,7 +102,7 @@ export class NativeTaskRuntime {
             }
             if (this.upgradeHeld) throw new Error('native_tasks_upgrade_pending');
             const endpoint = await this.host.start();
-            const client = await NativeTaskClient.connect({ origin: endpoint.origin, bootToken: endpoint.token });
+            const client = await NativeTaskClient.connect({ origin: endpoint.origin, bootToken: endpoint.token, approve: this.chat?.approve });
             if (this.closed) { await client.dispose(); throw new Error('native_tasks_stopped'); }
             this.client = client;
             this.retryMs = 500;
@@ -140,14 +149,5 @@ export class NativeTaskRuntime {
             try { await this.client?.dispose(); }
             finally { this.client = undefined; await this.host.stop(); }
         } finally { this.ownerLease.close(); }
-    }
-
-    /** Only a local module path is written; bearer credentials remain in child environment. */
-    async prepareAcpOverlay(): Promise<string> {
-        if (this.closed) throw new Error('native_tasks_stopped');
-        return writeDshOverlay(this.options.root, 'acp-task-bridge', [{ insert: [{
-            id: 'lvtian-task-tool-bridge',
-            name: fileURLToPath(new URL('./nativeTaskToolBridge.js', import.meta.url)),
-        }] }], 'native_task_bridge_overlay_conflict');
     }
 }

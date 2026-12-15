@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import * as acp from '@agentclientprotocol/sdk';
-import { AcpEngineManager, formatToolDetails, extractToolOutput } from '../dist/acpEngineManager.js';
+import { WebEngineManager, formatToolDetails, extractToolOutput } from './fixtures/chatContract.mjs';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 
@@ -204,7 +204,7 @@ function createMockEngineApp(options = {}) {
 }
 
 /**
- * 构造接入模拟引擎的 AcpEngineManager
+ * 构造接入模拟引擎的 WebEngineManager
  */
 function buildManager(agentOptions = {}, managerOptions = {}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-acp-test-'));
@@ -249,7 +249,7 @@ function buildManager(agentOptions = {}, managerOptions = {}) {
         };
     };
 
-    const manager = new AcpEngineManager(tmp, memoryManager, sessionManager, {
+    const manager = new WebEngineManager(tmp, memoryManager, sessionManager, {
         connectEngine,
         ...managerOptions,
     });
@@ -550,7 +550,7 @@ test('引擎子进程启动失败时走错误终态，服务端不崩溃', async
     const memoryManager = new MemoryManager(tmp);
     const sessionManager = new SessionManager(path.join(tmp, 'data'));
     // 不注入连接工厂：走真实 spawn 路径，工作区目录不存在触发子进程 error 事件
-    const manager = new AcpEngineManager(path.join(tmp, 'no-such-workspace'), memoryManager, sessionManager);
+    const manager = new WebEngineManager(path.join(tmp, 'no-such-workspace'), memoryManager, sessionManager);
 
     const events = [];
     sessionManager.addMessage('main', { id: 'asst-1', role: 'assistant', content: '', timestamp: Date.now(), status: 'processing' });

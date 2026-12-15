@@ -375,7 +375,7 @@ async function createWorkspaceEngine(t, approvalTimeoutMs, withCatalog = false) 
     const { default: os } = await import('node:os');
     const { fileURLToPath } = await import('node:url');
     const { default: yaml } = await import('yaml');
-    const { AcpEngineManager } = await import('../dist/acpEngineManager.js');
+    const { WebEngineManager } = await import('../dist/webEngineManager.js');
     const { MemoryManager } = await import('../dist/memoryManager.js');
     const { SessionManager } = await import('../dist/sessionManager.js');
 
@@ -398,7 +398,7 @@ async function createWorkspaceEngine(t, approvalTimeoutMs, withCatalog = false) 
         patches.push(await prepareAutonomousJobReplyOverlay(dataDir));
     }
     const sessions = new SessionManager(dataDir);
-    const engine = new AcpEngineManager(root, new MemoryManager(root), sessions, {
+    const engine = new WebEngineManager(root, new MemoryManager(root), sessions, {
         dshProfileDir,
         approvalTimeoutMs,
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },

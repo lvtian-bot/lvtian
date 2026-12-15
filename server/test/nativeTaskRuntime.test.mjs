@@ -81,17 +81,21 @@ test('parent metadata ownership persists while native child is absent and until 
   finally { await replacement.stop(); }
 });
 
-test('ACP overlay contains only the local plugin path and protects modified files', async () => {
+test('Web 主聊天预设只注册已有任务工具并保护已修改的配置', async () => {
+  const { prepareChatPreset } = await import('../dist/webChatPreset.js');
   const runtime = await runtimeFixture();
   await writeFile(path.join(runtime.options.root, 'acp-task-bridge.patch.yml'), 'legacy-install-path');
-  const overlay = await runtime.prepareAcpOverlay();
-  assert.match(path.basename(overlay), /^acp-task-bridge-[0-9a-f]{16}\.patch\.yml$/);
+  const overlay = await prepareChatPreset(runtime.options.root, true);
+  assert.match(path.basename(overlay), /^managed-chat-[0-9a-f]{16}\.patch\.yml$/);
   const content = await readFile(overlay, 'utf8');
+  assert.doesNotMatch(content, /dsh-tool-schedule/);
+  const disabled = await readFile(await prepareChatPreset(runtime.options.root, false), 'utf8');
+  assert.doesNotMatch(disabled, /nativeTaskToolBridge|dsh-tool-schedule/);
   assert.match(content, /nativeTaskToolBridge\.js/);
   assert.doesNotMatch(content, /Bearer|TOKEN|Cookie|fixture-token/);
-  assert.equal(await runtime.prepareAcpOverlay(), overlay);
+  assert.equal(await prepareChatPreset(runtime.options.root, true), overlay);
   await writeFile(overlay, 'user modified');
-  await assert.rejects(runtime.prepareAcpOverlay(), /overlay_conflict/);
+  await assert.rejects(prepareChatPreset(runtime.options.root, true), /overlay_conflict/);
   assert.equal(await readFile(overlay, 'utf8'), 'user modified');
   await runtime.stop();
 });

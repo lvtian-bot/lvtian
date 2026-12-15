@@ -9,7 +9,7 @@ import os from 'node:os';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { NativeTaskServiceError } from '../dist/nativeTaskService.js';
 import { NativeTaskClientError } from '../dist/nativeTaskClient.js';
 
@@ -17,7 +17,7 @@ async function fixture(runtime) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-task-http-'));
   const sm = new SessionManager(root);
   const mm = new MemoryManager(root);
-  const engine = new AcpEngineManager(root, mm, sm, { connectEngine: async () => { throw new Error('Must not start main chat'); } });
+  const engine = new WebEngineManager(root, mm, sm, { connectEngine: async () => { throw new Error('Must not start main chat'); } });
   const server = new LvtianServer({ port: 0, host: '127.0.0.1', token: 'fixture-bearer', workspace: root, dataDir: root, assistantName: 'Test' }, sm, mm, engine, undefined, undefined, runtime);
   await server.start();
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;

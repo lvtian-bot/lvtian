@@ -13,7 +13,7 @@ function fixture(t) {
     const events = [], executions = [], notifications = [];
     const server = Object.assign(Object.create(LvtianServer.prototype), {
         sessionManager: sessions, isDraining: false,
-        acpEngine: {
+        webEngine: {
             isRunning: () => false, notifyChatSupplement() {},
             async execute(_session, id, content, hooks) {
                 const release = Promise.withResolvers();
@@ -65,11 +65,11 @@ test('即时收件与创建回复一同失败，不确认也不执行，原 ID �
 
 test('已收件的排队消息创建回复失败后仍排队，重启恢复原有顺序', t => {
     const { fail, send, server, main, events, executions, reopen } = fixture(t);
-    server.acpEngine.isRunning = () => true;
+    server.webEngine.isRunning = () => true;
     send();
     server.handleChat({}, 'main', 'later', '后续消息');
     const seq = main.currentSeq;
-    server.acpEngine.isRunning = () => false;
+    server.webEngine.isRunning = () => false;
     fail(event => event.taskState === 'processing');
     server.chat.processNextQueuedMessage('main');
     assert.equal(executions.length, 0);
@@ -124,7 +124,7 @@ test('冲刷流式文本触发快照时，未成功入队的提问不会在重�
     send();
     executions[0].hooks.onDelta('正在写入');
     sessions.rotateThresholdBytes = 1;
-    server.acpEngine.isRunning = () => true;
+    server.webEngine.isRunning = () => true;
     const append = sessions.appendRaw.bind(sessions);
     sessions.appendRaw = (id, line, rotate) => !line.includes('rejected') && append(id, line, rotate);
     assert.equal(server.handleChat({}, 'main', 'rejected', '排队失败'), false);
@@ -157,7 +157,7 @@ test('已结束的回调不能修改旧回复、领取新消息或清除下一�
     server.handleChat({}, 'main', 'next', '下一轮');
     const second = executions[1].hooks;
     second.onApprovalRequest({ approvalId: 'current', prompt: '新审批', status: 'pending' });
-    server.acpEngine.isRunning = () => true;
+    server.webEngine.isRunning = () => true;
     server.handleChat({}, 'main', 'queued', '排队中');
     const before = structuredClone(main);
     const count = events.length;

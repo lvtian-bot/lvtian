@@ -105,7 +105,7 @@ export class TaskReportStore {
             .run(`evidence-unavailable:${id}`, row.taskId, row.title, JSON.stringify({ ...result, evidenceIssue: 'delivery_unavailable' }));
     }
     accepted(id: string): void { this.db.prepare('UPDATE reports SET attempts=attempts+1 WHERE id=?').run(id); }
-    /** Persist before writing ACP input. An uncertain outcome still consumes this session's claim. */
+    /** Persist before writing Web input. An uncertain outcome still consumes this session's claim. */
     claimSubmission(id: string, engineSessionId: string): boolean {
         this.db.exec('BEGIN IMMEDIATE');
         try {

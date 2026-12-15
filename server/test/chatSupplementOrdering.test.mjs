@@ -26,7 +26,7 @@ for (const rotateBytes of [undefined, '1']) {
         // Execute the real server callback wiring without opening a port or starting a model.
         const server = Object.create(LvtianServer.prototype);
         Object.assign(server, { sessionManager: sessions, isDraining: false,
-            acpEngine: { execute: async (_session, _id, _content, hooks) => { callbacks = hooks; } },
+            webEngine: { execute: async (_session, _id, _content, hooks) => { callbacks = hooks; } },
             broadcastSession: (_session, event) => events.push(structuredClone(event)),
             chatReplyImages: { save: () => 'b'.repeat(64) },
         });

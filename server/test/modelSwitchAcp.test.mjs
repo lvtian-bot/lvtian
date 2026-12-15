@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { setTimeout as delay } from 'node:timers/promises';
 import { test } from 'node:test';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -26,7 +26,8 @@ async function waitFor(read, description) {
     assert.fail(`Timed out waiting for ${description}`);
 }
 
-test('App model API switches the same real ACP session through requests, jobs and recovery', { timeout: 30_000 }, async t => {
+// 此用例依次冷启动三次 Web，给每次启动留出预算。单次模型请求和后台汇报仍有独立的等待上限。
+test('App model API switches the same real Web session through requests, jobs and recovery', { timeout: 90_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-acp-model-'));
     const dshHome = path.join(root, '.dsh');
     const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
@@ -50,7 +51,7 @@ test('App model API switches the same real ACP session through requests, jobs an
     async function start() {
         const sessions = new SessionManager(dataDir);
         const memory = new MemoryManager(root);
-        const engine = new AcpEngineManager(root, memory, sessions, {
+        const engine = new WebEngineManager(root, memory, sessions, {
             dshProfileDir, additionalPatches: [overlay, replyOverlay], autonomousJobReplies: true,
             privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
         });

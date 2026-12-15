@@ -15,7 +15,7 @@ import {
 } from '../dist/dshConfigManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from './fixtures/chatContract.mjs';
 import { ContextConsolidator } from '../dist/contextConsolidator.js';
 import { FileManager } from '../dist/fileManager.js';
 import { LvtianServer } from '../dist/server.js';
@@ -182,7 +182,7 @@ test('DshConfigManager: 模型选择读写、双条目同步维护、既有字�
     }
 });
 
-test('AcpEngineManager: triggerHandover 即时提炼、重置底层绑定并无缝接力新会话', async () => {
+test('WebEngineManager: triggerHandover 即时提炼、重置底层绑定并无缝接力新会话', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-handover-test-'));
     try {
         const workspaceDir = path.join(tmpDir, 'workspace');
@@ -260,7 +260,7 @@ test('AcpEngineManager: triggerHandover 即时提炼、重置底层绑定并无�
                 return { stopReason: 'end_turn' };
             });
 
-        const engine = new AcpEngineManager(workspaceDir, memoryManager, sessionManager, {
+        const engine = new WebEngineManager(workspaceDir, memoryManager, sessionManager, {
             connectEngine: connectMockEngine(mockApp),
             dshProfileDir: path.join(tmpDir, 'dsh', 'profiles', 'acp'),
             contextConsolidator: mockConsolidator,
@@ -305,7 +305,7 @@ test('AcpEngineManager: triggerHandover 即时提炼、重置底层绑定并无�
     }
 });
 
-test('AcpEngineManager: triggerHandover 中断运行中任务并广播 stopped，同时对齐自定义 profile 目录', async () => {
+test('WebEngineManager: triggerHandover 中断运行中任务并广播 stopped，同时对齐自定义 profile 目录', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-handover-interrupt-test-'));
     try {
         const workspaceDir = path.join(tmpDir, 'workspace');
@@ -326,14 +326,14 @@ test('AcpEngineManager: triggerHandover 中断运行中任务并广播 stopped�
                 agentCapabilities: {},
             }))
             .onRequest(acp.methods.agent.authenticate, () => ({}))
-            .onRequest(acp.methods.agent.session.new, () => ({ sessionId: 'engine-sess-hang' }))
+            .onRequest(acp.methods.agent.session.new, () => ({ sessionId: crypto.randomUUID() }))
             .onRequest(acp.methods.agent.session.prompt, async () => {
                 resolvePromptStart();
                 await new Promise(() => {}); // 挂起模拟长任务
                 return { stopReason: 'end_turn' };
             });
 
-        const engine = new AcpEngineManager(workspaceDir, memoryManager, sessionManager, {
+        const engine = new WebEngineManager(workspaceDir, memoryManager, sessionManager, {
             connectEngine: connectMockEngine(mockApp),
             dshProfileDir,
         });
@@ -404,7 +404,7 @@ test('AcpEngineManager: triggerHandover 中断运行中任务并广播 stopped�
     }
 });
 
-test('AcpEngineManager: 轮换交接首轮 prompt 被中断退出时，绝不擦除心智提要与交接标记', async () => {
+test('WebEngineManager: 轮换交接首轮 prompt 被中断退出时，绝不擦除心智提要与交接标记', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-relay-interrupt-test-'));
     try {
         const workspaceDir = path.join(tmpDir, 'workspace');
@@ -434,7 +434,7 @@ test('AcpEngineManager: 轮换交接首轮 prompt 被中断退出时，绝不擦
                 return { stopReason: 'end_turn' };
             });
 
-        const engine = new AcpEngineManager(workspaceDir, memoryManager, sessionManager, {
+        const engine = new WebEngineManager(workspaceDir, memoryManager, sessionManager, {
             connectEngine: connectMockEngine(mockApp),
             dshProfileDir,
         });
@@ -692,7 +692,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
 
         const sessionManager = new SessionManager(dataDir);
         const memoryManager = new MemoryManager(workspaceDir);
-        const engine = new AcpEngineManager(workspaceDir, memoryManager, sessionManager, {
+        const engine = new WebEngineManager(workspaceDir, memoryManager, sessionManager, {
             dshProfileDir,
             connectEngine: async () => { assert.fail('隔离目录测试不应创建会话'); },
         });
