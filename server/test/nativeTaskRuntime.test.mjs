@@ -25,6 +25,30 @@ test('starts proactively, reuses checked connection, and disposes client before 
   await assert.rejects(runtime.start(), /native_tasks_stopped/);
 });
 
+test('停止无响应宿主时，正在读目录的请求等待新连接，旧连接不能终止新宿主', async t => {
+  const runtime = await runtimeFixture();
+  t.after(() => runtime.stop());
+  const catalog = Promise.withResolvers();
+  const clients = [
+    { catalog: () => catalog.promise, dispose: async () => {} },
+    { catalog: async () => [], dispose: async () => {} },
+  ];
+  let starts = 0;
+  let stops = 0;
+  runtime.host.start = async () => ({ origin: 'http://127.0.0.1:3100', token: 'fixture-token' });
+  runtime.host.stop = async () => { stops++; };
+  t.mock.method(NativeTaskClient, 'connect', async () => clients[starts++]);
+  await runtime.start();
+  const reading = runtime.status();
+  await runtime.stopUnresponsiveHost(clients[0]);
+  catalog.resolve([]);
+  assert.deepEqual(await reading, { enabled: true, available: true });
+  assert.equal(starts, 2);
+  await runtime.stopUnresponsiveHost(clients[0]);
+  assert.equal(stops, 1);
+  assert.equal(runtime.client, clients[1]);
+});
+
 test('status reports an unavailable host without running or replaying task operations', async t => {
   const runtime = await runtimeFixture();
   runtime.host.start = async () => ({ origin: 'http://127.0.0.1:3100', token: 'fixture-token' });
@@ -81,17 +105,21 @@ test('parent metadata ownership persists while native child is absent and until 
   finally { await replacement.stop(); }
 });
 
-test('ACP overlay contains only the local plugin path and protects modified files', async () => {
+test('Web 主聊天预设只注册已有任务工具并保护已修改的配置', async () => {
+  const { prepareChatPreset } = await import('../dist/webChatPreset.js');
   const runtime = await runtimeFixture();
   await writeFile(path.join(runtime.options.root, 'acp-task-bridge.patch.yml'), 'legacy-install-path');
-  const overlay = await runtime.prepareAcpOverlay();
-  assert.match(path.basename(overlay), /^acp-task-bridge-[0-9a-f]{16}\.patch\.yml$/);
+  const overlay = await prepareChatPreset(runtime.options.root, true);
+  assert.match(path.basename(overlay), /^managed-chat-[0-9a-f]{16}\.patch\.yml$/);
   const content = await readFile(overlay, 'utf8');
+  assert.doesNotMatch(content, /dsh-tool-schedule/);
+  const disabled = await readFile(await prepareChatPreset(runtime.options.root, false), 'utf8');
+  assert.doesNotMatch(disabled, /nativeTaskToolBridge|dsh-tool-schedule/);
   assert.match(content, /nativeTaskToolBridge\.js/);
   assert.doesNotMatch(content, /Bearer|TOKEN|Cookie|fixture-token/);
-  assert.equal(await runtime.prepareAcpOverlay(), overlay);
+  assert.equal(await prepareChatPreset(runtime.options.root, true), overlay);
   await writeFile(overlay, 'user modified');
-  await assert.rejects(runtime.prepareAcpOverlay(), /overlay_conflict/);
+  await assert.rejects(prepareChatPreset(runtime.options.root, true), /overlay_conflict/);
   assert.equal(await readFile(overlay, 'utf8'), 'user modified');
   await runtime.stop();
 });

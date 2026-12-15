@@ -90,7 +90,7 @@ interface PendingDelta {
 }
 
 export class SessionManager {
-    private dataDir: string;
+    readonly dataDir: string;
     private sessionsDir: string;
     private sessions: Map<string, SessionData> = new Map();
     /** 轮换阈值（字节），构造时从环境变量 LVTIAN_SESSION_ROTATE_BYTES 读取 */
@@ -961,13 +961,17 @@ export class SessionManager {
         return session.dshSessionId;
     }
 
-    /** Record both changes together so reopening cannot lose the pending handoff. */
-    public resetBindingForHandoff(sessionId: string): void {
+    /** 新绑定与待接力标记共用一条日志，重启时不能只恢复到一个空白会话。 */
+    public resetBindingForHandoff(sessionId: string, dshSessionId = ''): void {
         const session = this.getOrCreateSession(sessionId);
         const at = Date.now();
-        const previous = { dshSessionId: session.dshSessionId, handoffPending: session.handoffPending, updatedAt: session.updatedAt };
-        Object.assign(session, { dshSessionId: '', handoffPending: true, updatedAt: at });
-        if (!this.appendEvent(sessionId, { t: 'dsh', at, dshSessionId: '', workspaceContextVersion: session.workspaceContextVersion, handoffPending: true })) {
+        const previous = {
+            dshSessionId: session.dshSessionId, workspaceContextVersion: session.workspaceContextVersion,
+            handoffPending: session.handoffPending, updatedAt: session.updatedAt,
+        };
+        const binding = { dshSessionId, workspaceContextVersion: WORKSPACE_CONTEXT_VERSION, handoffPending: true };
+        Object.assign(session, binding, { updatedAt: at });
+        if (!this.appendEvent(sessionId, { t: 'dsh', at, ...binding })) {
             Object.assign(session, previous);
             throw new Error('session_handoff_not_persisted');
         }

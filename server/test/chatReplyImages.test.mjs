@@ -7,14 +7,13 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { FileManager } from '../dist/fileManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
-import { prepareWorkspaceContextOverlay } from '../dist/workspaceContextConfig.js';
 
-test('actual ACP preserves reply images across live delivery and history, with authenticated file loading', { timeout: 25_000 }, async t => {
+test('actual Web preserves reply images across live delivery and history, with authenticated file loading', { timeout: 25_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-images-'));
     const workspace = path.join(root, 'workspace');
     const dataDir = path.join(root, 'data');
@@ -34,10 +33,10 @@ test('actual ACP preserves reply images across live delivery and history, with a
     await fs.writeFile(path.join(workspace, 'invalid.png'), 'not image data');
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(workspace);
-    const engine = new AcpEngineManager(workspace, memory, sessions, {
+    const engine = new WebEngineManager(workspace, memory, sessions, {
         dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_WORKSPACE: workspace },
-        additionalPatches: [patch, await prepareWorkspaceContextOverlay(dataDir)],
+        additionalPatches: [patch],
     });
     const token = 'reply-image-test';
     const server = new LvtianServer({ port: 0, host: '127.0.0.1', token, workspace, dataDir, assistantName: 'Test' },

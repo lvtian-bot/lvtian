@@ -4,6 +4,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import { loadBaselineInstructions } from '@deepseek-ai/dsh-agent-instructions';
 import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt';
+import { CHAT_PRESET } from './webChatPreset.js';
 import { scopedInstructionFiles, SHARED_WORKSPACE_FILES } from './workspaceInstructionsPlugin.js';
 
 export const inject = ['systemPrompt'];
@@ -11,40 +12,38 @@ export const inject = ['systemPrompt'];
 const stockPersona = 'You are a coding agent powered by the {{model}} model.';
 
 /** 装配共用的绿天工作区规则；Schedule 的原生预设仍负责普通 AGENTS.md。 */
-export function apply(ctx: Context, config?: { scheduledWorkspace?: string }): void {
+export function apply(ctx: Context, config: { scheduledWorkspace: string }): void {
     const workspaceRules = fs.readFileSync(new URL('../prompts/既有工作区规则.md', import.meta.url), 'utf8');
-    const scheduledWorkspace = config?.scheduledWorkspace;
+    const { scheduledWorkspace } = config;
+    const isChat = (session?: Agent['session']) => !!session && session.header.agentPreset === CHAT_PRESET &&
+        !session.header.parentSession && session.header.origin !== 'subagent' && !session.header.delegationDepth;
     const scheduled = new WeakMap<Agent['session'], Agent>();
-    if (scheduledWorkspace) {
-        ctx.on('agent/inbox/claimed', ({ agent, message }) => {
-            const { cwd, origin, parentSession, delegationDepth } = agent.session.header;
-            if ((message.source as { kind: string }).kind === 'schedule' && cwd &&
-                path.resolve(cwd) === path.resolve(scheduledWorkspace) && origin !== 'subagent' &&
-                !parentSession && !delegationDepth) scheduled.set(agent.session, agent);
-        });
-    }
+    ctx.on('agent/inbox/claimed', ({ agent, message }) => {
+        const { cwd, origin, parentSession, delegationDepth } = agent.session.header;
+        if ((message.source as { kind: string }).kind === 'schedule' && cwd &&
+            path.resolve(cwd) === path.resolve(scheduledWorkspace) && origin !== 'subagent' &&
+            !parentSession && !delegationDepth) scheduled.set(agent.session, agent);
+    });
     ctx.systemPrompt.section({
         name: 'lvtian:workspace-rules', order: 10300, interpolate: false,
-        text: ({ session }) => !scheduledWorkspace || (session && scheduled.has(session)) ? workspaceRules : '',
+        text: ({ session }) => isChat(session) || (session && scheduled.has(session)) ? workspaceRules : '',
     });
-    if (!scheduledWorkspace) {
-        ctx.systemPrompt.section({
-            name: 'lvtian:chat-image-references', order: 10310, interpolate: false,
-            text: 'When the user needs to see an image from the workspace, embed it in the final reply as a Markdown image, using ![Description](</absolute/path/to/image.png>). The app displays the referenced image inline.',
-        });
-        ctx.systemPrompt.section({
-            name: 'lvtian:chat-file-references', order: 10320, interpolate: false,
-            text: 'When delivering a workspace file, include a Markdown link to its actual absolute path. Percent-encode each filename and directory name once (as with encodeURIComponent), keeping path separators as "/" and preserving a Windows drive prefix if present. A literal "%" in a name must become "%25". For example, results%20final.md must be linked as [results%20final.md](</workspace/results%2520final.md>).',
-        });
-    }
+    ctx.systemPrompt.section({
+        name: 'lvtian:chat-image-references', order: 10310, interpolate: false,
+        text: ({ session }) => !isChat(session) ? '' : 'When the user needs to see an image from the workspace, embed it in the final reply as a Markdown image, using ![Description](</absolute/path/to/image.png>). The app displays the referenced image inline.',
+    });
+    ctx.systemPrompt.section({
+        name: 'lvtian:chat-file-references', order: 10320, interpolate: false,
+        text: ({ session }) => !isChat(session) ? '' : 'When delivering a workspace file, include a Markdown link to its actual absolute path. Percent-encode each filename and directory name once (as with encodeURIComponent), keeping path separators as "/" and preserving a Windows drive prefix if present. A literal "%" in a name must become "%25". For example, results%20final.md must be linked as [results%20final.md](</workspace/results%2520final.md>).',
+    });
     ctx.on('system-prompt/assemble', async (_presentation, { session, signal }, next) => {
         const presentation = await next();
         const agent = session && scheduled.get(session);
-        if (scheduledWorkspace && !agent) return presentation;
+        if (!agent && !isChat(session)) return presentation;
         // 绿天规则本身已有助理定位；仅移除上游通用定位，保留部署自定义值。
         const sections = presentation.sections.filter(section =>
             section.name !== PERSONA_PREFIX_SECTION || section.text !== stockPersona);
-        if (!scheduledWorkspace || !agent) return { ...presentation, sections };
+        if (!agent) return { ...presentation, sections };
         // Web 预设已有原生 AGENTS.md 加载器。此处只补共享档案，避免两个原生插件
         // 同时改写同一会话的指令基线；来源、字节预算和渲染沿用 DSH 原生加载。
         const files = await scopedInstructionFiles(agent.ctx, scheduledWorkspace, signal, true);

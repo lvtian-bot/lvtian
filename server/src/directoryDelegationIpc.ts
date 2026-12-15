@@ -8,7 +8,7 @@ interface Frame {
     allowed?: boolean;
 }
 
-// The ACP wire uses the same user source for ordinary prompts and task reports.
+// The Web wire uses the same user source for ordinary prompts and task reports.
 // Identify a single live main-chat prompt on the private channel before dispatch.
 export function bindDirectoryDelegation(child: ChildProcess) {
     let ready = false;

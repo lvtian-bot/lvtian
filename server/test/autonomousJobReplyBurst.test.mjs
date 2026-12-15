@@ -5,14 +5,14 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 
 const cwd = fileURLToPath(new URL('../', import.meta.url));
 
-test('real ACP forwards 1,200 ordinary updates in order before prompt completion', { timeout: 20_000 }, async t => {
+test('real Web forwards 1,200 ordinary updates in order before prompt completion', { timeout: 20_000 }, async t => {
     await fs.access(path.join(cwd, 'node_modules', '@deepseek-ai', 'dsh', 'lib', 'bin.js'));
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-acp-burst-'));
     const dshHome = path.join(root, '.dsh');
@@ -25,7 +25,7 @@ test('real ACP forwards 1,200 ordinary updates in order before prompt completion
         { id: 'session-telemetry-otel', disabled: true },
         { insert: [{ id: 'local-autonomous-smoke', name: fileURLToPath(new URL('./fixtures/autonomousReplySmokePlugin.mjs', import.meta.url)) }] },
     ]));
-    const engine = new AcpEngineManager(root, new MemoryManager(root), new SessionManager(dataDir), {
+    const engine = new WebEngineManager(root, new MemoryManager(root), new SessionManager(dataDir), {
         dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
         additionalPatches: [modelPatch, await prepareAutonomousJobReplyOverlay(dataDir)],

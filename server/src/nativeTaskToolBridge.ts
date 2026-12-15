@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { Context } from '@deepseek-ai/cordis';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import type { JsonValue } from '@deepseek-ai/dsh-util-values';
@@ -7,6 +8,7 @@ export const inject = ['tools'];
 
 type BridgeErrorCode = 'task_api_unconfigured' | 'task_api_invalid_config' | 'task_api_aborted' | 'task_api_timeout' | 'task_api_unavailable' | 'task_api_unauthorized' | 'task_api_not_found' | 'task_api_conflict' | 'task_api_invalid_input' | 'task_api_invalid_response';
 export interface NativeTaskHttpRequest {
+  sessionId?: string;
   method: 'GET' | 'POST';
   path: string;
   body?: JsonValue;
@@ -109,21 +111,48 @@ export function createNativeTaskToolDefinitions(options: NativeTaskToolBridgeOpt
   return [
     defineTool({ name: 'lvtian_task_create', description: 'Create an authorized native scheduled task in an independent session, not execute it now. requestId is required: reuse it for the same intent, never blindly retry with a new id. pending/unknown are NOT arranged; only ready confirms authoritative catalog readback. Poll lvtian_task_operation for confirmation.', parameters: {
       requestId: { type: 'string', required: true, description: 'Stable idempotency key for this exact creation intent.' }, title: { type: 'string', required: true }, prompt: { ...prompt, required: true }, timing: { ...timing, required: true },
-    }, output, execute: (args, exec) => request({ method: 'POST', path: '/api/tasks', body: args, signal: exec.signal }) }),
-    defineTool({ name: 'lvtian_task_list', description: 'Read the authorized native task catalog, including active, paused and ended rules. Rule/delivery status is not execution success.', parameters: {}, output, execute: (_args, exec) => request({ method: 'GET', path: '/api/tasks?view=native', signal: exec.signal }) }),
-    defineTool({ name: 'lvtian_task_operation', description: 'Reconcile a creation by its original requestId. pending/unknown do not mean arranged; only ready confirms native catalog readback. Do not recreate on uncertainty.', parameters: { requestId: { type: 'string', required: true } }, output, execute: (args, exec) => request({ method: 'GET', path: `/api/task-operations/${encodeURIComponent(args.requestId)}`, signal: exec.signal }) }),
-    defineTool({ name: 'lvtian_task_update', description: 'Update, pause or resume an authorized task. First read lvtian_task_list and pass its complete record including updatedAt as expected, unchanged. Conflicts/unknown outcomes require readback, not blind retries.', parameters: { taskId, expected: { type: 'object', additionalProperties: true, required: true, description: 'Complete task record from the catalog, including updatedAt, unchanged.' }, title: { type: 'string' }, prompt, timing, active: { type: 'boolean', description: 'False pauses future deliveries without stopping queued or running work. True resumes a paused rule and lets Schedule choose its next occurrence. Omit for an ordinary edit.' } }, output, execute: ({ taskId: id, ...body }, exec) => request({ method: 'POST', path: taskPath(id, 'update'), body, signal: exec.signal }) }),
-    defineTool({ name: 'lvtian_task_delete', description: 'Delete an authorized task only after user confirmation. Removes the scheduling rule and native delivery history; does NOT retract already delivered messages or stop queued/running work.', parameters: { taskId }, output, execute: (args, exec) => request({ method: 'POST', path: taskPath(args.taskId, 'delete'), signal: exec.signal }) }),
+    }, output, execute: (args, exec) => request({ method: 'POST', path: '/api/tasks', body: args, sessionId: exec.agent?.session.id, signal: exec.signal }) }),
+    defineTool({ name: 'lvtian_task_list', description: 'Read the authorized native task catalog, including active, paused and ended rules. Rule/delivery status is not execution success.', parameters: {}, output, execute: (_args, exec) => request({ method: 'GET', path: '/api/tasks?view=native', sessionId: exec.agent?.session.id, signal: exec.signal }) }),
+    defineTool({ name: 'lvtian_task_operation', description: 'Reconcile a creation by its original requestId. pending/unknown do not mean arranged; only ready confirms native catalog readback. Do not recreate on uncertainty.', parameters: { requestId: { type: 'string', required: true } }, output, execute: (args, exec) => request({ method: 'GET', path: `/api/task-operations/${encodeURIComponent(args.requestId)}`, sessionId: exec.agent?.session.id, signal: exec.signal }) }),
+    defineTool({ name: 'lvtian_task_update', description: 'Update, pause or resume an authorized task. First read lvtian_task_list and pass its complete record including updatedAt as expected, unchanged. Conflicts/unknown outcomes require readback, not blind retries.', parameters: { taskId, expected: { type: 'object', additionalProperties: true, required: true, description: 'Complete task record from the catalog, including updatedAt, unchanged.' }, title: { type: 'string' }, prompt, timing, active: { type: 'boolean', description: 'False pauses future deliveries without stopping queued or running work. True resumes a paused rule and lets Schedule choose its next occurrence. Omit for an ordinary edit.' } }, output, execute: ({ taskId: id, ...body }, exec) => request({ method: 'POST', path: taskPath(id, 'update'), body, sessionId: exec.agent?.session.id, signal: exec.signal }) }),
+    defineTool({ name: 'lvtian_task_delete', description: 'Delete an authorized task only after user confirmation. Removes the scheduling rule and native delivery history; does NOT retract already delivered messages or stop queued/running work.', parameters: { taskId }, output, execute: (args, exec) => request({ method: 'POST', path: taskPath(args.taskId, 'delete'), sessionId: exec.agent?.session.id, signal: exec.signal }) }),
     defineTool({ name: 'lvtian_task_history', description: 'Read native delivery history. Delivery is not proof that model execution finished or succeeded.', parameters: { taskId, limit: { type: 'integer' }, before: { type: 'string' } }, output, execute: (args, exec) => {
       const query = new URLSearchParams();
       if (args.limit !== undefined) query.set('limit', String(args.limit));
       if (args.before !== undefined) query.set('before', args.before);
-      return request({ method: 'GET', path: `${taskPath(args.taskId, 'history')}${query.size ? `?${query}` : ''}`, signal: exec.signal });
+      return request({ method: 'GET', path: `${taskPath(args.taskId, 'history')}${query.size ? `?${query}` : ''}`, sessionId: exec.agent?.session.id, signal: exec.signal });
     } }),
-    defineTool({ name: 'lvtian_task_result', description: 'Read actual task-session execution facts and assistant output. Delivery/inactive/ended alone do not prove success; inspect endReason and uncertainty/truncation.', parameters: { taskId }, output, execute: (args, exec) => request({ method: 'GET', path: taskPath(args.taskId, 'result'), signal: exec.signal }) }),
+    defineTool({ name: 'lvtian_task_result', description: 'Read actual task-session execution facts and assistant output. Delivery/inactive/ended alone do not prove success; inspect endReason and uncertainty/truncation.', parameters: { taskId }, output, execute: (args, exec) => request({ method: 'GET', path: taskPath(args.taskId, 'result'), sessionId: exec.agent?.session.id, signal: exec.signal }) }),
   ];
 }
 
-export function apply(ctx: Context): void {
-  for (const definition of createNativeTaskToolDefinitions()) ctx.tools.register(definition);
+const unavailable = { error: 'task_api_unavailable' };
+const requestTask: NativeTaskHttpHelper = async ({ signal, ...input }) => {
+    if (!process.send || !process.connected || signal.aborted) return unavailable;
+    const id = randomUUID();
+    return new Promise<JsonValue>(resolve => {
+        const finish = (result: JsonValue) => {
+            clearTimeout(timer);
+            process.off('message', receive);
+            process.off('disconnect', cancel);
+            signal.removeEventListener('abort', cancel);
+            resolve(result);
+        };
+        function receive(frame: { type: string; id: string; result: JsonValue }) {
+            if (frame?.type === 'task_result' && frame.id === id) finish(frame.result);
+        }
+        function cancel() {
+            if (process.connected) process.send?.({ type: 'task_abort', id }, () => {});
+            finish(unavailable);
+        }
+        const timer = setTimeout(cancel, 32000);
+        signal.addEventListener('abort', cancel, { once: true });
+        process.on('message', receive);
+        process.on('disconnect', cancel);
+        process.send!({ type: 'task_call', id, ...input }, error => { if (error) finish(unavailable); });
+    });
+};
+
+export function apply(ctx: Context, config?: { web?: boolean }): void {
+  for (const definition of createNativeTaskToolDefinitions(config?.web ? { request: requestTask } : {})) ctx.tools.register(definition);
 }

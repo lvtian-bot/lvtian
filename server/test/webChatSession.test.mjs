@@ -1,0 +1,179 @@
+import test from 'node:test';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
+import assert from 'node:assert/strict';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import yaml from 'yaml';
+import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
+import { WebChatSession } from '../dist/webChatSession.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
+import { MemoryManager } from '../dist/memoryManager.js';
+import { SessionManager } from '../dist/sessionManager.js';
+
+test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关闭自动任务时不暴露交办工具', { timeout: 45000 }, async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-web-chat-'));
+    const data = path.join(root, 'data');
+    const patch = path.join(root, 'test.patch.yml');
+    const sessions = new SessionManager(data);
+    const memory = new MemoryManager(root);
+    const dshProfileDir = path.join(root, '.dsh', 'profiles', 'acp');
+    setDshModelSelection({ provider: 'test-web', model: 'test' }, dshProfileDir);
+    setDshPermissionMode('workspace-write', dshProfileDir);
+    const engine = new WebEngineManager(root, memory, sessions, {
+        dshProfileDir,
+        privateEnvironment: { HOME: root }, approvalTimeoutMs: 5000, additionalPatches: [patch],
+    });
+    t.after(async () => {
+        await engine.stopAll();
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    await fs.writeFile(patch, yaml.stringify([
+        { id: 'agent-default-model', config: { provider: 'test-web', model: 'test' } },
+        { id: 'session-title-llm', disabled: true },
+        { id: 'approval', config: { policy: 'ask' } },
+        { insert: [{ id: 'probe', name: fileURLToPath(new URL('./fixtures/webApprovalModel.mjs', import.meta.url)) }] },
+    ]));
+    sessions.addMessage('main', { role: 'user', content: '原会话内容', id: 'old', timestamp: 1, status: 'done' });
+    sessions.setDshSessionId('main', 'old-session');
+    let n = 0;
+    async function ask(prompt, answer) {
+        const approvals = [];
+        let status;
+        let reply = '';
+        await engine.execute('main', 'test-' + ++n, prompt, {
+            onDelta: text => { reply += text; }, onToolCall() {}, onStatusChange(value) { status = value; },
+            onApprovalRequest(request) {
+                approvals.push(request);
+                if (answer === 'stop') engine.stop('main');
+                else engine.handleApproval('main', request.approvalId, answer === true);
+            },
+        });
+        assert.equal(status, answer === 'stop' ? 'stopped' : 'done');
+        if (prompt.startsWith('审批')) {
+            assert.equal(approvals.length, 1);
+            assert.equal(approvals[0].toolName, 'approval_probe');
+            assert.equal(engine.handleApproval('main', approvals[0].approvalId, true), false);
+        }
+        return reply;
+    }
+    const first = JSON.parse(await ask('新会话'));
+    assert.match(first.prompt, /原会话内容/);
+    assert.equal(first.tasks, false);
+    assert.deepEqual(first.permission, { mode: 'workspace-write', policy: 'ask' });
+    const newId = sessions.getDshSessionId('main');
+    assert.notEqual(newId, 'old-session');
+
+    // 模拟首次接入 Web 时刚更换绑定就断电。只重放到新绑定，仍要知道需要补发上文。
+    const log = 'sessions/main/events.jsonl';
+    const lines = (await fs.readFile(path.join(data, log), 'utf8')).trimEnd().split('\n');
+    const bound = lines.findIndex(line => JSON.parse(line).dshSessionId === newId);
+    assert.ok(bound > 0);
+    const interrupted = path.join(root, 'interrupted');
+    await fs.mkdir(path.dirname(path.join(interrupted, log)), { recursive: true });
+    await fs.writeFile(path.join(interrupted, log), lines.slice(0, bound + 1).join('\n') + '\n');
+    const restored = new SessionManager(interrupted);
+    assert.equal(restored.getDshSessionId('main'), newId);
+    assert.equal(restored.isHandoffPending('main'), true);
+    assert.equal(new SessionManager(data).isHandoffPending('main'), false);
+    assert.equal(await ask('审批一', true), 'allowed-once');
+    assert.equal(await ask('审批二', false), 'rejected');
+    const connection = engine.connection;
+    assert.equal(await ask('审批三', 'stop'), '');
+    assert.equal(JSON.parse(await ask('继续')).prompt, '继续');
+    assert.ok(connection && engine.connection === connection, '取消审批不应重连共用宿主');
+
+    // 报告库确认可重试时，展示编号不变。Web 必须能接受下一次独立生成请求。
+    for (const prompt of ['生成报告', '重新生成报告']) {
+        let text = '';
+        let status;
+        await engine.execute('main', 'stable-report-id', prompt, {
+            beforePrompt: () => true, onDelta: chunk => { text += chunk; }, onToolCall() {},
+            onStatusChange(value) { status = value; },
+        }, undefined, 'task_report');
+        assert.equal(status, 'done');
+        assert.ok(JSON.parse(text).prompt.endsWith(prompt));
+    }
+
+    for (const [mode, policy] of [['danger-full-access', 'never'], ['workspace-write', 'ask']]) {
+        const previous = sessions.getDshSessionId('main');
+        assert.ok(setDshPermissionMode(mode, dshProfileDir));
+        await engine.triggerHandover('main', 'permission_switch');
+        const after = JSON.parse(await ask('检查权限'));
+        assert.notEqual(sessions.getDshSessionId('main'), previous);
+        assert.match(after.prompt, /原会话内容/);
+        assert.deepEqual(after.permission, { mode, policy });
+    }
+    assert.equal(await ask('审批四', false), 'rejected');
+
+    // 取消请求本身挂起时，不能只关闭订阅。旧宿主须退出，后续请求须在新宿主上执行。
+    const runtime = engine.managedRuntime;
+    const child = runtime.host.child;
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(12000) });
+    runtime.host.options.stopTimeoutMs = 500;
+    const stuck = ask('模拟停止无响应', 'stop');
+    const deadline = Date.now() + 5000;
+    while (!await fs.stat(path.join(root, 'unresponsive')).catch(() => false)) {
+        assert.ok(Date.now() < deadline, '测试模型没有进入挂起状态');
+        await delay(25);
+    }
+    assert.ok(engine.stop('main'));
+    await Promise.all([stuck, exited]);
+    assert.equal(JSON.parse(await ask('强制停止后继续')).prompt, '强制停止后继续');
+    assert.notEqual(runtime.host.child, child);
+});
+
+test('撤销尚未进入主聊天的输入时，后台轮和其他排队消息不受影响', async () => {
+    const queued = Promise.withResolvers();
+    const changes = [];
+    const client = { lifetime: new AbortController().signal, chat: {
+        async *follow(_request, signal) {
+            yield { type: 'snapshot', header: { id: 'one' } };
+            queued.resolve();
+            await new Promise(resolve => signal.addEventListener('abort', resolve, { once: true }));
+        },
+        prompt: async () => ({ ok: true, value: { accepted: true } }),
+        state: async () => ({ ok: true, value: { running: true, queue: [
+            { id: 'first', rpcId: 'another' }, { id: 'second', rpcId: 'mine' },
+        ] } }),
+        updateQueue: async request => { changes.push(request); return { ok: true }; },
+        cancel: () => assert.fail('不能停止后台轮'),
+    } };
+    const session = new WebChatSession(client, () => assert.fail('意外消息'));
+    const done = assert.rejects(session.prompt('one', 'mine', [], new AbortController().signal));
+    await queued.promise;
+    await session.cancel('one');
+    await done;
+    assert.deepEqual(changes, [{ sessionId: 'one', itemId: 'second', action: { kind: 'remove' } }]);
+});
+
+test('Web 仅交付本次输入的正式回复，忽略后台作业、草稿和压缩替换', async () => {
+    const updates = [];
+    function event(type, data, surfaceOp) { return { type: 'event', event: { type, data, surfaceOp } }; }
+    const message = (turn, text, op = 'append') =>
+        event('assistant/message', { turn, message: { id: 'reply', content: [{ type: 'text', text }] } }, op);
+    const end = turn => event('turn/end', { turn, reason: { kind: 'completed' } });
+    const client = { lifetime: new AbortController().signal, chat: {
+        async *follow() {
+            yield { type: 'snapshot', header: { id: 'one' } };
+            yield event('turn/start', { turn: 1 });
+            yield event('user/message', { source: { kind: 'tool-jobs' } }, 'append');
+            yield message(1, '后台结果');
+            yield end(1);
+            yield event('turn/start', { turn: 2 });
+            yield event('user/message', { source: { kind: 'user', rpcId: 'mine' } }, 'append');
+            yield { type: 'assistant-stream', frame: { type: 'start', attemptId: 'a', turn: 2 } };
+            yield { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a', chunk: { text: '草稿' } } };
+            yield message(2, '历史替换', { op: 'replace' });
+            yield message(2, '本次回复');
+            yield end(2);
+        },
+        prompt: async () => ({ ok: true, value: { accepted: true } }),
+    }, projections: async () => null };
+    const session = new WebChatSession(client, (_id, item) => updates.push(item));
+    assert.equal(await session.prompt('one', 'mine', [], new AbortController().signal), 'end_turn');
+    assert.deepEqual(updates.map(item => item.kind), ['progress', 'message']);
+    assert.equal(updates[1].content.text, '本次回复');
+});

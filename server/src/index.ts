@@ -9,14 +9,12 @@ import {
 } from './config.js';
 import { MemoryManager } from './memoryManager.js';
 import { SessionManager } from './sessionManager.js';
-import { AcpEngineManager } from './acpEngineManager.js';
+import { WebEngineManager } from './webEngineManager.js';
 import { FileManager } from './fileManager.js';
 import { getDshPermissionMode, resolveDshProfilePatchPath, resolveMainDshHome } from './dshConfigManager.js';
 import { LvtianServer } from './server.js';
-import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
 import { prepareSessionTitleOverlay } from './sessionTitleConfig.js';
 import { prepareAutonomousJobReplyOverlay } from './autonomousJobReplyOverlay.js';
-import { prepareWebAccessOverlay } from './webAccessConfig.js';
 
 function parseArgs(): Partial<ServerConfig> {
     const args = process.argv.slice(2);
@@ -82,8 +80,9 @@ async function main() {
         throw new Error('Native task bridge requires an existing loopback or wildcard server listener');
     }
     const taskApiHost = config.host === '::1' ? '[::1]' : '127.0.0.1';
-    const nativeTasks = config.nativeTasksEnabled ? new NativeTaskRuntime({
-        root: path.join(config.dataDir, 'native-tasks'),
+    const runtime = new NativeTaskRuntime({
+        chatOnly: !config.nativeTasksEnabled,
+        root: path.join(config.dataDir, config.nativeTasksEnabled ? 'native-tasks' : 'chat-web'),
         workspace: config.workspace,
         mainModelSource: {
             profilePatch: path.resolve(resolveDshProfilePatchPath(config.dshProfileDir)),
@@ -93,18 +92,17 @@ async function main() {
             ...(process.env.DEEPSEEK_API_KEY ? { DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY } : {}),
             DSH_PERMISSION_MODE: getDshPermissionMode(config.dshProfileDir),
         },
-    }) : undefined;
-    const taskOverlay = await nativeTasks?.prepareAcpOverlay();
-    const contextOverlay = await prepareWorkspaceContextOverlay(config.dataDir);
+    });
+    const nativeTasks = config.nativeTasksEnabled ? runtime : undefined;
     const titleOverlay = await prepareSessionTitleOverlay(config.dataDir);
     const replyOverlay = await prepareAutonomousJobReplyOverlay(config.dataDir);
-    const webOverlay = await prepareWebAccessOverlay(config.dataDir);
-    const acpEngine = new AcpEngineManager(config.workspace, memoryManager, sessionManager, {
+    const webEngine = new WebEngineManager(config.workspace, memoryManager, sessionManager, {
         dshProfileDir: config.dshProfileDir,
-        additionalPatches: [contextOverlay, ...(taskOverlay ? [taskOverlay] : []), replyOverlay, webOverlay, titleOverlay],
+        runtime,
+        additionalPatches: [replyOverlay, titleOverlay],
         autonomousJobReplies: true,
         workRecordTitles: true,
-        ...(taskOverlay ? {
+        ...(nativeTasks ? {
             privateEnvironment: {
                 LVTIAN_TASK_API_ORIGIN: `http://${taskApiHost}:${config.port}`,
                 LVTIAN_TASK_API_TOKEN: config.token,
@@ -113,9 +111,11 @@ async function main() {
     });
     const fileManager = new FileManager(config.workspace);
 
-    const server = new LvtianServer(config, sessionManager, memoryManager, acpEngine, fileManager, undefined, nativeTasks);
-    acpEngine.setContextConsolidator(server.getContextConsolidator());
+    const server = new LvtianServer(config, sessionManager, memoryManager, webEngine, fileManager, undefined, nativeTasks);
+    webEngine.setContextConsolidator(server.getContextConsolidator());
     await server.start();
+    // 已启用自动任务时，服务启动流程会预热同一个宿主。
+    if (runtime.chatOnly) void runtime.start().catch(() => console.warn('[Server] Web 引擎启动失败，等待重试'));
 
     const maskedToken = `${config.token.slice(0, 4)}****${config.token.slice(-4)}`;
     const currentMode = getDshPermissionMode(config.dshProfileDir);

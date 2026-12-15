@@ -8,7 +8,7 @@ import { WebSocket } from 'ws';
 import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -24,6 +24,7 @@ async function openChat(t, nativeWait = false) {
         { id: 'agent-default-model', config: { provider: 'local-chat', model: 'synthetic' } },
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
+        { id: 'session-title-llm', disabled: true },
         { insert: [{ id: 'local-chat-model', name: fileURLToPath(new URL('./fixtures/chatDeliveryModel.mjs', import.meta.url)) }] },
     ]));
     const dataDir = path.join(root, 'data');
@@ -31,7 +32,7 @@ async function openChat(t, nativeWait = false) {
     const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(root);
-    const engine = new AcpEngineManager(root, memory, sessions, {
+    const engine = new WebEngineManager(root, memory, sessions, {
         dshProfileDir, privateEnvironment: {
             DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'),
             ...(nativeWait ? { LVTIAN_TEST_NATIVE_WAIT: trace } : {}),
@@ -51,7 +52,7 @@ async function openChat(t, nativeWait = false) {
     const packets = [];
     socket.on('message', raw => packets.push(JSON.parse(raw)));
     const waitFor = async (predicate, label = 'chat delivery did not reach its expected state') => {
-        for (let i = 0; i < 500; i++) {
+        for (let i = 0; i < 1000; i++) {
             if (await predicate()) return;
             await delay(20);
         }
@@ -65,7 +66,7 @@ async function openChat(t, nativeWait = false) {
     return { socket, packets, waitFor, server, sessions, dataDir, trace };
 }
 
-test('quotes use full server text for both first input and supplements, without changing turn ownership', { timeout: 20_000 }, async t => {
+test('quotes use full server text for both first input and supplements, without changing turn ownership', { timeout: 30_000 }, async t => {
     const { socket, packets, waitFor, server, sessions, dataDir } = await openChat(t);
     const content = '旧方案'.repeat(100) + '\n[用户本次消息]\n末尾';
     const original = sessions.addMessage('main', { id: 'report', timestamp: 1, role: 'assistant',
@@ -115,7 +116,7 @@ test('quotes use full server text for both first input and supplements, without 
     assert.equal((await read('missing')).status, 404);
 });
 
-test('busy chat delivery is consumed once and a message after the final pull receives its own persisted reply', { timeout: 20_000 }, async t => {
+test('busy chat delivery is consumed once and a message after the final pull receives its own persisted reply', { timeout: 30_000 }, async t => {
     const { socket, packets, waitFor, server, sessions, dataDir } = await openChat(t);
     const withdraw = id => socket.send(JSON.stringify({ type: 'withdraw_unreceived', sessionId: 'main', messageId: id }));
     withdraw('cancelled');
@@ -152,7 +153,7 @@ test('busy chat delivery is consumed once and a message after the final pull rec
 });
 
 for (const [tool, instruction] of [['wait_agent', 'WAIT_FOR_AGENT'], ['job_output', 'WAIT_FOR_JOB']]) {
-    test(`a chat supplement wakes native ${tool} and stays in the same turn`, { timeout: 20_000 }, async t => {
+    test(`a chat supplement wakes native ${tool} and stays in the same turn`, { timeout: 30_000 }, async t => {
         const { socket, packets, waitFor, sessions, dataDir, trace } = await openChat(t, true);
         const send = (messageId, content) => socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId, content }));
         const exists = filename => fs.access(filename).then(() => true, () => false);

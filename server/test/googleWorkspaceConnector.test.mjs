@@ -209,7 +209,7 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     const { LvtianServer } = await import('../dist/server.js');
     const { SessionManager } = await import('../dist/sessionManager.js');
     const { MemoryManager } = await import('../dist/memoryManager.js');
-    const { AcpEngineManager } = await import('../dist/acpEngineManager.js');
+    const { WebEngineManager } = await import('../dist/webEngineManager.js');
     const dataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-workspace-http-'));
     let server;
     t.after(async () => {
@@ -219,7 +219,7 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     const f = await fixture(t);
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(dataDir);
-    const engine = new AcpEngineManager(dataDir, memory, sessions);
+    const engine = new WebEngineManager(dataDir, memory, sessions);
     const configure = t.mock.method(engine, 'configureGoogleWorkspaceTools');
     const token = 'fixture-lvtian-bearer';
     server = new LvtianServer({ port: 0, host: '127.0.0.1', token, workspace: dataDir, dataDir, assistantName: 'Test' },

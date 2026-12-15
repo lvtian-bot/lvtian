@@ -262,8 +262,8 @@ export function setDshPermissionMode(mode: DshPermissionMode, customDir?: string
 
 // ----------------------------------------------------------------------
 // 助理模型选择：DSH 官方 acp / agent-default-model 补丁的 provider+model 配置。
-// acp 决定每个 ACP 新建会话使用的模型；agent-default-model 为所有入口共享的
-// 默认模型。两者同步写入保持一致；调用方通过 ACP 会话配置应用已选模型。
+// 保留原 acp 条目与共享默认值以供旧配置和回退使用。
+// 运行中的主聊天通过 Web session.selectModel 应用已选模型。
 // ----------------------------------------------------------------------
 
 /** DSH 官方标准补丁 ID：ACP 入口的会话模型选择 */

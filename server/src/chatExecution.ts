@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto';
-import type { AcpEngineManager, EngineCallbacks, EngineStatusPayload } from './acpEngineManager.js';
+import type { WebEngineManager, EngineCallbacks, EngineStatusPayload } from './webEngineManager.js';
 import { chatAttachments } from './chatHistory.js';
 import { resolveQuote } from './chatQuote.js';
 import type { ChatReplyImages } from './chatReplyImages.js';
@@ -46,7 +46,7 @@ interface ChatServices {
 export class ChatExecution {
     constructor(
         private readonly sessionManager: SessionManager,
-        private readonly acpEngine: AcpEngineManager,
+        private readonly webEngine: WebEngineManager,
         private readonly services: ChatServices,
     ) {}
 
@@ -79,7 +79,7 @@ export class ChatExecution {
             if (channel === 'weixin') {
                 this.sessionManager.persistDurableMessage(sessionId, userMessageId);
                 if (existing.status === 'queued') {
-                    this.acpEngine.notifyChatSupplement(sessionId);
+                    this.webEngine.notifyChatSupplement(sessionId);
                     this.scheduleProcessQueue(sessionId);
                 }
             }
@@ -90,7 +90,7 @@ export class ChatExecution {
         if (quoteId !== undefined && !quote) return reject('quote_unavailable');
 
         // iLink acknowledges a batch with its next cursor. Persist recoverable input before it can advance.
-        const queued = channel === 'weixin' || this.acpEngine.isRunning(sessionId)
+        const queued = channel === 'weixin' || this.webEngine.isRunning(sessionId)
             || session.messages.some(m => m.role === 'user' && m.status === 'queued');
         const input: Omit<AssistantMessage, 'seq'> = {
             id: userMessageId, role: 'user', ...(channel ? { channel } : {}), content, timestamp: Date.now(),
@@ -109,7 +109,7 @@ export class ChatExecution {
             this.scheduleProcessQueue(sessionId);
         }
         this.services.broadcast(sessionId, receipt(userMsg));
-        this.acpEngine.notifyChatSupplement(sessionId);
+        this.webEngine.notifyChatSupplement(sessionId);
         return true;
     }
 
@@ -127,7 +127,7 @@ export class ChatExecution {
         }
         this.sessionManager.deleteMessage(sessionId, messageId);
         this.services.broadcast(sessionId, { type: 'message_deleted', sessionId, messageId });
-        if (sessionId === 'main' && target.channel === 'weixin' && !this.acpEngine.isRunning(sessionId)) {
+        if (sessionId === 'main' && target.channel === 'weixin' && !this.webEngine.isRunning(sessionId)) {
             void this.services.weixin()?.cancelTyping();
         }
     }
@@ -153,12 +153,12 @@ export class ChatExecution {
             }
         }
         // 引擎同步回调本轮的真实结束原因。迟到的停止请求不能覆盖已完成或已超时的结果。
-        if (!this.acpEngine.stop(sessionId) && sessionId === 'main') void this.services.weixin()?.cancelTyping();
+        if (!this.webEngine.stop(sessionId) && sessionId === 'main') void this.services.weixin()?.cancelTyping();
     }
 
     respondToApproval(sessionId: string, msg: Extract<ClientMessage, { type: 'approval_response' }>): void {
         if (typeof msg.approvalId !== 'string' || typeof msg.approved !== 'boolean') return;
-        if (!this.acpEngine.handleApproval(sessionId, msg.approvalId, msg.approved, msg.choiceId)) return;
+        if (!this.webEngine.handleApproval(sessionId, msg.approvalId, msg.approved, msg.choiceId)) return;
 
         const status = this.sessionManager.resolveApproval(sessionId, msg.approvalId);
         this.services.broadcast(sessionId, { type: 'task_status', sessionId, ...status });
@@ -210,7 +210,7 @@ export class ChatExecution {
     private async runTurn(turn: ChatTurn): Promise<void> {
         const { sessionId, assistantMessageId, user } = turn;
         try {
-            await this.acpEngine.execute(sessionId, assistantMessageId, user.content, this.createCallbacks(turn), user.attachments);
+            await this.webEngine.execute(sessionId, assistantMessageId, user.content, this.createCallbacks(turn), user.attachments);
         } catch {
             console.warn('[ChatExecution] 引擎执行异常退出');
         } finally {
@@ -379,7 +379,7 @@ export class ChatExecution {
         orderedToolIds: string[],
     ): Promise<void> {
         try {
-            const generated = await this.acpEngine.requestWorkRecordTitle(input);
+            const generated = await this.webEngine.requestWorkRecordTitle(input);
             if (!generated) return;
             const toolGroups = generated.toolGroupRanges
                 ? resolveToolGroups(generated.toolGroupRanges, orderedToolIds)
@@ -412,7 +412,7 @@ export class ChatExecution {
     }
 
     private processNextQueuedMessage(sessionId: string): void {
-        if (this.services.isDraining() || this.acpEngine.isRunning(sessionId)) {
+        if (this.services.isDraining() || this.webEngine.isRunning(sessionId)) {
             return;
         }
         const nextQueued = this.sessionManager.getOrCreateSession(sessionId).messages

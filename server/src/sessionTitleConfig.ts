@@ -3,9 +3,9 @@ import { writeDshOverlay } from './dshOverlay.js';
 
 export const DEEPSEEK_FLASH_ROUTE = { provider: 'deepseek-official', model: 'deepseek-flash' } as const;
 
-/** ACP 工厂策略：标题使用独立官方路由，不改用户 profile 或主聊天模型。 */
+/** Web 工厂策略：标题使用独立官方路由，不改用户 profile 或主聊天模型。 */
 export async function prepareSessionTitleOverlay(dataDir: string): Promise<string> {
-    return writeDshOverlay(path.join(dataDir, 'session-title'), 'acp-title', [{
+    return writeDshOverlay(path.join(dataDir, 'session-title'), 'web-title', [{
         id: 'session-title-llm',
         disabled: false,
         config: {

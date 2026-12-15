@@ -9,7 +9,7 @@ import { MomentsArchive } from '../dist/moments.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 
 const completeSummary = '### 一、第一段\n\n完整内容 **保留粗体**。\n\n---\n\n### 二、最后一段\n\n摘要末尾。';
 const articleBody = '正文不在列表中。\n\n---\n\n正文第二段，原样保留。\n';
@@ -24,7 +24,7 @@ async function fixture(t, companionHandler) {
     t.after(async () => { await rm(root, { force: true, recursive: true }); });
     const sm = new SessionManager(data);
     const mm = new MemoryManager(data);
-    const engine = new AcpEngineManager(data, mm, sm, { connectEngine: async () => { throw new Error('Must not start main chat'); } });
+    const engine = new WebEngineManager(data, mm, sm, { connectEngine: async () => { throw new Error('Must not start main chat'); } });
 
     let companion;
     if (companionHandler) {

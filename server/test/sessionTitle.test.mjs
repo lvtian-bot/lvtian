@@ -22,7 +22,7 @@ async function setup(t) {
 }
 
 function dump(root, patches) {
-    const result = spawnSync(process.execPath, [launcher, '--profile', 'acp', ...patches.flatMap(p => ['--patch', p]), '--dump-config'], {
+    const result = spawnSync(process.execPath, [launcher, '--profile', 'web', ...patches.flatMap(p => ['--patch', p]), '--dump-config'], {
         env: { ...process.env, DSH_HOME: path.join(root, '.dsh') }, encoding: 'utf8', timeout: 30_000,
     });
     assert.equal(result.status, 0, result.stderr);
@@ -34,7 +34,7 @@ function entries(tree) {
     return tree.flatMap(entry => [entry, ...(Array.isArray(entry.config) ? entries(entry.config) : [])]);
 }
 
-test('服务端启动将标题 overlay 作为最后的 ACP patch 挂载', async () => {
+test('服务端启动将标题 overlay 作为主聊天的 Web patch 挂载', async () => {
     const source = await fs.readFile(new URL('../src/index.ts', import.meta.url), 'utf8');
     assert.match(source, /const titleOverlay = await prepareSessionTitleOverlay\(config\.dataDir\)/);
     assert.match(source, /additionalPatches: \[[^\n]*, titleOverlay\],/);
@@ -43,10 +43,10 @@ test('服务端启动将标题 overlay 作为最后的 ACP patch 挂载', async 
 test('真实 DSH 合成配置：显式启用上游标题、保留默认控制且不跟随主模型切换', async t => {
     const { root, overlay } = await setup(t);
     assert.equal(await prepareSessionTitleOverlay(root), overlay);
-    assert.equal(entries(dump(root, [])).find(e => e.id === 'session-title-llm').disabled, true);
+    assert.notEqual(entries(dump(root, [])).find(e => e.id === 'session-title-llm').disabled, true);
     for (const [provider, model] of [['deepseek-official', 'deepseek-flash'], ['openai-codex', 'gpt-6.1-sol']]) {
         const profile = path.join(root, 'chat.patch.yml');
-        const original = yaml.stringify(['acp', 'agent-default-model'].map(id => ({ id, config: { provider, model } })));
+        const original = yaml.stringify(['agent-default-model'].map(id => ({ id, config: { provider, model } })));
         await fs.writeFile(profile, original);
         const tree = entries(dump(root, [profile, overlay]));
         const title = tree.find(e => e.id === 'session-title-llm');
@@ -56,7 +56,6 @@ test('真实 DSH 合成配置：显式启用上游标题、保留默认控制且
             targetWords: 5, targetCjkCharacters: 10, maxInputBytes: 65536,
             maxOutputTokens: 4096, timeoutMs: 60000, provider: 'deepseek-official', model: 'deepseek-flash',
         });
-        assert.equal(tree.find(e => e.id === 'acp').config.provider, provider);
         assert.equal(tree.find(e => e.id === 'agent-default-model').config.model, model);
         assert.equal(await fs.readFile(profile, 'utf8'), original);
     }

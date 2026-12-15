@@ -249,7 +249,7 @@ export function collectBackgroundRecovery(
 
 const RECOVERY_TIMEOUT = 5000;
 
-/** Query the bound main session over the existing private ACP child channel. */
+/** Query the bound main session over the existing private Web child channel. */
 export function registerBackgroundRecoveryReader(ctx: Context): () => void {
     const lifetime = new AbortController();
     const receive = (value: unknown) => {

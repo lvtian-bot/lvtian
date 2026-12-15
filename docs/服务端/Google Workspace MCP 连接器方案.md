@@ -59,7 +59,7 @@ App 按绿天服务地址与访问令牌的组合标识保存上次获取的四�
   - [googleWorkspaceTools.ts](../../server/src/googleWorkspaceTools.ts) 创建 MCP `Client` 时统一使用 `versionNegotiation: { mode: 'auto', probe: { timeoutMs: REQUEST_TIMEOUT_MS } }` 并把请求超时与取消信号传入 `client.connect`：不得使用 `{ pin: '2026-07-28' }`（Google 当前 MCP 端点不支持 `2026-07-28`，会触发 `-32601` 导致全部工具返回 `workspace_unavailable`），也不得将 `pin` 设为 2025 版本（`@modelcontextprotocol/client` 校验禁止）。
   - MCP 调用可区分 Google 授权范围不足（`workspace_google_insufficient_scope`）、身份验证失败（`workspace_google_authentication_failed`）、拒绝访问（`workspace_google_access_denied`）、限流（`workspace_google_rate_limited`）、服务错误（`workspace_google_server_error`）、超时（`workspace_google_timeout`）和 JSON-RPC 错误（`workspace_google_protocol_error`）。无法识别的连接异常返回 `workspace_unavailable`。探测协议版本时遇到 Google 限流，立即结束该次调用。
   - 写操作已发起后遇到异常，保留 `workspace_write_outcome_unknown`，有明确原因时通过 `cause` 补充错误码。绿天应先查询实际状态，避免再次写入。工具层错误结果保持原有处理，不向模型转发 Google 异常的原文。
-  - 主聊天 ACP 会话与 `events.jsonl` 会记录工具调用入参与输出摘要（截断至 1000 字符），断开连接仅清除本机令牌与中止在途操作，不回溯擦除历史聊天记录。
+  - 主聊天 Web 会话与 `events.jsonl` 会记录工具调用入参与输出摘要（截断至 1000 字符），断开连接仅清除本机令牌与中止在途操作，不回溯擦除历史聊天记录。
 
 ## 五、部署、存储与 Google Cloud 配置
 

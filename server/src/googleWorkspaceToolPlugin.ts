@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type { Agent } from '@deepseek-ai/dsh-agent';
+import { CHAT_PRESET } from './webChatPreset.js';
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { createGoogleWorkspaceToolIpcClient } from './googleWorkspaceToolIpc.js';
@@ -9,10 +10,11 @@ export const inject = ['tools', 'agents'];
 
 const unavailable = JSON.stringify({ error: 'workspace_unavailable' });
 
-export function apply(ctx: Context, { scheduled = false }: { scheduled?: boolean } = {}): void | (() => void) {
+export function apply(ctx: Context, { scheduled = false, chat = false }: { scheduled?: boolean; chat?: boolean } = {}): void | (() => void) {
     if (!process.send || !process.connected) return;
     const ipc = createGoogleWorkspaceToolIpcClient();
     const deliveries = new WeakMap<Agent['session'], string>();
+    const isChat = (agent?: Agent) => chat && agent?.session.header.agentPreset === CHAT_PRESET;
     const registry = scheduled ? new AgentToolRegistry() : undefined;
     const products = Object.keys(GOOGLE_WORKSPACE_TOOLS).filter(isWorkspaceToolProduct);
     const names = products.map(product => `lvtian_google_${product}`);
@@ -22,6 +24,8 @@ export function apply(ctx: Context, { scheduled = false }: { scheduled?: boolean
         ctx.on('agent/inbox/claimed', ({ agent, message }) => {
             if ((message.source as { kind: string }).kind === 'schedule' && !agent.session.header.parentSession && agent.session.header.origin !== 'subagent') {
                 deliveries.set(agent.session, message.id);
+                registry.set(agent, names);
+            } else if (isChat(agent) && message.source.kind === 'user' && !agent.session.header.parentSession) {
                 registry.set(agent, names);
             }
         });
@@ -61,7 +65,7 @@ export function apply(ctx: Context, { scheduled = false }: { scheduled?: boolean
                     return Promise.resolve(unavailable);
                 }
                 const delivery = scheduled ? scheduledDelivery(exec.agent) : undefined;
-                if (scheduled && !delivery) return Promise.resolve(unavailable);
+                if (scheduled && !delivery && !isChat(exec.agent)) return Promise.resolve(unavailable);
                 return ipc.invoke(session.id, product, args.action, args.arguments ?? {}, exec.signal, delivery);
             },
         }));

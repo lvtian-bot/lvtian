@@ -24,7 +24,7 @@ async function directory(input: string): Promise<string> {
     }
 }
 
-/** Add a separate tool only to an authorized ACP turn. DSH owns the entire child lifecycle. */
+/** 仅在已授权的主聊天轮次提供跨目录委派，子代理生命周期由 DSH 管理。 */
 export function apply(ctx: Context): void | (() => void) {
     if (!process.send || !process.connected) return;
     const admission = directoryAdmission();
@@ -39,7 +39,7 @@ export function apply(ctx: Context): void | (() => void) {
             !!ctx.tools.get('subagent', agent);
     }
     ctx.on('agent/inbox/claimed', ({ agent, message }) => {
-        if (message.source.kind !== 'user' || 'rpcId' in message.source) return;
+        if (message.source.kind !== 'user') return;
         const grant = admission.current(agent.session.id);
         if (grant === undefined || !eligible(agent)) return;
         grants.set(agent, grant);

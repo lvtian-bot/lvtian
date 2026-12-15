@@ -11,7 +11,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import WebSocket from 'ws';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { LvtianServer } from '../dist/server.js';
@@ -39,7 +39,7 @@ async function waitFor(predicate) {
     assert.fail('expected chat state did not arrive');
 }
 
-test('iLink and App share main ACP with bidirectional FIFO supplements, durable replay and reply delivery', { timeout: 25_000 }, async t => {
+test('iLink and App share main Web with bidirectional FIFO supplements, durable replay and reply delivery', { timeout: 25_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-weixin-'));
     const privateDir = path.join(root, 'private');
     const workspace = path.join(root, 'workspace');
@@ -55,6 +55,7 @@ test('iLink and App share main ACP with bidirectional FIFO supplements, durable 
         { id: 'agent-default-model', config: { provider: 'local-chat', model: 'synthetic' } },
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
+        { id: 'session-title-llm', disabled: true },
         { insert: [{ id: 'local-chat-model', name: fileURLToPath(new URL('./fixtures/chatDeliveryModel.mjs', import.meta.url)) }] },
     ]));
 
@@ -133,7 +134,7 @@ test('iLink and App share main ACP with bidirectional FIFO supplements, durable 
     const start = async () => {
         const sessions = new SessionManager(dataDir);
         const memory = new MemoryManager(workspace);
-        const engine = new AcpEngineManager(workspace, memory, sessions, {
+        const engine = new WebEngineManager(workspace, memory, sessions, {
             dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
             privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_CHAT_GATE: gate },
             additionalPatches: [model, await prepareAutonomousJobReplyOverlay(dataDir)], autonomousJobReplies: true,

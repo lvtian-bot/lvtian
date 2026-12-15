@@ -11,7 +11,7 @@ import { ChatSyncPush } from '../dist/chatSyncPush.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from './fixtures/chatContract.mjs';
 import { FileManager } from '../dist/fileManager.js';
 import WebSocket from 'ws';
 
@@ -60,7 +60,7 @@ test('background chat sync uses the same cursor and authenticated result as WebS
     const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-chat-sync-'));
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(dataDir);
-    const engine = new AcpEngineManager(dataDir, memory, sessions);
+    const engine = new WebEngineManager(dataDir, memory, sessions);
     const requests = [];
     const push = new ChatSyncPush(dataDir, { sendEachForMulticast: async message => {
         requests.push(message);
@@ -215,7 +215,7 @@ test('LvtianServer handles WebSocket connection error without crash', { timeout:
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-srv-'));
     const sm = new SessionManager(tmpDir);
     const mm = new MemoryManager(tmpDir);
-    const engine = new AcpEngineManager(tmpDir, mm, sm, {
+    const engine = new WebEngineManager(tmpDir, mm, sm, {
         connectEngine: async () => {
             throw new Error('该测试不触发聊天，不应启动引擎');
         },
@@ -462,7 +462,7 @@ test('LvtianServer handles /api/files HTTP endpoints with token authentication',
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-files-srv-'));
     const sm = new SessionManager(tmpDir);
     const mm = new MemoryManager(tmpDir);
-    const engine = new AcpEngineManager(tmpDir, mm, sm, {
+    const engine = new WebEngineManager(tmpDir, mm, sm, {
         connectEngine: async () => {
             throw new Error('该测试不触发聊天，不应启动引擎');
         },
@@ -1001,7 +1001,7 @@ async function buildWiredServer(engineOptions = {}, managerOptions = {}) {
             close: async () => { resolveStop(); await closed; },
         };
     };
-    const engine = new AcpEngineManager(tmp, memoryManager, sessionManager, {
+    const engine = new WebEngineManager(tmp, memoryManager, sessionManager, {
         dshProfileDir: path.join(tmp, '.dsh', 'profiles', 'acp'), connectEngine, ...managerOptions,
     });
     const config = {
@@ -1921,7 +1921,7 @@ test('LvtianServer supports /api/session/reset and WS reset_session', async () =
     let handoverTriggeredReason = null;
     let handoverSessionId = null;
 
-    const engine = new AcpEngineManager(tmpDir, mm, sm, {
+    const engine = new WebEngineManager(tmpDir, mm, sm, {
         connectEngine: async () => {
             throw new Error('不启动真实引擎');
         },
@@ -2030,7 +2030,7 @@ test('LvtianServer returns X-Lvtian-Upgrade-Drain only for matching loopback req
         const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-health-drain-'));
         const sm = new SessionManager(tmpDir);
         const mm = new MemoryManager(tmpDir);
-        const engine = new AcpEngineManager(tmpDir, mm, sm, {
+        const engine = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: async () => {
                 throw new Error('不启动真实引擎');
             },
@@ -2065,7 +2065,7 @@ test('LvtianServer sets 65s keepAliveTimeout / 66s headersTimeout and gzips JSON
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-http-gzip-'));
     const sm = new SessionManager(tmpDir);
     const mm = new MemoryManager(tmpDir);
-    const engine = new AcpEngineManager(tmpDir, mm, sm, {
+    const engine = new WebEngineManager(tmpDir, mm, sm, {
         connectEngine: async () => {
             throw new Error('不启动真实引擎');
         },

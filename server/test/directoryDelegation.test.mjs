@@ -6,10 +6,9 @@ import path from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
-import { prepareWorkspaceContextOverlay } from '../dist/workspaceContextConfig.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 
 const tool = 'lvtian_subagent_at';
@@ -49,13 +48,14 @@ async function setup(t, mode, maxDepth) {
         { id: 'sandbox-policy', config: { mode } }, { id: 'session-log-deepseek', disabled: true },
         { id: 'approval', config: { policy: mode === 'danger-full-access' ? 'never' : 'ask' } },
         { id: 'session-telemetry-otel', disabled: true },
+        { id: 'session-title-llm', disabled: true },
         ...(maxDepth === undefined ? [] : [{ id: 'tool-subagent', config: { provider: 'spawn', toolName: 'subagent', maxDepth } }]),
         { insert: [{ id: 'capture', name: fileURLToPath(new URL('./fixtures/contextCapturePlugin.mjs', import.meta.url)),
             config: { commands, captureFile } }] },
     ]));
-    engine = new AcpEngineManager(workspace, new MemoryManager(workspace), new SessionManager(data), {
+    engine = new WebEngineManager(workspace, new MemoryManager(workspace), new SessionManager(data), {
         dshProfileDir: path.join(home, 'profiles', 'acp'), autonomousJobReplies: true,
-        additionalPatches: [patch, await prepareWorkspaceContextOverlay(data), await prepareAutonomousJobReplyOverlay(data)],
+        additionalPatches: [patch, await prepareAutonomousJobReplyOverlay(data)],
         privateEnvironment: { DSH_HOME: home, DSH_AGENTS_HOME: path.join(root, '.agents'), HOME: root, USERPROFILE: root },
     });
     async function captured() {
@@ -72,7 +72,7 @@ async function setup(t, mode, maxDepth) {
     return { ask, captured };
 }
 
-test('真实 ACP：只有完全权限的本人主聊天能指定目录，独立子代理首请求加载目标指令并回传', { timeout: 45000 }, async t => {
+test('真实 Web：只有完全权限的本人主聊天能指定目录，独立子代理首请求加载目标指令并回传', { timeout: 45000 }, async t => {
     const { ask, captured } = await setup(t, 'danger-full-access');
     const first = await ask('主聊天私有历史');
     assert.ok(first.tools.includes(tool));
@@ -107,7 +107,7 @@ test('真实 ACP：只有完全权限的本人主聊天能指定目录，独立�
     assert.ok(!(await ask('降权后')).tools.includes(tool));
 });
 
-test('真实 ACP：工作区权限不提供新入口，伪造调用不能启动', async t => {
+test('真实 Web：工作区权限不提供新入口，伪造调用不能启动', async t => {
     const { ask, captured } = await setup(t, 'workspace-write');
     const response = await ask('指定目标');
     assert.ok(!response.tools.includes(tool) && response.tools.includes('subagent'));
@@ -115,7 +115,7 @@ test('真实 ACP：工作区权限不提供新入口，伪造调用不能启动'
     assert.ok(!(await captured()).some(delegated));
 });
 
-test('真实 ACP：显式原生委派深度仍生效', async t => {
+test('真实 Web：显式原生委派深度仍生效', async t => {
     const { ask, captured } = await setup(t, 'danger-full-access', 0);
     const response = await ask('指定目标');
     assert.match(body(response.messages.findLast(m => m.role === 'tool')), /depth/i);

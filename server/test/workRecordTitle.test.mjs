@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebSocket } from 'ws';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -51,7 +51,7 @@ test('real ACP gives completed main replies Flash metadata (title, summary, >=6 
         { insert: [{ id: 'local-work-title-model', name: fileURLToPath(new URL('./fixtures/workRecordTitleModel.mjs', import.meta.url)) }] },
     ]));
     const memory = new MemoryManager(root);
-    const engine = new AcpEngineManager(root, memory, sessions, {
+    const engine = new WebEngineManager(root, memory, sessions, {
         dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_WORKSPACE: root },
         additionalPatches: [synthetic, await prepareAutonomousJobReplyOverlay(dataDir)],

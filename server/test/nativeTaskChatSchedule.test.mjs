@@ -9,12 +9,11 @@ import test from 'node:test';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
-import { prepareWorkspaceContextOverlay } from '../dist/workspaceContextConfig.js';
 
 async function until(read, timeout = 15000) {
   const end = Date.now() + timeout;
@@ -140,9 +139,9 @@ test('main chat schedules an interval and native Schedule delivers after restart
       sessions = new SessionManager(dataDir);
       const memory = new MemoryManager(workspace);
       const privateEnvironment = { ...modelEnvironment, DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, 'agents'), LVTIAN_TASK_API_TOKEN: token };
-      const engine = new AcpEngineManager(workspace, memory, sessions, {
+      const engine = new WebEngineManager(workspace, memory, sessions, {
         dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
-        additionalPatches: [await runtime.prepareAcpOverlay(), profile, await prepareWorkspaceContextOverlay(dataDir)], privateEnvironment,
+        runtime, additionalPatches: [profile], privateEnvironment,
       });
       server = new LvtianServer({ host: '127.0.0.1', port: 0, token, workspace, dataDir, assistantName: 'Test' },
         sessions, memory, engine, undefined, undefined, runtime);
@@ -191,7 +190,11 @@ test('main chat schedules an interval and native Schedule delivers after restart
     const original = tasks.find(task => task.id === taskId);
     assert.equal(original.everySeconds, 10800);
     assert.equal(Date.parse(original.scheduledAt) - Date.parse(original.createdAt), 10800 * 1000);
-    assert.notEqual(original.sessionId, sessions.getDshSessionId('main'));
+    const mainId = sessions.getDshSessionId('main');
+    assert.notEqual(original.sessionId, mainId);
+    const shared = await runtime.chatClient();
+    assert.equal((await shared.projections({ sessionId: mainId })).values.agentPreset, 'lvtian-chat');
+    assert.notEqual((await shared.projections({ sessionId: original.sessionId })).values.agentPreset, 'lvtian-chat');
     assert.deepEqual((await request('/api/task-operations/every-three-hours')).operation, operation);
     const { result: edited } = await chat('请修改例行检查的名称', 'lvtian_task_update', { taskId, expected: original, title: 'edited interval' });
     assert.equal(edited.title, 'edited interval');
@@ -233,6 +236,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
     const { result: resumed } = await chat('请恢复例行检查', 'lvtian_task_update', {
       taskId, expected: await readTask(), active: true,
     });
+    assert.equal(sessions.getDshSessionId('main'), mainId);
     assert.equal(resumed.status, 'active');
     assert.equal(resumed.everySeconds, 10800);
     assert.equal(Date.parse(resumed.scheduledAt) - Date.parse(resumed.updatedAt), 10800 * 1000);

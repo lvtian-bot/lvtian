@@ -155,7 +155,7 @@
 - **录音云端副本**：录音列表合并本机与 WebDAV 录音。仅新录音保存时自动上传，其他录音由用户选择上传或下载。刷新只核对文件状态，播放使用本机文件。详见 [闪念与录音目录](docs/多云端/多云端架构与实现.md#4-闪念与录音目录)。
 - **在线网盘与系统文件**：`CloudNoteScreen` 纯在线按需浏览与编辑 WebDAV 文件，`ServerFileScreen` 直连服务端文件系统浏览与下载。
 - **闪念与任务**：`FlashNoteService` 向 `flash_notes.md` 时间线流式追加写入并直接触发异步同步；全屏闪念编辑通过 `EditorScreen` 进入（默认原生富文本输入），原 `TodoParser` 与 `FlashNoteInputModal` 已移除，底部「任务」标签展示服务端原生自动任务。
-- **原生自动任务**：ACP 主聊天不迁移；独立 Harness web profile 承接 Schedule。`nativeTaskRuntime` 负责进程连接、`nativeTaskService` 负责归属及幂等关联、`nativeTaskToolBridge` 通过额外 ACP overlay 注册真实交办工具。权威规则位于 `<workspace>/.lvtian/native-tasks/storages/schedule.json`，会话/结果在同级 `sessions/`，`operations.json`、`reports.sqlite` 与宿主私有数据位于 `<dataDir>/native-tasks/`；原生为唯一调度与执行事实源。默认关闭，App 仅通过 GET 展示服务器任务、触发记录和结果，无新建/编辑/删除/完成停止或本地调度。`nativeTaskReporting` 通过官方投影流及只读恢复对账发现结果，持久化收件箱/发件箱后交固定 main ACP 主代理向主聊天报告，完整必要明细不强制摘要；主聊天忙时避让，稳定消息 ID 去重，不旁路代理、不另建任务调度器。详见 `docs/自动任务/自动任务架构与接口.md`。
+- **DSH Web 与原生自动任务**采用 `nativeTaskRuntime` 管理的同一个 Web 宿主。`webEngineManager` 和 `webChatSession` 接入主聊天。任务启用时，`nativeTaskToolBridge` 保留绿天交办入口，`nativeTaskService` 负责归属和幂等，原生 Schedule 负责调度和执行。规则在 `<workspace>/.lvtian/native-tasks/storages/schedule.json`，原生会话在同级 `sessions/`。任务默认关闭，关闭时聊天宿主隔离规则目录。App 只读查看任务、触发记录和结果。`nativeTaskReporting` 通过原生投影和只读对账发现结果，持久化后交固定 `main` 主代理按需汇报，主聊天忙时避让，按稳定消息 ID 去重。详见 [自动任务架构与接口](docs/自动任务/自动任务架构与接口.md)。
 - **同一 Agent 的共享上下文**：主聊天、心跳和后台任务都是同一个绿天，共用同一份身份、规则、用户偏好和长期记忆，仅将聊天历史按会话分开。
 - **编辑器与预览**：`src/editor-web/` 为独立的 CodeMirror 6 工程（Vite 单文件打包），产物经 `editorHtml.ts` 注入 RN WebView，通过 Bridge 协议与 RN 侧通信；Markdown 预览渲染为同构的 `src/preview-web/` 工程（产物 `previewHtml.ts`）。
 - **国际化与事件**：`i18n.ts` 为国际化入口，App 启动首位加载。Android 文本分享由 `expo-sharing` 接收，`App.tsx` 导向主聊天，分享原文预填到输入框，由用户手动发送。同步等服务事件通过 `DeviceEventEmitter` 通信。
@@ -167,7 +167,7 @@ lvtian/
 ├── App.tsx                          # 应用主入口 (Provider 初始化与状态挂载)
 ├── app.config.js                    # Expo 动态配置与内联自定义插件
 ├── shared/chatProtocol.d.ts         # 手机端与服务端共用的聊天报文类型
-├── server/                          # 独立常驻服务端 (DSH / ACP / MCP / 微信 / 文件 / 动态)
+├── server/                          # 独立常驻服务端 (DSH Web / MCP / 微信 / 文件 / 动态)
 ├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures)
 ├── patches/                         # patch-package 补丁 (expo-audio+58.0.12.patch)
 ├── scripts/                         # Web 编辑器与预览构建脚本 (build-editor.js, build-preview.js)
@@ -239,7 +239,7 @@ lvtian/
 | `docs/编译与真机测试规范.md` | **编译与真机测试规范**：Windows 工具链、JDK/SDK 版本依据、构建命令与环境约束 |
 | `docs/Expo_FileSystem迁移备忘录.md` | `expo-file-system`（`File`/`Directory`/`Paths`）封装边界、原生下载临时文件/备份/超时与图片缓存约束 |
 | `docs/编码规范与示例.md` | 编码规范详解、DRY 原则、扩展新云端 Provider / 同步 Hook / Store 代码范式 |
-| `docs/服务端/` | `服务端架构与协议.md`（ACP 常驻引擎、WebSocket/HTTP 协议、会话日志与接力）、`上下文与记忆.md`、`微信ClawBot接入.md`、`Google Workspace MCP 连接器方案.md`、`设计/`（对标研究与会话轮换设计）＋ `问题记录/` |
+| `docs/服务端/` | `服务端架构与协议.md`（DSH Web 常驻引擎、WebSocket/HTTP 协议、会话日志与接力）、`上下文与记忆.md`、`微信ClawBot接入.md`、`Google Workspace MCP 连接器方案.md`、`设计/`（对标研究与会话轮换设计）＋ `问题记录/` |
 | `docs/自动任务/` | `自动任务架构与接口.md`（原生 Schedule 宿主、HTTP/工具桥、主代理可靠汇报与按需静默）、`界面交互稿.md`、`原生定时任务验证记录.md` ＋ 问题记录 |
 | `docs/动态/` | `动态剪藏与摘要.md`（Web Clipper 归档浏览、摘要重写与整篇删除契约） |
 | `docs/录音/` | `本地录音.md`（闪念开录、MediaStore 公共存储、波形解码与云端副本）＋ `Android录音回放问题记录.md` |

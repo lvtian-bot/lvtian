@@ -1,17 +1,18 @@
+import { randomUUID } from 'node:crypto';
 import { chatPrompt } from './chatQuote.js';
 import type { ChatQuote } from './protocol.js';
-import { spawn, ChildProcess, type StdioOptions } from 'node:child_process';
-import { SERVER_VERSION } from './buildVersion.js';
-import { createRequire } from 'node:module';
-import { fileURLToPath } from 'node:url';
-import { Writable, Readable } from 'node:stream';
+import type { ChildProcess } from 'node:child_process';
+import { Readable } from 'node:stream';
+import { NativeTaskRuntime } from './nativeTaskRuntime.js';
+import { WebChatSession, TurnFailure, type ChatTransport, type ChatUpdate } from './webChatSession.js';
+import type { WebApproval } from './nativeTaskClient.js';
+import { attachTaskTools } from './webTaskTools.js';
 import path from 'node:path';
 import fs from 'node:fs';
-import * as acp from '@agentclientprotocol/sdk';
 import { createChatCatalogClient, type ChatSkill, type ModelCatalog } from './chatCatalog.js';
 import { MemoryManager } from './memoryManager.js';
 import { SessionManager, WORKSPACE_CONTEXT_VERSION } from './sessionManager.js';
-import type { AcpReplyImage } from './chatReplyImages.js';
+import type { ChatReplyImage } from './chatReplyImages.js';
 import type { ApprovalDecision, ApprovalRequest, ChatAttachment, ToolCallState } from './protocol.js';
 import type { ContextConsolidator } from './contextConsolidator.js';
 import { createContextSummaryClient, type ContextSummaryModel } from './contextSummaryModel.js';
@@ -20,12 +21,10 @@ import {
     type WorkRecordGenerationResult, type WorkRecordTitleInput,
 } from './workRecordTitle.js';
 import {
-    dshHomeFromProfile, getDshPermissionMode, readDshModelSelection, resolveDshProfilePatchPath, resolveMainDshHome,
+    readDshModelSelection, resolveDshProfilePatchPath, resolveMainDshHome,
     DEFAULT_MODEL_OPTION, setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
 import { readReasoningEffort, reasoningSetting, saveReasoningEffort, type ReasoningOption } from './reasoningSettings.js';
-import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
-import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import { bindDirectoryDelegation } from './directoryDelegationIpc.js';
 import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
@@ -55,7 +54,6 @@ export interface EngineStatusPayload {
 export type EngineFailure = 'authentication' | 'quota' | 'context_overflow' | 'transient' | 'attachment_too_large' | 'unknown';
 
 function classifyEngineFailure(message: string): EngineFailure {
-    // The installed ACP bridge flattens typed DSH failures into the JSON-RPC error message.
     if (/detected context overflow|context[_ ]window[_ ]exceeded|context[_ ]length[_ ]exceeded|exceeds the context window/i.test(message)) {
         return 'context_overflow';
     }
@@ -101,7 +99,7 @@ function chatPromptBlocks(workspace: string, fullPrompt: string, attachments?: C
                         fs.writeFileSync(targetFile, Buffer.from(att.data, 'base64'));
                         attachmentContext += `\n[主人附带了文件已保存至工作区: attachments/${safeName}] (原名: ${rawName})`;
                     } catch (err) {
-                        console.error(`[AcpEngineManager] 保存二进制附件失败:`, err);
+                        console.error(`[WebEngineManager] 保存二进制附件失败:`, err);
                         throw new Error(`保存二进制附件失败 (${att.name}): ${err instanceof Error ? err.message : String(err)}`);
                     }
                 }
@@ -130,7 +128,7 @@ export interface EngineCallbacks {
     quote?: ChatQuote;
     takeSupplement?: () => { id: string; quote?: ChatQuote; content: string; attachments?: ChatAttachment[]; remaining: number } | undefined;
     onDelta: (delta: string) => void;
-    onImage?: (image: AcpReplyImage) => void;
+    onImage?: (image: ChatReplyImage) => void;
     onWorkRecordReply?: (excerpt: string) => void;
     onToolCall: (toolCall: ToolCallState) => void;
     onApprovalRequest?: (request: ApprovalRequest) => void;
@@ -140,9 +138,9 @@ export interface EngineCallbacks {
     onStatusChange: (status: 'thinking' | 'running_tool' | 'done' | 'error' | 'stopped', payload?: EngineStatusPayload) => void;
 }
 
-/** 已建立的引擎连接：生产环境为 dsh 子进程的 stdio 流，测试可注入进程内模拟 */
+/** Web 会话连接。测试可注入进程内模拟。 */
 export interface EngineConnection {
-    context: acp.ClientContext;
+    transport: ChatTransport;
     catalog?: ReturnType<typeof createChatCatalogClient>;
     notifyChatSupplement?: (sessionId: string) => void;
     prepareDirectoryDelegation?: ReturnType<typeof bindDirectoryDelegation>;
@@ -152,11 +150,11 @@ export interface EngineConnection {
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<WorkRecordGenerationResult | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
     closed: Promise<void>;
-    /** 主动关停连接并回收子进程 */
-    close: () => Promise<void>;
+    /** 常规关闭释放订阅。停止超时才终止仍无响应的共享宿主。 */
+    close: (force?: boolean) => Promise<void>;
 }
 
-export interface AcpEngineManagerOptions {
+export interface WebEngineManagerOptions {
     /** 审批挂起超时（毫秒），超时自动拒绝；默认 5 分钟，测试可用环境变量 LVTIAN_APPROVAL_TIMEOUT_MS 覆盖 */
     approvalTimeoutMs?: number;
     /** 停止后引擎无响应的强制回收超时（毫秒），默认 2000，对齐旧 headless 执行器的停止保障水位 */
@@ -167,13 +165,13 @@ export interface AcpEngineManagerOptions {
     idleTimeoutMs?: number;
     /** 判定容量门禁（上下文窗口占比），默认 0.2 (20%) */
     minCapacityRatio?: number;
-    /** 引擎连接工厂，默认 spawn dsh --profile acp；测试注入进程内模拟连接 */
-    connectEngine?: (app: acp.ClientApp) => Promise<EngineConnection>;
+    runtime?: NativeTaskRuntime;
+    connectEngine?: (hooks: EngineHooks) => Promise<EngineConnection>;
     /** 上下文提炼整合器（用于主动交接、权限切换时即时提炼心智备忘录） */
     contextConsolidator?: ContextConsolidator;
     /** DSH 配置文件自定义目录 (~/.dsh/profiles/acp)，用于测试隔离或非标准安装路径对齐 */
     dshProfileDir?: string;
-    /** Project-owned tool extensions, applied without rewriting the user's ACP profile. */
+    /** 只给当前 Web 宿主加载的受管扩展。 */
     additionalPatches?: readonly string[];
     privateEnvironment?: Readonly<Record<string, string>>;
     /** Enable the private reply pipe when its matching overlay is mounted. */
@@ -191,8 +189,6 @@ interface SessionRuntime {
     callbacks: EngineCallbacks;
     /** 进行中的工具（按 toolCallId 追踪）：协议允许工具重叠执行，各自从自己的终态更新收尾 */
     outstandingTools: Map<string, ToolCallState>;
-    /** 已收到开始通知、尚未收到终态的工具；不等待归属确认或工作记录落盘。 */
-    receivedToolStarts: Set<string>;
     toolSeq: number;
     toolProgress: Map<string, Record<string, unknown>>;
     /** 每个正在执行的长等待只登记一次截止时间，其他工具的进展不能重启这段等待。 */
@@ -211,11 +207,9 @@ interface PendingPermission {
     timer: ReturnType<typeof setTimeout>;
 }
 
-/** ACP 引擎审批请求参数（session/request_permission） */
-interface AcpPermissionRequest {
-    sessionId: string;
-    toolCall: { toolCallId: string; title: string; kind: string };
-    options: Array<{ optionId: string; name: string; kind: string }>;
+export interface EngineHooks {
+    approve: WebApproval;
+    update: (id: string, event: ChatUpdate) => void;
 }
 
 /** 引擎连接建立与 initialize 握手的总限时：进程活着但协议挂死时按启动失败回收 */
@@ -234,29 +228,16 @@ function explicitAgentWait(tool: Record<string, unknown>): number | undefined {
 
 const MODEL_CONFIG_TIMEOUT_MS = 8_000;
 
-interface AcpModelConfigState {
-    configOptions?: acp.SessionConfigOption[] | null;
-}
-
 interface MainSessionModel {
     connection: EngineConnection;
     sessionId: string;
-    value?: string;
+    value?: DshModelSelection;
     effort?: string;
 }
 
-function configValue(state: AcpModelConfigState | undefined, id: string): string | undefined {
-    const option = state?.configOptions?.find(option => option.id === id);
-    return option?.type === 'select' ? option.currentValue : undefined;
-}
-
 function modelConfigValue(selection: DshModelSelection): string {
-    // DSH rc.5's ACP selector encodes the exact provider and model as a JSON pair.
     return JSON.stringify([selection.provider, selection.model]);
 }
-
-/** dsh-acp 对 NewSessionRequest 的 mcpServers 字段强制必填（比标准更严格），空对象表示不挂载 */
-const EMPTY_MCP: Record<string, never> = {};
 
 /** 为挂起风险的上游 promise 加限时：到点 reject，正常完成/失败原样透传 */
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): Promise<T> {
@@ -276,45 +257,6 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, label: string): 
     });
 }
 
-/**
- * 定位服务端本地安装的 @deepseek-ai/dsh 二进制或 JS 入口，
- * 避免因 childProcess cwd 设置在 workspace 目录而导致 npx 回退联网下载或查找全局缓存
- */
-function resolveDshInvocation(): { command: string; argsPrefix: string[] } {
-    try {
-        const require = createRequire(import.meta.url);
-        const pkgJsonPath = require.resolve('@deepseek-ai/dsh/package.json');
-        const dshDir = path.dirname(pkgJsonPath);
-        const binJs = path.join(dshDir, 'lib', 'bin.js');
-        if (fs.existsSync(binJs)) {
-            return { command: process.execPath, argsPrefix: [binJs] };
-        }
-    } catch {
-        // ignore
-    }
-
-    const localBin = path.resolve(
-        path.dirname(fileURLToPath(import.meta.url)),
-        '../node_modules/.bin',
-        process.platform === 'win32' ? 'dsh.cmd' : 'dsh'
-    );
-    if (fs.existsSync(localBin)) {
-        return { command: localBin, argsPrefix: [] };
-    }
-
-    return {
-        command: process.platform === 'win32' ? 'npx.cmd' : 'npx',
-        argsPrefix: ['-y', '@deepseek-ai/dsh'],
-    };
-}
-
-/**
- * ACP 常驻引擎管理器：通过 dsh --profile acp 子进程以 JSON-RPC 长连接驱动 AI 助理，
- * 取代 headless 每轮拉起子进程的模式。单连接承载全部会话，引擎崩溃后随下次请求懒重启。
- */
-/**
- * 智能提取 DSH / ACP 工具调用的语义化名称与明细摘要，彻底解决只有 "bash" 无命令明细的问题
- */
 export function formatToolDetails(
     kind?: string,
     title?: string,
@@ -451,7 +393,7 @@ export function extractToolOutput(content?: unknown): string | undefined {
     return outTexts ? outTexts.slice(0, 1000) : undefined;
 }
 
-export class AcpEngineManager {
+export class WebEngineManager {
     private workspace: string;
     private sessionManager: SessionManager;
     private approvalTimeoutMs: number;
@@ -459,7 +401,10 @@ export class AcpEngineManager {
     private taskTimeoutMs: number;
     private idleTimeoutMs: number;
     private minCapacityRatio: number;
-    private connectEngineImpl: (app: acp.ClientApp) => Promise<EngineConnection>;
+    private readonly connectEngineImpl: (hooks: EngineHooks) => Promise<EngineConnection>;
+    private runtime?: NativeTaskRuntime;
+    private managedRuntime?: NativeTaskRuntime;
+    private services?: Omit<EngineConnection, 'transport' | 'closed' | 'close'>;
     private contextConsolidator: ContextConsolidator | null = null;
     private dshProfileDir?: string;
     private additionalPatches: readonly string[];
@@ -467,7 +412,6 @@ export class AcpEngineManager {
     private readonly workRecordTitles: boolean;
     private replyBridge?: AutonomousJobReplyBridge;
     private googleWorkspace?: { tools: GoogleWorkspaceTools; dataDir: string };
-    private workspaceToolProcess?: ChildProcess;
     onAutonomousJobReply?: (sessionId: string, reply: AutonomousJobReply) => void;
     onUncleanMainDisconnect?: (engineSessionId: string) => void;
     private privateEnvironment: Readonly<Record<string, string>>;
@@ -503,7 +447,7 @@ export class AcpEngineManager {
         workspace: string,
         _memoryManager: MemoryManager,
         sessionManager: SessionManager,
-        options?: AcpEngineManagerOptions
+        options?: WebEngineManagerOptions
     ) {
         this.workspace = workspace;
         this.sessionManager = sessionManager;
@@ -520,13 +464,15 @@ export class AcpEngineManager {
         this.minCapacityRatio = options?.minCapacityRatio
             ?? (Number.isFinite(envRatio) && envRatio > 0 ? envRatio : 0.2);
 
-        this.connectEngineImpl = options?.connectEngine ?? this.spawnDshEngine.bind(this);
+        this.runtime = options?.runtime;
+        this.connectEngineImpl = options?.connectEngine ?? this.connectWeb.bind(this);
         this.contextConsolidator = options?.contextConsolidator ?? null;
         this.dshProfileDir = options?.dshProfileDir;
         this.additionalPatches = options?.additionalPatches ?? [];
         this.autonomousJobReplies = options?.autonomousJobReplies === true;
         this.workRecordTitles = options?.workRecordTitles === true;
         this.privateEnvironment = options?.privateEnvironment ?? {};
+        if (this.runtime) this.configureRuntime(this.runtime, !this.runtime.chatOnly);
     }
 
     public async prepareContextSummary(route: DshModelSelection): Promise<ContextSummaryModel | undefined> {
@@ -535,12 +481,12 @@ export class AcpEngineManager {
         return this.connection?.prepareContextSummary?.(route);
     }
 
-    public listMainModels(route?: DshModelSelection): Promise<ModelCatalog> {
+    public async listMainModels(route?: DshModelSelection): Promise<ModelCatalog> {
+        await this.ensureEngine();
         return withTimeout(this.readMainModels(route), 10_000, '主聊天模型目录');
     }
 
     private async readMainModels(route?: DshModelSelection): Promise<ModelCatalog> {
-        await this.ensureEngine();
         const connection = this.connection;
         if (!connection?.catalog) throw new Error('chat_models_unavailable');
         const catalog = await connection.catalog.listModels(route);
@@ -548,12 +494,12 @@ export class AcpEngineManager {
         return catalog;
     }
 
-    public listMainChatSkills(): Promise<ChatSkill[]> {
+    public async listMainChatSkills(): Promise<ChatSkill[]> {
+        await this.ensureEngine();
         return withTimeout(this.readMainChatSkills(), 5000, '主聊天技能目录');
     }
 
     private async readMainChatSkills(): Promise<ChatSkill[]> {
-        await this.ensureEngine();
         const connection = this.connection;
         const sessionId = this.sessionManager.getDshSessionId('main');
         if (!connection?.catalog) throw new Error('chat_skills_unavailable');
@@ -592,7 +538,7 @@ export class AcpEngineManager {
             const previous = live?.value;
             const previousEffort = live?.effort;
             try {
-                if (live) await this.applyMainSessionModel(live, value, effort);
+                if (live) await this.applyMainSessionModel(live, target, effort);
                 let changed = requested === undefined || !current ? setDshModelSelection(target, this.dshProfileDir) : false;
                 if (requested !== undefined || (saved && !effort)) {
                     changed = saveReasoningEffort(patch, target, effort ?? null) || changed;
@@ -601,7 +547,7 @@ export class AcpEngineManager {
             } catch (error) {
                 if (live && previous && this.isCurrentMainModelSession(live)) {
                     try { await this.applyMainSessionModel(live, previous, previousEffort); }
-                    catch (rollbackError) { console.warn('[AcpEngine] 无法恢复上一次模型选择:', rollbackError); }
+                    catch (rollbackError) { console.warn('[WebEngine] 无法恢复上一次模型选择:', rollbackError); }
                 }
                 throw error;
             }
@@ -620,38 +566,14 @@ export class AcpEngineManager {
             && this.sessionManager.getDshSessionId('main') === session.sessionId;
     }
 
-    private async applyMainSessionModel(session: MainSessionModel, value: string, effort?: string): Promise<void> {
-        const apply = async (configId: 'model' | 'reasoning_effort', choice: string) => {
-            // After a timeout the session state is uncertain. Force a full reselect on retry or rollback.
-            session.value = undefined;
-            const response = await withTimeout(session.connection.context.request(
-                'session/set_config_option', { sessionId: session.sessionId, configId, value: choice },
-                { cancellationSignal: AbortSignal.timeout(MODEL_CONFIG_TIMEOUT_MS) },
-            ), MODEL_CONFIG_TIMEOUT_MS, '设置会话模型');
-            if (configValue(response, 'model') !== value || !this.isCurrentMainModelSession(session)
-                || (configId === 'reasoning_effort' && configValue(response, configId) !== choice)) {
-                throw new Error('DSH 未确认当前主会话的模型和推理强度');
-            }
-            session.value = value;
-        };
-        // Selecting the route clears the explicit effort, even for providers with a concrete default.
-        if (session.value !== value || (session.effort && !effort)) {
-            await apply('model', value);
-            session.effort = undefined;
-        }
-        if (effort && session.effort !== effort) {
-            await apply('reasoning_effort', effort);
-            session.effort = effort;
-        }
-    }
-
-    private rememberMainSessionModel(
-        sessionId: string, connection: EngineConnection, engineSessionId: string, state: AcpModelConfigState,
-    ): void {
-        if (sessionId === 'main') {
-            this.mainSessionModel = { connection, sessionId: engineSessionId, value: configValue(state, 'model'),
-                effort: configValue(state, 'reasoning_effort') || undefined };
-        }
+    private async applyMainSessionModel(session: MainSessionModel, target: DshModelSelection, effort?: string): Promise<void> {
+        if (session.value && modelConfigValue(session.value) === modelConfigValue(target) && session.effort === effort) return;
+        session.value = undefined;
+        await withTimeout(session.connection.transport.select(session.sessionId, target, effort),
+            MODEL_CONFIG_TIMEOUT_MS, '设置会话模型');
+        if (!this.isCurrentMainModelSession(session)) throw new Error('web_model_session_changed');
+        session.value = target;
+        session.effort = effort;
     }
 
     /**
@@ -660,7 +582,7 @@ export class AcpEngineManager {
      * 下一轮交互到达时将自动以新会话启动并全量注入前文备忘录与上下文。
      */
     public async triggerHandover(sessionId: string, reason: string): Promise<void> {
-        console.log(`[AcpEngine] 会话 ${sessionId} 触发会话交接 (原因: ${reason})`);
+        console.log(`[WebEngine] 会话 ${sessionId} 触发会话交接 (原因: ${reason})`);
         if (this.handoffInProgressSessions.has(sessionId)) {
             return;
         }
@@ -677,12 +599,7 @@ export class AcpEngineManager {
                 this.stop(sid);
             }
 
-            // 2. 关键时序保障：先回收旧引擎连接并等待旧执行彻底收尾退出，确保旧执行不能在连接关闭期间误清除或覆盖新交接状态
-            try {
-                await this.reclaimConnection();
-            } catch (err) {
-                console.warn(`[AcpEngine] 交接回收引擎连接异常: ${err instanceof Error ? err.message : String(err)}`);
-            }
+            // 2. 等待原生轮次结束或停止超时兜底。提前断开订阅会让未停止的执行失去跟踪。
             const pendingExecutions = Array.from(affectedSessions)
                 .map((sid) => this.activeSessions.get(sid)?.done)
                 .filter(Boolean) as Promise<void>[];
@@ -690,12 +607,14 @@ export class AcpEngineManager {
                 await Promise.allSettled(pendingExecutions);
             }
 
+            await this.reclaimConnection();
+
             // 3. 在被中断的旧执行彻底退出后，即时执行心智提炼，生成《心智接力备忘录》
             if (this.contextConsolidator) {
                 try {
                     await this.contextConsolidator.consolidateNow(sessionId);
                 } catch (err) {
-                    console.warn(`[AcpEngine] 交接即时提炼异常 (已容错): ${err instanceof Error ? err.message : String(err)}`);
+                    console.warn(`[WebEngine] 交接即时提炼异常 (已容错): ${err instanceof Error ? err.message : String(err)}`);
                 }
             }
 
@@ -703,7 +622,7 @@ export class AcpEngineManager {
             try {
                 this.sessionManager.setHandoffPending(sessionId, true);
             } catch (err) {
-                console.warn(`[AcpEngine] 标记 handoffPending 失败 (已容错): ${err instanceof Error ? err.message : String(err)}`);
+                console.warn(`[WebEngine] 标记 handoffPending 失败 (已容错): ${err instanceof Error ? err.message : String(err)}`);
             }
 
             // 5. 清除旧 DSH 会话绑定与索引
@@ -714,14 +633,14 @@ export class AcpEngineManager {
             try {
                 this.sessionManager.setDshSessionId(sessionId, '');
             } catch (err) {
-                console.warn(`[AcpEngine] 清除 dshSessionId 失败 (已容错): ${err instanceof Error ? err.message : String(err)}`);
+                console.warn(`[WebEngine] 清除 dshSessionId 失败 (已容错): ${err instanceof Error ? err.message : String(err)}`);
             }
         } finally {
             // 6. 核心安全底线：无论心智提炼或会话持久化是否抛错，必须保证旧引擎连接被可靠回收
             try {
                 await this.reclaimConnection();
             } catch (err) {
-                console.warn(`[AcpEngine] 交接回收引擎连接异常: ${err instanceof Error ? err.message : String(err)}`);
+                console.warn(`[WebEngine] 交接回收引擎连接异常: ${err instanceof Error ? err.message : String(err)}`);
             }
             for (const sid of affectedSessions) {
                 this.handoffInProgressSessions.delete(sid);
@@ -747,11 +666,11 @@ export class AcpEngineManager {
         try {
             this.sessionManager.resetBindingForHandoff(sessionId);
             this.engineSessionIndex.delete(engineSessionId);
-            console.log(`[AcpEngine] 会话 ${sessionId} 已安排上下文接力`);
+            console.log(`[WebEngine] 会话 ${sessionId} 已安排上下文接力`);
             try {
                 await this.contextConsolidator?.consolidateNow(sessionId);
             } catch {
-                console.warn('[AcpEngine] 上下文接力提炼失败，将使用已有提要和近期对话');
+                console.warn('[WebEngine] 上下文接力提炼失败，将使用已有提要和近期对话');
             }
         } finally {
             this.handoffInProgressSessions.delete(sessionId);
@@ -783,7 +702,7 @@ export class AcpEngineManager {
                 if (idx >= 0) {
                     this.idleWaiters.splice(idx, 1);
                 }
-                console.warn(`[AcpEngine] 等待活跃任务避让结束超时 (${timeoutMs}ms)，触发熔断`);
+                console.warn(`[WebEngine] 等待活跃任务避让结束超时 (${timeoutMs}ms)，触发熔断`);
                 resolve();
             }, timeoutMs);
 
@@ -791,7 +710,7 @@ export class AcpEngineManager {
         });
     }
 
-    /** Bound the wait for both frontend execution and durable ACP background delivery. */
+    /** Bound the wait for both frontend execution and durable Web background delivery. */
     public supportsBackgroundRecovery(): boolean { return this.autonomousJobReplies; }
 
     public async readBackgroundRecovery(sessionId: string, since: number, before: number): Promise<BackgroundRecoveryJob[]> {
@@ -867,12 +786,12 @@ export class AcpEngineManager {
             this.finishExecution(sessionId, reason === 'task_timeout' ? 'error' : 'stopped', { code: reason });
         } catch {
             // 看门狗和审批计时器都可能进入此处，回调异常不能中断服务或跳过取消。
-            console.warn('[AcpEngine] 未能完整处理任务中断结果');
+            console.warn('[WebEngine] 未能完整处理任务中断结果');
         } finally {
             this.scheduleStopRecovery(sessionId, active.assistantMessageId);
             if (runtime) {
-                this.connection?.context.notify('session/cancel', { sessionId: runtime.engineSessionId })
-                    .catch(() => console.warn('[AcpEngine] 发送取消通知失败'));
+                this.connection?.transport.cancel(runtime.engineSessionId)
+                    .catch(() => console.warn('[WebEngine] 发送取消通知失败'));
             }
         }
         return true;
@@ -890,7 +809,7 @@ export class AcpEngineManager {
             this.rejectPendingPermission(sessionId, payload?.code ?? 'task_stopped');
             if (runtime) {
                 try { this.finalizeTools(runtime, 'failed'); }
-                catch { console.warn('[AcpEngine] 未能更新中断工具的状态'); }
+                catch { console.warn('[WebEngine] 未能更新中断工具的状态'); }
             }
         }
         if (active.callbacks.stateOwner !== 'chat') {
@@ -940,7 +859,7 @@ export class AcpEngineManager {
     ): Promise<void> {
         try {
             // Keep the original execution reserved until close has settled; next turn must resume, not reuse it.
-            await withTimeout(connection.context.request('session/close', { sessionId: engineSessionId }),
+            await withTimeout(connection.transport.closeSession(engineSessionId),
                 this.stopTimeoutMs, '停止后的会话回收');
             if (this.connection !== connection) return;
             this.engineSessionIndex.delete(engineSessionId);
@@ -960,9 +879,9 @@ export class AcpEngineManager {
     }
 
     private forceStopRecovery(sessionId: string, assistantMessageId: string): void {
-        console.warn('[AcpEngine] 停止后会话未能收尾，强制回收引擎连接');
+        console.warn('[WebEngine] 停止后会话未能收尾，强制回收引擎连接');
         this.reclaimConnection({ sessionId, assistantMessageId }).catch((err: unknown) => {
-            console.warn(`[AcpEngine] 回收引擎连接失败: ${err instanceof Error ? err.message : String(err)}`);
+            console.warn(`[WebEngine] 回收引擎连接失败: ${err instanceof Error ? err.message : String(err)}`);
         });
     }
 
@@ -985,7 +904,7 @@ export class AcpEngineManager {
             if (this.activeSessions.get(sessionId)?.assistantMessageId !== assistantMessageId) {
                 return; // 该执行已结束，不属于本次回收范围
             }
-            console.warn(`[AcpEngine] 会话 ${sessionId} 连续 ${delayMs}ms 无实质进展，取消当前轮`);
+            console.warn(`[WebEngine] 会话 ${sessionId} 连续 ${delayMs}ms 无实质进展，取消当前轮`);
             this.interrupt(sessionId, 'task_timeout');
         }, delayMs);
         timer.unref?.();
@@ -1013,9 +932,9 @@ export class AcpEngineManager {
         this.mainSessionModel = undefined;
         this.engineSessionIndex.clear();
         if (conn) {
-            try { await conn.close(); }
+            try { await conn.close(forced); }
             catch (err) {
-                console.warn(`[AcpEngine] 强制回收连接失败: ${err instanceof Error ? err.message : String(err)}`);
+                console.warn(`[WebEngine] 强制回收连接失败: ${err instanceof Error ? err.message : String(err)}`);
             } finally {
                 if (forced) {
                     // Native settlement can still be written between transport close and child exit.
@@ -1032,6 +951,9 @@ export class AcpEngineManager {
             this.stop(sessionId);
         }
         await this.reclaimConnection();
+        if (this.runtime?.chatOnly) await this.runtime.stop();
+        await this.managedRuntime?.stop();
+        this.managedRuntime = undefined;
         this.notifyIdleIfEmpty();
     }
 
@@ -1063,8 +985,6 @@ export class AcpEngineManager {
         let shouldRotate = false;
         let promptedEngineSession: string | undefined;
         const workspaceLifetime = new AbortController();
-        let replyScope: { bridge: AutonomousJobReplyBridge; engineSessionId: string } | undefined;
-
         try {
             // Freeze legacy/new-session fallback before background state/usage writes move updatedAt.
             if (source === 'task_report' && this.sessionManager.getOrCreateSession(sessionId).lastActiveAt === undefined) {
@@ -1082,13 +1002,12 @@ export class AcpEngineManager {
                 throw new Error('引擎连接不可用（启动失败或已退出）');
             }
 
-            const context = this.connection.context;
+            const transport = this.connection.transport;
 
             // 旧版把档案全文写进用户历史；首次升级另建底层会话，通过既有接力机制保留工作连续性。
             const previous = this.sessionManager.getOrCreateSession(sessionId);
             if (previous.dshSessionId && (previous.workspaceContextVersion ?? 0) < WORKSPACE_CONTEXT_VERSION) {
-                this.sessionManager.setHandoffPending(sessionId, true);
-                this.sessionManager.setDshSessionId(sessionId, '', WORKSPACE_CONTEXT_VERSION);
+                this.sessionManager.resetBindingForHandoff(sessionId);
             }
 
             // 检查基于人脑记忆模型的底层会话轮换门禁：只有「满 3h AND 容量 20%」才换会话
@@ -1106,15 +1025,14 @@ export class AcpEngineManager {
 
             if (shouldRotate) {
                 if (!pendingBackground) {
-                    console.log(`[AcpEngine] 会话 ${sessionId} 命中轮换门禁但无预生成提要，仅注入原文锚定`);
+                    console.log(`[WebEngine] 会话 ${sessionId} 命中轮换门禁但无预生成提要，仅注入原文锚定`);
                 }
                 // 抛弃旧 DSH 会话绑定，重置为新会话建立；标记交接未完成，失败重试时摘要不被丢弃
                 const saved = this.sessionManager.getDshSessionId(sessionId);
                 if (saved) {
                     this.engineSessionIndex.delete(saved);
                 }
-                this.sessionManager.setDshSessionId(sessionId, '');
-                this.sessionManager.setHandoffPending(sessionId, true);
+                this.sessionManager.resetBindingForHandoff(sessionId);
             }
 
             const resolved = await this.resolveEngineSession(sessionId);
@@ -1124,9 +1042,8 @@ export class AcpEngineManager {
                 // 底层 resume 拿回的是另一个会话（例如旧日志损坏被替换）：按「断档」处理，
                 // 补注提要与最近原文，避免新会话在毫不知情的情况下丢掉全部上下文
                 console.log(
-                    `[AcpEngine] 会话 ${sessionId} 的底层会话已被替换（原 ${resolved.savedId ?? '未知'}），按断档注入接力上下文`
+                    `[WebEngine] 会话 ${sessionId} 的底层会话已被替换（原 ${resolved.savedId ?? '未知'}），按断档注入接力上下文`
                 );
-                this.sessionManager.setHandoffPending(sessionId, true);
             }
             if (sessionId === 'main') {
                 await this.withMainModel(async () => {
@@ -1137,9 +1054,8 @@ export class AcpEngineManager {
                     if (!session || session.sessionId !== engineSessionId || !this.isCurrentMainModelSession(session)) {
                         throw new Error('当前主会话不可用，无法确认模型');
                     }
-                    const value = modelConfigValue(selection);
                     const effort = readReasoningEffort(resolveDshProfilePatchPath(this.dshProfileDir), selection);
-                    await this.applyMainSessionModel(session, value, effort);
+                    await this.applyMainSessionModel(session, selection, effort);
                 });
                 if (active.finished) return;
             }
@@ -1148,7 +1064,7 @@ export class AcpEngineManager {
                 this.sessionManager.clearPendingBackground(sessionId);
                 pendingBackground = null;
                 console.log(
-                    `[AcpEngine] 会话 ${sessionId} 提前唤醒（空闲 ${Math.round(idleAtArrivalMs / 60000)} 分钟），已丢弃预生成提要`
+                    `[WebEngine] 会话 ${sessionId} 提前唤醒（空闲 ${Math.round(idleAtArrivalMs / 60000)} 分钟），已丢弃预生成提要`
                 );
             }
             const needsRelay = shouldRotate || resolved.replaced || handoffPending;
@@ -1160,12 +1076,10 @@ export class AcpEngineManager {
                 engineSessionId,
                 callbacks,
                 outstandingTools: new Map(),
-                receivedToolStarts: new Set(),
                 toolSeq: 0,
                 toolProgress: new Map(),
                 waitDeadlines: new Map(),
             };
-            if (this.replyBridge) replyScope = { bridge: this.replyBridge, engineSessionId };
             this.runtimes.set(sessionId, runtime);
 
             // 构建 Prompt：轮换或底层会话断档时注入预制背景提要与关键原文锚定，温热心流期沿用常规 Prompt
@@ -1207,15 +1121,10 @@ export class AcpEngineManager {
                 return;
             }
             promptedEngineSession = engineSessionId;
-            const response = await context.request<{ stopReason?: string }>(
-                'session/prompt',
-                {
-                    sessionId: engineSessionId,
-                    prompt: promptBlocks,
-                }
-            );
-
-            await replyScope?.bridge.drain(engineSessionId);
+            // 汇报的消息编号跨尝试稳定。仅在报告库确认可重试后产生新请求号，
+            // 避免 Web 把新尝试识别为已完成的重复请求，导致一直等待不存在的新一轮。
+            const requestId = source === 'task_report' ? randomUUID() : assistantMessageId;
+            const stopReason = await transport.prompt(engineSessionId, requestId, promptBlocks, workspaceLifetime.signal);
             if (active.finished) return;
 
             if (runtime.imageDeliveryError) throw runtime.imageDeliveryError;
@@ -1228,8 +1137,8 @@ export class AcpEngineManager {
                 this.sessionManager.setHandoffPending(sessionId, false);
             }
 
-            if (source === 'task_report' && !response?.stopReason) throw new Error('missing_report_stop_reason');
-            this.finalizeRun(sessionId, runtime, response?.stopReason ?? 'end_turn', source);
+            if (source === 'task_report' && !stopReason) throw new Error('missing_report_stop_reason');
+            this.finalizeRun(sessionId, runtime, stopReason, source);
         } catch (err: unknown) {
             // 若轮换首轮请求异常失败，恢复提要文件以支持用户后续重试注入（被中断停止时不恢复旧提要，避免覆盖新提要）
             if (shouldRotate && pendingBackground && !active.finished) {
@@ -1250,17 +1159,16 @@ export class AcpEngineManager {
                 // Earlier steps of a user turn may already have acted. Only a future turn uses the new binding.
                 this.clearTaskWatchdog(sessionId);
                 try { await this.prepareContextHandoff(sessionId, promptedEngineSession); }
-                catch { console.error('[AcpEngine] 未能保存上下文接力状态'); }
+                catch { console.error('[WebEngine] 未能保存上下文接力状态'); }
                 if (active.finished) return;
             }
-            console.error(`[AcpEngine] 执行任务异常: ${message}`);
+            console.error(`[WebEngine] 执行任务异常: ${failure}`);
             this.finishExecution(sessionId, 'error', {
                 code: 'engine_error', detail: message, failure,
-                promptSettled: promptedEngineSession !== undefined && err instanceof acp.RequestError
-                    && message.startsWith('Internal error: turn failed:'),
+                promptSettled: promptedEngineSession !== undefined && err instanceof TurnFailure,
             });
         } finally {
-            // Prompt 已收尾；等待 session/close 确认不再计入本轮无进展期限。
+            // 已经收尾，后续清理不再计入本轮无进展期限。
             this.clearTaskWatchdog(sessionId);
             const recovery = this.scopedRecoveries.get(sessionId);
             if (recovery) {
@@ -1268,7 +1176,6 @@ export class AcpEngineManager {
                 await recovery.done;
                 this.scopedRecoveries.delete(sessionId);
             }
-            replyScope?.bridge.release(replyScope.engineSessionId);
             workspaceLifetime.abort();
             this.runtimes.delete(sessionId);
             this.activeSessions.delete(sessionId);
@@ -1308,51 +1215,14 @@ export class AcpEngineManager {
     private async startEngine(): Promise<void> {
         this.engineDead = false;
 
-        const app = acp.client({ name: 'lvtian-server' });
-
-        app.onRequest<Record<string, unknown>, Record<string, unknown>>(
-            'session/request_permission',
-            passthroughParser,
-            (ctx) => this.handleRequestPermission(ctx.params as unknown as AcpPermissionRequest)
-        );
-        app.onNotification<Record<string, unknown>>(
-            'session/update',
-            passthroughParser,
-            (ctx) => {
-                const params = ctx.params as { sessionId?: string; update?: { sessionUpdate?: string; messageId?: string; toolCallId?: string; status?: string } };
-                const { sessionId: engineId, update } = params;
-                if (!engineId || !update) return;
-                const sessionId = this.engineSessionIndex.get(engineId);
-                const runtime = sessionId ? this.runtimes.get(sessionId) : undefined;
-                if (!sessionId || !runtime || runtime.engineSessionId !== engineId) return;
-                const apply = () => {
-                    if (this.runtimes.get(sessionId) === runtime) this.handleSessionUpdate(engineId, update);
-                };
-                if (this.replyBridge) {
-                    const type = update.sessionUpdate;
-                    const hasMessage = type === 'agent_message_chunk' || type === 'agent_thought_chunk';
-                    const hasTool = type === 'tool_call' || type === 'tool_call_update';
-                    const id = hasMessage ? update.messageId : hasTool ? update.toolCallId : undefined;
-                    if ((hasMessage || hasTool) && typeof id !== 'string') return;
-                    if (hasTool && id !== undefined) {
-                        const terminal = update.status === 'completed' || update.status === 'failed';
-                        if (type === 'tool_call') {
-                            if (!terminal) runtime.receivedToolStarts.add(id);
-                        } else {
-                            // 上下文压缩会重发旧工具结果；它们不是本轮工作，不应等待归属标记。
-                            if (!runtime.receivedToolStarts.has(id)) return;
-                            if (terminal) runtime.receivedToolStarts.delete(id);
-                        }
-                    }
-                    this.replyBridge.route(engineId, id, apply, () => Buffer.byteLength(JSON.stringify(update)));
-                } else apply();
-            }
-        );
-
-        console.log(`[AcpEngine] 启动引擎 (工作区: ${this.workspace})...`);
+        const hooks: EngineHooks = {
+            approve: this.approve,
+            update: (id, event) => this.handleSessionUpdate(id, event),
+        };
+        console.log(`[WebEngine] 启动引擎 (工作区: ${this.workspace})...`);
         // 连接工厂也必须有界（不仅是生产握手）；迟到的成功连接不可泄漏或覆盖下一次启动。
         let abandoned = false;
-        const connecting = this.connectEngineImpl(app).then(async connection => {
+        const connecting = this.connectEngineImpl(hooks).then(async connection => {
             if (abandoned) {
                 await connection.close();
                 throw new Error('引擎启动已超时');
@@ -1368,7 +1238,7 @@ export class AcpEngineManager {
             throw err;
         }
         this.connection = connection;
-        console.log('[AcpEngine] 引擎连接已建立');
+        console.log('[WebEngine] 引擎连接已建立');
 
         // 引擎退出（崩溃或被杀）时的清理：不在此重复广播错误，prompt 请求会因连接关闭 reject 并走各自终态
         connection.closed.then(() => {
@@ -1382,7 +1252,7 @@ export class AcpEngineManager {
                 for (const sessionId of [...this.runtimes.keys()]) {
                     this.rejectPendingPermission(sessionId, '引擎进程已退出');
                 }
-                console.warn('[AcpEngine] 引擎连接已断开，将在下次请求时自动重启');
+                console.warn('[WebEngine] 引擎连接已断开，将在下次请求时自动重启');
             }
         });
     }
@@ -1392,35 +1262,67 @@ export class AcpEngineManager {
         this.googleWorkspace = { tools, dataDir };
     }
 
-    private async spawnDshEngine(app: acp.ClientApp): Promise<EngineConnection> {
-        const { command, argsPrefix } = resolveDshInvocation();
-        const envExtra: Record<string, string> = {};
-        if (this.dshProfileDir) {
-            envExtra.DSH_PROFILE_DIR = path.resolve(this.dshProfileDir);
-            const profileHome = dshHomeFromProfile(this.dshProfileDir);
-            if (profileHome) envExtra.HOME = path.dirname(profileHome);
-        }
-        // 子进程在工作区启动，避免相对路径随 cwd 改变而指向另一套凭据。
-        envExtra.DSH_HOME = resolveMainDshHome(this.dshProfileDir);
-        envExtra.DSH_PERMISSION_MODE = getDshPermissionMode(this.dshProfileDir);
+    private readonly approve: WebApproval = async (engineId, toolName, prompt, signal) => {
+        const sessionId = this.engineSessionIndex.get(engineId);
+        const runtime = sessionId && this.runtimes.get(sessionId);
+        if (!sessionId || !runtime || runtime.engineSessionId !== engineId || this.activeSessions.get(sessionId)?.finished) return 'cancelled';
+        const allowed = await this.waitForApproval(sessionId, runtime, { prompt, toolName }, signal);
+        if (runtime.workspaceLifetime.signal.aborted || this.runtimes.get(sessionId) !== runtime) return 'cancelled';
+        return allowed === true;
+    };
 
-        const googleWorkspace = this.googleWorkspace;
-        const patches = googleWorkspace
-            ? [await prepareGoogleWorkspaceToolOverlay(googleWorkspace.dataDir), ...this.additionalPatches]
-            : this.additionalPatches;
-        if (this.autonomousJobReplies) envExtra.LVTIAN_AUTONOMOUS_JOB_REPLY_FD = '3';
-        const stdio: StdioOptions | undefined = this.autonomousJobReplies ? ['pipe', 'pipe', 'pipe', 'pipe', 'ipc']
-            : googleWorkspace ? ['pipe', 'pipe', 'pipe', 'ipc'] : undefined;
-        const child: ChildProcess = spawn(command, [...argsPrefix, '--profile', 'acp', ...patches.flatMap(patch => ['--patch', patch])], {
-            stdio,
-            cwd: this.workspace,
-            env: {
-                ...process.env,
-                ...envExtra,
-                ...this.privateEnvironment,
-                DSH_WORKSPACE: this.workspace,
+    private configureRuntime(runtime: NativeTaskRuntime, taskTools: boolean): void {
+        runtime.configureChat({
+            patches: this.additionalPatches, taskTools,
+            approve: this.approve,
+            attach: child => this.attachServices(child, taskTools),
+            hasWorkspaceTools: () => !!this.googleWorkspace,
+            workspaceTool: async (engineId, call, signal) => {
+                const active = this.runtimes.get('main');
+                if (!this.googleWorkspace || active?.source !== 'user' || active.engineSessionId !== engineId
+                    || this.activeSessions.get('main')?.finished) return JSON.stringify({ error: 'workspace_unavailable' });
+                return this.googleWorkspace.tools.call(call, async (prompt, opSignal, choices) => {
+                    if (this.runtimes.get('main') !== active || this.activeSessions.get('main')?.finished) return false;
+                    return this.waitForApproval('main', active, { prompt, choices }, opSignal);
+                }, AbortSignal.any([signal, active.workspaceLifetime.signal]));
             },
-            shell: false,
+        });
+    }
+
+    private async connectWeb(hooks: EngineHooks): Promise<EngineConnection> {
+        if (!fs.statSync(this.workspace).isDirectory()) throw new Error('web_workspace_missing');
+        if (!this.runtime && !this.managedRuntime) {
+            this.managedRuntime = new NativeTaskRuntime({
+                workspace: this.workspace, chatOnly: true,
+                root: path.join(this.sessionManager.dataDir, 'chat-web'),
+                modelEnvironment: this.privateEnvironment,
+                mainModelSource: this.dshProfileDir && fs.existsSync(resolveDshProfilePatchPath(this.dshProfileDir)) ? {
+                    profilePatch: path.resolve(resolveDshProfilePatchPath(this.dshProfileDir)),
+                    dshHome: this.privateEnvironment.DSH_HOME ?? resolveMainDshHome(this.dshProfileDir),
+                } : undefined,
+            });
+            this.configureRuntime(this.managedRuntime, false);
+        }
+        const runtime = this.runtime ?? this.managedRuntime!;
+        const client = await runtime.chatClient();
+        const transport = new WebChatSession(client, hooks.update);
+        let resolve!: () => void;
+        const closed = new Promise<void>(done => { resolve = done; });
+        const finish = () => { transport.dispose(); resolve(); };
+        client.lifetime.addEventListener('abort', finish, { once: true });
+        if (client.lifetime.aborted) finish();
+        return { ...this.services, transport, closed, close: async force => {
+            client.lifetime.removeEventListener('abort', finish);
+            try {
+                if (force) await runtime.stopUnresponsiveHost(client);
+            } finally { finish(); }
+        } };
+    }
+
+    private attachServices(child: ChildProcess, taskTools: boolean): void {
+        if (taskTools) attachTaskTools(child, this.privateEnvironment, id => {
+            const active = this.runtimes.get('main');
+            return active?.source === 'user' && active.engineSessionId === id ? active.workspaceLifetime.signal : undefined;
         });
         let notifyChatSupplement: EngineConnection['notifyChatSupplement'];
         const prepareDirectoryDelegation = this.autonomousJobReplies ? bindDirectoryDelegation(child) : undefined;
@@ -1472,108 +1374,7 @@ export class AcpEngineManager {
                 }
             });
         }
-        if (googleWorkspace) {
-            this.workspaceToolProcess = child;
-            child.once('disconnect', () => {
-                if (this.workspaceToolProcess === child) this.workspaceToolProcess = undefined;
-            });
-            attachGoogleWorkspaceToolIpc(child, async (engineSessionId, call, signal) => {
-                const runtime = this.runtimes.get('main');
-                if (this.workspaceToolProcess !== child || runtime?.source !== 'user' || runtime.engineSessionId !== engineSessionId
-                    || this.activeSessions.get('main')?.finished) {
-                    return JSON.stringify({ error: 'workspace_unavailable' });
-                }
-                return googleWorkspace.tools.call(call, async (prompt, operationSignal, choices) => {
-                    if (this.workspaceToolProcess !== child || this.runtimes.get('main') !== runtime || this.activeSessions.get('main')?.finished) return false;
-                    return this.waitForApproval('main', runtime, { prompt, choices }, operationSignal);
-                }, AbortSignal.any([signal, runtime.workspaceLifetime.signal]));
-            });
-        }
-        child.stdin?.on('error', (err: Error) => {
-            console.warn(`[AcpEngine] stdin 管道异常 (子进程可能已退出): ${err.message}`);
-        });
-        child.stderr?.on('data', (chunk: Buffer) => {
-            const text = chunk.toString('utf8').trim();
-            if (text) {
-                console.log(`[AcpEngine:stderr] ${text.slice(0, 500)}`);
-            }
-        });
-
-        if (!child.stdin || !child.stdout) {
-            child.kill();
-            throw new Error('引擎子进程标准流不可用');
-        }
-
-        // 保活信号：close() 主动关停时结束 connectWith 回调（回调结束即连接关闭）
-        let resolveStop!: () => void;
-        const stopSignal = new Promise<void>((resolve) => {
-            resolveStop = resolve;
-        });
-        let resolveContext!: (ctx: acp.ClientContext) => void;
-        let rejectContext!: (err: Error) => void;
-        let resolveHandshake!: () => void;
-        let rejectHandshake!: (err: Error) => void;
-        const contextReady = new Promise<acp.ClientContext>((resolve, reject) => {
-            resolveContext = resolve;
-            rejectContext = reject;
-        });
-        // 握手屏障：context 就绪不代表引擎可用（spawn 失败时 onConnect 仍会触发），
-        // 必须等 initialize 握手完成；进程启动失败或秒退在此阶段被拒绝
-        const handshakeReady = new Promise<void>((resolve, reject) => {
-            resolveHandshake = resolve;
-            rejectHandshake = reject;
-        });
-
-        // spawn 失败（可执行文件缺失、工作区目录不存在等）以异步 error 事件抛出，
-        // 未监听会击穿为未捕获异常导致服务端崩溃；在此转为启动失败走 execute 的错误终态
-        child.on('error', (err: Error) => {
-            console.error(`[AcpEngine] 引擎子进程启动失败: ${err.message}`);
-            rejectContext(err);
-            rejectHandshake(err);
-            resolveStop();
-        });
-
-        // Node 与 SDK 的 Web 流泛型声明存在库间差异（运行时行为一致），此处收窄类型
-        const stdinWeb = Writable.toWeb(child.stdin) as unknown as WritableStream<Uint8Array>;
-        const stdoutWeb = Readable.toWeb(child.stdout) as unknown as ReadableStream<Uint8Array>;
-        const stream = acp.ndJsonStream(stdinWeb, stdoutWeb);
-        const run = app.connectWith(stream, async (context) => {
-            resolveContext(context);
-            try {
-                await context.request('initialize', {
-                    protocolVersion: acp.PROTOCOL_VERSION,
-                    clientInfo: { name: 'lvtian-server', version: SERVER_VERSION },
-                });
-                resolveHandshake();
-            } catch (err: unknown) {
-                rejectHandshake(err instanceof Error ? err : new Error(String(err)));
-                throw err;
-            }
-            await stopSignal;
-        });
-        // 连接结束信号：回调正常结束或流断开（进程崩溃）均会让 run settle
-        const closed = run.catch(() => undefined);
-
-        let context: acp.ClientContext;
-        try {
-            // 启动与握手限时：进程活着但协议挂死（握手永不返回）时按启动失败回收，
-            // 防止启动窗口卡死把会话永久锁在占用状态（执行/审批路径由看门狗兜底）
-            context = await withTimeout(contextReady, ENGINE_START_TIMEOUT_MS, '引擎连接建立');
-            await withTimeout(handshakeReady, ENGINE_START_TIMEOUT_MS, '引擎握手');
-        } catch (err) {
-            // 启动失败（握手被拒、进程秒退或握手挂死超时）：连接尚未登记到实例，stopAll 无法回收，
-            // 必须回收后上抛，否则引擎进程泄漏且后续请求继续叠加新进程。
-            // 握手挂死时回调卡在 initialize 请求上，stopSignal 无法让回调结束——
-            // 须先终止子进程断开传输，挂起的握手请求随连接关闭 reject，run 才能 settle
-            resolveStop();
-            await terminateChild(child);
-            await closed;
-            throw err;
-        }
-
-        return {
-            context,
-            closed,
+        this.services = {
             catalog: this.autonomousJobReplies ? createChatCatalogClient(child) : undefined,
             prepareDirectoryDelegation,
             notifyChatSupplement,
@@ -1582,25 +1383,9 @@ export class AcpEngineManager {
             prepareContextSummary: this.autonomousJobReplies ? createContextSummaryClient(child) : undefined,
             requestWorkRecordTitle: this.autonomousJobReplies && this.workRecordTitles
                 ? createWorkRecordTitleClient(child) : undefined,
-            close: async () => {
-                resolveStop();
-                await closed;
-                await terminateChild(child);
-            },
         };
     }
 
-    // ------------------------------------------------------------------
-    // 会话解析与事件路由
-    // ------------------------------------------------------------------
-
-    /**
-     * 取得引擎侧会话：
-     * 1. 同一连接内的活跃会话直接复用（resume 仅适用于恢复跨连接的非活跃会话，活跃会话 resume 会报 already active）；
-     * 2. 连接重建后（引擎重启）尝试 resume 恢复持久化会话；
-     * 3. resume 失败或返回了另一个会话（旧日志损坏、被引擎自愈替换）则新建/接管并更新绑定，
-     *    同时把 replaced 置真，由调用方按「断档」补注接力上下文，避免静默丢历史。
-     */
     private async resolveEngineSession(
         sessionId: string
     ): Promise<{ id: string; replaced: boolean; savedId?: string }> {
@@ -1608,59 +1393,19 @@ export class AcpEngineManager {
             throw new Error('引擎连接不可用');
         }
         const connection = this.connection;
-        const context = connection.context;
         const saved = this.sessionManager.getDshSessionId(sessionId);
-
-        if (saved && this.engineSessionIndex.has(saved)) {
-            return { id: saved, replaced: false };
-        }
-
-        if (saved) {
-            try {
-                const resumed = await context.request<AcpModelConfigState & { sessionId?: string }>('session/resume', {
-                    sessionId: saved,
-                    cwd: this.workspace,
-                });
-                if (resumed?.sessionId) {
-                    if (resumed.sessionId !== saved) {
-                        this.engineSessionIndex.delete(saved);
-                    }
-                    this.engineSessionIndex.set(resumed.sessionId, sessionId);
-                    this.rememberMainSessionModel(sessionId, connection, resumed.sessionId, resumed);
-                    if (resumed.sessionId !== saved) {
-                        // 引擎把损坏的旧会话替换成了新会话：绑定更新，但必须让调用方补上下文
-                        this.sessionManager.setDshSessionId(sessionId, resumed.sessionId);
-                        return { id: resumed.sessionId, replaced: true, savedId: saved };
-                    }
-                    return { id: resumed.sessionId, replaced: false };
-                }
-                // DSH rc.5 uses the requested ID and returns only configuration options on success.
-                if (Array.isArray(resumed?.configOptions)) {
-                    this.engineSessionIndex.set(saved, sessionId);
-                    this.rememberMainSessionModel(sessionId, connection, saved, resumed);
-                    return { id: saved, replaced: false };
-                }
-            } catch (err: unknown) {
-                console.warn(
-                    `[AcpEngine] 恢复会话 ${saved} 失败，改为新建 (历史消息仍在服务端日志可查): ${err instanceof Error ? err.message : String(err)}`
-                );
-            }
-        }
-
-        const created = await context.request<AcpModelConfigState & { sessionId?: string }>('session/new', {
-            cwd: this.workspace,
-            mcpServers: EMPTY_MCP,
-        });
-        if (!created?.sessionId) {
-            throw new Error('引擎未返回会话 ID');
-        }
-        this.sessionManager.setDshSessionId(sessionId, created.sessionId);
-        this.engineSessionIndex.set(created.sessionId, sessionId);
-        this.rememberMainSessionModel(sessionId, connection, created.sessionId, created);
-        return { id: created.sessionId, replaced: Boolean(saved), savedId: saved };
+        if (saved && this.engineSessionIndex.get(saved) === sessionId) return { id: saved, replaced: false };
+        const resumed = saved ? await connection.transport.resume(saved) : undefined;
+        const id = resumed ?? await connection.transport.create(this.workspace);
+        if (!id || this.connection !== connection || this.engineSessionIndex.has(id)) throw new Error('web_chat_invalid_session');
+        if (!saved) this.sessionManager.setDshSessionId(sessionId, id);
+        else if (id !== saved) this.sessionManager.resetBindingForHandoff(sessionId, id);
+        this.engineSessionIndex.set(id, sessionId);
+        if (sessionId === 'main') this.mainSessionModel = { connection, sessionId: id };
+        return { id, replaced: !!saved && saved !== id, savedId: saved };
     }
 
-    private handleSessionUpdate(engineSessionId: string, update: { sessionUpdate?: string }): void {
+    private handleSessionUpdate(engineSessionId: string, update: ChatUpdate): void {
         const sessionId = this.engineSessionIndex.get(engineSessionId);
         const runtime = sessionId ? this.runtimes.get(sessionId) : undefined;
         if (!sessionId || !runtime) {
@@ -1692,8 +1437,9 @@ export class AcpEngineManager {
             }
             progress();
         };
-        switch (update.sessionUpdate) {
-            case 'agent_message_chunk': {
+        switch (update.kind) {
+            case 'progress': progress(); break;
+            case 'message': {
                 const { content, messageId } = update as {
                     content?: { type?: string; text?: string; data?: string; mimeType?: string }; messageId?: string;
                 };
@@ -1736,27 +1482,20 @@ export class AcpEngineManager {
                 }
                 break;
             }
-            case 'agent_thought_chunk': {
+            case 'thinking': {
                 const content = (update as { content?: { type?: string; text?: string } }).content;
                 if (content?.type === 'text' && content.text?.trim()) progress();
                 runtime.callbacks.onStatusChange('thinking');
                 break;
             }
-            case 'tool_call': {
-                const t = update as {
-                    toolCallId?: string;
-                    title?: string;
-                    kind?: string;
-                    status?: string;
-                    rawInput?: unknown;
-                    content?: unknown;
-                };
+            case 'toolStart': {
+                const t = update;
                 runtime.toolSeq++;
                 if (t.toolCallId) toolProgress(t.toolCallId, t);
                 // 初始通知可能直接携带终态（completed/failed）：按终态广播且不入进行中集合，
                 // 否则出生即失败的工具会被收尾兜底改写为成功
                 const terminal = t.status === 'completed' ? 'done' : t.status === 'failed' ? 'failed' : null;
-                const { name, summary, input } = formatToolDetails(t.kind, t.title, t.rawInput);
+                const { name, summary, input } = formatToolDetails(t.toolKind, t.title, t.rawInput);
                 const initialOutput = extractToolOutput(t.content);
                 const toolCall: ToolCallState = {
                     id: t.toolCallId ?? `tool-${engineSessionId}-${runtime.toolSeq}`,
@@ -1773,7 +1512,7 @@ export class AcpEngineManager {
                 }
                 break;
             }
-            case 'tool_call_update': {
+            case 'toolUpdate': {
                 const t = update as {
                     toolCallId?: string;
                     status?: string;
@@ -1800,7 +1539,7 @@ export class AcpEngineManager {
                 }
                 break;
             }
-            case 'usage_update': {
+            case 'usage': {
                 const u = update as { used?: number; size?: number };
                 if (typeof u.used === 'number') {
                     this.sessionManager.setUsage(sessionId, u.used, u.size);
@@ -1827,7 +1566,7 @@ export class AcpEngineManager {
         this.finalizeTools(runtime, 'done');
 
         // A reporting round may publish only a naturally completed answer. Preserve
-        // the exact ACP reason; user-initiated turns retain their existing semantics.
+        // the exact Web reason; user-initiated turns retain their existing semantics.
         if (source === 'task_report' && stopReason !== 'end_turn') {
             this.finishExecution(sessionId, 'error', { code: stopReason === 'refusal' ? 'engine_refusal' : 'engine_error', stopReason });
             return;
@@ -1858,40 +1597,6 @@ export class AcpEngineManager {
     // ------------------------------------------------------------------
     // 审批流
     // ------------------------------------------------------------------
-
-    private async handleRequestPermission(params: AcpPermissionRequest): Promise<{ outcome: { outcome: string; optionId?: string } }> {
-        const sessionId = this.engineSessionIndex.get(params.sessionId);
-        const runtime = sessionId ? this.runtimes.get(sessionId) : undefined;
-        if (!sessionId || !runtime || !runtime.callbacks.onApprovalRequest) {
-            return { outcome: { outcome: 'cancelled' } };
-        }
-
-        // 用户已停止：迟到的审批请求不注册不广播，直接拒绝，防止任务被改回等待审批
-        if (this.activeSessions.get(sessionId)?.finished) {
-            return { outcome: { outcome: 'cancelled' } };
-        }
-
-        const approved = await this.waitForApproval(sessionId, runtime, {
-            prompt: params.toolCall?.title ?? '助理请求执行操作',
-            toolName: params.toolCall?.kind,
-            params: { options: params.options?.map((o) => ({ id: o.optionId, name: o.name, kind: o.kind })) ?? [] },
-        });
-
-        // 任务已被停止（手动终止或并发审批超时终止）：应答作废，不向引擎传递授权选择
-        if (this.activeSessions.get(sessionId)?.finished) {
-            return { outcome: { outcome: 'cancelled' } };
-        }
-
-        // 客户端审批只有「同意/拒绝」单一意图，须优先匹配「仅本次」选项，
-        // 防止选项顺序把单一授权扩大为持久授权（allow_always）
-        const wanted = approved === true ? 'allow' : 'reject';
-        const option = params.options?.find((o) => o.kind === `${wanted}_once`)
-            ?? params.options?.find((o) => o.kind.startsWith(wanted));
-        if (!option) {
-            return { outcome: { outcome: 'cancelled' } };
-        }
-        return { outcome: { outcome: 'selected', optionId: option.optionId } };
-    }
 
     private async waitForApproval(sessionId: string, runtime: SessionRuntime,
         details: Omit<ApprovalRequest, 'approvalId' | 'status'>, signal?: AbortSignal): Promise<ApprovalDecision> {
@@ -1929,36 +1634,8 @@ export class AcpEngineManager {
             }
             clearTimeout(pending.timer);
             this.pendingPermissions.delete(pending.approvalId);
-            console.warn(`[AcpEngine] 审批 ${pending.approvalId} 被终止: ${reason}`);
+            console.warn(`[WebEngine] 审批 ${pending.approvalId} 被终止: ${reason}`);
             pending.settle(false);
         }
     }
 }
-
-/**
- * 终止引擎子进程并等待其退出：常规 kill 后 2 秒未退则升级 SIGKILL，保证调用方不会因进程悬挂而卡住
- */
-function terminateChild(child: ChildProcess): Promise<void> {
-    if (child.exitCode !== null) {
-        return Promise.resolve();
-    }
-    child.kill();
-    return new Promise<void>((resolve) => {
-        const killTimer = setTimeout(() => {
-            try {
-                child.kill('SIGKILL');
-            } catch {
-                // ignore
-            }
-            resolve();
-        }, 2000);
-        child.once('close', () => {
-            clearTimeout(killTimer);
-            resolve();
-        });
-    });
-}
-
-const passthroughParser = {
-    parse: (value: unknown): Record<string, unknown> => value as Record<string, unknown>,
-};

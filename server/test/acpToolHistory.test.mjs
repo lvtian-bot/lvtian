@@ -5,12 +5,12 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 import yaml from 'yaml';
-import { AcpEngineManager } from '../dist/acpEngineManager.js';
+import { WebEngineManager } from '../dist/webEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 
-test('real ACP compaction after reconnect preserves both work records and the current reply', { timeout: 30_000 }, async t => {
+test('real Web compaction after reconnect preserves both work records and the current reply', { timeout: 30_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-acp-tool-history-'));
     const dshHome = path.join(root, '.dsh');
     const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
@@ -18,14 +18,17 @@ test('real ACP compaction after reconnect preserves both work records and the cu
     const patch = path.join(root, 'synthetic.patch.yml');
     const model = { provider: 'acp-tool-history-test', model: 'synthetic' };
     await fs.writeFile(patch, yaml.stringify([
-        { id: 'acp', config: model }, { id: 'agent-default-model', config: model },
+        { id: 'agent-default-model', config: model },
+        { id: 'session-title-llm', disabled: true },
+        // Web 的默认裁剪器只在预设内部可见。给全局测试插件也挂载同一原生服务。
+        { id: 'tool-result-pruner', disabled: false },
         { id: 'session-log-deepseek', disabled: true }, { id: 'session-telemetry-otel', disabled: true },
         { insert: [{ id: 'tool-history-model', name: fileURLToPath(new URL('./fixtures/acpToolHistoryModel.mjs', import.meta.url)) }] },
     ]));
     await fs.writeFile(path.join(root, 'historical.txt'), 'original historical result\n' + ('0123456789'.repeat(10) + '\n').repeat(100));
     await fs.writeFile(path.join(root, 'current.txt'), 'current tool result');
     const sessions = new SessionManager(dataDir);
-    const engine = new AcpEngineManager(root, new MemoryManager(root), sessions, {
+    const engine = new WebEngineManager(root, new MemoryManager(root), sessions, {
         dshProfileDir, privateEnvironment: { HOME: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_WORKSPACE: root },
         additionalPatches: [patch, await prepareAutonomousJobReplyOverlay(dataDir)], autonomousJobReplies: true,
     });

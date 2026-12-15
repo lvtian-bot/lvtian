@@ -5,7 +5,7 @@ import path from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import type { FileManager } from './fileManager.js';
 
-export interface AcpReplyImage {
+export interface ChatReplyImage {
     data: string;
     mimeType: string;
 }
@@ -26,7 +26,7 @@ export class ChatReplyImages {
         this.directory = path.join(dataDir, 'chat-reply-images');
     }
 
-    public save({ data, mimeType }: AcpReplyImage): string {
+    public save({ data, mimeType }: ChatReplyImage): string {
         const bytes = Buffer.from(data, 'base64');
         if (detectImageType(bytes) !== mimeType) throw new Error('invalid_reply_image');
 
