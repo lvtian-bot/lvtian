@@ -62,7 +62,7 @@ try {
     const restored = await client.catalog();
     const projection = await client.projections({ sessionId });
     if (projection?.kind !== 'sequenced') throw new Error('Cannot obtain exact cold history cursor');
-    const history = await client.page({ address: { kind: 'session', sessionId }, throughSeq: projection.asOfSeq, maxMessages: 100 });
+    const history = await client.events({ address: { kind: 'session', sessionId }, throughSeq: projection.asOfSeq, maxMessages: 100 });
     const evidence = assertCompletedDelivery(restored, task, history.records, observedAt);
     console.log(JSON.stringify({ check: 'offline-restart-execution', passed: true, ...evidence }));
   }

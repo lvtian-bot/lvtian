@@ -174,7 +174,7 @@ test('scheduled turns use current main model and permissions across switch and r
     const afterSwitch = await readResult(second);
     assert.equal(afterSwitch.endReason, 'completed');
     assert.deepEqual(afterSwitch.assistantText, ['codex task result']);
-    const page = await (await nativeRuntime.getClient()).page({
+    const page = await (await nativeRuntime.getClient()).events({
       address: { kind: 'session', sessionId: afterSwitch.delivery.targetSessionId },
       maxMessages: 64, turnWindow: { minTurns: 1, minMessages: 1 },
     });

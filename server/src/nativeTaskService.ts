@@ -230,7 +230,7 @@ export class NativeTaskService {
   /** Verify that the native session is currently executing this Schedule delivery. */
   async verifiesWorkspaceDelivery(client: NativeTaskClient, sessionId: ScheduleDeliveryReceipt['targetSessionId'], deliveryId: string): Promise<boolean> {
     this.assertOpen();
-    const page = await client.page({
+    const page = await client.events({
       address: { kind: 'session', sessionId },
       maxMessages: 64, turnWindow: { minTurns: 1, minMessages: 1 },
     });
@@ -416,7 +416,7 @@ export class NativeTaskService {
     let beforeSeq: number | undefined; const events: SessionWireEvent[] = [];
     let remainingPages = 20;
     for (let count = 0; count < 20; count++) {
-      const page = await client.page({ address: { kind: 'session', sessionId: delivery.targetSessionId }, throughSeq: projection.asOfSeq, maxMessages: 100, ...(beforeSeq !== undefined ? { beforeSeq } : {}) });
+      const page = await client.events({ address: { kind: 'session', sessionId: delivery.targetSessionId }, throughSeq: projection.asOfSeq, maxMessages: 100, ...(beforeSeq !== undefined ? { beforeSeq } : {}) });
       events.unshift(...page.records.map(record => record.event));
       remainingPages = page.hasMore ? 19 - count : 0;
       const delivered = events.find(event => event.type === 'user/message' && object(event.data).id === delivery.messageId);
@@ -457,7 +457,7 @@ export class NativeTaskService {
           }
           while (remainingPages-- > 0 && events[0]!.seq > earliest) {
             const beforeSeq = events[0]!.seq;
-            const page = await client.page({ address: { kind: 'session', sessionId: targetSessionId }, throughSeq: projection.asOfSeq, maxMessages: 100, beforeSeq });
+            const page = await client.events({ address: { kind: 'session', sessionId: targetSessionId }, throughSeq: projection.asOfSeq, maxMessages: 100, beforeSeq });
             if (!page.records.length || page.records.some(record => record.event.seq >= beforeSeq)) return { result };
             events.unshift(...page.records.map(record => record.event).sort((a, b) => a.seq - b.seq));
             if (!page.hasMore) break;

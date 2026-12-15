@@ -38,7 +38,7 @@ function registerInteractions(ctx: Context, approve: WebApproval, ask?: WebQuest
 }
 
 type Schedule = Context['remote']['schedule'];
-type Session = Pick<Context['remote']['session'], 'create' | 'prompt' | 'projections' | 'page'> & Partial<Pick<Context['remote']['session'], 'control' | 'list'>>;
+type Session = Pick<Context['remote']['session'], 'create' | 'prompt' | 'projections' | 'events'> & Partial<Pick<Context['remote']['session'], 'control' | 'list'>>;
 export interface NativeTaskRemote {
   readonly schedule: Schedule;
   readonly session: Session;
@@ -243,7 +243,7 @@ export class NativeTaskClient {
   createSession(request: Parameters<Session['create']>[0]) { return this.#call('createSession', true, remote => remote.session.create(request)); }
   prompt(request: Parameters<Session['prompt']>[0]) { return this.#call('prompt', true, (remote, signal) => remote.session.prompt(request, signal)); }
   projections(request: Parameters<Session['projections']>[0]) { return this.#call('projections', false, (remote, signal) => remote.session.projections(request, signal)); }
-  page(request: Parameters<Session['page']>[0]) { return this.#call('page', false, (remote, signal) => remote.session.page(request, signal)); }
+  events(request: Parameters<Session['events']>[0]) { return this.#call('events', false, (remote, signal) => remote.session.events(request, signal)); }
 
   listSessions() {
     return this.#call('listSessions', false, (remote, signal) => {
