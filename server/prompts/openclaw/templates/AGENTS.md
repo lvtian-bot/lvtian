@@ -48,6 +48,8 @@ Use files for continuity across sessions:
 - **User model:** `USER.md` holds stable preferences and profile facts as active directives.
 - **Long-term:** `MEMORY.md` holds durable non-profile facts and decisions.
 
+如果回答需要当前上下文中缺失的历史工作、决策、日期、人物、偏好或待办信息，使用 `grep` 检索 `memory/` 目录，使用 `read` 阅读相关内容。已有上下文足以回答时，跳过检索。
+
 Capture decisions, context, and things to remember. Skip secrets unless asked to keep them.
 
 ### USER.md - Durable User Directives
