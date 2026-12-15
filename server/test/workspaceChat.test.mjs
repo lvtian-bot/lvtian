@@ -112,6 +112,34 @@ test('工作区备份可独立回看，保留引用、脱敏工具全文、标�
     restored.close();
 });
 
+test('相对附件链接随工作区迁移，绝对链接重新定位，项目和外部链接保持原样', t => {
+    const { workspace, backup, root, open } = fixture(t);
+    const sessions = open();
+    const relative = '.lvtian/chat/outbox/图 #1%20.png';
+    const image = path.join(workspace, relative);
+    const report = path.join(workspace, 'report.md');
+    fs.writeFileSync(image, png);
+    fs.writeFileSync(report, '项目文档');
+    const link = '![图](<./' + relative.split('/').map(encodeURIComponent).join('/') + '>)';
+    const other = '[项目](report.md) [网页](https://example.org/.lvtian/chat/outbox/a.png) [外部](../.lvtian/chat/outbox/b.png)';
+    sessions.beginChatTurn('main', user('u'), 'a');
+    sessions.appendDelta('main', 'a', link.slice(0, -1));
+    assert.ok(fs.existsSync(image));
+    sessions.appendDelta('main', 'a', ')');
+    assert.ok(!fs.existsSync(image));
+    sessions.appendDelta('main', 'a', ' [报告](<' + encodeURI(report) + '>) ' + other);
+    sessions.finishChatTurn('main', 'a', 'completed');
+    assert.ok(fs.existsSync(report));
+    backupChat(workspace, backup);
+    sessions.close();
+    fs.rmSync(workspace, { recursive: true });
+    const restored = open(path.join(root, 'fresh'), backup);
+    const answer = chatHistoryPage(restored, 0, 'epoch').messages.find(m => m.id === 'a');
+    assert.equal(answer.content, link + ' [报告](<' + encodeURI(path.join(backup, 'report.md').split(path.sep).join('/')) + '>) ' + other);
+    assert.deepEqual(fs.readFileSync(restored.storage.outgoingFile(path.join(backup, relative))), png);
+    restored.close();
+});
+
 test('迁移只读活跃日志，保留旧图、删除回执与待接力内容，导出新增消息并验证可重放', t => {
     const { open, workspace, log, data, root } = fixture(t);
     fs.mkdirSync(path.dirname(log), { recursive: true });
