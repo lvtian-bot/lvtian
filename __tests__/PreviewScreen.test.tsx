@@ -13,6 +13,7 @@ import { fsService } from '../src/services/FileSystemService';
 import * as onlineFiles from '../src/services/onlineFiles';
 import * as previewImages from '../src/services/previewImages';
 import { momentsIdentity } from '../src/services/MomentsCache';
+import { chatServerIdentity } from '../src/services/chatNotifications';
 import { momentsService } from '../src/services/MomentsService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
@@ -137,6 +138,22 @@ describe('PreviewScreen 预览页加固', () => {
             renderer = undefined;
         }
         jest.restoreAllMocks();
+    });
+
+    it('聊天行号只送达就绪的预览，文件请求使用干净路径，图片替换后保留行号', async () => {
+        const lookup = jest.spyOn(serverFileService, 'getLinkedFile').mockResolvedValue({ path: '/work/doc.md', name: 'doc.md', size: 12 });
+        const read = jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: 'before' });
+        jest.mocked(previewImages.resolveOnlineMarkdownImages).mockResolvedValue('after');
+        const serverIdentity = chatServerIdentity('https://lvtian.example', 'token-1');
+        await mount({ source: 'server', filePath: 'doc.md', initialLine: 32, chatFile: { serverIdentity } });
+        expect(lookup).toHaveBeenCalledWith('doc.md');
+        expect(read).toHaveBeenCalledWith('server', '/work/doc.md', expect.any(Function));
+        expect(mockWebPostMessage).not.toHaveBeenCalled();
+        await sendWebMessage('ON_READY');
+        expect(postedMessages().map(message => message.type)).toEqual(['SET_LOCALE', 'UPDATE_SETTINGS', 'SET_CONTENT', 'SET_CONTENT']);
+        expect(postedMessages().slice(-2).map(message => message.payload)).toEqual([
+            { content: 'before', initialLine: 32 }, { content: 'after', initialLine: 32 },
+        ]);
     });
 
     it('消息使用统一预览，只显示正文，不读文件、不解析图片、不打开非网页链接', async () => {

@@ -37,6 +37,7 @@ export type RootStackParamList = {
     RecordingDetail: { recordingId: string };
     Preview: { filePath: string; source: 'server' | 'webdav'; title?: string;
         workspace?: boolean;
+        initialLine?: number;
         chatFile?: { serverIdentity: string };
         moment?: { id: string; serverIdentity: string } }
         | { source: 'message'; text: string; filePath?: never; title?: never; workspace?: never; chatFile?: never; moment?: never };

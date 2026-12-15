@@ -19,10 +19,19 @@ export function createChatMarkdown() {
     return parser;
 }
 
-export function chatFilePath(href: string): string | undefined {
+export function chatFilePath(href: string) {
+    return chatFileLink(href)?.path;
+}
+
+export function chatFileLink(href: string) {
     if (/^[?#]/.test(href)) return undefined;
+    // Only a literal trailing source reference is special. %23L32 belongs to the filename.
+    const suffix = /#L([1-9]\d*)(?:-L([1-9]\d*))?$/.exec(href);
+    const start = Number(suffix?.[1]);
+    const end = Number(suffix?.[2] ?? start);
+    const hasLine = suffix && Number.isSafeInteger(start) && Number.isSafeInteger(end) && end >= start;
     // A raw filesystem path can contain characters that delimit URL queries or fragments.
-    let target = href;
+    let target = hasLine ? href.slice(0, suffix.index) : href;
     if (/^file:/i.test(target)) {
         const file = /^file:\/\/(?:localhost)?(\/(?!\/).+)$/i.exec(target.split(/[?#]/, 1)[0]);
         if (!file) return undefined;
@@ -40,5 +49,5 @@ export function chatFilePath(href: string): string | undefined {
         return undefined;
     }
     if (!target.trim() || /^[\\/]{2}/.test(target) || /[\0\r\n]/.test(target)) return undefined;
-    return target;
+    return { path: target, initialLine: hasLine ? start : undefined };
 }

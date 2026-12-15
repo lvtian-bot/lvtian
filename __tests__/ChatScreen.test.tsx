@@ -416,9 +416,11 @@ describe('ChatScreen 输入区与操作菜单', () => {
             id: 'file-links', seq: 1, role: 'assistant', status: 'done', timestamp: 1,
             content: [
                 ...textLinks.map(([label, destination]) => `[${label}](${destination})`),
+                '[排程偏好](</workspace/USER.md#L32>)',
+                '[日志](logs/a%23b.txt#L31-L32)',
                 '[图片](output/plot.png)',
                 '[下载](sandbox:/workspace/output/%E8%A1%A8.xlsx)',
-                '[网页](https://example.com/doc.pdf)',
+                '[网页](https://example.com/doc.pdf#L32)',
                 '[失效文件](/workspace/missing.xlsx)',
             ].join('\n\n'),
         } as const;
@@ -463,6 +465,14 @@ describe('ChatScreen 输入区与操作菜单', () => {
                     chatFile: { serverIdentity: expect.any(String) },
                 });
             }
+            await press('排程偏好');
+            expect(mockNavigate).toHaveBeenLastCalledWith('Preview', expect.objectContaining({
+                filePath: '/workspace/USER.md', title: 'USER.md', initialLine: 32,
+            }));
+            await press('日志');
+            expect(mockNavigate).toHaveBeenLastCalledWith('Preview', expect.objectContaining({
+                filePath: 'logs/a#b.txt', title: 'a#b.txt', initialLine: 31,
+            }));
             expect(getLinkedFile).not.toHaveBeenCalled();
             await press('下载');
             expect(getLinkedFile).toHaveBeenLastCalledWith('/workspace/output/表.xlsx');
@@ -492,7 +502,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
             expect(imageViewer().props.visible).toBe(false);
             expect(alert).toHaveBeenLastCalledWith(i18n.t('common.error'), i18n.t('browser.error.default'));
             await press('网页');
-            expect(openUrl).toHaveBeenCalledWith('https://example.com/doc.pdf');
+            expect(openUrl).toHaveBeenCalledWith('https://example.com/doc.pdf#L32');
             await press('失效文件');
             expect(loadingHint()).toBe(true);
             await ReactTestRenderer.act(async () => finishLookup());

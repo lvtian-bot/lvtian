@@ -6,6 +6,7 @@ import dark from 'github-markdown-css/github-markdown-dark.css?inline';
 import lightCode from 'highlight.js/styles/github.css?inline';
 import darkCode from 'highlight.js/styles/github-dark.css?inline';
 import { applyWebAppearance } from '../utils/markdownWeb';
+import { followSourceLine, markSourceLine, stopFollowingSourceLine } from './sourceLine';
 
 const stylesheet = document.createElement('style');
 document.head.prepend(stylesheet);
@@ -140,8 +141,10 @@ md.renderer.rules.table_close = function (tokens, idx, options, env, self) {
 
 // --- DOM Container & Rendering ---
 const container = document.getElementById('preview');
+window.addEventListener('touchmove', stopFollowingSourceLine, { passive: true });
+window.addEventListener('wheel', stopFollowingSourceLine, { passive: true });
 
-function renderContent(rawContent: string) {
+function renderContent(rawContent: string, initialLine?: number) {
     if (!container) return;
 
     if (!rawContent || !rawContent.trim()) {
@@ -161,8 +164,23 @@ function renderContent(rawContent: string) {
         markdownText = rawContent.substring(match[0].length);
     }
 
-    const html = md.render(markdownText);
-    container.innerHTML = frontMatterHtml + html;
+    if (!initialLine) {
+        container.innerHTML = frontMatterHtml + md.render(markdownText);
+        return;
+    }
+
+    const countBreaks = (text: string) => text.match(/\r\n?|\n/g)?.length ?? 0;
+    const line = initialLine - 1 - countBreaks(match?.[0] ?? '');
+    const env = {};
+    const tokens = md.parse(markdownText, env);
+    if (line >= 0) markSourceLine(tokens, line);
+    container.innerHTML = frontMatterHtml + md.renderer.render(tokens, md.options, env);
+    if (match && line < 0) {
+        const before = match[0].slice(0, match[0].indexOf(match[1].trim(), 3));
+        const row = Math.max(0, initialLine - 1 - countBreaks(before));
+        container.querySelector('.frontmatter-card code')?.setAttribute('data-line-target', String(row));
+    }
+    followSourceLine(container);
 }
 
 // --- Delegate Click Events (Copy & Links) ---
@@ -212,7 +230,7 @@ function handleMessage(event: MessageEvent) {
 
         switch (data.type) {
             case 'SET_CONTENT': {
-                renderContent(data.payload?.content || '');
+                renderContent(data.payload?.content || '', data.payload?.initialLine);
                 break;
             }
             case 'UPDATE_SETTINGS': {
