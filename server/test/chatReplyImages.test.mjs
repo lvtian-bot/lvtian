@@ -31,7 +31,7 @@ test('actual Web preserves reply images across live delivery and history, with a
     await fs.writeFile(path.join(workspace, filename), png);
     await fs.writeFile(path.join(root, 'outside.png'), png);
     await fs.writeFile(path.join(workspace, 'invalid.png'), 'not image data');
-    const sessions = new SessionManager(dataDir);
+    const sessions = new SessionManager(dataDir, workspace);
     const memory = new MemoryManager(workspace);
     const engine = new WebEngineManager(workspace, memory, sessions, {
         dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
@@ -79,7 +79,7 @@ test('actual Web preserves reply images across live delivery and history, with a
     socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'draw', content: '请发图' }));
     await completed;
 
-    const reply = new SessionManager(dataDir).getOrCreateSession('main').messages.find(message => message.replyTo === 'draw');
+    const reply = new SessionManager(dataDir, workspace).getOrCreateSession('main').messages.find(message => message.replyTo === 'draw');
     assert.equal(reply.content, '图表如下。\n\n![趋势](<图 表 %231.png>)\n\n图表结束。');
     assert.equal(reply.replyImages.length, 1);
     const [image] = reply.replyImages;

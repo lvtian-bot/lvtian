@@ -198,7 +198,7 @@ for (const success of [true, false]) test(`confirmed empty turns retry at most t
     assert.equal(server.notifyPausedReport(alert), true);
     assert.equal(server.notifyPausedReport(alert), true);
     assert.equal(pushes, 1);
-    assert.deepEqual(messages.map(m => m.content), ['⚠️ 后台任务「每日仓库同步」的结果汇报失败，已保留原始执行记录，请查看任务详情。']);
+    assert.deepEqual(sm.getOrCreateSession('main').messages.map(m => m.content), ['⚠️ 后台任务「每日仓库同步」的结果汇报失败，已保留原始执行记录，请查看任务详情。']);
     store.pause(report.id);
     assert.equal(store.nextAlert(), undefined);
 });

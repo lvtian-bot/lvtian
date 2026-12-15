@@ -47,7 +47,7 @@ const DEFAULT_CONSOLIDATION_PROMPT = `你是一位深谙主人心意的私人机
 
 /**
  * 空闲且达到容量门禁时，调用 DSH 模型服务预提炼《前序对话背景提要》，
- * 将结果原子写入该会话的 pending_background.txt，供下次会话轮换使用。
+ * 将结果保存到工作区会话库，供下次会话轮换使用。
  */
 export class ContextConsolidator {
     private sessionManager: SessionManager;
@@ -85,7 +85,7 @@ export class ContextConsolidator {
     /** 检查会话是否到达「预生成」时点（轮换门禁前 5 分钟 AND 容量 20%，执行中或等待审批的任务排除） */
     public isEligible(sessionId: string): boolean {
         const session = this.sessionManager.getOrCreateSession(sessionId);
-        if (session.taskState === 'processing' || session.taskState === 'awaiting_approval') {
+        if (session.archiveRestored || session.taskState === 'processing' || session.taskState === 'awaiting_approval') {
             return false;
         }
         const gateMs = this.options.idleTimeoutMs ?? (

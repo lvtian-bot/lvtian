@@ -97,8 +97,7 @@ export class LvtianServer {
 
     private publishAutonomousJobReply(sessionId: string, reply: AutonomousJobReply): void {
         const id = autonomousReplyId(reply.engineSessionId, reply.turn);
-        const session = this.sessionManager.getOrCreateSession(sessionId);
-        if (session.messages.some(message => message.id === id)) return;
+        if (this.sessionManager.getMessage(sessionId, id) || this.sessionManager.deleted(sessionId, id)) return;
         const { text } = splitQuickReplies(reply.text);
         this.appendPendingReport(sessionId, `[后台作业回复 ${id}]`, text);
         const timestamp = Date.now();
@@ -112,7 +111,7 @@ export class LvtianServer {
 
     private backgroundRecoveryCheckpoint?: BackgroundRecoveryCheckpoint;
 
-    private get backgroundRecoveryFile(): string { return path.join(this.config.dataDir, 'background-recovery.json'); }
+    private get backgroundRecoveryFile(): string { return path.join(this.sessionManager.storage.runtimeDir, 'background-recovery.json'); }
 
     private writeBackgroundCheckpoint(checkpoint: BackgroundRecoveryCheckpoint): void {
         const target = this.backgroundRecoveryFile;
@@ -155,13 +154,7 @@ export class LvtianServer {
             try {
                 const jobs = await this.webEngine.readBackgroundRecovery(window.sessionId, window.since, window.before);
                 if (this.isDraining) return;
-                const session = this.sessionManager.getOrCreateSession('main');
-                const known = new Set([
-                    ...session.messages.filter(message => message.source === 'autonomous_job_reply' && message.status === 'done').map(message => message.id),
-                    ...(session.deletedMessages ?? []).map(message => message.id),
-                ]);
-                const foregroundReceipts = new Set(session.messages.filter(message => message.status === 'done')
-                    .map(message => message.nativeReplyReceipt).filter(Boolean));
+                const { known, foregroundReceipts } = this.sessionManager.backgroundReceipts('main');
                 const missing = new Map(jobs.filter(job => !known.has(backgroundRecoveryId(window.sessionId, job.jobId))
                     && !job.reportTurns.some(turn => known.has(autonomousReplyId(window.sessionId, turn)))
                     && !job.foregroundReceipts?.some(receipt => foregroundReceipts.has(receipt))).map(job => [job.jobId, job]));
@@ -272,7 +265,7 @@ export class LvtianServer {
         this.webEngine.onAutonomousJobReply = (sessionId, reply) => this.publishAutonomousJobReply(sessionId, reply);
         this.webEngine.onUncleanMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
         this.fileManager = fileManager || new FileManager(config.workspace);
-        this.chatReplyImages = new ChatReplyImages(config.dataDir, this.fileManager);
+        this.chatReplyImages = new ChatReplyImages(sessionManager.workspace, this.fileManager, file => sessionManager.storage.outgoingFile(file));
         this.moments = new MomentsArchive(config.workspace);
         this.contextConsolidator = contextConsolidator ?? new ContextConsolidator(sessionManager, {
             prepareModel: async () => {
@@ -375,24 +368,26 @@ export class LvtianServer {
     }
 
     private chatSync(
-        sessionId: string, clearedSeq: number, cursor?: ChatSyncCursor, compact = false,
+        sessionId: string, clearedSeq: number, cursor?: ChatSyncCursor, compact = false, scope?: string,
     ): Extract<ServerMessage, { type: 'sync_result' }> {
         const session = this.sessionManager.getOrCreateSession(sessionId);
         const { currentSeq } = session;
+        const workspaceScope = this.sessionManager.storage.workspaceScope;
+        if (scope && scope !== workspaceScope) { clearedSeq = 0; cursor = undefined; }
         const canResume = cursor?.epoch === this.chatSyncEpoch
             && Number.isSafeInteger(cursor.seq) && cursor.seq >= 0 && cursor.seq <= currentSeq;
         const boundary = Number.isSafeInteger(clearedSeq) && clearedSeq > 0 && clearedSeq <= currentSeq ? clearedSeq : 0;
-        const lastSeq = canResume ? Math.max(boundary, cursor.seq) : boundary;
-        const reconcile = this.sessionManager.getReconcileData(sessionId, lastSeq, canResume || boundary > 0);
+        const lastSeq = canResume && cursor ? Math.max(boundary, cursor.seq) : boundary;
+        const reconcile = this.sessionManager.getReconcileData(sessionId, lastSeq, canResume || boundary > 0, compact, compact && !canResume);
         const visible = boundary > 0 ? reconcile.messages.filter(message => message.seq > boundary) : reconcile.messages;
         const changes = compact && canResume ? visible.map(compactChatMessage) : visible;
         const history = compact && (!canResume || Buffer.byteLength(JSON.stringify(changes)) > CHAT_PAGE_BYTES)
-            ? chatHistoryPage(session, boundary, this.chatSyncEpoch) : undefined;
+            ? chatHistoryPage(this.sessionManager, boundary, this.chatSyncEpoch, undefined, sessionId) : undefined;
         return {
             type: 'sync_result', sessionId, ...reconcile,
             ...(history && { historyBefore: history.historyBefore }),
             messages: history?.messages ?? (compact ? changes : visible.map(publicChatMessage)),
-            syncEpoch: this.chatSyncEpoch,
+            syncEpoch: this.chatSyncEpoch, workspaceScope,
             replaceCache: Boolean(history) || (!canResume && boundary === 0),
         };
     }
@@ -481,7 +476,7 @@ export class LvtianServer {
             const clearedSeq = Number(urlObj.searchParams.get('clearedSeq') ?? 0);
             const compact = urlObj.searchParams.get('historyVersion') === '1';
             const hasWindow = !compact || urlObj.searchParams.get('hasHistoryWindow') === '1';
-            const snapshot = this.chatSync('main', clearedSeq, epoch && hasWindow ? { epoch, seq } : undefined, compact);
+            const snapshot = this.chatSync('main', clearedSeq, epoch && hasWindow ? { epoch, seq } : undefined, compact, urlObj.searchParams.get('workspaceScope') ?? undefined);
             await sendJson(req, res, 200, snapshot, { 'Cache-Control': 'no-store' });
             return;
         }
@@ -499,8 +494,9 @@ export class LvtianServer {
                 }
                 const target = reference.startsWith('~/') ? reference
                     : path.resolve(this.fileManager.getSystemInfo().workspaceDir, reference);
-                const { resolvedPath, fileName, size } = await this.fileManager.getFileDownloadInfo(target);
-                await sendJson(req, res, 200, { path: resolvedPath, name: fileName, size }, { 'Cache-Control': 'no-store' });
+                const archived = this.sessionManager.storage.outgoingFile(target);
+                const { resolvedPath, fileName, size } = await this.fileManager.getFileDownloadInfo(archived ?? target);
+                await sendJson(req, res, 200, { path: resolvedPath, name: archived ? path.basename(target) : fileName, size }, { 'Cache-Control': 'no-store' });
             } catch (error: unknown) {
                 await this.sendFileManagerError(req, res, error);
             }
@@ -522,8 +518,7 @@ export class LvtianServer {
                 res.writeHead(409).end();
                 return;
             }
-            const session = this.sessionManager.getOrCreateSession('main');
-            const page = chatHistoryPage(session, clearedSeq, epoch, { epoch, timestamp, order });
+            const page = chatHistoryPage(this.sessionManager, clearedSeq, epoch, { epoch, timestamp, order });
             await sendJson(req, res, 200, page, { 'Cache-Control': 'no-store' });
             return;
         }
@@ -531,19 +526,22 @@ export class LvtianServer {
         if (pathname === '/api/chat/tool-detail' && req.method === 'GET') {
             const messageId = urlObj.searchParams.get('messageId');
             const toolId = urlObj.searchParams.get('toolId');
-            const tool = this.sessionManager.getOrCreateSession('main').messages
-                .find(message => message.id === messageId)?.toolCalls?.find(call => call.id === toolId);
-            if (!tool) {
-                res.writeHead(404).end();
-                return;
-            }
-            await sendJson(req, res, 200, { input: tool.input, output: tool.output }, { 'Cache-Control': 'no-store' });
+            const tool = messageId && toolId && this.sessionManager.toolDetail('main', messageId, toolId);
+            if (!tool) { res.writeHead(404).end(); return; }
+            await sendJson(req, res, 200, tool, { 'Cache-Control': 'no-store' });
+            return;
+        }
+
+        if (pathname === '/api/chat/decisions' && req.method === 'GET') {
+            const id = urlObj.searchParams.get('messageId');
+            if (!id) { res.writeHead(400).end(); return; }
+            await sendJson(req, res, 200, this.sessionManager.decisions('main', id), { 'Cache-Control': 'no-store' });
             return;
         }
 
         if (pathname === '/api/chat/message' && req.method === 'GET') {
             const id = urlObj.searchParams.get('id');
-            const message = id && quoteSource(this.sessionManager.getOrCreateSession('main').messages, id);
+            const message = id && quoteSource(this.sessionManager.quoteMessages('main', id, true), id);
             if (!message) {
                 res.writeHead(404).end();
                 return;
@@ -554,9 +552,8 @@ export class LvtianServer {
 
         if (pathname === '/api/chat/reply' && req.method === 'GET') {
             const id = urlObj.searchParams.get('id');
-            const message = id && this.sessionManager.getOrCreateSession('main').messages
-                .find(m => m.id === id && m.role === 'assistant' && m.status === 'done');
-            if (!message) {
+            const message = id && this.sessionManager.getMessage('main', id, true);
+            if (!message || message.role !== 'assistant' || message.status !== 'done') {
                 res.writeHead(404).end();
                 return;
             }
@@ -1005,14 +1002,14 @@ export class LvtianServer {
                 }
                 const sessionId = rawSessionId;
                 ws.sessionId = sessionId;
-                if (this.sessionManager.getOrCreateSession(sessionId).messages.some(m => m.status === 'queued')) this.chat.scheduleProcessQueue(sessionId);
+                if (this.sessionManager.hasQueued(sessionId)) this.chat.scheduleProcessQueue(sessionId);
                 ws.compactHistory = msg.historyVersion === 1;
                 console.info('[Server:connection]', ws.connectionId, 'sync_requested', {
                     trace: ws.connectionTrace, compact: ws.compactHistory, hasCursor: Boolean(msg.cursor),
                 });
                 const cursor = !ws.compactHistory || msg.hasHistoryWindow === true ? msg.cursor : undefined;
                 ws.supportsQuestions = sessionId === 'main' && msg.questionVersion === 1;
-                const sync = this.chatSync(sessionId, msg.lastSeq, cursor, ws.compactHistory);
+                const sync = this.chatSync(sessionId, msg.lastSeq, cursor, ws.compactHistory, msg.workspaceScope);
                 if (ws.supportsQuestions) sync.pendingQuestions = this.chat.questions.snapshot();
                 this.send(ws, sync);
                 break;
@@ -1122,7 +1119,7 @@ export class LvtianServer {
 
     private queueWeixinReply(message: AssistantMessage): void {
         try {
-            this.weixin?.queueDelivery(message, id => this.sessionManager.persistDurableMessage('main', id));
+            this.weixin?.queueDelivery(message, id => this.sessionManager.claimWeixin(id));
         } catch {
             void this.weixin?.cancelTyping();
             console.warn('[WeChat] Could not queue reply; reply retained in App');
@@ -1141,9 +1138,9 @@ export class LvtianServer {
         const sessionId = 'main';
         if (this.isDraining || this.webEngine.isRunning(sessionId)) return false;
         const session = this.sessionManager.getOrCreateSession(sessionId);
-        if (session.pendingApprovals.length || session.messages.some(m => m.role === 'user' && m.status === 'queued')) return false;
+        if (session.pendingApprovals.length || this.sessionManager.hasQueued(sessionId)) return false;
         const messageId = `alert-${reportMessageId(id)}`;
-        const existing = session.messages.find(m => m.id === messageId);
+        const existing = this.sessionManager.getMessage(sessionId, messageId);
         if (existing && (existing.role !== 'assistant' || existing.source !== 'native_task_report' || existing.reportDeliveryId !== id)) {
             throw new Error('task_report_alert_identity_conflict');
         }
@@ -1166,7 +1163,7 @@ export class LvtianServer {
         const store = this.taskReportStore;
         if (!store || this.isDraining || this.webEngine.isRunning(sessionId)) return false;
         const session = this.sessionManager.getOrCreateSession(sessionId);
-        if (session.messages.some(m => m.role === 'user' && m.status === 'queued') || session.pendingApprovals.length) return false;
+        if (this.sessionManager.hasQueued(sessionId) || session.pendingApprovals.length) return false;
         const messageId = reportMessageId(report.id);
         let identityConflict = false;
         let generationFailed = false;
@@ -1177,7 +1174,7 @@ export class LvtianServer {
         let failure: EngineFailure | undefined;
         let promptSettled = false;
         try {
-            const existing = session.messages.find(m => m.id === messageId);
+            const existing = this.sessionManager.getMessage(sessionId, messageId);
             if (existing && (existing.role !== 'assistant' || existing.source !== 'native_task_report'
                 || existing.reportDeliveryId !== (report.result.delivery?.messageId ?? report.id))) {
                 identityConflict = true;
@@ -1304,7 +1301,7 @@ export class LvtianServer {
 
     private broadcastRecentMessage(sessionId: string, messageId: string): void {
         const snapshot = this.sessionManager.getReconcileData(sessionId, 0);
-        const message = this.sessionManager.getOrCreateSession(sessionId).messages.find(item => item.id === messageId);
+        const message = this.sessionManager.getMessage(sessionId, messageId, true);
         const compact = message ? [compactChatMessage(message)] : [];
         this.wss.clients.forEach(client => {
             const ws = client as AuthenticatedSocket;
@@ -1410,16 +1407,16 @@ export class LvtianServer {
                 resolve();
             });
         });
-        const main = this.sessionManager.getOrCreateSession('main');
+        this.sessionManager.getOrCreateSession('main');
         this.reconcileBackgroundReports(backgroundRecoveryBefore).catch(() => {
             console.warn('[Server] Could not reconcile background jobs; saved checkpoint retained');
         });
-        if (main.messages.some(m => m.status === 'queued')) this.chat.scheduleProcessQueue('main');
+        if (this.sessionManager.hasQueued('main')) this.chat.scheduleProcessQueue('main');
         if (this.weixin) {
             try {
                 this.weixin.start(
                     (id, text) => this.handleChat(undefined, 'main', id, text, undefined, 'weixin'),
-                    main.messages, id => this.sessionManager.persistDurableMessage('main', id),
+                    id => this.sessionManager.weixinReply(id), id => this.sessionManager.claimWeixin(id),
                 );
             } catch {
                 console.warn('[WeChat] Disabled: could not read delivery state');
@@ -1431,7 +1428,7 @@ export class LvtianServer {
         // Keep main chat available if the optional native host is temporarily unavailable.
         if (this.nativeTasks) {
             this.nativeTasks.start().catch(() => console.warn('[Server] Native task host unavailable; recovery remains active'));
-            this.taskReportStore = new TaskReportStore(path.join(this.config.dataDir, 'native-tasks', 'reports.sqlite'));
+            this.taskReportStore = new TaskReportStore(path.join(this.sessionManager.storage.runtimeDir, 'native-tasks', 'reports.sqlite'));
             this.taskReporting = new NativeTaskReporting({
                 service: this.nativeTasks.service, store: this.taskReportStore,
                 ...(this.nativeTasks.watchChanges ? { watchChanges: (onChange, signal) => this.nativeTasks!.watchChanges!(onChange, signal) } : {}),

@@ -1,7 +1,7 @@
 import { AppState, type AppStateStatus } from 'react-native';
 import * as Network from 'expo-network';
 import i18n from '../i18n';
-import { retryOutbox, useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
+import { retryOutbox, selectChatWorkspace, useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
 import { fsService } from './FileSystemService';
 import { parseChatSkills } from './chatSkillCache';
 import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails } from './connectionDiagnostics';
@@ -512,10 +512,11 @@ export class AssistantClient {
 
                 // 认证 & 增量对账
                 this.sendRaw({ type: 'auth', token });
-                const { clearedSeq: lastSeq, chatSyncCursor: cursor, chatHistoryBefore } = useAssistantStore.getState();
+                const { clearedSeq: lastSeq, chatSyncCursor: cursor, chatHistoryBefore, workspaceScope } = useAssistantStore.getState();
                 this.awaitingFullSnapshot = lastSeq === 0;
                 const sent = this.sendRaw({
                     type: 'sync', sessionId: 'main', lastSeq, ...(cursor && { cursor }), historyVersion: 1, questionVersion: 1,
+                    ...(lastSeq && workspaceScope ? { workspaceScope } : {}),
                     ...(chatHistoryBefore !== undefined && { hasHistoryWindow: true }),
                 });
                 this.logConnection(sent ? 'sync_requested' : 'sync_request_failed', { hasCursor: Boolean(cursor) });
@@ -1321,6 +1322,7 @@ export class AssistantClient {
                 || (socket && (appState === 'active' || !this.serverSynced || this.sendingId))) return false;
 
             const query = new URLSearchParams({ clearedSeq: String(before.clearedSeq), historyVersion: '1' });
+            if (before.clearedSeq && before.workspaceScope) query.set('workspaceScope', before.workspaceScope);
             if (before.chatHistoryBefore !== undefined) query.set('hasHistoryWindow', '1');
             if (before.chatSyncCursor) {
                 query.set('epoch', before.chatSyncCursor.epoch);
@@ -1369,6 +1371,7 @@ export class AssistantClient {
     }
 
     private applyChatSync(msg: ChatSyncResult, replaceCache: boolean, keepCursor = false): void {
+        if (msg.workspaceScope) selectChatWorkspace(msg.workspaceScope);
         const store = useAssistantStore.getState();
         store.markChatAuthoritative();
         store.setPendingApprovals(msg.pendingApprovals ?? []);

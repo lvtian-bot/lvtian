@@ -45,6 +45,30 @@ const config = JSON.stringify({ url: URL });
 const queued = JSON.stringify({ pendingSendQueue: [item], pendingCancelQueue: [] });
 
 describe('independent credentials, disposable chat cache, and durable outbox', () => {
+    it('同一服务切换工作区隔离待发与撤销，切回来仍能接续原队列', async () => {
+        const { start, data, key } = setup({ [CONFIG]: config });
+        data.set(key, queued);
+        const store = start();
+        const { selectChatWorkspace } = require('../src/store/useAssistantStore') as typeof import('../src/store/useAssistantStore');
+        await flush();
+        expect(store.getState().pendingSendQueue).toEqual([item]);
+        store.getState().addToPendingCancelQueue('withdraw');
+        store.setState({ clearedSeq: 99 });
+        const other = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+        selectChatWorkspace(other);
+        await flush();
+        expect(store.getState()).toMatchObject({ pendingSendQueue: [], pendingCancelQueue: [], messages: [], clearedSeq: 0 });
+        store.getState().addToPendingSendQueue({ ...item, messageId: 'other' });
+        await flush();
+        const saved = Object.fromEntries(data);
+        selectChatWorkspace('main');
+        await flush();
+        expect(store.getState()).toMatchObject({ pendingSendQueue: [item], pendingCancelQueue: ['withdraw'] });
+        const cold = setup(saved).start();
+        await flush();
+        expect(cold.getState().pendingSendQueue.map(q => q.messageId)).toEqual(['other']);
+    });
+
     it('冷启动可单独恢复技能目录，不等待聊天记录，切换账号或服务器不串用', async () => {
         const first = setup({ [CONFIG]: config });
         const initial = first.start();

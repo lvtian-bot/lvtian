@@ -18,7 +18,7 @@
 
 ### 与长期历史一起验证
 
-- **附件和工具记录**。按[会话存储方案](../../TODO/将完整会话记录保存在工作区.md)，绿天在工作区保存工具详情、聊天图片和直接收发的附件。项目交付文档保留在原处，聊天只存链接。归档附件由绿天独立读取，DSH 编号仅作关联。[DSH 通用文件存储](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/attachment/attachment-local/src/file-store.ts)可供执行时去重，原生图片可能重新编码。移除重复的工具进度状态前，须确保正式结果已交给绿天保存。
+- **附件和工具记录**。按[会话存储方案](../工作区会话存储.md)，绿天在工作区保存工具详情、聊天图片和直接收发的附件。项目交付文档保留在原处，聊天只存链接。归档附件由绿天独立读取，DSH 编号仅作关联。[DSH 通用文件存储](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/attachment/attachment-local/src/file-store.ts)可供执行时去重，原生图片可能重新编码。移除重复的工具进度状态前，须确保正式结果已交给绿天保存。
 - **授权和生命周期**。[会话附件接口](https://github.com/deepseek-ai/deepseek-harness/blob/dsh-v0.3.0-rc.1/packages/api/session-controller/README.zh.md)读取已知图片引用，无法证明图片属于指定 App 消息。引用须由服务端从已授权历史解析。更换宿主、切换任务开关或缺少原生会话时，仍要能回看归档内容。
 - **原生会话与 App 历史**。DSH 的压缩 JSONL、可选 SQLite 和 `session.events` 管理原生会话。绿天 `main` 跨旧 ACP 和多个 Web 会话，包含尚未投给模型的输入、撤回、序号、微信归属、工作记录和报告回执。原生输入还可能含接力材料、引用原文和运行时指令，不宜直接作为手机历史。见[存储实测和对照](长期聊天历史的存储成本.md)。
 

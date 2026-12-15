@@ -45,7 +45,7 @@ describe('AssistantClient independent connection initialization', () => {
         useAssistantStore.setState({
             serverUrl: 'https://memory.test', serverToken: 'memory-token',
             credentialsStatus: 'ready', credentialsError: null,
-            outboxStatus: 'ready',
+            outboxStatus: 'ready', workspaceScope: 'main',
             connectionState: 'disconnected', connectionError: null,
             loadSavedCredentials: load, isServerUpgrading: false,
             messages: [], pendingSendQueue: [], pendingCancelQueue: [],
@@ -111,7 +111,7 @@ describe('AssistantClient independent connection initialization', () => {
         expect(load).not.toHaveBeenCalled();
         const socket = TestSocket.instances[0];
         socket.open();
-        expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 15, historyVersion: 1, questionVersion: 1 }));
+        expect(socket.send).toHaveBeenCalledWith(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 15, historyVersion: 1, questionVersion: 1, workspaceScope: 'main' }));
     });
 
     it('connects as soon as credentials are ready even while cache is unsettled', async () => {

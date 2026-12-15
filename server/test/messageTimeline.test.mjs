@@ -9,21 +9,13 @@ const sessionId = 'timeline';
 const tool = (id, status = 'running') => ({ id, name: 'bash', status });
 const position = (toolCallId, textOffset) => ({ toolCallId, textOffset });
 
-function fixture(t, rotateBytes) {
+function fixture(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-timeline-'));
     const managers = [];
     const create = () => {
-        const previous = process.env.LVTIAN_SESSION_ROTATE_BYTES;
-        if (rotateBytes === undefined) delete process.env.LVTIAN_SESSION_ROTATE_BYTES;
-        else process.env.LVTIAN_SESSION_ROTATE_BYTES = String(rotateBytes);
-        try {
-            const manager = new SessionManager(dir);
-            managers.push(manager);
-            return manager;
-        } finally {
-            if (previous === undefined) delete process.env.LVTIAN_SESSION_ROTATE_BYTES;
-            else process.env.LVTIAN_SESSION_ROTATE_BYTES = previous;
-        }
+        const manager = new SessionManager(dir);
+        managers.push(manager);
+        return manager;
     };
     t.after(() => {
         for (const manager of managers) {
@@ -80,40 +72,29 @@ test('late status updates keep the first anchor and adjacent tools share an offs
     assert.equal(message.toolCalls[2].status, 'failed');
 });
 
-for (const rotateBytes of [undefined, 1]) {
-    test(`timeline survives pending delta boundaries and restart${rotateBytes ? ' with forced snapshot rotation' : ''}`, (t) => {
-        const { sm, create, dir } = fixture(t, rotateBytes);
-        const message = add(sm);
-        const other = add(sm, 'other');
-        sm.appendDelta(sessionId, message.id, '甲😀');
-        sm.appendDelta(sessionId, other.id, '旁路');
-        // Both deltas are pending when the full tool message forces a flush.
-        sm.setToolCall(sessionId, message.id, tool('first'));
-        sm.appendDelta(sessionId, message.id, '乙');
-        sm.setToolCall(sessionId, message.id, tool('second'));
-        sm.appendDelta(sessionId, message.id, '丙');
-        sm.setToolCall(sessionId, message.id, tool('first', 'done'));
-        finish(sm);
-        finish(sm, other.id);
-        const expected = structuredClone(sm.getReconcileData(sessionId, 0).messages);
-        const logDir = path.join(dir, 'sessions', sessionId);
-        if (rotateBytes) {
-            assert.ok(fs.readdirSync(logDir).some((name) => name.startsWith('seg.')));
-            const snapshot = JSON.parse(fs.readFileSync(path.join(logDir, 'events.jsonl'), 'utf8').split('\n')[0]);
-            assert.equal(snapshot.t, 'snapshot');
-            assert.deepEqual(snapshot.state.messages[0].toolCallPositions, [position('first', 3), position('second', 4)]);
-        } else {
-            const events = fs.readFileSync(path.join(logDir, 'events.jsonl'), 'utf8').trim().split('\n').map((line) => JSON.parse(line));
-            const firstToolIndex = events.findIndex((event) => event.t === 'msg' && event.m.toolCallPositions?.length);
-            assert.ok(events.slice(0, firstToolIndex).some((event) => event.t === 'delta' && event.d === '甲😀'));
-        }
-        const replayed = create();
-        assert.deepEqual(replayed.getReconcileData(sessionId, 0).messages, expected);
-        assert.equal(expected[0].content, '甲😀乙丙');
-        assert.equal(expected[1].content, '旁路');
-        assert.deepEqual(expected[0].toolCallPositions, [position('first', 3), position('second', 4)]);
-    });
-}
+test('timeline survives pending delta boundaries and restart', (t) => {
+    const { sm, create, dir } = fixture(t);
+    const message = add(sm);
+    const other = add(sm, 'other');
+    sm.appendDelta(sessionId, message.id, '甲😀');
+    sm.appendDelta(sessionId, other.id, '旁路');
+    // Both deltas are pending when the full tool message forces a flush.
+    sm.setToolCall(sessionId, message.id, tool('first'));
+    sm.appendDelta(sessionId, message.id, '乙');
+    sm.setToolCall(sessionId, message.id, tool('second'));
+    sm.appendDelta(sessionId, message.id, '丙');
+    sm.setToolCall(sessionId, message.id, tool('first', 'done'));
+    finish(sm);
+    finish(sm, other.id);
+    const expected = structuredClone(sm.getReconcileData(sessionId, 0).messages);
+    assert.equal(sm.storage.db.prepare('SELECT count(*) AS n FROM tools').get().n, 2);
+    assert.ok(!fs.existsSync(path.join(dir, 'sessions')));
+    const replayed = create();
+    assert.deepEqual(replayed.getReconcileData(sessionId, 0).messages, expected);
+    assert.equal(expected[0].content, '甲😀乙丙');
+    assert.equal(expected[1].content, '旁路');
+    assert.deepEqual(expected[0].toolCallPositions, [position('first', 3), position('second', 4)]);
+});
 
 test('incremental reconciliation includes full persisted timeline anchors after later text and tool updates', (t) => {
     const { sm, create } = fixture(t);

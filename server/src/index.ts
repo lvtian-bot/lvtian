@@ -75,7 +75,7 @@ async function main() {
     console.log('====================================================');
 
     const memoryManager = new MemoryManager(config.workspace);
-    const sessionManager = new SessionManager(config.dataDir);
+    const sessionManager = new SessionManager(config.dataDir, config.workspace);
     if (config.nativeTasksEnabled && !['0.0.0.0', '::', '127.0.0.1', '::1'].includes(config.host)) {
         throw new Error('Native task bridge requires an existing loopback or wildcard server listener');
     }

@@ -1,4 +1,4 @@
-import type { SessionData } from './sessionManager.js';
+import type { SessionManager } from './sessionManager.js';
 import type { AssistantMessage, ChatMessage, ChatAttachment, ChatHistoryCursor, ChatHistoryPage, ToolCallState } from './protocol.js';
 
 const PAGE_SIZE = 50;
@@ -25,68 +25,33 @@ export function compactChatMessage(message: AssistantMessage): ChatMessage {
     return data;
 }
 
-interface HistoryOrder {
-    next: number;
-    byId: Map<string, number>;
-}
-
-type HistoryPosition = Pick<ChatHistoryCursor, 'timestamp' | 'order'>;
-type HistoryEntry = HistoryPosition & { message: AssistantMessage };
-const historyOrders = new WeakMap<SessionData, HistoryOrder>();
-
-function compareHistory(a: HistoryPosition, b: HistoryPosition): number {
-    return a.timestamp - b.timestamp || a.order - b.order;
-}
-
-/** Keep creation order stable across edits and deletes within the same server epoch. */
-function historyEntries(session: SessionData): HistoryEntry[] {
-    const index = historyOrders.get(session) ?? { next: 0, byId: new Map<string, number>() };
-    const seen = new Map<string, number>();
-    const entries = session.messages.map(message => {
-        const order = index.byId.get(message.id) ?? ++index.next;
-        seen.set(message.id, order);
-        return { message, order, timestamp: message.timestamp };
-    });
-    index.byId = seen;
-    historyOrders.set(session, index);
-    return entries;
-}
-
 export function chatHistoryPage(
-    session: SessionData,
+    manager: SessionManager,
     clearedSeq: number,
     epoch: string,
     before?: ChatHistoryCursor,
+    sid = 'main',
 ): ChatHistoryPage {
-    const eligible = historyEntries(session)
-        .filter(entry => entry.message.seq > clearedSeq && (!before || compareHistory(entry, before) < 0))
-        .sort(compareHistory);
-    const page: HistoryEntry[] = [];
+    const page: Array<{ message: ChatMessage; timestamp: number; order: number }> = [];
     let bytes = 0;
-    let remaining = eligible.length;
-    while (remaining > 0 && page.length < PAGE_SIZE) {
-        const entry = eligible[remaining - 1];
+    let historyBefore: ChatHistoryCursor | null = null;
+    for (const entry of manager.history(sid, clearedSeq, before)) {
         const message = compactChatMessage(entry.message);
         const size = Buffer.byteLength(JSON.stringify(message)) + 1;
-        // Always make progress, including for an individual large reply or image.
-        if (page.length > 0 && bytes + size > CHAT_PAGE_BYTES) break;
+        if (page.length && (page.length === PAGE_SIZE || bytes + size > CHAT_PAGE_BYTES)) {
+            const { timestamp, order } = page.at(-1)!;
+            historyBefore = { epoch, timestamp, order };
+            break;
+        }
         page.push({ ...entry, message });
         bytes += size;
-        remaining--;
     }
-
-    const oldest = page.at(-1);
-    if (!before) {
-        // A reconnect must restore the full text prefix before future stream deltas.
-        for (const entry of eligible.slice(0, remaining)) {
-            if (entry.message.status === 'processing') {
-                page.push({ ...entry, message: compactChatMessage(entry.message) });
-            }
+    // 旧的流式回复即便落在页外也必须恢复完整前缀，游标仍指向正常分页的最早一条。
+    if (!before && historyBefore) {
+        for (const entry of manager.history(sid, clearedSeq, undefined, true)) {
+            if (!page.some(item => item.order === entry.order)) page.push({ ...entry, message: compactChatMessage(entry.message) });
         }
     }
-
-    return {
-        messages: page.sort(compareHistory).map(({ message }) => message),
-        historyBefore: remaining > 0 && oldest ? { epoch, timestamp: oldest.timestamp, order: oldest.order } : null,
-    };
+    page.sort((a, b) => a.timestamp - b.timestamp || a.order - b.order);
+    return { messages: page.map(entry => entry.message), historyBefore };
 }

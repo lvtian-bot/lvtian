@@ -1,4 +1,4 @@
-import { createHash, randomUUID } from 'node:crypto';
+import { ChatArchive, regularFile } from './chatArchive.js';
 import fs from 'node:fs';
 import type { ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -20,29 +20,18 @@ function detectImageType(bytes: Buffer): string | undefined {
 }
 
 export class ChatReplyImages {
-    private readonly directory: string;
+    private readonly archive: ChatArchive;
 
-    constructor(dataDir: string, private readonly files: FileManager) {
-        this.directory = path.join(dataDir, 'chat-reply-images');
+    constructor(workspace: string, private readonly files: FileManager,
+        private readonly outgoing?: (path: string) => string | undefined) {
+        this.archive = new ChatArchive(workspace);
     }
 
     public save({ data, mimeType }: ChatReplyImage): string {
         const bytes = Buffer.from(data, 'base64');
         if (detectImageType(bytes) !== mimeType) throw new Error('invalid_reply_image');
 
-        const id = createHash('sha256').update(bytes).digest('hex');
-        const target = path.join(this.directory, id);
-        if (fs.existsSync(target)) return id;
-
-        fs.mkdirSync(this.directory, { recursive: true, mode: 0o700 });
-        const temporary = path.join(this.directory, randomUUID());
-        try {
-            fs.writeFileSync(temporary, bytes, { flag: 'wx', mode: 0o600 });
-            fs.renameSync(temporary, target);
-        } finally {
-            fs.rmSync(temporary, { force: true });
-        }
-        return id;
+        return this.archive.save(bytes);
     }
 
     /** Uses the existing authenticated file boundary for Markdown workspace references. */
@@ -55,8 +44,10 @@ export class ChatReplyImages {
         }
 
         try {
-            const target = id !== null ? path.join(this.directory, id)
-                : await this.files.resolveAndValidatePath(path.resolve(this.files.getSystemInfo().workspaceDir, reference));
+            const file = path.resolve(this.files.getSystemInfo().workspaceDir, reference);
+            const target = id !== null ? this.archive.file(id)
+                : await this.files.resolveAndValidatePath(this.outgoing?.(file) ?? file);
+            if (id !== null) regularFile(target);
             // Opening with O_NONBLOCK avoids a wait if a path is replaced with a FIFO.
             const handle = await fs.promises.open(target, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
             try {

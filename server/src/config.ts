@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import crypto from 'node:crypto';
+import { bindChatInstallation } from './chatDatabase.js';
 import { createInstance } from 'i18next';
 
 export interface ServerConfig {
@@ -170,6 +171,12 @@ export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): ServerCon
         fs.chmodSync(dataDir, 0o700);
     } catch {
         // ignore
+    }
+
+    // 命令行切换工作区前固定旧日志的归属，避免把上一个工作区的聊天导入新位置。
+    if (fs.existsSync(path.join(dataDir, 'sessions', 'main'))) {
+        if (!existing.workspace || (existing.dataDir && resolveUserPath(existing.dataDir) !== dataDir)) throw new Error('unknown_legacy_workspace');
+        bindChatInstallation(dataDir, resolveUserPath(existing.workspace));
     }
 
     // 回写配置文件，限制仅本用户读写 (0600)，采用 tmp 文件原子重命名方式落盘

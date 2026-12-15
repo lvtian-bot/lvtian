@@ -75,20 +75,20 @@ test('quotes use full server text for both first input and supplements, without 
         messageId, quoteId, content: '请解释', quote: { preview: '伪造预览' } }));
     send('invalid', 'missing');
     await waitFor(() => packets.some(p => p.messageId === 'invalid' && p.error === 'quote_unavailable'));
-    const history = sessions.getOrCreateSession('main').messages;
-    assert.equal(history.length, 1);
+    const history = () => sessions.getOrCreateSession('main').messages;
+    assert.equal(history().length, 1);
     const take = sessions.takeQueuedMessage.bind(sessions);
     let inserted = false;
-    sessions.takeQueuedMessage = (sid, owner, canTake) => {
+    sessions.takeQueuedMessage = (sid, owner, ...args) => {
         if (owner === 'question' && !inserted) {
             inserted = true;
             server.handleChat(undefined, 'main', 'extra', '补充问题', undefined, undefined, 'question');
         }
-        return take(sid, owner, canTake);
+        return take(sid, owner, ...args);
     };
     send('question', 'report');
-    await waitFor(() => history.some(m => m.replyTo === 'question' && m.role === 'assistant' && m.status === 'done'));
-    const reply = history.find(m => m.role === 'assistant' && m.replyTo === 'question');
+    await waitFor(() => history().some(m => m.replyTo === 'question' && m.role === 'assistant' && m.status === 'done'));
+    const reply = history().find(m => m.role === 'assistant' && m.replyTo === 'question');
     assert.ok(reply.content.includes(JSON.stringify({ role: 'assistant', content })));
     assert.ok(reply.content.includes(JSON.stringify({ role: 'user', content: '请解释' })));
     assert.ok(reply.content.endsWith('补充问题'));
@@ -129,8 +129,8 @@ test('busy chat delivery is consumed once and a message after the final pull rec
     // prompt while the parent is answering its last empty pull.
     const take = sessions.takeQueuedMessage.bind(sessions);
     let emptyPulls = 0;
-    sessions.takeQueuedMessage = (sid, owner) => {
-        const claimed = take(sid, owner);
+    sessions.takeQueuedMessage = (sid, owner, ...args) => {
+        const claimed = take(sid, owner, ...args);
         if (owner === 'A' && !claimed) {
             emptyPulls++;
             if (emptyPulls === 1) { deliver('B'); deliver('B'); deliver('B2'); }

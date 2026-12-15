@@ -200,8 +200,12 @@ export class WeixinChat {
         try { await this.api.sendTyping(this.binding, active.ticket, false, signal); } catch { /* ignore */ }
     }
 
-    start(accept: (id: string, text: string) => boolean, messages: AssistantMessage[], persist: (id: string) => void): void {
-        for (const message of messages) {
+    start(accept: (id: string, text: string) => boolean, messages: AssistantMessage[] | ((replyTo: string) => AssistantMessage | undefined), persist: (id: string) => void): void {
+        const replies = typeof messages === 'function'
+            ? this.db.prepare('SELECT id FROM receipts WHERE context IS NOT NULL').all().map(row => messages(String(row.id)))
+            : messages;
+        for (const message of replies) {
+            if (!message) continue;
             // 只恢复尚未发出的微信提问回复；历史消息和后台通知不重放。
             if (message.replyTo && this.receipt(message.replyTo)?.context) this.queueDelivery(message, persist);
         }

@@ -211,6 +211,7 @@ test('SessionManager pending_background.txt 原子读写与重启持久化', () 
         const sm2 = new SessionManager(tmpDir);
         assert.strictEqual(sm2.getLastActiveAt('main'), 1234567890);
         assert.strictEqual(sm2.getUsage('main').tokens, 40000);
+        assert.equal(sm2.getLastActiveAt('main'), 1234567890);
         assert.strictEqual(sm2.hasPendingBackground('main'), true);
         assert.ok(sm2.getPendingBackground('main')?.includes('确立底层会话轮换机制'));
 
@@ -298,7 +299,7 @@ test('ContextConsolidator scanAllSessions 扫描多个会话并仅提炼符合�
         const sm = new SessionManager(tmpDir);
         // 会话 1: 命中条件 (idle + capacity)
         sm.addMessage('s1', { id: 'u-1', role: 'user', content: '会话1对话', timestamp: Date.now(), status: 'sent' });
-        sm.recordActivity('s1', Date.now() - 200);
+        sm.recordActivity('s1', Date.now() - 200000);
         sm.setUsage('s1', 30000, 100000);
 
         // 会话 2: 未超时 (心流中)
@@ -308,12 +309,12 @@ test('ContextConsolidator scanAllSessions 扫描多个会话并仅提炼符合�
 
         // 会话 3: 已存在 pendingBackground (无需重复)
         sm.addMessage('s3', { id: 'u-3', role: 'user', content: '会话3对话', timestamp: Date.now(), status: 'sent' });
-        sm.recordActivity('s3', Date.now() - 200);
+        sm.recordActivity('s3', Date.now() - 200000);
         sm.setUsage('s3', 30000, 100000);
         sm.setPendingBackground('s3', '已有提要');
 
         const consolidator = new ContextConsolidator(sm, {
-            idleTimeoutMs: 100,
+            idleTimeoutMs: 100000,
             minCapacityRatio: 0.2,
             prepareModel: async () => ({ summarize: async () => '新提要' }),
         });
@@ -877,11 +878,9 @@ test('预生成后主人提前回来：丢弃提要、保持原 DSH 会话，不
     }
 });
 
-test('日志快照轮换写入 v2 完整 state：压缩后会话状态不丢', () => {
+test('SQLite 冷启动保留会话状态与用量', () => {
     const tmpDir = createTempDir('lvtian-snapshot-v2-');
-    const prevThreshold = process.env.LVTIAN_SESSION_ROTATE_BYTES;
     try {
-        process.env.LVTIAN_SESSION_ROTATE_BYTES = '400';
         const sm = new SessionManager(tmpDir);
         for (let i = 0; i < 4; i++) {
             sm.addMessage('main', {
@@ -894,7 +893,6 @@ test('日志快照轮换写入 v2 完整 state：压缩后会话状态不丢', (
         }
         sm.recordActivity('main', 1234567890);
         sm.setUsage('main', 40000, 128000);
-        // 再写一条，触发快照轮换，确保快照覆盖刚写入的活跃时间与用量
         sm.addMessage('main', {
             id: 'm-trigger',
             role: 'user',
@@ -903,19 +901,11 @@ test('日志快照轮换写入 v2 完整 state：压缩后会话状态不丢', (
             status: 'sent',
         });
 
-        const activeRaw = fs.readFileSync(path.join(tmpDir, 'sessions', 'main', 'events.jsonl'), 'utf8');
-        const first = JSON.parse(activeRaw.slice(0, activeRaw.indexOf('\n')));
-        assert.strictEqual(first.v, 2);
-        assert.strictEqual(first.state.messages.length, 5);
-        assert.strictEqual(first.state.lastActiveAt, 1234567890);
-        assert.strictEqual(first.state.contextTokens, 40000);
-
         const sm2 = new SessionManager(tmpDir);
         assert.strictEqual(sm2.getReconcileData('main', 0).messages.length, 5);
         assert.strictEqual(sm2.getUsage('main').tokens, 40000);
+        assert.equal(sm2.getLastActiveAt('main'), 1234567890);
     } finally {
-        if (prevThreshold === undefined) delete process.env.LVTIAN_SESSION_ROTATE_BYTES;
-        else process.env.LVTIAN_SESSION_ROTATE_BYTES = prevThreshold;
         cleanupTempDir(tmpDir);
     }
 });
@@ -1048,7 +1038,7 @@ test('旧上下文绑定首次迁移一次并持久化，新会话接力不包�
         const mm = new MemoryManager(root);
         let sm = new SessionManager(root);
         sm.setDshSessionId('main', 'legacy-snapshot-engine', 1);
-        sm.addMessage('main', { id: 'old-user', role: 'user', content: '继续核对上次未完成的清单', timestamp: Date.now() });
+        sm.addMessage('main', { id: 'old-user', role: 'user', status: 'sent', content: '继续核对上次未完成的清单', timestamp: Date.now() });
         sm = new SessionManager(root);
         const tracker = {};
         engine = new WebEngineManager(root, mm, sm, { connectEngine: connectMockEngine(createMockEngine(tracker)) });
