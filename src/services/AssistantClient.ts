@@ -1489,10 +1489,9 @@ export class AssistantClient {
                     this.wsClockSkewRetryUsed = false;
                     this.pendingWsClockSkew = undefined;
                     if (typeof msg.sessionToken === 'string' && msg.sessionToken.trim() && this.activeUrl && this.activeKeyFingerprint) {
-                        const fallbackExpiry = Date.now() + 23 * 60 * 60 * 1000;
                         const expiresAt = typeof msg.expiresAt === 'number' && Number.isFinite(msg.expiresAt)
                             ? msg.expiresAt
-                            : fallbackExpiry;
+                            : undefined;
                         cacheSessionToken(this.activeUrl, this.activeKeyFingerprint, msg.sessionToken, expiresAt);
                     }
                     if (typeof msg.connectionTrace === 'string' && /^[a-f0-9-]{36}$/i.test(msg.connectionTrace)) {

@@ -84,9 +84,18 @@ function tryNormalizeHost(serverUrl: string): string | null {
     }
 }
 
-function currentTimestampForHost(host: string): number {
+function currentServerNowMsForHost(host: string): number {
     const offset = clockOffsetByHost.get(host) ?? 0;
-    return Math.floor(Date.now() / 1000) + offset;
+    return Date.now() + offset * 1000;
+}
+
+function currentServerNowMs(serverUrl: string): number {
+    const host = tryNormalizeHost(serverUrl);
+    return host ? currentServerNowMsForHost(host) : Date.now();
+}
+
+function currentTimestampForHost(host: string): number {
+    return Math.floor(currentServerNowMsForHost(host) / 1000);
 }
 
 export function setSessionTokenListener(listener: SessionTokenListener | null): void {
@@ -104,13 +113,16 @@ export function cacheSessionToken(
     serverUrl: string,
     keyFingerprint: string,
     sessionToken: string,
-    expiresAt: number,
+    expiresAt?: number,
 ): void {
     const trimmedToken = sessionToken.trim();
     const trimmedFingerprint = keyFingerprint.trim();
     if (!trimmedToken || !trimmedFingerprint) return;
     const key = sessionKey(serverUrl, trimmedFingerprint);
-    sessionCache.set(key, { sessionToken: trimmedToken, expiresAt });
+    const resolvedExpiresAt = typeof expiresAt === 'number' && Number.isFinite(expiresAt)
+        ? expiresAt
+        : currentServerNowMs(serverUrl) + 23 * 60 * 60 * 1000;
+    sessionCache.set(key, { sessionToken: trimmedToken, expiresAt: resolvedExpiresAt });
     sessionTokenListener?.(serverUrl, trimmedFingerprint, trimmedToken);
 }
 
@@ -120,7 +132,7 @@ export function getCachedSessionToken(serverUrl: string, keyFingerprint: string)
     const key = sessionKey(serverUrl, trimmedFingerprint);
     const entry = sessionCache.get(key);
     if (!entry) return null;
-    if (entry.expiresAt - Date.now() <= SESSION_EXPIRY_SAFETY_MARGIN_MS) {
+    if (entry.expiresAt - currentServerNowMs(serverUrl) <= SESSION_EXPIRY_SAFETY_MARGIN_MS) {
         sessionCache.delete(key);
         sessionTokenListener?.(serverUrl, trimmedFingerprint, '');
         return null;
@@ -314,7 +326,7 @@ async function postSessionExchange(
     }
     const expiresAt = typeof body.expiresAt === 'number' && Number.isFinite(body.expiresAt)
         ? body.expiresAt
-        : Date.now() + 23 * 60 * 60 * 1000;
+        : currentServerNowMsForHost(host) + 23 * 60 * 60 * 1000;
 
     return {
         kind: 'ok',

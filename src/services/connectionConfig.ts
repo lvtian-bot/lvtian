@@ -59,9 +59,23 @@ async function writeUrl(url: string): Promise<void> {
     }
 }
 
-function cleanupLegacyToken(): void {
+export async function readLegacyTokenForOutboxMigration(): Promise<
+    | { status: 'found'; token: string }
+    | { status: 'empty' }
+    | { status: 'error' }
+> {
     try {
-        Promise.resolve(SecureStore.deleteItemAsync(LEGACY_TOKEN_KEY)).catch(() => undefined);
+        const legacyToken = await SecureStore.getItemAsync(LEGACY_TOKEN_KEY);
+        const trimmed = legacyToken?.trim() ?? '';
+        return trimmed ? { status: 'found', token: trimmed } : { status: 'empty' };
+    } catch {
+        return { status: 'error' };
+    }
+}
+
+export async function deleteLegacyToken(): Promise<void> {
+    try {
+        await Promise.resolve(SecureStore.deleteItemAsync?.(LEGACY_TOKEN_KEY)).catch(() => undefined);
     } catch {
         // Ignore unavailable native storage or test doubles during cleanup.
     }
@@ -99,7 +113,6 @@ export async function ensureDeviceKey(): Promise<{
             throw new ConnectionConfigError('credentials_write_failed');
         }
         activeSeed = { fingerprint: generated.fingerprint, seedBase64: generated.seedBase64 };
-        cleanupLegacyToken();
         return {
             publicKey: generated.publicKey,
             fingerprint: generated.fingerprint,
@@ -115,7 +128,6 @@ export async function ensureDeviceKey(): Promise<{
     }
 
     activeSeed = { fingerprint: derived.fingerprint, seedBase64: trimmedSeed };
-    cleanupLegacyToken();
     return {
         publicKey: derived.publicKey,
         fingerprint: derived.fingerprint,
@@ -151,7 +163,6 @@ export async function regenerateDeviceKey(): Promise<{
         throw new ConnectionConfigError('credentials_write_failed');
     }
     activeSeed = { fingerprint: generated.fingerprint, seedBase64: generated.seedBase64 };
-    cleanupLegacyToken();
     return {
         publicKey: generated.publicKey,
         fingerprint: generated.fingerprint,

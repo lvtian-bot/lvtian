@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { outboxKey, readOutbox, writeOutbox, validOptionalQuote, type ChatOutbox, type PendingChatMessage } from '../services/chatOutbox';
+import { outboxKey, migrateLegacyOutbox, readOutbox, writeOutbox, validOptionalQuote, type ChatOutbox, type PendingChatMessage } from '../services/chatOutbox';
 import { cacheChatSkills, readChatSkills } from '../services/chatSkillCache';
 import { recordOperation } from '../services/operationDiagnostics';
 import { nextAccountUsageStamp } from '../types/accountUsage';
@@ -15,8 +15,10 @@ import {
     ConnectionConfigError,
     CredentialsErrorCode,
     credentialsErrorCode,
+    deleteLegacyToken,
     ensureDeviceKey,
     loadConnectionCredentials,
+    readLegacyTokenForOutboxMigration,
     regenerateDeviceKey as regenerateStoredDeviceKey,
     saveServerUrl,
 } from '../services/connectionConfig';
@@ -46,6 +48,30 @@ let cacheRepair = Promise.resolve();
 let outboxRead = Promise.resolve();
 let cacheWrite = Promise.resolve();
 let outboxGeneration = 0;
+let legacyOutboxMigrated = false;
+let legacyOutboxMigration: Promise<void> | null = null;
+
+async function migrateLegacyOutboxIfNeeded(serverUrl: string, keyFingerprint: string): Promise<void> {
+    if (legacyOutboxMigrated || !serverUrl || !keyFingerprint) return;
+    while (legacyOutboxMigration) {
+        await legacyOutboxMigration.catch(() => undefined);
+        if (legacyOutboxMigrated) return;
+    }
+    legacyOutboxMigration = (async () => {
+        const legacy = await readLegacyTokenForOutboxMigration();
+        if (legacy.status === 'error') {
+            throw new Error('legacy_token_read_failed');
+        }
+        if (legacy.status === 'found') {
+            await migrateLegacyOutbox(serverUrl, keyFingerprint, legacy.token);
+        }
+        await deleteLegacyToken();
+        legacyOutboxMigrated = true;
+    })().finally(() => {
+        legacyOutboxMigration = null;
+    });
+    await legacyOutboxMigration;
+}
 // 对账可能早于本地队列返回。删除后气泡已不存在，合并时仍要记住服务端的决定。
 const outboxReceipts = new Map<string, 'accepted' | 'deleted' | 'cancel_failed'>();
 const outboxWrites = new Map<string, Promise<void>>();
@@ -741,6 +767,8 @@ function initializeOutbox(manualRetry = false, restoreScope = false): Promise<vo
         }, 10_000);
     });
     const read = (async () => {
+        await migrateLegacyOutboxIfNeeded(state.serverUrl, state.deviceKeyFingerprint);
+        if (!isCurrent()) return;
         if (restoreScope) {
             const stored = await AsyncStorage.getItem(outboxKey(state.serverUrl, state.deviceKeyFingerprint) + ':workspace');
             if (!isCurrent()) return;
@@ -761,7 +789,7 @@ function initializeOutbox(manualRetry = false, restoreScope = false): Promise<vo
 
 export async function retryOutbox(): Promise<boolean> {
     const state = useAssistantStore.getState();
-    if (state.outboxStatus === 'blocked') outboxRead = initializeOutbox(true);
+    if (state.outboxStatus === 'blocked') outboxRead = initializeOutbox(true, !state.workspaceScope);
     const generation = outboxGeneration;
     await outboxRead;
     return generation === outboxGeneration && useAssistantStore.getState().outboxStatus === 'ready';

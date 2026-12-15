@@ -539,4 +539,76 @@ describe('independent credentials, disposable chat cache, and durable outbox', (
             credentialsStatus: 'ready',
         });
     });
+
+    it('升级时在清理遗留静态令牌前安全迁移主会话与工作区待发队列，并在读取失败时保留供重试恢复', async () => {
+        const legacyToken = 'legacy-static-token';
+        const workspaceUuid = '11111111-2222-3333-4444-555555555555';
+        const { outboxKey: getOutboxKey } = require('../src/services/chatOutbox') as typeof import('../src/services/chatOutbox');
+        const legacyBase = getOutboxKey(URL, legacyToken);
+        const mainPending = {
+            sessionId: 'main',
+            messageId: 'legacy-main-1',
+            content: '离线文本与附件',
+            attachments: [{ type: 'image' as const, name: 'offline.jpg', uri: 'file:///offline.jpg' }],
+        };
+        const wsPending = { sessionId: 'main', messageId: 'legacy-ws-1', content: '工作区待发' };
+
+        // 1) 若迁移期间读取失败，旧队列与 lvtian_assistant_token 均保留，retryOutbox() 恢复后完成迁移
+        const initialEntries: Record<string, string> = {
+            [CONFIG]: config,
+            [legacyBase]: JSON.stringify({ pendingSendQueue: [mainPending], pendingCancelQueue: ['cancel-1'] }),
+            [`${legacyBase}:workspace`]: workspaceUuid,
+            [`${legacyBase}:${workspaceUuid}`]: JSON.stringify({ pendingSendQueue: [wsPending], pendingCancelQueue: [] }),
+        };
+        const { start, storage, secure, data, secureData } = setup(initialEntries);
+        secureData.delete(SEED_KEY);
+        secureData.set('lvtian_assistant_token', legacyToken);
+
+        let blockLegacyRead = true;
+        storage.getItem.mockImplementation(async (name: string) => {
+            if (blockLegacyRead && name === `${legacyBase}:${workspaceUuid}`) {
+                throw new Error('async storage temporary failure');
+            }
+            return data.get(name) ?? null;
+        });
+
+        const store = start();
+        await flush();
+
+        const generatedFingerprint = store.getState().deviceKeyFingerprint;
+        expect(generatedFingerprint).toMatch(/^SHA256:/);
+        expect(store.getState().credentialsStatus).toBe('ready');
+        expect(store.getState().outboxStatus).toBe('blocked');
+        // 迁移尚未完成前不得删掉用于定位旧队列的 lvtian_assistant_token 与旧数据
+        expect(secure.deleteItemAsync).not.toHaveBeenCalledWith('lvtian_assistant_token');
+        expect(data.has(legacyBase)).toBe(true);
+
+        // 重试恢复：迁入新指纹工作区队列并切换 workspaceScope，同时清除旧键与遗留静态令牌
+        blockLegacyRead = false;
+        const { retryOutbox, selectChatWorkspace } = require('../src/store/useAssistantStore') as typeof import('../src/store/useAssistantStore');
+        await expect(retryOutbox()).resolves.toBe(true);
+        await flush();
+
+        const newBase = getOutboxKey(URL, generatedFingerprint);
+        expect(store.getState()).toMatchObject({
+            outboxStatus: 'ready',
+            workspaceScope: workspaceUuid,
+            pendingSendQueue: [wsPending],
+        });
+        expect(secure.deleteItemAsync).toHaveBeenCalledWith('lvtian_assistant_token');
+        expect(secureData.has('lvtian_assistant_token')).toBe(false);
+        expect(data.has(legacyBase)).toBe(false);
+        expect(data.has(`${legacyBase}:workspace`)).toBe(false);
+        expect(data.has(`${legacyBase}:${workspaceUuid}`)).toBe(false);
+        expect(data.get(`${newBase}:workspace`)).toBe(workspaceUuid);
+
+        // 切回主工作区后，迁移过来的主工作区文本、附件及撤销记录完整保留
+        selectChatWorkspace('main');
+        await flush();
+        expect(store.getState()).toMatchObject({
+            workspaceScope: 'main',
+            pendingSendQueue: [mainPending],
+            pendingCancelQueue: ['cancel-1'],
+        });
+    });
 });

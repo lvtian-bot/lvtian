@@ -73,6 +73,13 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     const sessionToken = useAssistantStore(state => state.sessionToken);
     const preview = localImages?.onPreview;
     const enabled = !!localImages?.enabled && !streaming;
+    const identity = localImages?.serverIdentity ?? 'ready';
+    const lastAuthKeyRef = useRef<{ identity: string; token: string }>({ identity, token: sessionToken });
+    if (!enabled || lastAuthKeyRef.current.identity !== identity) {
+        lastAuthKeyRef.current = { identity, token: sessionToken };
+    } else if (sessionToken) {
+        lastAuthKeyRef.current.token = sessionToken;
+    }
     const hasImages = text.includes('![');
     const renderers = useMemo(() => mediaRenderers(enabled, colors, preview), [enabled, colors, preview]);
 
@@ -80,8 +87,8 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     const regions = useMemo(() => interactive ? markdownSwipeRegions(text) : undefined, [interactive, text]);
     const renderBody = (markdown: string, trailing = false) => (
         <EnrichedMarkdownText
-            // 图片请求按出现位置缓存，服务身份或会话凭据变化时必须重新解析。
-            key={hasImages && enabled ? `${localImages?.serverIdentity ?? 'ready'}:${sessionToken}` : 'body'}
+            // 图片请求按出现位置缓存，服务身份或非空会话凭据切换时重新解析。
+            key={hasImages && enabled ? `${identity}:${lastAuthKeyRef.current.token}` : 'body'}
             markdown={markdown} allowTrailingMargin={trailing} flavor="github" md4cFlags={flags} markdownStyle={markdownStyle}
             containerStyle={styles.body} selectable={!actions} selectionColor={chatSelectionColor}
             enableTaskListItemToggle={false} enableBlockContextMenu={false} enableLinkPreview={false}

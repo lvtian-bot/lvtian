@@ -1,5 +1,5 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity } from 'react-native';
 import { Image, type ImageSource } from 'expo-image';
 import { useTranslation } from 'react-i18next';
@@ -9,6 +9,28 @@ import { useAssistantStore } from '../store/useAssistantStore';
 import { useBubblePress } from './ChatBubbleSurface';
 
 export type OpenChatReplyImage = (source: ImageSource) => void;
+
+interface ImageErrorState {
+    refreshed: boolean;
+    failed: boolean;
+}
+
+const MAX_IMAGE_ERROR_STATES = 256;
+const imageErrorStates = new Map<string, ImageErrorState>();
+
+function setImageErrorState(key: string, next: ImageErrorState): void {
+    if (imageErrorStates.has(key)) {
+        imageErrorStates.delete(key);
+    } else if (imageErrorStates.size >= MAX_IMAGE_ERROR_STATES) {
+        const oldest = imageErrorStates.keys().next().value;
+        if (oldest !== undefined) imageErrorStates.delete(oldest);
+    }
+    imageErrorStates.set(key, next);
+}
+
+export function resetChatReplyImageRetryStateForTest(): void {
+    imageErrorStates.clear();
+}
 
 export function ChatReplyImage({ reference, description, onPreview }: {
     reference: ChatReplyImageReference;
@@ -23,28 +45,47 @@ export function ChatReplyImage({ reference, description, onPreview }: {
     const sessionToken = useAssistantStore(state => state.sessionToken);
     const ready = useAssistantStore(state => state.credentialsStatus === 'ready');
     const onLongPress = useBubblePress();
-    const [failedUri, setFailedUri] = useState<string>();
-    const [refreshedUri, setRefreshedUri] = useState<string>();
+    const [, setRetryTick] = useState(0);
+    const isMountedRef = useRef(true);
+
+    useEffect(() => () => {
+        isMountedRef.current = false;
+    }, []);
+
+    const referenceId = 'id' in reference ? `id:${reference.id}` : `path:${reference.path}`;
+    const retryKey = serverUrl.trim() && deviceKeyFingerprint.trim()
+        ? `${serverUrl.trim().replace(/\/+$/, '')}|${deviceKeyFingerprint.trim()}|${referenceId}`
+        : '';
+    const failed = Boolean(retryKey && imageErrorStates.get(retryKey)?.failed);
 
     useEffect(() => {
-        if (ready && serverUrl && deviceKeyFingerprint && !sessionToken) {
+        if (ready && serverUrl && deviceKeyFingerprint && !sessionToken && !failed) {
             void ensureSessionToken(serverUrl, deviceKeyFingerprint, { allowHttp: true }).catch(() => undefined);
         }
-    }, [ready, serverUrl, deviceKeyFingerprint, sessionToken]);
+    }, [ready, serverUrl, deviceKeyFingerprint, sessionToken, failed]);
 
     const source = ready ? getChatReplyImageSource(serverUrl, sessionToken, reference) : undefined;
-    const failed = Boolean(source?.uri && failedUri === source.uri);
+    const handleImageLoad = () => {
+        if (retryKey && imageErrorStates.delete(retryKey) && isMountedRef.current) {
+            setRetryTick(v => v + 1);
+        }
+    };
     const handleImageError = () => {
-        const uri = source?.uri;
-        if (!uri) return;
-        if (refreshedUri !== uri && serverUrl && deviceKeyFingerprint) {
-            setRefreshedUri(uri);
+        if (!source?.uri || !retryKey) return;
+        const current = imageErrorStates.get(retryKey);
+        if (!current?.refreshed && serverUrl && deviceKeyFingerprint) {
+            setImageErrorState(retryKey, { refreshed: true, failed: false });
+            if (isMountedRef.current) setRetryTick(v => v + 1);
             invalidateSessionToken(serverUrl, deviceKeyFingerprint, sessionToken);
             void ensureSessionToken(serverUrl, deviceKeyFingerprint, { forceRefresh: true, allowHttp: true })
-                .catch(() => { setFailedUri(uri); });
+                .catch(() => {
+                    setImageErrorState(retryKey, { refreshed: true, failed: true });
+                    if (isMountedRef.current) setRetryTick(v => v + 1);
+                });
             return;
         }
-        setFailedUri(uri);
+        setImageErrorState(retryKey, { refreshed: true, failed: true });
+        if (isMountedRef.current) setRetryTick(v => v + 1);
     };
 
     return (
@@ -56,8 +97,10 @@ export function ChatReplyImage({ reference, description, onPreview }: {
             accessibilityLabel={description || t('chat.previewImage')}
             onLongPress={onLongPress}
             onPress={() => {
-                if (failed) setFailedUri(undefined);
-                else if (source) onPreview(source);
+                if (failed) {
+                    if (retryKey) imageErrorStates.delete(retryKey);
+                    setRetryTick(v => v + 1);
+                } else if (source) onPreview(source);
             }}
         >
             {source && !failed ? (
@@ -66,6 +109,7 @@ export function ChatReplyImage({ reference, description, onPreview }: {
                     contentFit="contain"
                     cachePolicy="none"
                     style={styles.image}
+                    onLoad={handleImageLoad}
                     onError={handleImageError}
                 />
             ) : <Text style={styles.description}>{description || t('chat.attachmentReadError')}</Text>}

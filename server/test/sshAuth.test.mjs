@@ -14,6 +14,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import {
+    SshAuthManager,
     addAuthorizedKey,
     buildSshAuthMessage,
     listAuthorizedKeys,
@@ -156,6 +157,19 @@ test('拒绝选项前缀、弱 RSA、畸形公钥以及错误 namespace/篡改�
     const batch = parseAuthorizedKeysText(text);
     assert.equal(batch.list.length, 1);
     assert.equal(batch.warnings.length, 2);
+
+    // 解析警告应按语言环境国际化（英文无硬编码中文，中文输出中文提示）
+    const enBatch = parseAuthorizedKeysText(text, 'en');
+    assert.equal(enBatch.warnings.length, 2);
+    assert.match(enBatch.warnings[0], /line 4/i);
+    assert.match(enBatch.warnings[0], new RegExp(valid.fingerprint.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')));
+    assert.match(enBatch.warnings[1], /line 5/i);
+    assert.equal(enBatch.warnings.some(w => /[\u4e00-\u9fff]/.test(w)), false);
+
+    const zhBatch = parseAuthorizedKeysText(text, 'zh');
+    assert.equal(zhBatch.warnings.length, 2);
+    assert.match(zhBatch.warnings[0], /第 4 行公钥重复/);
+    assert.match(zhBatch.warnings[1], /第 5 行公钥无效或不支持/);
 
     // 错误 namespace 必须拒收
     const wrongNs = valid.signAuth({ host: '127.0.0.1:1999', action: 'session', namespace: 'wrong-ns' });
@@ -340,6 +354,68 @@ test('服务端 HTTP 会话签发、CORS 移除、时钟偏差挑战兜底、防
     });
 });
 
+test('authorized_keys 警告随环境语言输出且读取临时失败后下次检查能立即重试并吊销会话', async (t) => {
+    await withTempDir(async (dir) => {
+        const keyPair = createTestKeyPair('laptop');
+        const authorizedKeysPath = path.join(dir, 'authorized_keys');
+        await writeFile(authorizedKeysPath, `${keyPair.publicKeyLine}\n${keyPair.publicKeyLine}\n`, { mode: 0o600 });
+
+        const prevLcAll = process.env.LC_ALL;
+        process.env.LC_ALL = 'en_US.UTF-8';
+        t.after(() => {
+            if (prevLcAll === undefined) delete process.env.LC_ALL;
+            else process.env.LC_ALL = prevLcAll;
+        });
+
+        const enWarnings = [];
+        const revokedSets = [];
+        const manager = new SshAuthManager(authorizedKeysPath, {
+            onKeysReloadWarning: warnings => enWarnings.push(...warnings),
+            onKeysRevoked: revoked => revokedSets.push(revoked),
+        });
+        t.after(() => manager.close());
+
+        assert.equal(enWarnings.length, 1);
+        assert.match(enWarnings[0], /Ignored duplicate authorized public key on line 2/);
+        assert.equal(/[\u4e00-\u9fff]/.test(enWarnings[0]), false);
+
+        const signed = keyPair.signAuth({ host: '127.0.0.1:1999', action: 'session' });
+        const verified = manager.verifyAuthSignature({
+            clientIp: '127.0.0.1',
+            hostHeader: '127.0.0.1:1999',
+            action: 'session',
+            timestamp: signed.timestamp,
+            nonce: signed.nonce,
+            signature: signed.signature,
+        });
+        assert.equal(verified.ok, true);
+        assert.ok(manager.verifySession(verified.sessionToken));
+
+        // 模拟管理员清空授权文件时恰好遇上一次临时读取异常
+        await writeFile(authorizedKeysPath, '', { mode: 0o600 });
+        const origReadFileSync = fs.readFileSync;
+        let injected = false;
+        t.mock.method(fs, 'readFileSync', (...args) => {
+            if (!injected && path.resolve(String(args[0])) === path.resolve(authorizedKeysPath)) {
+                injected = true;
+                throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+            }
+            return origReadFileSync(...args);
+        });
+
+        manager.reloadAuthorizedKeys();
+        assert.equal(injected, true);
+        // 读取异常当次保留旧名单，不误清内存授权
+        assert.equal(revokedSets.length, 0);
+
+        // 文件恢复可读后，紧接着检查立即重试并应用空名单、吊销已有会话
+        assert.equal(manager.getAuthorizedKeyCount(), 0);
+        assert.equal(manager.verifySession(verified.sessionToken), null);
+        assert.equal(revokedSets.length, 1);
+        assert.equal(revokedSets[0].has(keyPair.fingerprint), true);
+    });
+});
+
 test('公钥从 authorized_keys 移除后，HTTP 会话立即 401 且已连 WebSocket 实时被踢断', async () => {
     await withTempDir(async (dir) => {
         const phone = createTestKeyPair('phone');
@@ -395,6 +471,68 @@ test('公钥从 authorized_keys 移除后，HTTP 会话立即 401 且已连 WebS
         } finally {
             await server.stop();
         }
+    });
+});
+
+test('authorized_keys 警告随环境语言输出且读取临时失败后下次检查能立即重试并吊销会话', async (t) => {
+    await withTempDir(async (dir) => {
+        const keyPair = createTestKeyPair('laptop');
+        const authorizedKeysPath = path.join(dir, 'authorized_keys');
+        await writeFile(authorizedKeysPath, `${keyPair.publicKeyLine}\n${keyPair.publicKeyLine}\n`, { mode: 0o600 });
+
+        const prevLcAll = process.env.LC_ALL;
+        process.env.LC_ALL = 'en_US.UTF-8';
+        t.after(() => {
+            if (prevLcAll === undefined) delete process.env.LC_ALL;
+            else process.env.LC_ALL = prevLcAll;
+        });
+
+        const enWarnings = [];
+        const revokedSets = [];
+        const manager = new SshAuthManager(authorizedKeysPath, {
+            onKeysReloadWarning: warnings => enWarnings.push(...warnings),
+            onKeysRevoked: revoked => revokedSets.push(revoked),
+        });
+        t.after(() => manager.close());
+
+        assert.equal(enWarnings.length, 1);
+        assert.match(enWarnings[0], /Ignored duplicate authorized public key on line 2/);
+        assert.equal(/[\u4e00-\u9fff]/.test(enWarnings[0]), false);
+
+        const signed = keyPair.signAuth({ host: '127.0.0.1:1999', action: 'session' });
+        const verified = manager.verifyAuthSignature({
+            clientIp: '127.0.0.1',
+            hostHeader: '127.0.0.1:1999',
+            action: 'session',
+            timestamp: signed.timestamp,
+            nonce: signed.nonce,
+            signature: signed.signature,
+        });
+        assert.equal(verified.ok, true);
+        assert.ok(manager.verifySession(verified.sessionToken));
+
+        // 模拟管理员清空授权文件时恰好遇上一次临时读取异常
+        await writeFile(authorizedKeysPath, '', { mode: 0o600 });
+        const origReadFileSync = fs.readFileSync;
+        let injected = false;
+        t.mock.method(fs, 'readFileSync', (...args) => {
+            if (!injected && path.resolve(String(args[0])) === path.resolve(authorizedKeysPath)) {
+                injected = true;
+                throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+            }
+            return origReadFileSync(...args);
+        });
+
+        manager.reloadAuthorizedKeys();
+        assert.equal(injected, true);
+        // 读取异常当次保留旧名单，不误清内存授权
+        assert.equal(revokedSets.length, 0);
+
+        // 文件恢复可读后，紧接着检查立即重试并应用空名单、吊销已有会话
+        assert.equal(manager.getAuthorizedKeyCount(), 0);
+        assert.equal(manager.verifySession(verified.sessionToken), null);
+        assert.equal(revokedSets.length, 1);
+        assert.equal(revokedSets[0].has(keyPair.fingerprint), true);
     });
 });
 
@@ -518,6 +656,68 @@ test('WebSocket 入口防护：未认证超时踢线、首错断连、连接上�
     });
 });
 
+test('authorized_keys 警告随环境语言输出且读取临时失败后下次检查能立即重试并吊销会话', async (t) => {
+    await withTempDir(async (dir) => {
+        const keyPair = createTestKeyPair('laptop');
+        const authorizedKeysPath = path.join(dir, 'authorized_keys');
+        await writeFile(authorizedKeysPath, `${keyPair.publicKeyLine}\n${keyPair.publicKeyLine}\n`, { mode: 0o600 });
+
+        const prevLcAll = process.env.LC_ALL;
+        process.env.LC_ALL = 'en_US.UTF-8';
+        t.after(() => {
+            if (prevLcAll === undefined) delete process.env.LC_ALL;
+            else process.env.LC_ALL = prevLcAll;
+        });
+
+        const enWarnings = [];
+        const revokedSets = [];
+        const manager = new SshAuthManager(authorizedKeysPath, {
+            onKeysReloadWarning: warnings => enWarnings.push(...warnings),
+            onKeysRevoked: revoked => revokedSets.push(revoked),
+        });
+        t.after(() => manager.close());
+
+        assert.equal(enWarnings.length, 1);
+        assert.match(enWarnings[0], /Ignored duplicate authorized public key on line 2/);
+        assert.equal(/[\u4e00-\u9fff]/.test(enWarnings[0]), false);
+
+        const signed = keyPair.signAuth({ host: '127.0.0.1:1999', action: 'session' });
+        const verified = manager.verifyAuthSignature({
+            clientIp: '127.0.0.1',
+            hostHeader: '127.0.0.1:1999',
+            action: 'session',
+            timestamp: signed.timestamp,
+            nonce: signed.nonce,
+            signature: signed.signature,
+        });
+        assert.equal(verified.ok, true);
+        assert.ok(manager.verifySession(verified.sessionToken));
+
+        // 模拟管理员清空授权文件时恰好遇上一次临时读取异常
+        await writeFile(authorizedKeysPath, '', { mode: 0o600 });
+        const origReadFileSync = fs.readFileSync;
+        let injected = false;
+        t.mock.method(fs, 'readFileSync', (...args) => {
+            if (!injected && path.resolve(String(args[0])) === path.resolve(authorizedKeysPath)) {
+                injected = true;
+                throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+            }
+            return origReadFileSync(...args);
+        });
+
+        manager.reloadAuthorizedKeys();
+        assert.equal(injected, true);
+        // 读取异常当次保留旧名单，不误清内存授权
+        assert.equal(revokedSets.length, 0);
+
+        // 文件恢复可读后，紧接着检查立即重试并应用空名单、吊销已有会话
+        assert.equal(manager.getAuthorizedKeyCount(), 0);
+        assert.equal(manager.verifySession(verified.sessionToken), null);
+        assert.equal(revokedSets.length, 1);
+        assert.equal(revokedSets[0].has(keyPair.fingerprint), true);
+    });
+});
+
 test('按 IP 限流、X-Forwarded-For 右端可信解析，以及内部回环任务令牌作用域限制', async () => {
     assert.equal(resolveClientIp({
         socket: { remoteAddress: '127.0.0.1' },
@@ -605,5 +805,67 @@ test('按 IP 限流、X-Forwarded-For 右端可信解析，以及内部回环任
         } finally {
             await server.stop();
         }
+    });
+});
+
+test('authorized_keys 警告随环境语言输出且读取临时失败后下次检查能立即重试并吊销会话', async (t) => {
+    await withTempDir(async (dir) => {
+        const keyPair = createTestKeyPair('laptop');
+        const authorizedKeysPath = path.join(dir, 'authorized_keys');
+        await writeFile(authorizedKeysPath, `${keyPair.publicKeyLine}\n${keyPair.publicKeyLine}\n`, { mode: 0o600 });
+
+        const prevLcAll = process.env.LC_ALL;
+        process.env.LC_ALL = 'en_US.UTF-8';
+        t.after(() => {
+            if (prevLcAll === undefined) delete process.env.LC_ALL;
+            else process.env.LC_ALL = prevLcAll;
+        });
+
+        const enWarnings = [];
+        const revokedSets = [];
+        const manager = new SshAuthManager(authorizedKeysPath, {
+            onKeysReloadWarning: warnings => enWarnings.push(...warnings),
+            onKeysRevoked: revoked => revokedSets.push(revoked),
+        });
+        t.after(() => manager.close());
+
+        assert.equal(enWarnings.length, 1);
+        assert.match(enWarnings[0], /Ignored duplicate authorized public key on line 2/);
+        assert.equal(/[\u4e00-\u9fff]/.test(enWarnings[0]), false);
+
+        const signed = keyPair.signAuth({ host: '127.0.0.1:1999', action: 'session' });
+        const verified = manager.verifyAuthSignature({
+            clientIp: '127.0.0.1',
+            hostHeader: '127.0.0.1:1999',
+            action: 'session',
+            timestamp: signed.timestamp,
+            nonce: signed.nonce,
+            signature: signed.signature,
+        });
+        assert.equal(verified.ok, true);
+        assert.ok(manager.verifySession(verified.sessionToken));
+
+        // 模拟管理员清空授权文件时恰好遇上一次临时读取异常
+        await writeFile(authorizedKeysPath, '', { mode: 0o600 });
+        const origReadFileSync = fs.readFileSync;
+        let injected = false;
+        t.mock.method(fs, 'readFileSync', (...args) => {
+            if (!injected && path.resolve(String(args[0])) === path.resolve(authorizedKeysPath)) {
+                injected = true;
+                throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+            }
+            return origReadFileSync(...args);
+        });
+
+        manager.reloadAuthorizedKeys();
+        assert.equal(injected, true);
+        // 读取异常当次保留旧名单，不误清内存授权
+        assert.equal(revokedSets.length, 0);
+
+        // 文件恢复可读后，紧接着检查立即重试并应用空名单、吊销已有会话
+        assert.equal(manager.getAuthorizedKeyCount(), 0);
+        assert.equal(manager.verifySession(verified.sessionToken), null);
+        assert.equal(revokedSets.length, 1);
+        assert.equal(revokedSets[0].has(keyPair.fingerprint), true);
     });
 });

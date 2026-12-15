@@ -3,6 +3,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { bindChatInstallation } from './chatDatabase.js';
 import { createInstance } from 'i18next';
+import { resolveCliLanguage, type CliLanguage } from './cliLanguage.js';
 import { ensureAuthorizedKeysFile, type AuthorizedKeyEntry } from './sshAuth.js';
 
 export interface ServerConfig {
@@ -18,7 +19,7 @@ export interface ServerConfig {
 
 export type LoadedServerConfig = ServerConfig & { authorizedKeysPath: string };
 
-export type CliLanguage = 'zh' | 'en';
+export { resolveCliLanguage, type CliLanguage };
 
 const cliResources = {
     en: {
@@ -63,11 +64,7 @@ await cliI18n.init({
     interpolation: { escapeValue: false },
 });
 
-export function resolveCliLanguage(
-    locale: string = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || 'en',
-): CliLanguage {
-    return /^zh(?:$|[-_.@])/i.test(locale) ? 'zh' : 'en';
-}
+// resolved by ./cliLanguage.js and re-exported above.
 
 export function resolveUserPath(p: string): string {
     if (p.startsWith('~/') || p === '~') {

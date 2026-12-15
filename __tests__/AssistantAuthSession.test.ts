@@ -7,6 +7,7 @@ import {
     ensureSessionToken,
     getCachedSessionToken,
     invalidateSessionToken,
+    recordClockOffset,
     setSessionTokenListener,
 } from '../src/services/assistantAuthSession';
 import {
@@ -131,6 +132,44 @@ describe('assistantAuthSession', () => {
         const wsMsg = buildWsAuthMessage(serverUrl, fingerprint);
         expect(wsMsg).toMatchObject({ type: 'auth' });
         expect('timestamp' in wsMsg && Math.abs(wsMsg.timestamp - serverNow) <= 2).toBe(true);
+    });
+
+    it('uses recorded host clock offset when checking cached session expiration', async () => {
+        // Phone clock is 2 days ahead of server clock
+        const serverNow = Math.floor(Date.now() / 1000) - 2 * 86400;
+        const serverExpiresAt = serverNow * 1000 + 24 * 3600 * 1000;
+        mockFetch
+            .mockResolvedValueOnce({
+                status: 401,
+                ok: false,
+                redirected: false,
+                json: async () => ({
+                    code: 'CLOCK_SKEW',
+                    serverTime: serverNow,
+                    challenge: 'fedcba9876543210fedcba9876543210',
+                }),
+            })
+            .mockResolvedValueOnce({
+                status: 200,
+                ok: true,
+                redirected: false,
+                json: async () => ({
+                    sessionToken: 'sess_skew_valid_24h',
+                    expiresAt: serverExpiresAt,
+                }),
+            });
+
+        await expect(ensureSessionToken(serverUrl, fingerprint)).resolves.toBe('sess_skew_valid_24h');
+        expect(getCachedSessionToken(serverUrl, fingerprint)).toBe('sess_skew_valid_24h');
+        await expect(ensureSessionToken(serverUrl, fingerprint)).resolves.toBe('sess_skew_valid_24h');
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+
+        // Phone clock is 2 days behind server clock and token expires within 60s on server clock
+        clearAllAuthSessions();
+        const aheadServerNow = Math.floor(Date.now() / 1000) + 2 * 86400;
+        recordClockOffset(serverUrl, aheadServerNow);
+        cacheSessionToken(serverUrl, fingerprint, 'sess_almost_expired', aheadServerNow * 1000 + 30_000);
+        expect(getCachedSessionToken(serverUrl, fingerprint)).toBeNull();
     });
 
     it('fails with unauthorized or rate_limited cleanly without extra retry', async () => {

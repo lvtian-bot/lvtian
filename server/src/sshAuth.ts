@@ -2,7 +2,30 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import type http from 'node:http';
 import path from 'node:path';
+import { createInstance } from 'i18next';
+import { resolveCliLanguage, type CliLanguage } from './cliLanguage.js';
 import { isNativeTaskPath } from './nativeTaskHttp.js';
+
+const sshAuthI18n = createInstance();
+await sshAuthI18n.init({
+    resources: {
+        en: {
+            translation: {
+                duplicateKeyWarning: 'Ignored duplicate authorized public key on line {{line}} ({{fingerprint}})',
+                invalidKeyWarning: 'Ignored invalid or unsupported authorized public key on line {{line}} ({{reason}})',
+            },
+        },
+        zh: {
+            translation: {
+                duplicateKeyWarning: '第 {{line}} 行公钥重复 ({{fingerprint}})，已忽略',
+                invalidKeyWarning: '第 {{line}} 行公钥无效或不支持 ({{reason}})，已忽略',
+            },
+        },
+    },
+    fallbackLng: 'en',
+    initAsync: false,
+    interpolation: { escapeValue: false },
+});
 
 export const AUTH_NAMESPACE = 'lvtian-auth-v1';
 export const DEFAULT_MAX_CLOCK_SKEW_SEC = 120;
@@ -74,6 +97,7 @@ export interface SshAuthManagerOptions {
     rateLimitMaxFailures?: number;
     rateLimitSessionMaxFailures?: number;
     rateLimitBlockMs?: number;
+    language?: CliLanguage;
     onKeysRevoked?: (revokedFingerprints: ReadonlySet<string>) => void;
     onKeysReloadWarning?: (warnings: readonly string[]) => void;
 }
@@ -250,10 +274,14 @@ export function parseOpenSshPublicKey(rawLine: string): AuthorizedKeyEntry {
     };
 }
 
-export function parseAuthorizedKeysText(content: string): ParsedAuthorizedKeys {
+export function parseAuthorizedKeysText(
+    content: string,
+    language: CliLanguage = resolveCliLanguage(),
+): ParsedAuthorizedKeys {
     const keys = new Map<string, AuthorizedKeyEntry>();
     const list: AuthorizedKeyEntry[] = [];
     const warnings: string[] = [];
+    const t = sshAuthI18n.getFixedT(language);
 
     const lines = content.split(/\r?\n/);
     for (let i = 0; i < lines.length; i += 1) {
@@ -262,14 +290,14 @@ export function parseAuthorizedKeysText(content: string): ParsedAuthorizedKeys {
         try {
             const entry = parseOpenSshPublicKey(line);
             if (keys.has(entry.fingerprint)) {
-                warnings.push(`第 ${i + 1} 行公钥重复 (${entry.fingerprint})，已忽略`);
+                warnings.push(t('duplicateKeyWarning', { line: i + 1, fingerprint: entry.fingerprint }));
                 continue;
             }
             keys.set(entry.fingerprint, entry);
             list.push(entry);
         } catch (err: unknown) {
             const msg = err instanceof Error ? err.message : String(err);
-            warnings.push(`第 ${i + 1} 行公钥无效或不支持 (${msg})，已忽略`);
+            warnings.push(t('invalidKeyWarning', { line: i + 1, reason: msg }));
         }
     }
 
@@ -624,11 +652,13 @@ export class SshAuthManager {
     private readonly rateLimitMaxFailures: number;
     private readonly rateLimitSessionMaxFailures: number;
     private readonly rateLimitBlockMs: number;
+    private readonly language?: CliLanguage;
     private readonly onKeysRevoked?: (revokedFingerprints: ReadonlySet<string>) => void;
     private readonly onKeysReloadWarning?: (warnings: readonly string[]) => void;
 
     private keys = new Map<string, AuthorizedKeyEntry>();
-    private fileStamp?: { mtimeMs: number; size: number; ino: number };
+    private fileStamp?: { mtimeMs: number; size: number; ino: number } | null;
+    private reloadPending = false;
     private lastStatCheckAt = 0;
     private dirWatcher?: fs.FSWatcher;
     private reloadTimer?: ReturnType<typeof setTimeout>;
@@ -655,6 +685,7 @@ export class SshAuthManager {
         this.rateLimitMaxFailures = options.rateLimitMaxFailures ?? DEFAULT_RATE_LIMIT_MAX_FAILURES;
         this.rateLimitSessionMaxFailures = options.rateLimitSessionMaxFailures ?? DEFAULT_RATE_LIMIT_SESSION_MAX_FAILURES;
         this.rateLimitBlockMs = options.rateLimitBlockMs ?? DEFAULT_RATE_LIMIT_BLOCK_MS;
+        this.language = options.language;
         this.onKeysRevoked = options.onKeysRevoked;
         this.onKeysReloadWarning = options.onKeysReloadWarning;
 
@@ -704,11 +735,14 @@ export class SshAuthManager {
         }
     }
 
-    private readFileStamp(): { mtimeMs: number; size: number; ino: number } | undefined {
+    private readFileStamp(): { mtimeMs: number; size: number; ino: number } | null | undefined {
         try {
             const st = fs.statSync(this.authorizedKeysPath);
             return { mtimeMs: st.mtimeMs, size: st.size, ino: st.ino };
-        } catch {
+        } catch (err: unknown) {
+            if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+                return null;
+            }
             return undefined;
         }
     }
@@ -719,8 +753,8 @@ export class SshAuthManager {
         this.lastStatCheckAt = now;
 
         const nextStamp = this.readFileStamp();
-        const unchanged = !force && (
-            (!nextStamp && !this.fileStamp)
+        const unchanged = !force && !this.reloadPending && (
+            (nextStamp === null && this.fileStamp === null)
             || Boolean(nextStamp && this.fileStamp
                 && nextStamp.mtimeMs === this.fileStamp.mtimeMs
                 && nextStamp.size === this.fileStamp.size
@@ -732,23 +766,38 @@ export class SshAuthManager {
 
     public reloadAuthorizedKeys(): void {
         const previousFingerprints = new Set(this.keys.keys());
-        this.lastStatCheckAt = Date.now();
-        this.fileStamp = this.readFileStamp();
+        const hadPendingError = this.reloadPending;
+        const nextStamp = this.readFileStamp();
+        let nextKeys: Map<string, AuthorizedKeyEntry>;
 
-        if (!this.fileStamp) {
-            this.keys = new Map();
+        if (nextStamp === undefined) {
+            this.reloadPending = true;
+            this.lastStatCheckAt = hadPendingError ? Date.now() : 0;
+            return;
+        }
+
+        if (nextStamp === null) {
+            nextKeys = new Map();
         } else {
             try {
                 const raw = fs.readFileSync(this.authorizedKeysPath, 'utf8');
-                const parsed = parseAuthorizedKeysText(raw);
-                this.keys = parsed.keys;
+                const parsed = parseAuthorizedKeysText(raw, this.language ?? resolveCliLanguage());
+                nextKeys = parsed.keys;
                 if (parsed.warnings.length > 0) {
                     this.onKeysReloadWarning?.(parsed.warnings);
                 }
             } catch {
+                this.reloadPending = true;
+                // Allow one immediate retry after a transient read failure, then enforce the 200ms cooldown.
+                this.lastStatCheckAt = hadPendingError ? Date.now() : 0;
                 return;
             }
         }
+
+        this.reloadPending = false;
+        this.lastStatCheckAt = Date.now();
+        this.fileStamp = nextStamp;
+        this.keys = nextKeys;
 
         const revoked = new Set<string>();
         for (const fp of previousFingerprints) {
