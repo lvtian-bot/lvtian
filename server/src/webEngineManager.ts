@@ -138,7 +138,7 @@ export interface EngineCallbacks {
     onStatusChange: (status: 'thinking' | 'running_tool' | 'done' | 'error' | 'stopped', payload?: EngineStatusPayload) => void;
 }
 
-/** 已建立的引擎连接：生产环境为 dsh 子进程的 stdio 流，测试可注入进程内模拟 */
+/** Web 会话连接。测试可注入进程内模拟。 */
 export interface EngineConnection {
     transport: ChatTransport;
     catalog?: ReturnType<typeof createChatCatalogClient>;
@@ -150,8 +150,8 @@ export interface EngineConnection {
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<WorkRecordGenerationResult | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
     closed: Promise<void>;
-    /** 主动关停连接并回收子进程 */
-    close: () => Promise<void>;
+    /** 常规关闭释放订阅。停止超时才终止仍无响应的共享宿主。 */
+    close: (force?: boolean) => Promise<void>;
 }
 
 export interface WebEngineManagerOptions {
@@ -599,18 +599,15 @@ export class WebEngineManager {
                 this.stop(sid);
             }
 
-            // 2. 关键时序保障：先回收旧引擎连接并等待旧执行彻底收尾退出，确保旧执行不能在连接关闭期间误清除或覆盖新交接状态
-            try {
-                await this.reclaimConnection();
-            } catch (err) {
-                console.warn(`[WebEngine] 交接回收引擎连接异常: ${err instanceof Error ? err.message : String(err)}`);
-            }
+            // 2. 等待原生轮次结束或停止超时兜底。提前断开订阅会让未停止的执行失去跟踪。
             const pendingExecutions = Array.from(affectedSessions)
                 .map((sid) => this.activeSessions.get(sid)?.done)
                 .filter(Boolean) as Promise<void>[];
             if (pendingExecutions.length > 0) {
                 await Promise.allSettled(pendingExecutions);
             }
+
+            await this.reclaimConnection();
 
             // 3. 在被中断的旧执行彻底退出后，即时执行心智提炼，生成《心智接力备忘录》
             if (this.contextConsolidator) {
@@ -935,7 +932,7 @@ export class WebEngineManager {
         this.mainSessionModel = undefined;
         this.engineSessionIndex.clear();
         if (conn) {
-            try { await conn.close(); }
+            try { await conn.close(forced); }
             catch (err) {
                 console.warn(`[WebEngine] 强制回收连接失败: ${err instanceof Error ? err.message : String(err)}`);
             } finally {
@@ -1306,16 +1303,19 @@ export class WebEngineManager {
             });
             this.configureRuntime(this.managedRuntime, false);
         }
-        const client = await (this.runtime ?? this.managedRuntime!).chatClient();
+        const runtime = this.runtime ?? this.managedRuntime!;
+        const client = await runtime.chatClient();
         const transport = new WebChatSession(client, hooks.update);
         let resolve!: () => void;
         const closed = new Promise<void>(done => { resolve = done; });
         const finish = () => { transport.dispose(); resolve(); };
         client.lifetime.addEventListener('abort', finish, { once: true });
         if (client.lifetime.aborted) finish();
-        return { ...this.services, transport, closed, close: async () => {
+        return { ...this.services, transport, closed, close: async force => {
             client.lifetime.removeEventListener('abort', finish);
-            finish();
+            try {
+                if (force) await runtime.stopUnresponsiveHost(client);
+            } finally { finish(); }
         } };
     }
 

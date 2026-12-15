@@ -25,6 +25,30 @@ test('starts proactively, reuses checked connection, and disposes client before 
   await assert.rejects(runtime.start(), /native_tasks_stopped/);
 });
 
+test('停止无响应宿主时，正在读目录的请求等待新连接，旧连接不能终止新宿主', async t => {
+  const runtime = await runtimeFixture();
+  t.after(() => runtime.stop());
+  const catalog = Promise.withResolvers();
+  const clients = [
+    { catalog: () => catalog.promise, dispose: async () => {} },
+    { catalog: async () => [], dispose: async () => {} },
+  ];
+  let starts = 0;
+  let stops = 0;
+  runtime.host.start = async () => ({ origin: 'http://127.0.0.1:3100', token: 'fixture-token' });
+  runtime.host.stop = async () => { stops++; };
+  t.mock.method(NativeTaskClient, 'connect', async () => clients[starts++]);
+  await runtime.start();
+  const reading = runtime.status();
+  await runtime.stopUnresponsiveHost(clients[0]);
+  catalog.resolve([]);
+  assert.deepEqual(await reading, { enabled: true, available: true });
+  assert.equal(starts, 2);
+  await runtime.stopUnresponsiveHost(clients[0]);
+  assert.equal(stops, 1);
+  assert.equal(runtime.client, clients[1]);
+});
+
 test('status reports an unavailable host without running or replaying task operations', async t => {
   const runtime = await runtimeFixture();
   runtime.host.start = async () => ({ origin: 'http://127.0.0.1:3100', token: 'fixture-token' });

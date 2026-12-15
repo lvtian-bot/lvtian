@@ -105,8 +105,8 @@ export class WebChatSession implements ChatTransport {
     }
 
     async closeSession(id: string): Promise<void> {
-        try { await this.cancel(id); }
-        finally { this.watchers.get(id)?.controller.abort(); }
+        // 取消回执只表示已受理。保留订阅直到 turn/end，否则会跳过超时回收。
+        await this.cancel(id);
     }
 
     async prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal): Promise<string> {

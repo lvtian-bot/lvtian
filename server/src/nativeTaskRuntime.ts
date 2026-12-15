@@ -96,10 +96,17 @@ export class NativeTaskRuntime {
         if (this.closed) throw new Error('native_tasks_stopped');
         if (this.connecting) return this.connecting;
         this.connecting = (async () => {
-            if (this.client) {
-                try { await this.client.catalog(); return this.client; }
-                catch { await this.client.dispose().catch(() => undefined); this.client = undefined; }
+            const cached = this.client;
+            if (cached) {
+                try {
+                    await cached.catalog();
+                    if (cached === this.client) return cached;
+                } catch {
+                    await cached.dispose().catch(() => undefined);
+                    if (cached === this.client) this.client = undefined;
+                }
             }
+            if (this.closed) throw new Error('native_tasks_stopped');
             if (this.upgradeHeld) throw new Error('native_tasks_upgrade_pending');
             const endpoint = await this.host.start();
             const client = await NativeTaskClient.connect({ origin: endpoint.origin, bootToken: endpoint.token, approve: this.chat?.approve });
@@ -110,6 +117,17 @@ export class NativeTaskRuntime {
         })();
         try { return await this.connecting; }
         finally { this.connecting = undefined; }
+    }
+
+    /** 仅供停止超时兜底。旧连接的计时器不得终止重连后的宿主。 */
+    async stopUnresponsiveHost(client: NativeTaskClient): Promise<void> {
+        if (this.closed || client !== this.client) return;
+        this.client = undefined;
+        // 先让 host.start 等待旧进程退出，再断开客户端。卡住的 RPC 不能阻碍进程终止。
+        const stopped = this.host.stop();
+        void client.dispose().catch(() => undefined);
+        try { await stopped; }
+        finally { this.scheduleRecovery(); }
     }
 
     async watchChanges(onChange: () => void, signal: AbortSignal): Promise<void> {

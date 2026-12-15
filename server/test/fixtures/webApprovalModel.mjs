@@ -1,3 +1,4 @@
+import { writeFileSync } from 'node:fs';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { LlmAdapter } from '@deepseek-ai/dsh-llm';
 
@@ -27,6 +28,11 @@ export function apply(ctx) {
         async *stream({ messages, tools }) {
             const user = messages.findLast(m => m.source?.kind === 'user');
             const prompt = user.content[0].text;
+            if (prompt === '模拟停止无响应') {
+                // 让隔离宿主在本轮内休眠，连取消 RPC 也不能应答。绝不占满 CPU。
+                writeFileSync('unresponsive', '');
+                Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 30_000);
+            }
             const last = messages.at(-1);
             const id = 'probe-' + messages.filter(m => m.source?.kind === 'user').length;
             if (prompt.startsWith('审批') && !messages.some(m => m.toolCallId === id)) {

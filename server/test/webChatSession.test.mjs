@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { once } from 'node:events';
+import { setTimeout as delay } from 'node:timers/promises';
 import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -105,6 +107,22 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
         assert.deepEqual(after.permission, { mode, policy });
     }
     assert.equal(await ask('审批四', false), 'rejected');
+
+    // 取消请求本身挂起时，不能只关闭订阅。旧宿主须退出，后续请求须在新宿主上执行。
+    const runtime = engine.managedRuntime;
+    const child = runtime.host.child;
+    const exited = once(child, 'exit', { signal: AbortSignal.timeout(12000) });
+    runtime.host.options.stopTimeoutMs = 500;
+    const stuck = ask('模拟停止无响应', 'stop');
+    const deadline = Date.now() + 5000;
+    while (!await fs.stat(path.join(root, 'unresponsive')).catch(() => false)) {
+        assert.ok(Date.now() < deadline, '测试模型没有进入挂起状态');
+        await delay(25);
+    }
+    assert.ok(engine.stop('main'));
+    await Promise.all([stuck, exited]);
+    assert.equal(JSON.parse(await ask('强制停止后继续')).prompt, '强制停止后继续');
+    assert.notEqual(runtime.host.child, child);
 });
 
 test('撤销尚未进入主聊天的输入时，后台轮和其他排队消息不受影响', async () => {
