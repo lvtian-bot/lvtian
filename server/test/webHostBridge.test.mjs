@@ -181,30 +181,81 @@ test('单元测试：TaskModelCredentials 统一读写主凭据 record，兼容 
     const mainFile = path.join(dir, '.credentials.yaml');
     const fallbackFile = path.join(dir, 'fallback.yaml');
     const accountKey = credentialKey('deepseek-account-platform', 'default');
+    const fallbackOnlyKey = credentialKey('mcp', 'legacy-only');
+    const fallbackDeleteKey = credentialKey('deepseek-account-platform', 'legacy-delete');
+    const shadowedKey = credentialKey('mcp', 'shared');
     const mcpKey = credentialKey('mcp', 'demo');
     const refFallback = credentialRef('FALLBACK_ONLY_REF');
 
     await fs.writeFile(mainFile, yaml.stringify({
         version: 1,
-        records: { [accountKey]: { kind: 'grant', payload: { version: 1, token: 'acc-tok', issuer: 'https://platform.deepseek.com' } } },
+        records: {
+            [accountKey]: { kind: 'grant', payload: { version: 1, token: 'acc-tok', issuer: 'https://platform.deepseek.com' } },
+            [shadowedKey]: { kind: 'grant', payload: { token: 'primary-token' } },
+        },
     }), { mode: 0o600 });
     await fs.writeFile(fallbackFile, yaml.stringify({
         version: 1,
         refs: { FALLBACK_ONLY_REF: 'from-fallback' },
+        records: {
+            [fallbackOnlyKey]: { kind: 'grant', payload: { token: 'legacy-mcp-oauth' } },
+            [fallbackDeleteKey]: { kind: 'grant', payload: { token: 'legacy-direct-delete' } },
+            [shadowedKey]: { kind: 'api-key', key: 'fallback-should-be-shadowed' },
+        },
     }), { mode: 0o600 });
 
     const ctx = new Context();
     t.after(() => ctx.fiber.dispose());
+    const recordEvents = [];
+    ctx.on('credentials/record-updated', key => recordEvents.push(key));
     await applyCredentials(ctx, { path: mainFile, fallbackPath: fallbackFile });
 
     assert.equal((await ctx.credentials.readRecord(accountKey))?.kind, 'grant');
     assert.equal((await ctx.credentials.describeRecord(accountKey)).configured, true);
     assert.equal((await ctx.credentials.resolve(refFallback))?.value, 'from-fallback');
 
-    await ctx.credentials.modifyRecord(mcpKey, async () => ({ kind: 'grant', payload: { token: 'mcp-oauth' } }));
+    // 旧任务宿主中的授权记录可读、可描述、可列出；同 key 时以主文件为准。
+    assert.deepEqual(await ctx.credentials.readRecord(fallbackOnlyKey), { kind: 'grant', payload: { token: 'legacy-mcp-oauth' } });
+    assert.deepEqual(await ctx.credentials.describeRecord(fallbackOnlyKey), { configured: true, kind: 'grant', writable: true });
+    assert.deepEqual(await ctx.credentials.readRecord(shadowedKey), { kind: 'grant', payload: { token: 'primary-token' } });
+
     const listed = await ctx.credentials.listRecords();
     assert.ok(listed.some(item => item.key === accountKey));
-    assert.ok(listed.some(item => item.key === mcpKey));
+    assert.ok(listed.some(item => item.key === fallbackOnlyKey));
+    assert.ok(listed.some(item => item.key === fallbackDeleteKey));
+    assert.equal(listed.filter(item => item.key === shadowedKey).length, 1);
+    assert.equal(listed.find(item => item.key === shadowedKey)?.kind, 'grant');
+
+    // 直接删除仅存在于回退文件中的记录（如发行方不匹配的旧账号授权）时同样生效并发出通知。
+    assert.equal((await ctx.credentials.readRecord(fallbackDeleteKey))?.kind, 'grant');
+    await ctx.credentials.deleteRecord(fallbackDeleteKey);
+    assert.equal(await ctx.credentials.readRecord(fallbackDeleteKey), undefined);
+    assert.equal((await ctx.credentials.describeRecord(fallbackDeleteKey)).configured, false);
+    assert.ok(recordEvents.includes(fallbackDeleteKey));
+
+    // modifyRecord 放弃写入时保留原回退记录返回值；写入时升级保存到主文件。
+    const unchanged = await ctx.credentials.modifyRecord(fallbackOnlyKey, async current => {
+        assert.deepEqual(current, { kind: 'grant', payload: { token: 'legacy-mcp-oauth' } });
+        return undefined;
+    });
+    assert.deepEqual(unchanged, { kind: 'grant', payload: { token: 'legacy-mcp-oauth' } });
+    const upgraded = await ctx.credentials.modifyRecord(fallbackOnlyKey, async current => ({
+        kind: 'grant',
+        payload: { ...current.payload, token: 'refreshed-oauth' },
+    }));
+    assert.deepEqual(upgraded, { kind: 'grant', payload: { token: 'refreshed-oauth' } });
+    assert.deepEqual(await ctx.credentials.readRecord(fallbackOnlyKey), { kind: 'grant', payload: { token: 'refreshed-oauth' } });
+
+    // deleteRecord 会同时清理主文件与回退文件，避免已删除授权复活。
+    await ctx.credentials.deleteRecord(fallbackOnlyKey);
+    assert.equal(await ctx.credentials.readRecord(fallbackOnlyKey), undefined);
+    assert.deepEqual(await ctx.credentials.describeRecord(fallbackOnlyKey), { configured: false, writable: true });
+    assert.ok(!(await ctx.credentials.listRecords()).some(item => item.key === fallbackOnlyKey));
+    assert.ok(recordEvents.includes(fallbackOnlyKey));
+
+    await ctx.credentials.modifyRecord(mcpKey, async () => ({ kind: 'grant', payload: { token: 'mcp-oauth' } }));
+    const afterAdd = await ctx.credentials.listRecords();
+    assert.ok(afterAdd.some(item => item.key === mcpKey));
     await ctx.credentials.deleteRecord(mcpKey);
     assert.equal(await ctx.credentials.readRecord(mcpKey), undefined);
 
