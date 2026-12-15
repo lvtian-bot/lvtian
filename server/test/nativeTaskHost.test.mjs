@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtemp, writeFile, readFile, mkdir, access, readdir, rm } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import yaml from 'yaml';
 import { NativeTaskHost, isPrivateServerEnvKey, sanitizeHostDiagnostic } from '../dist/nativeTaskHost.js';
 import { setDshPermissionMode } from '../dist/dshConfigManager.js';
 
@@ -21,11 +22,16 @@ test('starts once for concurrent requests, preserves root and releases lease on 
     assert.deepEqual(one, two);
     assert.equal(one.origin, 'http://127.0.0.1:34567');
     assert.equal(one.token, 'test-private-token');
-    const overlay = await readFile(path.join(options.root, 'managed-host.patch.yml'), 'utf8');
+    const files = await readdir(options.root);
+    const hostOverlayName = files.find(name => /^managed-host-[0-9a-f]{16}\.patch\.yml$/.test(name));
+    assert.ok(hostOverlayName, '应生成按内容寻址的 managed-host 补丁文件');
+    const overlay = await readFile(path.join(options.root, hostOverlayName), 'utf8');
     assert.match(overlay, /session-log-deepseek/);
     assert.match(overlay, /storage-json/);
     assert.match(overlay, /session-persistence-jsonl/);
-    assert.ok(overlay.includes(JSON.stringify(path.join(options.workspace, '.lvtian', 'native-tasks', 'storages'))));
+    const parsed = yaml.parse(overlay);
+    assert.equal(parsed.find(e => e.id === 'storage-json')?.config?.root, path.join(options.workspace, '.lvtian', 'native-tasks', 'storages'));
+    assert.equal(parsed.find(e => e.id === 'session-persistence-jsonl')?.config?.root, path.join(options.workspace, '.lvtian', 'native-tasks', 'sessions'));
     await host.stop();
     assert.deepEqual(await host.start(), one);
   } finally { await host.stop(); }
@@ -110,12 +116,21 @@ test('waits for a full startup token across pipe chunks without mixing stdout an
 
 test('does not overwrite a user-modified managed overlay', async () => {
   const options = await fixture();
-  await mkdir(options.root, { recursive: true });
-  const overlay = path.join(options.root, 'managed-host.patch.yml');
-  await writeFile(overlay, 'custom configuration');
   const host = new NativeTaskHost(options);
-  await assert.rejects(host.start(), /native_host_overlay_conflict/);
-  assert.equal(await readFile(overlay, 'utf8'), 'custom configuration');
+  try {
+    await host.start();
+    await host.stop();
+    const files = await readdir(options.root);
+    const hostOverlayName = files.find(name => /^managed-host-[0-9a-f]{16}\.patch\.yml$/.test(name));
+    assert.ok(hostOverlayName);
+    const overlay = path.join(options.root, hostOverlayName);
+    await writeFile(overlay, 'custom configuration');
+    await assert.rejects(host.start(), /native_host_overlay_conflict/);
+    assert.equal(await readFile(overlay, 'utf8'), 'custom configuration');
+  } finally {
+    await host.stop();
+    await rm(options.root, { recursive: true, force: true });
+  }
 });
 
 test('upgrades the exact legacy managed overlay and moves native data into the workspace', async () => {
@@ -135,7 +150,12 @@ test('upgrades the exact legacy managed overlay and moves native data into the w
     assert.equal(await readFile(path.join(target, 'sessions', 'session.jsonl'), 'utf8'), 'session');
     await assert.rejects(access(path.join(oldStorage, 'schedule.json')));
     await assert.rejects(access(oldSessions));
-    assert.match(await readFile(path.join(options.root, 'managed-host.patch.yml'), 'utf8'), /storage-json/);
+    const files = await readdir(options.root);
+    const hostOverlayName = files.find(name => /^managed-host-[0-9a-f]{16}\.patch\.yml$/.test(name));
+    assert.ok(hostOverlayName);
+    const content = await readFile(path.join(options.root, hostOverlayName), 'utf8');
+    assert.match(content, /storage-json/);
+    assert.match(content, /session-persistence-jsonl/);
   } finally { await host.stop(); }
 });
 
@@ -332,5 +352,106 @@ test('sanitizes diagnostics and logs redacted post-startup stderr without SQLite
   } finally {
     await host.stop();
     await rm(host.options.root, { recursive: true, force: true });
+  }
+});
+
+test('content-addresses managed-host overlay across workspace moves and chatOnly toggles on the same root', async () => {
+  const options = await fixture();
+  const secondWorkspace = await mkdtemp(path.join(os.tmpdir(), 'lvtian-host-ws2-'));
+  try {
+    const first = new NativeTaskHost({ ...options, chatOnly: false });
+    await first.start();
+    await first.stop();
+
+    const toggledChatOnly = new NativeTaskHost({ ...options, chatOnly: true });
+    await toggledChatOnly.start();
+    await toggledChatOnly.stop();
+
+    const movedWorkspace = new NativeTaskHost({ ...options, workspace: secondWorkspace, chatOnly: false });
+    await movedWorkspace.start();
+    await movedWorkspace.stop();
+
+    const files = (await readdir(options.root)).filter(name => /^managed-host-[0-9a-f]{16}\.patch\.yml$/.test(name));
+    assert.equal(files.length, 3);
+  } finally {
+    await rm(options.root, { recursive: true, force: true });
+    await rm(secondWorkspace, { recursive: true, force: true });
+  }
+});
+
+test('replaces root credentials cleanly, bridges configured plugins via __jsExpr, and keeps secrets out of managed-model overlay', async () => {
+  const options = await fixture();
+  const dshHome = path.join(options.root, 'dsh');
+  const profileDir = path.join(dshHome, 'profiles', 'acp');
+  await mkdir(profileDir, { recursive: true });
+  const profilePatch = path.join(profileDir, 'cordis.patch.yml');
+  await writeFile(profilePatch, yaml.stringify([
+    { id: 'llm-deepseek', config: { baseURL: 'https://secret-endpoint.example/anthropic' } },
+    { id: 'llm-pi-ai', config: { providers: { custom: { baseURL: 'https://custom-pi.example' } } } },
+    { insert: [
+      { id: 'mcp-extra-server', name: '@deepseek-ai/dsh-mcp-manager/server', config: { serverName: 'extra', transport: 'streamable-http', url: 'https://mcp.example/mcp', headers: { Authorization: 'Bearer MCP_TOKEN_SECRET' } } },
+      { id: 'direct-mcp', name: '@deepseek-ai/dsh-mcp-client', config: { serverName: 'direct', transport: 'stdio', command: 'node', env: { TOKEN: '${credential:MCP_TOKEN_SECRET}' } } },
+      { id: 'extra-pi-provider', name: '@deepseek-ai/dsh-llm-pi-ai/provider', config: { provider: 'extra-pi', baseURL: 'https://pi-provider.example' } },
+      { id: 'ignored-acp-plugin', name: '@deepseek-ai/dsh-acp', config: { shouldNotBridge: true } },
+    ] },
+  ]));
+  await writeFile(path.join(dshHome, 'cordis.patch.yml'), yaml.stringify([
+    { id: 'deepseek-account', config: { platformOrigin: 'https://account.example', requestHeaders: { Cookie: 'SESSION_COOKIE_SECRET' } } },
+    { id: 'llm-deepseek-account', disabled: false, config: { baseURL: 'https://account-api.example' } },
+    { id: 'mcp-manager', config: { servers: { github: { transport: 'stdio', command: 'npx', env: { GITHUB_TOKEN: '${credential:SECRET_REF}' } } } } },
+  ]));
+
+  const host = new NativeTaskHost({
+    ...options,
+    mainModelSource: { profilePatch, dshHome },
+  });
+  try {
+    await host.start();
+    const files = await readdir(options.root);
+    const modelOverlayName = files.find(name => /^managed-model-[0-9a-f]{16}\.patch\.yml$/.test(name));
+    assert.ok(modelOverlayName, '应生成按内容寻址的 managed-model 补丁文件');
+    const raw = await readFile(path.join(options.root, modelOverlayName), 'utf8');
+    assert.doesNotMatch(raw, /SESSION_COOKIE_SECRET|MCP_TOKEN_SECRET|secret-endpoint\.example|custom-pi\.example|account-api\.example|pi-provider\.example|shouldNotBridge|SECRET_REF/);
+
+    const entries = yaml.parse(raw);
+    assert.deepEqual(entries[0], { id: 'credentials', disabled: true });
+    const inserts = entries[1].insert;
+    const credRow = inserts.find(e => e.id === 'lvtian-native-task-model-credentials');
+    assert.ok(credRow);
+    assert.equal(credRow.isolate, undefined);
+
+    const directMcp = inserts.find(e => e.id === 'direct-mcp');
+    assert.deepEqual(directMcp?.inject, ['credentials']);
+    assert.ok(inserts.find(e => e.id === 'mcp-extra-server'));
+    assert.ok(inserts.find(e => e.id === 'extra-pi-provider'));
+    assert.equal(inserts.find(e => e.id === 'ignored-acp-plugin'), undefined);
+
+    for (const id of ['llm-pi-ai', 'llm-deepseek', 'llm-deepseek-account', 'deepseek-account', 'mcp-manager']) {
+      const patched = entries.find(e => e.id === id);
+      assert.ok(patched, `缺少桥接条目 ${id}`);
+      assert.equal(patched.isolate, undefined);
+      assert.equal(typeof patched.config?.__jsExpr, 'string');
+    }
+
+    // 未在用户配置中声明的宿主插件条目不得生成覆盖行，以免破坏 dsh-base 默认配置。
+    const hostUnconfigured = new NativeTaskHost({
+      ...(await fixture()),
+      mainModelSource: { profilePatch: path.join(options.root, 'empty-profile.yml'), dshHome: path.join(options.root, 'empty-home') },
+    });
+    try {
+      await hostUnconfigured.start();
+      const emptyFiles = await readdir(hostUnconfigured.options.root);
+      const emptyModelName = emptyFiles.find(name => /^managed-model-[0-9a-f]{16}\.patch\.yml$/.test(name));
+      const emptyEntries = yaml.parse(await readFile(path.join(hostUnconfigured.options.root, emptyModelName), 'utf8'));
+      assert.equal(emptyEntries.find(e => e.id === 'llm-deepseek'), undefined);
+      assert.equal(emptyEntries.find(e => e.id === 'deepseek-account'), undefined);
+      assert.equal(emptyEntries.find(e => e.id === 'mcp-manager'), undefined);
+    } finally {
+      await hostUnconfigured.stop();
+      await rm(hostUnconfigured.options.root, { recursive: true, force: true });
+    }
+  } finally {
+    await host.stop();
+    await rm(options.root, { recursive: true, force: true });
   }
 });

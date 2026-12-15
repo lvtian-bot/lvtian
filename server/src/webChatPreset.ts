@@ -1,10 +1,12 @@
 import { resolveAgentsHome } from '@deepseek-ai/dsh-home-paths';
-import { readDshProfilePatches } from './dshConfigManager.js';
+import { isJsExpr } from '@deepseek-ai/cordis-plugin-loader';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
 import { writeDshOverlay } from './dshOverlay.js';
+import { readPatchedPluginState } from './nativeTaskModel.js';
 
 export const CHAT_PRESET = 'lvtian-chat';
 
@@ -23,17 +25,33 @@ export async function prepareChatPreset(root: string, taskTools: boolean, source
     const owned = new Set(['agent-instructions', 'tool-schedule']);
     const host: object[] = [];
     if (source) {
-        // 主聊天与冷启动目录读取共用官方文件提供方。任务预设中同名的局部提供方优先。
-        const skill = readDshProfilePatches(source.profilePatch).reverse().find(row =>
-            !!row && typeof row === 'object' && 'id' in row && row.id === 'skill-filesystem',
-        ) as { disabled?: boolean; config?: { customSkillDirs?: unknown; includeDefaultRoots?: boolean } } | undefined;
-        const custom = skill?.config?.customSkillDirs;
-        if (custom && (!Array.isArray(custom) || custom.some(item => typeof item !== 'string'))) throw new Error('invalid_skill_dirs');
-        host.push({ id: 'skill-filesystem', disabled: !!skill?.disabled, config: {
-            dshHome: source.dshHome, agentsHome: resolveAgentsHome(),
-            includeDefaultRoots: skill?.config?.includeDefaultRoots ?? true,
-            customSkillDirs: custom ?? [],
-        } });
+        // 主聊天与冷启动目录读取共用官方文件提供方。按 profile -> home 顺序继承用户补丁配置。
+        const homePatch = path.join(source.dshHome, 'cordis.patch.yml');
+        const skill = readPatchedPluginState(source.profilePatch, homePatch, 'skill-filesystem', '@deepseek-ai/dsh-skill-filesystem');
+        const rawConfig = skill.hasConfig ? skill.config : undefined;
+        if (rawConfig !== undefined && rawConfig !== null && (typeof rawConfig !== 'object' || Array.isArray(rawConfig) || isJsExpr(rawConfig))) {
+            throw new Error('invalid_skill_config');
+        }
+        const userConfig = (rawConfig ?? {}) as Record<string, unknown>;
+        const custom = userConfig.customSkillDirs;
+        if (custom !== undefined && custom !== null && !isJsExpr(custom)
+            && (!Array.isArray(custom) || custom.some(item => typeof item !== 'string' && !isJsExpr(item)))) {
+            throw new Error('invalid_skill_dirs');
+        }
+        const disabled = skill.hasDisabled
+            ? (isJsExpr(skill.disabled) ? skill.disabled : Boolean(skill.disabled))
+            : false;
+        host.push({
+            id: 'skill-filesystem',
+            disabled,
+            config: {
+                ...userConfig,
+                dshHome: userConfig.dshHome !== undefined ? userConfig.dshHome : source.dshHome,
+                agentsHome: userConfig.agentsHome !== undefined ? userConfig.agentsHome : resolveAgentsHome(),
+                includeDefaultRoots: userConfig.includeDefaultRoots !== undefined ? userConfig.includeDefaultRoots : true,
+                customSkillDirs: custom ?? [],
+            },
+        });
         owned.add('skill-filesystem');
     }
     preset.id = 'preset-lvtian-chat';
