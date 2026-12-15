@@ -29,7 +29,7 @@ test('report durability barrier survives cold load without duplicate messages or
     assert.equal(restored.lastActiveAt, undefined);
 });
 
-test('durability barrier fsyncs actual message log before permitting outbox acknowledgement', (t) => {
+test('durability barrier checks committed SQLite message before outbox acknowledgement', (t) => {
     const { dir, sessions } = fixture(t);
     const store = new TaskReportStore(path.join(dir, 'native-tasks', 'reports.sqlite'), 0);
     t.after(() => store.close());
@@ -37,16 +37,11 @@ test('durability barrier fsyncs actual message log before permitting outbox ackn
     store.observe('task', '同步', result);
     store.generated('delivery', '10个仓库完整结果');
     const message = addReport(sessions);
-    const original = fs.fsyncSync;
-    let calls = 0;
-    fs.fsyncSync = () => { calls++; throw new Error('injected_fsync_failure'); };
-    try {
-        assert.throws(() => {
-            sessions.persistDurableMessage('main', message.id);
-            store.delivered('delivery');
-        }, /injected_fsync_failure/);
-    } finally { fs.fsyncSync = original; }
-    assert.ok(calls > 0);
+    assert.equal(sessions.storage.db.prepare('PRAGMA synchronous').get().synchronous, 2);
+    assert.throws(() => {
+        sessions.persistDurableMessage('main', 'uncommitted');
+        store.delivered('delivery');
+    }, /report_message_not_persisted/);
     assert.equal(store.next().reply, '10个仓库完整结果');
     sessions.persistDurableMessage('main', message.id);
     store.delivered('delivery');

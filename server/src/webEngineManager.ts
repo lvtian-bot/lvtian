@@ -1,3 +1,4 @@
+import { redact } from './chatRedaction.js';
 import { randomUUID } from 'node:crypto';
 import { answeredQuestions } from './chatQuestions.js';
 import { splitQuickReplies } from './quickReplies.js';
@@ -390,11 +391,13 @@ export function extractToolOutput(content?: unknown): string | undefined {
             if (inner && typeof inner === 'object' && typeof (inner as { text?: unknown }).text === 'string') {
                 return (inner as { text: string }).text;
             }
+            const block = c as { type?: string; attachment?: unknown; uri?: unknown };
+            if (block.attachment || block.uri) return JSON.stringify(redact(block));
             return '';
         })
         .filter(Boolean)
         .join('\n');
-    return outTexts ? outTexts.slice(0, 1000) : undefined;
+    return outTexts || undefined;
 }
 
 export class WebEngineManager {
@@ -759,7 +762,7 @@ export class WebEngineManager {
         }
     }
 
-    public handleApproval(sessionId: string, approvalId: string, approved: boolean, choiceId?: string): boolean {
+    public handleApproval(sessionId: string, approvalId: string, approved: boolean, choiceId?: string, beforeSettle?: () => void): boolean {
         // 任务已停止：审批已在停止时被统一拒绝，不再受理应答
         if (this.activeSessions.get(sessionId)?.finished) {
             return false;
@@ -769,6 +772,7 @@ export class WebEngineManager {
             || (choiceId !== undefined && (!approved || !pending.choices?.some(choice => choice.id === choiceId)))) {
             return false;
         }
+        beforeSettle?.();
         clearTimeout(pending.timer);
         this.pendingPermissions.delete(approvalId);
         pending.settle(choiceId === undefined ? approved : { choiceId });
@@ -1087,15 +1091,14 @@ export class WebEngineManager {
             this.runtimes.set(sessionId, runtime);
 
             // 构建 Prompt：轮换或底层会话断档时注入预制背景提要与关键原文锚定，温热心流期沿用常规 Prompt
-            const prompt = chatPrompt(this.sessionManager.getOrCreateSession(sessionId).messages, userPrompt, callbacks.quote);
+            const prompt = chatPrompt(this.sessionManager.quoteMessages(sessionId, callbacks.quote?.id), userPrompt, callbacks.quote);
             let fullPrompt: string;
             if (needsRelay) {
                 // 重置新 DSH 会话的用量起点（提要在首轮 prompt 成功交接后清理，若请求异常失败则保留提要供下次重试注入）
                 const session = this.sessionManager.getOrCreateSession(sessionId);
-                const asstIdx = session.messages.findIndex((m) => m.id === assistantMessageId);
-                const turnStartSeq = asstIdx > 0 && session.messages[asstIdx - 1]?.role === 'user'
-                    ? (session.messages[asstIdx - 1].seq ?? session.currentSeq)
-                    : (asstIdx >= 0 ? (session.messages[asstIdx].seq ?? session.currentSeq) : session.currentSeq);
+                const reply = this.sessionManager.getMessage(sessionId, assistantMessageId);
+                const user = reply?.replyTo ? this.sessionManager.getMessage(sessionId, reply.replyTo) : undefined;
+                const turnStartSeq = user?.seq ?? reply?.seq ?? session.currentSeq;
                 this.sessionManager.resetSessionUsage(sessionId, turnStartSeq);
 
                 const verbatim = this.sessionManager.getVerbatimExcerpts(sessionId, 8, 1800, {
@@ -1374,10 +1377,10 @@ export class WebEngineManager {
                 const response = { type: 'supplement', requestId: frame.requestId };
                 try {
                     const item = active ? runtime.callbacks.takeSupplement?.() : undefined;
-                    const message = item && {
+                    const message = sessionId && item && {
                         id: item.id, remaining: item.remaining,
                         blocks: chatPromptBlocks(this.workspace,
-                            chatPrompt(this.sessionManager.getOrCreateSession(sessionId).messages, item.content, item.quote),
+                            chatPrompt(this.sessionManager.quoteMessages(sessionId, item.quote?.id), item.content, item.quote),
                             item.attachments),
                     };
                     child.send({ ...response, message }, () => {});
@@ -1510,14 +1513,15 @@ export class WebEngineManager {
                 // 初始通知可能直接携带终态（completed/failed）：按终态广播且不入进行中集合，
                 // 否则出生即失败的工具会被收尾兜底改写为成功
                 const terminal = t.status === 'completed' ? 'done' : t.status === 'failed' ? 'failed' : null;
-                const { name, summary, input } = formatToolDetails(t.toolKind, t.title, t.rawInput);
+                const args = t.rawInput === undefined ? undefined : redact(t.rawInput);
+                const { name, summary, input } = formatToolDetails(t.toolKind, t.title, args);
                 const initialOutput = extractToolOutput(t.content);
                 const toolCall: ToolCallState = {
                     id: t.toolCallId ?? `tool-${engineSessionId}-${runtime.toolSeq}`,
                     name,
                     status: terminal ?? 'running',
                     summary,
-                    input,
+                    input: input ?? (args === undefined ? undefined : { arguments: args }),
                     ...(initialOutput ? { output: initialOutput } : {}),
                 };
                 runtime.callbacks.onToolCall({ ...toolCall });
@@ -1548,6 +1552,8 @@ export class WebEngineManager {
                 const newOutput = extractToolOutput(t.content);
                 if (newOutput) {
                     tool.output = newOutput;
+                    if (/tool result middle pruned|\[output truncated|<output truncated/i.test(newOutput)
+                        || (Array.isArray(t.content) && t.content.some(c => c?.attachment || c?.uri))) tool.outputPartial = true;
                 }
                 if (t.status === 'completed' || t.status === 'failed') {
                     // 终态（完成/失败）即从进行中集合移除，防止后续文本或收尾事件把失败结果覆盖为成功
@@ -1577,6 +1583,7 @@ export class WebEngineManager {
     private finalizeTools(runtime: SessionRuntime, status: 'done' | 'failed'): void {
         for (const tool of runtime.outstandingTools.values()) {
             tool.status = status;
+            tool.resultUnknown = true;
             runtime.callbacks.onToolCall({ ...tool });
         }
         runtime.outstandingTools.clear();

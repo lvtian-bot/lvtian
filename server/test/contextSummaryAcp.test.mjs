@@ -44,8 +44,8 @@ function streamResponse(response, isFlash, answer) {
     response.end(events.map(event => `event: ${event.type}\ndata: ${JSON.stringify(event)}\n\n`).join(''));
 }
 
-async function until(read, failure) {
-    for (let i = 0; i < 400; i++) {
+async function until(read, failure, attempts = 400) {
+    for (let i = 0; i < attempts; i++) {
         const value = await read();
         if (value) return value;
         await delay(25);
@@ -122,7 +122,7 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     }), { mode: 0o600 });
     setDshModelSelection(flash, profile);
 
-    const seed = new SessionManager(dataDir);
+    const seed = new SessionManager(dataDir, workspace);
     seed.addMessage('idle', { id: 'idle-history', role: 'user', content: '隔离的空闲会话', status: 'sent', timestamp: 1 });
     seed.recordActivity('idle', Date.now() - 4 * 60 * 60 * 1000);
     seed.setUsage('idle', 40_000, 128_000);
@@ -153,9 +153,8 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
         return response.json();
     }
 
-    const memo = session => readFile(path.join(dataDir, 'sessions', session, 'pending_background.txt'), 'utf8')
-        .catch(error => { if (error.code !== 'ENOENT') throw error; });
-    assert.equal(await until(() => memo('idle'), () => logs), summary);
+    const memo = async session => seed.getPendingBackground(session) ?? undefined;
+    assert.equal(await until(() => memo('idle'), () => logs, 1000), summary);
     const [idleCall] = calls;
     assert.equal(idleCall.kind, 'summary');
     assert.equal(idleCall.isFlash, true);
@@ -176,7 +175,7 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
         await until(() => packets.filter(packet => packet.type === 'work_record_title').length === completed, () => logs);
     }
     await chat('first', 'CHAT_MARKER 定案绿竹', 1);
-    const originalSessionId = new SessionManager(dataDir).getDshSessionId('main');
+    const originalSessionId = new SessionManager(dataDir, workspace).getDshSessionId('main');
     assert.ok(originalSessionId);
     const callsForSummary = () => calls.filter(call => call.kind === 'summary');
 
@@ -197,7 +196,7 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     assert.equal(chats[1].model, codex.model);
     assert.match(JSON.stringify(chats[1].body), /定案绿竹/);
     assert.doesNotMatch(JSON.stringify(chats[1].body), new RegExp(summary));
-    assert.equal(new SessionManager(dataDir).getDshSessionId('main'), originalSessionId);
+    assert.equal(new SessionManager(dataDir, workspace).getDshSessionId('main'), originalSessionId);
     assert.equal(callsForSummary().length, 1);
 
     assert.equal((await api('/api/session/reset', {})).success, true);
@@ -212,7 +211,7 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     const resumed = calls.filter(call => call.kind === 'chat')[2];
     assert.equal(resumed.model, codex.model);
     assert.match(JSON.stringify(resumed.body), new RegExp(summary));
-    assert.notEqual(new SessionManager(dataDir).getDshSessionId('main'), originalSessionId);
+    assert.notEqual(new SessionManager(dataDir, workspace).getDshSessionId('main'), originalSessionId);
     assert.equal(await memo('main'), undefined);
 
     failSummary = true;

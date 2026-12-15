@@ -1150,13 +1150,12 @@ test('extractToolOutput: 独立提取工具输出并在各阶段无条件保留'
     const nested = extractToolOutput([{ content: { text: 'nested text' } }]);
     assert.strictEqual(nested, 'nested text');
 
-    // 3. 多段组合与超长截断（1000字符）
+    // 3. 多段组合与完整输出
     const multi = extractToolOutput([{ text: 'line 1' }, { text: 'line 2' }]);
     assert.strictEqual(multi, 'line 1\nline 2');
 
     const longText = 'a'.repeat(1500);
-    const truncated = extractToolOutput([{ text: longText }]);
-    assert.strictEqual(truncated.length, 1000);
+    assert.strictEqual(extractToolOutput([{ text: longText }]), longText);
 
     // 4. 空值与非数组返回 undefined
     assert.strictEqual(extractToolOutput(undefined), undefined);

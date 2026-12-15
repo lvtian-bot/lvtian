@@ -134,6 +134,7 @@ interface AssistantState {
     chatHistoryBefore?: ChatHistoryCursor | null;
     credentialsStatus: 'loading' | 'ready' | 'error';
     credentialsError: CredentialsErrorCode | null;
+    workspaceScope?: string;
     outboxStatus: 'loading' | 'blocked' | 'ready';
     noteOutboxReceipt: (id: string, result: 'accepted' | 'deleted' | 'cancel_failed') => void;
     markChatAuthoritative: () => void;
@@ -248,7 +249,7 @@ export const useAssistantStore = create<AssistantState>()(
                             set({
                                 serverUrl: cleanUrl,
                                 serverToken: cleanToken,
-                                outboxStatus: 'loading',
+                                workspaceScope: undefined, outboxStatus: 'loading',
                                 messages: [],
                                 currentSeq: 0,
                                 chatSyncCursor: undefined,
@@ -296,7 +297,7 @@ export const useAssistantStore = create<AssistantState>()(
                             credentialsStatus: 'ready',
                             credentialsError: null,
                             ...(identityChanged ? {
-                                outboxStatus: 'loading' as const,
+                                workspaceScope: undefined, outboxStatus: 'loading' as const,
                                 messages: [], currentSeq: 0, chatSyncCursor: undefined, chatHistoryBefore: undefined, clearedSeq: 0,
                                 pendingSendQueue: [], pendingCancelQueue: [], pendingApprovals: [], pendingQuestions: [],
                                 taskState: 'idle' as const, isServerUpgrading: false,
@@ -578,15 +579,57 @@ function startChatStorage(url: string, token: string): void {
         });
         cacheRead = Promise.resolve(useAssistantStore.persist.rehydrate()).catch(() => {});
         outboxReceipts.clear();
+        outboxRead = initializeOutbox(false, true);
+    }
+}
+
+function queueKey(state: AssistantState): string {
+    const key = outboxKey(state.serverUrl, state.serverToken);
+    return !state.workspaceScope || state.workspaceScope === 'main' ? key : key + ':' + state.workspaceScope;
+}
+
+const validScope = (value: unknown): value is string =>
+    typeof value === 'string' && (value === 'main' || /^[a-f0-9-]{36}$/.test(value));
+
+// 地址和凭据未变时，服务端可能已经改用另一份工作区。先换队列再应用本次对账。
+export function selectChatWorkspace(scope: string): void {
+    const state = useAssistantStore.getState();
+    if (!validScope(scope) || state.workspaceScope === scope) return;
+    const identity = outboxKey(state.serverUrl, state.serverToken);
+    AsyncStorage.setItem(identity + ':workspace', scope).catch(() => recordOperation('chat_storage', 'outbox_write_failed'));
+    const changed = (state.workspaceScope ?? 'main') !== scope;
+    if (changed) {
+        // 旧队列尚未读完时，新建的本地消息还没进入持久化订阅。先排在旧队列写入之后再切换。
+        if (state.outboxStatus !== 'ready' && (state.pendingSendQueue.length || state.pendingCancelQueue.length)) {
+            const key = queueKey(state);
+            const pending = (outboxWrites.get(key) ?? Promise.resolve()).then(async () => {
+                const saved = await readOutbox(key);
+                const merged = new Map([...saved.pendingSendQueue, ...state.pendingSendQueue].map(item => [item.messageId, item]));
+                await writeOutbox(key, {
+                    pendingSendQueue: [...merged.values()],
+                    pendingCancelQueue: [...new Set([...saved.pendingCancelQueue, ...state.pendingCancelQueue])],
+                });
+            }).catch(() => recordOperation('chat_storage', 'outbox_write_failed'));
+            outboxWrites.set(key, pending);
+            pending.then(() => { if (outboxWrites.get(key) === pending) outboxWrites.delete(key); });
+        }
+        cacheSuperseded = true;
+        outboxReceipts.clear();
+        useAssistantStore.setState({
+            workspaceScope: scope, messages: [], currentSeq: 0, clearedSeq: 0, outboxStatus: 'loading',
+            pendingSendQueue: [], pendingCancelQueue: [], pendingApprovals: [], pendingQuestions: [],
+            chatSyncCursor: undefined, chatHistoryBefore: undefined,
+        });
         outboxRead = initializeOutbox();
+    } else {
+        useAssistantStore.setState({ workspaceScope: scope });
     }
 }
 
 // 超时只结束本次等待。原读取仍可恢复队列，切换服务或主动重试后旧结果失效。
-function initializeOutbox(manualRetry = false): Promise<void> {
+function initializeOutbox(manualRetry = false, restoreScope = false): Promise<void> {
     const state = useAssistantStore.getState();
     if (!state.serverUrl || state.credentialsStatus !== 'ready') return Promise.resolve();
-    const key = outboxKey(state.serverUrl, state.serverToken);
     const generation = ++outboxGeneration;
     useAssistantStore.setState({ outboxStatus: 'loading' });
     const isCurrent = () => {
@@ -612,10 +655,19 @@ function initializeOutbox(manualRetry = false): Promise<void> {
             resolve();
         }, 10_000);
     });
-    const read = Promise.resolve(outboxWrites.get(key))
-        .then(() => readOutbox(key, manualRetry))
-        .then(saved => {
-            if (isCurrent()) mergeOutbox(saved);
+    const read = (async () => {
+        if (restoreScope) {
+            const stored = await AsyncStorage.getItem(outboxKey(state.serverUrl, state.serverToken) + ':workspace');
+            if (!isCurrent()) return;
+            if (!useAssistantStore.getState().workspaceScope) {
+                useAssistantStore.setState({ workspaceScope: validScope(stored) ? stored : 'main' });
+            }
+        }
+        const key = queueKey(useAssistantStore.getState());
+        await outboxWrites.get(key);
+        return readOutbox(key, manualRetry);
+    })().then(saved => {
+            if (isCurrent() && saved) mergeOutbox(saved);
         }, (error: unknown) => {
             block(error instanceof Error && error.message === 'invalid_outbox' ? 'outbox_invalid' : 'outbox_read_failed');
         });
@@ -680,7 +732,7 @@ function persistOutbox(key: string, outbox: ChatOutbox): void {
 useAssistantStore.subscribe((state, previous) => {
     if (state.outboxStatus !== 'ready' || state.credentialsStatus !== 'ready' || !state.serverUrl) return;
     if (state.pendingSendQueue === previous.pendingSendQueue && state.pendingCancelQueue === previous.pendingCancelQueue) return;
-    persistOutbox(outboxKey(state.serverUrl, state.serverToken), {
+    persistOutbox(queueKey(state), {
         pendingSendQueue: state.pendingSendQueue, pendingCancelQueue: state.pendingCancelQueue,
     });
 });

@@ -149,7 +149,7 @@
 ### 2.2 技术骨架
 
 - **分层协作**：`App.tsx` 为应用主入口（Provider 初始化与状态挂载）；`navigation/` 与 `screens/` 构成 UI 层；核心业务逻辑下沉 `services/`（业务中枢）；全局状态由 `store/`（Zustand）管理。
-- **连接配置、聊天缓存与待发送队列**：`connectionConfig.ts` 管理服务地址和 SecureStore 令牌；聊天缓存只作可丢弃的首屏快显，服务端为聊天记录来源；待发送与待撤销队列独立持久化，按服务身份隔离。缓存与队列读取均不阻断连接，旧混存数据不读取或迁移，启动时直接清理。详见 `docs/服务端/服务端架构与协议.md`。
+- **连接配置、聊天缓存与待发送队列**：`connectionConfig.ts` 管理服务地址和 SecureStore 令牌；聊天缓存只作可丢弃的首屏快显。服务端由 `SessionManager` 在工作区 `.lvtian/chat/` 保存 SQLite 历史和按内容去重的直接附件。项目交付文件保留链接。待发送与待撤销队列独立持久化，按服务身份和工作区隔离。缓存与队列读取均不阻断连接，旧混存数据不读取或迁移，启动时直接清理。详见 `docs/服务端/服务端架构与协议.md`。
 - **微信 ClawBot**：可选 iLink 入口支持本人绑定的个人微信私聊文字，复用固定 `main` 和 App 审批。所有完成消息用最近入站会话上下文尽力投递微信（仅试一次、不重试排队），并支持“正在输入”状态；App 同步完整聊天并正常通知。详见 [微信 ClawBot 接入](docs/服务端/微信ClawBot接入.md)。
 - **云同步链路**：`CloudService` 作为云策略入口调度 `WebDavProvider`；`SyncService` 实现三阶段同步引擎（ETag 乐观锁、`diff` 三路合并、`ShadowFileService` 维护的 `.shadows/` 影子基准）；`useFileMetadataStore` 保存同步哈希、`lastModified` 与 `uploadState`。
 - **录音云端副本**：录音列表合并本机与 WebDAV 录音。仅新录音保存时自动上传，其他录音由用户选择上传或下载。刷新只核对文件状态，播放使用本机文件。详见 [闪念与录音目录](docs/多云端/多云端架构与实现.md#4-闪念与录音目录)。
@@ -239,7 +239,7 @@ lvtian/
 | `docs/编译与真机测试规范.md` | **编译与真机测试规范**：Windows 工具链、JDK/SDK 版本依据、构建命令与环境约束 |
 | `docs/Expo_FileSystem迁移备忘录.md` | `expo-file-system`（`File`/`Directory`/`Paths`）封装边界、原生下载临时文件/备份/超时与图片缓存约束 |
 | `docs/编码规范与示例.md` | 编码规范详解、DRY 原则、扩展新云端 Provider / 同步 Hook / Store 代码范式 |
-| `docs/服务端/` | `服务端架构与协议.md`（DSH Web 常驻引擎、WebSocket/HTTP 协议、会话日志与接力）、`上下文与记忆.md`、`微信ClawBot接入.md`、`Google Workspace MCP 连接器方案.md`、`设计/`（对标研究与会话轮换设计）＋ `问题记录/` |
+| `docs/服务端/` | `服务端架构与协议.md`（DSH Web 常驻引擎、WebSocket/HTTP 协议、会话持久化与接力）、`工作区会话存储.md`（历史迁移、附件、备份与回退）、`上下文与记忆.md`、`微信ClawBot接入.md`、`Google Workspace MCP 连接器方案.md`、`设计/`（对标研究与会话轮换设计）＋ `问题记录/` |
 | `docs/自动任务/` | `自动任务架构与接口.md`（原生 Schedule 宿主、HTTP/工具桥、主代理可靠汇报与按需静默）、`界面交互稿.md`、`原生定时任务验证记录.md` ＋ 问题记录 |
 | `docs/动态/` | `动态剪藏与摘要.md`（Web Clipper 归档浏览、摘要重写与整篇删除契约） |
 | `docs/录音/` | `本地录音.md`（闪念开录、MediaStore 公共存储、波形解码与云端副本）＋ `Android录音回放问题记录.md` |

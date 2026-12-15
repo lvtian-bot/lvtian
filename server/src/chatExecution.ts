@@ -48,7 +48,8 @@ interface ChatServices {
 /** 普通聊天从收件到结束的唯一协调入口。后台汇报沿用独立的领取和交付流程。 */
 export class ChatExecution {
     readonly questions = new ChatQuestions(pendingQuestions =>
-        this.services.broadcast('main', { type: 'question_state', sessionId: 'main', pendingQuestions }));
+        this.services.broadcast('main', { type: 'question_state', sessionId: 'main', pendingQuestions }),
+        (request, answer) => this.sessionManager.recordQuestion(request, answer));
 
     constructor(
         private readonly sessionManager: SessionManager,
@@ -72,13 +73,12 @@ export class ChatExecution {
 
         if (this.services.isDraining()) return reject('service_upgrading');
 
-        const session = this.sessionManager.getOrCreateSession(sessionId);
-        if (session.deletedMessages?.some(m => m.id === userMessageId)) {
+        if (this.sessionManager.deleted(sessionId, userMessageId)) {
             sendReceipt({ type: 'message_deleted', sessionId, messageId: userMessageId });
             return true;
         }
 
-        const existing = session.messages.find(m => m.id === userMessageId);
+        const existing = this.sessionManager.getMessage(sessionId, userMessageId);
         if (existing) {
             sendReceipt(receipt(existing));
             // On iLink redelivery the previous attempt may have failed only at the disk barrier.
@@ -92,12 +92,12 @@ export class ChatExecution {
             return true;
         }
 
-        const quote = typeof quoteId === 'string' && quoteId ? resolveQuote(session.messages, quoteId) : undefined;
+        const quote = typeof quoteId === 'string' && quoteId ? resolveQuote(this.sessionManager.quoteMessages(sessionId, quoteId), quoteId) : undefined;
         if (quoteId !== undefined && !quote) return reject('quote_unavailable');
 
         // iLink acknowledges a batch with its next cursor. Persist recoverable input before it can advance.
         const queued = channel === 'weixin' || this.webEngine.isRunning(sessionId)
-            || session.messages.some(m => m.role === 'user' && m.status === 'queued');
+            || this.sessionManager.hasQueued(sessionId);
         const input: Omit<AssistantMessage, 'seq'> = {
             id: userMessageId, role: 'user', ...(channel ? { channel } : {}), content, timestamp: Date.now(),
             status: queued ? 'queued' : 'sent', ...(attachments ? { attachments } : {}), ...(quote ? { quote } : {}),
@@ -120,14 +120,14 @@ export class ChatExecution {
     }
 
     withdrawUnreceived(sessionId: string, messageId: string): ServerMessage {
-        const target = this.sessionManager.getOrCreateSession(sessionId).messages.find(m => m.id === messageId);
+        const target = this.sessionManager.getMessage(sessionId, messageId);
         if (target) return receipt(target);
         this.sessionManager.deleteMessage(sessionId, messageId, true);
         return { type: 'message_deleted', sessionId, messageId };
     }
 
     cancelQueued(sessionId: string, messageId: string): ServerMessage | undefined {
-        const target = this.sessionManager.getOrCreateSession(sessionId).messages.find(m => m.id === messageId);
+        const target = this.sessionManager.getMessage(sessionId, messageId);
         if (target?.status !== 'queued') {
             return { type: 'cancel_failed', sessionId, messageId, reason: target ? 'already_started' : 'not_found' };
         }
@@ -141,7 +141,7 @@ export class ChatExecution {
     stop(sessionId: string): void {
         // 手动终止时，将该会话中处于排队中的消息一并终止，避免前序已停后排队任务意外冒头
         const session = this.sessionManager.getOrCreateSession(sessionId);
-        for (const m of session.messages) {
+        for (const m of this.sessionManager.queued(sessionId)) {
             if (m.status === 'queued') {
                 this.sessionManager.updateMessage(sessionId, m.id, (msgItem) => {
                     msgItem.status = 'error';
@@ -164,10 +164,10 @@ export class ChatExecution {
 
     respondToApproval(sessionId: string, msg: Extract<ClientMessage, { type: 'approval_response' }>): void {
         if (typeof msg.approvalId !== 'string' || typeof msg.approved !== 'boolean') return;
-        if (!this.webEngine.handleApproval(sessionId, msg.approvalId, msg.approved, msg.choiceId)) return;
-
-        const status = this.sessionManager.resolveApproval(sessionId, msg.approvalId);
-        this.services.broadcast(sessionId, { type: 'task_status', sessionId, ...status });
+        this.webEngine.handleApproval(sessionId, msg.approvalId, msg.approved, msg.choiceId, () => {
+            const status = this.sessionManager.resolveApproval(sessionId, msg.approvalId, msg.approved, msg.choiceId);
+            this.services.broadcast(sessionId, { type: 'task_status', sessionId, ...status });
+        });
     }
 
     private executeAssistantPrompt(sessionId: string, input: Omit<AssistantMessage, 'seq'>): boolean {
@@ -273,14 +273,14 @@ export class ChatExecution {
                         seq: updated.seq,
                         sessionId,
                         messageId: assistantMessageId,
-                        toolCall,
+                        toolCall: updated.toolCalls?.find(tool => tool.id === toolCall.id),
                         status: 'running_tool',
                     });
                 }
             },
             onApprovalRequest: (request) => {
                 if (turn.finished) return;
-                const seq = this.sessionManager.setTaskState(sessionId, 'awaiting_approval', request);
+                const seq = this.sessionManager.setTaskState(sessionId, 'awaiting_approval', request, assistantMessageId);
                 this.services.broadcast(sessionId, {
                     type: 'approval_request',
                     seq,
@@ -306,7 +306,7 @@ export class ChatExecution {
         if (!replyTo || this.services.isDraining()) return;
         if (channel === 'weixin' && !this.services.weixin()?.owns(replyTo)) return;
         const next = this.sessionManager.takeQueuedMessage(sessionId, replyTo, candidate =>
-            candidate.channel !== 'weixin' || this.services.weixin()?.owns(candidate.id) === true,
+            candidate.channel !== 'weixin' || this.services.weixin()?.owns(candidate.id) === true, assistantMessageId,
         );
         if (!next) return;
         if (titleInput && next.content.trim()) {
@@ -316,19 +316,12 @@ export class ChatExecution {
         }
         // 初次入队已发送附件，补充被接收时不用再次广播文件内容。
         this.services.broadcast(sessionId, receipt({ ...next, attachments: undefined }));
-        // Capture exactly the prose already delivered when the engine takes this input.
-        // A tool boundary is not a reliable boundary for the subsequent answer.
-        const updated = this.sessionManager.updateMessage(sessionId, assistantMessageId, message => {
-            message.supplementBoundaries = [...(message.supplementBoundaries ?? []), {
-                messageId: next.id, timestamp: next.timestamp, textOffset: message.content.length,
-                ...(message.replyImages?.length ? { replyImageCount: message.replyImages.length } : {}),
-            }];
-        });
+        const updated = this.sessionManager.getMessage(sessionId, assistantMessageId);
         if (updated) this.services.broadcast(sessionId, {
             type: 'event_chunk', sessionId, messageId: assistantMessageId, seq: updated.seq,
             supplementBoundaries: updated.supplementBoundaries,
         });
-        const remaining = this.sessionManager.getOrCreateSession(sessionId).messages.filter(m => m.status === 'queued').length;
+        const remaining = this.sessionManager.queued(sessionId).length;
         return { ...next, remaining };
     }
 
@@ -430,8 +423,7 @@ export class ChatExecution {
         if (this.services.isDraining() || this.webEngine.isRunning(sessionId)) {
             return;
         }
-        const nextQueued = this.sessionManager.getOrCreateSession(sessionId).messages
-            .find(message => message.role === 'user' && message.status === 'queued');
+        const nextQueued = this.sessionManager.queued(sessionId)[0];
         if (!nextQueued) {
             if (sessionId === 'main') this.services.wakeReports();
             return;

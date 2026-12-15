@@ -32,6 +32,10 @@ export interface ToolCallState {
     input?: Record<string, unknown>;
     output?: string;
     detailMessageId?: string;
+    /** 引擎没有交付可确认的终态。 */
+    resultUnknown?: boolean;
+    /** 引擎只交付了节选或附件引用。 */
+    outputPartial?: boolean;
 }
 
 export interface ApprovalChoice {
@@ -140,7 +144,7 @@ export interface ChatSyncCursor {
 // 客户端发往服务端的报文
 export type ClientMessage =
     | { type: 'auth'; token: string }
-    | { type: 'sync'; sessionId: string; lastSeq: number; cursor?: ChatSyncCursor; historyVersion?: 1; questionVersion?: 1; hasHistoryWindow?: true }
+    | { type: 'sync'; sessionId: string; lastSeq: number; workspaceScope?: string; cursor?: ChatSyncCursor; historyVersion?: 1; questionVersion?: 1; hasHistoryWindow?: true }
     | ({
           sessionId: string;
           messageId: string;
@@ -192,6 +196,7 @@ export type ServerMessage =
           pendingApprovals?: ApprovalRequest[];
           currentSeq: number;
           syncEpoch?: string;
+          workspaceScope?: string;
           replaceCache?: boolean;
           historyBefore?: ChatHistoryCursor | null;
       }

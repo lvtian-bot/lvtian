@@ -31,12 +31,14 @@ function fixture(t) {
     t.after(async () => {
         for (const execution of executions) execution.release.resolve();
         await new Promise(resolve => setImmediate(resolve));
+        sessions.storage.db.exec("DROP TRIGGER IF EXISTS fault");
         sessions.persistSession(main);
         fs.rmSync(dir, { recursive: true, force: true });
     });
-    const append = sessions.appendEvent.bind(sessions);
-    const fail = predicate => {
-        sessions.appendEvent = (id, event, rotate) => !predicate(event) && append(id, event, rotate);
+    const fail = condition => {
+        sessions.storage.db.exec('DROP TRIGGER IF EXISTS fault');
+        if (condition) sessions.storage.db.exec(`CREATE TEMP TRIGGER fault BEFORE UPDATE ON sessions
+            WHEN ${condition} BEGIN SELECT RAISE(ABORT, 'disk_full'); END`);
     };
     const reopen = () => new SessionManager(dir).getOrCreateSession('main');
     const send = () => server.handleChat({}, 'main', 'u', '执行一次');
@@ -45,14 +47,14 @@ function fixture(t) {
 
 test('即时收件与创建回复一同失败，不确认也不执行，原 ID 可以安全重试', t => {
     const { fail, send, main, events, executions, reopen } = fixture(t);
-    fail(event => event.reply?.status === 'processing');
+    fail("json_extract(NEW.state, '$.taskState') = 'processing'");
     assert.equal(send(), false);
     assert.deepEqual(events.map(e => [e.type, e.status, e.seq]), [['message_ack', 'error', 0]]);
     assert.equal(executions.length, 0);
     assert.equal(main.currentSeq, 0);
     assert.deepEqual(main.messages, []);
     assert.deepEqual(reopen().messages, []);
-    fail(() => false);
+    fail();
     assert.equal(send(), true);
     assert.equal(send(), true);
     assert.equal(executions.length, 1);
@@ -70,14 +72,14 @@ test('已收件的排队消息创建回复失败后仍排队，重启恢复原�
     server.handleChat({}, 'main', 'later', '后续消息');
     const seq = main.currentSeq;
     server.webEngine.isRunning = () => false;
-    fail(event => event.taskState === 'processing');
+    fail("json_extract(NEW.state, '$.taskState') = 'processing'");
     server.chat.processNextQueuedMessage('main');
     assert.equal(executions.length, 0);
     assert.equal(main.currentSeq, seq);
     assert.deepEqual(events.map(e => e.status), ['queued', 'queued']);
     assert.deepEqual(server.chat.withdrawUnreceived('main', 'u'), events[0]);
     assert.deepEqual(reopen().messages.map(m => m.status), ['queued', 'queued']);
-    fail(() => false);
+    fail();
     server.chat.processNextQueuedMessage('main');
     assert.equal(executions.length, 1);
     assert.equal(executions[0].content, '执行一次');
@@ -90,14 +92,14 @@ test('已收件的排队消息创建回复失败后仍排队，重启恢复原�
 for (const fault of ['none', 'completion', 'persistent']) {
     test('完成通知只在完整结果已保存时发出，重复回调和重发不再次执行 (' + fault + ')', t => {
         const { fail, send, main, events, notifications, executions, reopen, sessions } = fixture(t);
-        sessions.rotateThresholdBytes = 1;
         send();
         const { hooks, id } = executions[0];
         hooks.onDelta('已保存');
+        sessions.storage.db.exec("DROP TRIGGER IF EXISTS fault");
         sessions.persistSession(main);
         hooks.onDelta('最后一段');
-        if (fault === 'persistent') sessions.appendRaw = () => false;
-        if (fault === 'completion') fail(event => event.taskState === 'completed');
+        if (fault === 'persistent') fail('1');
+        if (fault === 'completion') fail("json_extract(NEW.state, '$.taskState') = 'completed'");
         hooks.onStatusChange('done');
         hooks.onStatusChange('done');
         send();
@@ -119,28 +121,24 @@ for (const fault of ['none', 'completion', 'persistent']) {
     });
 }
 
-test('冲刷流式文本触发快照时，未成功入队的提问不会在重启后执行', t => {
+test('冲刷流式文本的同一事务中，未成功入队的提问不会在重启后执行', t => {
     const { send, server, sessions, executions, reopen } = fixture(t);
     send();
     executions[0].hooks.onDelta('正在写入');
-    sessions.rotateThresholdBytes = 1;
     server.webEngine.isRunning = () => true;
-    const append = sessions.appendRaw.bind(sessions);
-    sessions.appendRaw = (id, line, rotate) => !line.includes('rejected') && append(id, line, rotate);
+    sessions.storage.db.exec(`CREATE TEMP TRIGGER reject_message AFTER INSERT ON messages
+        WHEN NEW.id='rejected' BEGIN SELECT RAISE(ABORT,'disk_full'); END`);
     assert.equal(server.handleChat({}, 'main', 'rejected', '排队失败'), false);
     assert.equal(reopen().messages.some(m => m.id === 'rejected'), false);
 });
 
-test('追加半行后失败不污染后一次成功写入的记录', t => {
-    const { send, executions, reopen } = fixture(t);
-    const append = fs.appendFileSync;
-    fs.appendFileSync = (file, line, options) => {
-        append(file, line.slice(0, 10), options);
-        throw new Error('injected short write');
-    };
-    try {
-        assert.equal(send(), false);
-    } finally { fs.appendFileSync = append; }
+test('回复占位写入失败回滚同一事务的收件记录，恢复写入后可以继续', t => {
+    const { send, executions, reopen, sessions } = fixture(t);
+    sessions.storage.db.exec(`CREATE TEMP TRIGGER reject_reply BEFORE INSERT ON messages
+        WHEN NEW.status='processing' BEGIN SELECT RAISE(ABORT,'disk_full'); END`);
+    assert.equal(send(), false);
+    assert.equal(reopen().messages.length, 0);
+    sessions.storage.db.exec('DROP TRIGGER reject_reply');
     assert.equal(send(), true);
     assert.equal(executions.length, 1);
     executions[0].hooks.onDelta('成功');

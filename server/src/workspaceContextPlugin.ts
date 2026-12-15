@@ -31,7 +31,7 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
     });
     ctx.systemPrompt.section({
         name: 'lvtian:chat-image-references', order: 10310, interpolate: false,
-        text: ({ session }) => !isChat(session) ? '' : 'When the user needs to see an image from the workspace, embed it in the final reply as a Markdown image, using ![Description](</absolute/path/to/image.png>). The app displays the referenced image inline.',
+        text: ({ session }) => !isChat(session) ? '' : 'When the user needs to see an image from the workspace, embed it in the final reply as a Markdown image, using ![Description](</absolute/path/to/image.png>). The app displays the referenced image inline. For images or direct attachments created solely for chat, write a new uniquely named file directly inside the workspace .lvtian/chat/outbox/ directory and link its absolute path. The server archives it on delivery. Keep existing project files and project deliverables in their original location and link them there.',
     });
     ctx.systemPrompt.section({
         name: 'lvtian:chat-file-references', order: 10320, interpolate: false,

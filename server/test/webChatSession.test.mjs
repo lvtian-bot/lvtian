@@ -67,13 +67,10 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
     assert.notEqual(newId, 'old-session');
 
     // 模拟首次接入 Web 时刚更换绑定就断电。只重放到新绑定，仍要知道需要补发上文。
-    const log = 'sessions/main/events.jsonl';
-    const lines = (await fs.readFile(path.join(data, log), 'utf8')).trimEnd().split('\n');
-    const bound = lines.findIndex(line => JSON.parse(line).dshSessionId === newId);
-    assert.ok(bound > 0);
     const interrupted = path.join(root, 'interrupted');
-    await fs.mkdir(path.dirname(path.join(interrupted, log)), { recursive: true });
-    await fs.writeFile(path.join(interrupted, log), lines.slice(0, bound + 1).join('\n') + '\n');
+    const beforePowerLoss = new SessionManager(interrupted);
+    beforePowerLoss.resetBindingForHandoff('main', newId);
+    beforePowerLoss.close();
     const restored = new SessionManager(interrupted);
     assert.equal(restored.getDshSessionId('main'), newId);
     assert.equal(restored.isHandoffPending('main'), true);

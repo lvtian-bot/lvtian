@@ -327,12 +327,19 @@ export class FileManager {
             : { ...result, version };
     }
 
+    private checkChatArchive(target: string): void {
+        const relative = path.relative(path.join(this.workspaceDir, '.lvtian', 'chat'), this.canonicalizePath(target));
+        if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+            throw new FileManagerError('EACCES', 'EACCES', 403);
+        }
+    }
+
     /** 在原目录排他创建副本，只有完整内容写好后才发布文件名。 */
     public async saveContentCopy(targetPath: string, content: string): Promise<void> {
         if (Buffer.byteLength(content, 'utf8') > 5 * 1024 * 1024) {
             throw new FileManagerError('保存内容过大', 'LIMIT_EXCEEDED', 400);
         }
-        await this.resolveAndValidatePath(targetPath);
+        this.checkChatArchive(await this.resolveAndValidatePath(targetPath));
         const parent = await this.resolveAndValidatePath(path.dirname(targetPath));
         const { name, ext } = path.parse(targetPath);
         const copy = path.join(parent, `${name}_copy_${Date.now()}${ext}`);
@@ -375,6 +382,7 @@ export class FileManager {
 
         const resolvedPath = await this.resolveAndValidatePath(targetPath, false);
 
+        this.checkChatArchive(resolvedPath);
         return this.withFileLocks([this.canonicalizePath(resolvedPath)],
             () => this.performSave(resolvedPath, content, expectedMtime));
     }
@@ -425,6 +433,8 @@ export class FileManager {
             }
             const source = path.join(parent, path.basename(normalized));
             const destination = newName === undefined ? undefined : path.join(parent, newName);
+            this.checkChatArchive(source);
+            if (destination) this.checkChatArchive(destination);
             await this.withFileLocks(destination ? [source, destination] : [source], async () => {
                 if (await fs.promises.realpath(parent) !== parent) {
                     throw new FileManagerError('父目录已变化', 'PRECONDITION_FAILED', 409);

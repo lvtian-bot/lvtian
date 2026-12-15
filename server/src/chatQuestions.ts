@@ -27,7 +27,8 @@ export class ChatQuestions {
         finish: (answer?: AskUserQuestionAnswer) => void;
     }>();
 
-    constructor(private readonly publish: (items: QuestionRequest[]) => void) {}
+    constructor(private readonly publish: (items: QuestionRequest[]) => void,
+        private readonly record?: (request: QuestionRequest, result?: unknown) => void) {}
 
     snapshot(): QuestionRequest[] {
         return Array.from(this.pending.values(), item => item.request);
@@ -36,16 +37,22 @@ export class ChatQuestions {
     ask(messageId: string, questions: ChatQuestion[], signal?: AbortSignal): Promise<AskUserQuestionAnswer> | undefined {
         if (signal?.aborted || !questions.length || new Set(questions.map(q => q.id)).size !== questions.length) return;
         const requestId = randomUUID();
+        const request = { requestId, messageId, questions };
+        this.record?.(request);
         return new Promise((resolve, reject) => {
             const cancel = () => finish();
             const finish = (answer?: AskUserQuestionAnswer) => {
                 if (!this.pending.delete(requestId)) return;
                 signal?.removeEventListener('abort', cancel);
+                try {
+                    if (answer) this.record?.(request, { status: answer.answers.some(a => a.selected.length || a.custom) ? 'answered' : 'skipped', ...answer });
+                    else this.record?.(request, { status: 'expired' });
+                } catch (error) { reject(error); this.publish(this.snapshot()); return; }
                 if (answer) resolve(answer);
                 else reject(new DOMException('Question cancelled', 'AbortError'));
                 this.publish(this.snapshot());
             };
-            this.pending.set(requestId, { request: { requestId, messageId, questions }, finish });
+            this.pending.set(requestId, { request, finish });
             signal?.addEventListener('abort', cancel, { once: true });
             this.publish(this.snapshot());
         });

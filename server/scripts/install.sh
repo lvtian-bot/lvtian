@@ -765,6 +765,10 @@ switch_current_link() {
 }
 
 restore_previous_link() {
+    if ! "${SERVICE_NODE}" "${RELEASE_DIR}/dist/chatMaintenance.js" can-rollback "${PREVIOUS_REAL}"; then
+        echo "chat_history_incompatible_rollback" >&2
+        exit 1
+    fi
     if [ -n "${PREVIOUS_TARGET}" ]; then
         switch_current_link "${PREVIOUS_TARGET}"
     else

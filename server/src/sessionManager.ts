@@ -1,12 +1,14 @@
-import fs from 'node:fs';
-import path from 'node:path';
+import { ChatDatabase, sessionState, type SessionState } from './chatDatabase.js';
+import { emptySession } from './legacyChat.js';
+import { safeTool, redact } from './chatRedaction.js';
+import type { ChatHistoryCursor, QuestionRequest } from './protocol.js';
 import { AssistantMessage, TaskExecutionState, ApprovalRequest, ToolCallState, WorkRecordToolGroup } from './protocol.js';
 
 /** 版本 2 开始，工作区档案由 DSH 原生指令加载器提供。 */
 export const WORKSPACE_CONTEXT_VERSION = 2;
 
 export interface SessionData {
-    /** 事件日志结构版本：2 起快照携带完整 state，新增字段无需再逐个补进快照拼装 */
+    /** 工作区会话库使用版本 3 的会话状态 */
     schemaVersion: number;
     sessionId: string;
     currentSeq: number;
@@ -28,1062 +30,459 @@ export interface SessionData {
     activeSessionStartSeq?: number;
     /** 轮换已开始但接力上下文尚未成功交付（用于失败重试时保留摘要，不被提前唤醒逻辑丢弃） */
     handoffPending?: boolean;
+    /** 换机恢复的档案在下一次真实交互前不自动发起提炼。 */
+    archiveRestored?: boolean;
     /** 被删除的消息历史与序列号记录，用于断线重连增量对账剔除 */
     deletedMessages?: Array<{ id: string; seq: number }>;
 }
 
-/**
- * 会话事件日志：一行一个 JSON 事件，只追加不重写。
- * 写入代价与历史长度无关，替代原先「每次全量重写整个会话 JSON」的写入方式。
- * - msg   ：整条消息的新增或更新（含最新 seq）
- * - delta ：流式增量（防抖合并后落盘，重放时按 id 追加到 content）
- * - state ：任务状态与待审批卡变更
- * - dsh   ：dsh 会话 ID 绑定
- * - seq   ：纯序号推进（无消息体变化）
- * - activity：真实交互完成时间戳记录
- * - usage ：上下文用量更新
- * - snapshot：全量快照，只会作为某个日志文件的首行出现（建会话或轮换时写入）
- *   v2 起快照以完整 state 对象承载全部会话字段，杜绝新增字段时漏改快照拼装
- */
-type SessionLogEvent =
-    | {
-          t: 'snapshot';
-          v: 2;
-          at: number;
-          seq: number;
-          state: SessionData;
-      }
-    | {
-          t: 'snapshot';
-          at: number;
-          seq: number;
-          taskState: TaskExecutionState;
-          approvals?: ApprovalRequest[];
-          dshSessionId?: string;
-          msgs: AssistantMessage[];
-          lastActiveAt?: number;
-          contextTokens?: number;
-          contextWindowSize?: number;
-          activeSessionStartSeq?: number;
-      }
-    | { t: 'msg'; at: number; seq: number; m: AssistantMessage; reply?: AssistantMessage; taskState?: TaskExecutionState }
-    | { t: 'delta'; at: number; seq: number; id: string; d: string }
-    | { t: 'state'; at: number; seq: number; taskState: TaskExecutionState; approvals?: ApprovalRequest[] }
-    | { t: 'dsh'; at: number; dshSessionId: string; workspaceContextVersion?: number; handoffPending?: boolean }
-    | { t: 'seq'; at: number; seq: number }
-    | { t: 'activity'; at: number; lastActiveAt: number; contextTokens?: number; contextWindowSize?: number }
-    | { t: 'usage'; at: number; contextTokens?: number; contextWindowSize?: number; activeSessionStartSeq?: number }
-    | { t: 'handoff'; at: number; handoffPending: boolean }
-    | { t: 'del_msg'; at: number; seq: number; id: string };
-
-const ACTIVE_LOG = 'events.jsonl';
-const SEGMENT_PREFIX = 'seg.';
-const TMP_LOG = 'events.jsonl.tmp';
-/** 活跃日志超过该体积时轮换：旧日志封存为不可变分段，新日志以全量快照开头；可用环境变量覆盖（测试用小阈值轻量触发） */
-const DEFAULT_ROTATE_THRESHOLD_BYTES = 4 * 1024 * 1024;
-/** 流式增量防抖合并窗口 */
+type StatePatch = Partial<SessionState>;
 const DELTA_FLUSH_MS = 300;
 
-interface PendingDelta {
-    text: string;
-    seq: number;
-}
-
 export class SessionManager {
-    readonly dataDir: string;
-    private sessionsDir: string;
-    private sessions: Map<string, SessionData> = new Map();
-    /** 轮换阈值（字节），构造时从环境变量 LVTIAN_SESSION_ROTATE_BYTES 读取 */
-    private readonly rotateThresholdBytes: number;
-    /** 流式增量的防抖落盘定时器（每会话一个） */
-    private writeTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
-    /** 已在内存生效、尚未落盘的流式增量（会话 → 消息 → 累积文本） */
-    private pendingDeltas: Map<string, Map<string, PendingDelta>> = new Map();
-    /** 活跃日志快照之后的增量字节数，用于轮换判定 */
-    private activeLogBytes: Map<string, number> = new Map();
-    /** 短写后未能截断的尾部，恢复前不能向坏行后追加新回执。 */
-    private readonly damagedTails = new Map<string, number>();
+    readonly storage: ChatDatabase;
+    private readonly sessions = new Map<string, SessionData>();
+    private readonly recent = new Map<string, AssistantMessage>();
+    private readonly dirty = new Map<string, Map<string, AssistantMessage>>();
+    private readonly timers = new Map<string, NodeJS.Timeout>();
 
-    constructor(dataDir: string) {
-        this.dataDir = dataDir;
-        this.sessionsDir = path.join(this.dataDir, 'sessions');
-        const envThreshold = Number.parseInt(process.env.LVTIAN_SESSION_ROTATE_BYTES ?? '', 10);
-        this.rotateThresholdBytes = Number.isFinite(envThreshold) && envThreshold > 0
-            ? envThreshold
-            : DEFAULT_ROTATE_THRESHOLD_BYTES;
-        if (!fs.existsSync(this.sessionsDir)) {
-            fs.mkdirSync(this.sessionsDir, { recursive: true, mode: 0o700 });
-        }
+    constructor(readonly dataDir: string, readonly workspace = dataDir) {
+        const store = this.storage = new ChatDatabase(dataDir, workspace);
         try {
-            fs.chmodSync(this.sessionsDir, 0o700);
-        } catch {
-            // ignore
-        }
-        this.loadAll();
-    }
-
-    private getSafeSessionDir(sessionId: string): string {
-        this.assertValidSessionId(sessionId);
-        const resolved = path.resolve(this.sessionsDir, sessionId);
-        if (!resolved.startsWith(path.resolve(this.sessionsDir))) {
-            throw new Error(`非法路径穿越: ${sessionId}`);
-        }
-        return resolved;
-    }
-
-    private assertValidSessionId(sessionId: string): void {
-        if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) {
-            throw new Error(`非法会话 ID: ${sessionId}`);
-        }
-    }
-
-    private ensureSessionDir(sessionId: string): string {
-        const dir = this.getSafeSessionDir(sessionId);
-        if (!fs.existsSync(dir)) {
-            fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-        }
-        return dir;
-    }
-
-    private emptySession(sessionId: string): SessionData {
-        return {
-            schemaVersion: 2,
-            sessionId,
-            currentSeq: 0,
-            messages: [],
-            taskState: 'idle',
-            pendingApprovals: [],
-            updatedAt: Date.now(),
-            lastActiveAt: undefined,
-            contextTokens: undefined,
-            contextWindowSize: undefined,
-            activeSessionStartSeq: 0,
-            handoffPending: false,
-            deletedMessages: [],
-        };
-    }
-
-    private buildSnapshotEvent(session: SessionData): SessionLogEvent {
-        return {
-            t: 'snapshot',
-            v: 2,
-            at: Date.now(),
-            seq: session.currentSeq,
-            state: {
-                ...session,
-                messages: session.messages.map((m) => ({ ...m })),
-                pendingApprovals: [...session.pendingApprovals],
-                deletedMessages: [...(session.deletedMessages ?? [])],
-            },
-        };
-    }
-
-    private eventLine(ev: SessionLogEvent): string {
-        return `${JSON.stringify(ev)}\n`;
-    }
-
-    // ------------------------------------------------------------------
-    // 加载与重放
-    // ------------------------------------------------------------------
-
-    private loadAll(): void {
-        let entries: fs.Dirent[] = [];
-        try {
-            entries = fs.readdirSync(this.sessionsDir, { withFileTypes: true });
-        } catch (err) {
-            console.warn(`[SessionManager] 读取会话目录失败: ${err}`);
-            return;
-        }
-
-        // 仅维护标准的事件日志目录，不引入复杂的存量迁移与向下兼容包袱
-        for (const entry of entries) {
-            if (!entry.isDirectory()) continue;
-            try {
-                this.loadFromEventLog(entry.name);
-            } catch (err) {
-                console.warn(`[SessionManager] 加载会话 ${entry.name} 失败 (已跳过以保护其余正常会话): ${err}`);
+            for (const row of store.sql('SELECT state FROM sessions').all()) {
+                this.register(JSON.parse(String(row.state)));
             }
-        }
-    }
-
-    /** 读取并重放一个会话的事件日志，完成重启修复后注册进内存 */
-    private loadFromEventLog(sessionId: string): void {
-        const dir = this.getSafeSessionDir(sessionId);
-        const activePath = path.join(dir, ACTIVE_LOG);
-        const tmpPath = path.join(dir, TMP_LOG);
-
-        // 轮换中断保护：如果 activePath 缺失但 tmpPath 存在且完整，说明中断发生在重命名为 active 前夕，转正之
-        if (!fs.existsSync(activePath) && fs.existsSync(tmpPath)) {
-            try {
-                fs.renameSync(tmpPath, activePath);
-            } catch {
-                // ignore
-            }
-        } else if (fs.existsSync(tmpPath)) {
-            // 常规情况下的陈旧临时文件，清理
-            try {
-                fs.unlinkSync(tmpPath);
-            } catch {
-                // ignore
-            }
-        }
-
-        const session = this.emptySession(sessionId);
-
-        if (fs.existsSync(activePath)) {
-            // 常规路径：活跃日志以快照开头，其后事件直接重放即可，旧分段无需读取
-            this.replayFile(activePath, session);
-        } else {
-            // 崩溃极端窗口：活跃日志与临时文件皆未落位，按序重放全部分段重建状态
-            const segments = this.listSegments(dir);
-            for (const seg of segments) {
-                this.replayFile(path.join(dir, seg), session);
-            }
-            // 重建后立即写入新的合法快照作为活跃日志，防止后续追加缺少快照头
-            try {
-                const snapLine = this.eventLine(this.buildSnapshotEvent(session));
-                fs.writeFileSync(activePath, snapLine, { encoding: 'utf8', mode: 0o600 });
-            } catch (err) {
-                console.warn(`[SessionManager] 分段重建后写入活跃快照失败: ${err}`);
-            }
-        }
-
-        this.repairAfterLoad(session);
-        this.sessions.set(sessionId, session);
-        this.activeLogBytes.set(sessionId, this.calculateActiveGrowthBytes(activePath));
-    }
-
-    /** 计算快照之后的增量字节，避免超大快照本身导致无限频繁轮换 */
-    private calculateActiveGrowthBytes(activePath: string): number {
-        try {
-            if (!fs.existsSync(activePath)) return 0;
-            const content = fs.readFileSync(activePath, 'utf8');
-            const firstNewline = content.indexOf('\n');
-            if (firstNewline === -1) {
-                return 0; // 仅有首行快照，增量为 0
-            }
-            return Buffer.byteLength(content.slice(firstNewline + 1), 'utf8');
-        } catch {
-            return 0;
-        }
-    }
-
-    private listSegments(dir: string): string[] {
-        try {
-            return fs
-                .readdirSync(dir)
-                .filter((f) => f.startsWith(SEGMENT_PREFIX) && f.endsWith('.jsonl'))
-                .sort();
-        } catch {
-            return [];
-        }
-    }
-
-    /**
-     * 逐行重放事件；遇到不合法记录（末行撕裂或中段损坏）即停止重放并截断至最后合法字节。
-     * 不截断的话，后续新事件会追加在坏记录之后，每次重启都在同一位置停止重放，
-     * 坏记录之后写入的所有事件会被静默丢弃；坏记录之后的原残余字节本就永远无法重放，截断不损失可恢复数据。
-     */
-    private replayFile(filePath: string, session: SessionData): void {
-        const raw = fs.readFileSync(filePath, 'utf8');
-        const lines = raw.split('\n');
-        let validByteLength = 0;
-        let needsTruncate = false;
-
-        for (let i = 0; i < lines.length; i++) {
-            const line = lines[i];
-            const trimmed = line.trim();
-            // 如果是中间空行，计入长度
-            if (!trimmed) {
-                if (i < lines.length - 1) {
-                    validByteLength += Buffer.byteLength(line, 'utf8') + 1; // +1 for '\n'
+            store.transaction(() => {
+                for (const session of this.sessions.values()) this.repair(session);
+                if (store.restored) {
+                    store.putInfo('installation', store.installationId);
+                    store.putInfo('backup', '0');
                 }
-                continue;
-            }
-            let ev: SessionLogEvent;
-            try {
-                ev = JSON.parse(trimmed) as SessionLogEvent;
-            } catch (err) {
-                if (i === lines.length - 1) {
-                    console.warn(`[SessionManager] ${path.basename(filePath)} 末行不完整(疑似崩溃撕裂)，已丢弃并截断文件`);
-                } else {
-                    console.warn(`[SessionManager] ${path.basename(filePath)} 第 ${i + 1} 行解析失败(疑似局部损坏)，停止重放并截断至最后合法字节: ${err}`);
-                }
-                needsTruncate = true;
-                break;
-            }
-            this.applyEvent(session, ev);
-            validByteLength += Buffer.byteLength(line, 'utf8') + 1;
-        }
-
-        // 截断清理坏记录及其后的残余字节，确保后续追加始终另起合法新行、重启重放不再卡在同一位置
-        if (needsTruncate) {
-            try {
-                fs.truncateSync(filePath, validByteLength);
-            } catch (truncErr) {
-                console.warn(`[SessionManager] 截断清理损坏文件失败: ${truncErr}`);
-            }
-            return;
-        }
-
-        // 末条记录合法但缺换行符（崩溃恰在换行符写入前中断）时补齐分隔符：
-        // 否则下一条事件会直接拼接在该行尾部，再次重启时整行解析失败、连同其后新事件一并被截断丢弃
-        if (raw.length > 0 && !raw.endsWith('\n')) {
-            try {
-                fs.appendFileSync(filePath, '\n', { encoding: 'utf8' });
-            } catch (nlErr) {
-                console.warn(`[SessionManager] 补齐末行换行符失败: ${nlErr}`);
-            }
-        }
-    }
-
-    /** 兼容旧版事件日志的单审批字段：approvals 为现行队列格式，approval 为旧版单对象 */
-    private normalizeApprovals(ev: { approvals?: ApprovalRequest[]; approval?: ApprovalRequest | null }): ApprovalRequest[] {
-        if (ev.approvals) {
-            return [...ev.approvals];
-        }
-        return ev.approval ? [ev.approval] : [];
-    }
-
-    private applyEvent(session: SessionData, ev: SessionLogEvent): void {
-        switch (ev.t) {
-            case 'snapshot':
-                if ('state' in ev) {
-                    // v2：完整 state 快照（新增字段自动随快照持久化）
-                    const s = ev.state;
-                    const fresh = this.emptySession(s.sessionId ?? session.sessionId);
-                    Object.assign(session, fresh, s, {
-                        sessionId: session.sessionId,
-                        messages: (s.messages ?? []).map((m) => ({ ...m })),
-                        pendingApprovals: [...(s.pendingApprovals ?? [])],
-                        schemaVersion: s.schemaVersion ?? 2,
-                    });
-                } else {
-                    // v1：字段平铺的旧快照
-                    session.currentSeq = ev.seq;
-                    session.messages = ev.msgs.map((m) => ({ ...m }));
-                    session.taskState = ev.taskState;
-                    session.pendingApprovals = this.normalizeApprovals(ev);
-                    session.dshSessionId = ev.dshSessionId;
-                    session.workspaceContextVersion = undefined;
-                    session.updatedAt = ev.at;
-                    session.lastActiveAt = ev.lastActiveAt;
-                    session.contextTokens = ev.contextTokens;
-                    session.contextWindowSize = ev.contextWindowSize;
-                    session.activeSessionStartSeq = ev.activeSessionStartSeq;
-                }
-                break;
-            case 'msg': {
-                for (const message of ev.reply ? [ev.m, ev.reply] : [ev.m]) {
-                    const idx = session.messages.findIndex(m => m.id === message.id);
-                    if (idx >= 0) session.messages[idx] = { ...message };
-                    else session.messages.push({ ...message });
-                }
-                if (ev.taskState) {
-                    session.taskState = ev.taskState;
-                    session.pendingApprovals = [];
-                }
-                session.currentSeq = Math.max(session.currentSeq, ev.seq);
-                session.updatedAt = ev.at;
-                break;
-            }
-            case 'delta': {
-                const msg = session.messages.find((m) => m.id === ev.id);
-                if (msg) {
-                    msg.content += ev.d;
-                    msg.seq = ev.seq;
-                    session.currentSeq = Math.max(session.currentSeq, ev.seq);
-                } else {
-                    console.warn(`[SessionManager] 重放 delta 事件时找不到消息 ${ev.id}，已跳过`);
-                }
-                session.updatedAt = ev.at;
-                break;
-            }
-            case 'state':
-                session.taskState = ev.taskState;
-                session.pendingApprovals = this.normalizeApprovals(ev);
-                session.currentSeq = Math.max(session.currentSeq, ev.seq);
-                session.updatedAt = ev.at;
-                break;
-            case 'dsh':
-                session.dshSessionId = ev.dshSessionId;
-                session.workspaceContextVersion = ev.workspaceContextVersion;
-                if (ev.handoffPending !== undefined) session.handoffPending = ev.handoffPending;
-                session.updatedAt = ev.at;
-                break;
-            case 'seq':
-                session.currentSeq = Math.max(session.currentSeq, ev.seq);
-                session.updatedAt = ev.at;
-                break;
-            case 'activity':
-                session.lastActiveAt = ev.lastActiveAt;
-                if (ev.contextTokens !== undefined) session.contextTokens = ev.contextTokens;
-                if (ev.contextWindowSize !== undefined) session.contextWindowSize = ev.contextWindowSize;
-                session.updatedAt = ev.at;
-                break;
-            case 'usage':
-                session.contextTokens = ev.contextTokens;
-                if (ev.contextWindowSize !== undefined) session.contextWindowSize = ev.contextWindowSize;
-                if (ev.activeSessionStartSeq !== undefined) session.activeSessionStartSeq = ev.activeSessionStartSeq;
-                session.updatedAt = ev.at;
-                break;
-            case 'handoff':
-                session.handoffPending = ev.handoffPending;
-                session.updatedAt = ev.at;
-                break;
-            case 'del_msg':
-                session.messages = session.messages.filter((m) => m.id !== ev.id);
-                session.updatedAt = ev.at;
-                session.currentSeq = Math.max(session.currentSeq, ev.seq);
-                if (!session.deletedMessages) {
-                    session.deletedMessages = [];
-                }
-                session.deletedMessages.push({ id: ev.id, seq: ev.seq });
-                break;
-        }
-    }
-
-    /**
-     * 重启修复：processing/awaiting_approval 重置为 stopped，流式中断的消息标错并推进 seq。
-     * 修复结果以事件形式追加落盘，与原全量重写行为等价。
-     */
-    private repairAfterLoad(session: SessionData): void {
-        if (session.taskState === 'processing' || session.taskState === 'awaiting_approval') {
-            session.taskState = 'stopped';
-            session.pendingApprovals = [];
-            this.appendEvent(session.sessionId, {
-                t: 'state',
-                at: Date.now(),
-                seq: session.currentSeq,
-                taskState: session.taskState,
-                approvals: [],
             });
-        }
-        for (const m of session.messages) {
-            if (m.status === 'processing') {
-                m.status = 'error';
-                m.errorMessage = 'service_restarted';
-                // 同步推进 seq 与 currentSeq，确保客户端重连增量同步能感知此修补
-                session.currentSeq += 1;
-                m.seq = session.currentSeq;
-                this.appendEvent(session.sessionId, {
-                    t: 'msg',
-                    at: Date.now(),
-                    seq: m.seq,
-                    m,
-                });
-            }
-        }
+        } catch (error) { store.db.close(); throw error; }
     }
 
-    // ------------------------------------------------------------------
-    // 追加与轮换
-    // ------------------------------------------------------------------
-
-    /** 追加一条事件（先冲刷该会话待落盘的流式增量，保证事件顺序） */
-    private appendEvent(sessionId: string, ev: SessionLogEvent, rotate = true): boolean {
-        this.flushDeltaBuffer(sessionId);
-        return this.appendRaw(sessionId, this.eventLine(ev), rotate);
-    }
-
-    private appendRaw(sessionId: string, line: string, rotate = true): boolean {
-        try {
-            this.assertValidSessionId(sessionId);
-            const dir = this.ensureSessionDir(sessionId);
-            const activePath = path.join(dir, ACTIVE_LOG);
-            const tail = this.damagedTails.get(sessionId);
-            if (tail !== undefined) {
-                fs.truncateSync(activePath, tail);
-                this.damagedTails.delete(sessionId);
-            }
-            const start = fs.statSync(activePath, { throwIfNoEntry: false })?.size ?? 0;
-            try {
-                fs.appendFileSync(activePath, line, { encoding: 'utf8', mode: 0o600 });
-            } catch (error) {
-                // 磁盘写满可能已写入半行。不能让下次成功写入的事件在重放时随坏行一起被丢弃。
-                if ((fs.statSync(activePath, { throwIfNoEntry: false })?.size ?? 0) > start) {
-                    this.damagedTails.set(sessionId, start);
-                    fs.truncateSync(activePath, start);
-                    this.damagedTails.delete(sessionId);
-                }
-                throw error;
-            }
-            const bytes = (this.activeLogBytes.get(sessionId) ?? 0) + Buffer.byteLength(line, 'utf8');
-            this.activeLogBytes.set(sessionId, bytes);
-            if (rotate) this.maybeRotate(sessionId);
-            return true;
-        } catch (err) {
-            console.error(`[SessionManager] 追加会话事件 ${sessionId} 失败: ${err}`);
-            return false;
-        }
-    }
-
-    private maybeRotate(sessionId: string): void {
-        const bytes = this.activeLogBytes.get(sessionId) ?? 0;
-        if (bytes < this.rotateThresholdBytes) {
-            return;
-        }
-        const session = this.sessions.get(sessionId);
-        if (!session) {
-            return;
-        }
-        try {
-            const dir = this.ensureSessionDir(sessionId);
-            const activePath = path.join(dir, ACTIVE_LOG);
-            if (!fs.existsSync(activePath)) {
-                this.activeLogBytes.set(sessionId, 0);
-                return;
-            }
-            // 快照写入新日志的 tmp，随后旧日志封存为分段、tmp 转正
-            const tmpPath = path.join(dir, TMP_LOG);
-            const snapLine = this.eventLine(this.buildSnapshotEvent(session));
-            fs.writeFileSync(tmpPath, snapLine, { encoding: 'utf8', mode: 0o600 });
-            const segments = this.listSegments(dir);
-            let nextIdx = 0;
-            for (const seg of segments) {
-                const n = parseInt(seg.slice(SEGMENT_PREFIX.length), 10);
-                if (!Number.isNaN(n) && n >= nextIdx) {
-                    nextIdx = n + 1;
-                }
-            }
-            fs.renameSync(activePath, path.join(dir, `${SEGMENT_PREFIX}${String(nextIdx).padStart(6, '0')}.jsonl`));
-            fs.renameSync(tmpPath, activePath);
-            // 轮换后增量重置为 0，避免超大快照本身导致无限频繁轮换
-            this.activeLogBytes.set(sessionId, 0);
-
-            // 保留最近 10 个轮换分段（~40MB），自动清理被最新快照完全覆盖的历史超期分段，杜绝磁盘无限累积
-            const updatedSegments = this.listSegments(dir);
-            const maxSegments = 10;
-            if (updatedSegments.length > maxSegments) {
-                const toPrune = updatedSegments.slice(0, updatedSegments.length - maxSegments);
-                for (const seg of toPrune) {
-                    try {
-                        fs.unlinkSync(path.join(dir, seg));
-                    } catch {
-                        // ignore
-                    }
-                }
-            }
-        } catch (err) {
-            console.warn(`[SessionManager] 轮换会话日志 ${sessionId} 失败(不影响继续追加): ${err}`);
-        }
-    }
-
-    private flushDeltaBuffer(sessionId: string): void {
-        const timer = this.writeTimers.get(sessionId);
-        if (timer) {
-            clearTimeout(timer);
-            this.writeTimers.delete(sessionId);
-        }
-        const buffered = this.pendingDeltas.get(sessionId);
-        if (!buffered || buffered.size === 0) {
-            return;
-        }
-        this.pendingDeltas.delete(sessionId);
-        // 一批增量合并为一次追加（单次写入、单次轮换判定）：
-        // 若逐条追加且轮换恰在中途触发，轮换快照取自内存（已含其余未落盘增量），
-        // 这些增量随后又作为事件写入新日志，重放时同一文本会被重复计入
-        const lines = [...buffered.entries()]
-            .map(([messageId, pending]) =>
-                this.eventLine({
-                    t: 'delta',
-                    at: Date.now(),
-                    seq: pending.seq,
-                    id: messageId,
-                    d: pending.text,
-                })
-            )
-            .join('');
-        this.appendRaw(sessionId, lines);
-    }
-
-    private scheduleDeltaFlush(sessionId: string): void {
-        if (this.writeTimers.has(sessionId)) {
-            return;
-        }
-        const timer = setTimeout(() => {
-            this.writeTimers.delete(sessionId);
-            this.flushDeltaBuffer(sessionId);
-        }, DELTA_FLUSH_MS);
-        this.writeTimers.set(sessionId, timer);
-    }
-
-    // ------------------------------------------------------------------
-    // 公开接口（签名与语义同旧版一致）
-    // ------------------------------------------------------------------
-
-    public getOrCreateSession(sessionId = 'main'): SessionData {
-        this.assertValidSessionId(sessionId);
-        let session = this.sessions.get(sessionId);
-        if (!session) {
-            session = this.emptySession(sessionId);
-            this.sessions.set(sessionId, session);
-            // 新会话落一个快照头，保证日志文件始终以快照开头
-            this.appendEvent(sessionId, this.buildSnapshotEvent(session));
-        }
+    private register(state: SessionState): SessionData {
+        const sid = state.sessionId;
+        const session = Object.defineProperties(state, {
+            // 只为需要完整记录的调用方物化；收件、回看和重连各走独立索引。
+            messages: { enumerable: true, configurable: true, get: () => Array.from(
+                this.storage.sql('SELECT id FROM messages WHERE sid=? ORDER BY ordinal').iterate(sid),
+                row => this.getMessage(sid, String(row.id))!,
+            ) },
+            deletedMessages: { enumerable: true, configurable: true, get: () => this.storage
+                .sql('SELECT id,seq FROM deleted WHERE sid=? ORDER BY seq').all(sid).map(r => ({ id: String(r.id), seq: Number(r.seq) })) },
+        }) as SessionData;
+        this.sessions.set(sid, session);
         return session;
     }
 
-    /**
-     * 兼容保留：旧版为「全量重写落盘」，事件日志模式下状态变更已在各修改入口即时追加，
-     * 此方法只负责冲刷该会话待落盘的流式增量。
-     */
+    private repair(session: SessionData): void {
+        const sid = session.sessionId;
+        const store = this.storage;
+        const busy = session.taskState === 'processing' || session.taskState === 'awaiting_approval';
+        const interrupted = store.sql("SELECT * FROM messages WHERE sid=? AND status IN ('processing',?) ORDER BY ordinal")
+            .all(sid, store.restored ? 'queued' : 'processing');
+        store.expire(sid);
+        if (store.restored) {
+            session.archiveRestored = true;
+            store.sql(`INSERT OR IGNORE INTO deliveries SELECT sid,id,'weixin',? FROM messages
+                WHERE sid=? AND status='done' AND json_extract(body,'$.role')='assistant'`).run(Date.now(), sid);
+        }
+        if (!store.restored && !busy && !interrupted.length && !session.pendingApprovals.length) return;
+        if (busy) session.taskState = 'stopped';
+        session.pendingApprovals = [];
+        for (const row of interrupted) {
+            const message = store.hydrate(row);
+            message.status = 'error';
+            message.errorMessage = 'service_restarted';
+            message.seq = ++session.currentSeq;
+            message.toolCalls?.forEach((tool, index) => {
+                if (tool.status === 'running') store.tool(sid, message.id,
+                    { ...tool, status: 'failed', resultUnknown: true }, index, message.toolCallPositions?.[index].textOffset);
+            });
+            store.writeMessage(sid, message, false);
+        }
+        store.saveState(sessionState(session));
+    }
+
+    public getOrCreateSession(sessionId = 'main'): SessionData {
+        if (!/^[a-zA-Z0-9_-]+$/.test(sessionId)) throw new Error('非法会话 ID');
+        const existing = this.sessions.get(sessionId);
+        if (existing) return existing;
+        const state = sessionState(emptySession(sessionId));
+        this.storage.saveState(state);
+        return this.register(state);
+    }
+
+    private commit(session: SessionData, patch: StatePatch, write?: () => void, replacing?: string): void {
+        const sid = session.sessionId;
+        const next = { ...sessionState(session), updatedAt: Date.now(), ...patch };
+        this.storage.transaction(() => {
+            for (const message of this.dirty.get(sid)?.values() ?? []) {
+                if (message.id !== replacing) this.storage.writeMessage(sid, message, false);
+            }
+            write?.();
+            this.storage.saveState(next);
+        });
+        Object.assign(session, next);
+        this.dirty.delete(sid);
+        clearTimeout(this.timers.get(sid));
+        this.timers.delete(sid);
+    }
+
     public persistSession(session: SessionData, _immediate = true): boolean {
-        this.flushDeltaBuffer(session.sessionId);
+        if (this.dirty.has(session.sessionId)) this.commit(session, {});
         return true;
     }
 
-    public nextSeq(sessionId: string): number {
-        const session = this.getOrCreateSession(sessionId);
-        session.currentSeq += 1;
-        session.updatedAt = Date.now();
-        this.appendEvent(sessionId, { t: 'seq', at: Date.now(), seq: session.currentSeq });
+    public close(): void {
+        for (const session of this.sessions.values()) this.persistSession(session);
+        this.storage.db.close();
+    }
+
+    private remember(sid: string, message: AssistantMessage): AssistantMessage {
+        const key = sid + ':' + message.id;
+        this.recent.delete(key);
+        this.recent.set(key, message);
+        if (this.recent.size > 8) this.recent.delete(this.recent.keys().next().value!);
+        return message;
+    }
+
+    public getMessage(sid: string, id: string, forDisplay = false): AssistantMessage | undefined {
+        const pending = this.dirty.get(sid)?.get(id);
+        if (pending) return pending;
+        const cached = this.recent.get(sid + ':' + id);
+        if (cached && !forDisplay) return cached;
+        const row = this.storage.sql('SELECT * FROM messages WHERE sid=? AND id=?').get(sid, id);
+        if (!row) return;
+        if (forDisplay) return this.storage.hydrate(row, false, true);
+        return this.remember(sid, this.storage.hydrate(row));
+    }
+
+    public quoteMessages(sid: string, id?: string, display = false): AssistantMessage[] {
+        const message = id && this.getMessage(sid, id, display);
+        return message ? [message] : [];
+    }
+
+    public backgroundReceipts(sid: string) {
+        const known = new Set(this.storage.sql('SELECT id FROM deleted WHERE sid=?').all(sid).map(r => String(r.id)));
+        const foregroundReceipts = new Set<string>();
+        for (const row of this.storage.sql(`SELECT id, json_extract(body,'$.source') AS source,
+            json_extract(body,'$.nativeReplyReceipt') AS receipt FROM messages WHERE sid=? AND status='done'`).iterate(sid)) {
+            if (row.source === 'autonomous_job_reply') known.add(String(row.id));
+            if (row.receipt) foregroundReceipts.add(String(row.receipt));
+        }
+        return { known, foregroundReceipts };
+    }
+
+    public weixinReply(replyTo: string): AssistantMessage | undefined {
+        if (this.storage.restored) return;
+        const row = this.storage.sql(`SELECT * FROM messages WHERE sid='main' AND json_extract(body,'$.replyTo')=?
+            AND status='done' AND json_extract(body,'$.role')='assistant'`).get(replyTo);
+        if (row) return this.storage.hydrate(row, true);
+    }
+
+    public claimWeixin(id: string): void {
+        this.persistDurableMessage('main', id);
+        if (!this.storage.sql("INSERT OR IGNORE INTO deliveries VALUES('main',?,'weixin',?)").run(id, Date.now()).changes) {
+            throw new Error('weixin_already_attempted');
+        }
+    }
+
+    public toolDetail(sid: string, mid: string, id: string) {
+        const row = this.storage.sql('SELECT detail,started,finished,completeness FROM tools WHERE sid=? AND mid=? AND id=?').get(sid, mid, id);
+        if (!row) return;
+        const { detail, ...fields } = row;
+        return { ...fields, ...(detail && JSON.parse(String(detail))) };
+    }
+
+    public decisions(sid: string, mid: string) {
+        return this.storage.sql('SELECT * FROM decisions WHERE sid=? AND mid=? ORDER BY rowid').all(sid, mid)
+            .map(({ request, result, ...fields }) => ({ ...fields, request: JSON.parse(String(request)), result: result && JSON.parse(String(result)) }));
+    }
+
+    public queued(sid: string): AssistantMessage[] {
+        return this.storage.sql("SELECT id FROM messages WHERE sid=? AND status='queued' ORDER BY ordinal").all(sid)
+            .map(row => this.getMessage(sid, String(row.id))!);
+    }
+
+    public hasQueued(sid: string): boolean {
+        return !!this.storage.sql("SELECT 1 FROM messages WHERE sid=? AND status='queued' LIMIT 1").get(sid);
+    }
+
+    public deleted(sid: string, id: string): boolean {
+        return !!this.storage.sql('SELECT 1 FROM deleted WHERE sid=? AND id=?').get(sid, id);
+    }
+
+    public nextSeq(sid: string): number {
+        const session = this.getOrCreateSession(sid);
+        this.commit(session, { currentSeq: session.currentSeq + 1 });
         return session.currentSeq;
     }
 
-    public addMessage(
-        sessionId: string,
-        msg: Omit<AssistantMessage, 'seq'>
-    ): AssistantMessage {
-        const session = this.getOrCreateSession(sessionId);
-        // 冲刷增量可能轮换并快照整个内存。不得让尚可回滚的消息提前进入快照。
-        this.flushDeltaBuffer(sessionId);
-        session.currentSeq += 1;
-        const fullMsg: AssistantMessage = {
-            ...msg,
-            seq: session.currentSeq,
-        };
-        session.messages.push(fullMsg);
-        try {
-            const saved = this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq: fullMsg.seq, m: fullMsg });
-            if (!saved) {
-                throw new Error(`持久化会话消息失败 (存储满或权限受限): ${sessionId}`);
-            }
-        } catch (err) {
-            const idx = session.messages.lastIndexOf(fullMsg);
-            if (idx !== -1) {
-                session.messages.splice(idx, 1);
-            }
-            session.currentSeq -= 1;
-            throw err;
-        }
-        return fullMsg;
-    }
-
-    /** 开始和结束各写一行。先写入，再用同一段重放逻辑更新内存，最后才允许快照轮换。 */
-    private commitChatEvent(session: SessionData, event: Extract<SessionLogEvent, { t: 'msg' }>): boolean {
-        if (!this.appendEvent(session.sessionId, event, false)) return false;
-        this.applyEvent(session, event);
-        this.maybeRotate(session.sessionId);
-        return true;
+    public addMessage(sid: string, input: Omit<AssistantMessage, 'seq'>): AssistantMessage {
+        const session = this.getOrCreateSession(sid);
+        const message = { ...input, seq: session.currentSeq + 1 };
+        if (message.toolCalls) message.toolCalls = message.toolCalls.map(safeTool);
+        this.commit(session, { currentSeq: message.seq }, () => this.storage.writeMessage(sid, message, true));
+        return this.remember(sid, message);
     }
 
     public beginChatTurn(sessionId: string, input: Omit<AssistantMessage, 'seq'>, replyId: string) {
         const session = this.getOrCreateSession(sessionId);
-        const at = Date.now();
         const user: AssistantMessage = { ...input, status: 'sent', seq: session.currentSeq + 1 };
         const reply: AssistantMessage = {
             id: replyId, role: 'assistant', replyTo: user.id, ...(user.channel ? { channel: user.channel } : {}),
-            content: '', timestamp: at, status: 'processing', seq: user.seq + 1,
+            content: '', timestamp: Date.now(), status: 'processing', seq: user.seq + 1,
         };
         const seq = reply.seq + 1;
-        if (!this.commitChatEvent(session, { t: 'msg', at, seq, m: user, reply, taskState: 'processing' })) {
-            throw new Error('chat_receipt_not_persisted');
-        }
+        this.commit(session, { currentSeq: seq, taskState: 'processing', pendingApprovals: [] }, () => {
+            if (this.deleted(sessionId, user.id)) throw new Error('withdrawn_chat_message');
+            if (input.status === 'queued') {
+                if (!this.storage.sql("UPDATE messages SET status='sent',seq=? WHERE sid=? AND id=? AND status='queued'")
+                    .run(user.seq, sessionId, user.id).changes) throw new Error('chat_already_started');
+            } else this.storage.writeMessage(sessionId, user, true);
+            this.storage.writeMessage(sessionId, reply, true);
+        });
+        this.remember(sessionId, user);
+        this.remember(sessionId, reply);
         return { user, reply, seq };
     }
 
     public finishChatTurn(
-        sessionId: string, replyId: string, taskState: 'completed' | 'error' | 'stopped',
+        sid: string, replyId: string, taskState: 'completed' | 'error' | 'stopped',
         details: Pick<AssistantMessage, 'quickReplies' | 'completedAt' | 'errorMessage' | 'stopReason' | 'nativeReplyReceipt'>,
     ): AssistantMessage | undefined {
-        const session = this.getOrCreateSession(sessionId);
-        const index = session.messages.findIndex(m => m.id === replyId && m.role === 'assistant');
-        if (index < 0) return;
-        const previous = session.messages[index];
-        const at = Date.now();
-        const seq = session.currentSeq + 2;
-        const reply: AssistantMessage = {
-            ...previous, ...details, status: taskState === 'completed' ? 'done' : 'error', seq: seq - 1,
+        const session = this.getOrCreateSession(sid);
+        const previous = this.getMessage(sid, replyId);
+        if (previous?.role !== 'assistant' || previous.status !== 'processing') return;
+        const currentSeq = session.currentSeq + 2;
+        const finish = (message: AssistantMessage, state: TaskExecutionState) => {
+            this.commit(session, { currentSeq, taskState: state, pendingApprovals: [] }, () => {
+                this.storage.writeMessage(sid, message, false);
+                this.storage.expire(sid);
+            }, replyId);
+            return this.remember(sid, message);
         };
-        if (!this.commitChatEvent(session, { t: 'msg', at, seq, m: reply, taskState })) {
-            // 引擎可能已产生实际操作。仅记录中断，绝不重新派发指令或宣布完成。
-            const interrupted: AssistantMessage = {
-                ...previous, status: 'error', seq: seq - 1, errorMessage: details.errorMessage ?? 'engine_error',
-            };
-            const failure = { t: 'msg', at, seq, m: interrupted, taskState: 'error' } as const;
-            if (!this.commitChatEvent(session, failure)) {
-                // 持续写入失败时，内存也必须退出处理中。重启后沿用进行中回复的中断修复。
-                this.applyEvent(session, failure);
+        try {
+            return finish({ ...previous, ...details, status: taskState === 'completed' ? 'done' : 'error', seq: currentSeq - 1 }, taskState);
+        } catch {
+            // 不能重放可能已经产生外部影响的指令。持续写入失败时只在内存报错，冷启动修复已落盘部分。
+            const failed: AssistantMessage = { ...previous, status: 'error', seq: currentSeq - 1, errorMessage: details.errorMessage ?? 'engine_error' };
+            try { return finish(failed, 'error'); } catch {
+                Object.assign(session, { currentSeq, taskState: 'error', pendingApprovals: [] });
+                this.dirty.get(sid)?.set(replyId, failed);
+                return this.remember(sid, failed);
             }
         }
-        return session.messages[index];
     }
 
-    /** Assign the next accepted input once, before any caller can hand it to the engine. */
-    public takeQueuedMessage(
-        sessionId: string, replyTo?: string, canTake?: (message: AssistantMessage) => boolean,
-    ): AssistantMessage | undefined {
-        const session = this.getOrCreateSession(sessionId);
-        // A turn takes the earliest eligible supplement. Deferred inputs stay in their original queue order.
-        const index = session.messages.findIndex(m => m.role === 'user' && m.status === 'queued' && (!canTake || canTake(m)));
-        if (index < 0) return;
-        this.flushDeltaBuffer(sessionId);
-        const previous = session.messages[index];
-        const message: AssistantMessage = { ...previous, status: 'sent', seq: ++session.currentSeq, replyTo };
-        session.messages[index] = message;
-        if (!this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq: message.seq, m: message })) {
-            session.messages[index] = previous;
-            session.currentSeq--;
-            throw new Error('chat_receipt_not_persisted');
-        }
-        return message;
+    public takeQueuedMessage(sid: string, replyTo?: string, canTake?: (message: AssistantMessage) => boolean, assistantId?: string) {
+        const session = this.getOrCreateSession(sid);
+        const previous = this.queued(sid).find(m => m.role === 'user' && (!canTake || canTake(m)));
+        if (!previous) return;
+        const message: AssistantMessage = { ...previous, status: 'sent', seq: session.currentSeq + 1, replyTo };
+        const reply = assistantId && this.getMessage(sid, assistantId);
+        const updated = reply ? { ...reply, seq: message.seq + 1, supplementBoundaries: [...(reply.supplementBoundaries ?? []), {
+            messageId: message.id, timestamp: message.timestamp, textOffset: reply.content.length,
+            ...(reply.replyImages?.length ? { replyImageCount: reply.replyImages.length } : {}),
+        }] } : undefined;
+        this.commit(session, { currentSeq: updated?.seq ?? message.seq }, () => {
+            this.storage.writeMessage(sid, message, false);
+            if (updated) this.storage.writeMessage(sid, updated, false);
+        }, assistantId);
+        if (updated) this.remember(sid, updated);
+        return this.remember(sid, message);
     }
 
-    public updateMessage(
-        sessionId: string,
-        messageId: string,
-        updater: (msg: AssistantMessage) => void,
-        advanceSeq = true,
-        _immediatePersist = true
-    ): AssistantMessage | undefined {
-        const session = this.getOrCreateSession(sessionId);
-        const msg = session.messages.find((m) => m.id === messageId);
-        if (msg) {
-            updater(msg);
-            if (advanceSeq) {
-                session.currentSeq += 1;
-                msg.seq = session.currentSeq;
+    public updateMessage(sid: string, id: string, updater: (msg: AssistantMessage) => void, advanceSeq = true, _immediatePersist = true) {
+        const session = this.getOrCreateSession(sid);
+        const previous = this.getMessage(sid, id);
+        if (!previous) return;
+        const message = { ...previous };
+        updater(message);
+        const currentSeq = session.currentSeq + Number(advanceSeq);
+        if (advanceSeq) message.seq = currentSeq;
+        this.commit(session, { currentSeq }, () => {
+            this.storage.writeMessage(sid, message, false);
+            if (message.toolCalls !== previous.toolCalls) {
+                message.toolCalls?.forEach((tool, i) => this.storage.tool(sid, id, tool, i, message.toolCallPositions?.[i].textOffset));
             }
-            this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq: msg.seq, m: msg });
-        }
-        return msg;
+        }, id);
+        return this.remember(sid, Object.assign(previous, message));
     }
 
-    public appendReplyImage(sessionId: string, messageId: string, imageId: string): AssistantMessage | undefined {
-        const session = this.getOrCreateSession(sessionId);
-        const index = session.messages.findIndex(message => message.id === messageId && message.role === 'assistant');
-        if (index < 0) return undefined;
-        const previous = session.messages[index];
-        const message: AssistantMessage = {
-            ...previous,
-            seq: ++session.currentSeq,
-            replyImages: [...(previous.replyImages ?? []), { id: imageId, textOffset: previous.content.length }],
-        };
-        session.messages[index] = message;
-        if (!this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq: message.seq, m: message })) {
-            session.messages[index] = previous;
-            session.currentSeq--;
-            throw new Error('reply_image_not_persisted');
-        }
-        return message;
+    public appendReplyImage(sid: string, id: string, imageId: string) {
+        return this.updateMessage(sid, id, message => {
+            message.replyImages = [...(message.replyImages ?? []), { id: imageId, textOffset: message.content.length }];
+        });
     }
 
-    public setWorkRecordTitle(
-        sessionId: string,
-        completed: AssistantMessage,
-        metadata: string | { title: string; summary?: string; toolGroups?: WorkRecordToolGroup[] },
-    ): AssistantMessage | undefined {
-        const session = this.getOrCreateSession(sessionId);
-        const index = session.messages.indexOf(completed);
-        if (index < 0 || completed.status !== 'done' || completed.workRecordTitle) return;
+    public setWorkRecordTitle(sid: string, completed: AssistantMessage, metadata: string | { title: string; summary?: string; toolGroups?: WorkRecordToolGroup[] }) {
+        const session = this.getOrCreateSession(sid);
+        const saved = this.getMessage(sid, completed.id);
+        if (!saved || saved.seq !== completed.seq || saved.status !== 'done' || saved.workRecordTitle) return;
         const resolved = typeof metadata === 'string' ? { title: metadata } : metadata;
-        const seq = ++session.currentSeq;
-        const message: AssistantMessage = {
-            ...completed,
-            workRecordTitle: resolved.title,
-            ...(resolved.summary ? { workRecordSummary: resolved.summary } : {}),
-            ...(resolved.toolGroups?.length ? { workRecordToolGroups: resolved.toolGroups } : {}),
-            workRecordTitleSeq: seq,
-        };
-        session.messages[index] = message;
-        if (!this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq, m: message })) {
-            session.messages[index] = completed;
-            session.currentSeq--;
-            return;
-        }
-        return message;
+        const fields = { workRecordTitle: resolved.title, ...(resolved.summary && { workRecordSummary: resolved.summary }),
+            ...(resolved.toolGroups?.length && { workRecordToolGroups: resolved.toolGroups }) };
+        const seq = session.currentSeq + 1;
+        this.commit(session, { currentSeq: seq }, () => this.storage.title(sid, completed.id, seq, fields));
+        return this.remember(sid, { ...saved, ...fields, workRecordTitleSeq: seq });
     }
 
-    /** Durability barrier used before acknowledging a cross-store task report publication. */
-    public persistDurableMessage(sessionId: string, messageId: string): void {
-        const session = this.getOrCreateSession(sessionId);
-        const message = session.messages.find(m => m.id === messageId);
-        if (!message || !this.appendEvent(sessionId, { t: 'msg', at: Date.now(), seq: message.seq, m: message })) {
-            throw new Error('report_message_not_persisted');
-        }
-        const dir = this.getSafeSessionDir(sessionId);
-        // Windows does not support opening/fsyncing directories through Node's fs API.
-        const targets = process.platform === 'win32' ? [path.join(dir, ACTIVE_LOG)] : [path.join(dir, ACTIVE_LOG), dir, this.sessionsDir];
-        for (const target of targets) {
-            const fd = fs.openSync(target, 'r');
-            try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-        }
+    public persistDurableMessage(sid: string, id: string): void {
+        this.persistSession(this.getOrCreateSession(sid));
+        // synchronous=FULL 的 COMMIT 已完成持久化，跨库交付前再确认真实记录存在。
+        if (!this.storage.sql('SELECT 1 FROM messages WHERE sid=? AND id=?').get(sid, id)) throw new Error('report_message_not_persisted');
     }
 
-    public deleteMessage(sessionId: string, messageId: string, reserveMissing = false): boolean {
-        this.assertValidSessionId(sessionId);
-        const session = this.getOrCreateSession(sessionId);
-        const idx = session.messages.findIndex((m) => m.id === messageId);
-        if (idx === -1 && (!reserveMissing || session.deletedMessages?.some(m => m.id === messageId))) return false;
-        this.flushDeltaBuffer(sessionId);
-        const removed = idx >= 0 ? session.messages.splice(idx, 1)[0] : undefined;
-        session.currentSeq += 1;
-        const delSeq = session.currentSeq;
-        session.updatedAt = Date.now();
-        if (!session.deletedMessages) {
-            session.deletedMessages = [];
-        }
-        session.deletedMessages.push({ id: messageId, seq: delSeq });
-        if (!this.appendEvent(sessionId, {
-            t: 'del_msg',
-            at: Date.now(),
-            seq: delSeq,
-            id: messageId,
-        })) {
-            session.deletedMessages.pop();
-            session.currentSeq--;
-            if (removed) session.messages.splice(idx, 0, removed);
-            throw new Error('chat_withdrawal_not_persisted');
-        }
+    public deleteMessage(sid: string, id: string, reserveMissing = false): boolean {
+        const session = this.getOrCreateSession(sid);
+        if (!this.getMessage(sid, id) && (!reserveMissing || this.deleted(sid, id))) return false;
+        const currentSeq = session.currentSeq + 1;
+        this.commit(session, { currentSeq }, () => {
+            this.storage.sql('DELETE FROM messages WHERE sid=? AND id=?').run(sid, id);
+            this.storage.sql('INSERT INTO deleted VALUES(?,?,?)').run(sid, id, currentSeq);
+        }, id);
+        this.recent.delete(sid + ':' + id);
         return true;
     }
 
-    public appendDelta(
-        sessionId: string,
-        messageId: string,
-        delta: string
-    ): AssistantMessage | undefined {
-        // 内存即时生效并推进 seq（断网重连对账依赖）；磁盘侧防抖合并落盘，崩溃窗口由重启修复兜底
-        const session = this.getOrCreateSession(sessionId);
-        const msg = session.messages.find((m) => m.id === messageId);
-        if (!msg) {
-            return undefined;
-        }
-        msg.content += delta;
-        msg.status = 'processing';
-        session.currentSeq += 1;
-        msg.seq = session.currentSeq;
+    public appendDelta(sid: string, id: string, delta: string): AssistantMessage | undefined {
+        const session = this.getOrCreateSession(sid);
+        const message = this.getMessage(sid, id);
+        if (!message) return;
+        message.content += delta;
+        message.status = 'processing';
+        message.seq = ++session.currentSeq;
         session.updatedAt = Date.now();
-
-        let buffered = this.pendingDeltas.get(sessionId);
-        if (!buffered) {
-            buffered = new Map();
-            this.pendingDeltas.set(sessionId, buffered);
+        if (!this.dirty.has(sid)) this.dirty.set(sid, new Map());
+        this.dirty.get(sid)!.set(id, message);
+        if (message.content.includes('/chat/outbox/') && delta.includes(')')) {
+            this.persistSession(session);
+            return message;
         }
-        const existing = buffered.get(messageId);
-        if (existing) {
-            existing.text += delta;
-            existing.seq = msg.seq;
-        } else {
-            buffered.set(messageId, { text: delta, seq: msg.seq });
-        }
-        this.scheduleDeltaFlush(sessionId);
-        return msg;
+        if (!this.timers.has(sid)) this.timers.set(sid, setTimeout(() => {
+            this.timers.delete(sid);
+            try { this.persistSession(session); } catch { console.warn('[Chat] delta_commit_failed'); }
+        }, DELTA_FLUSH_MS));
+        return message;
     }
 
-    public setToolCall(
-        sessionId: string,
-        messageId: string,
-        toolCall: ToolCallState
-    ): AssistantMessage | undefined {
-        return this.updateMessage(
-            sessionId,
-            messageId,
-            (msg) => {
-                if (!msg.toolCalls) {
-                    msg.toolCalls = [];
-                }
-                // 旧消息没有时间线锚点：保留原有工具在正文前的展示顺序。
-                if (!msg.toolCallPositions) {
-                    msg.toolCallPositions = msg.toolCalls.map((tool) => ({ toolCallId: tool.id, textOffset: 0 }));
-                }
-                const existingIdx = msg.toolCalls.findIndex((t) => t.id === toolCall.id);
-                if (existingIdx >= 0) {
-                    msg.toolCalls[existingIdx] = toolCall;
-                } else {
-                    msg.toolCalls.push(toolCall);
-                    msg.toolCallPositions.push({ toolCallId: toolCall.id, textOffset: msg.content.length });
-                }
-            },
-            true,
-            true
-        );
+    public setToolCall(sid: string, id: string, raw: ToolCallState): AssistantMessage | undefined {
+        const session = this.getOrCreateSession(sid);
+        const message = this.getMessage(sid, id);
+        if (!message) return;
+        const tools = message.toolCalls ?? [];
+        const positions = message.toolCallPositions ?? tools.map(t => ({ toolCallId: t.id, textOffset: 0 }));
+        const index = tools.findIndex(t => t.id === raw.id);
+        const tool = safeTool({ ...tools[index], ...raw });
+        const seq = session.currentSeq + 1;
+        this.commit(session, { currentSeq: seq }, () => {
+            if (!message.toolCalls) this.storage.sql("UPDATE messages SET body=json_set(body,'$.toolCalls',json('[]')) WHERE sid=? AND id=?").run(sid, id);
+            if (!message.toolCallPositions && tools.length) this.storage.sql('UPDATE tools SET offset=0 WHERE sid=? AND mid=?').run(sid, id);
+            this.storage.sql('UPDATE messages SET seq=? WHERE sid=? AND id=?').run(seq, sid, id);
+            this.storage.tool(sid, id, tool, index < 0 ? tools.length : index, positions[index]?.textOffset ?? message.content.length);
+        });
+        if (index < 0) {
+            tools.push(tool);
+            positions.push({ toolCallId: tool.id, textOffset: message.content.length });
+        } else tools[index] = tool;
+        Object.assign(message, { toolCalls: tools, toolCallPositions: positions, seq });
+        return message;
     }
 
-    /**
-     * 更新任务执行状态：传入 approval 时向待审批队列追加登记；
-     * 状态落入终态（stopped/completed/error）时清空待审批队列——任务已终止，未决审批不再有意义。
-     */
-    public setTaskState(
-        sessionId: string,
-        state: TaskExecutionState,
-        approval?: ApprovalRequest
-    ): number {
-        const session = this.getOrCreateSession(sessionId);
-        session.taskState = state;
-        if (state === 'stopped' || state === 'completed' || state === 'error') {
-            session.pendingApprovals = [];
-        } else if (approval) {
-            session.pendingApprovals.push(approval);
-        }
-        session.currentSeq += 1;
-        session.updatedAt = Date.now();
-        this.appendEvent(sessionId, {
-            t: 'state',
-            at: Date.now(),
-            seq: session.currentSeq,
-            taskState: state,
-            approvals: session.pendingApprovals,
+    public setTaskState(sid: string, taskState: TaskExecutionState, approval?: ApprovalRequest, mid?: string): number {
+        const session = this.getOrCreateSession(sid);
+        const terminal = ['stopped', 'completed', 'error'].includes(taskState);
+        const pendingApprovals = terminal ? [] : [...session.pendingApprovals, ...(approval ? [redact(approval)] : [])];
+        this.commit(session, { taskState, pendingApprovals, currentSeq: session.currentSeq + 1 }, () => {
+            if (approval && mid) this.storage.decision(sid, mid, 'approval', approval.approvalId, approval);
+            if (terminal) this.storage.expire(sid);
         });
         return session.currentSeq;
     }
 
-    /** 审批队列和任务状态只写一次，重连时读取同一份结果。 */
-    public resolveApproval(sessionId: string, approvalId: string) {
-        const session = this.getOrCreateSession(sessionId);
+    public resolveApproval(sid: string, approvalId: string, approved?: boolean, choiceId?: string) {
+        const session = this.getOrCreateSession(sid);
         const pendingApprovals = session.pendingApprovals.filter(a => a.approvalId !== approvalId);
-        session.pendingApprovals = pendingApprovals;
-        const seq = this.setTaskState(sessionId, pendingApprovals.length ? 'awaiting_approval' : 'processing');
-        return { seq, state: session.taskState, pendingApprovals };
+        const state = pendingApprovals.length ? 'awaiting_approval' : 'processing';
+        this.commit(session, { taskState: state, pendingApprovals, currentSeq: session.currentSeq + 1 },
+            () => this.storage.decide(sid, approvalId, { status: approved ? 'approved' : 'rejected', choiceId }));
+        return { seq: session.currentSeq, state: session.taskState, pendingApprovals };
     }
 
-    public setDshSessionId(sessionId: string, dshSessionId: string, workspaceContextVersion = WORKSPACE_CONTEXT_VERSION): void {
-        const session = this.getOrCreateSession(sessionId);
-        session.dshSessionId = dshSessionId;
-        session.workspaceContextVersion = workspaceContextVersion;
-        session.updatedAt = Date.now();
-        this.appendEvent(sessionId, { t: 'dsh', at: Date.now(), dshSessionId, workspaceContextVersion });
+    public recordQuestion(request: QuestionRequest, result?: unknown): void {
+        if (result) this.storage.decide('main', request.requestId, result);
+        else this.storage.decision('main', request.messageId, 'question', request.requestId, request);
     }
 
-    public getDshSessionId(sessionId: string): string | undefined {
-        const session = this.getOrCreateSession(sessionId);
-        return session.dshSessionId;
+    public setDshSessionId(sid: string, dshSessionId: string, workspaceContextVersion = WORKSPACE_CONTEXT_VERSION): void {
+        this.commit(this.getOrCreateSession(sid), { dshSessionId, workspaceContextVersion });
     }
 
-    /** 新绑定与待接力标记共用一条日志，重启时不能只恢复到一个空白会话。 */
-    public resetBindingForHandoff(sessionId: string, dshSessionId = ''): void {
-        const session = this.getOrCreateSession(sessionId);
-        const at = Date.now();
-        const previous = {
-            dshSessionId: session.dshSessionId, workspaceContextVersion: session.workspaceContextVersion,
-            handoffPending: session.handoffPending, updatedAt: session.updatedAt,
-        };
-        const binding = { dshSessionId, workspaceContextVersion: WORKSPACE_CONTEXT_VERSION, handoffPending: true };
-        Object.assign(session, binding, { updatedAt: at });
-        if (!this.appendEvent(sessionId, { t: 'dsh', at, ...binding })) {
-            Object.assign(session, previous);
-            throw new Error('session_handoff_not_persisted');
-        }
+    public getDshSessionId(sid: string): string | undefined { return this.getOrCreateSession(sid).dshSessionId; }
+
+    public resetBindingForHandoff(sid: string, dshSessionId = ''): void {
+        this.commit(this.getOrCreateSession(sid), { dshSessionId, workspaceContextVersion: WORKSPACE_CONTEXT_VERSION, handoffPending: true });
     }
 
-    public getReconcileData(
-        sessionId: string,
-        lastSeq: number,
-        incremental = lastSeq > 0,
-    ): {
-        messages: AssistantMessage[];
-        deletedMessageIds?: string[];
-        taskState: TaskExecutionState;
-        pendingApprovals: ApprovalRequest[];
-        currentSeq: number;
-    } {
-        const session = this.getOrCreateSession(sessionId);
-        // 如果客户端是初次同步（lastSeq <= 0），返回最近 100 条消息窗口切片；如果增量同步，返回当前会话中大于 lastSeq 的消息
-        const messages = incremental
-            ? session.messages.filter((m) => Math.max(m.seq ?? 0, m.workRecordTitleSeq ?? 0) > lastSeq)
-            : session.messages.slice(-100);
-
-        const deletedMessageIds = incremental && session.deletedMessages
-            ? session.deletedMessages.filter((d) => d.seq > lastSeq).map((d) => d.id)
-            : undefined;
-
-        return {
-            messages,
-            deletedMessageIds: deletedMessageIds && deletedMessageIds.length > 0 ? deletedMessageIds : undefined,
-            taskState: session.taskState,
-            pendingApprovals: session.pendingApprovals,
-            currentSeq: session.currentSeq,
-        };
-    }
-
-    // ------------------------------------------------------------------
-    // 人脑认知记忆模型与会话轮换
-    // ------------------------------------------------------------------
-
-    public listSessionIds(): string[] {
-        return Array.from(this.sessions.keys());
-    }
-
-    /** 记录真实用户交互完成时间，推进主聊天活跃状态（不被心跳/断线重连假刷新） */
-    public recordActivity(sessionId: string, timestamp = Date.now()): void {
-        const session = this.getOrCreateSession(sessionId);
-        session.lastActiveAt = timestamp;
-        session.updatedAt = timestamp;
-        this.appendEvent(sessionId, {
-            t: 'activity',
-            at: timestamp,
-            lastActiveAt: timestamp,
-            contextTokens: session.contextTokens,
-            contextWindowSize: session.contextWindowSize,
-        });
-    }
-
-    public getLastActiveAt(sessionId: string): number {
-        const session = this.getOrCreateSession(sessionId);
-        return session.lastActiveAt
-            ?? (session.messages.length > 0 ? session.messages[session.messages.length - 1].timestamp : session.updatedAt);
-    }
-
-    /** 记录底层引擎报告的上下文 Token 消耗与窗口大小 */
-    public setUsage(sessionId: string, tokens: number, windowSize?: number): void {
-        const session = this.getOrCreateSession(sessionId);
-        session.contextTokens = tokens;
-        if (windowSize !== undefined && windowSize > 0) {
-            session.contextWindowSize = windowSize;
-        }
-        session.updatedAt = Date.now();
-        this.appendEvent(sessionId, {
-            t: 'usage',
-            at: Date.now(),
-            contextTokens: tokens,
-            contextWindowSize: session.contextWindowSize,
-        });
-    }
-
-    /** 会话轮换到新 DSH 实例时，重置底层 Token 统计与估算起点 */
-    public resetSessionUsage(sessionId: string, startSeq?: number): void {
-        const session = this.getOrCreateSession(sessionId);
-        session.contextTokens = undefined;
-        const resolvedStartSeq = startSeq ?? (session.currentSeq + 1);
-        session.activeSessionStartSeq = resolvedStartSeq;
-        this.appendEvent(sessionId, {
-            t: 'usage',
-            at: Date.now(),
-            contextTokens: undefined,
-            contextWindowSize: session.contextWindowSize,
-            activeSessionStartSeq: resolvedStartSeq,
-        });
-    }
-
-    /** 估算当前会话累积字符折合 Token（中英混合按约 2 字符/Token 估算，仅统计当前 DSH 实例的消息） */
-    public estimateTokens(sessionId: string): number {
-        const session = this.getOrCreateSession(sessionId);
-        const startSeq = session.activeSessionStartSeq ?? 0;
-        let totalChars = 0;
-        for (const msg of session.messages) {
-            if ((msg.seq ?? 0) >= startSeq) {
-                totalChars += msg.content?.length ?? 0;
-                if (msg.toolCalls) {
-                    for (const t of msg.toolCalls) {
-                        totalChars += (t.name?.length ?? 0) + (t.summary?.length ?? 0);
-                    }
-                }
+    public getReconcileData(sid: string, lastSeq: number, incremental = lastSeq > 0, compact = false, skipMessages = false) {
+        const session = this.getOrCreateSession(sid);
+        const messages: AssistantMessage[] = [];
+        if (!skipMessages) {
+            const rows = incremental
+                ? this.storage.sql('SELECT * FROM messages WHERE sid=? AND max(seq,title_seq)>? ORDER BY ordinal').iterate(sid, lastSeq)
+                : this.storage.sql('SELECT * FROM messages WHERE sid=? ORDER BY ordinal DESC LIMIT 100').iterate(sid);
+            for (const row of rows) messages.push(this.dirty.get(sid)?.get(String(row.id)) ?? this.storage.hydrate(row, compact, true));
+            if (!incremental) messages.reverse();
+            else for (const pending of this.dirty.get(sid)?.values() ?? []) {
+                if (pending.seq > lastSeq && !messages.includes(pending)) messages.push(pending);
             }
         }
-        return Math.ceil(totalChars / 2);
+        const deleted = incremental ? this.storage.sql('SELECT id FROM deleted WHERE sid=? AND seq>? ORDER BY seq')
+            .all(sid, lastSeq).map(r => String(r.id)) : [];
+        return { messages, deletedMessageIds: deleted.length ? deleted : undefined, taskState: session.taskState,
+            pendingApprovals: session.pendingApprovals, currentSeq: session.currentSeq };
     }
 
+    public *history(sid: string, boundary: number, before?: ChatHistoryCursor, active = false) {
+        const where = active ? " AND status='processing'" : before ? ' AND (at,ordinal)<(?,?)' : '';
+        const rows = this.storage.sql(`SELECT * FROM messages WHERE sid=? AND seq>?${where} ORDER BY at DESC, ordinal DESC`)
+            .iterate(sid, boundary, ...(!active && before ? [before.timestamp, before.order] : []));
+        for (const row of rows) {
+            const message = this.dirty.get(sid)?.get(String(row.id)) ?? this.storage.hydrate(row, true, true);
+            yield { message, order: Number(row.ordinal), timestamp: message.timestamp };
+        }
+    }
+
+    public listSessionIds(): string[] { return [...this.sessions.keys()]; }
+
+    public recordActivity(sid: string, timestamp = Date.now()): void {
+        this.commit(this.getOrCreateSession(sid), { lastActiveAt: timestamp, updatedAt: timestamp, archiveRestored: false });
+    }
+
+    public getLastActiveAt(sid: string): number {
+        const session = this.getOrCreateSession(sid);
+        return session.lastActiveAt ?? Number(this.storage.sql('SELECT at FROM messages WHERE sid=? ORDER BY ordinal DESC LIMIT 1').get(sid)?.at ?? session.updatedAt);
+    }
+
+    public setUsage(sid: string, tokens: number, windowSize?: number): void {
+        this.commit(this.getOrCreateSession(sid), { contextTokens: tokens, ...(windowSize && windowSize > 0 && { contextWindowSize: windowSize }) });
+    }
+
+    public resetSessionUsage(sid: string, startSeq?: number): void {
+        const session = this.getOrCreateSession(sid);
+        this.commit(session, { contextTokens: undefined, activeSessionStartSeq: startSeq ?? session.currentSeq + 1 });
+    }
+
+    public estimateTokens(sid: string): number {
+        const session = this.getOrCreateSession(sid);
+        const row = this.storage.sql(`SELECT sum(chars + coalesce((SELECT sum(chars) FROM tools t
+            WHERE t.sid=m.sid AND t.mid=m.id),0)) AS total FROM messages m WHERE sid=? AND seq>=?`).get(sid, session.activeSessionStartSeq ?? 0);
+        return Math.ceil(Number(row?.total) / 2);
+    }
     public getUsage(sessionId: string): { tokens: number; windowSize: number; ratio: number } {
         const session = this.getOrCreateSession(sessionId);
         const windowSize = session.contextWindowSize && session.contextWindowSize > 0
@@ -1115,68 +514,25 @@ export class SessionManager {
         return this.isIdle(sessionId, idleTimeoutMs) && this.isCapacityOver(sessionId, minRatio);
     }
 
-    public getPendingBackgroundPath(sessionId: string): string {
-        const dir = this.ensureSessionDir(sessionId);
-        return path.join(dir, 'pending_background.txt');
+
+    public hasPendingBackground(sid: string): boolean { return !!this.getPendingBackground(sid); }
+
+    public getPendingBackground(sid: string): string | null {
+        const memo = this.storage.sql('SELECT background FROM sessions WHERE sid=?').get(sid)?.background;
+        return typeof memo === 'string' && memo.trim() || null;
     }
 
-    public hasPendingBackground(sessionId: string): boolean {
-        try {
-            return fs.existsSync(this.getPendingBackgroundPath(sessionId));
-        } catch {
-            return false;
-        }
+    public setPendingBackground(sid: string, content: string, _durable = false): void {
+        this.getOrCreateSession(sid);
+        this.storage.sql('UPDATE sessions SET background=? WHERE sid=?').run(content, sid);
     }
 
-    public getPendingBackground(sessionId: string): string | null {
-        try {
-            const p = this.getPendingBackgroundPath(sessionId);
-            if (fs.existsSync(p)) {
-                const content = fs.readFileSync(p, 'utf8').trim();
-                return content.length > 0 ? content : null;
-            }
-        } catch (err) {
-            console.warn(`[SessionManager] 读取 pending_background.txt 失败: ${err}`);
-        }
-        return null;
+    public clearPendingBackground(sid: string): void {
+        this.storage.sql('UPDATE sessions SET background=NULL WHERE sid=?').run(sid);
     }
 
-    public setPendingBackground(sessionId: string, content: string, durable = false): void {
-        const dir = this.ensureSessionDir(sessionId);
-        const targetPath = path.join(dir, 'pending_background.txt');
-        const tmpPath = path.join(dir, `pending_background.txt.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`);
-        fs.writeFileSync(tmpPath, content, { encoding: 'utf8', mode: 0o600 });
-        if (durable) {
-            const fd = fs.openSync(tmpPath, 'r');
-            try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-        }
-        fs.renameSync(tmpPath, targetPath);
-        if (durable && process.platform !== 'win32') {
-            const fd = fs.openSync(dir, 'r');
-            try { fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-        }
-    }
-
-    public clearPendingBackground(sessionId: string): void {
-        try {
-            const p = this.getPendingBackgroundPath(sessionId);
-            if (fs.existsSync(p)) {
-                fs.unlinkSync(p);
-            }
-        } catch (err) {
-            console.warn(`[SessionManager] 清理 pending_background.txt 失败: ${err}`);
-        }
-    }
-
-    /** 标记/清除「轮换已开始但接力上下文尚未交付」的状态（随事件日志持久化） */
-    public setHandoffPending(sessionId: string, pending: boolean, at = Date.now()): void {
-        const session = this.getOrCreateSession(sessionId);
-        if (session.handoffPending === pending) {
-            return;
-        }
-        session.handoffPending = pending;
-        session.updatedAt = at;
-        this.appendEvent(sessionId, { t: 'handoff', at, handoffPending: pending });
+    public setHandoffPending(sid: string, pending: boolean, at = Date.now()): void {
+        this.commit(this.getOrCreateSession(sid), { handoffPending: pending, updatedAt: at });
     }
 
     public isHandoffPending(sessionId: string): boolean {
@@ -1208,12 +564,18 @@ export class SessionManager {
         return text;
     }
 
+    private *dialogue(sid: string, reverse = false) {
+        const rows = this.storage.sql(`SELECT * FROM messages WHERE sid=? AND status NOT IN ('queued','error')
+            ORDER BY ordinal ${reverse ? 'DESC' : 'ASC'}`).iterate(sid);
+        for (const row of rows) {
+            const message = this.dirty.get(sid)?.get(String(row.id)) ?? this.storage.hydrate(row, true, true, true);
+            if ((message.role === 'user' || message.role === 'assistant') && (message.content.trim() || message.attachments?.length || message.quote)) yield message;
+        }
+    }
+
     public getHistoryDialogue(sessionId: string): string {
-        const session = this.getOrCreateSession(sessionId);
         const lines: string[] = [];
-        for (const m of session.messages) {
-            if (m.role !== 'user' && m.role !== 'assistant') continue;
-            if (m.status === 'error' || m.status === 'queued') continue;
+        for (const m of this.dialogue(sessionId)) {
             const text = this.formatMessageWithAttachments(m);
             if (!text) continue;
             lines.push(`${m.role === 'user' ? '主人' : '助理'}: ${text}`);
@@ -1234,37 +596,16 @@ export class SessionManager {
         maxChars = 1800,
         options?: { excludePrompt?: string }
     ): string {
-        const session = this.getOrCreateSession(sessionId);
-        let dialogue = session.messages.filter(
-            (m) =>
-                (m.role === 'user' || m.role === 'assistant') &&
-                this.formatMessageWithAttachments(m).length > 0 &&
-                m.status !== 'error' &&
-                m.status !== 'queued'
-        );
-        if (dialogue.length === 0) {
-            return '';
-        }
-
-        if (options?.excludePrompt) {
-            const trimmedPrompt = options.excludePrompt.trim();
-            for (let i = dialogue.length - 1; i >= 0; i--) {
-                if (dialogue[i].role === 'user' && dialogue[i].content.trim() === trimmedPrompt) {
-                    dialogue = dialogue.slice(0, i).concat(dialogue.slice(i + 1));
-                    break;
-                }
-            }
-            if (dialogue.length === 0) {
-                return '';
-            }
-        }
-
+        let exclude = options?.excludePrompt?.trim();
         const selected: string[] = [];
         let accumulatedLength = 0;
         let turnsCount = 0;
 
-        for (let i = dialogue.length - 1; i >= 0; i--) {
-            const m = dialogue[i];
+        for (const m of this.dialogue(sessionId, true)) {
+            if (exclude && m.role === 'user' && m.content.trim() === exclude) {
+                exclude = undefined;
+                continue;
+            }
             const speaker = m.role === 'user' ? '主人' : '助理';
             const formattedText = this.formatMessageWithAttachments(m);
             let line = `${speaker}: ${formattedText}`;
