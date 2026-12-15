@@ -10,6 +10,7 @@ import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { TaskReportStore } from '../dist/nativeTaskReporting.js';
+import { setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 function fixture(t, onPrompt) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-report-acp-'));
@@ -36,11 +37,12 @@ function fixture(t, onPrompt) {
             return { context: await contextReady, closed, close: async () => { stop(); await closed; } };
         },
     });
-    const config = { port: 0, host: '127.0.0.1', token: 'fixture', workspace: root, dataDir: path.join(root, 'data'), assistantName: 'Fixture' };
+    const { keyPair, authorizedKeysPath } = setupTestAuth(root);
+    const config = { port: 0, host: '127.0.0.1', authorizedKeysPath, workspace: root, dataDir: path.join(root, 'data'), assistantName: 'Fixture' };
     const server = new LvtianServer(config, sm, mm, engine);
     server.taskReportStore = store;
     t.after(async () => { await server.stop(); store.close(); fs.rmSync(root, { recursive: true, force: true }); });
-    return { sm, store, server, engine };
+    return { sm, store, server, engine, keyPair };
 }
 function enqueue(store, text) {
     const receipt = { messageId: 'delivery-ten-repos', deliveredAt: new Date().toISOString(), scheduledAt: new Date().toISOString() };
@@ -107,13 +109,14 @@ test('reconnected client sees processing round then terminal failure without buf
     const promptEntered = new Promise(resolve => { entered = resolve; });
     let finish;
     const gate = new Promise(resolve => { finish = resolve; });
-    const { sm, store, server } = fixture(t, async c => {
+    const { sm, store, server, keyPair } = fixture(t, async c => {
         await emit(c, '私有缓冲半截文本'); entered(); await gate; return 'cancelled';
     });
     await server.start();
     const reportDone = server.reportNativeTask(enqueue(store, '原始完整结果'));
     await promptEntered;
-    const ws = new WebSocket(`ws://127.0.0.1:${server.httpServer.address().port}`);
+    const port = server.httpServer.address().port;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
     const messages = [];
     const waitFor = predicate => new Promise((resolve, reject) => {
         const timer = setTimeout(() => { ws.off('message', listener); reject(new Error('expected server state not received')); }, 3000);
@@ -124,7 +127,7 @@ test('reconnected client sees processing round then terminal failure without buf
     t.after(() => ws.terminate());
     await new Promise(resolve => ws.once('open', resolve));
     const authenticated = waitFor(m => m.type === 'auth_result');
-    ws.send(JSON.stringify({ type: 'auth', token: 'fixture' })); await authenticated;
+    ws.send(JSON.stringify({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) })); await authenticated;
     const synchronized = waitFor(m => m.type === 'sync_result');
     ws.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
     assert.equal((await synchronized).taskState, 'processing');

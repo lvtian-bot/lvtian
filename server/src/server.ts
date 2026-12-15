@@ -20,6 +20,7 @@ import { createRequire } from 'node:module';
 import type WebSocket from 'ws';
 import type { WebSocketServer } from 'ws';
 import { ServerConfig } from './config.js';
+import { resolveClientIp, SshAuthManager } from './sshAuth.js';
 import {
     ChatSyncPush, createChatSyncPush, isChatPushToken, NOTIFICATION_CHANNEL_HEADER,
     readSystemNotification, SYSTEM_NOTIFICATION_HEADER,
@@ -81,15 +82,32 @@ const DSH_RUNTIME_VERSION = (require('@deepseek-ai/dsh/package.json') as { versi
 // 传输上限需覆盖最坏膨胀并留出 JSON 结构（path 等字段）余量，避免合法内容在传输层被误拒
 const SAVE_BODY_MAX_BYTES = 5 * 1024 * 1024 * 6 + 2 * 1024 * 1024;
 
+export interface LvtianServerOptions {
+    internalTaskToken?: string;
+    sessionTtlMs?: number;
+    wsAuthTimeoutMs?: number;
+    maxUnauthenticatedWs?: number;
+    maxTotalWs?: number;
+    rateLimitWindowMs?: number;
+    rateLimitMaxFailures?: number;
+    rateLimitBlockMs?: number;
+    rateLimitSessionMaxFailures?: number;
+}
+
 interface AuthenticatedSocket extends WebSocket {
     connectionId?: number;
     loggedAuthFailure?: boolean;
     connectionTrace?: string;
     compactHistory?: boolean;
     isAuthenticated?: boolean;
+    authFailed?: boolean;
     supportsQuestions?: boolean;
     isAlive?: boolean;
     sessionId?: string;
+    requestHost?: string;
+    clientIp?: string;
+    keyFingerprint?: string;
+    authTimeoutTimer?: ReturnType<typeof setTimeout>;
 }
 
 export class LvtianServer {
@@ -242,6 +260,10 @@ export class LvtianServer {
     );
     private readonly accountUsage: AccountUsageService;
     private readonly modelCredentials: ModelCredentialsService;
+    private readonly sshAuth: SshAuthManager;
+    private readonly wsAuthTimeoutMs: number;
+    private readonly maxUnauthenticatedWs: number;
+    private readonly maxTotalWs: number;
 
     constructor(
         config: ServerConfig,
@@ -256,8 +278,27 @@ export class LvtianServer {
         accountUsage?: AccountUsageService,
         private weixin?: WeixinChat,
         googleWorkspace?: GoogleWorkspaceConnector,
+        options?: LvtianServerOptions,
     ) {
         this.config = config;
+        this.wsAuthTimeoutMs = options?.wsAuthTimeoutMs ?? 10_000;
+        this.maxUnauthenticatedWs = options?.maxUnauthenticatedWs ?? 32;
+        this.maxTotalWs = options?.maxTotalWs ?? 128;
+        const keysPath = config.authorizedKeysPath ?? path.join(config.dataDir, 'authorized_keys');
+        this.sshAuth = new SshAuthManager(keysPath, {
+            internalTaskToken: options?.internalTaskToken,
+            sessionTtlMs: options?.sessionTtlMs,
+            rateLimitWindowMs: options?.rateLimitWindowMs,
+            rateLimitMaxFailures: options?.rateLimitMaxFailures,
+            rateLimitBlockMs: options?.rateLimitBlockMs,
+            rateLimitSessionMaxFailures: options?.rateLimitSessionMaxFailures,
+            onKeysRevoked: revoked => this.disconnectRevokedKeys(revoked),
+            onKeysReloadWarning: warnings => {
+                for (const warning of warnings) {
+                    console.warn(`[Auth] ${warning}`);
+                }
+            },
+        });
         this.sessionManager = sessionManager;
         this.memoryManager = memoryManager;
         this.webEngine = webEngine;
@@ -318,13 +359,72 @@ export class LvtianServer {
         this.setupWebSocket();
     }
 
-    private isAuthorized(req: http.IncomingMessage): boolean {
-        const authHeader = req.headers.authorization;
-        if (!authHeader || !authHeader.startsWith('Bearer ')) {
-            return false;
+    private disconnectRevokedKeys(revoked: ReadonlySet<string>): void {
+        if (!this.wss || revoked.size === 0) return;
+        this.wss.clients.forEach((client: WebSocket) => {
+            const ws = client as AuthenticatedSocket;
+            if (ws.isAuthenticated && ws.keyFingerprint && revoked.has(ws.keyFingerprint)) {
+                this.rejectAndClose(ws, {
+                    type: 'auth_result',
+                    success: false,
+                    code: 'UNAUTHORIZED',
+                    error: '设备公钥已被撤销',
+                }, 4001, 'Key revoked');
+            }
+        });
+    }
+
+    private rejectAndClose(
+        ws: AuthenticatedSocket,
+        msg: ServerMessage,
+        closeCode = 4001,
+        reason = 'Unauthorized',
+    ): void {
+        ws.authFailed = true;
+        if (ws.authTimeoutTimer) {
+            clearTimeout(ws.authTimeoutTimer);
+            ws.authTimeoutTimer = undefined;
         }
-        const token = authHeader.slice(7).trim();
-        return token === this.config.token;
+        const closeSocket = () => {
+            try {
+                if (ws.readyState === WS.OPEN || ws.readyState === WS.CONNECTING) {
+                    ws.close(closeCode, reason);
+                }
+            } catch {
+                // ignore
+            }
+        };
+        if (ws.readyState !== WS.OPEN) {
+            closeSocket();
+            return;
+        }
+        try {
+            ws.send(JSON.stringify(msg), () => closeSocket());
+        } catch {
+            closeSocket();
+        }
+    }
+
+    private authorizeHttp(req: http.IncomingMessage, pathname: string): { ok: true } | { ok: false; status: 401 | 429; code: 'UNAUTHORIZED' | 'RATE_LIMITED' } {
+        const clientIp = resolveClientIp(req);
+        const authHeader = req.headers.authorization;
+        const bearer = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+
+        if (bearer && this.sshAuth.isInternalTaskAuthorized(req, pathname, bearer)) {
+            return { ok: true };
+        }
+        if (this.sshAuth.isRateLimited(clientIp, 'session')) {
+            return { ok: false, status: 429, code: 'RATE_LIMITED' };
+        }
+        if (bearer && this.sshAuth.verifySession(bearer)) {
+            return { ok: true };
+        }
+        const limited = this.sshAuth.recordFailure(clientIp, 'session');
+        return {
+            ok: false,
+            status: limited ? 429 : 401,
+            code: limited ? 'RATE_LIMITED' : 'UNAUTHORIZED',
+        };
     }
 
     private async readJsonBody<T>(req: http.IncomingMessage, maxBytes = 30 * 1024 * 1024): Promise<T> {
@@ -408,17 +508,6 @@ export class LvtianServer {
             return;
         }
 
-        // 设置 CORS
-        res.setHeader('Access-Control-Allow-Origin', '*');
-        res.setHeader('Access-Control-Allow-Methods', 'GET, POST, OPTIONS');
-        res.setHeader('Access-Control-Allow-Headers', 'Authorization, Content-Type');
-
-        if (req.method === 'OPTIONS') {
-            res.writeHead(204);
-            res.end();
-            return;
-        }
-
         // 健康检查（仅提供存活状态，不泄露工作区内部路径）
         if (pathname === '/health' && req.method === 'GET') {
             const remote = req.socket.remoteAddress;
@@ -437,10 +526,110 @@ export class LvtianServer {
             return;
         }
 
-        // 统一鉴权拦截：所有 /api/* 均需要 Bearer Token
+        // 公钥签名换取短期会话令牌（无需 Bearer，单独受签名限流保护）
+        if (pathname === '/api/auth/challenge') {
+            if (req.method !== 'POST') {
+                await sendJson(req, res, 405, { error: '方法不允许' }, { Allow: 'POST', 'Cache-Control': 'no-store' });
+                return;
+            }
+            const clientIp = resolveClientIp(req);
+            const issued = this.sshAuth.issueChallenge(clientIp);
+            if (!issued.ok) {
+                await sendJson(req, res, 429, { error: '认证尝试过于频繁，请稍后再试', code: 'RATE_LIMITED' }, { 'Cache-Control': 'no-store' });
+                return;
+            }
+            await sendJson(req, res, 200, {
+                challenge: issued.challenge,
+                serverTime: issued.serverTime,
+                expiresIn: issued.expiresIn,
+            }, { 'Cache-Control': 'no-store' });
+            return;
+        }
+
+        if (pathname === '/api/auth/session') {
+            if (req.method !== 'POST') {
+                await sendJson(req, res, 405, { error: '方法不允许' }, { Allow: 'POST', 'Cache-Control': 'no-store' });
+                return;
+            }
+            const clientIp = resolveClientIp(req);
+            if (this.sshAuth.isRateLimited(clientIp, 'signature')) {
+                await sendJson(req, res, 429, { error: '认证尝试过于频繁，请稍后再试', code: 'RATE_LIMITED' }, { 'Cache-Control': 'no-store' });
+                return;
+            }
+            let body: { timestamp?: unknown; nonce?: unknown; signature?: unknown } | undefined;
+            try {
+                const parsed = await this.readJsonBody<unknown>(req, 16 * 1024);
+                if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+                    body = parsed as { timestamp?: unknown; nonce?: unknown; signature?: unknown };
+                }
+            } catch {
+                body = undefined;
+            }
+            if (!body) {
+                const blocked = this.sshAuth.recordFailure(clientIp, 'signature');
+                await sendJson(
+                    req,
+                    res,
+                    blocked ? 429 : 400,
+                    blocked
+                        ? { error: '认证尝试过于频繁，请稍后再试', code: 'RATE_LIMITED' }
+                        : { error: '请求格式无效', code: 'PARAM_INVALID' },
+                    { 'Cache-Control': 'no-store' },
+                );
+                return;
+            }
+            const verified = this.sshAuth.verifyAuthSignature({
+                clientIp,
+                hostHeader: req.headers.host,
+                action: 'session',
+                timestamp: body.timestamp,
+                nonce: body.nonce,
+                signature: body.signature,
+            });
+            if (!verified.ok) {
+                if (verified.code === 'CLOCK_SKEW') {
+                    await sendJson(req, res, 401, {
+                        error: '设备时间偏差过大',
+                        code: 'CLOCK_SKEW',
+                        serverTime: verified.serverTime,
+                        challenge: verified.challenge,
+                    }, { 'Cache-Control': 'no-store' });
+                    return;
+                }
+                if (verified.code === 'RATE_LIMITED') {
+                    await sendJson(req, res, 429, { error: '认证尝试过于频繁，请稍后再试', code: 'RATE_LIMITED' }, { 'Cache-Control': 'no-store' });
+                    return;
+                }
+                await sendJson(req, res, 401, { error: '设备未授权', code: 'UNAUTHORIZED' }, { 'Cache-Control': 'no-store' });
+                return;
+            }
+            await sendJson(req, res, 200, {
+                sessionToken: verified.sessionToken,
+                expiresAt: verified.expiresAt,
+                fingerprint: verified.fingerprint,
+                serverInfo: {
+                    version: SERVER_VERSION,
+                    workspace: this.config.workspace,
+                    assistantName: this.config.assistantName,
+                },
+            }, { 'Cache-Control': 'no-store' });
+            return;
+        }
+
+        // 统一鉴权拦截：所有其余 /api/* 均需要有效的短期会话令牌（或回环内部任务凭据）
         if (pathname.startsWith('/api/')) {
-            if (!this.isAuthorized(req)) {
-                await sendJson(req, res, 401, { error: '无效的访问令牌（Unauthorized）' });
+            const auth = this.authorizeHttp(req, pathname);
+            if (!auth.ok) {
+                await sendJson(
+                    req,
+                    res,
+                    auth.status,
+                    {
+                        error: auth.code === 'RATE_LIMITED' ? '认证尝试过于频繁，请稍后再试' : '无效的访问令牌（Unauthorized）',
+                        code: auth.code,
+                    },
+                    { 'Cache-Control': 'no-store' },
+                );
                 return;
             }
         }
@@ -894,14 +1083,39 @@ export class LvtianServer {
             console.warn(`[Server] WebSocketServer 错误: ${err.message}`);
         });
 
-        this.wss.on('connection', (ws: AuthenticatedSocket) => {
+        this.wss.on('connection', (ws: AuthenticatedSocket, req: http.IncomingMessage) => {
+            let unauthCount = 0;
+            this.wss.clients.forEach((client: WebSocket) => {
+                if (!(client as AuthenticatedSocket).isAuthenticated) unauthCount += 1;
+            });
+            if (this.wss.clients.size > this.maxTotalWs || unauthCount > this.maxUnauthenticatedWs) {
+                console.warn('[Server:connection] rejected_over_limit', {
+                    total: this.wss.clients.size,
+                    unauthenticated: unauthCount,
+                });
+                ws.close(1013, 'Too many connections');
+                return;
+            }
+
             ws.connectionId = ++this.nextConnectionId;
             ws.connectionTrace = randomUUID();
+            ws.clientIp = resolveClientIp(req);
+            ws.requestHost = req.headers.host;
             const openedAt = Date.now();
             console.info('[Server:connection]', ws.connectionId, 'open', { trace: ws.connectionTrace });
             ws.isAlive = true;
             ws.isAuthenticated = false;
+            ws.authFailed = false;
             ws.sessionId = 'main';
+            ws.authTimeoutTimer = setTimeout(() => {
+                ws.authTimeoutTimer = undefined;
+                if (!ws.isAuthenticated && !ws.authFailed) {
+                    console.info('[Server:connection]', ws.connectionId, 'auth_timeout', { trace: ws.connectionTrace });
+                    ws.authFailed = true;
+                    ws.close(4008, 'Authentication timeout');
+                }
+            }, this.wsAuthTimeoutMs);
+            ws.authTimeoutTimer.unref?.();
 
             // 监听每个连接的 error 事件，防止非法帧或超限 payload 触发未捕获异常导致服务崩溃
             ws.on('error', (err: Error) => {
@@ -913,6 +1127,7 @@ export class LvtianServer {
             });
 
             ws.on('message', (raw: Buffer) => {
+                if (ws.authFailed) return;
                 try {
                     const msg = JSON.parse(raw.toString('utf8')) as ClientMessage;
                     this.handleClientMessage(ws, msg).catch((err) => {
@@ -920,10 +1135,23 @@ export class LvtianServer {
                     });
                 } catch (err) {
                     console.warn(`[Server] 解析客户端消息失败: ${err}`);
+                    if (!ws.isAuthenticated && !ws.authFailed) {
+                        this.sshAuth.recordFailure(ws.clientIp ?? 'unknown', 'signature');
+                        this.rejectAndClose(ws, {
+                            type: 'auth_result',
+                            success: false,
+                            code: 'UNAUTHORIZED',
+                            error: '认证报文格式无效',
+                        }, 4001, 'Unauthorized');
+                    }
                 }
             });
 
             ws.on('close', (code) => {
+                if (ws.authTimeoutTimer) {
+                    clearTimeout(ws.authTimeoutTimer);
+                    ws.authTimeoutTimer = undefined;
+                }
                 console.info('[Server:connection]', ws.connectionId, 'close', { trace: ws.connectionTrace, code, elapsedMs: Date.now() - openedAt });
             });
         });
@@ -943,49 +1171,160 @@ export class LvtianServer {
     }
 
     private async handleClientMessage(ws: AuthenticatedSocket, msg: ClientMessage): Promise<void> {
-        if (!msg || typeof msg.type !== 'string') return;
+        if (ws.authFailed) return;
+        if (!msg || typeof msg.type !== 'string') {
+            if (!ws.isAuthenticated) {
+                this.sshAuth.recordFailure(ws.clientIp ?? 'unknown', 'signature');
+                this.rejectAndClose(ws, {
+                    type: 'auth_result',
+                    success: false,
+                    code: 'UNAUTHORIZED',
+                    error: '认证报文格式无效',
+                }, 4001, 'Unauthorized');
+            }
+            return;
+        }
         if ('sessionId' in msg && typeof msg.sessionId !== 'string') return;
         // 收到客户端任何上行报文均标记连接存活，避免被心跳检测误杀
         ws.isAlive = true;
 
-        if (!ws.isAuthenticated && !ws.loggedAuthFailure &&
-            (msg.type !== 'auth' || msg.token !== this.config.token)) {
-            ws.loggedAuthFailure = true;
-            console.info('[Server:connection]', ws.connectionId, 'authentication_failed', { trace: ws.connectionTrace });
-        }
-
         // 未认证拦截
         if (!ws.isAuthenticated && msg.type !== 'auth') {
-            this.send(ws, {
+            if (!ws.loggedAuthFailure) {
+                ws.loggedAuthFailure = true;
+                console.info('[Server:connection]', ws.connectionId, 'authentication_failed', { trace: ws.connectionTrace });
+            }
+            this.sshAuth.recordFailure(ws.clientIp ?? 'unknown', 'session');
+            this.rejectAndClose(ws, {
                 type: 'auth_result',
                 success: false,
-                error: '请先完成访问令牌认证',
-            });
+                code: 'UNAUTHORIZED',
+                error: '请先完成设备公钥认证',
+            }, 4001, 'Unauthorized');
             return;
         }
 
         switch (msg.type) {
             case 'auth': {
-                if (msg.token === this.config.token) {
-                    if (!ws.isAuthenticated) console.info('[Server:connection]', ws.connectionId, 'authenticated', { trace: ws.connectionTrace });
-                    ws.isAuthenticated = true;
-                    this.send(ws, {
-                        type: 'auth_result',
-                        success: true,
-                        connectionTrace: ws.connectionTrace,
-                        serverInfo: {
-                            version: SERVER_VERSION,
-                            workspace: this.config.workspace,
-                            assistantName: this.config.assistantName,
-                        },
-                    });
-                } else {
-                    this.send(ws, {
-                        type: 'auth_result',
-                        success: false,
-                        error: '访问令牌错误',
-                    });
+                if (ws.isAuthenticated) return;
+                const clientIp = ws.clientIp ?? 'unknown';
+
+                if ('sessionToken' in msg && typeof msg.sessionToken === 'string') {
+                    if (this.sshAuth.isRateLimited(clientIp, 'session')) {
+                        ws.loggedAuthFailure = true;
+                        console.info('[Server:connection]', ws.connectionId, 'authentication_failed', { trace: ws.connectionTrace });
+                        this.rejectAndClose(ws, {
+                            type: 'auth_result',
+                            success: false,
+                            code: 'RATE_LIMITED',
+                            error: '认证尝试过于频繁，请稍后再试',
+                        }, 4001, 'Rate limited');
+                        break;
+                    }
+                    const session = this.sshAuth.verifySession(msg.sessionToken);
+                    if (session) {
+                        if (ws.authTimeoutTimer) {
+                            clearTimeout(ws.authTimeoutTimer);
+                            ws.authTimeoutTimer = undefined;
+                        }
+                        ws.isAuthenticated = true;
+                        ws.keyFingerprint = session.fingerprint;
+                        console.info('[Server:connection]', ws.connectionId, 'authenticated', { trace: ws.connectionTrace });
+                        this.send(ws, {
+                            type: 'auth_result',
+                            success: true,
+                            fingerprint: session.fingerprint,
+                            connectionTrace: ws.connectionTrace,
+                            serverInfo: {
+                                version: SERVER_VERSION,
+                                workspace: this.config.workspace,
+                                assistantName: this.config.assistantName,
+                            },
+                        });
+                    } else {
+                        const limited = this.sshAuth.recordFailure(clientIp, 'session');
+                        ws.loggedAuthFailure = true;
+                        console.info('[Server:connection]', ws.connectionId, 'authentication_failed', { trace: ws.connectionTrace });
+                        this.rejectAndClose(ws, {
+                            type: 'auth_result',
+                            success: false,
+                            code: limited ? 'RATE_LIMITED' : 'SESSION_EXPIRED',
+                            error: limited ? '认证尝试过于频繁，请稍后再试' : '会话已过期，请重新认证',
+                        }, 4001, limited ? 'Rate limited' : 'Session expired');
+                    }
+                    break;
                 }
+
+                if ('timestamp' in msg && 'nonce' in msg && 'signature' in msg) {
+                    const verified = this.sshAuth.verifyAuthSignature({
+                        clientIp,
+                        hostHeader: ws.requestHost,
+                        action: 'ws',
+                        timestamp: msg.timestamp,
+                        nonce: msg.nonce,
+                        signature: msg.signature,
+                    });
+                    if (verified.ok) {
+                        if (ws.authTimeoutTimer) {
+                            clearTimeout(ws.authTimeoutTimer);
+                            ws.authTimeoutTimer = undefined;
+                        }
+                        ws.isAuthenticated = true;
+                        ws.keyFingerprint = verified.fingerprint;
+                        console.info('[Server:connection]', ws.connectionId, 'authenticated', { trace: ws.connectionTrace });
+                        this.send(ws, {
+                            type: 'auth_result',
+                            success: true,
+                            sessionToken: verified.sessionToken,
+                            expiresAt: verified.expiresAt,
+                            fingerprint: verified.fingerprint,
+                            connectionTrace: ws.connectionTrace,
+                            serverInfo: {
+                                version: SERVER_VERSION,
+                                workspace: this.config.workspace,
+                                assistantName: this.config.assistantName,
+                            },
+                        });
+                    } else {
+                        ws.loggedAuthFailure = true;
+                        console.info('[Server:connection]', ws.connectionId, 'authentication_failed', { trace: ws.connectionTrace });
+                        if (verified.code === 'CLOCK_SKEW') {
+                            this.rejectAndClose(ws, {
+                                type: 'auth_result',
+                                success: false,
+                                code: 'CLOCK_SKEW',
+                                serverTime: verified.serverTime,
+                                challenge: verified.challenge,
+                                error: '设备时间偏差过大',
+                            }, 4001, 'CLOCK_SKEW');
+                        } else if (verified.code === 'RATE_LIMITED') {
+                            this.rejectAndClose(ws, {
+                                type: 'auth_result',
+                                success: false,
+                                code: 'RATE_LIMITED',
+                                error: '认证尝试过于频繁，请稍后再试',
+                            }, 4001, 'Rate limited');
+                        } else {
+                            this.rejectAndClose(ws, {
+                                type: 'auth_result',
+                                success: false,
+                                code: 'UNAUTHORIZED',
+                                error: '设备未授权',
+                            }, 4001, 'Unauthorized');
+                        }
+                    }
+                    break;
+                }
+
+                this.sshAuth.recordFailure(clientIp, 'signature');
+                ws.loggedAuthFailure = true;
+                console.info('[Server:connection]', ws.connectionId, 'authentication_failed', { trace: ws.connectionTrace });
+                this.rejectAndClose(ws, {
+                    type: 'auth_result',
+                    success: false,
+                    code: 'UNAUTHORIZED',
+                    error: '认证报文格式无效',
+                }, 4001, 'Unauthorized');
                 break;
             }
 
@@ -1457,11 +1796,17 @@ export class LvtianServer {
             await this.nativeTasks?.stop();
         }
 
+        this.sshAuth.close();
         if (this.heartbeatInterval) {
             clearInterval(this.heartbeatInterval);
         }
         // 终止所有存活的客户端 WebSocket，避免 wss.close() 等待未断开客户端导致关停挂起
         this.wss.clients.forEach((client: WebSocket) => {
+            const socket = client as AuthenticatedSocket;
+            if (socket.authTimeoutTimer) {
+                clearTimeout(socket.authTimeoutTimer);
+                socket.authTimeoutTimer = undefined;
+            }
             try {
                 client.terminate();
             } catch {

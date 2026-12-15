@@ -19,6 +19,7 @@ import { SessionManager } from '../dist/sessionManager.js';
 import { loadWeixinBinding, privateWeixinDir, saveNewWeixinBinding } from '../dist/weixinBinding.js';
 import { WeixinChat } from '../dist/weixinChat.js';
 import { ILINK_ORIGIN, WeixinIlink } from '../dist/weixinIlink.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 const binding = {
     id: '00000000-0000-0000-0000-000000000001',
@@ -47,7 +48,8 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
     const model = path.join(root, 'synthetic.patch.yml');
     const gate = path.join(root, 'first-turn');
     const dshHome = path.join(root, '.dsh');
-    const config = { workspace, dataDir, host: '127.0.0.1', port: 0, token: 'isolated-test', assistantName: 'test' };
+    const { keyPair, authorizedKeysPath } = setupTestAuth(root);
+    const config = { workspace, dataDir, authorizedKeysPath, host: '127.0.0.1', port: 0, assistantName: 'test' };
     await fs.mkdir(privateDir, { mode: 0o700 });
     await fs.mkdir(workspace);
     await fs.writeFile(model, yaml.stringify([
@@ -142,18 +144,20 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
         server = new LvtianServer(config, sessions, memory, engine, undefined, undefined, undefined,
             { wakeDevices: id => pushed.push(id) }, undefined, new WeixinChat(privateDir, binding, api));
         await server.start();
-        const address = '127.0.0.1:' + server.httpServer.address().port;
+        const port = server.httpServer.address().port;
+        const address = '127.0.0.1:' + port;
+        const { sessionToken } = await exchangeSessionToken(`http://${address}`, keyPair);
         const packets = [];
         socket = new WebSocket('ws://' + address);
         socket.on('message', raw => packets.push(JSON.parse(raw)));
         await once(socket, 'open');
         const send = packet => socket.send(JSON.stringify(packet));
-        send({ type: 'auth', token: config.token });
+        send({ type: 'auth', ...keyPair.signAuth({ host: address, action: 'ws' }) });
         await waitFor(() => packets.some(p => p.type === 'auth_result' && p.success));
         send({ type: 'sync', sessionId: 'main', lastSeq: 0 });
         await waitFor(() => packets.some(p => p.type === 'sync_result'));
         const sync = async () => (await fetch('http://' + address + '/api/chat/sync', {
-            headers: { Authorization: 'Bearer ' + config.token },
+            headers: { Authorization: 'Bearer ' + sessionToken },
         })).json();
         return { packets, send, sync, engine };
     };

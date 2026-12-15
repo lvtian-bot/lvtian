@@ -1,0 +1,609 @@
+import assert from 'node:assert/strict';
+import { execFile, spawn } from 'node:child_process';
+import crypto from 'node:crypto';
+import fs from 'node:fs';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { promisify } from 'node:util';
+import { setTimeout as delay } from 'node:timers/promises';
+import WebSocket from 'ws';
+import { loadOrCreateConfig } from '../dist/config.js';
+import { MemoryManager } from '../dist/memoryManager.js';
+import { LvtianServer } from '../dist/server.js';
+import { SessionManager } from '../dist/sessionManager.js';
+import {
+    addAuthorizedKey,
+    buildSshAuthMessage,
+    listAuthorizedKeys,
+    normalizeRequestHost,
+    parseAuthorizedKeysText,
+    parseOpenSshPublicKey,
+    removeAuthorizedKey,
+    resolveClientIp,
+    verifySshSignature,
+} from '../dist/sshAuth.js';
+import { createTestKeyPair, exchangeSessionToken, openAuthenticatedWs, setupTestAuth, writeAuthorizedKeysFile } from './fixtures/sshAuthHelper.mjs';
+
+const execFileAsync = promisify(execFile);
+
+function signWithSshKeygen(keyPath, namespace, inputBuffer) {
+    return new Promise((resolve, reject) => {
+        const child = spawn('ssh-keygen', ['-Y', 'sign', '-f', keyPath, '-n', namespace, '-']);
+        const chunks = [];
+        const errChunks = [];
+        child.stdout.on('data', chunk => chunks.push(chunk));
+        child.stderr.on('data', chunk => errChunks.push(chunk));
+        child.once('error', reject);
+        child.once('close', (code) => {
+            if (code !== 0) {
+                reject(new Error(`ssh-keygen -Y sign exited ${code}: ${Buffer.concat(errChunks).toString('utf8')}`));
+                return;
+            }
+            resolve(Buffer.concat(chunks).toString('utf8'));
+        });
+        child.stdin.end(inputBuffer);
+    });
+}
+
+function createMockEngine() {
+    return {
+        onAutonomousJobReply: undefined,
+        onUncleanMainDisconnect: undefined,
+        configureGoogleWorkspaceTools() {},
+        setContextConsolidator() {},
+        supportsBackgroundRecovery: () => false,
+        isRunning: () => false,
+        hasActiveTasks: () => false,
+        waitForSafeReclaim: async () => true,
+        pauseRecoveryForShutdown() {},
+        stopAll: async () => {},
+        execute: async () => {},
+        stop: () => {},
+        handleApproval: () => true,
+        triggerHandover: async () => {},
+        prepareContextSummary: async () => undefined,
+        listMainChatSkills: async () => [],
+        listMainModels: async () => ({ options: [], failedProviders: [], efforts: null }),
+    };
+}
+
+async function withTempDir(fn) {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'lvtian-ssh-auth-test-'));
+    try {
+        return await fn(dir);
+    } finally {
+        await rm(dir, { recursive: true, force: true });
+    }
+}
+
+test('OpenSSH 公钥解析与本机 ssh-keygen -lf 指纹及 ssh-keygen -Y sign 真实签名完全互通', async () => {
+    await withTempDir(async (dir) => {
+        const keySpecs = [
+            { name: 'ed25519', args: ['-t', 'ed25519'] },
+            { name: 'ec256', args: ['-t', 'ecdsa', '-b', '256'] },
+            { name: 'ec384', args: ['-t', 'ecdsa', '-b', '384'] },
+            { name: 'ec521', args: ['-t', 'ecdsa', '-b', '521'] },
+            { name: 'rsa2048', args: ['-t', 'rsa', '-b', '2048'] },
+        ];
+
+        const authorized = new Map();
+        const message = buildSshAuthMessage('agent.example.com', 'session', 1700000000, '0123456789abcdef0123456789abcdef');
+
+        for (const spec of keySpecs) {
+            const keyPath = path.join(dir, spec.name);
+            await execFileAsync('ssh-keygen', [...spec.args, '-N', '', '-C', spec.name, '-f', keyPath]);
+            const pubLine = (await readFile(`${keyPath}.pub`, 'utf8')).trim();
+            const { stdout: fpOut } = await execFileAsync('ssh-keygen', ['-lf', `${keyPath}.pub`]);
+            const expectedFingerprint = fpOut.trim().split(/\s+/)[1];
+
+            const parsed = parseOpenSshPublicKey(pubLine);
+            assert.equal(parsed.fingerprint, expectedFingerprint, `${spec.name} 指纹必须与 ssh-keygen 一致`);
+            assert.equal(parsed.comment, spec.name);
+            authorized.set(parsed.fingerprint, parsed);
+
+            const pemSig = await signWithSshKeygen(keyPath, 'lvtian-auth-v1', message);
+            const verifiedPem = verifySshSignature(pemSig, message, authorized);
+            assert.equal(verifiedPem.ok, true, `${spec.name} PEM SSHSIG 必须验证通过: ${verifiedPem.ok ? '' : verifiedPem.reason}`);
+            if (verifiedPem.ok) {
+                assert.equal(verifiedPem.entry.fingerprint, expectedFingerprint);
+            }
+
+            const compactSig = pemSig
+                .replace(/-----BEGIN SSH SIGNATURE-----/, '')
+                .replace(/-----END SSH SIGNATURE-----/, '')
+                .replace(/\s+/g, '');
+            const verifiedCompact = verifySshSignature(compactSig, message, authorized);
+            assert.equal(verifiedCompact.ok, true, `${spec.name} 紧凑 Base64 SSHSIG 必须验证通过`);
+
+            // 篡改消息应立即失败
+            const wrongHost = buildSshAuthMessage('evil.example.com', 'session', 1700000000, '0123456789abcdef0123456789abcdef');
+            assert.equal(verifySshSignature(compactSig, wrongHost, authorized).ok, false);
+        }
+    });
+});
+
+test('拒绝选项前缀、弱 RSA、畸形公钥以及错误 namespace/篡改签名', () => {
+    const valid = createTestKeyPair('laptop');
+    const parsedMap = new Map([[valid.fingerprint, parseOpenSshPublicKey(valid.publicKeyLine)]]);
+
+    assert.throws(() => parseOpenSshPublicKey(`command="id",no-pty ${valid.publicKeyLine}`), /unsupported_key_type/);
+    assert.throws(() => parseOpenSshPublicKey('ssh-dss AAAAB3NzaC1kc3MAAACBAP== old'), /unsupported_key_type/);
+    assert.throws(() => parseOpenSshPublicKey('ssh-ed25519 not-base64!!! bad'), /invalid_base64/);
+
+    // 1024 位 RSA 密钥必须拒收
+    const { publicKey: weakRsa } = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
+    const jwk = weakRsa.export({ format: 'jwk' });
+    const eBuf = Buffer.from(jwk.e, 'base64url');
+    const nBuf = Buffer.from(jwk.n, 'base64url');
+    const wire = (b) => {
+        const positive = (b[0] & 0x80) ? Buffer.concat([Buffer.from([0]), b]) : b;
+        const h = Buffer.allocUnsafe(4);
+        h.writeUInt32BE(positive.length, 0);
+        return Buffer.concat([h, positive]);
+    };
+    const weakBlob = Buffer.concat([wire(Buffer.from('ssh-rsa')), wire(eBuf), wire(nBuf)]);
+    assert.throws(() => parseOpenSshPublicKey(`ssh-rsa ${weakBlob.toString('base64')}`), /rsa_modulus_too_small/);
+
+    const text = [
+        '# 注释',
+        '',
+        valid.publicKeyLine,
+        valid.publicKeyLine, // 重复指纹应忽略并告警
+        'from="1.2.3.4" ' + valid.publicKeyLine,
+    ].join('\n');
+    const batch = parseAuthorizedKeysText(text);
+    assert.equal(batch.list.length, 1);
+    assert.equal(batch.warnings.length, 2);
+
+    // 错误 namespace 必须拒收
+    const wrongNs = valid.signAuth({ host: '127.0.0.1:1999', action: 'session', namespace: 'wrong-ns' });
+    const msg = buildSshAuthMessage('127.0.0.1:1999', 'session', wrongNs.timestamp, wrongNs.nonce);
+    assert.deepEqual(verifySshSignature(wrongNs.signature, msg, parsedMap), { ok: false, reason: 'invalid_namespace' });
+
+    // 未授权公钥签名必须拒收
+    const stranger = createTestKeyPair('stranger');
+    const strangerSig = stranger.signAuth({ host: '127.0.0.1:1999', action: 'session' });
+    const strangerMsg = buildSshAuthMessage('127.0.0.1:1999', 'session', strangerSig.timestamp, strangerSig.nonce);
+    assert.deepEqual(verifySshSignature(strangerSig.signature, strangerMsg, parsedMap), { ok: false, reason: 'unauthorized_key' });
+});
+
+test('authorized_keys 管理工具增删查、去重与唯一备注校验', async () => {
+    await withTempDir(async (dir) => {
+        const filePath = path.join(dir, 'sub', 'authorized_keys');
+        const k1 = createTestKeyPair('phone');
+        const k2 = createTestKeyPair('laptop');
+        const k3 = createTestKeyPair('laptop');
+
+        const r1 = addAuthorizedKey(filePath, k1.publicKeyLine);
+        assert.equal(r1.added, true);
+        assert.equal(addAuthorizedKey(filePath, k1.publicKeyLine).added, false);
+        addAuthorizedKey(filePath, k2.publicKeyLine);
+        assert.equal(listAuthorizedKeys(filePath).length, 2);
+        if (process.platform !== 'win32') {
+            assert.equal(fs.statSync(filePath).mode & 0o777, 0o600);
+        }
+
+        // 唯一备注可移除
+        const rem1 = removeAuthorizedKey(filePath, 'phone');
+        assert.equal(rem1.removed.length, 1);
+        assert.equal(rem1.removed[0].fingerprint, k1.fingerprint);
+
+        // 重复备注必须报错，仅能按指纹或公钥移除
+        addAuthorizedKey(filePath, k3.publicKeyLine);
+        assert.throws(() => removeAuthorizedKey(filePath, 'laptop'), /ambiguous_key_comment/);
+        const rem2 = removeAuthorizedKey(filePath, k3.fingerprint);
+        assert.equal(rem2.removed.length, 1);
+        assert.equal(listAuthorizedKeys(filePath).length, 1);
+    });
+});
+
+test('loadOrCreateConfig 忽略并清理历史 config.json 中的 token 字段，同时初始化 authorized_keys', async () => {
+    await withTempDir(async (tempHome) => {
+        const prevHome = process.env.HOME;
+        process.env.HOME = tempHome;
+        try {
+            const cfgDir = path.join(tempHome, '.config', 'lvtian');
+            await fs.promises.mkdir(cfgDir, { recursive: true, mode: 0o700 });
+            const cfgPath = path.join(cfgDir, 'config.json');
+            await writeFile(cfgPath, JSON.stringify({
+                host: '127.0.0.1',
+                port: 2999,
+                token: 'obsolete-static-token',
+                workspace: path.join(tempHome, 'ws'),
+            }), { mode: 0o600 });
+
+            const loaded = loadOrCreateConfig();
+            assert.equal('token' in loaded, false);
+            assert.equal(loaded.port, 2999);
+            assert.equal(loaded.authorizedKeysPath, path.join(cfgDir, 'authorized_keys'));
+            assert.equal(fs.existsSync(loaded.authorizedKeysPath), true);
+
+            const savedOnDisk = JSON.parse(await readFile(cfgPath, 'utf8'));
+            assert.equal('token' in savedOnDisk, false);
+        } finally {
+            if (prevHome === undefined) delete process.env.HOME;
+            else process.env.HOME = prevHome;
+        }
+    });
+});
+
+test('服务端 HTTP 会话签发、CORS 移除、时钟偏差挑战兜底、防重放与 Host 绑定', async () => {
+    await withTempDir(async (dir) => {
+        const { keyPair, authorizedKeysPath } = setupTestAuth(dir, 'phone');
+        const sm = new SessionManager(dir);
+        const mm = new MemoryManager(dir);
+        const server = new LvtianServer(
+            { host: '127.0.0.1', port: 0, authorizedKeysPath, workspace: dir, dataDir: dir, assistantName: 'Test' },
+            sm,
+            mm,
+            createMockEngine(),
+        );
+        await server.start();
+        try {
+            const port = server.httpServer.address().port;
+            const origin = `http://127.0.0.1:${port}`;
+
+            // 不应再下发 CORS 通配符
+            const healthRes = await fetch(`${origin}/health`);
+            assert.equal(healthRes.status, 200);
+            assert.equal(healthRes.headers.get('access-control-allow-origin'), null);
+
+            // GET /api/auth/session 与 /api/auth/challenge 拒绝非 POST
+            assert.equal((await fetch(`${origin}/api/auth/session`)).status, 405);
+            assert.equal((await fetch(`${origin}/api/auth/challenge`)).status, 405);
+
+            // 1. 正常签名换短期会话令牌（同时校验主机名归一化）
+            const session = await exchangeSessionToken(origin, keyPair);
+            assert.ok(session.sessionToken);
+            assert.equal(session.fingerprint, keyPair.fingerprint);
+
+            const infoRes = await fetch(`${origin}/api/info`, {
+                headers: { Authorization: `Bearer ${session.sessionToken}` },
+            });
+            assert.equal(infoRes.status, 200);
+
+            // 2. Nonce 重放必须被拦截（用相同时间戳+nonce 重发）
+            const oncePayload = keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'session' });
+            const firstRes = await fetch(`${origin}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(oncePayload),
+            });
+            assert.equal(firstRes.status, 200);
+            const replayRes = await fetch(`${origin}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(oncePayload),
+            });
+            assert.equal(replayRes.status, 401);
+
+            // 3. 签错 host（例如为其他域名签名）必须拒绝
+            const wrongHostPayload = keyPair.signAuth({ host: 'other.example.com', action: 'session' });
+            const wrongHostRes = await fetch(`${origin}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(wrongHostPayload),
+            });
+            assert.equal(wrongHostRes.status, 401);
+
+            // 4. 合法设备时钟偏差（例如慢 1 小时）应返回 CLOCK_SKEW + serverTime + challenge，并用其重试成功
+            const skewedPayload = keyPair.signAuth({
+                host: `127.0.0.1:${port}`,
+                action: 'session',
+                timestamp: Math.floor(Date.now() / 1000) - 3600,
+            });
+            const skewRes = await fetch(`${origin}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(skewedPayload),
+            });
+            assert.equal(skewRes.status, 401);
+            const skewBody = await skewRes.json();
+            assert.equal(skewBody.code, 'CLOCK_SKEW');
+            assert.equal(typeof skewBody.serverTime, 'number');
+            assert.equal(typeof skewBody.challenge, 'string');
+
+            const retryPayload = keyPair.signAuth({
+                host: `127.0.0.1:${port}`,
+                action: 'session',
+                timestamp: skewBody.serverTime,
+                nonce: skewBody.challenge,
+            });
+            const retryRes = await fetch(`${origin}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(retryPayload),
+            });
+            assert.equal(retryRes.status, 200);
+
+            // 5. 非法密钥或伪造签名即便时钟也偏，绝不泄露 CLOCK_SKEW/challenge
+            const stranger = createTestKeyPair('stranger');
+            const strangerSkew = stranger.signAuth({
+                host: `127.0.0.1:${port}`,
+                action: 'session',
+                timestamp: 1000,
+            });
+            const strangerRes = await fetch(`${origin}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(strangerSkew),
+            });
+            assert.equal(strangerRes.status, 401);
+            const strangerBody = await strangerRes.json();
+            assert.equal(strangerBody.code, 'UNAUTHORIZED');
+            assert.equal(strangerBody.challenge, undefined);
+        } finally {
+            await server.stop();
+        }
+    });
+});
+
+test('公钥从 authorized_keys 移除后，HTTP 会话立即 401 且已连 WebSocket 实时被踢断', async () => {
+    await withTempDir(async (dir) => {
+        const phone = createTestKeyPair('phone');
+        const laptop = createTestKeyPair('laptop');
+        const authorizedKeysPath = path.join(dir, 'authorized_keys');
+        writeAuthorizedKeysFile(authorizedKeysPath, [phone, laptop]);
+
+        const sm = new SessionManager(dir);
+        const mm = new MemoryManager(dir);
+        const server = new LvtianServer(
+            { host: '127.0.0.1', port: 0, authorizedKeysPath, workspace: dir, dataDir: dir, assistantName: 'Test' },
+            sm,
+            mm,
+            createMockEngine(),
+        );
+        await server.start();
+        try {
+            const port = server.httpServer.address().port;
+            const origin = `http://127.0.0.1:${port}`;
+            const phoneSession = await exchangeSessionToken(origin, phone);
+            const laptopSession = await exchangeSessionToken(origin, laptop);
+
+            const { ws: phoneWs } = await openAuthenticatedWs(port, phone, { sessionToken: phoneSession.sessionToken });
+            const { ws: laptopWs } = await openAuthenticatedWs(port, laptop, { sessionToken: laptopSession.sessionToken });
+
+            const phoneClosed = new Promise((resolve) => {
+                const frames = [];
+                phoneWs.on('message', raw => frames.push(JSON.parse(raw.toString())));
+                phoneWs.once('close', (code) => resolve({ code, frames }));
+            });
+
+            // 仅移除 phone 的公钥，保留 laptop
+            removeAuthorizedKey(authorizedKeysPath, phone.fingerprint);
+
+            const closedInfo = await Promise.race([
+                phoneClosed,
+                delay(3000).then(() => { throw new Error('被吊销设备 WebSocket 未及时断开'); }),
+            ]);
+            assert.equal(closedInfo.code, 4001);
+
+            // phone 的短期 HTTP 会话立刻失效，laptop 仍正常
+            const phoneInfo = await fetch(`${origin}/api/info`, {
+                headers: { Authorization: `Bearer ${phoneSession.sessionToken}` },
+            });
+            assert.equal(phoneInfo.status, 401);
+
+            const laptopInfo = await fetch(`${origin}/api/info`, {
+                headers: { Authorization: `Bearer ${laptopSession.sessionToken}` },
+            });
+            assert.equal(laptopInfo.status, 200);
+            assert.equal(laptopWs.readyState, WebSocket.OPEN);
+            laptopWs.close();
+        } finally {
+            await server.stop();
+        }
+    });
+});
+
+test('WebSocket 入口防护：未认证超时踢线、首错断连、连接上限与 CLOCK_SKEW/SESSION_EXPIRED 响应', async () => {
+    await withTempDir(async (dir) => {
+        const { keyPair, authorizedKeysPath } = setupTestAuth(dir, 'phone');
+        const sm = new SessionManager(dir);
+        const mm = new MemoryManager(dir);
+        const server = new LvtianServer(
+            { host: '127.0.0.1', port: 0, authorizedKeysPath, workspace: dir, dataDir: dir, assistantName: 'Test' },
+            sm,
+            mm,
+            createMockEngine(),
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { wsAuthTimeoutMs: 120, maxUnauthenticatedWs: 2, maxTotalWs: 4 },
+        );
+        await server.start();
+        try {
+            const port = server.httpServer.address().port;
+
+            // 1. 建连后不发送认证报文应在超时后以 4008 关闭
+            const idleWs = new WebSocket(`ws://127.0.0.1:${port}`);
+            const idleCloseCode = await new Promise((resolve) => {
+                idleWs.once('close', code => resolve(code));
+            });
+            assert.equal(idleCloseCode, 4008);
+
+            // 2. 认证失败应立即返回 auth_result 并关闭（且忽略同管道后续 sync）
+            const stranger = createTestKeyPair('stranger');
+            const badWs = new WebSocket(`ws://127.0.0.1:${port}`);
+            const badEvents = await new Promise((resolve) => {
+                const msgs = [];
+                badWs.on('open', () => {
+                    badWs.send(JSON.stringify({ type: 'auth', ...stranger.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) }));
+                    badWs.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
+                });
+                badWs.on('message', raw => msgs.push(JSON.parse(raw.toString())));
+                badWs.once('close', code => resolve({ code, msgs }));
+            });
+            assert.equal(badEvents.code, 4001);
+            assert.equal(badEvents.msgs.length, 1);
+            assert.equal(badEvents.msgs[0].type, 'auth_result');
+            assert.equal(badEvents.msgs[0].success, false);
+            assert.equal(badEvents.msgs[0].code, 'UNAUTHORIZED');
+
+            // 3. 过期 sessionToken 应返回 SESSION_EXPIRED 并关闭
+            const expiredWs = new WebSocket(`ws://127.0.0.1:${port}`);
+            const expiredEvents = await new Promise((resolve) => {
+                const msgs = [];
+                expiredWs.on('open', () => {
+                    expiredWs.send(JSON.stringify({ type: 'auth', sessionToken: 'nonexistent-session-token' }));
+                });
+                expiredWs.on('message', raw => msgs.push(JSON.parse(raw.toString())));
+                expiredWs.once('close', code => resolve({ code, msgs }));
+            });
+            assert.equal(expiredEvents.code, 4001);
+            assert.equal(expiredEvents.msgs[0].code, 'SESSION_EXPIRED');
+
+            // 4. 合法设备时钟偏差应返回 CLOCK_SKEW + serverTime + challenge，重试成功并拿到短期令牌
+            const skewWs = new WebSocket(`ws://127.0.0.1:${port}`);
+            const skewRes = await new Promise((resolve) => {
+                const msgs = [];
+                skewWs.on('open', () => {
+                    skewWs.send(JSON.stringify({
+                        type: 'auth',
+                        ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws', timestamp: 100 }),
+                    }));
+                });
+                skewWs.on('message', raw => msgs.push(JSON.parse(raw.toString())));
+                skewWs.once('close', code => resolve({ code, msgs }));
+            });
+            assert.equal(skewRes.code, 4001);
+            assert.equal(skewRes.msgs[0].code, 'CLOCK_SKEW');
+            assert.ok(skewRes.msgs[0].challenge);
+
+            const { ws: okWs, authResult } = await openAuthenticatedWs(port, keyPair);
+            assert.ok(authResult.sessionToken);
+            okWs.close();
+
+            // 5. 未认证并发连接超过 maxUnauthenticatedWs=2 时，第 3 条连接应被服务端关闭 (1013)
+            const slowServer = new LvtianServer(
+                { host: '127.0.0.1', port: 0, authorizedKeysPath, workspace: dir, dataDir: dir, assistantName: 'Test' },
+                sm,
+                mm,
+                createMockEngine(),
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                undefined,
+                { wsAuthTimeoutMs: 5000, maxUnauthenticatedWs: 2, maxTotalWs: 4 },
+            );
+            await slowServer.start();
+            try {
+                const slowPort = slowServer.httpServer.address().port;
+                const s1 = new WebSocket(`ws://127.0.0.1:${slowPort}`);
+                const s2 = new WebSocket(`ws://127.0.0.1:${slowPort}`);
+                await Promise.all([
+                    new Promise(r => s1.once('open', r)),
+                    new Promise(r => s2.once('open', r)),
+                ]);
+                const s3 = new WebSocket(`ws://127.0.0.1:${slowPort}`);
+                const s3Close = await new Promise(r => s3.once('close', r));
+                assert.equal(s3Close, 1013);
+                s1.terminate();
+                s2.terminate();
+            } finally {
+                await slowServer.stop();
+            }
+        } finally {
+            await server.stop();
+        }
+    });
+});
+
+test('按 IP 限流、X-Forwarded-For 右端可信解析，以及内部回环任务令牌作用域限制', async () => {
+    assert.equal(resolveClientIp({
+        socket: { remoteAddress: '127.0.0.1' },
+        headers: { 'x-forwarded-for': '9.9.9.9, 203.0.113.8' },
+    }), '203.0.113.8');
+    assert.equal(resolveClientIp({
+        socket: { remoteAddress: '198.51.100.4' },
+        headers: { 'x-forwarded-for': '203.0.113.8' },
+    }), '198.51.100.4');
+    assert.equal(normalizeRequestHost('Agent.Example.com:443'), 'agent.example.com');
+    assert.equal(normalizeRequestHost('127.0.0.1:1999'), '127.0.0.1:1999');
+
+    await withTempDir(async (dir) => {
+        const { keyPair, authorizedKeysPath } = setupTestAuth(dir, 'phone');
+        const internalTaskToken = 'internal-loopback-secret';
+        const sm = new SessionManager(dir);
+        const mm = new MemoryManager(dir);
+        const fakeRuntime = {
+            service: { catalog: async () => [{ id: 'task-1' }] },
+            start: async () => {},
+            stop: async () => {},
+        };
+        const server = new LvtianServer(
+            { host: '127.0.0.1', port: 0, authorizedKeysPath, workspace: dir, dataDir: dir, assistantName: 'Test' },
+            sm,
+            mm,
+            createMockEngine(),
+            undefined,
+            undefined,
+            fakeRuntime,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { internalTaskToken, rateLimitMaxFailures: 3, rateLimitWindowMs: 60_000, rateLimitBlockMs: 60_000 },
+        );
+        await server.start();
+        try {
+            const port = server.httpServer.address().port;
+            const origin = `http://127.0.0.1:${port}`;
+
+            // 1. 内部回环令牌只能访问 /api/tasks*，不能访问 /api/info，且伪造 X-Forwarded-For 不影响回环（Wait: socket 是 loopback）
+            const tasksOk = await fetch(`${origin}/api/tasks`, {
+                headers: { Authorization: `Bearer ${internalTaskToken}` },
+            });
+            assert.equal(tasksOk.status, 200);
+            const infoRejected = await fetch(`${origin}/api/info`, {
+                headers: { Authorization: `Bearer ${internalTaskToken}` },
+            });
+            assert.equal(infoRejected.status, 401);
+
+            // 2. 同一个客户端 IP 连续签名失败 3 次应触发 429 RATE_LIMITED，其他 IP 不受影响
+            const stranger = createTestKeyPair('stranger');
+            for (let i = 0; i < 2; i += 1) {
+                const res = await fetch(`${origin}/api/auth/session`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.11' },
+                    body: JSON.stringify(stranger.signAuth({ host: `127.0.0.1:${port}`, action: 'session' })),
+                });
+                assert.equal(res.status, 401);
+            }
+            const thirdFail = await fetch(`${origin}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.11' },
+                body: JSON.stringify(stranger.signAuth({ host: `127.0.0.1:${port}`, action: 'session' })),
+            });
+            assert.equal(thirdFail.status, 429);
+
+            // 另一个 IP 仍可正常认证（即便前面有伪造逗号 IP，取最右端）
+            const validPayload = keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'session' });
+            const otherIpOk = await fetch(`${origin}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.11, 203.0.113.99' },
+                body: JSON.stringify(validPayload),
+            });
+            assert.equal(otherIpOk.status, 200);
+
+            // 被限流的 IP 即使带合法签名也仍在冷却期内返回 429
+            const blockedValid = await fetch(`${origin}/api/auth/session`, {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.11' },
+                body: JSON.stringify(keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'session' })),
+            });
+            assert.equal(blockedValid.status, 429);
+        } finally {
+            await server.stop();
+        }
+    });
+});

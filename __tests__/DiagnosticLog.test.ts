@@ -1,7 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Platform } from 'react-native';
 import { fetch } from 'expo/fetch';
+import * as SecureStore from 'expo-secure-store';
 import { fsService, UserStorageError } from '../src/services/FileSystemService';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
+import { ensureDeviceKey, resetLoadedDeviceKeyForTest } from '../src/services/connectionConfig';
+import { deriveDevicePublicKey } from '../src/services/deviceKeyCrypto';
 import * as connectionDiagnostics from '../src/services/connectionDiagnostics';
 import {
     buildEnvironmentReport,
@@ -28,6 +32,10 @@ import { cloudService } from '../src/services/CloudService';
 import { AssistantClient } from '../src/services/AssistantClient';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn() }));
+
+const TEST_SEED = Buffer.alloc(32, 7).toString('base64');
+const TEST_KEY = deriveDevicePublicKey(TEST_SEED);
 
 jest.mock('expo-network', () => ({
     getNetworkStateAsync: jest.fn().mockResolvedValue({ isConnected: true }),
@@ -44,11 +52,17 @@ jest.mock('../src/services/NativeDownloadService', () => {
 describe('综合诊断日志与关键操作失败记录', () => {
     beforeEach(async () => {
         jest.clearAllMocks();
+        clearAllAuthSessions();
+        resetLoadedDeviceKeyForTest();
+        jest.mocked(SecureStore.getItemAsync).mockReset().mockResolvedValue(TEST_SEED);
+        await ensureDeviceKey();
+        cacheSessionToken('https://secret.example.com:8443', TEST_KEY.fingerprint, 'super-secret-token-xyz', Date.now() + 3600_000);
         await AsyncStorage.clear();
         await resetOperationDiagnosticsState();
         useAssistantStore.setState({
             serverUrl: 'https://secret.example.com:8443',
-            serverToken: 'super-secret-token-xyz',
+            devicePublicKey: TEST_KEY.publicKey,
+            deviceKeyFingerprint: TEST_KEY.fingerprint,
             connectionState: 'connected',
             credentialsStatus: 'ready',
             credentialsError: null,
@@ -120,7 +134,8 @@ describe('综合诊断日志与关键操作失败记录', () => {
     });
 
     it('在导出日志中区分页面请求、超时阶段和切网后的恢复', async () => {
-        const connection = { serverUrl: 'https://secret.example.com', serverToken: 'test-secret-token' };
+        const connection = { serverUrl: 'https://secret.example.com', keyFingerprint: 'SHA256:test-secret-key' };
+        cacheSessionToken(connection.serverUrl, connection.keyFingerprint, 'test-secret-token', Date.now() + 3600_000);
         const mockFetch = jest.mocked(fetch);
         const response = (status: number, data?: unknown) => ({
             ok: status === 200, status, redirected: false, json: async () => data,
@@ -131,7 +146,7 @@ describe('综合诊断日志与关键操作失败记录', () => {
         await expect(momentsService.list(connection, 'private-pagination-cursor', signal)).rejects.toThrow();
 
         const task = new AutomaticTaskService({
-            connection: async () => ({ serverUrl: connection.serverUrl, token: connection.serverToken, generation: 0 }),
+            connection: async () => ({ serverUrl: connection.serverUrl, keyFingerprint: connection.keyFingerprint, generation: 0 }),
             timeoutMs: 20,
             fetch: async () => ({ ok: true, status: 200, redirected: false, json: () => new Promise<never>(() => {}) }),
         });
@@ -175,33 +190,35 @@ describe('综合诊断日志与关键操作失败记录', () => {
         } as Awaited<ReturnType<typeof fetch>>);
         const serverUrl = 'wss://secret.example.com:8443/lvtian/';
         const token = 'test-credential';
-        useAssistantStore.setState({ serverUrl, serverToken: token });
+        useAssistantStore.setState({ serverUrl, devicePublicKey: TEST_KEY.publicKey, deviceKeyFingerprint: TEST_KEY.fingerprint });
         setOperationDiagnosticNetwork('WIFI');
 
+        mockFetch.mockResolvedValueOnce(reply({ sessionToken: token, expiresAt: Date.now() + 3600_000 }));
         mockFetch.mockResolvedValueOnce(reply({ version: '1', permissionMode: 'workspace-write' }));
-        await expect(AssistantClient.testConnection(serverUrl, token)).resolves.toMatchObject({
+        await expect(AssistantClient.testConnection(serverUrl, TEST_KEY.fingerprint)).resolves.toMatchObject({
             success: true, version: '1', permissionMode: 'workspace-write',
         });
-        expect(mockFetch).toHaveBeenNthCalledWith(1, 'https://secret.example.com:8443/lvtian/api/info',
+        expect(mockFetch).toHaveBeenNthCalledWith(2, 'https://secret.example.com:8443/lvtian/api/info',
             expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, redirect: 'error' }));
 
+        mockFetch.mockResolvedValueOnce(reply({ sessionToken: token, expiresAt: Date.now() + 3600_000 }));
         mockFetch.mockResolvedValueOnce(reply({}, 401));
-        await expect(AssistantClient.testConnection(serverUrl, token)).resolves.toMatchObject({ success: false });
+        await expect(AssistantClient.testConnection(serverUrl, TEST_KEY.fingerprint)).resolves.toMatchObject({ success: false });
 
         const directory = { path: '/private-dir', files: [] };
         for (let attempt = 0; attempt < 3; attempt++) {
             mockFetch.mockResolvedValueOnce(reply(directory));
             await expect(serverFileService.listDirectory(directory.path)).resolves.toEqual(directory);
         }
-        expect(mockFetch).toHaveBeenNthCalledWith(3, 'https://secret.example.com:8443/lvtian/api/files/list?path=%2Fprivate-dir',
+        expect(mockFetch).toHaveBeenNthCalledWith(5, 'https://secret.example.com:8443/lvtian/api/files/list?path=%2Fprivate-dir',
             expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, redirect: 'error' }));
 
         mockFetch.mockResolvedValueOnce(reply({ code: 'CONFLICT', error: 'File changed' }, 409));
         await expect(serverFileService.saveFileContent('/private-dir/a.md', 'private-body', 7)).rejects
             .toMatchObject({ code: 'CONFLICT', status: 409 });
-        expect(mockFetch).toHaveBeenNthCalledWith(6, 'https://secret.example.com:8443/lvtian/api/files/content',
+        expect(mockFetch).toHaveBeenNthCalledWith(8, 'https://secret.example.com:8443/lvtian/api/files/content',
             expect.objectContaining({ method: 'POST', body: JSON.stringify({ path: '/private-dir/a.md', content: 'private-body', expectedMtime: 7 }) }));
-        expect(mockFetch).toHaveBeenCalledTimes(6);
+        expect(mockFetch).toHaveBeenCalledTimes(8);
 
         const log = await readOperationReports();
         const reports = log.map(line => JSON.parse(line));
@@ -347,9 +364,10 @@ describe('综合诊断日志与关键操作失败记录', () => {
         } as Awaited<ReturnType<typeof fetch>>);
         const serverUrl = 'https://secret.example.com:8443/lvtian';
         const token = 'super-secret-token-xyz';
+        cacheSessionToken(serverUrl, TEST_KEY.fingerprint, token, Date.now() + 3600_000);
         useAssistantStore.setState({
             serverUrl,
-            serverToken: token,
+            deviceKeyFingerprint: TEST_KEY.fingerprint,
             credentialsStatus: 'ready',
             chatSyncCursor: { epoch: 'ep1', seq: 10 },
             chatHistoryBefore: { epoch: 'ep1', order: 2, timestamp: 1234 },

@@ -590,9 +590,17 @@ case "\${cmd}" in
             cat "\${CURRENT_LINK}/release-meta.json"
         fi
         ;;
-    token)
+    keys)
         NODE_CMD="$(resolve_node)"
-        exec "\${NODE_CMD}" "\${CURRENT_LINK}/dist/index.js" --show-token
+        exec "\${NODE_CMD}" "\${CURRENT_LINK}/dist/index.js" --show-keys
+        ;;
+    add-key)
+        NODE_CMD="$(resolve_node)"
+        exec "\${NODE_CMD}" "\${CURRENT_LINK}/dist/index.js" --add-key "$*"
+        ;;
+    remove-key)
+        NODE_CMD="$(resolve_node)"
+        exec "\${NODE_CMD}" "\${CURRENT_LINK}/dist/index.js" --remove-key "$*"
         ;;
     logs)
         if [ "$#" -eq 0 ]; then
@@ -613,7 +621,9 @@ case "\${cmd}" in
 子命令:
   upgrade [选项]   升级服务端（支持透传 --version / --repo / --tarball / --force 等）
   status           查看服务运行状态与当前安装版本
-  token            查看访问令牌与配置信息
+  keys             查看已授权设备公钥与配置信息
+  add-key "<公钥>" 添加设备公钥到授权名单
+  remove-key <目标> 按指纹/公钥/备注移除授权公钥
   logs [参数]      查看服务日志（默认最近 50 行，可接 -f 实时追踪）
   start|stop|restart  启动、停止或重启用户级 systemd 服务
   help             显示此帮助信息
@@ -627,7 +637,9 @@ Usage: lvtian-server <subcommand> [options]
 Subcommands:
   upgrade [options]   Upgrade server (forwards --version / --repo / --tarball / --force, etc.)
   status              Show service status and installed release metadata
-  token               Show access token and connection instructions
+  keys                Show authorized public keys and connection info
+  add-key "<pubkey>"  Add a device public key to authorized_keys
+  remove-key <target> Remove an authorized key by fingerprint/key/comment
   logs [args]         Show service logs (default: last 50 lines; supports -f to follow)
   start|stop|restart  Start, stop, or restart the user systemd service
   help                Show this help message
@@ -950,7 +962,7 @@ if [ "${CLI_LANG}" = "zh" ]; then
         LINGER_STATE="$(loginctl show-user "${USER}" -p Linger --value 2>/dev/null || true)"
         echo ""
         echo "首次安装后续步骤:"
-        echo "1. 查看访问令牌:   ${BIN_DIR}/lvtian-server token"
+        echo "1. 添加设备公钥:   将手机/电脑公钥加入 ${CONFIG_DIR}/authorized_keys（或执行 ${BIN_DIR}/lvtian-server add-key \"<公钥>\"），查看列表: ${BIN_DIR}/lvtian-server keys"
         echo "2. 配置大模型密钥: 编辑 ${ENV_FILE} 填入 DEEPSEEK_API_KEY（或启动后在手机 App 内授权）并执行 lvtian-server restart"
         echo "3. 配置公网 HTTPS: 使用 Caddy 等反向代理将域名转发到 ${PROBE_URL_HOST}:${PORT_DETECTED}，云防火墙仅放行 22/80/443"
         if [ "${LINGER_STATE}" != "yes" ]; then
@@ -980,7 +992,7 @@ else
         LINGER_STATE="$(loginctl show-user "${USER}" -p Linger --value 2>/dev/null || true)"
         echo ""
         echo "Next steps after initial install:"
-        echo "1. View access token:  ${BIN_DIR}/lvtian-server token"
+        echo "1. Add client key:     Add your mobile/desktop public key to ${CONFIG_DIR}/authorized_keys (or run ${BIN_DIR}/lvtian-server add-key \"<pubkey>\"); list keys with ${BIN_DIR}/lvtian-server keys"
         echo "2. Set model API key:  Edit ${ENV_FILE} to add DEEPSEEK_API_KEY (or authorize in the mobile app), then run lvtian-server restart"
         echo "3. Public HTTPS proxy: Forward your domain to ${PROBE_URL_HOST}:${PORT_DETECTED} via Caddy or another reverse proxy, allowing only ports 22/80/443 in the firewall"
         if [ "${LINGER_STATE}" != "yes" ]; then

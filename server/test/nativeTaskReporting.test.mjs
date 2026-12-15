@@ -9,19 +9,21 @@ import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { ChatSyncPush } from '../dist/chatSyncPush.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 function result(id = 'delivery-1', status = 'ended', deliveredAt = new Date().toISOString()) {
     return { taskId: 'task-1', status, delivery: { messageId: id, deliveredAt, scheduledAt: deliveredAt }, endReason: status === 'ended' ? 'completed' : undefined, assistantText: ['完整10仓明细'], truncated: false };
 }
 function fixture(t, execute) {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-report-integration-'));
+    const { keyPair, authorizedKeysPath } = setupTestAuth(root);
     const store = new TaskReportStore(path.join(root, 'reports.sqlite'), 0);
     const sm = new SessionManager(root);
     const engine = { isRunning: () => false, stopAll: async () => {}, stop: () => true, handleApproval: () => {}, execute };
-    const server = new LvtianServer({ port: 0, host: '127.0.0.1', token: 'test', workspace: root, dataDir: root, assistantName: 'Test' }, sm, new MemoryManager(root), engine);
+    const server = new LvtianServer({ port: 0, host: '127.0.0.1', authorizedKeysPath, workspace: root, dataDir: root, assistantName: 'Test' }, sm, new MemoryManager(root), engine);
     server.taskReportStore = store;
     t.after(async () => { await server.stop(); store.close(); fs.rmSync(root, { recursive: true, force: true }); });
-    return { store, sm, server, engine };
+    return { store, sm, server, engine, keyPair };
 }
 function enqueue(store, id = 'delivery-1') { store.observe('task-1', 'Git同步', result(id)); return store.next(); }
 
@@ -79,7 +81,7 @@ test('offline report calls actual main agent with full input then publishes only
 });
 
 test('task reports send a generic Android system notification to opted-in devices and wake sync independently', async t => {
-    const { store, server } = fixture(t, async (_session, _id, _prompt, cb) => {
+    const { store, server, keyPair } = fixture(t, async (_session, _id, _prompt, cb) => {
         cb.onDelta('私密任务汇报正文');
         cb.onStatusChange('done', { stopReason: 'end_turn' });
     });
@@ -94,10 +96,12 @@ test('task reports send a generic Android system notification to opted-in device
     const { dataDir } = server.config;
     server.chatSyncPush = new ChatSyncPush(dataDir, sender);
     await server.start();
-    const url = `http://127.0.0.1:${server.httpServer.address().port}/api/chat/sync-device`;
+    const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+    const { sessionToken } = await exchangeSessionToken(origin, keyPair);
+    const url = `${origin}/api/chat/sync-device`;
     const register = body => fetch(url, {
         method: 'POST',
-        headers: { Authorization: 'Bearer test', 'Content-Type': 'application/json' },
+        headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
         body: JSON.stringify(body),
     });
     const optedIn = 'test-fcm:opted-in-lvtian-token';

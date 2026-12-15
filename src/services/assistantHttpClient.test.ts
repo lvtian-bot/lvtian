@@ -1,12 +1,19 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import * as SecureStore from 'expo-secure-store';
 import { fetch } from 'expo/fetch';
+import {
+    cacheSessionToken,
+    clearAllAuthSessions,
+} from './assistantAuthSession';
 import { AssistantHttpError, requestAssistantHttp, requestAssistantJson } from './assistantHttpClient';
+import { DEVICE_KEY_SEED_KEY, loadConnectionCredentials, resetLoadedDeviceKeyForTest } from './connectionConfig';
 import { readOperationReports, resetOperationDiagnosticsState, startHttpReadDiagnostic } from './operationDiagnostics';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 
 const mockFetch = jest.mocked(fetch);
-const connection = { serverUrl: 'wss://example.com:8443/gateway/lvtian/', serverToken: ' client-credential ' };
+const baseUrl = 'wss://example.com:8443/gateway/lvtian/';
+let connection = { serverUrl: baseUrl, keyFingerprint: '' };
 const options = { path: '/api/test?scope=active', timeoutMs: 1000, decode: (data: unknown) => data };
 type Response = Awaited<ReturnType<typeof fetch>>;
 
@@ -21,8 +28,14 @@ async function reports() {
 
 beforeEach(async () => {
     mockFetch.mockReset();
+    clearAllAuthSessions();
+    resetLoadedDeviceKeyForTest();
     await resetOperationDiagnosticsState();
     await AsyncStorage.clear();
+    await SecureStore.deleteItemAsync(DEVICE_KEY_SEED_KEY);
+    const creds = await loadConnectionCredentials();
+    connection = { serverUrl: baseUrl, keyFingerprint: creds.fingerprint };
+    cacheSessionToken('https://example.com:8443/gateway/lvtian', creds.fingerprint, 'client-session-token', Date.now() + 3600_000);
 });
 
 afterEach(() => {
@@ -35,7 +48,7 @@ test('targets the configured HTTPS origin and preserves its path prefix', async 
     await expect(requestAssistantJson(connection, { ...options, method: 'POST', decode })).resolves.toEqual({ valid: true });
     expect(decode).toHaveBeenCalledWith({ valid: true }, 201);
     expect(mockFetch).toHaveBeenCalledWith('https://example.com:8443/gateway/lvtian/api/test?scope=active', expect.objectContaining({
-        method: 'POST', headers: { Authorization: 'Bearer client-credential' }, redirect: 'error',
+        method: 'POST', headers: { Authorization: 'Bearer client-session-token' }, redirect: 'error',
     }));
 });
 
@@ -47,6 +60,7 @@ test('allows private HTTP connections only when explicitly requested, and always
     });
     expect(mockFetch).not.toHaveBeenCalled();
 
+    cacheSessionToken('http://192.168.1.10/base', connection.keyFingerprint, 'client-session-token', Date.now() + 3600_000);
     respond(200);
     await requestAssistantJson(privateLegacy, { ...options, allowHttp: true });
     expect(mockFetch).toHaveBeenCalledWith('http://192.168.1.10/base/api/test?scope=active', expect.objectContaining({ method: 'GET' }));
@@ -69,8 +83,8 @@ test.each(['https://user:secret@example.com', 'https://@example.com', 'https:///
     expect(mockFetch).not.toHaveBeenCalled();
 });
 
-test('rejects a multiline token without exposing it', async () => {
-    await expect(requestAssistantJson({ ...connection, serverToken: 'line-one\nline-two' }, options))
+test('rejects a multiline keyFingerprint without exposing it', async () => {
+    await expect(requestAssistantJson({ ...connection, keyFingerprint: 'SHA256:one\nSHA256:two' }, options))
         .rejects.toMatchObject({ code: 'invalid_token', message: 'invalid_token' });
     expect(mockFetch).not.toHaveBeenCalled();
 });
@@ -149,7 +163,7 @@ test('maps native redirect refusal without a retry', async () => {
     expect(mockFetch).toHaveBeenCalledTimes(1);
 });
 
-test.each([[307, false, 'redirect_blocked'], [200, true, 'redirect_blocked'], [401, false, 'unauthorized'], [503, false, 'http_error']] as const)(
+test.each([[307, false, 'redirect_blocked'], [200, true, 'redirect_blocked'], [503, false, 'http_error']] as const)(
     'blocks or classifies HTTP %s (redirected=%s) without reading the body or retrying', async (status, redirected, code) => {
         const json = respond(status, undefined, redirected);
         await expect(requestAssistantJson(connection, options)).rejects.toMatchObject({ code, status });
@@ -158,6 +172,36 @@ test.each([[307, false, 'redirect_blocked'], [200, true, 'redirect_blocked'], [4
         expect(mockFetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
     },
 );
+
+test('refreshes session once on 401 and retries business request, or fails when refresh or retry is unauthorized', async () => {
+    // 1. Cached session expires on server -> 401 triggers POST /api/auth/session then retries GET /api/test -> 200
+    respond(401, jest.fn());
+    respond(200, jest.fn().mockResolvedValue({ sessionToken: 'fresh-session-token', expiresAt: Date.now() + 3600_000 }));
+    respond(200, jest.fn().mockResolvedValue({ ok: true }));
+
+    await expect(requestAssistantJson(connection, options)).resolves.toEqual({ ok: true });
+    expect(mockFetch).toHaveBeenCalledTimes(3);
+    expect(mockFetch.mock.calls[1][0]).toBe('https://example.com:8443/gateway/lvtian/api/auth/session');
+    expect((mockFetch.mock.calls[2][1]?.headers as Record<string, string> | undefined)?.Authorization).toBe('Bearer fresh-session-token');
+
+    // 2. Refresh fails with 401 -> stops immediately without second business call
+    mockFetch.mockReset();
+    respond(401, jest.fn());
+    respond(401, jest.fn().mockResolvedValue({ code: 'UNAUTHORIZED' }));
+    await expect(requestAssistantJson(connection, options)).rejects.toMatchObject({ code: 'unauthorized', status: 401 });
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+
+    // 3. forceRefreshAuth exchanges a fresh session upfront and does not retry a subsequent 401
+    mockFetch.mockReset();
+    cacheSessionToken('https://example.com:8443/gateway/lvtian', connection.keyFingerprint, 'stale-tok', Date.now() + 3600_000);
+    respond(200, jest.fn().mockResolvedValue({ sessionToken: 'verified-fresh-token', expiresAt: Date.now() + 3600_000 }));
+    const fourthJson = respond(401, jest.fn());
+    await expect(requestAssistantJson(connection, { ...options, forceRefreshAuth: true })).rejects.toMatchObject({ code: 'unauthorized', status: 401 });
+    expect(fourthJson).not.toHaveBeenCalled();
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+    expect(mockFetch.mock.calls[0][0]).toBe('https://example.com:8443/gateway/lvtian/api/auth/session');
+    expect((mockFetch.mock.calls[1][1]?.headers as Record<string, string> | undefined)?.Authorization).toBe('Bearer verified-fresh-token');
+});
 
 test('sanitizes transport errors and logs only fixed categories, with no implicit retry', async () => {
     const reason = 'getaddrinfo https://example.com/private?key=client-credential';

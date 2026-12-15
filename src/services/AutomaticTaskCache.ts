@@ -21,14 +21,14 @@ function byteLength(text: string): number {
 export class AutomaticTaskCache {
     private writes: Promise<void> = Promise.resolve();
 
-    private identity(url: string, token: string): Promise<string> {
-        return digestStringAsync(CryptoDigestAlgorithm.SHA256, JSON.stringify([url.trim().replace(/\/+$/, ''), token.trim()]));
+    private identity(url: string, keyFingerprint: string): Promise<string> {
+        return digestStringAsync(CryptoDigestAlgorithm.SHA256, JSON.stringify([url.trim().replace(/\/+$/, ''), keyFingerprint.trim()]));
     }
 
-    async read(url: string, token: string): Promise<TaskCatalogSnapshot | undefined> {
-        if (!url.trim() || !token.trim()) return undefined;
+    async read(url: string, keyFingerprint: string): Promise<TaskCatalogSnapshot | undefined> {
+        if (!url.trim() || !keyFingerprint.trim()) return undefined;
         try {
-            const identity = await this.identity(url, token);
+            const identity = await this.identity(url, keyFingerprint);
             await this.writes;
             const raw = await AsyncStorage.getItem(STORAGE_KEY);
             if (!raw || byteLength(raw) > TASK_CACHE_MAX_BYTES) return undefined;
@@ -45,10 +45,10 @@ export class AutomaticTaskCache {
         }
     }
 
-    write(url: string, token: string, snapshot: TaskCatalogSnapshot): Promise<void> {
+    write(url: string, keyFingerprint: string, snapshot: TaskCatalogSnapshot): Promise<void> {
         this.writes = this.writes.then(async () => {
-            if (!url.trim() || !token.trim()) return;
-            const identity = await this.identity(url, token);
+            if (!url.trim() || !keyFingerprint.trim()) return;
+            const identity = await this.identity(url, keyFingerprint);
             const raw = JSON.stringify({ identity, tasks: snapshot.tasks, fetchedAt: snapshot.fetchedAt });
             if (byteLength(raw) > TASK_CACHE_MAX_BYTES) {
                 // Do not truncate instructions or leave an older disk snapshot behind.

@@ -1,13 +1,24 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useState } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Alert, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import * as Clipboard from 'expo-clipboard';
-import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsPrimaryButton, SettingsRow, SettingsToast, useSettingsToast } from '../components/settings';
+import {
+    SettingsFieldInput,
+    SettingsGroup,
+    SettingsGroupLabel,
+    SettingsPrimaryButton,
+    SettingsRow,
+    SettingsSheet,
+    SettingsToast,
+    useSettingsFont,
+    useSettingsToast,
+} from '../components/settings';
 import { FlashSwitchSheet, flashSwitchErrorKey } from '../components/settings/FlashSwitchSheet';
 import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { AssistantClient } from '../services/AssistantClient';
 import { ConnectionConfigError } from '../services/connectionConfig';
+import { formatShortFingerprint } from '../services/deviceKeyCrypto';
 import { flashNoteService } from '../services/FlashNoteService';
 import { needsFlashSwitch } from '../services/flashNoteLocation';
 import { readWebDavPassword } from '../services/webDavCredentials';
@@ -20,11 +31,6 @@ import { auxFontSizes } from '../utils/fontSize';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { webDavOrigin } from '../utils/webDavPaths';
 
-interface ServerConnection {
-    url: string;
-    token: string;
-}
-
 interface CloudConnection {
     server: string;
     username: string;
@@ -33,7 +39,7 @@ interface CloudConnection {
 
 type ConnectionGroup = 'server' | 'cloud';
 type ConnectionEdit = { value: string } & (
-    | { group: 'server'; field: keyof ServerConnection; config: ServerConnection }
+    | { group: 'server'; field: 'url' }
     | { group: 'cloud'; field: keyof CloudConnection }
 );
 const maskedCredential = '••••••••';
@@ -42,42 +48,38 @@ function sameAddress(first: string, second: string): boolean {
     return first.trim().replace(/\/+$/, '') === second.trim().replace(/\/+$/, '');
 }
 
-function normalizeServerAddress(value: string): string {
-    const trimmed = value.trim();
-    if (!trimmed) return '';
-    const validated = validateAssistantServerUrl(trimmed, {
-        allowDefaultScheme: true,
-        allowPrivateHttp: true,
-    });
-    return validated.ok ? validated.normalizedUrl : trimmed.replace(/\/+$/, '');
-}
-
-function sameServerAddress(first: string, second: string): boolean {
-    return normalizeServerAddress(first) === normalizeServerAddress(second);
-}
-
 export function ConnectionSettingsScreen() {
     const colors = useAppColors();
     const styles = getStyles(colors);
+    const font = useSettingsFont();
     const { t } = useTranslation();
     const { toast, showToast } = useSettingsToast();
-    const { serverUrl, serverToken, credentialsStatus, credentialsError, loadSavedCredentials, setServerConfig } = useAssistantStore();
+    const {
+        serverUrl,
+        devicePublicKey,
+        deviceKeyFingerprint,
+        credentialsStatus,
+        credentialsError,
+        loadSavedCredentials,
+        setServerUrl,
+        regenerateDeviceKey,
+    } = useAssistantStore();
     const webDavConfig = useSettingsStore(state => state.webDavConfig);
     const displayName = useSettingsStore(state => state.assistantDisplayName);
     const setDisplayName = useSettingsStore(state => state.setAssistantDisplayName);
     const [draftName, setDraftName] = useState<string | null>(null);
     const [storedPassword, setStoredPassword] = useState<string | null>(null);
     const [edit, setEdit] = useState<ConnectionEdit>();
+    const [showPublicKeySheet, setShowPublicKeySheet] = useState(false);
+    const [regeneratingKey, setRegeneratingKey] = useState(false);
     const [verifying, setVerifying] = useState<ConnectionGroup>();
     const [saving, setSaving] = useState(false);
     const [saveError, setSaveError] = useState('');
-    const [readingClipboard, setReadingClipboard] = useState(false);
     const [switchWarning, setSwitchWarning] = useState(false);
     const [errors, setErrors] = useState<Partial<Record<ConnectionGroup, string>>>({});
 
-    const serverConnection = { url: serverUrl, token: serverToken };
     const cloudConnection = { server: webDavConfig.server, username: webDavConfig.username, password: storedPassword ?? '' };
-    const blocked = saving || !!verifying || readingClipboard;
+    const blocked = saving || !!verifying || regeneratingKey;
     const defaultName = t('about.appName');
 
     useEffect(() => {
@@ -98,10 +100,10 @@ export function ConnectionSettingsScreen() {
         setErrors(current => ({ ...current, [group]: message }));
     };
 
-    const openServerEdit = (field: keyof ServerConnection) => {
+    const openServerUrlEdit = () => {
         if (blocked || credentialsStatus === 'loading') return;
         setSaveError('');
-        setEdit({ group: 'server', field, config: serverConnection, value: serverConnection[field] });
+        setEdit({ group: 'server', field: 'url', value: serverUrl });
     };
 
     const openCloudEdit = (field: keyof CloudConnection) => {
@@ -117,8 +119,7 @@ export function ConnectionSettingsScreen() {
 
         try {
             if (edit.group === 'server') {
-                const rawUrl = edit.field === 'url' ? edit.value : edit.config.url;
-                const trimmedUrl = rawUrl.trim();
+                const trimmedUrl = edit.value.trim();
                 let url = '';
                 if (trimmedUrl) {
                     const validated = validateAssistantServerUrl(trimmedUrl, {
@@ -133,11 +134,8 @@ export function ConnectionSettingsScreen() {
                     }
                     url = validated.normalizedUrl;
                 }
-                const token = edit.field === 'token' ? edit.value : edit.config.token;
-                const addressChanged = !sameServerAddress(url, edit.config.url);
-                const nextToken = addressChanged && edit.config.url.trim() ? '' : token;
-                if (url !== serverUrl || nextToken !== serverToken || credentialsStatus === 'error') {
-                    await setServerConfig(url, nextToken);
+                if (url !== serverUrl || credentialsStatus === 'error') {
+                    await setServerUrl(url);
                     void AssistantClient.getInstance().connect(true);
                 }
             } else {
@@ -174,49 +172,68 @@ export function ConnectionSettingsScreen() {
         }
     };
 
-    const pasteConnection = async () => {
-        if (blocked || credentialsStatus === 'loading') return;
-        setReadingClipboard(true);
+    const copyPublicKey = async () => {
+        if (!devicePublicKey.trim()) {
+            setGroupError('server', t('assistant.keyRequired'));
+            return;
+        }
         try {
-            const text = await Clipboard.getStringAsync();
-            if (!text.trim()) {
-                showToast(t('assistant.clipboardEmpty'));
-                return;
-            }
-
-            const parsed = AssistantClient.parseConnectionUrl(text);
-            if (parsed.error) {
-                setGroupError('server', t(parsed.error === 'insecure_public_url'
-                    ? 'assistant.publicHttpsRequired'
-                    : 'assistant.configInvalid'));
-                return;
-            }
-            const url = parsed.url || serverConnection.url;
-            const token = parsed.token || (sameServerAddress(url, serverConnection.url) ? serverConnection.token : '');
-            const field = token ? 'url' : 'token';
-            const config = { url, token };
-            setGroupError('server');
-            setSaveError('');
-            setEdit({ group: 'server', field, config, value: config[field] });
+            await Clipboard.setStringAsync(devicePublicKey);
+            showToast(t('assistant.publicKeyCopied'));
         } catch {
             showToast(t('assistant.clipboardFail'));
-        } finally {
-            setReadingClipboard(false);
         }
+    };
+
+    const executeRegenerateKey = async () => {
+        if (blocked || credentialsStatus === 'loading') return;
+        setRegeneratingKey(true);
+        setGroupError('server');
+        try {
+            await regenerateDeviceKey();
+            if (useAssistantStore.getState().serverUrl) {
+                void AssistantClient.getInstance().connect(true);
+            }
+            showToast(t('assistant.regenerateKeySuccess'));
+        } catch (err) {
+            const key = err instanceof ConnectionConfigError ? connectionErrorKey(err.code) : 'assistant.saveFailed';
+            setGroupError('server', t(key));
+        } finally {
+            setRegeneratingKey(false);
+        }
+    };
+
+    const confirmRegenerateKey = () => {
+        if (blocked || credentialsStatus === 'loading') return;
+        Alert.alert(
+            t('assistant.regenerateKeyTitle'),
+            t('assistant.regenerateKeyDesc'),
+            [
+                { text: t('common.cancel'), style: 'cancel' },
+                {
+                    text: t('assistant.regenerateKey'),
+                    style: 'destructive',
+                    onPress: () => { void executeRegenerateKey(); },
+                },
+            ],
+        );
     };
 
     const verifyServer = async () => {
         if (blocked || credentialsStatus === 'loading') return;
-        const { url, token } = serverConnection;
-        if (!url.trim() || !token.trim()) {
-            setGroupError('server', t(url.trim() ? 'assistant.tokenRequired' : 'assistant.urlRequired'));
+        if (!serverUrl.trim()) {
+            setGroupError('server', t('assistant.urlRequired'));
+            return;
+        }
+        if (!deviceKeyFingerprint.trim()) {
+            setGroupError('server', t('assistant.keyRequired'));
             return;
         }
 
         setVerifying('server');
         setGroupError('server');
         try {
-            const result = await AssistantClient.testConnection(url, token);
+            const result = await AssistantClient.testConnection(serverUrl, deviceKeyFingerprint);
             if (!result.success) {
                 setGroupError('server', result.message);
                 return;
@@ -260,16 +277,16 @@ export function ConnectionSettingsScreen() {
         }
     };
 
-    const serverFields = {
-        url: { label: t('assistant.serverUrl'), placeholder: t('assistant.serverUrlPlaceholder') },
-        token: { label: t('assistant.token'), placeholder: t('assistant.tokenPlaceholder'), secure: true },
+    const serverUrlField = {
+        label: t('assistant.serverUrl'),
+        placeholder: t('assistant.serverUrlPlaceholder'),
     };
     const cloudFields = {
         server: { label: t('settings.cloudProvider.webdav.serverAddress'), placeholder: 'https://dav.jianguoyun.com/dav/' },
         username: { label: t('settings.cloudProvider.webdav.username'), placeholder: 'email@example.com' },
         password: { label: t('settings.cloudProvider.webdav.password'), secure: true },
     };
-    const field = edit && (edit.group === 'server' ? serverFields[edit.field] : cloudFields[edit.field]);
+    const field = edit && (edit.group === 'server' ? serverUrlField : cloudFields[edit.field]);
 
     return (
         <View style={styles.container}>
@@ -285,11 +302,19 @@ export function ConnectionSettingsScreen() {
                             <SettingsRow icon="alert-circle-outline" title={t(connectionErrorKey(credentialsError))}
                                 value={t('browser.retry')} onPress={blocked ? undefined : () => { void loadSavedCredentials().catch(() => undefined); }} />
                         ) : null}
-                        <SettingsRow icon="server" title={serverFields.url.label} value={serverConnection.url}
-                            onPress={() => openServerEdit('url')} />
-                        <SettingsRow icon="key-outline" title={serverFields.token.label} value={serverConnection.token ? maskedCredential : undefined}
-                            onPress={() => openServerEdit('token')} />
-                        <SettingsRow icon="content-paste" title={t('assistant.pasteConfigBar')} busy={readingClipboard} onPress={pasteConnection} />
+                        <SettingsRow icon="server" title={serverUrlField.label} value={serverUrl}
+                            onPress={openServerUrlEdit} />
+                        <SettingsRow
+                            icon="key-outline"
+                            title={t('assistant.devicePublicKey')}
+                            value={deviceKeyFingerprint ? formatShortFingerprint(deviceKeyFingerprint) : undefined}
+                            onPress={() => { if (!blocked && credentialsStatus !== 'loading') setShowPublicKeySheet(true); }}
+                        />
+                        <SettingsRow
+                            icon="content-copy"
+                            title={t('assistant.copyPublicKey')}
+                            onPress={() => { void copyPublicKey(); }}
+                        />
                         <SettingsPrimaryButton appearance="row" icon="check-circle-outline" label={t('settings.verifyConnection')}
                             onPress={verifyServer} disabled={blocked || credentialsStatus === 'loading'} loading={verifying === 'server'} />
                     </SettingsGroup>
@@ -327,6 +352,43 @@ export function ConnectionSettingsScreen() {
                         onChangeText={value => { setEdit({ ...edit, value }); setSaveError(''); }} />
                 </SettingsEditSheet>
             ) : null}
+            <SettingsSheet
+                visible={showPublicKeySheet}
+                title={t('assistant.devicePublicKey')}
+                onClose={() => { if (!regeneratingKey) setShowPublicKeySheet(false); }}
+                dismissable={!regeneratingKey}
+                closeLabel={t('common.close')}
+                maxHeight="80%"
+                footer={(
+                    <View style={styles.sheetActions}>
+                        <SettingsPrimaryButton
+                            label={t('assistant.copyPublicKey')}
+                            icon="content-copy"
+                            onPress={() => { void copyPublicKey(); }}
+                            disabled={regeneratingKey || !devicePublicKey}
+                        />
+                        <TouchableOpacity
+                            accessibilityRole="button"
+                            accessibilityLabel={t('assistant.regenerateKey')}
+                            style={[styles.secondaryActionBtn, (regeneratingKey || blocked) && styles.actionDisabled]}
+                            onPress={confirmRegenerateKey}
+                            disabled={regeneratingKey || blocked}
+                            activeOpacity={0.7}
+                        >
+                            <Text style={[styles.secondaryActionText, { fontSize: font.chatBody }]}>
+                                {t('assistant.regenerateKey')}
+                            </Text>
+                        </TouchableOpacity>
+                    </View>
+                )}
+            >
+                <Text style={styles.publicKeyHint}>{t('assistant.publicKeyHint')}</Text>
+                <View style={styles.publicKeyBox}>
+                    <Text selectable style={styles.publicKeyText}>
+                        {devicePublicKey || t('assistant.keyRequired')}
+                    </Text>
+                </View>
+            </SettingsSheet>
             {switchWarning ? (
                 <FlashSwitchSheet onConfirm={confirmEdit}
                     onClose={() => { setSwitchWarning(false); setSaveError(''); }}
@@ -342,4 +404,28 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     content: { ...pageCardStyles(colors).pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
     error: { color: colors.dangerText, fontSize: auxFontSizes.secondary },
+    publicKeyHint: { color: colors.textSecondary, fontSize: auxFontSizes.secondary, marginBottom: 10 },
+    publicKeyBox: {
+        backgroundColor: colors.inputBg,
+        borderColor: colors.border,
+        borderWidth: 1,
+        borderRadius: 10,
+        padding: 12,
+    },
+    publicKeyText: {
+        color: colors.text,
+        fontSize: auxFontSizes.secondary,
+        fontFamily: Platform.OS === 'ios' ? 'Menlo' : 'monospace',
+    },
+    sheetActions: { gap: 10, paddingTop: 6 },
+    secondaryActionBtn: {
+        alignItems: 'center',
+        justifyContent: 'center',
+        paddingVertical: 11,
+        borderRadius: 10,
+        borderWidth: 1,
+        borderColor: colors.border,
+    },
+    secondaryActionText: { color: colors.dangerText, fontWeight: '600' },
+    actionDisabled: { opacity: 0.5 },
 }));

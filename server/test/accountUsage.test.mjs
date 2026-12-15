@@ -6,6 +6,7 @@ import path from 'node:path';
 import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises';
 import yaml from 'yaml';
 import { LvtianServer } from '../dist/server.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { WebEngineManager } from '../dist/webEngineManager.js';
@@ -99,11 +100,12 @@ async function createTestServer(t, {
     const engine = new WebEngineManager(data, mm, sm, {
         connectEngine: async () => { throw new Error('Must not start main chat'); },
     });
+    const { keyPair, authorizedKeysPath } = setupTestAuth(data);
     const server = new LvtianServer(
         {
             port: 0,
             host: '127.0.0.1',
-            token: 'green-test-token',
+            authorizedKeysPath,
             workspace: root,
             dataDir: data,
             assistantName: 'Test',
@@ -121,9 +123,10 @@ async function createTestServer(t, {
     await server.start();
     t.after(async () => { await server.stop(); });
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+    const { sessionToken } = await exchangeSessionToken(origin, keyPair);
     const request = (suffix = '', opts = {}) => fetch(`${origin}/api/account-usage${suffix}`, {
         ...opts,
-        headers: { Authorization: 'Bearer green-test-token', ...opts.headers },
+        headers: { Authorization: `Bearer ${sessionToken}`, ...opts.headers },
     });
     return { root, dshHome, profileDir, credentialsPath, accountUsage, request };
 }

@@ -31,8 +31,8 @@ export interface ChatOutbox {
     pendingCancelQueue: string[];
 }
 
-export const outboxKey = (url: string, token: string): string =>
-    `lvtian-chat-outbox-v1:${stableHash(JSON.stringify([url, token]))}`;
+export const outboxKey = (url: string, keyFingerprint: string): string =>
+    `lvtian-chat-outbox-v1:${stableHash(JSON.stringify([url, keyFingerprint]))}`;
 
 export async function readOutbox(key: string, manualRetry = false): Promise<ChatOutbox> {
     const raw = await AsyncStorage.getItem(key);

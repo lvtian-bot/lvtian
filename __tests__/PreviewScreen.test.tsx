@@ -126,7 +126,7 @@ describe('PreviewScreen 预览页加固', () => {
         useAssistantStore.setState({
             credentialsStatus: 'ready',
             serverUrl: 'https://lvtian.example',
-            serverToken: 'token-1',
+            deviceKeyFingerprint: 'token-1',
         });
     });
 
@@ -369,7 +369,7 @@ describe('PreviewScreen 预览页加固', () => {
     });
 
     it('动态文章预览隐藏编辑按钮并校验当前服务端身份', async () => {
-        const identity = momentsIdentity({ serverUrl: 'https://lvtian.example', serverToken: 'token-1' });
+        const identity = momentsIdentity({ serverUrl: 'https://lvtian.example', keyFingerprint: 'token-1' });
         const momentReadSpy = jest.spyOn(momentsService, 'read').mockResolvedValue({ content: '# 动态全文' });
 
         await mount({
@@ -390,7 +390,8 @@ describe('PreviewScreen 预览页加固', () => {
     });
 
     it('动态文章重新打开时先显示缓存再替换为最新全文', async () => {
-        const identity = momentsIdentity(useAssistantStore.getState());
+        const state = useAssistantStore.getState();
+        const identity = momentsIdentity({ serverUrl: state.serverUrl, keyFingerprint: state.deviceKeyFingerprint });
         const params = { filePath: '/archive/b.md', source: 'server', moment: { id: 'b.md', serverIdentity: identity } } as const;
         let finish!: (result: { content: string }) => void;
         jest.spyOn(momentsService, 'read').mockResolvedValueOnce({ content: '上次全文' })

@@ -8,10 +8,12 @@ import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails
 import { recordOperation, setOperationDiagnosticNetwork, startHttpReadDiagnostic, type OperationReasons } from './operationDiagnostics';
 import { AssistantHttpError, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
 import {
-    parseAssistantConnectionInput,
-    validateAssistantServerUrl,
-    type ParsedConnectionUrl,
-} from '../utils/assistantEndpointPolicy';
+    buildWsAuthMessage,
+    cacheSessionToken,
+    invalidateSessionToken,
+    recordClockOffset,
+} from './assistantAuthSession';
+import { validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { ATTACHMENT_FILE_SIZE_LIMIT, isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import {
     ApprovalRequest,
@@ -117,7 +119,10 @@ export class AssistantClient {
     private reconnectAttempts = 0;
     private isExplicitlyClosed = false;
     private activeUrl: string | null = null;
-    private activeToken: string | null = null;
+    private activeKeyFingerprint: string | null = null;
+    private pendingWsClockSkew?: { serverTime: number; challenge: string };
+    private wsSessionRetryUsed = false;
+    private wsClockSkewRetryUsed = false;
     private cancellingMessages: Map<string, AssistantMessage> = new Map();
     private currentAppState: AppStateStatus = (AppState.currentState as AppStateStatus) || 'active';
     private appStateSubscription: { remove: () => void } | null = null;
@@ -139,7 +144,7 @@ export class AssistantClient {
         this.setupAppStateListener();
         this.setupNetworkListener();
         useAssistantStore.subscribe((state, previous) => {
-            if (state.serverUrl !== previous.serverUrl || state.serverToken !== previous.serverToken) {
+            if (state.serverUrl !== previous.serverUrl || state.deviceKeyFingerprint !== previous.deviceKeyFingerprint) {
                 this.skillsRequest = undefined;
                 this.pendingResets.clear();
             }
@@ -353,27 +358,23 @@ export class AssistantClient {
     /**
      * 解析一键配置链接，提取服务地址与 Token
      */
-    public static parseConnectionUrl(input: string): ParsedConnectionUrl {
-        return parseAssistantConnectionInput(input);
-    }
-
     /**
      * 联通性测试 (HTTP)
      */
     public static async testConnection(
         serverUrl: string,
-        token: string
+        keyFingerprint: string
     ): Promise<{ success: boolean; message: string; version?: string; permissionMode?: 'workspace-write' | 'danger-full-access' }> {
         if (!serverUrl.trim().replace(/\/+$/, '')) {
             return { success: false, message: i18n.t('assistant.urlRequired', '服务地址不能为空') };
         }
-        if (!token || !token.trim()) {
-            return { success: false, message: i18n.t('assistant.tokenRequired', '访问令牌（Token）不能为空') };
+        if (!keyFingerprint || !keyFingerprint.trim()) {
+            return { success: false, message: i18n.t('assistant.keyRequired', '设备密钥尚未就绪') };
         }
 
         try {
-            const info = await requestAssistantHttp({ serverUrl, serverToken: token }, {
-                path: '/api/info', timeoutMs: 6000, allowHttp: true,
+            const info = await requestAssistantHttp({ serverUrl, keyFingerprint }, {
+                path: '/api/info', timeoutMs: 6000, allowHttp: true, forceRefreshAuth: true,
                 diagnostic: startHttpReadDiagnostic('connection_info', true),
                 async read({ status, ok }, readJson) {
                     if (status === 401) throw new AssistantHttpError('unauthorized', status);
@@ -386,7 +387,7 @@ export class AssistantClient {
                         return { version: data?.version, permissionMode: data?.permissionMode };
                     } catch (error: unknown) {
                         if (!(error instanceof AssistantHttpError) || error.code !== 'invalid_response') throw error;
-                        // Older servers can verify the token without returning JSON settings.
+                        // Older servers can verify credentials without returning JSON settings.
                         return { version: undefined, permissionMode: undefined };
                     }
                 },
@@ -406,7 +407,7 @@ export class AssistantClient {
                     return { success: false, message: i18n.t('assistant.connectionTimeout', '连接超时，请检查服务是否启动或网络可达性') };
                 }
                 if (error.code === 'unauthorized') {
-                    return { success: false, message: i18n.t('assistant.tokenIncorrect', '连接成功，但访问令牌（Token）不正确') };
+                    return { success: false, message: i18n.t('assistant.keyUnauthorized', '连接成功，但此设备公钥尚未在服务端授权') };
                 }
                 if (error.code === 'http_error') {
                     const message = (error.status ?? 0) >= 500
@@ -447,8 +448,8 @@ export class AssistantClient {
         if (this.isExplicitlyClosed || request !== this.connectionRequest) return;
         // Use the settled store snapshot if a save followed the pending read.
         const url = store.serverUrl;
-        const token = store.serverToken;
-        if (!url || !token) {
+        const keyFingerprint = store.deviceKeyFingerprint;
+        if (!url || !keyFingerprint) {
             this.logConnection('server_not_configured');
             this.disconnect();
             return;
@@ -461,7 +462,10 @@ export class AssistantClient {
             this.clearReconnectTimer();
             this.cleanUpWs();
             this.activeUrl = null;
-            this.activeToken = null;
+            this.activeKeyFingerprint = null;
+            this.pendingWsClockSkew = undefined;
+            this.wsSessionRetryUsed = false;
+            this.wsClockSkewRetryUsed = false;
             this.isExplicitlyClosed = true;
             this.logConnection(
                 endpoint.reason === 'insecure_public_url' ? 'insecure_public_url_blocked' : 'invalid_endpoint_blocked',
@@ -478,28 +482,33 @@ export class AssistantClient {
             return;
         }
 
-        // 如果未要求强制重连，且 WebSocket 已处于连接或打开状态，并且目标地址与 Token 均未变化，则不重复连接
+        // 如果未要求强制重连，且 WebSocket 已处于连接或打开状态，并且目标地址与设备密钥均未变化，则不重复连接
         if (
             !forceReconnect &&
             this.ws &&
             (this.ws.readyState === WebSocket.CONNECTING || this.ws.readyState === WebSocket.OPEN) &&
             this.activeUrl === url &&
-            this.activeToken === token
+            this.activeKeyFingerprint === keyFingerprint
         ) {
             return;
         }
 
         this.clearReconnectTimer();
         this.cleanUpWs();
+        if (this.activeUrl !== url || this.activeKeyFingerprint !== keyFingerprint) {
+            this.wsSessionRetryUsed = false;
+            this.wsClockSkewRetryUsed = false;
+            this.pendingWsClockSkew = undefined;
+        }
         this.activeUrl = url;
-        this.activeToken = token;
+        this.activeKeyFingerprint = keyFingerprint;
         store.setConnectionState(this.reconnectAttempts > 0 ? 'reconnecting' : 'connecting');
 
         this.connectionId += 1;
         this.connectionTrace = undefined;
         this.connectionStartedAt = Date.now();
         try {
-            // 长连接不再在 URL 查询参数中携带 token，避免在反向代理等访问日志中泄露长效凭据
+            // 长连接不再在 URL 查询参数中携带凭据，改为握手后首帧 SSHSIG/会话认证
             const ws = new WebSocket(endpoint.wsUrl);
             this.ws = ws;
             this.startPhaseTimeout(ws, 'handshake');
@@ -510,8 +519,22 @@ export class AssistantClient {
                 this.logConnection('socket_open');
                 this.startPhaseTimeout(ws, 'authentication');
 
-                // 认证 & 增量对账
-                this.sendRaw({ type: 'auth', token });
+                const clockSkewOverride = this.pendingWsClockSkew;
+                this.pendingWsClockSkew = undefined;
+                let authMessage: ReturnType<typeof buildWsAuthMessage>;
+                try {
+                    authMessage = buildWsAuthMessage(url, keyFingerprint, clockSkewOverride);
+                } catch {
+                    this.logConnection('authentication_failed');
+                    store.setConnectionState('error', null, 'auth');
+                    this.isExplicitlyClosed = true;
+                    this.clearReconnectTimer();
+                    this.cleanUpWs();
+                    return;
+                }
+
+                // 认证 & 增量对账单往返下发
+                this.sendRaw(authMessage);
                 const { clearedSeq: lastSeq, chatSyncCursor: cursor, chatHistoryBefore, workspaceScope } = useAssistantStore.getState();
                 this.awaitingFullSnapshot = lastSeq === 0;
                 const sent = this.sendRaw({
@@ -565,7 +588,10 @@ export class AssistantClient {
         this.isExplicitlyClosed = true;
         this.connectionRequest += 1;
         this.activeUrl = null;
-        this.activeToken = null;
+        this.activeKeyFingerprint = null;
+        this.pendingWsClockSkew = undefined;
+        this.wsSessionRetryUsed = false;
+        this.wsClockSkewRetryUsed = false;
         this.sendRetries.clear();
         this.retryingIds.clear();
         this.clearReconnectTimer();
@@ -1059,10 +1085,10 @@ export class AssistantClient {
         if (pending) return pending;
 
         const startedAt = Date.now();
-        const { serverUrl, serverToken } = useAssistantStore.getState();
+        const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
         // 只在发起时选择一次通道。旧回执尚未到达时，下一次手动操作用独立 HTTP 响应。
         const useSocket = this.ws?.readyState === WebSocket.OPEN && !this.resetAcks.has(sessionId)
-            && this.activeUrl === serverUrl && this.activeToken === serverToken;
+            && this.activeUrl === serverUrl && this.activeKeyFingerprint === deviceKeyFingerprint;
         const reset = useSocket ? this.resetSessionWs(sessionId) : this.resetSessionHttpFallback(sessionId);
         const request = reset.then((outcome): SessionResetResult => {
             recordOperation('chat_reset', outcome, { elapsedMs: Date.now() - startedAt });
@@ -1093,10 +1119,10 @@ export class AssistantClient {
     }
 
     private async resetSessionHttpFallback(sessionId: string): Promise<ResetOutcome> {
-        const { serverUrl, serverToken } = useAssistantStore.getState();
-        if (!serverUrl || !serverToken) return 'failed';
+        const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
+        if (!serverUrl || !deviceKeyFingerprint) return 'failed';
         try {
-            return await requestAssistantHttp<ResetOutcome>({ serverUrl, serverToken }, {
+            return await requestAssistantHttp<ResetOutcome>({ serverUrl, keyFingerprint: deviceKeyFingerprint }, {
                 path: '/api/session/reset',
                 method: 'POST',
                 payload: { sessionId },
@@ -1128,10 +1154,10 @@ export class AssistantClient {
 
     // 鉴权预取和打开菜单共享在途请求，结束后再次打开仍会刷新当前工作区。
     public fetchSkills(): Promise<AgentSkill[]> {
-        const { serverUrl, serverToken } = useAssistantStore.getState();
-        if (!serverUrl || !serverToken) return Promise.resolve([]);
+        const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
+        if (!serverUrl || !deviceKeyFingerprint) return Promise.resolve([]);
         if (this.skillsRequest) return this.skillsRequest;
-        const request = requestAssistantHttp({ serverUrl, serverToken }, {
+        const request = requestAssistantHttp({ serverUrl, keyFingerprint: deviceKeyFingerprint }, {
             path: '/api/skills',
             timeoutMs: 6000,
             allowHttp: true,
@@ -1205,7 +1231,7 @@ export class AssistantClient {
     public loadEarlierChat(): Promise<number> {
         const state = useAssistantStore.getState();
         const before = state.chatHistoryBefore;
-        if (!before || !state.serverUrl || !state.serverToken || state.credentialsStatus !== 'ready') return Promise.resolve(0);
+        if (!before || !state.serverUrl || !state.deviceKeyFingerprint || state.credentialsStatus !== 'ready') return Promise.resolve(0);
 
         const key = JSON.stringify([this.connectionRequest, before, state.clearedSeq]);
         if (this.olderChat?.key === key) return this.olderChat.request;
@@ -1273,10 +1299,10 @@ export class AssistantClient {
         kind: 'chat_history' | 'chat_tool_detail',
         signal?: AbortSignal,
     ): Promise<T | undefined> {
-        if (!previous.serverUrl || !previous.serverToken || previous.credentialsStatus !== 'ready') return undefined;
+        if (!previous.serverUrl || !previous.deviceKeyFingerprint || previous.credentialsStatus !== 'ready') return undefined;
         const request = this.connectionRequest;
         try {
-            const result = await requestAssistantHttp({ serverUrl: previous.serverUrl, serverToken: previous.serverToken }, {
+            const result = await requestAssistantHttp({ serverUrl: previous.serverUrl, keyFingerprint: previous.deviceKeyFingerprint }, {
                 path: `/api/chat/${resource}`, signal,
                 timeoutMs: 12_000,
                 stalledHeadersRetryMs: 5_000,
@@ -1290,7 +1316,7 @@ export class AssistantClient {
             });
             const current = useAssistantStore.getState();
             if (request === this.connectionRequest && current.credentialsStatus === 'ready'
-                && current.serverUrl === previous.serverUrl && current.serverToken === previous.serverToken) return result;
+                && current.serverUrl === previous.serverUrl && current.deviceKeyFingerprint === previous.deviceKeyFingerprint) return result;
             return undefined;
         } catch {
             return undefined;
@@ -1318,7 +1344,7 @@ export class AssistantClient {
             const socket = this.ws;
             const request = this.connectionRequest;
             const appState = this.currentAppState;
-            if (!before.serverUrl || !before.serverToken || before.credentialsStatus !== 'ready'
+            if (!before.serverUrl || !before.deviceKeyFingerprint || before.credentialsStatus !== 'ready'
                 || (socket && (appState === 'active' || !this.serverSynced || this.sendingId))) return false;
 
             const query = new URLSearchParams({ clearedSeq: String(before.clearedSeq), historyVersion: '1' });
@@ -1329,7 +1355,7 @@ export class AssistantClient {
                 query.set('seq', String(before.chatSyncCursor.seq));
             }
             const remainingMs = Math.max(1, deadlineAt - Date.now());
-            const msg = await requestAssistantHttp({ serverUrl: before.serverUrl, serverToken: before.serverToken }, {
+            const msg = await requestAssistantHttp({ serverUrl: before.serverUrl, keyFingerprint: before.deviceKeyFingerprint }, {
                 path: `/api/chat/sync?${query}`,
                 timeoutMs: remainingMs,
                 stalledHeadersRetryMs: 5_000,
@@ -1345,7 +1371,7 @@ export class AssistantClient {
             const current = useAssistantStore.getState();
             if (controller.signal.aborted || request !== this.connectionRequest || appState !== this.currentAppState
                 || current.credentialsStatus !== 'ready' || current.serverUrl !== before.serverUrl
-                || current.serverToken !== before.serverToken || current.messages !== before.messages
+                || current.deviceKeyFingerprint !== before.deviceKeyFingerprint || current.messages !== before.messages
                 || current.chatSyncCursor !== before.chatSyncCursor || current.currentSeq !== before.currentSeq
                 || current.clearedSeq !== before.clearedSeq || (socket && this.sendingId)
                 || !validChatSync(msg) || !msg.syncEpoch || msg.replaceCache === undefined) return false;
@@ -1459,6 +1485,16 @@ export class AssistantClient {
         switch (msg.type) {
             case 'auth_result': {
                 if (msg.success) {
+                    this.wsSessionRetryUsed = false;
+                    this.wsClockSkewRetryUsed = false;
+                    this.pendingWsClockSkew = undefined;
+                    if (typeof msg.sessionToken === 'string' && msg.sessionToken.trim() && this.activeUrl && this.activeKeyFingerprint) {
+                        const fallbackExpiry = Date.now() + 23 * 60 * 60 * 1000;
+                        const expiresAt = typeof msg.expiresAt === 'number' && Number.isFinite(msg.expiresAt)
+                            ? msg.expiresAt
+                            : fallbackExpiry;
+                        cacheSessionToken(this.activeUrl, this.activeKeyFingerprint, msg.sessionToken, expiresAt);
+                    }
                     if (typeof msg.connectionTrace === 'string' && /^[a-f0-9-]{36}$/i.test(msg.connectionTrace)) {
                         this.connectionTrace = msg.connectionTrace;
                     }
@@ -1468,6 +1504,35 @@ export class AssistantClient {
                     this.reconnectAttempts = 0;
                     this.fetchSkills().catch(() => {});
                 } else {
+                    const currentUrl = this.activeUrl;
+                    const currentFingerprint = this.activeKeyFingerprint;
+                    if (
+                        msg.code === 'CLOCK_SKEW'
+                        && typeof msg.serverTime === 'number'
+                        && Number.isSafeInteger(msg.serverTime)
+                        && typeof msg.challenge === 'string'
+                        && msg.challenge.length > 0
+                        && currentUrl
+                        && currentFingerprint
+                        && !this.wsClockSkewRetryUsed
+                    ) {
+                        this.wsClockSkewRetryUsed = true;
+                        recordClockOffset(currentUrl, msg.serverTime);
+                        this.pendingWsClockSkew = { serverTime: msg.serverTime, challenge: msg.challenge };
+                        this.cleanUpWs();
+                        this.connect(true);
+                        break;
+                    }
+                    if (msg.code === 'SESSION_EXPIRED' && currentUrl && currentFingerprint && !this.wsSessionRetryUsed) {
+                        this.wsSessionRetryUsed = true;
+                        invalidateSessionToken(currentUrl, currentFingerprint);
+                        this.cleanUpWs();
+                        this.connect(true);
+                        break;
+                    }
+                    this.wsSessionRetryUsed = false;
+                    this.wsClockSkewRetryUsed = false;
+                    this.pendingWsClockSkew = undefined;
                     this.logConnection('authentication_failed');
                     store.setConnectionState('error', msg.error || null, 'auth');
                     this.isExplicitlyClosed = true;

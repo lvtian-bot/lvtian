@@ -37,9 +37,9 @@ export interface RemoteSettingDefinition<T> {
     /** 更新当前进程中已经由服务端确认的状态 */
     writeLocal: (value: T) => void;
     /** 向服务端核对当前值（含可选项清单的写入 store），失败返回 null */
-    fetchRemote: (serverUrl: string, serverToken: string) => Promise<T | null>;
+    fetchRemote: (serverUrl: string, keyFingerprint: string) => Promise<T | null>;
     /** 发起切换，返回服务端结果 */
-    applyRemote: (serverUrl: string, serverToken: string, value: T) => Promise<RemoteApplyResult<T>>;
+    applyRemote: (serverUrl: string, keyFingerprint: string, value: T) => Promise<RemoteApplyResult<T>>;
     /** 值相同判定（目标与当前一致时视为无需切换） */
     isSameValue: (a: T, b: T) => boolean;
     /** 该设置可在主聊天执行中提交。 */
@@ -73,9 +73,9 @@ export interface AgentRemoteSetting<T> {
  * 两个设置项通过传入各自 definition 复用同一实现，页面层不写平行逻辑。
  */
 export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>): AgentRemoteSetting<T> {
-    const { serverUrl, serverToken, connectionState } = useAssistantStore();
+    const { serverUrl, deviceKeyFingerprint, connectionState } = useAssistantStore();
     const { cache } = definition;
-    const identity = displayCacheIdentity(serverUrl, serverToken);
+    const identity = displayCacheIdentity(serverUrl, deviceKeyFingerprint);
     const [display, setDisplay] = useState<{ identity: string; value: T }>();
     const value = display?.identity === identity ? display.value : cache.peek(identity) ?? null;
     const [switching, setSwitching] = useState(false);
@@ -97,11 +97,11 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
         return () => { active = false; };
     }, [cache, identity]);
 
-    const acceptConfirmed = useCallback((url: string, token: string, remote: T) => {
+    const acceptConfirmed = useCallback((url: string, keyFingerprint: string, remote: T) => {
         const current = useAssistantStore.getState();
-        if (current.serverUrl !== url || current.serverToken !== token) return;
+        if (current.serverUrl !== url || current.deviceKeyFingerprint !== keyFingerprint) return;
         const def = definitionRef.current;
-        const confirmedIdentity = displayCacheIdentity(url, token);
+        const confirmedIdentity = displayCacheIdentity(url, keyFingerprint);
         confirmed.current = { identity: confirmedIdentity, value: remote };
         setReadState('ready');
         def.cache.write(confirmedIdentity, remote);
@@ -110,13 +110,13 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
     }, []);
 
     const refresh = useCallback(() => {
-        const { serverUrl: url, serverToken: token } = useAssistantStore.getState();
-        if (!url || !token) return;
+        const { serverUrl: url, deviceKeyFingerprint: keyFingerprint } = useAssistantStore.getState();
+        if (!url || !keyFingerprint) return;
         const revision = ++readRevision.current;
         setReadState('loading');
-        definitionRef.current.fetchRemote(url, token).then(remote => {
+        definitionRef.current.fetchRemote(url, keyFingerprint).then(remote => {
             if (revision !== readRevision.current) return;
-            if (remote !== null) acceptConfirmed(url, token, remote);
+            if (remote !== null) acceptConfirmed(url, keyFingerprint, remote);
             else setReadState('error');
         });
     }, [acceptConfirmed]);
@@ -127,10 +127,10 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
         if (isConnected) refresh();
         else setReadState('idle');
         return () => { readRevision.current += 1; };
-    }, [isConnected, serverUrl, serverToken, refresh]);
+    }, [isConnected, serverUrl, deviceKeyFingerprint, refresh]);
 
     const applyNow = useCallback(
-        async (url: string, token: string, target: T) => {
+        async (url: string, keyFingerprint: string, target: T) => {
             const def = definitionRef.current;
             const notifySuccess = () => {
                 const message = typeof def.texts.applySuccess === 'function' ? def.texts.applySuccess(target) : def.texts.applySuccess;
@@ -139,28 +139,28 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
             };
             const isCurrent = () => {
                 const current = useAssistantStore.getState();
-                return current.serverUrl === url && current.serverToken === token;
+                return current.serverUrl === url && current.deviceKeyFingerprint === keyFingerprint;
             };
             if (!isCurrent() || switchingRef.current) return;
             setSwitching(true);
             switchingRef.current = true;
             try {
-                const res = await def.applyRemote(url, token, target);
+                const res = await def.applyRemote(url, keyFingerprint, target);
                 if (!isCurrent()) return;
                 if (res.success) {
                     readRevision.current += 1;
-                    acceptConfirmed(url, token, res.confirmedValue ?? target);
+                    acceptConfirmed(url, keyFingerprint, res.confirmedValue ?? target);
                     notifySuccess();
                     return;
                 }
                 if (res.code === 'MODEL_CHANGED') refresh();
                 if (res.code === 'REQUEST_UNCONFIRMED') {
                     // 超时中止：服务端可能已写入，重查核对实际生效值并对齐
-                    const remote = await def.fetchRemote(url, token);
+                    const remote = await def.fetchRemote(url, keyFingerprint);
                     if (!isCurrent()) return;
                     if (remote !== null) {
                         readRevision.current += 1;
-                        acceptConfirmed(url, token, remote);
+                        acceptConfirmed(url, keyFingerprint, remote);
                         if (def.isSameValue(remote, target)) {
                             notifySuccess();
                         } else {
@@ -188,8 +188,8 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
     const switchTo = useCallback(
         (target: T) => {
             const def = definitionRef.current;
-            const { serverUrl: url, serverToken: token, taskState: task, connectionState: state } = useAssistantStore.getState();
-            if (!url || !token) {
+            const { serverUrl: url, deviceKeyFingerprint: keyFingerprint, taskState: task, connectionState: state } = useAssistantStore.getState();
+            if (!url || !keyFingerprint) {
                 Alert.alert(def.texts.noticeTitle, def.texts.unconfiguredNotice);
                 return;
             }
@@ -201,17 +201,17 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
                 return;
             }
             const latest = confirmed.current;
-            if (state === 'connected' && latest?.identity === displayCacheIdentity(url, token)
+            if (state === 'connected' && latest?.identity === displayCacheIdentity(url, keyFingerprint)
                 && def.isSameValue(latest.value, target)) return;
 
             const confirm = def.confirmBeforeApply?.(target) ?? null;
             if (confirm) {
                 Alert.alert(confirm.title, confirm.content, [
                     { text: confirm.cancelText, style: 'cancel' },
-                    { text: confirm.confirmText, onPress: () => applyNow(url, token, target) },
+                    { text: confirm.confirmText, onPress: () => applyNow(url, keyFingerprint, target) },
                 ]);
             } else {
-                applyNow(url, token, target);
+                applyNow(url, keyFingerprint, target);
             }
         },
         [applyNow]

@@ -17,7 +17,7 @@ describe('useAgentRemoteSetting 核对稳定性', () => {
 
         useAssistantStore.setState({
             serverUrl: 'http://127.0.0.1:3000',
-            serverToken: 'token-a',
+            deviceKeyFingerprint: 'SHA256:token-a',
             connectionState: 'connected',
             agentModelSelection: null,
         });

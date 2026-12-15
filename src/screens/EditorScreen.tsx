@@ -117,9 +117,9 @@ export const EditorScreen = () => {
         && (flashEditorMode === 'rich' || (flashEditorMode === 'source' && sourceReady));
     const markRichEditorReady = useCallback(() => setFlashEditorMode('rich'), []);
     const showSourceEditor = useCallback(() => setFlashEditorMode('source'), []);
-    const { serverToken } = useAssistantStore.getState();
-    // 服务前缀含地址与令牌：同地址换令牌（重装、反代按令牌选实例）视为不同服务，草稿互不串用
-    const serverPrefix = source === 'server' ? (serverUrl ? stableHash(`${serverUrl}|${serverToken || ''}`) : 'default') : '';
+    const { deviceKeyFingerprint } = useAssistantStore.getState();
+    // 服务前缀含地址与设备密钥指纹：同地址换密钥（重装、切换设备或反代按身份区分）视为不同服务，草稿互不串用
+    const serverPrefix = source === 'server' ? (serverUrl ? stableHash(`${serverUrl}|${deviceKeyFingerprint || ''}`) : 'default') : '';
     const { webDavConfig } = useSettingsStore.getState();
     const webdavPrefix = source === 'webdav'
         ? stableHash(`${webDavConfig?.server || ''}|${webDavConfig?.username || ''}`)

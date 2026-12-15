@@ -53,7 +53,7 @@ describe('聊天 Markdown 原生组件接入', () => {
     it('内嵌图片仅向当前服务附带凭据，生成结束与切换服务后重新解析图片', async () => {
         const saved = useAssistantStore.getState();
         try {
-            useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'https://example.org', serverToken: 'fixture' });
+            useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'https://example.org', deviceKeyFingerprint: 'SHA256:fixture', sessionToken: 'fixture-session' });
             const image = { url: '图%20表.png' };
             await render(false);
             const pending = native();

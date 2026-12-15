@@ -19,7 +19,7 @@ describe('聊天位置按服务端时间排序', () => {
     beforeEach(() => {
         useAssistantStore.setState({
             serverUrl: 'http://127.0.0.1:3000',
-            serverToken: 'test-token',
+            deviceKeyFingerprint: 'test-token',
             connectionState: 'disconnected',
             messages: [],
             pendingSendQueue: [],

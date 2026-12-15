@@ -105,7 +105,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const isCurrentConnection = useCallback(() => {
         const current = useAssistantStore.getState();
         return current.credentialsStatus === 'ready'
-            && current.serverUrl === connection.serverUrl && current.serverToken === connection.serverToken;
+            && current.serverUrl === connection.serverUrl && current.deviceKeyFingerprint === connection.keyFingerprint;
     }, [connection]);
     const isForeground = useCallback(() => (
         focused.current && appState.current === 'active' && isCurrentConnection()
@@ -375,11 +375,11 @@ export function MomentsScreen() {
     const colors = useAppColors();
     const { t } = useTranslation();
     const serverUrl = useAssistantStore(state => state.serverUrl);
-    const serverToken = useAssistantStore(state => state.serverToken);
+    const deviceKeyFingerprint = useAssistantStore(state => state.deviceKeyFingerprint);
     const credentialsStatus = useAssistantStore(state => state.credentialsStatus);
-    const connection = useMemo(() => ({ serverUrl, serverToken }), [serverUrl, serverToken]);
+    const connection = useMemo(() => ({ serverUrl, keyFingerprint: deviceKeyFingerprint }), [serverUrl, deviceKeyFingerprint]);
     const identity = useMemo(() => momentsIdentity(connection), [connection]);
-    if (credentialsStatus !== 'ready' || !serverUrl || !serverToken) {
+    if (credentialsStatus !== 'ready' || !serverUrl || !deviceKeyFingerprint) {
         return <View style={feedCardStyles(colors).page}>
             <MomentsHeader />
             {credentialsStatus !== 'loading' && <EmptyState text={t('assistant.notConnectedTitle')} />}

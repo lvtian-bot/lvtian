@@ -4,6 +4,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import { confirmChatFileDownload, showChatFileError } from '../components/chatFileAlerts';
 import { getChatReplyImageSource, isChatImageName, serverFileService } from '../services/ServerFileService';
+import { ensureSessionToken } from '../services/assistantAuthSession';
 import { chatServerIdentity } from '../services/chatNotifications';
 import { isTextPreviewName, previewMode } from '../services/onlineFiles';
 import { useAssistantStore } from '../store/useAssistantStore';
@@ -34,8 +35,8 @@ export function useOpenChatFile(
     }, [addListener, closeFile, invalidateRequest, serverIdentity]);
 
     const openFile = useCallback(async (path: string, initialLine?: number) => {
-        const { serverUrl, serverToken, credentialsStatus } = useAssistantStore.getState();
-        if (!serverIdentity || credentialsStatus !== 'ready' || chatServerIdentity(serverUrl, serverToken) !== serverIdentity) {
+        const { serverUrl, deviceKeyFingerprint, credentialsStatus } = useAssistantStore.getState();
+        if (!serverIdentity || credentialsStatus !== 'ready' || chatServerIdentity(serverUrl, deviceKeyFingerprint) !== serverIdentity) {
             showChatFileError(t, undefined);
             return;
         }
@@ -50,13 +51,15 @@ export function useOpenChatFile(
         const isCurrent = () => {
             const current = useAssistantStore.getState();
             return id === requestId.current && current.credentialsStatus === 'ready'
-                && current.serverUrl === serverUrl && current.serverToken === serverToken;
+                && current.serverUrl === serverUrl && current.deviceKeyFingerprint === deviceKeyFingerprint;
         };
         try {
             const file = await serverFileService.getLinkedFile(path);
             if (!isCurrent()) return;
             if (isChatImageName(file.name)) {
-                const source = getChatReplyImageSource(serverUrl, serverToken, { path: file.path });
+                const sessionToken = await ensureSessionToken(serverUrl, deviceKeyFingerprint, { allowHttp: true });
+                if (!isCurrent()) return;
+                const source = getChatReplyImageSource(serverUrl, sessionToken, { path: file.path });
                 if (source) setFileState({ type: 'image', source });
                 else showChatFileError(t, undefined);
                 return;

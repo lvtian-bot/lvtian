@@ -17,6 +17,7 @@ import { AgentConfigScreen } from '../src/screens/AgentConfigScreen';
 import * as agentRemoteSettings from '../src/services/agentRemoteSettings';
 import { accountUsageIdentity, useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 import { displayCacheIdentity } from '../src/services/serverDisplayCache';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
@@ -27,7 +28,7 @@ jest.mock('@react-navigation/native', () => ({
 }));
 
 const mockFetch = jest.mocked(fetch);
-const connection = { serverUrl: 'https://agent.example.com', serverToken: 'test-token' };
+const connection = { serverUrl: 'https://agent.example.com', keyFingerprint: 'SHA256:test-token' };
 
 function makeSnapshot(overrides: Partial<AccountUsageSnapshot> = {}): AccountUsageSnapshot {
     return {
@@ -76,6 +77,8 @@ function mockFetchResponse(payload: unknown, init: { ok?: boolean; status?: numb
 describe('AccountUsageService 与纯格式化函数', () => {
     beforeEach(() => {
         mockFetch.mockReset();
+        clearAllAuthSessions();
+        cacheSessionToken('https://agent.example.com', 'SHA256:test-token', 'test-token', Date.now() + 3600_000);
     });
 
     it('fetchUsage 正确发送 Bearer 鉴权、redirect:error、?scope=active、?refresh=1 与处理错误', async () => {
@@ -141,6 +144,8 @@ describe('AccountUsageGroups 渲染', () => {
     let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
 
     beforeEach(async () => {
+        clearAllAuthSessions();
+        cacheSessionToken('https://agent.example.com', 'SHA256:test-token', 'test-token', Date.now() + 3600_000);
         await i18n.changeLanguage('zh');
     });
 
@@ -260,6 +265,8 @@ describe('AI 智能体页离线快照', () => {
         mockFetch.mockReset();
         jest.spyOn(agentRemoteSettings, 'fetchPermissionMode').mockResolvedValue(null);
         jest.spyOn(agentRemoteSettings, 'fetchModelSelection').mockResolvedValue(null);
+        clearAllAuthSessions();
+        cacheSessionToken('https://agent.example.com', 'SHA256:test-token', 'test-token', Date.now() + 3600_000);
         await i18n.changeLanguage('zh');
     });
 
@@ -269,7 +276,7 @@ describe('AI 智能体页离线快照', () => {
         usage.clear();
         useAssistantStore.setState({
             serverUrl: initialConnection.serverUrl,
-            serverToken: initialConnection.serverToken,
+            deviceKeyFingerprint: initialConnection.deviceKeyFingerprint,
             connectionState: initialConnection.connectionState,
         });
         jest.restoreAllMocks();
@@ -295,7 +302,7 @@ describe('AI 智能体页离线快照', () => {
         };
         const texts = () => renderer!.root.findAllByType(Text).flatMap(node => node.props.children);
 
-        useAssistantStore.setState({ ...connection, connectionState: 'connected' });
+        useAssistantStore.setState({ serverUrl: connection.serverUrl, deviceKeyFingerprint: connection.keyFingerprint, connectionState: 'connected' });
         await mount();
         expect(texts()).toEqual(expect.arrayContaining(['剩余 63%', '¥29.73']));
         expect(accountUsageRequests()).toHaveLength(1);
@@ -327,7 +334,7 @@ describe('AI 智能体页离线快照', () => {
             provider: current.provider, model: current.model, options: [current, next],
         });
         mockFetchResponse(makeSnapshot());
-        useAssistantStore.setState({ ...connection, serverToken: 'one-tap', connectionState: 'connected' });
+        useAssistantStore.setState({ serverUrl: connection.serverUrl, deviceKeyFingerprint: 'SHA256:one-tap', connectionState: 'connected' });
         await act(async () => {
             renderer = ReactTestRenderer.create(
                 <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
@@ -344,7 +351,7 @@ describe('AI 智能体页离线快照', () => {
         expect(choices[0].props).toMatchObject({ indicator: 'check', selected: true });
         await act(async () => { choices[1].props.onPress(); });
         expect(update).toHaveBeenCalledTimes(1);
-        expect(update).toHaveBeenCalledWith(connection.serverUrl, 'one-tap', 'custom', 'two');
+        expect(update).toHaveBeenCalledWith(connection.serverUrl, 'SHA256:one-tap', 'custom', 'two');
         expect(sheet.props.visible).toBe(false);
         expect(row().props.value).toBe('Two');
         expect(alert).not.toHaveBeenCalled();
@@ -363,7 +370,7 @@ describe('AI 智能体页离线快照', () => {
             .mockResolvedValueOnce({ success: true })
             .mockResolvedValueOnce({ success: true, reasoning: { ...reasoning, selected: 'deep' } });
         mockFetchResponse(makeSnapshot());
-        useAssistantStore.setState({ ...connection, serverToken: 'efforts', connectionState: 'connected' });
+        useAssistantStore.setState({ serverUrl: connection.serverUrl, deviceKeyFingerprint: 'SHA256:efforts', connectionState: 'connected' });
         await act(async () => {
             renderer = ReactTestRenderer.create(
                 <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
@@ -381,7 +388,7 @@ describe('AI 智能体页离线快照', () => {
         const choices = sheet.findAllByType(SettingsChoice);
         expect(choices.map(n => [n.props.title, n.props.selected])).toEqual([['默认', true], ['Deep', false]]);
         await act(async () => { choices[1].props.onPress(); });
-        expect(update).toHaveBeenCalledWith(connection.serverUrl, 'efforts', 'custom', 'first', 'deep');
+        expect(update).toHaveBeenCalledWith(connection.serverUrl, 'SHA256:efforts', 'custom', 'first', 'deep');
         expect(row('推理强度')?.props.value).toBe('Deep');
         expect(sheet.props.visible).toBe(false);
         expect(renderer!.root.findAllByType(Text).flatMap(n => n.props.children)).toContain('已切换推理强度');
@@ -404,7 +411,7 @@ describe('AI 智能体页离线快照', () => {
             .mockResolvedValueOnce({ ...route, options: [other], failedProviders: [route.provider] })
             .mockResolvedValueOnce(null)
             .mockResolvedValueOnce({ ...route, options: [] });
-        useAssistantStore.setState({ ...connection, serverToken: 'catalog-test', connectionState: 'connected' });
+        useAssistantStore.setState({ serverUrl: connection.serverUrl, deviceKeyFingerprint: 'SHA256:catalog-test', connectionState: 'connected' });
         await act(async () => {
             renderer = ReactTestRenderer.create(
                 <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
@@ -433,8 +440,8 @@ describe('AI 智能体页离线快照', () => {
     });
 
     it('离线重开显示上次确认的执行权限与模型，重连后更新', async () => {
-        const settingsConnection = { ...connection, serverToken: 'settings-cache-test' };
-        const identity = displayCacheIdentity(settingsConnection.serverUrl, settingsConnection.serverToken);
+        const settingsConnection = { serverUrl: connection.serverUrl, keyFingerprint: 'SHA256:settings-cache-test' };
+        const identity = displayCacheIdentity(settingsConnection.serverUrl, settingsConnection.keyFingerprint);
         await AsyncStorage.setItem('lvtian-agent-permission-display-v1', JSON.stringify({
             identity, value: 'danger-full-access',
         }));
@@ -446,7 +453,7 @@ describe('AI 智能体页离线快照', () => {
         jest.mocked(agentRemoteSettings.fetchModelSelection).mockResolvedValue({
             provider: 'deepseek-official', model: 'deepseek-flash', options: [],
         });
-        useAssistantStore.setState({ ...settingsConnection, connectionState: 'disconnected' });
+        useAssistantStore.setState({ serverUrl: settingsConnection.serverUrl, deviceKeyFingerprint: settingsConnection.keyFingerprint, connectionState: 'disconnected' });
         await act(async () => {
             renderer = ReactTestRenderer.create(
                 <SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
@@ -462,7 +469,7 @@ describe('AI 智能体页离线快照', () => {
         expect(values()).toEqual(['安全工作区模式', 'DeepSeek V4.1-Flash']);
 
         await act(async () => {
-            useAssistantStore.setState({ serverToken: 'different-settings-identity', connectionState: 'disconnected' });
+            useAssistantStore.setState({ deviceKeyFingerprint: 'SHA256:different-settings-identity', connectionState: 'disconnected' });
         });
         expect(values()).toEqual([undefined, '—']);
     });
@@ -493,18 +500,18 @@ describe('AI 智能体页离线快照', () => {
 
     it('磁盘快照按连接身份隔离，更新模型凭据后清除旧快照', async () => {
         const snapshot = makeSnapshot();
-        mockFetchResponse({ ...snapshot, serverToken: connection.serverToken, chatgpt: {
+        mockFetchResponse({ ...snapshot, keyFingerprint: connection.keyFingerprint, chatgpt: {
             ...snapshot.chatgpt, accessToken: 'fixture-access',
         } });
         await usage.refresh(connection);
         usage.clear();
 
-        await usage.loadCached(accountUsageIdentity({ ...connection, serverToken: 'second-test-token' }));
+        await usage.loadCached(accountUsageIdentity({ ...connection, keyFingerprint: 'SHA256:second-test-token' }));
         expect(useAccountUsageStore.getState().snapshot).toBeNull();
         await usage.loadCached(accountUsageIdentity(connection));
         expect(useAccountUsageStore.getState().snapshot).toEqual(snapshot);
         const cached = jest.mocked(AsyncStorage.setItem).mock.calls.filter(([key]) => key.includes('account-usage')).at(-1);
-        expect(cached?.[1]).not.toContain(connection.serverToken);
+        expect(cached?.[1]).not.toContain(connection.keyFingerprint);
         expect(cached?.[1]).not.toContain('fixture-access');
 
         usage.invalidate();

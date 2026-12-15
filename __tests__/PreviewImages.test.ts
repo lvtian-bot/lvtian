@@ -8,7 +8,7 @@ import { getSafeImageExtension, resolveOnlineMarkdownImages, resolveRelativeDocu
 
 describe('previewImages 路径与缓存服务', () => {
     beforeEach(() => {
-        useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'https://example.test', serverToken: 'a' });
+        useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'https://example.test', deviceKeyFingerprint: 'SHA256:a' });
         useSettingsStore.setState({ hasHydrated: true, cloudProvider: 'webdav', webDavConfig: { server: 'https://dav.test', username: 'u' } });
         const dir = fsService.displayCacheDirectory();
         for (const item of dir.list()) item.delete();
@@ -160,7 +160,7 @@ describe('previewImages 路径与缓存服务', () => {
 
         it('同服务端切换账号不展示旧图片', async () => {
             const first = await resolveOnlineMarkdownImages(input);
-            useAssistantStore.setState({ serverToken: 'b' });
+            useAssistantStore.setState({ deviceKeyFingerprint: 'SHA256:key-b' });
             const showCached = jest.fn();
             expect(await resolveOnlineMarkdownImages({ ...input, showCached })).not.toBe(first);
             expect(showCached).not.toHaveBeenCalled();

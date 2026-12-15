@@ -15,10 +15,10 @@ import { WebSocket } from 'ws';
 import yaml from 'yaml';
 import { setDshModelSelection } from '../dist/dshConfigManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 const flash = { provider: 'deepseek-official', model: 'deepseek-flash' };
 const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
-const token = 'local-context-summary-test';
 const summary = '接力备忘：定案绿竹，待继续核对';
 const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture' } })).toString('base64url');
 const access = `fixture.${claims}.signature`;
@@ -131,8 +131,9 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     const { port } = listener.address();
     await new Promise(resolve => listener.close(resolve));
     await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
-        host: '127.0.0.1', port, token, dataDir, workspace, dshProfileDir: profile,
+        host: '127.0.0.1', port, dataDir, workspace, dshProfileDir: profile,
     }));
+    const { keyPair } = setupTestAuth(configDir);
 
     child = spawn(process.execPath, [fileURLToPath(new URL('../dist/index.js', import.meta.url))], {
         cwd: workspace,
@@ -144,10 +145,11 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     child.stderr.on('data', data => { logs += data; });
     await until(() => logs.includes(`服务已成功启动并在端口 ${port} 监听`), () => logs);
     const origin = `http://127.0.0.1:${port}`;
+    const { sessionToken } = await exchangeSessionToken(origin, keyPair);
     async function api(route, body) {
         const response = await fetch(origin + route, {
             ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
-            headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+            headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
         });
         assert.equal(response.status, 200, logs);
         return response.json();
@@ -166,7 +168,7 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     socket.on('message', value => packets.push(JSON.parse(value)));
     await once(socket, 'open');
     const send = message => socket.send(JSON.stringify({ sessionId: 'main', ...message }));
-    send({ type: 'auth', token });
+    send({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) });
     await until(() => packets.some(packet => packet.type === 'auth_result' && packet.success), () => logs);
     async function chat(id, text, completed) {
         send({ type: 'chat', messageId: id, content: text });

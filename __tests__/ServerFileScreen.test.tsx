@@ -53,7 +53,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
             [...listeners[value ? 'focus' : 'blur']].forEach(listener => listener());
         });
     };
-    const switchIdentity = async (change: { serverUrl?: string; serverToken?: string }) => {
+    const switchIdentity = async (change: { serverUrl?: string; deviceKeyFingerprint?: string }) => {
         await act(async () => { useAssistantStore.setState(change); });
     };
     const press = async (label: string) => {
@@ -80,7 +80,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
             },
             navigate: jest.fn(),
         } as unknown as React.ContextType<typeof NavigationContext>;
-        useAssistantStore.setState({ serverUrl: 'http://server-a', serverToken: 'token-a', credentialsStatus: 'ready' });
+        useAssistantStore.setState({ serverUrl: 'http://server-a', deviceKeyFingerprint: 'token-a', credentialsStatus: 'ready' });
         getInfo.mockReset();
         list.mockReset().mockImplementation(async path => listing(path || '/home/a'));
     });
@@ -90,13 +90,13 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
     });
 
     it('cold atomic credential initialization starts exactly one HOME request', async () => {
-        useAssistantStore.setState({ serverUrl: '', serverToken: '', credentialsStatus: 'loading' });
+        useAssistantStore.setState({ serverUrl: '', deviceKeyFingerprint: '', credentialsStatus: 'loading' });
         await mount();
         expect(getInfo).not.toHaveBeenCalled();
         expect(list).not.toHaveBeenCalled();
         expect(texts()).toContain('assistant.unconfiguredTitle');
         await act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://server-a', serverToken: 'token-a', credentialsStatus: 'ready' });
+            useAssistantStore.setState({ serverUrl: 'http://server-a', deviceKeyFingerprint: 'token-a', credentialsStatus: 'ready' });
         });
         expect(getInfo).not.toHaveBeenCalled();
         expect(list.mock.calls).toEqual([[undefined]]);
@@ -148,13 +148,13 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         }
     });
 
-    it.each(['token', 'URL'] as const)('%s switch during first HOME request starts the new HOME and ignores stale resolve/finally', async kind => {
+    it.each(['key', 'URL'] as const)('%s switch during first HOME request starts the new HOME and ignores stale resolve/finally', async kind => {
         const oldListing = deferred<ServerDirectoryListing>();
         const newListing = deferred<ServerDirectoryListing>();
         list.mockReturnValueOnce(oldListing.promise).mockReturnValueOnce(newListing.promise);
         await mount();
         expect(loading()).toBe(1);
-        await switchIdentity(kind === 'token' ? { serverToken: 'token-b' } : { serverUrl: 'http://server-b' });
+        await switchIdentity(kind === 'key' ? { deviceKeyFingerprint: 'token-b' } : { serverUrl: 'http://server-b' });
         expect(getInfo).not.toHaveBeenCalled();
         expect(list.mock.calls).toEqual([[undefined], [undefined]]);
         await act(async () => { oldListing.resolve(listing('/stale-home', 'stale-file')); });
@@ -172,7 +172,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         const newListing = deferred<ServerDirectoryListing>();
         list.mockReturnValueOnce(oldListing.promise).mockReturnValueOnce(newListing.promise);
         await mount();
-        await switchIdentity({ serverToken: 'token-b' });
+        await switchIdentity({ deviceKeyFingerprint: 'token-b' });
         expect(getInfo).not.toHaveBeenCalled();
         expect(list.mock.calls).toEqual([[undefined], [undefined]]);
         await act(async () => {
@@ -215,7 +215,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await pull();
         expect(texts()).toContain('old error');
         await focus(false);
-        await switchIdentity({ serverToken: 'token-b' });
+        await switchIdentity({ deviceKeyFingerprint: 'token-b' });
         expect(getInfo).not.toHaveBeenCalled();
         expect(list).toHaveBeenCalledTimes(2);
         expect(texts()).not.toContain('old error');
@@ -234,7 +234,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         list.mockReturnValueOnce(initial.promise);
         await mount();
         await focus(false);
-        await switchIdentity({ serverToken: 'token-b' });
+        await switchIdentity({ deviceKeyFingerprint: 'token-b' });
         expect(getInfo).not.toHaveBeenCalled();
         expect(list).toHaveBeenCalledTimes(1);
         expect(loading()).toBe(0);
@@ -248,7 +248,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await pull();
         expect(renderer!.root.findByType(FlatList).props.refreshControl.props.refreshing).toBe(true);
         await focus(false);
-        await switchIdentity({ serverToken: 'token-c' });
+        await switchIdentity({ deviceKeyFingerprint: 'token-c' });
         expect(renderer!.root.findByType(FlatList).props.refreshControl.props.refreshing).toBe(false);
         expect(list).toHaveBeenCalledTimes(3);
         await act(async () => { refresh.resolve(listing('/stale-refresh', 'stale-file')); });
@@ -318,7 +318,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
     it('new identity listing errors finish loading and recover on return', async () => {
         await mount();
         list.mockRejectedValueOnce(new Error('new identity error'));
-        await switchIdentity({ serverToken: 'token-b' });
+        await switchIdentity({ deviceKeyFingerprint: 'token-b' });
         expect(texts()).toContain('new identity error');
         expect(loading()).toBe(0);
         expect(texts()).not.toContain('file');

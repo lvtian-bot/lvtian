@@ -143,7 +143,8 @@ export interface ChatSyncCursor {
 
 // 客户端发往服务端的报文
 export type ClientMessage =
-    | { type: 'auth'; token: string }
+    | { type: 'auth'; sessionToken: string }
+    | { type: 'auth'; timestamp: number; nonce: string; signature: string }
     | { type: 'sync'; sessionId: string; lastSeq: number; workspaceScope?: string; cursor?: ChatSyncCursor; historyVersion?: 1; questionVersion?: 1; hasHistoryWindow?: true }
     | ({
           sessionId: string;
@@ -177,6 +178,12 @@ export type ServerMessage =
     | {
           type: 'auth_result';
           success: boolean;
+          code?: 'UNAUTHORIZED' | 'CLOCK_SKEW' | 'RATE_LIMITED' | 'SESSION_EXPIRED';
+          serverTime?: number;
+          challenge?: string;
+          sessionToken?: string;
+          expiresAt?: number;
+          fingerprint?: string;
           connectionTrace?: string;
           error?: string;
           serverInfo?: {

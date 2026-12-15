@@ -36,9 +36,9 @@ const loading = { availability: 'loading' } as const;
 
 export function useGoogleConnector(): GoogleConnectorView {
     const serverUrl = useAssistantStore(state => state.serverUrl);
-    const serverToken = useAssistantStore(state => state.serverToken);
+    const deviceKeyFingerprint = useAssistantStore(state => state.deviceKeyFingerprint);
     const credentialsStatus = useAssistantStore(state => state.credentialsStatus);
-    const identity = credentialsStatus === 'ready' ? displayCacheIdentity(serverUrl, serverToken) : '';
+    const identity = credentialsStatus === 'ready' ? displayCacheIdentity(serverUrl, deviceKeyFingerprint) : '';
     const [view, setView] = useState<GoogleConnectorView & { identity?: string }>(loading);
 
     useFocusEffect(useCallback(() => {
@@ -147,8 +147,8 @@ export function useGoogleConnector(): GoogleConnectorView {
 
         const updateConnection = (state: ReturnType<typeof useAssistantStore.getState>) => {
             invalidate();
-            const { serverUrl, serverToken, credentialsStatus, connectionState } = state;
-            const identity = credentialsStatus === 'ready' ? displayCacheIdentity(serverUrl, serverToken) : '';
+            const { serverUrl, deviceKeyFingerprint, credentialsStatus, connectionState } = state;
+            const identity = credentialsStatus === 'ready' ? displayCacheIdentity(serverUrl, deviceKeyFingerprint) : '';
             if (!identity) {
                 setView(credentialsStatus === 'loading' ? loading : { availability: 'offline' });
                 return;
@@ -156,7 +156,7 @@ export function useGoogleConnector(): GoogleConnectorView {
             const scope = {
                 identity,
                 online: connectionState === 'connected',
-                connection: { serverUrl, serverToken },
+                connection: { serverUrl, keyFingerprint: deviceKeyFingerprint },
             };
             current = scope;
             publish(scope);
@@ -167,7 +167,7 @@ export function useGoogleConnector(): GoogleConnectorView {
         };
 
         const unsubscribe = useAssistantStore.subscribe((next, prev) => {
-            if (next.serverUrl !== prev.serverUrl || next.serverToken !== prev.serverToken
+            if (next.serverUrl !== prev.serverUrl || next.deviceKeyFingerprint !== prev.deviceKeyFingerprint
                 || next.credentialsStatus !== prev.credentialsStatus || next.connectionState !== prev.connectionState) {
                 updateConnection(next);
             }

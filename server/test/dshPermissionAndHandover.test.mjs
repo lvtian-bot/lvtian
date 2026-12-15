@@ -19,6 +19,7 @@ import { WebEngineManager } from './fixtures/chatContract.mjs';
 import { ContextConsolidator } from '../dist/contextConsolidator.js';
 import { FileManager } from '../dist/fileManager.js';
 import { LvtianServer } from '../dist/server.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 function connectMockEngine(mockApp) {
     return async (clientApp) => {
@@ -512,10 +513,11 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
             },
         };
 
+        const { keyPair, authorizedKeysPath } = setupTestAuth(tmpDir);
         const config = {
             host: '127.0.0.1',
             port: 0,
-            token: 'test-secret-token-12345',
+            authorizedKeysPath,
             workspace: workspaceDir,
             dataDir,
             assistantName: '绿天',
@@ -536,6 +538,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
         assert.ok(port > 0);
 
         const baseUrl = `http://127.0.0.1:${port}`;
+        const { sessionToken } = await exchangeSessionToken(baseUrl, keyPair);
 
         // 1. 未授权访问拒绝 (401)
         const unauthRes = await fetch(`${baseUrl}/api/permission`);
@@ -543,7 +546,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
 
         // 2. 带 token 获取权限 (初始为 workspace-write)
         const getRes = await fetch(`${baseUrl}/api/permission`, {
-            headers: { Authorization: `Bearer ${config.token}` },
+            headers: { Authorization: `Bearer ${sessionToken}` },
         });
         assert.equal(getRes.status, 200);
         const getData = await getRes.json();
@@ -551,7 +554,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
 
         // 3. /api/info 接口返回 permissionMode
         const infoRes = await fetch(`${baseUrl}/api/info`, {
-            headers: { Authorization: `Bearer ${config.token}` },
+            headers: { Authorization: `Bearer ${sessionToken}` },
         });
         assert.equal(infoRes.status, 200);
         const infoData = await infoRes.json();
@@ -561,7 +564,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
         const badPostRes = await fetch(`${baseUrl}/api/permission`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ permissionMode: 'root' }),
@@ -573,7 +576,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
         const busyPostRes = await fetch(`${baseUrl}/api/permission`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ permissionMode: 'danger-full-access' }),
@@ -599,7 +602,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
         const postRes = await fetch(`${baseUrl}/api/permission`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ permissionMode: 'danger-full-access' }),
@@ -623,7 +626,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
         const postSameRes = await fetch(`${baseUrl}/api/permission`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ permissionMode: 'danger-full-access' }),
@@ -637,7 +640,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
 
         // 7. 再次 GET 确认更新
         const getUpdated = await fetch(`${baseUrl}/api/permission`, {
-            headers: { Authorization: `Bearer ${config.token}` },
+            headers: { Authorization: `Bearer ${sessionToken}` },
         });
         const updatedData = await getUpdated.json();
         assert.equal(updatedData.permissionMode, 'danger-full-access');
@@ -651,7 +654,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
         const busyMigrationRes = await fetch(`${baseUrl}/api/permission`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ permissionMode: 'danger-full-access' }),
@@ -665,7 +668,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
         const postCorruptRes = await fetch(`${baseUrl}/api/permission`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ permissionMode: 'workspace-write' }),
@@ -697,10 +700,11 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
             connectEngine: async () => { assert.fail('隔离目录测试不应创建会话'); },
         });
 
+        const { keyPair, authorizedKeysPath } = setupTestAuth(tmpDir);
         const config = {
             host: '127.0.0.1',
             port: 0,
-            token: 'test-secret-token-12345',
+            authorizedKeysPath,
             workspace: workspaceDir,
             dataDir,
             assistantName: '绿天',
@@ -712,6 +716,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         await server.start();
         const port = server.httpServer.address().port;
         const baseUrl = `http://127.0.0.1:${port}`;
+        const { sessionToken } = await exchangeSessionToken(baseUrl, keyPair);
 
         const flashOption = { provider: 'deepseek-official', model: 'deepseek-flash' };
         const gptOption = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
@@ -727,7 +732,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
 
         // 2. 补丁无模型条目时 GET 返回默认选项（GPT）与服务端下发清单
         const getRes = await fetch(`${baseUrl}/api/model`, {
-            headers: { Authorization: `Bearer ${config.token}` },
+            headers: { Authorization: `Bearer ${sessionToken}` },
         });
         assert.equal(getRes.status, 200);
         const getData = await getRes.json();
@@ -741,7 +746,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
             { id: 'acp', config: previousGptOption },
         ]), 'utf8');
         const existingRes = await fetch(`${baseUrl}/api/model`, {
-            headers: { Authorization: `Bearer ${config.token}` },
+            headers: { Authorization: `Bearer ${sessionToken}` },
         });
         const existingData = await existingRes.json();
         assert.equal(existingData.model, previousGptOption.model);
@@ -751,7 +756,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
             { id: 'agent-default-model', config: flashOption },
         ]), 'utf8');
         const getFallbackRes = await fetch(`${baseUrl}/api/model`, {
-            headers: { Authorization: `Bearer ${config.token}` },
+            headers: { Authorization: `Bearer ${sessionToken}` },
         });
         const getFallbackData = await getFallbackRes.json();
         assert.equal(getFallbackData.provider, flashOption.provider);
@@ -761,7 +766,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         const badPostRes = await fetch(`${baseUrl}/api/model`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ provider: flashOption.provider, model: gptOption.model }),
@@ -773,7 +778,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         const postRes = await fetch(`${baseUrl}/api/model`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify(gptOption),
@@ -797,7 +802,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         const postSameRes = await fetch(`${baseUrl}/api/model`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify(gptOption),
@@ -808,7 +813,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
 
         // 7. 再次 GET 确认更新生效
         const getUpdated = await fetch(`${baseUrl}/api/model`, {
-            headers: { Authorization: `Bearer ${config.token}` },
+            headers: { Authorization: `Bearer ${sessionToken}` },
         });
         const updatedData = await getUpdated.json();
         assert.equal(updatedData.provider, gptOption.provider);
@@ -816,7 +821,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
 
         const extra = { provider: 'custom', model: 'new-model' };
         const post = route => fetch(baseUrl + '/api/model', {
-            method: 'POST', headers: { Authorization: 'Bearer ' + config.token }, body: JSON.stringify(route),
+            method: 'POST', headers: { Authorization: 'Bearer ' + sessionToken }, body: JSON.stringify(route),
         });
         catalog = { options: [{ ...extra, providerName: 'Custom', name: 'New Model' }], failedProviders: [gptOption.provider] };
         assert.equal((await post(gptOption)).status, 503);
@@ -830,7 +835,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         const postCorruptRes = await fetch(`${baseUrl}/api/model`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify(gptOption),
@@ -839,7 +844,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         const corruptData = await postCorruptRes.json();
         assert.equal(corruptData.code, 'MODEL_UPDATE_FAILED');
         const getCorruptRes = await fetch(`${baseUrl}/api/model`, {
-            headers: { Authorization: `Bearer ${config.token}` },
+            headers: { Authorization: `Bearer ${sessionToken}` },
         });
         assert.equal(getCorruptRes.status, 500);
 

@@ -46,9 +46,9 @@ function imageSource(url: string, enabled: boolean) {
     if (/^https?:\/\//i.test(url)) return { uri: url };
     const path = enabled && chatFilePath(url);
     if (!path) return undefined;
-    const { credentialsStatus, serverUrl, serverToken } = useAssistantStore.getState();
+    const { credentialsStatus, serverUrl, sessionToken } = useAssistantStore.getState();
     if (credentialsStatus !== 'ready') return undefined;
-    const source = getChatReplyImageSource(serverUrl, serverToken, { path });
+    const source = getChatReplyImageSource(serverUrl, sessionToken, { path });
     return source?.uri ? { uri: source.uri, headers: source.headers } : undefined;
 }
 
@@ -70,6 +70,7 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     const { t } = useTranslation();
     const touch = useRef({ x: 0, y: 0 });
     const markdownStyle = useMemo(() => getMarkdownStyle(metrics, colors), [metrics, colors]);
+    const sessionToken = useAssistantStore(state => state.sessionToken);
     const preview = localImages?.onPreview;
     const enabled = !!localImages?.enabled && !streaming;
     const hasImages = text.includes('![');
@@ -79,8 +80,8 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     const regions = useMemo(() => interactive ? markdownSwipeRegions(text) : undefined, [interactive, text]);
     const renderBody = (markdown: string, trailing = false) => (
         <EnrichedMarkdownText
-            // 图片请求按出现位置缓存，服务身份或就绪状态改变时必须重新解析。
-            key={hasImages && enabled ? localImages?.serverIdentity ?? 'ready' : 'body'}
+            // 图片请求按出现位置缓存，服务身份或会话凭据变化时必须重新解析。
+            key={hasImages && enabled ? `${localImages?.serverIdentity ?? 'ready'}:${sessionToken}` : 'body'}
             markdown={markdown} allowTrailingMargin={trailing} flavor="github" md4cFlags={flags} markdownStyle={markdownStyle}
             containerStyle={styles.body} selectable={!actions} selectionColor={chatSelectionColor}
             enableTaskListItemToggle={false} enableBlockContextMenu={false} enableLinkPreview={false}

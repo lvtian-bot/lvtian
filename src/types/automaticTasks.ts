@@ -54,7 +54,7 @@ export type AutomaticTaskResponse<T> = T & { readonly generation: number };
 export interface AutomaticTaskRequestOptions { signal?: AbortSignal; timeoutMs?: number }
 export interface AutomaticTaskConnection {
     serverUrl: string;
-    token: string;
+    keyFingerprint: string;
     /** Injected providers must change this on every identity switch, including A → B → A. */
     generation: number;
 }

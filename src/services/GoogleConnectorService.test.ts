@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetch } from 'expo/fetch';
+import { cacheSessionToken, clearAllAuthSessions } from './assistantAuthSession';
 import { googleWorkspaceConnector } from './GoogleConnectorService';
 import { readOperationReports, resetOperationDiagnosticsState } from './operationDiagnostics';
 
@@ -7,12 +8,14 @@ jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('./AssistantClient', () => ({ AssistantClient: { toHttpUrl: (url: string) => url.replace(/^wss:/, 'https:') } }));
 
 const mockFetch = jest.mocked(fetch);
-const connection = { serverUrl: 'wss://example.com', serverToken: 'test-only' };
+const connection = { serverUrl: 'wss://example.com', keyFingerprint: 'SHA256:test-only' };
 const signal = () => new AbortController().signal;
 const disconnected = { gmail: 'disconnected', calendar: 'disconnected', drive: 'disconnected', tasks: 'disconnected' };
 
 beforeEach(async () => {
     mockFetch.mockReset();
+    clearAllAuthSessions();
+    cacheSessionToken('https://example.com', 'SHA256:test-only', 'test-only', Date.now() + 3600_000);
     await AsyncStorage.clear();
     await resetOperationDiagnosticsState();
 });

@@ -1,12 +1,19 @@
 import { AutomaticTaskError, AutomaticTaskService, type AutomaticTaskFetch } from '../src/services/AutomaticTaskService';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
+import { ensureDeviceKey, resetLoadedDeviceKeyForTest, CONNECTION_CONFIG_KEY } from '../src/services/connectionConfig';
+import { deriveDevicePublicKey } from '../src/services/deviceKeyCrypto';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
-import { CONNECTION_CONFIG_KEY } from '../src/services/connectionConfig';
 import type { AutomaticTaskConnection, AutomaticTaskRecord } from '../src/types/automaticTasks';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn() }));
+
+const TEST_SEED = Buffer.alloc(32, 7).toString('base64');
+const TEST_KEY = deriveDevicePublicKey(TEST_SEED);
+const SAVED_SEED = Buffer.alloc(32, 9).toString('base64');
+const SAVED_KEY = deriveDevicePublicKey(SAVED_SEED);
 
 const task: AutomaticTaskRecord = {
     id: 'task/1', kind: 'at', title: 'Task', prompt: 'Instruction', scheduledAt: '2030-01-01T00:00:00.000Z',
@@ -20,7 +27,8 @@ function deferred<T>() {
     return { promise, resolve };
 }
 function setup(data: unknown = { tasks: [] }, status = 200) {
-    const connection: AutomaticTaskConnection = { serverUrl: 'wss://example.test/', token: 'secret', generation: 0 };
+    cacheSessionToken('https://example.test/', TEST_KEY.fingerprint, 'secret', Date.now() + 3600_000);
+    const connection: AutomaticTaskConnection = { serverUrl: 'wss://example.test/', keyFingerprint: TEST_KEY.fingerprint, generation: 0 };
     const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>().mockResolvedValue(response(data, status));
     const service = new AutomaticTaskService({ connection: async () => ({ ...connection }), fetch: fetcher });
     return { service, fetcher, connection };
@@ -29,7 +37,11 @@ function setup(data: unknown = { tasks: [] }, status = 200) {
 const loadSavedCredentials = useAssistantStore.getState().loadSavedCredentials;
 
 describe('AutomaticTaskService read-only contract and isolation', () => {
-    beforeEach(() => {
+    beforeEach(async () => {
+        clearAllAuthSessions();
+        resetLoadedDeviceKeyForTest();
+        jest.mocked(SecureStore.getItemAsync).mockReset().mockResolvedValue(TEST_SEED);
+        await ensureDeviceKey();
         useAssistantStore.setState({ credentialsStatus: 'ready', credentialsError: null,
             loadSavedCredentials });
     });
@@ -167,22 +179,23 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
         expect(fetcher).toHaveBeenCalledTimes(1);
     });
     it('does not send when identity switches during secure loading', async () => {
-        const saved = deferred<{ url: string; token: string }>();
+        const saved = deferred<{ url: string; publicKey: string; fingerprint: string }>();
         const started = deferred<void>();
-        useAssistantStore.setState({ credentialsStatus: 'loading', serverUrl: 'https://old.test', serverToken: '',
+        useAssistantStore.setState({ credentialsStatus: 'loading', serverUrl: 'https://old.test', deviceKeyFingerprint: '',
             loadSavedCredentials: async () => { started.resolve(); return saved.promise; } });
         const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>();
         const service = new AutomaticTaskService({ fetch: fetcher });
         const promise = service.catalog();
         await started.promise;
-        useAssistantStore.setState({ serverUrl: 'https://new.test', serverToken: 'new' });
-        saved.resolve({ url: 'https://old.test', token: 'old' });
+        useAssistantStore.setState({ serverUrl: 'https://new.test', deviceKeyFingerprint: 'SHA256:new' });
+        saved.resolve({ url: 'https://old.test', publicKey: TEST_KEY.publicKey, fingerprint: TEST_KEY.fingerprint });
         await expect(promise).rejects.toMatchObject({ code: 'connection_changed' });
         expect(fetcher).not.toHaveBeenCalled();
         service.dispose();
     });
     it('discards default-store responses when identity switches away and back', async () => {
-        useAssistantStore.setState({ serverUrl: 'https://old.test', serverToken: 'old' });
+        cacheSessionToken('https://old.test', TEST_KEY.fingerprint, 'old-session', Date.now() + 3600_000);
+        useAssistantStore.setState({ serverUrl: 'https://old.test', deviceKeyFingerprint: TEST_KEY.fingerprint });
         const pending = deferred<Response>();
         const started = deferred<void>();
         const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>()
@@ -190,18 +203,19 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
         const service = new AutomaticTaskService({ fetch: fetcher });
         const promise = service.catalog();
         await started.promise;
-        useAssistantStore.setState({ serverToken: 'new' });
-        useAssistantStore.setState({ serverToken: 'old' });
+        useAssistantStore.setState({ deviceKeyFingerprint: 'SHA256:new' });
+        useAssistantStore.setState({ deviceKeyFingerprint: TEST_KEY.fingerprint });
         pending.resolve(response({ tasks: [] }));
         await expect(promise).rejects.toMatchObject({ code: 'connection_changed' });
         service.dispose();
     });
     it('loads credentials independently of unsettled chat hydration and keeps identity stable', async () => {
+        cacheSessionToken('http://192.168.1.20', SAVED_KEY.fingerprint, 'saved', Date.now() + 3600_000);
         const load = jest.fn(async () => {
-            useAssistantStore.setState({ serverToken: 'saved', credentialsStatus: 'ready' });
-            return { url: 'ws://192.168.1.20', token: 'saved' };
+            useAssistantStore.setState({ deviceKeyFingerprint: SAVED_KEY.fingerprint, devicePublicKey: SAVED_KEY.publicKey, credentialsStatus: 'ready' });
+            return { url: 'ws://192.168.1.20', publicKey: SAVED_KEY.publicKey, fingerprint: SAVED_KEY.fingerprint };
         });
-        useAssistantStore.setState({ credentialsStatus: 'loading', serverUrl: 'ws://192.168.1.20', serverToken: 'stale', loadSavedCredentials: load });
+        useAssistantStore.setState({ credentialsStatus: 'loading', serverUrl: 'ws://192.168.1.20', deviceKeyFingerprint: 'SHA256:stale', loadSavedCredentials: load });
         const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>().mockResolvedValue(response({ tasks: [] }));
         const service = new AutomaticTaskService({ fetch: fetcher });
         try {
@@ -212,14 +226,15 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
             expect(fetcher.mock.calls[0][1].headers.Authorization).toBe('Bearer saved');
             expect((await service.catalog()).generation).toBe(first.generation);
             expect(load).toHaveBeenCalledTimes(1);
-            useAssistantStore.setState({ serverToken: 'new' });
+            useAssistantStore.setState({ deviceKeyFingerprint: 'SHA256:new' });
             expect(service.generation).not.toBe(first.generation);
         } finally { service.dispose(); }
     });
     it('uses ready HTTP credentials even when chat hydration failed', async () => {
+        cacheSessionToken('https://saved.test', SAVED_KEY.fingerprint, 'saved', Date.now() + 3600_000);
         const load = jest.fn(loadSavedCredentials);
         useAssistantStore.setState({ outboxStatus: 'loading',
-            serverUrl: 'https://saved.test', serverToken: 'saved', loadSavedCredentials: load });
+            serverUrl: 'https://saved.test', deviceKeyFingerprint: SAVED_KEY.fingerprint, loadSavedCredentials: load });
         const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>().mockResolvedValue(response({ tasks: [] }));
         const service = new AutomaticTaskService({ fetch: fetcher });
         try {
@@ -230,10 +245,11 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
     });
     it.each(['url', 'token'] as const)('does not fetch or misreport invalid_token after %s storage failure; explicit retry recovers', async failure => {
         await AsyncStorage.setItem(CONNECTION_CONFIG_KEY, JSON.stringify({ url: 'https://saved.test' }));
-        jest.mocked(SecureStore.getItemAsync).mockResolvedValue('saved');
+        jest.mocked(SecureStore.getItemAsync).mockResolvedValue(SAVED_SEED);
+        cacheSessionToken('https://saved.test', SAVED_KEY.fingerprint, 'saved', Date.now() + 3600_000);
         if (failure === 'url') jest.spyOn(AsyncStorage, 'getItem').mockRejectedValueOnce(new Error('private stored URL'));
         else jest.mocked(SecureStore.getItemAsync).mockRejectedValueOnce(new Error('private token'));
-        useAssistantStore.setState({ credentialsStatus: 'loading', serverUrl: 'https://memory.test', serverToken: 'memory' });
+        useAssistantStore.setState({ credentialsStatus: 'loading', serverUrl: 'https://memory.test', deviceKeyFingerprint: 'SHA256:memory' });
         const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>().mockResolvedValue(response({ tasks: [] }));
         const service = new AutomaticTaskService({ fetch: fetcher });
         try {
@@ -242,7 +258,7 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
             expect(fetcher).not.toHaveBeenCalled();
             expect(useAssistantStore.getState()).toMatchObject({ credentialsStatus: 'error',
                 credentialsError: failure === 'url' ? 'connection_config_read_failed' : 'credentials_read_failed',
-                serverUrl: 'https://memory.test', serverToken: 'memory' });
+                serverUrl: 'https://memory.test', deviceKeyFingerprint: 'SHA256:memory' });
             await expect(service.catalog()).resolves.toMatchObject({ tasks: [] });
             expect(fetcher).toHaveBeenCalledTimes(1);
             expect(fetcher.mock.calls[0][0]).toBe('https://saved.test/api/tasks?view=native');
@@ -251,7 +267,7 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
     });
     it('does not reload genuinely missing credentials after ready initialization', async () => {
         const load = jest.fn(loadSavedCredentials);
-        useAssistantStore.setState({ serverUrl: 'https://saved.test', serverToken: '', loadSavedCredentials: load });
+        useAssistantStore.setState({ serverUrl: 'https://saved.test', deviceKeyFingerprint: '', loadSavedCredentials: load });
         const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>();
         const service = new AutomaticTaskService({ fetch: fetcher });
         try {
@@ -263,8 +279,8 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
         } finally { service.dispose(); }
     });
     it('does not trust credentials returned without ready status', async () => {
-        const load = jest.fn(async () => ({ url: 'https://saved.test', token: 'saved' }));
-        useAssistantStore.setState({ credentialsStatus: 'loading', serverToken: 'stale', loadSavedCredentials: load });
+        const load = jest.fn(async () => ({ url: 'https://saved.test', publicKey: SAVED_KEY.publicKey, fingerprint: SAVED_KEY.fingerprint }));
+        useAssistantStore.setState({ credentialsStatus: 'loading', deviceKeyFingerprint: 'SHA256:stale', loadSavedCredentials: load });
         const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>();
         const service = new AutomaticTaskService({ fetch: fetcher });
         try {
@@ -273,7 +289,8 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
         } finally { service.dispose(); }
     });
     it('invalidates an in-flight response when credentials leave ready and recover unchanged', async () => {
-        useAssistantStore.setState({ serverUrl: 'https://saved.test', serverToken: 'saved' });
+        cacheSessionToken('https://saved.test', SAVED_KEY.fingerprint, 'saved', Date.now() + 3600_000);
+        useAssistantStore.setState({ serverUrl: 'https://saved.test', deviceKeyFingerprint: SAVED_KEY.fingerprint });
         const pending = deferred<Response>();
         const started = deferred<void>();
         const fetcher = jest.fn<ReturnType<AutomaticTaskFetch>, Parameters<AutomaticTaskFetch>>()

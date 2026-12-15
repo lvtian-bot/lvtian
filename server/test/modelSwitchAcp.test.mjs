@@ -12,6 +12,7 @@ import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 const flash = { provider: 'deepseek-official', model: 'deepseek-flash' };
 const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
@@ -34,7 +35,8 @@ test('App model API switches the same real Web session through requests, jobs an
     const patchFile = path.join(dshProfileDir, 'cordis.patch.yml');
     const overlay = path.join(root, 'local-models.patch.yml');
     const dataDir = path.join(root, 'data');
-    const config = { workspace: root, dataDir, dshProfileDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+    const { keyPair, authorizedKeysPath } = setupTestAuth(root);
+    const config = { workspace: root, dataDir, dshProfileDir, authorizedKeysPath, host: '127.0.0.1', port: 0, assistantName: 'test' };
     await fs.writeFile(overlay, yaml.stringify([
         { id: 'llm-deepseek', disabled: true },
         { id: 'llm-deepseek-account', disabled: true },
@@ -58,10 +60,11 @@ test('App model API switches the same real Web session through requests, jobs an
         server = new LvtianServer(config, sessions, memory, engine);
         await server.start();
         const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+        const { sessionToken } = await exchangeSessionToken(origin, keyPair);
         async function model(target, expectedStatus = 200) {
             const response = await fetch(origin + (target && 'effort' in target ? '/api/model/reasoning' : '/api/model'), {
                 ...(target ? { method: 'POST', body: JSON.stringify(target) } : {}),
-                headers: { Authorization: `Bearer ${config.token}`, 'Content-Type': 'application/json' },
+                headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
             });
             const data = await response.json();
             assert.equal(response.status, expectedStatus, JSON.stringify(data));
@@ -77,7 +80,7 @@ test('App model API switches the same real Web session through requests, jobs an
             assert.equal(terminal?.[0], 'done', JSON.stringify(terminal));
             assert.equal(text, expectedModel);
         }
-        return { engine, sessions, model, prompt, origin };
+        return { engine, sessions, model, prompt, origin, sessionToken };
     }
 
     async function calls() {
@@ -91,7 +94,7 @@ test('App model API switches the same real Web session through requests, jobs an
     }
 
     let runtime = await start();
-    const status = await fetch(runtime.origin + '/api/runtime-status', { headers: { Authorization: `Bearer ${config.token}` } });
+    const status = await fetch(runtime.origin + '/api/runtime-status', { headers: { Authorization: `Bearer ${runtime.sessionToken}` } });
     assert.equal((await status.json()).dshVersion, manifest.dependencies['@deepseek-ai/dsh']);
     const initial = await runtime.model();
     assert.deepEqual(initial.options.map(({ provider, model }) => ({ provider, model })), [flash]);

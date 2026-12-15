@@ -1,15 +1,17 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { Text } from 'react-native';
+import { Alert, Text, TouchableOpacity } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { fetch } from 'expo/fetch';
-import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsPrimaryButton, SettingsRow } from '../src/components/settings';
+import { SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsPrimaryButton, SettingsRow, SettingsSheet } from '../src/components/settings';
 import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
 import { ChatHeader } from '../src/components/ChatHeader';
 import i18n from '../src/i18n';
 import { ConnectionSettingsScreen } from '../src/screens/ConnectionSettingsScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { cloudService } from '../src/services/CloudService';
+import { ConnectionConfigError } from '../src/services/connectionConfig';
+import { formatShortFingerprint } from '../src/services/deviceKeyCrypto';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { fsService } from '../src/services/FileSystemService';
 import { shadowFileService } from '../src/services/ShadowFileService';
@@ -20,7 +22,7 @@ import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
-jest.mock('expo-clipboard', () => ({ getStringAsync: jest.fn() }));
+jest.mock('expo-clipboard', () => ({ getStringAsync: jest.fn(), setStringAsync: jest.fn() }));
 jest.mock('../src/services/webDavCredentials', () => ({
     readWebDavPassword: jest.fn(),
     saveWebDavConnection: jest.fn(),
@@ -28,14 +30,21 @@ jest.mock('../src/services/webDavCredentials', () => ({
 
 const agentAddress = 'https://agent.example.test';
 const cloudAddress = 'https://cloud.example.test/dav/';
-const agentToken = 'test-token';
+const agentPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleTestKeyMaterial0000000000000000000 lvtian-mobile';
+const agentFingerprint = 'SHA256:examplefingerprint0123456789abcdefghijklmno';
+const nextPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINextRegeneratedKeyMaterial1111111111111111 lvtian-mobile';
+const nextFingerprint = 'SHA256:nextfingerprint0123456789abcdefghijklmnop';
 const cloudPassword = 'test-password';
 
 describe('绿天连接设置', () => {
     let renderer: ReactTestRenderer.ReactTestRenderer;
     let savedCloudPassword: string | null;
-    const setServerConfig = jest.fn(async (url: string, token: string) => {
-        useAssistantStore.setState({ serverUrl: url, serverToken: token });
+    const setServerUrl = jest.fn(async (url: string) => {
+        useAssistantStore.setState({ serverUrl: url });
+    });
+    const regenerateDeviceKey = jest.fn(async () => {
+        useAssistantStore.setState({ devicePublicKey: nextPublicKey, deviceKeyFingerprint: nextFingerprint });
+        return { publicKey: nextPublicKey, fingerprint: nextFingerprint };
     });
     const connect = jest.fn();
 
@@ -83,9 +92,12 @@ describe('绿天连接设置', () => {
         useAssistantStore.setState({
             credentialsStatus: 'ready',
             serverUrl: agentAddress,
-            serverToken: agentToken,
-            setServerConfig,
+            devicePublicKey: agentPublicKey,
+            deviceKeyFingerprint: agentFingerprint,
+            setServerUrl,
+            regenerateDeviceKey,
         });
+        jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true);
         useSettingsStore.setState({
             assistantDisplayName: undefined,
             cloudProvider: 'webdav',
@@ -116,7 +128,6 @@ describe('绿天连接设置', () => {
 
     it.each([
         ['assistant.serverUrl', false],
-        ['assistant.token', true],
         ['settings.cloudProvider.webdav.serverAddress', false],
         ['settings.cloudProvider.webdav.username', false],
         ['settings.cloudProvider.webdav.password', true],
@@ -128,19 +139,23 @@ describe('绿天连接设置', () => {
         expect(sheet().findAllByType(SettingsRow)).toHaveLength(0);
     });
 
-    it('确认后立即保存该项，重新打开设置仍能读到修改', async () => {
+    it('确认服务地址后立即保存该项并保留设备公钥，重新打开仍能读到修改', async () => {
+        const nextAddress = 'https://replacement-agent.example.test';
         await render();
-        await editField('assistant.token', 'replacement-token');
+        await editField('assistant.serverUrl', nextAddress);
 
         expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(0);
-        expect(setServerConfig).toHaveBeenCalledWith(agentAddress, 'replacement-token');
+        expect(setServerUrl).toHaveBeenCalledWith(nextAddress);
+        expect(regenerateDeviceKey).not.toHaveBeenCalled();
         expect(AssistantClient.testConnection).not.toHaveBeenCalled();
         expect(connect).toHaveBeenCalledWith(true);
 
         await act(async () => renderer.unmount());
         await render();
-        await pressRow('assistant.token');
-        expect(input('assistant.token').props.value).toBe('replacement-token');
+        const urlRow = renderer.root.findAllByType(SettingsRow).find(item => item.props.title === i18n.t('assistant.serverUrl'));
+        const keyRow = renderer.root.findAllByType(SettingsRow).find(item => item.props.title === i18n.t('assistant.devicePublicKey'));
+        expect(urlRow?.props.value).toBe(nextAddress);
+        expect(keyRow?.props.value).toBe(formatShortFingerprint(agentFingerprint));
     });
 
     it('改名独立成卡片，服务端和云端两组仍各有一个验证操作', async () => {
@@ -183,7 +198,7 @@ describe('绿天连接设置', () => {
         expect(renameRow().props.value).toBe('绿天');
         expect(chatName()).toBe('绿天');
         expect(connect).not.toHaveBeenCalled();
-        expect(setServerConfig).not.toHaveBeenCalled();
+        expect(setServerUrl).not.toHaveBeenCalled();
         expect(saveWebDavConnection).not.toHaveBeenCalled();
     });
 
@@ -192,64 +207,64 @@ describe('绿天连接设置', () => {
         await verify('server');
         await verify('cloud');
 
-        expect(AssistantClient.testConnection).toHaveBeenCalledWith(agentAddress, agentToken);
+        expect(AssistantClient.testConnection).toHaveBeenCalledWith(agentAddress, agentFingerprint);
         expect(WebDavProvider.prototype.listFiles).toHaveBeenCalledWith('');
-        expect(setServerConfig).not.toHaveBeenCalled();
+        expect(setServerUrl).not.toHaveBeenCalled();
         expect(saveWebDavConnection).not.toHaveBeenCalled();
         expect(connect).not.toHaveBeenCalled();
     });
 
-    it('首次手动设置可以先单独保存令牌，再保存地址', async () => {
-        useAssistantStore.setState({ serverUrl: '', serverToken: '' });
+    it('服务地址或设备密钥未就绪时验证直接提示错误而不发起连接测试', async () => {
+        useAssistantStore.setState({ serverUrl: '' });
         await render();
-        await editField('assistant.token', agentToken);
-        expect(setServerConfig).toHaveBeenLastCalledWith('', agentToken);
-
-        await editField('assistant.serverUrl', agentAddress);
-        expect(setServerConfig).toHaveBeenLastCalledWith(agentAddress, agentToken);
-        expect(AssistantClient.testConnection).not.toHaveBeenCalled();
-    });
-
-    it('更换服务端地址时直接保存新地址并清空旧令牌', async () => {
-        const nextAddress = 'https://new-agent.example.test';
-        await render();
-        await editField('assistant.serverUrl', nextAddress);
-        expect(setServerConfig).toHaveBeenLastCalledWith(nextAddress, '');
-
         await verify('server');
         expect(AssistantClient.testConnection).not.toHaveBeenCalled();
-        await pressRow('assistant.token');
-        expect(input('assistant.token').props.value).toBe('');
-        await enter('assistant.token', 'replacement-token');
-        await confirm();
-        expect(setServerConfig).toHaveBeenLastCalledWith(nextAddress, 'replacement-token');
+        expect(renderer.root.findAllByType(Text).some(n => n.props.children === i18n.t('assistant.urlRequired'))).toBe(true);
+
+        await act(async () => {
+            useAssistantStore.setState({ serverUrl: agentAddress, devicePublicKey: '', deviceKeyFingerprint: '' });
+        });
         await verify('server');
-        expect(AssistantClient.testConnection).toHaveBeenCalledWith(nextAddress, 'replacement-token');
+        expect(AssistantClient.testConnection).not.toHaveBeenCalled();
+        expect(renderer.root.findAllByType(Text).some(n => n.props.children === i18n.t('assistant.keyRequired'))).toBe(true);
     });
 
-    it('确认完整配置链接时直接保存链接中的地址和令牌', async () => {
-        const nextAddress = 'https://new-agent.example.test';
-        jest.mocked(Clipboard.getStringAsync).mockResolvedValue(`${nextAddress}?token=replacement-token`);
+    it('展示与复制设备公钥，并在二次确认后重新生成密钥且提示写失败', async () => {
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
         await render();
-        await pressRow('assistant.pasteConfigBar');
 
-        expect(input('assistant.serverUrl').props.value).toBe(nextAddress);
-        await confirm();
+        await pressRow('assistant.copyPublicKey');
+        expect(Clipboard.setStringAsync).toHaveBeenCalledWith(agentPublicKey);
 
-        expect(setServerConfig).toHaveBeenCalledWith(nextAddress, 'replacement-token');
-        expect(AssistantClient.testConnection).not.toHaveBeenCalled();
-    });
+        await pressRow('assistant.devicePublicKey');
+        const publicKeySheet = () => renderer.root.findByType(SettingsSheet);
+        expect(publicKeySheet().props.visible).toBe(true);
+        expect(publicKeySheet().findAllByType(Text).map(n => n.props.children)).toEqual(
+            expect.arrayContaining([i18n.t('assistant.publicKeyHint'), agentPublicKey]),
+        );
 
-    it('粘贴其他服务端的纯地址时，令牌默认留空', async () => {
-        const nextAddress = 'https://new-agent.example.test';
-        jest.mocked(Clipboard.getStringAsync).mockResolvedValue(nextAddress);
-        await render();
-        await pressRow('assistant.pasteConfigBar');
+        const regenBtn = publicKeySheet().findAllByType(TouchableOpacity)
+            .find(btn => btn.props.accessibilityLabel === i18n.t('assistant.regenerateKey'));
+        expect(regenBtn).toBeDefined();
+        await act(async () => { regenBtn!.props.onPress(); });
+        expect(alert).toHaveBeenCalledWith(
+            i18n.t('assistant.regenerateKeyTitle'),
+            i18n.t('assistant.regenerateKeyDesc'),
+            expect.any(Array),
+        );
+        expect(regenerateDeviceKey).not.toHaveBeenCalled();
 
-        expect(input('assistant.token').props.value).toBe('');
-        await confirm();
-        expect(setServerConfig).toHaveBeenLastCalledWith(nextAddress, '');
-        expect(AssistantClient.testConnection).not.toHaveBeenCalled();
+        const buttons = alert.mock.calls[0]?.[2] ?? [];
+        const confirmBtn = buttons.find(b => b.style === 'destructive');
+        await act(async () => { await confirmBtn?.onPress?.(); });
+        expect(regenerateDeviceKey).toHaveBeenCalledTimes(1);
+        expect(connect).toHaveBeenCalledWith(true);
+
+        regenerateDeviceKey.mockRejectedValueOnce(new ConnectionConfigError('credentials_write_failed'));
+        await act(async () => { regenBtn!.props.onPress(); });
+        const retryConfirmBtn = alert.mock.calls[1]?.[2]?.find(b => b.style === 'destructive');
+        await act(async () => { await retryConfirmBtn?.onPress?.(); });
+        expect(renderer.root.findAllByType(Text).some(n => n.props.children === i18n.t('assistant.saveFailed'))).toBe(true);
     });
 
     it('首次设置云端同步时账号可先保存，完成其他字段后可单独验证', async () => {
@@ -331,7 +346,7 @@ describe('绿天连接设置', () => {
             await editField('assistant.serverUrl', badUrl);
             expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(1);
             expect(sheet().props.error).toBe(i18n.t('assistant.publicHttpsRequired'));
-            expect(setServerConfig).not.toHaveBeenCalled();
+            expect(setServerUrl).not.toHaveBeenCalled();
             expect(connect).not.toHaveBeenCalled();
             await act(async () => sheet().props.onClose());
         }
@@ -340,13 +355,13 @@ describe('绿天连接设置', () => {
     it('无协议头时公网域名补全 https，内网和 Tailscale 地址补全 http', async () => {
         await render();
         await editField('assistant.serverUrl', 'agent.example.com:8443/gateway/');
-        expect(setServerConfig).toHaveBeenLastCalledWith('https://agent.example.com:8443/gateway', '');
+        expect(setServerUrl).toHaveBeenLastCalledWith('https://agent.example.com:8443/gateway');
 
         await editField('assistant.serverUrl', '192.168.1.10:1999');
-        expect(setServerConfig).toHaveBeenLastCalledWith('http://192.168.1.10:1999', '');
+        expect(setServerUrl).toHaveBeenLastCalledWith('http://192.168.1.10:1999');
 
         await editField('assistant.serverUrl', '100.64.0.8:1999');
-        expect(setServerConfig).toHaveBeenLastCalledWith('http://100.64.0.8:1999', '');
+        expect(setServerUrl).toHaveBeenLastCalledWith('http://100.64.0.8:1999');
     });
 
     it('输入无效服务地址提示错误且允许清空地址', async () => {
@@ -354,32 +369,19 @@ describe('绿天连接设置', () => {
         await editField('assistant.serverUrl', 'hello');
         expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(1);
         expect(sheet().props.error).toBe(i18n.t('assistant.invalidServerUrl'));
-        expect(setServerConfig).not.toHaveBeenCalled();
+        expect(setServerUrl).not.toHaveBeenCalled();
 
         await enter('assistant.serverUrl', '   ');
         await confirm();
         expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(0);
-        expect(setServerConfig).toHaveBeenLastCalledWith('', '');
-    });
-
-    it('粘贴公网明文配置链接在组内报错且不打开编辑弹窗', async () => {
-        jest.mocked(Clipboard.getStringAsync).mockResolvedValue('http://agent.example.com?token=leaked');
-        await render();
-        await pressRow('assistant.pasteConfigBar');
-
-        expect(renderer.root.findAllByType(SettingsEditSheet)).toHaveLength(0);
-        const alerts = renderer.root.findAllByType(Text)
-            .filter(node => node.props.accessibilityRole === 'alert')
-            .map(node => node.props.children);
-        expect(alerts).toContain(i18n.t('assistant.publicHttpsRequired'));
-        expect(setServerConfig).not.toHaveBeenCalled();
+        expect(setServerUrl).toHaveBeenLastCalledWith('');
     });
 
     it('旧公网明文配置点击验证走真实 testConnection 报错且不发出网络请求', async () => {
         jest.mocked(AssistantClient.testConnection).mockRestore();
         useAssistantStore.setState({
             serverUrl: 'http://legacy-public.example.com',
-            serverToken: 'saved-token',
+            deviceKeyFingerprint: agentFingerprint,
         });
         await render();
         await verify('server');
@@ -391,25 +393,15 @@ describe('绿天连接设置', () => {
         expect(fetch).not.toHaveBeenCalled();
     });
 
-    it('已保存地址含大写主机名或默认端口时，仅修改令牌或粘贴等价地址均保留令牌', async () => {
+    it('已保存地址含大写主机名或默认端口时，输入等价地址仍保留设备公钥指纹并保存规范化地址', async () => {
         useAssistantStore.setState({
             serverUrl: 'https://Agent.Example.Test:443/',
-            serverToken: agentToken,
+            devicePublicKey: agentPublicKey,
+            deviceKeyFingerprint: agentFingerprint,
         });
         await render();
-        await editField('assistant.token', 'replacement-token');
-        expect(setServerConfig).toHaveBeenLastCalledWith('https://agent.example.test', 'replacement-token');
-
-        await act(async () => renderer.unmount());
-        useAssistantStore.setState({
-            serverUrl: 'https://Agent.Example.Test:443/',
-            serverToken: agentToken,
-        });
-        jest.mocked(Clipboard.getStringAsync).mockResolvedValue('https://agent.example.test');
-        await render();
-        await pressRow('assistant.pasteConfigBar');
-        expect(input('assistant.serverUrl').props.value).toBe('https://agent.example.test');
-        await confirm();
-        expect(setServerConfig).toHaveBeenLastCalledWith('https://agent.example.test', agentToken);
+        await editField('assistant.serverUrl', 'https://agent.example.test');
+        expect(setServerUrl).toHaveBeenLastCalledWith('https://agent.example.test');
+        expect(useAssistantStore.getState().deviceKeyFingerprint).toBe(agentFingerprint);
     });
 });

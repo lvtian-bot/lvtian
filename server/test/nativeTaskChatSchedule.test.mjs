@@ -14,6 +14,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 async function until(read, timeout = 15000) {
   const end = Date.now() + timeout;
@@ -43,7 +44,8 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const dataDir = path.join(root, 'data');
   const nativeRoot = path.join(dataDir, 'native-tasks');
   const dshHome = path.join(root, 'acp-home');
-  const token = 'chat-schedule-test';
+  const internalTaskToken = 'chat-schedule-internal-test';
+  const { keyPair, authorizedKeysPath } = setupTestAuth(root);
   const prompt = 'Return an isolated test result.';
   const quietPrompt = '[LVTIAN_REPORT_ON_CHANGE]\nRead probe.txt, then return exactly HEARTBEAT_OK for this isolated no-change check.';
   const quietProbe = path.join(workspace, 'probe.txt');
@@ -133,32 +135,34 @@ test('main chat schedules an interval and native Schedule delivers after restart
     let origin;
     let sessions;
     let runtime;
+    let sessionToken;
     async function start() {
       const modelEnvironment = { HOME: root, DEEPSEEK_API_KEY: 'isolated-model-key', DSH_TELEMETRY_DISABLED: '1' };
       runtime = new NativeTaskRuntime({ root: nativeRoot, workspace, modelEnvironment });
       sessions = new SessionManager(dataDir);
       const memory = new MemoryManager(workspace);
-      const privateEnvironment = { ...modelEnvironment, DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, 'agents'), LVTIAN_TASK_API_TOKEN: token };
+      const privateEnvironment = { ...modelEnvironment, DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, 'agents'), LVTIAN_TASK_API_TOKEN: internalTaskToken };
       const engine = new WebEngineManager(workspace, memory, sessions, {
         dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
         runtime, additionalPatches: [profile], privateEnvironment,
       });
-      server = new LvtianServer({ host: '127.0.0.1', port: 0, token, workspace, dataDir, assistantName: 'Test' },
-        sessions, memory, engine, undefined, undefined, runtime);
+      server = new LvtianServer({ host: '127.0.0.1', port: 0, authorizedKeysPath, workspace, dataDir, assistantName: 'Test' },
+        sessions, memory, engine, undefined, undefined, runtime, undefined, undefined, undefined, undefined, { internalTaskToken });
       await server.start();
       const port = server.httpServer.address().port;
       origin = privateEnvironment.LVTIAN_TASK_API_ORIGIN = `http://127.0.0.1:${port}`;
+      sessionToken = (await exchangeSessionToken(origin, keyPair)).sessionToken;
       await runtime.start();
       socket = new WebSocket(`ws://127.0.0.1:${port}`);
       const received = [];
       socket.on('message', raw => received.push(JSON.parse(raw.toString())));
       await once(socket, 'open');
-      socket.send(JSON.stringify({ type: 'auth', token }));
+      socket.send(JSON.stringify({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) }));
       await until(() => received.some(message => message.type === 'auth_result' && message.success));
     }
     async function request(route, body, status = 200) {
       const response = await fetch(`${origin}${route}`, {
-        headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+        headers: { authorization: `Bearer ${sessionToken}`, 'content-type': 'application/json' },
         ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
       });
       const value = await response.json();

@@ -12,7 +12,7 @@ import { stableHash } from '../utils/identityHash';
 
 const connectionIdentity = () => {
     const state = useAssistantStore.getState();
-    return JSON.stringify([state.serverUrl, state.serverToken, state.credentialsStatus]);
+    return JSON.stringify([state.serverUrl, state.deviceKeyFingerprint, state.credentialsStatus]);
 };
 type RefreshMode = 'normal' | 'open' | 'force' | 'pull' | 'detail';
 type CatalogRequest = {
@@ -42,7 +42,7 @@ interface AutomaticTaskCatalogProviderProps {
 const TaskCatalogContext = createContext<TaskCatalogView | undefined>(undefined);
 
 export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogProviderProps) {
-    const renderIdentity = useAssistantStore(state => JSON.stringify([state.serverUrl, state.serverToken, state.credentialsStatus]));
+    const renderIdentity = useAssistantStore(state => JSON.stringify([state.serverUrl, state.deviceKeyFingerprint, state.credentialsStatus]));
     const [tasks, setTasks] = useState<AutomaticTask[]>([]);
     const [viewIdentity, setViewIdentity] = useState(renderIdentity);
     const [catalogRefreshing, setCatalogRefreshing] = useState(false);
@@ -83,9 +83,9 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
                 return;
             }
             if (state.credentialsStatus !== 'ready') throw new AutomaticTaskError('connection_not_ready');
-            const { serverUrl, serverToken } = useAssistantStore.getState();
+            const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
             if (!snapshot.current) {
-                const cached = await automaticTaskCache.read(serverUrl, serverToken);
+                const cached = await automaticTaskCache.read(serverUrl, deviceKeyFingerprint);
                 if (!valid()) return;
                 if (cached) {
                     snapshot.current = { ...cached, identity };
@@ -105,13 +105,13 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
             setTasks(active);
             setCatalogRevision(value => value + 1);
             setLoaded(true);
-            automaticTaskCache.write(serverUrl, serverToken, next);
+            automaticTaskCache.write(serverUrl, deviceKeyFingerprint, next);
         } catch (failure: unknown) {
             if (valid()) {
                 if (snapshot.current) {
                     snapshot.current = { ...snapshot.current, fetchedAt: 0 };
-                    const { serverUrl, serverToken } = useAssistantStore.getState();
-                    automaticTaskCache.write(serverUrl, serverToken, snapshot.current);
+                    const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
+                    automaticTaskCache.write(serverUrl, deviceKeyFingerprint, snapshot.current);
                 }
                 const state = useAssistantStore.getState();
                 if (state.credentialsStatus === 'error') setError(connectionErrorKey(state.credentialsError));
@@ -133,7 +133,7 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
         focusOwner.current = owner;
         refresh(detail ? 'normal' : 'open');
         const stop = useAssistantStore.subscribe((next, previous) => {
-            const changed = next.serverUrl !== previous.serverUrl || next.serverToken !== previous.serverToken
+            const changed = next.serverUrl !== previous.serverUrl || next.deviceKeyFingerprint !== previous.deviceKeyFingerprint
                 || next.credentialsStatus !== previous.credentialsStatus;
             if (changed) refresh(detail ? 'normal' : 'open');
             else if (next.connectionState === 'connected' && previous.connectionState !== 'connected') refresh('force');

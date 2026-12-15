@@ -19,6 +19,7 @@ import { RootStackParamList } from '../types/navigation';
 import { fsService } from '../services/FileSystemService';
 import { serverAccount, davAccount, previewMode, readOnlineFile, resolvePreviewTarget, type OnlineFileSnapshot } from '../services/onlineFiles';
 import { getChatReplyImageSource, isChatImageName, serverFileService } from '../services/ServerFileService';
+import { ensureSessionToken } from '../services/assistantAuthSession';
 import { chatServerIdentity } from '../services/chatNotifications';
 import { momentsIdentity, readMomentPreview } from '../services/MomentsCache';
 import { resolveOnlineMarkdownImages, resolveRelativeDocumentPath } from '../services/previewImages';
@@ -60,15 +61,15 @@ export const PreviewScreen = () => {
     const momentServerIdentity = moment?.serverIdentity;
     const linkedServerIdentity = chatFile?.serverIdentity;
     const endpoint = useAssistantStore(state => source === 'server' ? state.serverUrl : '');
-    const token = useAssistantStore(state => source === 'server' ? state.serverToken : '');
+    const keyFingerprint = useAssistantStore(state => source === 'server' ? state.deviceKeyFingerprint : '');
     const credentials = useAssistantStore(state => source === 'server' ? state.credentialsStatus : '');
     const dav = useSettingsStore(state => source === 'webdav' ? state.webDavConfig : undefined);
     const provider = useSettingsStore(state => source === 'webdav' && state.hasHydrated && state.cloudProvider);
     const account = React.useMemo(() => {
-        if (source === 'server' && credentials === 'ready') return serverAccount(endpoint, token);
+        if (source === 'server' && credentials === 'ready') return serverAccount(endpoint, keyFingerprint);
         if (source === 'webdav' && provider === 'webdav' && dav) return davAccount(dav);
         return '';
-    }, [source, endpoint, token, credentials, dav, provider]);
+    }, [source, endpoint, keyFingerprint, credentials, dav, provider]);
     const currentTargetKey = `${account}|${source}|${workspace ? 'workspace' : ''}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}|${initialLine ?? ''}`;
     const insets = useSafeAreaInsets();
     const cacheDirUri = source === 'message' ? undefined : fsService.getCacheDirectoryUri();
@@ -116,7 +117,7 @@ export const PreviewScreen = () => {
         const isCurrent = () => requestId === loadRequestIdRef.current;
         const isLinkedServerCurrent = () => {
             const state = useAssistantStore.getState();
-            return state.credentialsStatus === 'ready' && chatServerIdentity(state.serverUrl, state.serverToken) === linkedServerIdentity;
+            return state.credentialsStatus === 'ready' && chatServerIdentity(state.serverUrl, state.deviceKeyFingerprint) === linkedServerIdentity;
         };
         renderRequestIdRef.current += 1;
         setLoadState({ status: 'loading', targetKey: currentTargetKey, errorMessage: null });
@@ -149,12 +150,16 @@ export const PreviewScreen = () => {
                 // 文件预览将开头的 --- 识别为 Front Matter；在消息中它是正文分隔线。
                 snapshot = { content: messageText?.startsWith('---') ? `\n${messageText}` : messageText ?? '' };
             } else if (momentId && momentServerIdentity) {
+                const momentsConn = (s: ReturnType<typeof useAssistantStore.getState>) => ({
+                    serverUrl: s.serverUrl,
+                    keyFingerprint: s.deviceKeyFingerprint,
+                });
                 const isCurrentServer = () => {
                     const state = useAssistantStore.getState();
-                    return state.credentialsStatus === 'ready' && momentsIdentity(state) === momentServerIdentity;
+                    return state.credentialsStatus === 'ready' && momentsIdentity(momentsConn(state)) === momentServerIdentity;
                 };
                 if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
-                snapshot = await readMomentPreview(useAssistantStore.getState(), momentId,
+                snapshot = await readMomentPreview(momentsConn(useAssistantStore.getState()), momentId,
                     () => isCurrent() && isCurrentServer(), preview);
                 if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
             } else if (workspace && source === 'server') {
@@ -172,8 +177,10 @@ export const PreviewScreen = () => {
                 confirmPath(linked.path, linked.name);
 
                 if (isChatImageName(linked.name)) {
-                    const { serverUrl, serverToken } = useAssistantStore.getState();
-                    const image = getChatReplyImageSource(serverUrl, serverToken, { path: linked.path });
+                    const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
+                    const sessionToken = await ensureSessionToken(serverUrl, deviceKeyFingerprint, { allowHttp: true });
+                    if (!isCurrent() || !isLinkedServerCurrent()) return;
+                    const image = getChatReplyImageSource(serverUrl, sessionToken, { path: linked.path });
                     if (!image) throw new Error(t('editor.loadFileFailed'));
                     setLoadState({ status: 'image', targetKey: currentTargetKey, errorMessage: null, file, image });
                     return;

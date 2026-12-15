@@ -14,6 +14,7 @@ import { readModelProviders } from '../dist/nativeTaskModel.js';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 const flash = { provider: 'deepseek-official', model: 'deepseek-flash' };
 const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
@@ -67,7 +68,7 @@ test('scheduled turns use current main model and permissions across switch and r
   const mainProfilePatch = path.join(dshProfileDir, 'cordis.patch.yml');
   const nativeHome = path.join(nativeRoot, 'home');
   const nativeWebProfile = path.join(nativeHome, 'profiles', 'web');
-  const bearer = 'native-model-test-bearer';
+  const { keyPair, authorizedKeysPath } = setupTestAuth(root);
   const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account' } })).toString('base64url');
   const access = `fixture.${claims}.signature`;
   const calls = [];
@@ -135,15 +136,16 @@ test('scheduled turns use current main model and permissions across switch and r
         modelEnvironment: { HOME: root, DSH_TELEMETRY_DISABLED: '1' },
       });
       nativeRuntime = runtime;
-      server = new LvtianServer({ host: '127.0.0.1', port: 0, token: bearer, workspace, dataDir, dshProfileDir, assistantName: 'Test' },
+      server = new LvtianServer({ host: '127.0.0.1', port: 0, authorizedKeysPath, workspace, dataDir, dshProfileDir, assistantName: 'Test' },
         sessions, memory, engine, undefined, undefined, runtime);
       await server.start();
       await runtime.start();
       const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+      const { sessionToken } = await exchangeSessionToken(origin, keyPair);
       return async (route, body) => {
         const response = await fetch(`${origin}${route}`, {
           ...(body === undefined ? {} : { method: 'POST', body: JSON.stringify(body) }),
-          headers: { Authorization: `Bearer ${bearer}`, 'Content-Type': 'application/json' },
+          headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' },
         });
         const data = await response.json();
         assert.equal(response.status, 200, `${route} returned ${response.status} ${JSON.stringify(data)}`);

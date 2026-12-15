@@ -24,7 +24,7 @@ const privateEnvironment = { DSH_HOME: path.join(root, 'main-home'), DSH_AGENTS_
 const sm = new SessionManager(dataDir);
 const mm = new MemoryManager(workspace);
 const engine = new WebEngineManager(workspace, mm, sm, { dshProfileDir: path.join(root, 'main-home', 'profiles', 'acp'), runtime, additionalPatches: [probeOverlay], privateEnvironment, taskTimeoutMs: 120000 });
-const server = new LvtianServer({ host: '127.0.0.1', port: 0, token: privateEnvironment.LVTIAN_TASK_API_TOKEN, workspace, dataDir, assistantName: 'Probe' }, sm, mm, engine, undefined, undefined, runtime);
+const server = new LvtianServer({ host: '127.0.0.1', port: 0, workspace, dataDir, assistantName: 'Probe' }, sm, mm, engine, undefined, undefined, runtime, undefined, undefined, undefined, undefined, { internalTaskToken: privateEnvironment.LVTIAN_TASK_API_TOKEN });
 let serverStarted = false;
 try {
   await server.start(); serverStarted = true;

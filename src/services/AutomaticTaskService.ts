@@ -139,7 +139,7 @@ export class AutomaticTaskService {
             this.connection = options.connection;
         } else {
             this.unsubscribe = useAssistantStore.subscribe((state, previous) => {
-                if (state.serverUrl !== previous.serverUrl || state.serverToken !== previous.serverToken
+                if (state.serverUrl !== previous.serverUrl || state.deviceKeyFingerprint !== previous.deviceKeyFingerprint
                     || state.credentialsStatus !== previous.credentialsStatus) {
                     this.storeGeneration++;
                     this.currentGeneration++;
@@ -155,7 +155,7 @@ export class AutomaticTaskService {
                     const stop = useAssistantStore.subscribe((next, previous) => {
                         const loadingCommitted = next.credentialsStatus === 'ready' && previous.credentialsStatus !== 'ready';
                         if (next.serverUrl !== previous.serverUrl && !loadingCommitted) switched = true;
-                        if (next.serverToken !== previous.serverToken) changes++;
+                        if (next.deviceKeyFingerprint !== previous.deviceKeyFingerprint) changes++;
                     });
                     try { await state.loadSavedCredentials(); }
                     finally { stop(); }
@@ -163,7 +163,7 @@ export class AutomaticTaskService {
                 }
                 const next = useAssistantStore.getState();
                 if (next.credentialsStatus !== 'ready') throw new AutomaticTaskError('connection_not_ready');
-                return { serverUrl: next.serverUrl, token: next.serverToken, generation: this.storeGeneration };
+                return { serverUrl: next.serverUrl, keyFingerprint: next.deviceKeyFingerprint, generation: this.storeGeneration };
             };
         }
     }
@@ -177,7 +177,7 @@ export class AutomaticTaskService {
     }
     private observe(connection: AutomaticTaskConnection): number {
         if (!integer(connection.generation)) throw new AutomaticTaskError('connection_not_ready');
-        if (this.identity && (this.identity.serverUrl !== connection.serverUrl || this.identity.token !== connection.token
+        if (this.identity && (this.identity.serverUrl !== connection.serverUrl || this.identity.keyFingerprint !== connection.keyFingerprint
             || this.identity.generation !== connection.generation)) this.currentGeneration++;
         this.identity = { ...connection };
         return this.currentGeneration;
@@ -201,7 +201,7 @@ export class AutomaticTaskService {
                 const connection = await this.connection();
                 if (signal.aborted) throw new AutomaticTaskError('aborted');
                 generation = this.observe(connection);
-                return { serverUrl: connection.serverUrl, serverToken: connection.token };
+                return { serverUrl: connection.serverUrl, keyFingerprint: connection.keyFingerprint };
             }, {
                 path, timeoutMs, stalledHeadersRetryMs: 5_000, signal: controller.signal, diagnostic, transport: this.fetcher,
                 allowHttp: true, allowEncodedSeparators: true,

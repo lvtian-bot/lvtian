@@ -221,15 +221,17 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     const memory = new MemoryManager(dataDir);
     const engine = new WebEngineManager(dataDir, memory, sessions);
     const configure = t.mock.method(engine, 'configureGoogleWorkspaceTools');
-    const token = 'fixture-lvtian-bearer';
-    server = new LvtianServer({ port: 0, host: '127.0.0.1', token, workspace: dataDir, dataDir, assistantName: 'Test' },
+    const { exchangeSessionToken, setupTestAuth } = await import('./fixtures/sshAuthHelper.mjs');
+    const { keyPair, authorizedKeysPath } = setupTestAuth(dataDir);
+    server = new LvtianServer({ port: 0, host: '127.0.0.1', authorizedKeysPath, workspace: dataDir, dataDir, assistantName: 'Test' },
         sessions, memory, engine, undefined, undefined, undefined, undefined, undefined, undefined, f.connector);
     assert.equal(configure.mock.callCount(), 1);
     assert.equal(configure.mock.calls[0].arguments[1], dataDir);
     await server.start();
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+    const { sessionToken } = await exchangeSessionToken(origin, keyPair);
     const api = `${origin}/api/connectors/google-workspace`;
-    const headers = { Authorization: `Bearer ${token}` };
+    const headers = { Authorization: `Bearer ${sessionToken}` };
     const connect = products => fetch(`${api}/connect`, {
         method: 'POST', headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify({ products }),
     });

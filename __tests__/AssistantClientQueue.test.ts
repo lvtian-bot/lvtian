@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fetch } from 'expo/fetch';
 import { AssistantClient } from '../src/services/AssistantClient';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 import * as outbox from '../src/services/chatOutbox';
@@ -15,10 +16,14 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
     let client: AssistantClient;
 
     beforeEach(() => {
+        clearAllAuthSessions();
+        cacheSessionToken('http://127.0.0.1:3000', 'test-token', 'session-local', Date.now() + 3600_000);
+        cacheSessionToken('https://server-old.example.com', 'token-old', 'session-old', Date.now() + 3600_000);
+        cacheSessionToken('https://server.example.com', 'token', 'session-srv', Date.now() + 3600_000);
         client = AssistantClient.getInstance();
         useAssistantStore.setState({
             serverUrl: 'http://127.0.0.1:3000',
-            serverToken: 'test-token',
+            deviceKeyFingerprint: 'test-token',
             credentialsStatus: 'ready',
             credentialsError: null,
             outboxStatus: 'ready',
@@ -1042,7 +1047,7 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
     test('fetchSkills 在请求返回前服务器发生变更时丢弃响应，不覆盖新服务器状态', async () => {
         useAssistantStore.setState({
             serverUrl: 'https://server-old.example.com',
-            serverToken: 'token-old',
+            deviceKeyFingerprint: 'token-old',
             skills: [],
         });
 
@@ -1062,7 +1067,7 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
             // 在 fetchPending 期间，用户切换了服务器
             useAssistantStore.setState({
                 serverUrl: 'https://server-new.example.com',
-                serverToken: 'token-new',
+                deviceKeyFingerprint: 'token-new',
                 skills: [],
             });
 
@@ -1110,7 +1115,7 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
     });
 
     test('切走再切回同一服务器，斜杠菜单不会被上次连接的旧响应覆盖', async () => {
-        useAssistantStore.setState({ serverUrl: 'https://server.example.com', serverToken: 'token', skills: [] });
+        useAssistantStore.setState({ serverUrl: 'https://server.example.com', deviceKeyFingerprint: 'token', skills: [] });
         type FetchResponse = Awaited<ReturnType<typeof fetch>>;
         let resolveEarlier!: (response: FetchResponse) => void;
         const earlier = new Promise<FetchResponse>(resolve => { resolveEarlier = resolve; });
@@ -1121,8 +1126,8 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
             .mockResolvedValueOnce({ status: 200, ok: true, redirected: false, json: async () => ({ skills: currentSkills }) } as unknown as FetchResponse);
         try {
             const earlierRequest = client.fetchSkills();
-            useAssistantStore.setState({ serverToken: 'different' });
-            useAssistantStore.setState({ serverToken: 'token' });
+            useAssistantStore.setState({ deviceKeyFingerprint: 'different' });
+            useAssistantStore.setState({ deviceKeyFingerprint: 'token' });
             await expect(client.fetchSkills()).resolves.toEqual(currentSkills);
             resolveEarlier({ status: 200, ok: true, redirected: false, json: async () => ({ skills: [{ name: 'old-skill', description: '旧目录技能' }] }) } as unknown as FetchResponse);
             await expect(earlierRequest).resolves.toEqual([]);
@@ -1136,10 +1141,10 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
         const fetchSpy = jest.mocked(fetch);
         const openSocket = () => {
             const send = jest.fn();
-            const { serverUrl, serverToken } = useAssistantStore.getState();
+            const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
             Object.assign(client, {
                 ws: { readyState: WebSocket.OPEN, send, close: jest.fn() },
-                activeUrl: serverUrl, activeToken: serverToken,
+                activeUrl: serverUrl, activeKeyFingerprint: deviceKeyFingerprint,
             });
             return send;
         };
@@ -1221,11 +1226,11 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
 
         test('HTTP 区分成功、拒绝与结果未知，响应异常不重试', async () => {
             fetchSpy.mockResolvedValueOnce(reply(200, { success: true, sessionId: 'main' }))
-                .mockResolvedValueOnce(reply(401, {}))
                 .mockResolvedValueOnce(reply(504, {}))
                 .mockResolvedValueOnce(reply(200, { success: true, sessionId: 'other' }))
-                .mockRejectedValueOnce(new Error('network'));
-            for (const outcome of ['success', 'failed', 'unconfirmed', 'unconfirmed', 'unconfirmed']) {
+                .mockRejectedValueOnce(new Error('network'))
+                .mockResolvedValueOnce(reply(401, {}));
+            for (const outcome of ['success', 'unconfirmed', 'unconfirmed', 'unconfirmed', 'failed']) {
                 await expect(client.resetSession()).resolves.toBe(outcome);
             }
             expect(fetchSpy).toHaveBeenCalledTimes(5);

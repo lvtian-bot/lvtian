@@ -1,7 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, Alert, Text, TextInput } from 'react-native';
-import * as Clipboard from 'expo-clipboard';
+import { ActivityIndicator, Text, TextInput } from 'react-native';
 import { ConnectionConfigError } from '../src/services/connectionConfig';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { ConnectionSettingsScreen } from '../src/screens/ConnectionSettingsScreen';
@@ -18,9 +17,9 @@ jest.mock('@react-navigation/native', () => ({
 }));
 
 const realLoad = useAssistantStore.getState().loadSavedCredentials;
-const realSave = useAssistantStore.getState().setServerConfig;
+const realSave = useAssistantStore.getState().setServerUrl;
 const connectionMessage = '读取连接配置失败，请重试；已保存的配置未被清除。';
-const tokenMessage = '读取访问令牌失败，请重试；已保存的令牌未被清除。';
+const tokenMessage = '读取设备凭据失败，请重试；已保存的配置未被清除。';
 
 describe('connection storage failure presentation', () => {
     let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
@@ -38,7 +37,7 @@ describe('connection storage failure presentation', () => {
         // Let the independent module-level initialization settle before each fixture.
         await Promise.resolve(); await Promise.resolve();
         connect = jest.spyOn(AssistantClient.getInstance(), 'connect').mockResolvedValue(undefined);
-        useAssistantStore.setState({ serverUrl: '', serverToken: '', credentialsStatus: 'ready', credentialsError: null,
+        useAssistantStore.setState({ serverUrl: '', deviceKeyFingerprint: '', credentialsStatus: 'ready', credentialsError: null,
             messages: [], pendingApprovals: [],
             connectionState: 'disconnected', connectionError: null, taskState: 'idle', loadSavedCredentials: realLoad });
     });
@@ -46,7 +45,7 @@ describe('connection storage failure presentation', () => {
         if (renderer) await act(async () => { renderer!.unmount(); });
         renderer = undefined;
         jest.restoreAllMocks();
-        useAssistantStore.setState({ loadSavedCredentials: realLoad, setServerConfig: realSave });
+        useAssistantStore.setState({ loadSavedCredentials: realLoad, setServerUrl: realSave });
     });
 
     it.each([
@@ -55,8 +54,8 @@ describe('connection storage failure presentation', () => {
     ] as const)('shows %s distinctly from unconfigured and retries without exposing errors', async (code, message) => {
         const load = jest.fn(async () => {
             useAssistantStore.setState({ credentialsStatus: 'ready', credentialsError: null,
-                serverUrl: 'https://saved.test', serverToken: 'saved' });
-            return { url: 'https://saved.test', token: 'saved' };
+                serverUrl: 'https://saved.test', devicePublicKey: 'ssh-ed25519 SAVED', deviceKeyFingerprint: 'SHA256:saved' });
+            return { url: 'https://saved.test', publicKey: 'ssh-ed25519 SAVED', fingerprint: 'SHA256:saved' };
         });
         useAssistantStore.setState({ credentialsStatus: 'error', credentialsError: code, loadSavedCredentials: load });
         await act(async () => { renderer = ReactTestRenderer.create(<ChatScreen />); });
@@ -109,8 +108,8 @@ describe('connection storage failure presentation', () => {
     ] as const)('settings shows %s and does not claim the configuration is absent', async (code, message) => {
         const load = jest.fn(async () => {
             useAssistantStore.setState({ credentialsStatus: 'ready', credentialsError: null,
-                serverUrl: 'https://saved.test', serverToken: 'saved' });
-            return { url: 'https://saved.test', token: 'saved' };
+                serverUrl: 'https://saved.test', devicePublicKey: 'ssh-ed25519 SAVED', deviceKeyFingerprint: 'SHA256:saved' });
+            return { url: 'https://saved.test', publicKey: 'ssh-ed25519 SAVED', fingerprint: 'SHA256:saved' };
         });
         useAssistantStore.setState({ credentialsStatus: 'error', credentialsError: code, loadSavedCredentials: load });
         await act(async () => { renderer = ReactTestRenderer.create(<ConnectionSettingsScreen />); });
@@ -121,17 +120,21 @@ describe('connection storage failure presentation', () => {
         expect(texts()).not.toContain(message);
     });
 
-    it('valid clipboard input with a storage write failure reports save failure, not clipboard failure', async () => {
-        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
-        jest.spyOn(Clipboard, 'getStringAsync').mockResolvedValue('https://saved.test?token=test-token');
+    it('reports save failure when storing updated server URL or regenerating device key fails', async () => {
         const save = jest.fn().mockRejectedValue(new ConnectionConfigError('credentials_write_failed'));
-        useAssistantStore.setState({ setServerConfig: save });
-        await act(async () => { renderer = ReactTestRenderer.create(<ChatScreen />); });
-        await press('一键粘贴完整配置链接');
-        expect(save).toHaveBeenCalledWith('https://saved.test', 'test-token');
-        expect(alert).toHaveBeenCalledWith('错误', '保存配置失败');
-        expect(alert.mock.calls.some(call => call[1] === '读取剪贴板失败')).toBe(false);
-        expect(alert.mock.calls.some(call => call[1] === '已成功解析并应用配置')).toBe(false);
+        useAssistantStore.setState({
+            serverUrl: 'https://saved.test',
+            devicePublicKey: 'ssh-ed25519 SAVED',
+            deviceKeyFingerprint: 'SHA256:saved',
+            setServerUrl: save,
+        });
+        await act(async () => { renderer = ReactTestRenderer.create(<ConnectionSettingsScreen />); });
+        await press('https://saved.test');
+        const input = renderer!.root.findByType(TextInput);
+        await act(async () => { input.props.onChangeText('https://next.saved.test'); });
+        await press('确定');
+        expect(save).toHaveBeenCalledWith('https://next.saved.test');
+        expect(texts()).toContain('保存配置失败');
         expect(connect).not.toHaveBeenCalled();
     });
 

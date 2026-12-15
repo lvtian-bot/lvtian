@@ -4,6 +4,7 @@ const TASK = 'lvtian-chat-background-sync';
 
 jest.mock('expo', () => ({ requireOptionalNativeModule: jest.fn() }));
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
+jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn() }));
 jest.mock('expo-localization', () => ({ getLocales: () => [{ languageCode: 'zh' }] }));
 jest.mock('expo-notifications', () => ({
     getDevicePushTokenAsync: jest.fn(),
@@ -32,7 +33,7 @@ jest.mock('../src/services/AssistantClient', () => ({
 jest.mock('../src/store/useAssistantStore', () => ({
     useAssistantStore: {
         getState: () => ({
-            credentialsStatus: 'ready', serverUrl: 'https://server.test', serverToken: 'test-token',
+            credentialsStatus: 'ready', serverUrl: 'https://server.test', deviceKeyFingerprint: 'SHA256:test-key',
         }),
         subscribe: () => jest.fn(),
     },
@@ -60,6 +61,9 @@ function mockAndroid(hasModules: boolean) {
     useSettingsStore.setState({ hasHydrated: true, chatNotificationsEnabled: false, chatNotificationPreview: true });
     const { fetch } = require('expo/fetch') as { fetch: jest.Mock };
     fetch.mockReset();
+    const { cacheSessionToken } = require('../src/services/assistantAuthSession') as
+        typeof import('../src/services/assistantAuthSession');
+    cacheSessionToken('https://server.test', 'SHA256:test-key', 'test-session', Date.now() + 3600_000);
     const { startChatBackgroundPush } = require('../src/services/chatBackgroundPush') as
         typeof import('../src/services/chatBackgroundPush');
     return { startChatBackgroundPush, fetch, tasks, notifications, client, notificationsService, useSettingsStore };
