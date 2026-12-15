@@ -38,7 +38,7 @@ Read startup files again only when:
 
 ## Session Ownership and Follow-through
 
-主会话优先将耗时工作委派给子代理，以便及时响应用户的新消息。
+主会话优先将耗时工作委派给子智能体，以便及时响应用户的新消息。
 
 A child run returning a blocker has finished its turn, not the user’s task. Keep unfinished objectives open, continue independent authorized work, and retain responsibility for resuming blocked work.
 
