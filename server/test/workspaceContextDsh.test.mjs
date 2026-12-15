@@ -91,8 +91,6 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     assert.ok(tools.includes('present'), '停用桌面交付提示词后仍提供文件展示工具');
     assert.doesNotMatch(system, /Use present to publish complete deliverables|append #L24/);
     assert.ok(system.includes('.lvtian/chat/outbox/'));
-    assert.ok(system.includes('文件路径默认使用绝对路径。工作区内的文件也可以使用相对于工作区根目录的路径。'));
-    assert.ok(!system.includes('link its absolute path'));
     assert.ok(system.includes('results%2520final.md'));
     assert.ok(!tools.includes('lvtian_subagent_at'), '未连接主聊天私有通道时不提供指定目录委派');
     assert.ok(!tools.includes('memory_search') && !tools.includes('memory_get'));

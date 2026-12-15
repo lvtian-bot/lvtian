@@ -103,32 +103,23 @@ export class ChatArchive {
     }
 }
 
-// 只有绝对链接在换机时需要重新定位。相对链接保留原文，投递目录中的两种链接共用归档路径。
+// 只登记交付协议中的绝对路径。保留原文与 UTF-16 锚点，换机时仅投影变动的目标。
 export interface WorkspaceLink { start: number; end: number; relative: string }
-export function workspaceLinks(content: string, workspace: string) {
-    const relocatable: WorkspaceLink[] = [];
-    const outgoing = new Set<string>();
+export function workspaceLinks(content: string, workspace: string): WorkspaceLink[] {
+    const links: WorkspaceLink[] = [];
     for (const match of content.matchAll(/\]\(\s*(?:<([^>\r\n]+)>|([^\s)]+))\s*\)/g)) {
         const raw = match[1] ?? match[2];
         let target: string;
         try { target = decodeURIComponent(raw.replace(/^(?:file:\/\/(?:localhost)?|sandbox:)(?=\/)/i, '')); }
         catch { continue; }
         if (process.platform === 'win32') target = target.replace(/^\/(?=[A-Za-z]:\/)/, '');
-        if (/[\0\r\n]/.test(target) || /^[\\/]{2}/.test(target)) continue;
-        let relative: string;
-        if (path.isAbsolute(target)) {
-            const local = path.relative(workspace, target);
-            if (!local || path.isAbsolute(local) || local === '..' || local.startsWith('..' + path.sep)) continue;
-            relative = local.split(path.sep).join('/');
-            const start = match.index + match[0].indexOf(raw);
-            relocatable.push({ start, end: start + raw.length, relative });
-        } else {
-            relative = target.split(path.sep).join('/').replace(/^(?:\.\/)+/, '');
-        }
-        // 仅识别工作区根目录下的直接投递文件，不把网页、上级目录或子目录当作附件。
-        if (/^\.lvtian\/chat\/outbox\/(?!\.{1,2}$)[^/\\]+$/.test(relative)) outgoing.add(relative);
+        if (!path.isAbsolute(target) || /[\0\r\n]/.test(target) || /^[\\/]{2}/.test(target)) continue;
+        const relative = path.relative(workspace, target);
+        if (!relative || path.isAbsolute(relative) || relative === '..' || relative.startsWith('..' + path.sep)) continue;
+        const start = match.index + match[0].indexOf(raw);
+        links.push({ start, end: start + raw.length, relative: relative.split(path.sep).join('/') });
     }
-    return { relocatable, outgoing };
+    return links;
 }
 
 export function relocateLinks(message: AssistantMessage, links: WorkspaceLink[], workspace: string): void {

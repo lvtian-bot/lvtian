@@ -31,15 +31,11 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
     });
     ctx.systemPrompt.section({
         name: 'lvtian:chat-image-references', order: 10310, interpolate: false,
-        text: ({ session }) => !isChat(session) ? '' : 'When the user needs to see an image from the workspace, embed it in the final reply as a Markdown image, using ![Description](</absolute/path/to/image.png>). The app displays the referenced image inline. For images or direct attachments created solely for chat, write a new uniquely named file directly inside the workspace .lvtian/chat/outbox/ directory and link it in the reply. The server archives it on delivery. Keep existing project files and project deliverables in their original location and link them there.',
+        text: ({ session }) => !isChat(session) ? '' : 'When the user needs to see an image from the workspace, embed it in the final reply as a Markdown image, using ![Description](</absolute/path/to/image.png>). The app displays the referenced image inline. For images or direct attachments created solely for chat, write a new uniquely named file directly inside the workspace .lvtian/chat/outbox/ directory and link its absolute path. The server archives it on delivery. Keep existing project files and project deliverables in their original location and link them there.',
     });
     ctx.systemPrompt.section({
         name: 'lvtian:chat-file-references', order: 10320, interpolate: false,
-        text: ({ session }) => !isChat(session) ? '' : [
-            '交付文件时使用 Markdown 链接。文件路径默认使用绝对路径。工作区内的文件也可以使用相对于工作区根目录的路径。',
-            '对每一级目录名和文件名分别用 encodeURIComponent 编码一次，保留 / 分隔符和 Windows 盘符。',
-            '文件名中的 % 编码为 %25。例如，results%20final.md 的链接为 [results%20final.md](</workspace/results%2520final.md>)。',
-        ].join(''),
+        text: ({ session }) => !isChat(session) ? '' : 'When delivering a workspace file, include a Markdown link to its actual absolute path. Percent-encode each filename and directory name once (as with encodeURIComponent), keeping path separators as "/" and preserving a Windows drive prefix if present. A literal "%" in a name must become "%25". For example, results%20final.md must be linked as [results%20final.md](</workspace/results%2520final.md>).',
     });
     ctx.systemPrompt.section({
         name: 'lvtian:chat-replies', order: 10330, interpolate: false,

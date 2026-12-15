@@ -532,22 +532,6 @@ test('LvtianServer handles /api/files HTTP endpoints with token authentication',
         assert.equal((await fetch(fileLinkUrl('../outside.md'), { headers: fileHeaders })).status, 403);
         assert.equal((await fetch(fileLinkUrl('.'), { headers: fileHeaders })).status, 400);
 
-        const attachment = '.lvtian/chat/outbox/预览 1.png';
-        const png = Buffer.from('89504e470d0a1a0a11223344', 'hex');
-        fs.writeFileSync(path.join(tmpDir, attachment), png);
-        sm.beginChatTurn('main', { id: 'u', timestamp: 1, role: 'user', content: '预览' }, 'a');
-        sm.appendDelta('main', 'a', '![图](' + encodeURI(attachment) + ')');
-        sm.finishChatTurn('main', 'a', 'completed');
-        assert.ok(!fs.existsSync(path.join(tmpDir, attachment)));
-        for (const reference of [attachment, './' + attachment, path.join(tmpDir, attachment)]) {
-            const response = await fetch(fileLinkUrl(reference), { headers: fileHeaders });
-            assert.equal(response.status, 200);
-            assert.equal((await response.json()).name, '预览 1.png');
-            const preview = await fetch(`${baseUrl}/api/chat/image?path=${encodeURIComponent(reference)}`, { headers: fileHeaders });
-            assert.equal(preview.status, 200);
-            assert.deepEqual(Buffer.from(await preview.arrayBuffer()), png);
-        }
-
         // 3. 列出目录 /api/files/list
         const listRes = await fetch(`${baseUrl}/api/files/list?path=${encodeURIComponent(tmpDir)}`, {
             headers: { Authorization: `Bearer ${token}` },

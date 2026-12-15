@@ -193,8 +193,8 @@ export class ChatDatabase extends ChatDatabaseReader {
         const refs = attachments?.map(a => this.archive.storeAttachment(a));
         const data = JSON.stringify({ ...body, ...(body.approval && { approval: redact(body.approval) }),
             ...(refs && { attachments: refs }), ...(toolCalls && { toolCalls: [] }) });
-        const links = body.content.includes('](') ? workspaceLinks(body.content, this.workspace) : undefined;
-        const paths = links?.relocatable.length ? JSON.stringify(links.relocatable) : null;
+        const links = body.content.includes('](') ? workspaceLinks(body.content, this.workspace) : [];
+        const paths = links.length ? JSON.stringify(links) : null;
         if (insert) {
             this.sql('INSERT INTO messages(sid,id,at,seq,status,body,links,chars) VALUES(?,?,?,?,?,?,?,?)')
                 .run(sid, id, timestamp, seq, status, data, paths, body.content.length);
@@ -208,13 +208,14 @@ export class ChatDatabase extends ChatDatabaseReader {
                 .run(seq, status, data, paths, body.content.length, sid, id);
             if (!saved.changes) throw new Error('missing_chat_message');
         }
-        if (links && !legacy && message.role === 'assistant') {
-            for (const relative of links.outgoing) this.archiveOutgoing(sid, id, relative);
+        if (!legacy && message.role === 'assistant') {
+            for (const link of links) this.archiveOutgoing(sid, id, link.relative);
         }
     }
 
     // 只接收专用投递目录内的一层普通文件，不猜测项目文件或外部链接的用途。
     private archiveOutgoing(sid: string, mid: string, relative: string): void {
+        if (!/^\.lvtian\/chat\/outbox\/[^/\\]+$/.test(relative)) return;
         const file = path.join(this.workspace, relative);
         const prior = this.sql('SELECT hash FROM outgoing WHERE path=?').get(relative);
         if (!fs.existsSync(file)) {
