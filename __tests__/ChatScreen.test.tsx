@@ -21,6 +21,7 @@ import { TabBarHeightContext } from '../src/navigation/TabBarHeightContext';
 import { useChatShareStore } from '../src/store/useChatShareStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { AssistantClient } from '../src/services/AssistantClient';
+import type { ServerMessage } from '../src/types/assistantProtocol';
 import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 import { serverFileService } from '../src/services/ServerFileService';
 import * as onlineFiles from '../src/services/onlineFiles';
@@ -560,28 +561,78 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.unmount());
     });
 
-    it('跨话题点选仅发送原回复的整条引用和选项，保留普通草稿并防连点', async () => {
+    it('快捷回复从右换行排列，快速点同组只发送一次，收到回执后保留选项并仅将未选项变灰', async () => {
         const item = { id: 'options', seq: 1, role: 'assistant' as const, status: 'done' as const, timestamp: 1,
-            content: '方案一。方案二。', quickReplies: ['测算差异'] };
+            content: '方案一。方案二。', quickReplies: ['测算差异', '列风险'] };
         const recent = { ...item, id: 'later', seq: 2, timestamp: 2, content: '会议时间' };
-        const send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('quick');
+        const client = AssistantClient.getInstance();
+        const send = jest.spyOn(client, 'sendMessage');
+        const receiver = client as unknown as { handleServerMessage: (msg: ServerMessage) => void };
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ credentialsStatus: 'ready', pendingSendQueue: [], clearedSeq: 0, messages: [item, recent] });
+            useAssistantStore.setState({ credentialsStatus: 'ready', outboxStatus: 'ready', pendingSendQueue: [],
+                clearedSeq: 0, messages: [item, recent] });
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const root = currentRenderer!.root;
         await ReactTestRenderer.act(async () => root.findByType(TextInput).props.onChangeText('未发草稿'));
+        const renderRow = () => root.findByType(FlatList).props.renderItem({ item, index: 1 });
         let row!: ReactTestRenderer.ReactTestRenderer;
         await ReactTestRenderer.act(async () => {
-            row = ReactTestRenderer.create(root.findByType(FlatList).props.renderItem({ item, index: 1 }));
+            row = ReactTestRenderer.create(renderRow());
         });
-        const press = row.root.findByProps({ testID: 'quick-reply-0' }).props.onPress;
-        await ReactTestRenderer.act(async () => { press(); press(); });
+        const chip = (index: number) => row.root.findByProps({ testID: `quick-reply-${index}` });
+        const group = row.root.findByProps({ testID: 'quick-replies' });
+        expect(StyleSheet.flatten(group.props.style)).toMatchObject({ alignSelf: 'stretch', flexDirection: 'row-reverse', flexWrap: 'wrap' });
+        expect(group.findAllByType(TouchableOpacity).map(node => node.props.accessibilityLabel)).toEqual(item.quickReplies);
+        const [firstPress, secondPress] = [chip(0).props.onPress, chip(1).props.onPress];
+        await ReactTestRenderer.act(async () => { firstPress(); firstPress(); secondPress(); });
         expect(send).toHaveBeenCalledTimes(1);
-        expect(send).toHaveBeenCalledWith('测算差异', undefined, undefined,
-            { id: 'options', seq: 1, role: 'assistant', preview: item.content });
+        const id = useAssistantStore.getState().pendingSendQueue[0].messageId;
+        const quote = { id: 'options', seq: 1, role: 'assistant' as const, preview: item.content };
+        expect(send).toHaveBeenCalledWith('测算差异', undefined, id, quote);
         expect(root.findByType(TextInput).props.value).toBe('未发草稿');
+        await ReactTestRenderer.act(async () => row.update(renderRow()));
+        expect(chip(0).props.accessibilityState).toEqual({ selected: true, disabled: true });
+        expect(chip(1).props.disabled).toBe(true);
+
+        const color = (index: number) => StyleSheet.flatten(chip(index).findByType(Text).props.style).color;
+        const activeColor = color(0);
+        expect(color(1)).toBe(activeColor);
+        await ReactTestRenderer.act(async () => receiver.handleServerMessage({
+            type: 'message_ack', messageId: id, status: 'queued', seq: 3, content: '测算差异', quote,
+        }));
+        await ReactTestRenderer.act(async () => row.update(renderRow()));
+        expect(chip(0).props.accessibilityState).toEqual({ selected: true, disabled: true });
+        expect(chip(1).props.accessibilityState).toEqual({ selected: false, disabled: true });
+        expect(color(0)).toBe(activeColor);
+        expect(color(1)).not.toBe(activeColor);
+        await ReactTestRenderer.act(async () => { firstPress(); secondPress(); });
+        expect(send).toHaveBeenCalledTimes(1);
         await ReactTestRenderer.act(async () => row.unmount());
+    });
+
+    it('保留旧历史的多个对号并锁整组，不把无引用或其他来源的同文记为已选', async () => {
+        const item = { id: 'options', seq: 1, role: 'assistant' as const, status: 'done' as const, timestamp: 1,
+            content: '方案', quickReplies: ['继续', '对比', '复盘'] };
+        const quote = { id: item.id, seq: item.seq, role: 'assistant' as const, preview: item.content };
+        const sent = { id: 'msg-old-1', role: 'user' as const, status: 'sent' as const, seq: 2, timestamp: 2, content: '继续', quote };
+        const history = [item, sent, { ...sent, id: 'msg-old-2', seq: 3, content: '对比' },
+            { ...sent, id: 'msg-plain', seq: 4, content: '复盘', quote: undefined },
+            { ...sent, id: 'msg-other', seq: 5, content: '复盘', quote: { ...quote, id: 'another' } },
+            { ...sent, id: 'msg-failed', seq: 0, content: '复盘', status: 'error' as const }];
+        const client = AssistantClient.getInstance();
+        const send = jest.spyOn(client, 'sendMessage');
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ credentialsStatus: 'ready', outboxStatus: 'ready', clearedSeq: 0,
+                pendingSendQueue: [], messages: history });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const chips = currentRenderer!.root.findByProps({ testID: 'quick-replies' }).findAllByType(TouchableOpacity);
+        expect(chips.map(node => node.props.accessibilityState)).toEqual([
+            { selected: true, disabled: true }, { selected: true, disabled: true }, { selected: false, disabled: true },
+        ]);
+        expect(client.sendQuickReply('复盘', quote, item.quickReplies)).toBeUndefined();
+        expect(send).not.toHaveBeenCalled();
     });
 
     it('工具调用前后的气泡独立选择，复制和引用都保留完整回复', async () => {

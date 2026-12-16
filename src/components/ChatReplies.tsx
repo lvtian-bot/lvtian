@@ -1,33 +1,33 @@
-import React, { useRef, useState } from 'react';
+import React, { useState } from 'react';
 import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useTranslation } from 'react-i18next';
+import type { QuickReplyChoice } from '../services/chatQuickReplies';
 import type { QuestionAnswer, QuestionRequest, ToolCallState } from '../types/assistantProtocol';
 import { themedStyles, useAppColors } from '../utils/appearance';
 import type { FontSizeMetrics } from '../utils/fontSize';
 
 interface QuickRepliesProps {
     items: string[];
-    used?: Set<string>;
+    choice?: QuickReplyChoice;
+    ready: boolean;
     metrics: FontSizeMetrics;
     onSend: (text: string) => void;
 }
 
-export function QuickReplies({ items, used, metrics, onSend }: QuickRepliesProps) {
+export function QuickReplies({ items, choice, ready, metrics, onSend }: QuickRepliesProps) {
     const styles = getStyles(useAppColors());
-    const lastPress = useRef(0);
-    return <View style={styles.chips}>
-        {items.map((text, index) => (
-            <TouchableOpacity key={text} testID={'quick-reply-' + index} accessibilityRole="button"
-                accessibilityLabel={text} style={styles.chip} onPress={() => {
-                    const now = Date.now();
-                    if (now - lastPress.current < 600) return;
-                    lastPress.current = now;
-                    onSend(text);
-                }}>
-                <Text style={[styles.link, { fontSize: metrics.chatBody - 2 }]}>{used?.has(text) ? '✓ ' : ''}{text}</Text>
-            </TouchableOpacity>
-        ))}
+    return <View style={styles.chips} testID="quick-replies">
+        {items.map((text, index) => {
+            const selected = choice?.selected.has(text) ?? false;
+            const muted = choice?.accepted && !selected;
+            const disabled = !ready || !!choice && !(choice.retryId && selected);
+            return <TouchableOpacity key={text} testID={'quick-reply-' + index} accessibilityRole="button"
+                accessibilityLabel={text} accessibilityState={{ selected, disabled }} disabled={disabled}
+                style={[styles.chip, muted && styles.mutedChip]} onPress={() => !disabled && onSend(text)}>
+                <Text style={[styles.link, muted && styles.hint, { fontSize: metrics.chatBody - 2 }]}>{selected ? '✓ ' : ''}{text}</Text>
+            </TouchableOpacity>;
+        })}
     </View>;
 }
 
@@ -165,9 +165,10 @@ export function AnsweredQuestions({ tools }: { tools: ToolCallState[] }) {
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
-    chips: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
+    chips: { alignSelf: 'stretch', direction: 'ltr', flexDirection: 'row-reverse', flexWrap: 'wrap', gap: 6 },
     chip: { justifyContent: 'center', minHeight: 40, maxWidth: '100%', paddingHorizontal: 11, paddingVertical: 6,
         backgroundColor: colors.surface, borderColor: colors.primary, borderWidth: StyleSheet.hairlineWidth, borderRadius: 21 },
+    mutedChip: { borderColor: colors.border },
     question: { width: '100%', backgroundColor: colors.surface, borderRadius: 16, padding: 14, gap: 7 },
     answered: { backgroundColor: colors.userBubble, borderRadius: 16, padding: 12, gap: 8, alignSelf: 'flex-end' },
     option: { minHeight: 46, flexDirection: 'row', gap: 10, paddingHorizontal: 11, paddingVertical: 8,
