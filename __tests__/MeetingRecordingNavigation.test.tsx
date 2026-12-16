@@ -2,6 +2,7 @@ import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
 import { Alert, AppState, BackHandler, Platform, SectionList, StyleSheet, Text } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AudioModule, createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, type AudioPlayer, type AudioStatus } from 'expo-audio';
@@ -285,7 +286,7 @@ describe('从底栏开录并管理录音', () => {
         let finish!: (items: LocalRecording[]) => void;
         jest.mocked(fsService.listRecordings).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
         await act(async () => { list.props.refreshControl.props.onRefresh(); });
-        expect(title.findAllByProps({ testID: 'tab-refresh-indicator' }).length).toBeGreaterThan(0);
+        expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
         await act(async () => { finish([]); });
         expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
         await press('录音设置');
@@ -711,6 +712,32 @@ describe('从底栏开录并管理录音', () => {
         await press('波形');
         await act(async () => publish({ phase: 'ready', summary: '# 已加载' }));
         expect(selected('波形')).toBe(true);
+    });
+
+    it('有旧总结时优先展示转写进度，结束后恢复总结并允许手动切换标签', async () => {
+        let publish!: (notes: transcription.RecordingNotes) => void;
+        const summary = '# 旧总结';
+        jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_recording, listener) => {
+            publish = listener;
+            listener({ phase: 'ready', summary });
+            return () => undefined;
+        });
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        await press('结束录音');
+        await press(saved[0].title);
+        const hasSummary = () => renderer.root.findAllByType(EnrichedMarkdownText).some(node => node.props.markdown === summary);
+        expect(hasSummary()).toBe(true);
+        await act(async () => publish({ phase: 'transcribing', summary }));
+        expect(hasSummary()).toBe(false);
+        expect(texts()).toContain(i18n.t('recordings.step_transcribing'));
+        await press('波形');
+        expect(texts()).not.toContain(i18n.t('recordings.step_transcribing'));
+        await press('总结');
+        expect(texts()).toContain(i18n.t('recordings.step_transcribing'));
+        await act(async () => publish({ phase: 'ready', summary }));
+        expect(hasSummary()).toBe(true);
+        expect(texts()).not.toContain(i18n.t('recordings.step_transcribing'));
     });
 
     it('日期上方文件名保持正文字号，日期下方总结标题与时间同色且各档小 2', async () => {

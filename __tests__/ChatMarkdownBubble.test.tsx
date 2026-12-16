@@ -36,6 +36,21 @@ describe('聊天 Markdown 原生组件接入', () => {
         jest.clearAllMocks();
     });
 
+    it('录音总结禁止加载图片，普通聊天保留远程图片', async () => {
+        const markdown = '![远程](https://other.example/img.png)\n\n![本地](chart.png)';
+        await ReactTestRenderer.act(async () => {
+            renderer = ReactTestRenderer.create(<ChatMarkdownBubble text={markdown} metrics={metrics} plain blockImages />);
+        });
+        const remote = { url: 'https://other.example/img.png' };
+        expect(native().props.resolveImageSource(remote)).toEqual({ uri: '' });
+        expect(native().props.resolveImageSource({ url: 'chart.png' })).toEqual({ uri: '' });
+        expect(native().props.onImagePress).toBeUndefined();
+        await ReactTestRenderer.act(async () => {
+            renderer!.update(<ChatMarkdownBubble text={markdown} metrics={metrics} plain />);
+        });
+        expect(native().props.resolveImageSource(remote)).toEqual({ uri: remote.url });
+    });
+
     it('链接长按仍定位到整条消息菜单', async () => {
         await render();
         expect(native().props).toMatchObject({ markdown: text, selectable: false, enableBlockContextMenu: false });

@@ -23,6 +23,7 @@ interface ChatMarkdownBubbleProps {
     metrics: FontSizeMetrics;
     testID?: string;
     plain?: boolean;
+    blockImages?: boolean;
     actions?: BubbleActions;
     localImages?: { enabled: boolean; onPreview: OpenChatReplyImage; serverIdentity?: string };
     onOpenFile?: (path: string, initialLine?: number) => void;
@@ -65,7 +66,7 @@ function mediaRenderers(enabled: boolean, colors: AppColors, preview?: OpenChatR
     };
 }
 
-export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, plain = false, actions, localImages, onOpenFile, wrapBody }: ChatMarkdownBubbleProps) {
+export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, plain = false, blockImages = false, actions, localImages, onOpenFile, wrapBody }: ChatMarkdownBubbleProps) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
@@ -75,8 +76,8 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     const serverUrl = useAssistantStore(state => state.serverUrl);
     const deviceKeyFingerprint = useAssistantStore(state => state.deviceKeyFingerprint);
     const sessionToken = useAssistantStore(state => state.sessionToken);
-    const preview = localImages?.onPreview;
-    const enabled = !!localImages?.enabled && !streaming;
+    const preview = blockImages ? undefined : localImages?.onPreview;
+    const enabled = !blockImages && !!localImages?.enabled && !streaming;
     const identity = localImages?.serverIdentity ?? 'ready';
     const lastAuthKeyRef = useRef<{ identity: string; token: string }>({ identity, token: sessionToken });
     if (!enabled || lastAuthKeyRef.current.identity !== identity) {
@@ -115,7 +116,7 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
                 }
             }}
             renderers={hasImages || /<video/i.test(text) ? renderers : undefined}
-            resolveImageSource={hasImages ? ({ url }) => imageSource(url, enabled) ?? blockedImage : undefined}
+            resolveImageSource={blockImages ? () => blockedImage : hasImages ? ({ url }) => imageSource(url, enabled) ?? blockedImage : undefined}
             onImagePress={preview ? ({ url }) => {
                 if (enabled && credentialsStatus === 'ready' && serverUrl && deviceKeyFingerprint) {
                     getCachedSessionToken(serverUrl, deviceKeyFingerprint);

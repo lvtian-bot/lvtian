@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -10,7 +9,9 @@ import type { RecordingSegment } from '../services/qwenRecording';
 import { watchRecordingNotes, type RecordingNotes } from '../services/recordingTranscription';
 import { themedStyles, useAppColors } from '../utils/appearance';
 import { formatRecordingTime } from '../utils/recordingTime';
-import { markdownHeadings } from '../utils/markdownTypography';
+import { getFontSizeMetrics } from '../utils/fontSize';
+import { useSettingsStore } from '../store/useSettingsStore';
+import { ChatMarkdownBubble, ChatTableViewport } from './ChatMarkdownBubble';
 import { useSettingsFont } from './settings';
 
 interface Props {
@@ -34,18 +35,57 @@ function activeIndex(items: RecordingSegment[], position: number) {
 }
 
 const Summary = React.memo(function MarkdownSummary({ text }: { text: string }) {
-    const colors = useAppColors();
-    const font = useSettingsFont();
-    const styles = getStyles(colors);
-    const body = { color: colors.text, fontSize: font.chatBody, lineHeight: font.chatLineHeight, marginBottom: 10 };
+    const styles = getStyles(useAppColors());
+    const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
+    // 与聊天共用同一套 Markdown 渲染，表格、代码块等样式保持一致。
     return (
-        <ScrollView style={styles.page} contentContainerStyle={styles.summary}>
-            <EnrichedMarkdownText markdown={text} selectable enableLinkPreview={false} enableTaskListItemToggle={false}
-                resolveImageSource={() => ({ uri: '' })}
-                markdownStyle={{ paragraph: body, list: body, ...markdownHeadings(font.chatBody, colors) }} />
-        </ScrollView>
+        <ChatTableViewport style={styles.page}>
+            <ScrollView style={styles.page} contentContainerStyle={styles.summary}>
+                <ChatMarkdownBubble text={text} metrics={metrics} plain blockImages />
+            </ScrollView>
+        </ChatTableViewport>
     );
 });
+
+const stepPhases = ['archiving', 'uploading', 'transcribing', 'summarizing'] as const;
+
+function Steps({ notes }: { notes: RecordingNotes }) {
+    const styles = getStyles(useAppColors());
+    const { t } = useTranslation();
+    const [now, setNow] = useState(Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, []);
+    const current = stepPhases.indexOf(notes.phase as typeof stepPhases[number]);
+    const seconds = (from: number) => Math.max(0, Math.floor((now - from) / 1000));
+    const elapsed = notes.transcribingSince === undefined ? 0 : seconds(notes.transcribingSince);
+    return (
+        <View style={styles.steps}>
+            {stepPhases.map((step, index) => {
+                if (step === 'archiving' && !notes.upload) return null;
+                const done = index < current;
+                const doing = index === current;
+                return (
+                    <View key={step} style={styles.step}>
+                        <Text style={[styles.mark, done && styles.markDone]}>{done ? '✓' : doing ? '…' : '○'}</Text>
+                        <View style={styles.stepText}>
+                            <Text style={[styles.stepTitle, !done && !doing && styles.pending]}
+                                accessibilityLiveRegion={doing ? 'polite' : undefined}>{t(`recordings.step_${step}`)}</Text>
+                            {step === 'transcribing' && doing && (notes.transcribingSince !== undefined || notes.checkedAt !== undefined) && (
+                                <Text style={styles.notice}>
+                                    {notes.transcribingSince === undefined ? '' : t('recordings.elapsed', { minutes: Math.floor(elapsed / 60), seconds: elapsed % 60 })}
+                                    {notes.transcribingSince !== undefined && notes.checkedAt !== undefined ? '　' : ''}
+                                    {notes.checkedAt === undefined ? '' : t('recordings.checkedAgo', { seconds: seconds(notes.checkedAt) })}
+                                </Text>
+                            )}
+                        </View>
+                    </View>
+                );
+            })}
+        </View>
+    );
+}
 
 export function RecordingViews({ recording, currentTime, playFrom, children }: Props) {
     const styles = getStyles(useAppColors());
@@ -65,8 +105,9 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
     }, [run]);
     const { summary, segments, phase } = notes;
     const resolvingTab = phase === 'loading' && notes.hasSummary === undefined;
-    const selected = selection ?? (summary || notes.hasSummary ? 'summary' : resolvingTab ? undefined : 'waveform');
-    const busy = phase === 'loading' || phase === 'uploading' || phase === 'transcribing' || phase === 'summarizing';
+    const processing = (stepPhases as readonly string[]).includes(phase);
+    const selected = selection ?? (summary || notes.hasSummary || processing ? 'summary' : resolvingTab ? undefined : 'waveform');
+    const busy = phase === 'loading' || processing;
     const active = segments ? activeIndex(segments, currentTime * 1000) : -1;
     const message = phase === 'loading' ? t('common.loading') : phase === 'ready' ? '' : t(`recordings.${phase}`);
     const label = phase === 'needSettings' ? t('recordings.settings') : phase === 'ready' ? t('recordings.transcribe')
@@ -84,7 +125,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
             </View>
             {selected === 'waveform' ? (
                 <ScrollView contentContainerStyle={styles.waveform}>{children}</ScrollView>
-            ) : selected === 'summary' && summary ? (
+            ) : selected === 'summary' && summary && !processing ? (
                 <Summary text={summary} />
             ) : selected === 'transcript' && segments ? (
                 <FlatList data={segments} style={styles.page} contentContainerStyle={styles.list}
@@ -100,8 +141,9 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
                     )} />
             ) : (
                 <ScrollView contentContainerStyle={styles.empty}>
-                    {busy && <ActivityIndicator />}
-                    {!!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
+                    {busy && !processing && <ActivityIndicator />}
+                    {processing && <Steps notes={notes} />}
+                    {!processing && !!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
                     {!busy && (
                         <>
                             {phase !== 'readFailed' && phase !== 'needSettings' && (
@@ -140,6 +182,13 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     body: { color: colors.text },
     summary: { paddingHorizontal: 20, paddingBottom: 16 },
     empty: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: 12, paddingHorizontal: 26 },
+    steps: { alignSelf: 'stretch', gap: 14, paddingHorizontal: 14 },
+    step: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+    mark: { width: 22, textAlign: 'center', fontSize: 17, lineHeight: 24, color: colors.primaryDark },
+    markDone: { fontWeight: '700' },
+    stepText: { flex: 1, gap: 2 },
+    stepTitle: { fontSize: 16, lineHeight: 24, color: colors.text },
+    pending: { color: colors.textSecondary },
     notice: { textAlign: 'center', fontSize: 14, lineHeight: 21, color: colors.textSecondary },
     button: { minHeight: 46, justifyContent: 'center', backgroundColor: colors.primaryDark, paddingHorizontal: 26, borderRadius: 24 },
     buttonText: { color: colors.onPrimary, fontSize: 16, fontWeight: '600' },
