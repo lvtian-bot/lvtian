@@ -215,6 +215,7 @@ export class LvtianServer {
     private pushCompletedChatReply(sessionId: string, message: AssistantMessage | undefined): void {
         if (sessionId !== 'main' || message?.role !== 'assistant' || message.status !== 'done') return;
         this.queueWeixinReply(message);
+        this.pruneUnauthorizedPushDevices(true);
         // Only legacy device registrations limit system notifications to task reports.
         const kind = message.source === 'native_task_report' ? 'task' : 'chat';
         this.chatSyncPush?.wakeDevices(message.id, message.content.trim() || message.replyImages?.length ? {
@@ -292,13 +293,14 @@ export class LvtianServer {
             rateLimitMaxFailures: options?.rateLimitMaxFailures,
             rateLimitBlockMs: options?.rateLimitBlockMs,
             rateLimitSessionMaxFailures: options?.rateLimitSessionMaxFailures,
-            onKeysRevoked: revoked => this.disconnectRevokedKeys(revoked),
+            onKeysRevoked: revoked => this.handleKeysRevoked(revoked),
             onKeysReloadWarning: warnings => {
                 for (const warning of warnings) {
                     console.warn(`[Auth] ${warning}`);
                 }
             },
         });
+        this.pruneUnauthorizedPushDevices();
         this.sessionManager = sessionManager;
         this.memoryManager = memoryManager;
         this.webEngine = webEngine;
@@ -360,6 +362,18 @@ export class LvtianServer {
         this.setupWebSocket();
     }
 
+    private handleKeysRevoked(revoked: ReadonlySet<string>): void {
+        this.disconnectRevokedKeys(revoked);
+        this.chatSyncPush?.revokeFingerprints?.(revoked);
+    }
+
+    private pruneUnauthorizedPushDevices(bypassCooldown = false): void {
+        if (!this.chatSyncPush?.retainAuthorizedFingerprints) return;
+        const authorized = this.sshAuth.getAuthorizedFingerprints(bypassCooldown);
+        if (!authorized) return;
+        this.chatSyncPush.retainAuthorizedFingerprints(authorized);
+    }
+
     private disconnectRevokedKeys(revoked: ReadonlySet<string>): void {
         if (!this.wss || revoked.size === 0) return;
         this.wss.clients.forEach((client: WebSocket) => {
@@ -406,7 +420,7 @@ export class LvtianServer {
         }
     }
 
-    private authorizeHttp(req: http.IncomingMessage, pathname: string): { ok: true } | { ok: false; status: 401 | 429; code: 'UNAUTHORIZED' | 'RATE_LIMITED' } {
+    private authorizeHttp(req: http.IncomingMessage, pathname: string): { ok: true; fingerprint?: string } | { ok: false; status: 401 | 429; code: 'UNAUTHORIZED' | 'RATE_LIMITED' } {
         const clientIp = resolveClientIp(req);
         const authHeader = req.headers.authorization;
         const bearer = authHeader && authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
@@ -417,8 +431,9 @@ export class LvtianServer {
         if (this.sshAuth.isRateLimited(clientIp, 'session')) {
             return { ok: false, status: 429, code: 'RATE_LIMITED' };
         }
-        if (bearer && this.sshAuth.verifySession(bearer)) {
-            return { ok: true };
+        const session = bearer ? this.sshAuth.verifySession(bearer) : null;
+        if (session) {
+            return { ok: true, fingerprint: session.fingerprint };
         }
         const limited = this.sshAuth.recordFailure(clientIp, 'session');
         return {
@@ -618,6 +633,7 @@ export class LvtianServer {
         }
 
         // 统一鉴权拦截：所有其余 /api/* 均需要有效的短期会话令牌（或回环内部任务凭据）
+        let authFingerprint: string | undefined;
         if (pathname.startsWith('/api/')) {
             const auth = this.authorizeHttp(req, pathname);
             if (!auth.ok) {
@@ -633,6 +649,7 @@ export class LvtianServer {
                 );
                 return;
             }
+            authFingerprint = auth.fingerprint;
         }
 
         if (isModelCredentialsPath(pathname)) {
@@ -756,15 +773,24 @@ export class LvtianServer {
                 res.writeHead(503).end();
                 return;
             }
+            if (!authFingerprint) {
+                res.writeHead(401).end();
+                return;
+            }
             let registration: { token?: unknown; remove?: unknown; taskNotification?: unknown } | undefined;
             try { registration = await this.readJsonBody(req, 8192); } catch { /* invalid body */ }
             if (!isChatPushToken(registration?.token)) {
                 res.writeHead(400).end();
                 return;
             }
+            const authorized = this.sshAuth.getAuthorizedFingerprints(true);
+            if (authorized && !authorized.has(authFingerprint)) {
+                res.writeHead(401).end();
+                return;
+            }
             const systemNotification = registration.remove === true ? undefined : readSystemNotification(registration.taskNotification);
             if (registration.remove === true) this.chatSyncPush.unregister(registration.token);
-            else this.chatSyncPush.register(registration.token, systemNotification);
+            else this.chatSyncPush.register(registration.token, systemNotification, authFingerprint);
             const headers: Record<string, string> = {};
             if (systemNotification) {
                 headers[SYSTEM_NOTIFICATION_HEADER] = systemNotification.scope === 'chat' ? '2' : '1';
@@ -1085,6 +1111,11 @@ export class LvtianServer {
         });
 
         this.wss.on('connection', (ws: AuthenticatedSocket, req: http.IncomingMessage) => {
+            // 尽早监听每个连接的 error 事件，防止超限拒连或非法帧触发未捕获异常导致服务崩溃
+            ws.on('error', (err: Error) => {
+                console.warn(`[Server] WebSocket 客户端连接错误: ${err.message}`);
+            });
+
             let unauthCount = 0;
             this.wss.clients.forEach((client: WebSocket) => {
                 if (!(client as AuthenticatedSocket).isAuthenticated) unauthCount += 1;
@@ -1117,11 +1148,6 @@ export class LvtianServer {
                 }
             }, this.wsAuthTimeoutMs);
             ws.authTimeoutTimer.unref?.();
-
-            // 监听每个连接的 error 事件，防止非法帧或超限 payload 触发未捕获异常导致服务崩溃
-            ws.on('error', (err: Error) => {
-                console.warn(`[Server] WebSocket 客户端连接错误: ${err.message}`);
-            });
 
             ws.on('pong', () => {
                 ws.isAlive = true;

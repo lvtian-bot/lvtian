@@ -747,13 +747,13 @@ export class SshAuthManager {
         }
     }
 
-    public reloadIfChanged(force = false): void {
+    public reloadIfChanged(bypassCooldown = false): void {
         const now = Date.now();
-        if (!force && now - this.lastStatCheckAt < 200) return;
+        if (!bypassCooldown && now - this.lastStatCheckAt < 200) return;
         this.lastStatCheckAt = now;
 
         const nextStamp = this.readFileStamp();
-        const unchanged = !force && !this.reloadPending && (
+        const unchanged = !this.reloadPending && (
             (nextStamp === null && this.fileStamp === null)
             || Boolean(nextStamp && this.fileStamp
                 && nextStamp.mtimeMs === this.fileStamp.mtimeMs
@@ -818,6 +818,12 @@ export class SshAuthManager {
     public getAuthorizedKeyCount(): number {
         this.reloadIfChanged();
         return this.keys.size;
+    }
+
+    public getAuthorizedFingerprints(bypassCooldown = false): ReadonlySet<string> | null {
+        this.reloadIfChanged(bypassCooldown);
+        if (this.reloadPending) return null;
+        return new Set(this.keys.keys());
     }
 
     public isRateLimited(clientIp: string, bucketKind: 'signature' | 'session' = 'signature'): boolean {

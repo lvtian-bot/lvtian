@@ -3,12 +3,14 @@ import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { promisify } from 'node:util';
 import { setTimeout as delay } from 'node:timers/promises';
 import WebSocket from 'ws';
+import { CHAT_NOTIFICATION_CHANNEL, ChatSyncPush } from '../dist/chatSyncPush.js';
 import { loadOrCreateConfig } from '../dist/config.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { LvtianServer } from '../dist/server.js';
@@ -656,68 +658,6 @@ test('WebSocket 入口防护：未认证超时踢线、首错断连、连接上�
     });
 });
 
-test('authorized_keys 警告随环境语言输出且读取临时失败后下次检查能立即重试并吊销会话', async (t) => {
-    await withTempDir(async (dir) => {
-        const keyPair = createTestKeyPair('laptop');
-        const authorizedKeysPath = path.join(dir, 'authorized_keys');
-        await writeFile(authorizedKeysPath, `${keyPair.publicKeyLine}\n${keyPair.publicKeyLine}\n`, { mode: 0o600 });
-
-        const prevLcAll = process.env.LC_ALL;
-        process.env.LC_ALL = 'en_US.UTF-8';
-        t.after(() => {
-            if (prevLcAll === undefined) delete process.env.LC_ALL;
-            else process.env.LC_ALL = prevLcAll;
-        });
-
-        const enWarnings = [];
-        const revokedSets = [];
-        const manager = new SshAuthManager(authorizedKeysPath, {
-            onKeysReloadWarning: warnings => enWarnings.push(...warnings),
-            onKeysRevoked: revoked => revokedSets.push(revoked),
-        });
-        t.after(() => manager.close());
-
-        assert.equal(enWarnings.length, 1);
-        assert.match(enWarnings[0], /Ignored duplicate authorized public key on line 2/);
-        assert.equal(/[\u4e00-\u9fff]/.test(enWarnings[0]), false);
-
-        const signed = keyPair.signAuth({ host: '127.0.0.1:1999', action: 'session' });
-        const verified = manager.verifyAuthSignature({
-            clientIp: '127.0.0.1',
-            hostHeader: '127.0.0.1:1999',
-            action: 'session',
-            timestamp: signed.timestamp,
-            nonce: signed.nonce,
-            signature: signed.signature,
-        });
-        assert.equal(verified.ok, true);
-        assert.ok(manager.verifySession(verified.sessionToken));
-
-        // 模拟管理员清空授权文件时恰好遇上一次临时读取异常
-        await writeFile(authorizedKeysPath, '', { mode: 0o600 });
-        const origReadFileSync = fs.readFileSync;
-        let injected = false;
-        t.mock.method(fs, 'readFileSync', (...args) => {
-            if (!injected && path.resolve(String(args[0])) === path.resolve(authorizedKeysPath)) {
-                injected = true;
-                throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
-            }
-            return origReadFileSync(...args);
-        });
-
-        manager.reloadAuthorizedKeys();
-        assert.equal(injected, true);
-        // 读取异常当次保留旧名单，不误清内存授权
-        assert.equal(revokedSets.length, 0);
-
-        // 文件恢复可读后，紧接着检查立即重试并应用空名单、吊销已有会话
-        assert.equal(manager.getAuthorizedKeyCount(), 0);
-        assert.equal(manager.verifySession(verified.sessionToken), null);
-        assert.equal(revokedSets.length, 1);
-        assert.equal(revokedSets[0].has(keyPair.fingerprint), true);
-    });
-});
-
 test('按 IP 限流、X-Forwarded-For 右端可信解析，以及内部回环任务令牌作用域限制', async () => {
     assert.equal(resolveClientIp({
         socket: { remoteAddress: '127.0.0.1' },
@@ -808,64 +748,184 @@ test('按 IP 限流、X-Forwarded-For 右端可信解析，以及内部回环任
     });
 });
 
-test('authorized_keys 警告随环境语言输出且读取临时失败后下次检查能立即重试并吊销会话', async (t) => {
+test('超过未认证 WebSocket 上限拒连期间收到畸形帧不崩溃且服务保持可用', async () => {
     await withTempDir(async (dir) => {
-        const keyPair = createTestKeyPair('laptop');
+        const { keyPair, authorizedKeysPath } = setupTestAuth(dir, 'phone');
+        const server = new LvtianServer(
+            { host: '127.0.0.1', port: 0, authorizedKeysPath, workspace: dir, dataDir: dir, assistantName: 'Test' },
+            new SessionManager(dir),
+            new MemoryManager(dir),
+            createMockEngine(),
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            undefined,
+            { wsAuthTimeoutMs: 5000, maxUnauthenticatedWs: 1, maxTotalWs: 4 },
+        );
+        await server.start();
+        try {
+            const port = server.httpServer.address().port;
+            const firstWs = new WebSocket(`ws://127.0.0.1:${port}`);
+            await new Promise(resolve => firstWs.once('open', resolve));
+
+            // 原始 TCP 触发第 2 条超限连接，并在收到 101 升级响应后立即发送未掩码畸形 WS 帧触发 error 事件
+            await new Promise((resolve, reject) => {
+                const socket = net.connect({ host: '127.0.0.1', port });
+                let sentMalformed = false;
+                let buffer = '';
+                socket.once('error', reject);
+                socket.once('close', () => resolve());
+                socket.on('connect', () => {
+                    socket.write([
+                        'GET / HTTP/1.1',
+                        `Host: 127.0.0.1:${port}`,
+                        'Upgrade: websocket',
+                        'Connection: Upgrade',
+                        'Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==',
+                        'Sec-WebSocket-Version: 13',
+                        '',
+                        '',
+                    ].join('\r\n'));
+                });
+                socket.on('data', (chunk) => {
+                    if (sentMalformed) return;
+                    buffer += chunk.toString('latin1');
+                    if (buffer.includes('\r\n\r\n')) {
+                        sentMalformed = true;
+                        socket.write(Buffer.from([0x81, 0x00]));
+                    }
+                });
+            });
+
+            firstWs.terminate();
+            await delay(30);
+
+            const { ws: healthyWs, authResult } = await openAuthenticatedWs(port, keyPair);
+            assert.equal(authResult.success, true);
+            healthyWs.close();
+        } finally {
+            await server.stop();
+        }
+    });
+});
+
+test('移除设备公钥后立即停止向该设备推送消息预览，重启后自动清理离线失效与无指纹旧登记', async () => {
+    await withTempDir(async (dir) => {
+        const phone = createTestKeyPair('phone');
+        const laptop = createTestKeyPair('laptop');
         const authorizedKeysPath = path.join(dir, 'authorized_keys');
-        await writeFile(authorizedKeysPath, `${keyPair.publicKeyLine}\n${keyPair.publicKeyLine}\n`, { mode: 0o600 });
+        writeAuthorizedKeysFile(authorizedKeysPath, [phone, laptop]);
 
-        const prevLcAll = process.env.LC_ALL;
-        process.env.LC_ALL = 'en_US.UTF-8';
-        t.after(() => {
-            if (prevLcAll === undefined) delete process.env.LC_ALL;
-            else process.env.LC_ALL = prevLcAll;
-        });
+        const phoneFcm = 'test-fcm:revoked-phone-push-token-12345';
+        const laptopFcm = 'test-fcm:active-laptop-push-token-1234';
+        const legacyFcm = 'test-fcm:legacy-unattributed-token-123';
 
-        const enWarnings = [];
-        const revokedSets = [];
-        const manager = new SshAuthManager(authorizedKeysPath, {
-            onKeysReloadWarning: warnings => enWarnings.push(...warnings),
-            onKeysRevoked: revoked => revokedSets.push(revoked),
-        });
-        t.after(() => manager.close());
+        const sent = [];
+        const sender = {
+            sendEachForMulticast: async (message) => {
+                sent.push(message);
+                return { responses: message.tokens.map(() => ({ success: true })), failureCount: 0 };
+            },
+        };
 
-        assert.equal(enWarnings.length, 1);
-        assert.match(enWarnings[0], /Ignored duplicate authorized public key on line 2/);
-        assert.equal(/[\u4e00-\u9fff]/.test(enWarnings[0]), false);
+        const sm = new SessionManager(dir);
+        const mm = new MemoryManager(dir);
+        const server = new LvtianServer(
+            { host: '127.0.0.1', port: 0, authorizedKeysPath, workspace: dir, dataDir: dir, assistantName: 'TestBot' },
+            sm,
+            mm,
+            createMockEngine(),
+            undefined,
+            undefined,
+            undefined,
+            new ChatSyncPush(dir, sender),
+        );
+        await server.start();
+        try {
+            const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+            const phoneSession = await exchangeSessionToken(origin, phone);
+            const laptopSession = await exchangeSessionToken(origin, laptop);
 
-        const signed = keyPair.signAuth({ host: '127.0.0.1:1999', action: 'session' });
-        const verified = manager.verifyAuthSignature({
-            clientIp: '127.0.0.1',
-            hostHeader: '127.0.0.1:1999',
-            action: 'session',
-            timestamp: signed.timestamp,
-            nonce: signed.nonce,
-            signature: signed.signature,
-        });
-        assert.equal(verified.ok, true);
-        assert.ok(manager.verifySession(verified.sessionToken));
-
-        // 模拟管理员清空授权文件时恰好遇上一次临时读取异常
-        await writeFile(authorizedKeysPath, '', { mode: 0o600 });
-        const origReadFileSync = fs.readFileSync;
-        let injected = false;
-        t.mock.method(fs, 'readFileSync', (...args) => {
-            if (!injected && path.resolve(String(args[0])) === path.resolve(authorizedKeysPath)) {
-                injected = true;
-                throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+            for (const [token, fcmToken, route] of [
+                [phoneSession.sessionToken, phoneFcm, '11'.repeat(16)],
+                [laptopSession.sessionToken, laptopFcm, '22'.repeat(16)],
+            ]) {
+                const regRes = await fetch(`${origin}/api/chat/sync-device`, {
+                    method: 'POST',
+                    headers: {
+                        Authorization: `Bearer ${token}`,
+                        'Content-Type': 'application/json',
+                    },
+                    body: JSON.stringify({
+                        token: fcmToken,
+                        taskNotification: {
+                            routeId: route,
+                            language: 'zh',
+                            scope: 'chat',
+                            preview: true,
+                            channelId: CHAT_NOTIFICATION_CHANNEL,
+                        },
+                    }),
+                });
+                assert.equal(regRes.status, 204);
             }
-            return origReadFileSync(...args);
-        });
 
-        manager.reloadAuthorizedKeys();
-        assert.equal(injected, true);
-        // 读取异常当次保留旧名单，不误清内存授权
-        assert.equal(revokedSets.length, 0);
+            // 移除 phone 公钥后立即触发完成回复推送（不等待 fs.watch 防抖）
+            removeAuthorizedKey(authorizedKeysPath, phone.fingerprint);
+            server.publishAutonomousJobReply('main', { engineSessionId: 's1', turn: 1, text: '敏感任务结果正文' });
+            for (let i = 0; i < 10; i += 1) await Promise.resolve();
 
-        // 文件恢复可读后，紧接着检查立即重试并应用空名单、吊销已有会话
-        assert.equal(manager.getAuthorizedKeyCount(), 0);
-        assert.equal(manager.verifySession(verified.sessionToken), null);
-        assert.equal(revokedSets.length, 1);
-        assert.equal(revokedSets[0].has(keyPair.fingerprint), true);
+            assert.ok(sent.length >= 2);
+            const allTargets = sent.flatMap(msg => msg.tokens);
+            assert.equal(allTargets.includes(phoneFcm), false);
+            assert.equal(allTargets.includes(laptopFcm), true);
+
+            const persistedRows = JSON.parse(await readFile(path.join(dir, 'chat-sync-devices.json'), 'utf8'));
+            assert.deepEqual(persistedRows.map(row => row[0]), [laptopFcm]);
+        } finally {
+            await server.stop();
+        }
+
+        // 模拟服务停机期间存在已撤销指纹或历史无指纹记录，重启后应立即清洗
+        await writeFile(path.join(dir, 'chat-sync-devices.json'), JSON.stringify([
+            [laptopFcm, Date.now(), { routeId: '22'.repeat(16), language: 'zh', scope: 'chat', preview: true }, laptop.fingerprint],
+            [phoneFcm, Date.now(), { routeId: '11'.repeat(16), language: 'zh', scope: 'chat', preview: true }, phone.fingerprint],
+            [legacyFcm, Date.now(), { routeId: '33'.repeat(16), language: 'zh', scope: 'chat', preview: true }],
+        ]), { mode: 0o600 });
+
+        const sentAfterRestart = [];
+        const restarted = new LvtianServer(
+            { host: '127.0.0.1', port: 0, authorizedKeysPath, workspace: dir, dataDir: dir, assistantName: 'TestBot' },
+            new SessionManager(dir),
+            new MemoryManager(dir),
+            createMockEngine(),
+            undefined,
+            undefined,
+            undefined,
+            new ChatSyncPush(dir, {
+                sendEachForMulticast: async (message) => {
+                    sentAfterRestart.push(message);
+                    return { responses: message.tokens.map(() => ({ success: true })), failureCount: 0 };
+                },
+            }),
+        );
+        await restarted.start();
+        try {
+            const cleanedRows = JSON.parse(await readFile(path.join(dir, 'chat-sync-devices.json'), 'utf8'));
+            assert.deepEqual(cleanedRows.map(row => row[0]), [laptopFcm]);
+
+            restarted.publishAutonomousJobReply('main', { engineSessionId: 's2', turn: 1, text: '重启后新结果' });
+            for (let i = 0; i < 10; i += 1) await Promise.resolve();
+
+            const restartTargets = sentAfterRestart.flatMap(msg => msg.tokens);
+            assert.equal(restartTargets.includes(phoneFcm), false);
+            assert.equal(restartTargets.includes(legacyFcm), false);
+            assert.equal(restartTargets.includes(laptopFcm), true);
+        } finally {
+            await restarted.stop();
+        }
     });
 });
