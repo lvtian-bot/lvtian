@@ -327,6 +327,18 @@ class FileSystemService {
         return allFiles;
     }
 
+    // 仅供升级时读取旧版闪念基准。沿用旧版文件名，不创建影子目录。
+    legacyFlashShadow(path: string) {
+        let hash = 0;
+        for (let i = 0; i < path.length; i++) hash = Math.imul(31, hash) + path.charCodeAt(i) | 0; // eslint-disable-line no-bitwise
+        const name = Math.abs(hash).toString(16) + '_' + path.split('/').at(-1);
+        const file = new File(Paths.document, '.shadows', name);
+        return {
+            read: async () => file.exists ? file.text() : null,
+            remove: () => { if (file.exists) file.delete(); },
+        };
+    }
+
     async readFile(path: string): Promise<string> {
         const fullPath = this.sanitizePath(path);
         try {

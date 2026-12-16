@@ -1,9 +1,9 @@
 export interface ICloudProvider {
-    uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void>;
+    readFlashFile(key: string, forWrite: boolean): Promise<CloudFileSnapshot | null>;
+    writeFlashFile(key: string, content: string, version: string | null): Promise<void>;
     uploadContent?(key: string, content: string, expectedEtag: string | undefined): Promise<void>;
     uploadContentCopy?(key: string, content: string): Promise<void>;
-    downloadFileBytes?(key: string, downloadPath: string): Promise<void>;
-    downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }>;
+    downloadFileBytes(key: string, downloadPath: string): Promise<void>;
     readonly account?: { server: string; username: string };
     getCloudFileContent(key: string, cached?: CloudFileSnapshot): Promise<CloudFileSnapshot>;
     listFiles(prefix?: string): Promise<CloudFileItem[]>;
@@ -30,13 +30,12 @@ export interface CloudFileItem {
 }
 
 import { WebDavProvider } from './WebDavProvider';
-import { parseWebDavFolder } from '../utils/webDavPaths';
 import { readWebDavConnection } from './webDavCredentials';
 import { useSettingsStore } from '../store/useSettingsStore';
-import { UPLOAD_COMPLETED_EVENT, CLOUD_INIT_COMPLETED_EVENT } from '../constants/events';
+import { CLOUD_INIT_COMPLETED_EVENT } from '../constants/events';
 
 // Re-export events for backward compatibility
-export { UPLOAD_COMPLETED_EVENT, CLOUD_INIT_COMPLETED_EVENT };
+export { CLOUD_INIT_COMPLETED_EVENT };
 
 class CloudService {
     private provider: ICloudProvider | null = null;
@@ -63,9 +62,9 @@ class CloudService {
                 const config = await readWebDavConnection();
 
                 if (config?.server && config.username) {
-                    const { server, username, password, flashNoteFolder } = config;
+                    const { server, username, password } = config;
                     this.setProvider(new WebDavProvider({
-                        server, username, password, flashNoteFolder: parseWebDavFolder(flashNoteFolder ?? ''),
+                        server, username, password,
                     }));
                 } else {
                     console.warn('[CloudService] WebDAV config missing');
@@ -91,9 +90,14 @@ class CloudService {
         return this.provider !== null;
     }
 
-    async uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void> {
+    async readFlashFile(key: string, forWrite: boolean) {
         if (!this.provider) throw new Error('Cloud provider not configured');
-        return this.provider.uploadFile(key, filePath, expectedEtag);
+        return this.provider.readFlashFile(key, forWrite);
+    }
+
+    async writeFlashFile(key: string, content: string, version: string | null) {
+        if (!this.provider) throw new Error('Cloud provider not configured');
+        return this.provider.writeFlashFile(key, content, version);
     }
 
     async uploadContent(key: string, content: string, expectedEtag: string | undefined): Promise<void> {
@@ -116,16 +120,10 @@ class CloudService {
         return this.provider.uploadContentCopy(key, content);
     }
 
-    async downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }> {
-        if (!this.provider) throw new Error('Cloud provider not configured');
-        return this.provider.downloadFile(key, downloadPath);
-    }
-
     async downloadFileBytes(key: string, downloadPath: string): Promise<void> {
         const provider = this.provider;
         if (!provider) throw new Error('Cloud provider not configured');
-        if (provider.downloadFileBytes) return provider.downloadFileBytes(key, downloadPath);
-        await provider.downloadFile(key, downloadPath);
+        await provider.downloadFileBytes(key, downloadPath);
     }
 
     getAccount() {

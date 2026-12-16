@@ -21,59 +21,54 @@ describe('WebDAV 下载', () => {
     expect((await provider.headFile('file.md'))?.etag).toBe('"token"');
   });
 
-  it('下载后其他设备改写，不能给旧内容绑定新版本', async () => {
-    let version = '"A"';
-    jest.spyOn(provider, 'headFile').mockImplementation(async () => ({ etag: version, lastModified: '' }));
-    jest.mocked(downloadToFile).mockImplementationOnce(async () => {
-      version = '"B"';
-      return 'file:///cache/file.md';
-    });
-    expect((await provider.downloadFile('file.md', 'file:///cache/file.md')).etag).toBe('"A"');
-    expect(jest.mocked(downloadToFile).mock.lastCall?.[2]['If-Match']).toBe('"A"');
+  it.each([
+    ['https://dav.jianguoyun.com/dav/', 'v2'],
+    ['https://dav.jianguoyun.com.example.test/dav', '"v2"'],
+    ['https://example.test/dav', '"v2"'],
+  ])('读取未带版本时，用属性版本重新读正文并带条件保存 %s', async (server, version) => {
+    const dav = new WebDavProvider({ server, username: 'user', password: '' });
+    jest.spyOn(dav, 'headFile').mockResolvedValue({ etag: 'v2', lastModified: '' });
+    const fetch = jest.spyOn(global, 'fetch')
+      .mockResolvedValueOnce(new Response('旧正文'))
+      .mockResolvedValueOnce(new Response('新正文'))
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+    const remote = await dav.readFlashFile('file.md', true);
+    expect(remote).toEqual({ content: '新正文', etag: '"v2"' });
+    await dav.writeFlashFile('file.md', remote!.content, remote!.etag!);
+    expect(fetch.mock.calls[1][1]).toMatchObject({ method: 'GET', headers: { 'If-Match': version } });
+    expect(fetch.mock.calls[2][1]).toMatchObject({ method: 'PUT', headers: { 'If-Match': version }, body: '新正文' });
   });
 
-  it('上传未返回版本且其他设备已修改正文，保留冲突', async () => {
-    jest.spyOn(fsService, 'readFile').mockResolvedValue('甲');
-    jest.spyOn(provider, 'headFile').mockResolvedValue({ etag: '"B"', lastModified: '' });
-    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(new Response('乙', { headers: { ETag: '"B"' } }));
-    await expect(provider.uploadFile('file.md', 'file.md', '"old"')).rejects.toMatchObject({ code: 'PreconditionFailed' });
-  });
-
-  it.each(['', 'W/"weak"', '*'])('拒绝用不可靠版本 %s 覆盖本机', async etag => {
-    const download = jest.mocked(downloadToFile).mockClear();
+  it.each(['', 'W/"weak"', '*'])('拒绝用不可靠版本 %s 覆盖云端', async etag => {
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValue(new Response('正文'));
     jest.spyOn(provider, 'headFile').mockResolvedValue({ etag, lastModified: '' });
-    await expect(provider.downloadFile('file.md', 'file:///cache/file.md')).rejects.toThrow();
-    expect(download).not.toHaveBeenCalled();
-  });
-
-  it('网盘直接返回强版本时无需再次查询', async () => {
-    jest.spyOn(fsService, 'readFile').mockResolvedValue('新内容');
-    const fetch = jest.spyOn(global, 'fetch').mockResolvedValueOnce(
-      new Response(null, { status: 204, headers: { ETag: '"new"' } }));
-    await expect(provider.uploadFile('file.md', 'file.md', '"old"')).resolves.toMatchObject({
-      etag: '"new"', content: '新内容',
-    });
+    await expect(provider.readFlashFile('file.md', true)).rejects.toMatchObject({ code: 'WEBDAV_ETAG_REQUIRED' });
+    await expect(provider.writeFlashFile('file.md', '正文', etag)).rejects.toThrow();
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
-  it('长归档写入未返回版本时，核对整份正文与同一响应中的版本', async () => {
-    const content = 'a'.repeat(5 * 1024 * 1024 + 1);
-    jest.spyOn(fsService, 'readFile').mockResolvedValue(content);
-    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(null, { status: 204 }))
-      .mockResolvedValueOnce(new Response(content, { headers: { ETag: '"new"' } }));
-    await expect(provider.uploadFile('file.md', 'file.md', null)).resolves.toMatchObject({ etag: '"new"' });
+  it('首次创建遇到同名文件，保留版本错误且不无条件上传', async () => {
+    const fetch = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(null, { status: 404 }))
+      .mockResolvedValueOnce(new Response(null, { status: 412 }));
+    expect(await provider.readFlashFile('file.md', true)).toBeNull();
+    await expect(provider.writeFlashFile('file.md', '甲', null)).rejects.toMatchObject({ status: 412 });
+    expect(fetch.mock.calls[1][1]).toMatchObject({ headers: { 'If-None-Match': '*' } });
   });
 
-  it('下载时保留认证、目标路径和远端文件元数据', async () => {
+  it('长归档完整读取正文和版本', async () => {
+    const content = 'a'.repeat(5 * 1024 * 1024 + 1);
+    jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(content, { headers: { ETag: '"new"' } }));
+    await expect(provider.readFlashFile('file.md', true)).resolves.toEqual({ content, etag: '"new"' });
+  });
+
+  it('下载时保留认证和目标路径', async () => {
     jest.mocked(downloadToFile).mockResolvedValueOnce('file:///cache/image.png');
-    jest.spyOn(provider, 'headFile').mockResolvedValueOnce({ etag: '"etag"', lastModified: 'date' });
-    await expect(provider.downloadFile('folder/图片.png', 'file:///cache/image.png'))
-      .resolves.toEqual({ etag: '"etag"', lastModified: 'date' });
+    await expect(provider.downloadFileBytes('folder/图片.png', 'file:///cache/image.png'))
+      .resolves.toBeUndefined();
     expect(downloadToFile).toHaveBeenCalledWith(
       'https://example.test/dav/folder/%E5%9B%BE%E7%89%87.png',
       'file:///cache/image.png',
-      { Authorization: 'Basic dXNlcjpwYXNz', 'Cache-Control': 'no-cache', 'If-Match': '"etag"' },
+      { Authorization: 'Basic dXNlcjpwYXNz', 'Cache-Control': 'no-cache' },
       { timeoutMs: 30000, timeoutMode: 'total' },
     );
   });
@@ -98,6 +93,6 @@ describe('WebDAV 下载', () => {
   it('超时保留既有错误代码', async () => {
     jest.spyOn(provider, 'headFile').mockResolvedValue({ etag: '"v1"', lastModified: '' });
     jest.mocked(downloadToFile).mockRejectedValueOnce(new DownloadTimeoutError());
-    await expect(provider.downloadFile('file.md', 'file:///cache/file.md')).rejects.toMatchObject({ code: 'TIMEOUT' });
+    await expect(provider.downloadFileBytes('file.md', 'file:///cache/file.md')).rejects.toMatchObject({ code: 'TIMEOUT' });
   });
 });

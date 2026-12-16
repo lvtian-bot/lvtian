@@ -12,7 +12,6 @@ import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
 import { getFlashLocationKey } from '../services/flashNoteLocation';
 import { useSettingsStore } from '../store/useSettingsStore';
-import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { flashNoteService, FlashNote } from '../services/FlashNoteService';
 import { ActionSheetModal, ActionItem } from '../components/ActionSheetModal';
 
@@ -51,27 +50,16 @@ const FlashTimeline = () => {
         refreshLoadedData,
         removeLocalItem,
         syncStatus,
-        conflictType,
         checkSync,
-        retryUpload,
-        resolveConflict,
-        conflictedFiles,
         uploadErrorFiles
     } = useFlashNoteList<FlashNote>({
         parser: (content, filePath) => flashNoteService.parseNotes(content, filePath),
-        // enableAutoCheck: true, // Removed
         sorter: (a, b) => b.timestamp.localeCompare(a.timestamp)
     });
 
     // ActionSheet state
     const [isActionSheetVisible, setIsActionSheetVisible] = useState(false);
     const [selectedNote, setSelectedNote] = useState<FlashNote | null>(null);
-
-    // Get metadata for upload status check (simplistic check on first/current file could be improved)
-    // For general status banner, we might check if ANY file failed.
-    const fileMetadataStore = useFileMetadataStore();
-    // Simple check: do we have any failed uploads in the store?
-    const hasFailedUpload = Object.values(fileMetadataStore.metadata).some(m => m.uploadState === 'failed' || m.uploadState === 'conflict-failed');
 
     const { refreshControl, indicator } = useTabRefreshControl(refreshing, handleRefresh);
 
@@ -82,11 +70,10 @@ const FlashTimeline = () => {
         };
         const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
 
-        // Check sync on focus (with service-level cooldown)
-        checkSync();
+        const blur = flashNoteService.focus();
 
-        return () => subscription.remove();
-    }, [checkSync]));
+        return () => { subscription.remove(); blur(); };
+    }, []));
 
     // -- Action Handlers --
 
@@ -194,15 +181,8 @@ const FlashTimeline = () => {
                         onSettings={() => navigation.navigate('FlashNoteConfig')} />
                     <StatusBannerContainer
                         syncStatus={syncStatus}
-                        conflictType={conflictType}
                         checkSync={checkSync}
-                        hasFailedUpload={hasFailedUpload}
-                        conflictedFiles={conflictedFiles}
                         uploadErrorFiles={uploadErrorFiles}
-                        onRetryUpload={filePath => retryUpload(filePath).then(handleRefresh)}
-                        onResolveUseCloud={filePath => resolveConflict('useCloud', filePath).then(handleRefresh)}
-                        onResolveUseLocal={filePath => resolveConflict('useLocal', filePath).then(handleRefresh)}
-                        onResolveSaveCopy={filePath => resolveConflict('saveCopy', filePath).then(handleRefresh)}
                     />
                 </View>}
                 onEndReached={handleLoadMore}

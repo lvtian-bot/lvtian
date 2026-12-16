@@ -1,7 +1,6 @@
 import type { ICloudProvider, CloudFileItem, CloudFileSnapshot } from './CloudService';
 import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
-import { withLocalFile } from './fileQueue';
 import { fsService } from './FileSystemService';
 import { downloadToFile, DownloadTimeoutError } from './NativeDownloadService';
 import CryptoJS from 'crypto-js';
@@ -10,7 +9,6 @@ export interface WebDavConfig {
     server: string; // e.g., https://dav.jianguoyun.com/dav/
     username: string;
     password: string; // Application password
-    flashNoteFolder?: string;
 }
 
 export function strongWebDavEtag(value: string | undefined): string | undefined {
@@ -62,12 +60,10 @@ export class WebDavProvider implements ICloudProvider {
     readonly account: { server: string; username: string };
     private server: string;
     private authHeader: string;
-    private flashNoteFolder?: string;
 
     constructor(config: WebDavConfig) {
         this.server = config.server.replace(/\/+$/, ''); // Remove trailing slash
         this.account = { server: this.server, username: config.username };
-        this.flashNoteFolder = config.flashNoteFolder;
         const encodedAuth = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(`${config.username}:${config.password}`));
         this.authHeader = `Basic ${encodedAuth}`;
     }
@@ -283,55 +279,50 @@ export class WebDavProvider implements ICloudProvider {
         throw Object.assign(new Error(message), { status: response.status, code });
     }
 
-    async uploadFile(key: string, filePath: string, expectedEtag?: string | null): Promise<{ etag: string; lastModified: string; content?: string } | void> {
-        const content = await withLocalFile(filePath, () => fsService.readFile(filePath));
-
-        const headers: Record<string, string> = {
-            'Content-Type': 'text/markdown', // Or detect mime type
-        };
-
-        if (expectedEtag === null) {
-            headers['If-None-Match'] = '*';
-        } else if (expectedEtag !== undefined) {
-            const version = propertyEtag(expectedEtag);
-            if (!version) throw new Error('Missing strong WebDAV ETag');
-            headers['If-Match'] = version;
-        }
-
-        let response = await this.request('PUT', key, headers, content);
-        if ((response.status === 404 || response.status === 409)
-            && this.flashNoteFolder && key.startsWith(`${this.flashNoteFolder}/`)) {
-            await this.createDirectory(key.slice(0, key.lastIndexOf('/')));
-            response = await this.request('PUT', key, headers, content);
-        }
-
-        if (!response.ok) {
-            if (response.status === 412) {
-                // 412 已确认版本冲突，再查询元数据失败也不能将它降级为普通上传失败。
-                throw Object.assign(new Error('Precondition Failed'), { code: 'PreconditionFailed' });
-            }
-            throw createWebDavError(`WebDav Upload Failed: ${response.status} ${response.statusText}`, {
-                status: response.status,
-                code: response.status === 401 || response.status === 403 ? 'UNAUTHORIZED' : 'REQUEST_FAILED',
-            });
-        }
-
-        // 没有写入回执时必须核对正文。单独查询属性可能拿到下一次写入的版本。
-        let etag = strongWebDavEtag(response.headers.get('etag') ?? undefined);
-        let modified = response.headers.get('last-modified');
-        if (!etag) {
-            const snapshot = await this.requestText('GET', key);
-            etag = strongWebDavEtag(snapshot.headers.get('etag') ?? undefined);
-            modified = snapshot.headers.get('last-modified');
-            if (snapshot.status !== 200 || snapshot.text !== content) {
-                throw Object.assign(new Error('Remote content changed after upload'), { code: 'PreconditionFailed' });
-            }
-            if (!etag) throw new Error('Missing strong WebDAV ETag');
-        }
-        return { etag, lastModified: modified || new Date().toISOString(), content };
+    // 坚果云的条件请求使用不带引号的版本值。内部及其他网盘始终保留标准强 ETag。
+    private flashVersionHeader(etag: string) {
+        return /^https?:\/\/dav\.jianguoyun\.com(?::\d+)?(?:\/|$)/i.test(this.server)
+            && /^"[a-z\d._:-]+"$/i.test(etag) ? etag.slice(1, -1) : etag;
     }
 
-    async downloadFileBytes(key: string, downloadPath: string, version?: string): Promise<void> {
+    async readFlashFile(key: string, forWrite: boolean): Promise<CloudFileSnapshot | null> {
+        try {
+            const response = await this.requestText('GET', key);
+            if (response.status !== 200) throw new Error('Incomplete flash document');
+            const etag = propertyEtag(response.headers.get('etag') ?? undefined);
+            if (etag || !forWrite) return { content: response.text, etag };
+
+            // 有些网盘只在文件属性中返回版本。带版本重读，防止把新版本绑到旧正文。
+            const version = propertyEtag((await this.headFile(key))?.etag);
+            if (!version) throw createWebDavError('Missing flash version', { code: 'WEBDAV_ETAG_REQUIRED' });
+            const verified = await this.requestText('GET', key, { 'If-Match': this.flashVersionHeader(version) });
+            const returned = verified.headers.get('etag');
+            if (verified.status !== 200 || (returned !== null && propertyEtag(returned) !== version)) {
+                throw createWebDavError('Flash version changed', { status: 412 });
+            }
+            return { content: verified.text, etag: version };
+        } catch (error) {
+            if (getErrorMeta(error).status === 404) return null;
+            throw error;
+        }
+    }
+
+    async writeFlashFile(key: string, content: string, version: string | null) {
+        const etag = propertyEtag(version ?? undefined);
+        if (version !== null && !etag) throw createWebDavError('Missing flash version', { code: 'WEBDAV_ETAG_REQUIRED' });
+        const condition: Record<string, string> = etag
+            ? { 'If-Match': this.flashVersionHeader(etag) } : { 'If-None-Match': '*' };
+        try {
+            await this.putContent(key, content, condition);
+        } catch (error) {
+            const status = getErrorMeta(error).status;
+            if (version !== null || (status !== 404 && status !== 409) || !key.includes('/')) throw error;
+            await this.createDirectory(key.slice(0, key.lastIndexOf('/')));
+            await this.putContent(key, content, condition);
+        }
+    }
+
+    async downloadFileBytes(key: string, downloadPath: string): Promise<void> {
         const destPath = downloadPath.startsWith('file://')
             ? downloadPath
             : fsService.getAbsolutePath(downloadPath);
@@ -339,7 +330,6 @@ export class WebDavProvider implements ICloudProvider {
         try {
             await downloadToFile(url, destPath, {
                 Authorization: this.authHeader, 'Cache-Control': 'no-cache',
-                ...(version ? { 'If-Match': version } : {}),
             }, {
                 timeoutMs: 30000,
                 timeoutMode: 'total',
@@ -352,15 +342,6 @@ export class WebDavProvider implements ICloudProvider {
             }
             throw error;
         }
-    }
-
-    async downloadFile(key: string, downloadPath: string): Promise<{ etag: string; lastModified: string }> {
-        // 保留原生流式下载，条件请求保证版本变化时不会把两次请求的结果拼在一起。
-        const metadata = await this.headFile(key);
-        const etag = propertyEtag(metadata?.etag);
-        if (!metadata || !etag) throw new Error('Missing strong WebDAV ETag');
-        await this.downloadFileBytes(key, downloadPath, etag);
-        return { ...metadata, etag };
     }
 
     async getCloudFileContent(key: string, cached?: CloudFileSnapshot): Promise<CloudFileSnapshot> {

@@ -1,45 +1,25 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { stableHash } from '../utils/identityHash';
-import { fsService } from './FileSystemService';
-import { cloudService } from './CloudService';
-import { useSettingsStore } from '../store/useSettingsStore';
-import { withLocalFile } from './fileQueue';
-import { metadataReady, useFileMetadataStore } from '../store/useFileMetadataStore';
-import { DeviceEventEmitter } from 'react-native';
-import { normalizePath } from '../utils/pathUtils';
-import {
-    canReadLegacyDraft, flashFiles, flashPaths, getFlashLocationKey, needsFlashSwitch,
-    nextFlashLocation, prepareFlashSwitch, prepareInitialFlashDrafts, type FlashLocationChange,
-} from './flashNoteLocation';
-import { saveWebDavConnection } from './webDavCredentials';
-import { syncService } from './SyncService';
+import { AppState, DeviceEventEmitter } from 'react-native';
 import * as Network from 'expo-network';
-import { recordOperation } from './operationDiagnostics';
+import { stableHash } from '../utils/identityHash';
+import { normalizePath } from '../utils/pathUtils';
+import { useSettingsStore } from '../store/useSettingsStore';
+import { CLOUD_INIT_COMPLETED_EVENT, FLASH_NOTES_UPDATED_EVENT } from '../constants/events';
+import { cloudService } from './CloudService';
+import { saveWebDavConnection } from './webDavCredentials';
+import { archivePaths, clearFlashCache, readFlashCache } from './flashCache';
+import { applyChanges, normalizeNoteBody, parseNotes, timestamp, trimBlankLines, type FlashNote, type FlashChange } from './flashEntries';
 import {
-    FLASH_NOTES_UPDATED_EVENT,
-    BATCH_SYNC_STATUS_CHANGED_EVENT
-} from '../constants/events';
+    bindLegacyDrafts, canReadLegacyDraft, flashPaths, FlashSyncPendingError, getFlashLocationKey, needsFlashSwitch,
+    nextFlashLocation, prepareInitialFlashDrafts, type FlashLocationChange,
+} from './flashNoteLocation';
+import { flashOutbox } from './flashOutbox';
+import { refreshFlash } from './flashRemote';
+import { recordOperation } from './operationDiagnostics';
 
-export interface FlashNote {
-    id: string;
-    timestamp: string;
-    content: string;
-    filePath: string; // Added source file path
-}
+export type { FlashNote };
+export { FLASH_NOTES_UPDATED_EVENT };
 
-const HEADER_REGEX = /^(#{1,2})[ \t]+(20\d{2}[-/]\d{1,2}[-/]\d{1,2}.*)/;
-const NOTE_HEADERS = new RegExp(HEADER_REGEX.source, 'gm');
-// 去掉外围空行，并保留 Markdown 首行缩进和正文空格。
-const trimBlankLines = (markdown: string): string =>
-    markdown.replace(/^(?:[^\S\n]*\n)+|(?:\n[^\S\n]*)+$/g, '');
-// 与 parseNotes 保持一致：仅去掉末尾空白，严格保留首行缩进和正文内部换行
-const normalizeNoteBody = (body: string): string =>
-    body.replace(/\r\n?/g, '\n').replace(/\s+$/, '');
-
-// Re-export events for backward compatibility
-export { FLASH_NOTES_UPDATED_EVENT, BATCH_SYNC_STATUS_CHANGED_EVENT };
-
-// Updated event payload type
 export interface FlashNoteDraftParams {
     flashNoteId: string;
     noteFilePath?: string;
@@ -78,473 +58,192 @@ const parseFlashDraftContent = (raw: string | null): string | null => {
     return raw;
 };
 
-export interface BatchSyncStatusPayload {
-    filePath?: string;
-    status: 'checking' | 'synced' | 'conflict' | 'offline' | 'error' | 'not-configured';
-    conflicts: string[];
-    uploadErrors: string[];
+export interface FlashStatus {
+    status: 'checking' | 'synced' | 'offline' | 'error' | 'not-configured';
+    failed: string[];
 }
 
-class FlashNoteService {
-    private switching = false;
-    private operations = new Set<Promise<unknown>>();
+const publish = () => DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT);
 
-    private async track<T>(task: Promise<T>): Promise<T> {
-        this.operations.add(task);
-        try {
-            return await task;
-        } finally {
-            this.operations.delete(task);
-        }
+export class FlashNoteService {
+    private switching = false;
+    private active?: Promise<void>;
+    private requested: 'full' | 'pending' | undefined;
+    private status: FlashStatus = { status: 'synced', failed: [] };
+    private readonly listeners = new Set<() => void>();
+    private writes = Promise.resolve();
+    private lastSecond = 0;
+    private focused = false;
+
+    getStatus = () => this.status;
+    subscribe = (listener: () => void) => {
+        this.listeners.add(listener);
+        return () => { this.listeners.delete(listener); };
+    };
+
+    private report(status: FlashStatus['status'], failed: string[] = []) {
+        this.status = { status, failed };
+        this.listeners.forEach(listener => listener());
     }
 
-    // 先等旧连接上的保存、异步上传、冲突处理和整轮同步结束，再核对本机最终内容。
-    async changeLocation(change: FlashLocationChange, password?: string): Promise<void> {
+    async changeLocation(change: FlashLocationChange, password?: string) {
         if (this.switching) throw new Error('Flash location change in progress');
         const before = useSettingsStore.getState();
-        const switching = needsFlashSwitch(change, before);
+        const after = nextFlashLocation(before, change);
         this.switching = true;
         try {
-            if (this.activeSync) await this.activeSync;
-            while (this.operations.size) await Promise.allSettled(this.operations);
-            const after = nextFlashLocation(before, change);
-            const clear = switching ? await prepareFlashSwitch(before, after) : undefined;
-            if (clear) this.lastSyncTime = 0;
+            await this.writes;
+            await this.active;
+            const switching = needsFlashSwitch(change, before);
+            if (switching) {
+                if ((await flashOutbox.read(before)).length && cloudService.isConfigured()) {
+                    await refreshFlash(before, false, publish);
+                }
+                if ((await flashOutbox.read(before)).length) throw new FlashSyncPendingError();
+                await bindLegacyDrafts(before);
+            }
+            const drafts = switching ? undefined : await prepareInitialFlashDrafts(before, after);
+            const prepare = getFlashLocationKey(before) === getFlashLocationKey(after) ? undefined : async () => {
+                if (switching) await clearFlashCache(before);
+                else {
+                    await drafts?.();
+                    await flashOutbox.attach(before, after);
+                }
+            };
             if ('server' in change) {
                 if (password === undefined) throw new Error('Missing WebDAV credentials');
-                const beforeCommit = clear ?? await prepareInitialFlashDrafts(before, after);
-                await saveWebDavConnection(change, password, beforeCommit);
+                await saveWebDavConnection(change, password, prepare);
                 await cloudService.initProvider();
             } else {
-                await clear?.();
+                await prepare?.();
                 if ('flashNoteFolder' in change) {
                     before.setWebDavConfig(change);
                     if (before.cloudProvider === 'webdav') await cloudService.initProvider();
-                } else {
-                    before.setFlashNoteConfig(change);
-                }
+                } else before.setFlashNoteConfig(change);
             }
+            this.report('synced');
         } finally {
             this.switching = false;
         }
-        if ('server' in change || 'flashNoteFolder' in change) {
-            // initProvider 触发的刷新在切换期间被拦截，配置生效后重新发起。
-            this.syncAll().catch(() => undefined);
-        } else {
-            await this.syncAll();
-        }
+        if ('server' in change || 'flashNoteFolder' in change) this.syncAll();
+        else await this.syncAll();
     }
 
-    private getFlashNotePath(): string {
-        return flashPaths(useSettingsStore.getState()).main;
+    parseNotes = parseNotes;
+
+    async getSortedFilePaths(settings = useSettingsStore.getState()) {
+        const main = flashPaths(settings).main;
+        const changes = await flashOutbox.read(settings);
+        const paths = new Set([...await archivePaths(settings), ...changes.map(c => c.path)]);
+        paths.delete(main);
+        return [main, ...[...paths].sort((a, b) => b.localeCompare(a))];
     }
 
-    async getSortedFilePaths(settings = useSettingsStore.getState()): Promise<string[]> {
-        return flashFiles(settings);
+    async readVisibleFile(path: string, settings = useSettingsStore.getState()) {
+        const changes = (await flashOutbox.read(settings)).filter(c => c.path === path);
+        const cached = await readFlashCache(settings, path);
+        return applyChanges(cached?.content ?? '', changes);
     }
 
-    async readLocalNotesForSearch(signal: AbortSignal): Promise<FlashNote[]> {
-        const paths = await this.getSortedFilePaths();
+    async readLocalNotesForSearch(signal: AbortSignal) {
+        const settings = useSettingsStore.getState();
         const notes: FlashNote[] = [];
-        for (const path of paths) {
+        for (const path of await this.getSortedFilePaths(settings)) {
             if (signal.aborted) break;
-            if (await fsService.exists(path)) {
-                const parsed = this.parseNotes(await fsService.readFile(path), path);
-                for (const note of parsed) notes.push(note);
-            }
+            notes.push(...parseNotes(await this.readVisibleFile(path, settings), path));
         }
         return notes.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
     }
 
-    private async ensureDirectoryExists(filePath: string): Promise<void> {
-        const lastSlashIndex = filePath.lastIndexOf('/');
-        if (lastSlashIndex > 0) {
-            const dirPath = filePath.substring(0, lastSlashIndex);
-            if (!(await fsService.exists(dirPath))) {
-                await fsService.createDirectory(dirPath);
-            }
-        }
-    }
-
-    private async saveAndSync(filePath: string, content: string): Promise<void> {
-        const scope = getFlashLocationKey(useSettingsStore.getState());
-        await metadataReady;
-        await this.ensureDirectoryExists(filePath);
-        await fsService.writeFile(filePath, content);
-        useFileMetadataStore.getState().markFileAsModified(filePath);
-        this.lastSyncTime = Date.now(); // suppress redundant syncAll on focus after write
-        this.lastSyncLocation = scope;
-
-        this.track(syncService.uploadFile(filePath, { useShadow: true, withLock: true })).catch(error => {
-            console.error(`[FlashNoteService] Upload failed for ${filePath}:`, error);
+    private save(change: FlashChange) {
+        if (this.switching) return Promise.reject(new Error('Flash location change in progress'));
+        const settings = useSettingsStore.getState();
+        const work = this.writes.then(async () => {
+            await flashOutbox.append(settings, change);
+            publish();
+            this.syncAll(false);
         });
-
-        DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT);
-    }
-
-    private getFormattedTimestamp(): string {
-        const now = new Date();
-        const pad = (n: number) => n.toString().padStart(2, '0');
-        return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
-    }
-
-    parseNotes(content: string, filePath: string = ''): FlashNote[] {
-        const lines = content.split('\n');
-        const parsedNotes: FlashNote[] = [];
-        let currentNote: Partial<FlashNote> = {};
-
-        lines.forEach(line => {
-            const match = line.match(HEADER_REGEX);
-            if (match) {
-                if (currentNote.id) {
-                    currentNote.content = currentNote.content!.replace(/\s+$/, '');
-                    parsedNotes.push(currentNote as FlashNote);
-                }
-                const timestamp = match[2].trim();
-                currentNote = { id: timestamp, timestamp: timestamp, content: '', filePath: filePath };
-            } else {
-                if (currentNote.id) {
-                    currentNote.content += line + '\n';
-                }
-            }
-        });
-        if (currentNote.id) {
-            currentNote.content = currentNote.content!.replace(/\s+$/, '');
-            parsedNotes.push(currentNote as FlashNote);
-        }
-
-        parsedNotes.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
-        return parsedNotes;
+        this.writes = work.catch(() => recordOperation('cloud_sync', 'flash_queue_failed'));
+        return work;
     }
 
     async addNote(content: string): Promise<FlashNote | null> {
-        if (this.switching) throw new Error('Flash location change in progress');
-        const filePath = this.getFlashNotePath();
-        return this.track(withLocalFile(filePath, () => this.appendNote(content, filePath)));
-    }
-
-    private async appendNote(content: string, filePath: string): Promise<FlashNote | null> {
         if (!content.trim()) return null;
-        const trimmedInput = trimBlankLines(content);
-
-        const currentContent = await fsService.exists(filePath) ? await fsService.readFile(filePath) : '';
-        const timestamp = this.getFormattedTimestamp();
-        const { flashNoteConfig } = useSettingsStore.getState();
-        const suffix = flashNoteConfig.suffix || '';
-        const newEntry = `\n\n## ${timestamp}\n${trimmedInput}${suffix}`;
-
-        const newContent = currentContent + newEntry;
-
-        await this.saveAndSync(filePath, newContent);
-
-        return {
-            id: timestamp,
-            timestamp,
-            content: `${trimmedInput}${suffix}`,
-            filePath,
-        };
-    }
-
-    private findTargetNoteMatch(
-        currentContent: string,
-        id: string,
-        originalContent?: string
-    ): { headers: RegExpMatchArray[]; targetIndex: number } | 'ambiguous' | null {
-        const headers = Array.from(currentContent.matchAll(NOTE_HEADERS));
-        const candidates: number[] = [];
-        for (let i = 0; i < headers.length; i++) {
-            if (headers[i][2].trim() === id) {
-                candidates.push(i);
-            }
-        }
-        if (candidates.length === 0) return null;
-
-        if (originalContent === undefined) {
-            return candidates.length === 1
-                ? { headers, targetIndex: candidates[0] }
-                : 'ambiguous';
-        }
-
-        const targetNormalized = normalizeNoteBody(originalContent);
-        const extractBody = (idx: number): string => {
-            const header = headers[idx];
-            const headerStart = header.index ?? 0;
-            const afterHeader = headerStart + header[0].length;
-            const newlineMatch = currentContent.slice(afterHeader).match(/^\r?\n/);
-            const bodyStart = afterHeader + (newlineMatch ? newlineMatch[0].length : 0);
-            const end = headers[idx + 1]?.index ?? currentContent.length;
-            return currentContent.slice(bodyStart, end);
-        };
-        const exact = candidates.find(idx => normalizeNoteBody(extractBody(idx)) === targetNormalized);
-        if (exact !== undefined) {
-            return { headers, targetIndex: exact };
-        }
-
-        return candidates.length === 1 ? null : 'ambiguous';
-    }
-
-    async updateNote(id: string, newText: string, filePath = this.getFlashNotePath(), originalContent?: string): Promise<FlashNote> {
-        if (this.switching) throw new Error('Flash location change in progress');
-        return this.track(withLocalFile(filePath, () => this.updateNoteInFile(id, newText, filePath, originalContent)));
-    }
-
-    private async updateNoteInFile(id: string, newText: string, filePath: string, originalContent?: string): Promise<FlashNote> {
-        const currentContent = await fsService.readFile(filePath);
-        const content = trimBlankLines(newText);
-        const found = this.findTargetNoteMatch(currentContent, id, originalContent);
-        if (!found || found === 'ambiguous') throw new Error('Note not found');
-
-        const { headers, targetIndex } = found;
-        const header = headers[targetIndex];
-        const headerStart = header.index ?? 0;
-        const end = headers[targetIndex + 1]?.index ?? currentContent.length;
-        const block = currentContent.slice(headerStart, end);
-        const separator = block.match(/\n(?:[ \t\r]*\n)*$/)?.[0] ?? '\n';
-        const updated = currentContent.slice(0, headerStart)
-            + `${header[0]}\n${content}${separator}`
-            + currentContent.slice(end);
-        await this.saveAndSync(filePath, updated);
-
-        return { id, timestamp: id, content, filePath };
-    }
-
-    async deleteNote(noteId: string, filePath = this.getFlashNotePath(), originalContent?: string): Promise<void> {
-        if (this.switching) throw new Error('Flash location change in progress');
-        return this.track(withLocalFile(filePath, () => this.deleteNoteInFile(noteId, filePath, originalContent)));
-    }
-
-    private async deleteNoteInFile(noteId: string, filePath: string, originalContent?: string): Promise<void> {
-        const currentContent = await fsService.readFile(filePath);
-        const found = this.findTargetNoteMatch(currentContent, noteId, originalContent);
-        if (!found) return;
-        if (found === 'ambiguous') throw new Error('Note not found');
-
-        const { headers, targetIndex } = found;
-        const headerStart = headers[targetIndex].index ?? 0;
-        const end = headers[targetIndex + 1]?.index ?? currentContent.length;
-        let updated = currentContent.slice(0, headerStart) + currentContent.slice(end);
-        if (updated.trim() === '') {
-            updated = '';
-        } else if (end === currentContent.length) {
-            updated = updated.replace(/(?:\r?\n[ \t]*)+$/, '\n');
-        }
-
-        await this.saveAndSync(filePath, updated);
-    }
-
-    /**
-     * Stage 2: Retry Local Upload Failures
-     * Checks for files with 'failed' or 'conflict-failed' states.
-     * Retries upload (skipping stale If-Match if cloud file is missing) or attempts smart merge.
-     */
-    private async retryLocalFailures(allFiles: string[]): Promise<{ uploadErrors: string[], conflicts: string[] }> {
-        const { getMetadata } = useFileMetadataStore.getState();
-        const uploadErrors: string[] = [];
-        const conflicts: string[] = [];
-
-        for (const filePath of allFiles) {
-            const metadata = getMetadata(filePath);
-            if (!metadata) continue;
-
-            if (metadata.uploadState === 'failed') {
-                console.log(`[FlashNoteService] Retrying failed upload for ${filePath}`);
-                const success = await syncService.retryFileSync(filePath);
-                if (!success) {
-                    const latestMeta = useFileMetadataStore.getState().getMetadata(filePath);
-                    if (!latestMeta) {
-                        continue;
-                    }
-                    if (latestMeta.uploadState === 'conflict-failed') {
-                        console.log(`[FlashNoteService] Failed upload hit optimistic lock for ${filePath} -> Attempting Smart Merge`);
-                        const mergeStatus = await syncService.syncFile(filePath, {
-                            smartMerge: true,
-                            useShadow: true,
-                            withLock: true,
-                        });
-                        if (mergeStatus !== 'synced') {
-                            console.log(`[FlashNoteService] Smart Merge failed for ${filePath} -> Marking as Conflict`);
-                            conflicts.push(filePath);
-                        } else {
-                            console.log(`[FlashNoteService] Smart Merge recovered ${filePath}`);
-                        }
-                    } else {
-                        uploadErrors.push(filePath);
-                    }
-                }
-            } else if (metadata.uploadState === 'conflict-failed') {
-                const cloudMeta = await cloudService.headFile(filePath).catch(() => undefined);
-                if (cloudMeta === null) {
-                    console.log(`[FlashNoteService] Cloud file missing for conflict-failed ${filePath} -> Recreating only if absent`);
-                    const recreated = await syncService.uploadFile(filePath, { expectedEtag: null, useShadow: true });
-                    if (!recreated) {
-                        const latest = getMetadata(filePath);
-                        if (latest?.uploadState === 'conflict-failed') {
-                            conflicts.push(filePath);
-                        } else if (latest) {
-                            uploadErrors.push(filePath);
-                        }
-                    }
-                    continue;
-                }
-                console.log(`[FlashNoteService] Optimistic lock failure for ${filePath} -> Attempting Smart Merge`);
-                const mergeSuccess = await syncService.syncFile(filePath, {
-                    smartMerge: true,
-                    useShadow: true,
-                    withLock: true,
-                });
-                if (mergeSuccess !== 'synced') {
-                    console.log(`[FlashNoteService] Smart Merge failed for ${filePath} -> Marking as Conflict`);
-                    conflicts.push(filePath);
-                } else {
-                    console.log(`[FlashNoteService] Smart Merge recovered ${filePath}`);
-                }
-            }
-        }
-        return { uploadErrors, conflicts };
-    }
-
-    private activeSync: Promise<void> | undefined;
-    private activeSyncLocation = '';
-    private lastSyncLocation = '';
-    private refreshing = false;
-    private lastSyncTime: number = 0;
-
-    isRefreshing = () => this.refreshing;
-
-    async syncAll({ waitForInFlight = false, force = false } = {}): Promise<void> {
-        if (this.switching) return;
         const settings = useSettingsStore.getState();
-        const location = getFlashLocationKey(settings);
-        if (this.activeSync) {
-            if (this.activeSyncLocation === location && !force) {
-                return waitForInFlight ? this.activeSync : undefined;
-            }
-            await this.activeSync.catch(() => undefined);
-            return this.syncAll({ waitForInFlight, force });
-        }
-
-        // 10s cooldown to prevent rapid tab switching triggers
-        if (!force && this.lastSyncLocation === location && Date.now() - this.lastSyncTime < 10000) {
-            console.log('[FlashNoteService] syncAll skipped: cooldown active');
-            return;
-        }
-
-        this.activeSyncLocation = location;
-        this.activeSync = this.runSync(settings, location).finally(() => { this.activeSync = undefined; });
-        return this.activeSync;
+        const path = flashPaths(settings).main;
+        const after = trimBlankLines(content) + (settings.flashNoteConfig.suffix || '');
+        // 同一秒内连续点击保存也要有独立的条目标识。系统时间回拨后以当前时间为准。
+        const second = Math.floor(Date.now() / 1000);
+        this.lastSecond = second < this.lastSecond - 60 ? second : Math.max(second, this.lastSecond + 1);
+        const id = timestamp(new Date(this.lastSecond * 1000));
+        await this.save({ path, id, after });
+        return { id, timestamp: id, content: after, filePath: path };
     }
 
-    private async runSync(settings: ReturnType<typeof useSettingsStore.getState>, location: string): Promise<void> {
-        const scanDirPath = flashPaths(settings).history;
-        const emitStatus = (payload: BatchSyncStatusPayload) => {
-            this.refreshing = payload.status === 'checking';
-            DeviceEventEmitter.emit(BATCH_SYNC_STATUS_CHANGED_EVENT, payload);
-        };
-        try {
-            const netState = await Network.getNetworkStateAsync();
-            if (!netState.isConnected) {
-                console.log('[FlashNoteService] Offline, skipping sync.');
-                emitStatus({ status: 'offline', conflicts: [], uploadErrors: [] });
-                return;
-            }
-            if (!cloudService.isConfigured()) {
-                emitStatus({ status: 'not-configured', conflicts: [], uploadErrors: [] });
-                return;
-            }
+    async updateNote(id: string, newText: string, path = flashPaths(useSettingsStore.getState()).main, originalContent: string): Promise<FlashNote> {
+        const after = trimBlankLines(newText);
+        await this.save({ path, id, before: normalizeNoteBody(originalContent), after });
+        return { id, timestamp: id, content: after, filePath: path };
+    }
 
-            if (!await metadataReady) throw new Error('Sync metadata unavailable');
-            const localFiles = await this.getSortedFilePaths(settings);
-            const mainPath = localFiles[0];
-            emitStatus({ status: 'checking', conflicts: [], uploadErrors: [] });
+    async deleteNote(id: string, path: string, originalContent: string) {
+        await this.save({ path, id, before: normalizeNoteBody(originalContent) });
+    }
 
-            // 3. Stage 2: Retry Local Failures
-            const { uploadErrors: retryErrors, conflicts: retryConflicts } = await this.retryLocalFailures(localFiles);
-
-            // 4. Stage 3: Full Sync & Conflict Detection
-            let prefix = scanDirPath;
-            if (prefix && !prefix.endsWith('/')) prefix += '/';
-
-            console.log(`[FlashNoteService] Starting Full Sync. Cloud Prefix: ${prefix || '(none)'}`);
-
-            const [cloudList, mainFileMeta] = await Promise.all([
-                prefix
-                    ? cloudService.listFiles(prefix).catch(e => {
-                        // 初次使用时历史目录可能还不存在，其他失败必须保留为未知状态。
-                        if (e?.status === 404 || e?.code === 'NOT_FOUND') return [];
-                        throw e;
-                    })
-                    : Promise.resolve([] as import('./CloudService').CloudFileItem[]),
-                cloudService.headFile(mainPath)
-            ]);
-
-            const cloudFiles = [...cloudList];
-            if (mainFileMeta) {
-                const alreadyExists = cloudFiles.some(f => normalizePath(f.key) === mainPath);
-                if (!alreadyExists) {
-                    cloudFiles.push({
-                        key: mainPath,
-                        etag: mainFileMeta.etag,
-                        lastModified: mainFileMeta.lastModified,
-                        size: 0,
-                        isDirectory: false
-                    });
+    // 打开和下拉刷新合并并发请求。保存发生在网络等待期间时，当前轮结束后继续处理新操作。
+    syncAll(full = true): Promise<void> {
+        if (this.switching) return Promise.resolve();
+        if (this.active) {
+            if (!full) this.requested ??= 'pending';
+            else if (!this.runningFull || this.requested === 'pending') this.requested = 'full';
+            return this.active;
+        }
+        this.requested = full ? 'full' : 'pending';
+        this.active = Promise.resolve().then(async () => {
+            try {
+                while (this.requested) {
+                    this.runningFull = this.requested === 'full';
+                    this.requested = undefined;
+                    await this.run(this.runningFull);
                 }
+            } catch {
+                this.report('error');
+                recordOperation('cloud_sync', 'flash_queue_failed');
+            } finally {
+                this.active = undefined;
             }
-
-            // Filter function: main file or any .md in historyFolderPath, excluding Stage 2 unresolved files
-            const stage2Unresolved = new Set([...retryErrors, ...retryConflicts].map(normalizePath));
-            const normalizedScanDir = scanDirPath ? normalizePath(scanDirPath) : '';
-            const fileFilter = (key: string) => {
-                const normalizedKey = normalizePath(key);
-                if (stage2Unresolved.has(normalizedKey)) return false;
-                if (normalizedKey === mainPath) return true;
-                if (normalizedScanDir && normalizedKey.startsWith(normalizedScanDir + '/') && normalizedKey.endsWith('.md')) return true;
-                return false;
-            };
-
-            const batchResults = await syncService.syncBatchFiles(cloudFiles, fileFilter, {
-                useShadow: true,
-                localFiles,
-                confirmedMissing: mainFileMeta ? undefined : mainPath,
-                smartMerge: true,
-                withLock: true,
-            });
-
-            // Merge Stage 2 results with Stage 3 results (deduped)
-            const conflicts: string[] = Array.from(new Set([...retryConflicts, ...batchResults.conflictedFiles]));
-            const conflictSet = new Set(conflicts);
-            const uploadErrors: string[] = Array.from(new Set([...retryErrors, ...batchResults.errorFiles]))
-                .filter(file => !conflictSet.has(file));
-
-            console.log(`[FlashNoteService] Sync Complete. Conflicts: ${conflicts.length}, Errors: ${uploadErrors.length}`);
-
-            DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT);
-            this.lastSyncTime = Date.now();
-            this.lastSyncLocation = location;
-            emitStatus({ status: conflicts.length || uploadErrors.length ? 'conflict' : 'synced', conflicts, uploadErrors });
-
-        } catch (e) {
-            console.error('[FlashNoteService] Batch Sync Failed:', e);
-            recordOperation('cloud_sync', 'flash_batch_sync_failed');
-            const batchStarted = this.refreshing;
-            if (batchStarted) {
-                this.lastSyncTime = Date.now();
-                this.lastSyncLocation = location;
-            }
-            emitStatus({ status: 'error', conflicts: [], uploadErrors: [] });
-            // Settings callers handle failures that occur before the batch starts.
-            if (!batchStarted) throw e;
-        }
+        });
+        return this.active;
     }
 
-    async retryUploadForFile(filePath: string): Promise<boolean> {
-        if (this.switching) return false;
-        return this.track(syncService.retryFileSync(filePath));
+    private runningFull = false;
+
+    private async run(full: boolean) {
+        const settings = useSettingsStore.getState();
+        const changes = await flashOutbox.read(settings);
+        if (!full && !changes.length) return;
+        this.report('checking');
+        if (!cloudService.isConfigured()) return this.report('not-configured');
+        const network = await Network.getNetworkStateAsync().catch(() => undefined);
+        if (network?.isConnected === false) return this.report('offline');
+        const { failed, readFailed } = await refreshFlash(settings, full, publish);
+        this.report(failed.length || readFailed ? 'error' : 'synced', failed);
+        publish();
     }
 
-    async resolveConflictForFile(filePath: string, strategy: 'useCloud' | 'useLocal' | 'saveCopy'): Promise<void> {
-        if (this.switching) return;
-        return this.track(syncService.resolveConflict(filePath, strategy));
+    focus() {
+        this.focused = true;
+        this.syncAll();
+        return () => { this.focused = false; };
+    }
+
+    watchConnectivity() {
+        const resume = () => { this.syncAll(this.focused); };
+        const app = AppState.addEventListener('change', state => { if (state === 'active') resume(); });
+        const network = Network.addNetworkStateListener(state => { if (state.isConnected) resume(); });
+        const cloud = DeviceEventEmitter.addListener(CLOUD_INIT_COMPLETED_EVENT, resume);
+        if (cloudService.isInitialized()) resume();
+        return () => { app.remove(); network.remove(); cloud.remove(); };
     }
 
     /** 根据闪念来源文件、时间戳与正文生成隔离的草稿存储键 */

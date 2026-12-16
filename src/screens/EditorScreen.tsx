@@ -14,12 +14,10 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 // import { File } from 'expo-file-system/next'; // Removed
 import { RootStackParamList } from '../types/navigation';
 import { fsService } from '../services/FileSystemService';
-import { useFileMetadataStore } from '../store/useFileMetadataStore';
 import { theme } from '../utils/theme';
 import { useSettingsFont } from '../components/settings';
 import { normalizePath } from '../utils/pathUtils';
 import { stableHash } from '../utils/identityHash';
-import { syncService } from '../services/SyncService';
 import { getFlashLocationKey } from '../services/flashNoteLocation';
 import { flashNoteService } from '../services/FlashNoteService';
 import { readOnlineFile, saveOnlineFile, type OnlineSaveAction } from '../services/onlineFiles';
@@ -102,7 +100,6 @@ export const EditorScreen = () => {
     const isDraftLoaded = useRef(false);
     const initialContentRef = useRef<string>('');
 
-    const { markFileAsModified } = useFileMetadataStore();
     const updateAppearance = useCallback(() => {
         webViewRef.current?.postMessage(JSON.stringify({
             type: 'UPDATE_SETTINGS', payload: markdownAppearance(font, colors),
@@ -232,7 +229,7 @@ export const EditorScreen = () => {
                 currentEtagRef.current = snapshot.etag;
                 currentMtimeRef.current = snapshot.mtime;
             } else {
-                // 本地文件模式：始终从手机本地沙盒重新读取最新内容，防止覆盖后台同步拉取的最新版本
+                // 本地文件模式：始终从手机本地沙盒重新读取最新内容
                 const exists = await fsService.exists(filePath);
                 if (exists) {
                     fileContent = await fsService.readFile(filePath);
@@ -420,19 +417,7 @@ export const EditorScreen = () => {
                 navigation.goBack();
                 return;
             } else {
-                // --- Standard File Save Logic ---
-                // 手动保存：写本地 + 触发云同步
                 await fsService.writeFile(filePath, contentToSave);
-                markFileAsModified(filePath);
-
-                // Upload to cloud if configured (wait for upload to complete before navigating back)
-                const success = await syncService.uploadFile(filePath, { withLock: true, useShadow: true });
-                if (!success) {
-                    const metadata = useFileMetadataStore.getState().getMetadata(filePath);
-                    if (metadata?.uploadState === 'conflict-failed' || metadata?.uploadState === 'failed') {
-                        Alert.alert(t('editor.uploadFailedTitle'), t('editor.uploadFailedMessage'));
-                    }
-                }
             }
 
             // Common Post-Save Cleanup
@@ -484,7 +469,7 @@ export const EditorScreen = () => {
             saveInFlightRef.current = false;
             setIsSaving(false);
         }
-    }, [filePath, markFileAsModified, DRAFT_KEY, navigation, isFlashMode, flashNoteId, source, t,
+    }, [filePath, DRAFT_KEY, navigation, isFlashMode, flashNoteId, source, t,
         clearFlashDraft, noteFilePath, writeOnlineDraft, clearOnlineDraft, flashLocation]);
 
     const requestSaveFromWebView = () => {

@@ -12,6 +12,7 @@ import { StatusBar } from 'expo-status-bar';
 
 // Imports for cloud service initialization
 import { useSettingsStore } from './src/store/useSettingsStore';
+import { flashNoteService } from './src/services/FlashNoteService';
 import { cloudService } from './src/services/CloudService';
 import { useChatShareStore } from './src/store/useChatShareStore';
 import { startAndroidSharing } from './src/services/androidSharing';
@@ -104,6 +105,10 @@ function App(): React.JSX.Element | null {
     // Initialize cloud service only, load AI sessions when history page opens
     initializeCloud();
   }, [webDavConfig, cloudProvider, hasHydrated]);
+
+  useEffect(() => {
+    if (hasHydrated) return flashNoteService.watchConnectivity();
+  }, [hasHydrated]);
 
   useEffect(() => startAndroidSharing(texts => {
     pendingShares.current.push(...texts);

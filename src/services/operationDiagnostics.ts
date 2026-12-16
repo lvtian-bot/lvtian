@@ -111,14 +111,11 @@ export type OperationReasons = {
     chat_http: HttpReadResult;
     chat_reset: 'success' | 'failed' | 'timeout' | 'disconnected' | 'unconfirmed';
     cloud_sync:
-        | 'upload_conflict'
         | 'upload_failed'
         | 'download_failed'
-        | 'shadow_update_failed'
-        | 'smart_merge_no_shadow'
-        | 'smart_merge_conflict'
-        | 'smart_merge_exception'
-        | 'flash_batch_sync_failed';
+        | 'flash_version_missing'
+        | 'flash_retry_exhausted'
+        | 'flash_queue_failed';
     server_file:
         | HttpReadResult
         | 'unauthorized'

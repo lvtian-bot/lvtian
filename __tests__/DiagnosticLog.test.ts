@@ -23,11 +23,11 @@ import { accountUsageService } from '../src/services/AccountUsageService';
 import { AutomaticTaskService } from '../src/services/AutomaticTaskService';
 import { momentsService } from '../src/services/MomentsService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
-import { useFileMetadataStore } from '../src/store/useFileMetadataStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import { serverFileService } from '../src/services/ServerFileService';
 import { downloadToFile, DownloadTimeoutError } from '../src/services/NativeDownloadService';
-import { syncService } from '../src/services/SyncService';
+import { flashNoteService } from '../src/services/FlashNoteService';
+import { flashOutbox } from '../src/services/flashOutbox';
 import { cloudService } from '../src/services/CloudService';
 import { AssistantClient } from '../src/services/AssistantClient';
 
@@ -88,12 +88,6 @@ describe('综合诊断日志与关键操作失败记录', () => {
             webDavConfig: {
                 server: 'https://private-dav.example.com/dav/',
                 username: 'private-user@example.com',
-            },
-        });
-        useFileMetadataStore.setState({
-            metadata: {
-                'a.md': { syncedHash: '1', localHash: '2', lastModified: null, uploadState: 'failed' },
-                'b.md': { syncedHash: '1', localHash: '2', lastModified: null, uploadState: 'conflict-failed' },
             },
         });
     });
@@ -240,7 +234,7 @@ describe('综合诊断日志与关键操作失败记录', () => {
     });
 
     it('buildEnvironmentReport 与 collectDiagnosticLogContent 汇总三类信息且不包含任何敏感凭据或正文', async () => {
-        recordOperation('cloud_sync', 'upload_conflict');
+        recordOperation('cloud_sync', 'flash_retry_exhausted');
         jest.spyOn(connectionDiagnostics, 'readConnectionDiagnostics').mockResolvedValue({
             content: '{"time":"2026-11-22T09:00:00.000Z","event":"socket_open"}\n',
             missedWrites: 2,
@@ -254,8 +248,6 @@ describe('综合诊断日志与关键操作失败记录', () => {
             connectionState: 'connected',
             credentialsStatus: 'ready',
             cloudProvider: 'webdav',
-            cloudFailedCount: 1,
-            cloudConflictCount: 1,
             connectionMissedWrites: 2,
         });
 
@@ -313,7 +305,7 @@ describe('综合诊断日志与关键操作失败记录', () => {
         });
     });
 
-    it('脆弱环节（下载超时、同步冲突、发送附件异常）均会记入操作诊断且不泄露原文', async () => {
+    it('脆弱环节（下载超时、闪念重试、发送附件异常）均会记入操作诊断且不泄露原文', async () => {
         jest.spyOn(console, 'warn').mockImplementation(() => undefined);
         jest.spyOn(console, 'error').mockImplementation(() => undefined);
 
@@ -323,11 +315,14 @@ describe('综合诊断日志与关键操作失败记录', () => {
         ).rejects.toMatchObject({ code: 'DOWNLOAD_TIMEOUT' });
 
         jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
-        jest.spyOn(cloudService, 'uploadFile').mockRejectedValueOnce({
-            code: 'PreconditionFailed',
-            message: 'ETag mismatch for private-note.md',
+        jest.spyOn(cloudService, 'getAccount').mockReturnValue(useSettingsStore.getState().webDavConfig);
+        const changes = [{ path: 'private-note.md', id: '1', after: '待提交' }];
+        jest.spyOn(flashOutbox, 'read').mockResolvedValue(changes);
+        jest.spyOn(flashOutbox, 'start').mockResolvedValue(changes);
+        jest.spyOn(cloudService, 'readFlashFile').mockRejectedValue({
+            status: 412, message: 'ETag mismatch for private-note.md',
         });
-        await expect(syncService.uploadFile('private-note.md')).resolves.toBe(false);
+        await flashNoteService.syncAll(false);
 
         const client = AssistantClient.getInstance();
         useAssistantStore.setState({
@@ -348,7 +343,7 @@ describe('综合诊断日志与关键操作失败记录', () => {
         expect(reports).toEqual(
             expect.arrayContaining([
                 expect.objectContaining({ operation: 'server_file', outcome: 'download_timeout' }),
-                expect.objectContaining({ operation: 'cloud_sync', outcome: 'upload_conflict' }),
+                expect.objectContaining({ operation: 'cloud_sync', outcome: 'flash_retry_exhausted' }),
                 expect.objectContaining({ operation: 'chat_send', outcome: 'attachment_uri_missing' }),
             ]),
         );
