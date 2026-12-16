@@ -1,6 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
-import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -10,7 +9,9 @@ import type { RecordingSegment } from '../services/qwenRecording';
 import { watchRecordingNotes, type RecordingNotes } from '../services/recordingTranscription';
 import { themedStyles, useAppColors } from '../utils/appearance';
 import { formatRecordingTime } from '../utils/recordingTime';
-import { markdownHeadings } from '../utils/markdownTypography';
+import { getFontSizeMetrics } from '../utils/fontSize';
+import { useSettingsStore } from '../store/useSettingsStore';
+import { ChatMarkdownBubble, ChatTableViewport } from './ChatMarkdownBubble';
 import { useSettingsFont } from './settings';
 
 interface Props {
@@ -34,16 +35,15 @@ function activeIndex(items: RecordingSegment[], position: number) {
 }
 
 const Summary = React.memo(function MarkdownSummary({ text }: { text: string }) {
-    const colors = useAppColors();
-    const font = useSettingsFont();
-    const styles = getStyles(colors);
-    const body = { color: colors.text, fontSize: font.chatBody, lineHeight: font.chatLineHeight, marginBottom: 10 };
+    const styles = getStyles(useAppColors());
+    const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
+    // 与聊天共用同一套 Markdown 渲染，表格、代码块等样式保持一致。
     return (
-        <ScrollView style={styles.page} contentContainerStyle={styles.summary}>
-            <EnrichedMarkdownText markdown={text} selectable enableLinkPreview={false} enableTaskListItemToggle={false}
-                resolveImageSource={() => ({ uri: '' })}
-                markdownStyle={{ paragraph: body, list: body, ...markdownHeadings(font.chatBody, colors) }} />
-        </ScrollView>
+        <ChatTableViewport style={styles.page}>
+            <ScrollView style={styles.page} contentContainerStyle={styles.summary}>
+                <ChatMarkdownBubble text={text} metrics={metrics} plain />
+            </ScrollView>
+        </ChatTableViewport>
     );
 });
 
