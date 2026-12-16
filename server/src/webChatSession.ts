@@ -18,7 +18,7 @@ export interface ChatTransport {
     create(cwd: string): Promise<string>;
     resume(id: string): Promise<string | undefined>;
     select(id: string, model: DshModelSelection, effort?: string): Promise<void>;
-    prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal): Promise<string>;
+    prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal, mode: 'queue' | 'steer'): Promise<string>;
     cancel(id: string): Promise<void>;
     closeSession(id: string): Promise<void>;
 }
@@ -148,7 +148,7 @@ export class WebChatSession implements ChatTransport {
         await this.cancel(id);
     }
 
-    async prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal): Promise<string> {
+    async prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal, mode: 'queue' | 'steer' = 'queue'): Promise<string> {
         const sessionId = SessionId(id);
         const controller = new AbortController();
         const current: Watcher = { controller, request, owned: false };
@@ -176,7 +176,13 @@ export class WebChatSession implements ChatTransport {
                     if (frame.header.id !== sessionId || frame.header.parentSession || frame.header.origin === 'subagent') {
                         throw new Error('web_chat_wrong_session');
                     }
-                    current.submission = value(remote.prompt({ sessionId, requestId: request as SessionRequestId, mode: 'queue',
+                    // 恢复后若仍有旧前台请求排队，DSH 开轮会同时领取 next-step 与一条 next-turn，不能抢入。
+                    const queuedUser = frame.projections?.values.inbox?.['next-turn'].some(item => {
+                        if (!item || typeof item !== 'object' || !('source' in item)) return false;
+                        const source = item.source;
+                        return source && typeof source === 'object' && 'kind' in source && source.kind === 'user';
+                    });
+                    current.submission = value(remote.prompt({ sessionId, requestId: request as SessionRequestId, mode: queuedUser ? 'queue' : mode,
                         content: blocks.map(content) }, AbortSignal.any([lifetime, AbortSignal.timeout(30000)])));
                     await current.submission;
                     continue;
@@ -191,6 +197,8 @@ export class WebChatSession implements ChatTransport {
                 }
                 const event = frame.event as unknown as SessionEvent;
                 if (event.type === 'turn/start') { turn = event.data.turn; current.owned = false; attempt = undefined; continue; }
+                // 订阅时自主轮可能已开始。DSH 在新输入正式追加前必发 step/start；只取轮号，不认领旧输出。
+                if (event.type === 'step/start' && !current.owned) turn = event.data.turn;
                 if (event.type === 'user/message' && event.surfaceOp === 'append') {
                     const source = event.data.source;
                     if (source.kind === 'user' && 'rpcId' in source && source.rpcId === request) current.owned = true;

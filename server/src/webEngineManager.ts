@@ -34,7 +34,7 @@ import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 import type { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
 import { attachGoogleSkillAvailability } from './googleWorkspaceToolIpc.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
-import { engineMessageReceipt, readBackgroundRecovery, type BackgroundRecoveryJob } from './backgroundJobRecovery.js';
+import { engineMessageReceipt, readBackgroundRecovery, type BackgroundRecoveryEntry } from './backgroundJobRecovery.js';
 
 /**
  * 引擎模块用户可见消息的错误码：客户端按码本地化渲染（i18n），码值是持久化与流式的稳定契约。
@@ -172,7 +172,7 @@ export interface EngineConnection {
     notifyChatSupplement?: (sessionId: string) => void;
     prepareDirectoryDelegation?: ReturnType<typeof bindDirectoryDelegation>;
     probeBackgroundDrain?: (timeoutMs: number, scope?: 'chat' | 'all') => Promise<boolean>;
-    readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryJob[]>;
+    readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryEntry[]>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<WorkRecordGenerationResult | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
@@ -744,7 +744,7 @@ export class WebEngineManager {
     /** Bound the wait for both frontend execution and durable Web background delivery. */
     public supportsBackgroundRecovery(): boolean { return this.autonomousJobReplies; }
 
-    public async readBackgroundRecovery(sessionId: string, since: number, before: number): Promise<BackgroundRecoveryJob[]> {
+    public async readBackgroundRecovery(sessionId: string, since: number, before: number): Promise<BackgroundRecoveryEntry[]> {
         if (!this.autonomousJobReplies) throw new Error('background_recovery_unavailable');
         await this.ensureEngine();
         const connection = this.connection;
@@ -1172,7 +1172,9 @@ export class WebEngineManager {
             // 汇报的消息编号跨尝试稳定。仅在报告库确认可重试后产生新请求号，
             // 避免 Web 把新尝试识别为已完成的重复请求，导致一直等待不存在的新一轮。
             const requestId = source === 'task_report' ? randomUUID() : assistantMessageId;
-            const stopReason = await transport.prompt(engineSessionId, requestId, promptBlocks, workspaceLifetime.signal);
+            // 绿天前台轮已串行化；自主续跑时让真实输入在下一步进入，报告仍独立排队。
+            const mode = sessionId === 'main' && source === 'user' ? 'steer' : 'queue';
+            const stopReason = await transport.prompt(engineSessionId, requestId, promptBlocks, workspaceLifetime.signal, mode);
             if (active.finished) return;
 
             if (runtime.imageDeliveryError) throw runtime.imageDeliveryError;
@@ -1447,6 +1449,7 @@ export class WebEngineManager {
                 const sessionId = this.engineSessionIndex.get(frame.sessionId);
                 const runtime = sessionId ? this.runtimes.get(sessionId) : undefined;
                 const active = this.replyBridge === bridge && runtime?.engineSessionId === frame.sessionId
+                    && runtime.source === 'user' && 'owner' in frame && frame.owner === runtime.assistantMessageId
                     && sessionId && !this.activeSessions.get(sessionId)?.finished;
                 const response = { type: 'supplement', requestId: frame.requestId };
                 try {

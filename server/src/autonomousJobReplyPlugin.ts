@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { CHAT_PRESET } from './webChatPreset.js';
-import { registerBackgroundRecoveryReader } from './backgroundJobRecovery.js';
+import { AutonomousInputs, isAutonomousWake, registerBackgroundRecoveryReader } from './backgroundJobRecovery.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent';
 import type { Session } from '@deepseek-ai/dsh-session';
@@ -12,9 +12,7 @@ const MAX_PENDING_BYTES = 1024 * 1024;
 
 interface TurnState {
     readonly turn: number;
-    claimedNotice: boolean;
-    enteredNotice: boolean;
-    mixed: boolean;
+    inputs: AutonomousInputs;
     finalText?: string;
     finalTooLarge?: boolean;
 }
@@ -62,8 +60,6 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
         try {
             const jobs = ctx.get('jobs');
             const agents = ctx.get('agents');
-            const isNotice = (message: { source: { kind: string; form?: string } }) =>
-                message.source.kind === 'tool-jobs' && message.source.form === 'notice';
             const isLive = (job: { status: string }) => job.status === 'running' || job.status === 'stopping';
             if (!replyDropped && jobs && agents) {
                 const allAgents = agents.list();
@@ -89,7 +85,7 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
                     : allAgents;
                 ready = !jobs.list().some(job => isLive(job) && !(ignoredOwners && job.owner && ignoredOwners.has(job.owner)))
                     && targetAgents.every(agent => agent.status === 'idle' && !jobs.list(agent.session.id).some(isLive)
-                        && !agent.inbox.nextTurn.some(isNotice) && !agent.inbox.nextStep.some(isNotice));
+                        && !agent.inbox.nextTurn.some(isAutonomousWake) && !agent.inbox.nextStep.some(isAutonomousWake));
             }
         } catch {
             ctx.logger.warn('lvtian background delivery state unavailable');
@@ -103,30 +99,29 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
     const stopClaimed = ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
         const state = turns.get(agent.session);
         if (!state || state.turn !== turn) return;
-        if (message.source.kind === 'tool-jobs' && message.source.form === 'notice') state.claimedNotice = true;
-        else state.mixed = true;
+        state.inputs.claim(message);
     });
     const stopSession = ctx.on('session/event', (session, event) => {
         if (isDisabled() || !isRoot(session)) return;
         if (event.type === 'turn/start') {
-            turns.set(session, { turn: event.data.turn, claimedNotice: false, enteredNotice: false, mixed: false });
+            turns.set(session, { turn: event.data.turn, inputs: new AutonomousInputs() });
             return;
         }
         const state = turns.get(session);
         if (!state) return;
         if (event.type === 'user/message' && event.surfaceOp === 'append') {
-            const source: { kind: string; form?: string } = event.data.source;
-            if (source.kind === 'tool-jobs' && source.form === 'notice') state.enteredNotice = true;
-            else if (source.kind !== 'runtime-context') state.mixed = true;
+            if (state.inputs.append(event.data)) state.finalText = undefined;
         } else if (event.type === 'step/start' && event.data.turn === state.turn) {
             // If the final step failed to produce a message, never recycle a preliminary one.
             state.finalText = undefined;
             state.finalTooLarge = false;
         } else if (event.type === 'assistant/message' && event.data.turn === state.turn) {
-            const autonomous = state.claimedNotice && state.enteredNotice && !state.mixed;
             state.finalText = undefined;
             state.finalTooLarge = false;
-            if (!autonomous || event.data.interrupted) return;
+            const msg = event.data.message;
+            if (!state.inputs.eligible || event.data.interrupted || event.surfaceOp !== 'append'
+                || msg.role !== 'assistant' || msg.source.kind !== 'model'
+                || !msg.content.every(block => block.type === 'text' || block.type === 'reasoning')) return;
             const blocks: string[] = [];
             let bytes = 0;
             for (const block of event.data.message.content) {
@@ -138,7 +133,7 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
             state.finalText = blocks.join('');
         } else if (event.type === 'turn/end' && event.data.turn === state.turn) {
             turns.delete(session);
-            if (event.data.reason.kind !== 'completed' || state.mixed) return;
+            if (event.data.reason.kind !== 'completed' || !state.inputs.eligible) return;
             if (state.finalTooLarge) {
                 replyDropped = true;
                 ctx.logger.warn('lvtian autonomous job reply exceeded text limit');

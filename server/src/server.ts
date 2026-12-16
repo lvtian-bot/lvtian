@@ -169,11 +169,20 @@ export class LvtianServer {
             pending = addRecoveryWindow(pending, { sessionId: nativeId, since: previous.since, before });
         }
         // Freeze the prior binding before startup hands work to the live chat queue.
-        this.writeBackgroundCheckpoint({ since: before, clean: false, pending });
+        // Never backfill non-job continuations from before this delivery channel existed.
+        const autonomousSince = previous?.autonomousSince ?? before;
+        this.writeBackgroundCheckpoint({ since: before, clean: false, pending, autonomousSince });
         for (const window of pending) {
             try {
-                const jobs = await this.webEngine.readBackgroundRecovery(window.sessionId, window.since, window.before);
+                const entries = await this.webEngine.readBackgroundRecovery(window.sessionId, window.since, window.before);
                 if (this.isDraining) return;
+                const jobs = [];
+                for (const entry of entries) {
+                    if (!('standalone' in entry)) jobs.push(entry);
+                    else if (entry.standalone.started >= autonomousSince) {
+                        this.publishAutonomousJobReply('main', { engineSessionId: window.sessionId, ...entry.standalone });
+                    }
+                }
                 const { known, foregroundReceipts } = this.sessionManager.backgroundReceipts('main');
                 const missing = new Map(jobs.filter(job => !known.has(backgroundRecoveryId(window.sessionId, job.jobId))
                     && !job.reportTurns.some(turn => known.has(autonomousReplyId(window.sessionId, turn)))

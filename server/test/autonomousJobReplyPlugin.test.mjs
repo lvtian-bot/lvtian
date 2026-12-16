@@ -23,6 +23,9 @@ test('真实 DSH：后台作业唤醒只汇报最终正文，混合用户轮不�
     const engineSessionId = 'fixture-main';
     assert.deepEqual(wire.trimEnd().split('\n').map(JSON.parse), [
         { kind: 'reply', engineSessionId, turn: 1, text: '已完成，结果如下：\n第二行。' },
+        { kind: 'reply', engineSessionId, turn: 3, text: 'agent-message' },
+        { kind: 'reply', engineSessionId, turn: 4, text: 'goal' },
+        { kind: 'reply', engineSessionId, turn: 5, text: 'subagent-settled' },
     ]);
 });
 
