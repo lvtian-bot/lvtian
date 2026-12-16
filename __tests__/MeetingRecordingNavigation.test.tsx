@@ -698,6 +698,7 @@ describe('从底栏开录并管理录音', () => {
         const transcript = [
             heading,
             '**[00:00:05.0–00:00:09.8] 发言人 1**　讨论第一项',
+            '[00:00:07.0–00:00:08.0] 另一位发言人插话',
             '[00:00:12.1-00:00:19.4] 讨论第二项',
             unmatched,
         ].join('\n\n');
@@ -720,6 +721,10 @@ describe('从底栏开录并管理录音', () => {
             && node.findAllByType(Text).some(text => text.props.children === label)).at(-1)?.props.accessibilityState.selected;
         await press('讨论第一项');
         expect(player.seekTo).toHaveBeenLastCalledWith(5);
+        expect(isSelected('讨论第一项')).toBe(true);
+        await act(async () => player.publish({ currentTime: 7 }));
+        expect(isSelected('另一位发言人插话')).toBe(true);
+        await act(async () => player.publish({ currentTime: 8 }));
         expect(isSelected('讨论第一项')).toBe(true);
         await act(async () => player.publish({ currentTime: 9.8 }));
         expect(isSelected('讨论第一项')).toBe(false);

@@ -161,6 +161,13 @@ it('云端原文替换为普通 Markdown 时仍能读取原文和已有总结', 
     expect([submitted, summarized]).toEqual([1, 1]);
 });
 
+it('只有外部原文时正常读取，不启动录音转写或总结', async () => {
+    const transcript = '## 访谈原文\n\n讨论安排';
+    await writeRecordingNote(recording.id, 'transcript', transcript);
+    expect(await run('open')).toMatchObject({ phase: 'transcriptOnly', transcript });
+    expect([submitted, summarized]).toEqual([0, 0]);
+});
+
 it('直连千问，在原云端目录分别新建 Markdown，重开核对云端，传输登记不保存正文', async () => {
     expect(await run('open')).toMatchObject({ phase: 'ready' });
     expect(transport).not.toHaveBeenCalled();

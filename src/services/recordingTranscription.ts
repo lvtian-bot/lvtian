@@ -10,7 +10,7 @@ import {
 } from './qwenRecording';
 
 type Phase = 'loading' | 'ready' | 'needSettings' | 'archiving' | 'uploading' | 'transcribing' | 'summarizing'
-    | 'readFailed' | 'processFailed' | 'uncertain';
+    | 'transcriptOnly' | 'readFailed' | 'processFailed' | 'uncertain';
 
 export interface RecordingNotes {
     phase: Phase;
@@ -68,7 +68,7 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
         ]);
         if (original.status === 'rejected' || summaryResult.status === 'rejected') return publish('readFailed');
         if (summary && segments) return publish('ready');
-        if (transcript && !segments) return publish(summary ? 'ready' : 'readFailed');
+        if (transcript !== undefined && !segments) return publish(summary ? 'ready' : 'transcriptOnly');
     }
     const settings = await readRecordingSettings();
     if (!settings.apiKey) return publish('needSettings');

@@ -32,7 +32,10 @@ function activeIndex(items: readonly Pick<RecordingSegment, 'start' | 'end'>[], 
         if (items[mid].start <= position) low = mid + 1;
         else high = mid;
     }
-    return low && items[low - 1].end > position ? low - 1 : -1;
+    for (let index = low - 1; index >= 0; index--) {
+        if (items[index].end > position) return index;
+    }
+    return -1;
 }
 
 const RecordingMarkdown = React.memo(function MarkdownBody({ text }: { text: string }) {
@@ -144,7 +147,8 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
     const selected = selection ?? (summary || notes.hasSummary || processing ? 'summary' : resolvingTab ? undefined : 'waveform');
     const busy = phase === 'loading' || processing;
     const active = segments ? activeIndex(segments, currentTime * 1000) : -1;
-    const message = phase === 'loading' ? t('common.loading') : phase === 'ready' ? '' : t(`recordings.${phase}`);
+    const message = phase === 'loading' ? t('common.loading')
+        : phase === 'ready' || phase === 'transcriptOnly' ? '' : t(`recordings.${phase}`);
     const label = phase === 'needSettings' ? t('recordings.settings') : phase === 'ready' ? t('recordings.transcribe')
         : phase === 'uncertain' ? t('recordings.restart') : t('common.retry');
     return (
@@ -181,7 +185,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
                     {busy && !processing && <ActivityIndicator />}
                     {processing && <Steps notes={notes} />}
                     {!processing && !!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
-                    {!busy && (
+                    {!busy && phase !== 'transcriptOnly' && (
                         <>
                             {phase !== 'readFailed' && phase !== 'needSettings' && (
                                 <>
