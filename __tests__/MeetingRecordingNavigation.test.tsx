@@ -692,6 +692,47 @@ describe('从底栏开录并管理录音', () => {
         expect(player.replace).toHaveBeenCalledTimes(1);
     });
 
+    it('外部转录保留原文内容，支持十分之一秒精度的跳播和段落高亮', async () => {
+        const heading = '## 00:00:00.0–00:07:38.7';
+        const unmatched = '这一段没有时间戳，也可以阅读。';
+        const transcript = [
+            heading,
+            '**[00:00:05.0–00:00:09.8] 发言人 1**　讨论第一项',
+            '[00:00:07.0–00:00:08.0] 另一位发言人插话',
+            '[00:00:12.1-00:00:19.4] 讨论第二项',
+            unmatched,
+        ].join('\n\n');
+        jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_recording, listener) => {
+            listener({ phase: 'ready', transcript, summary: '# 摘要' });
+            return () => undefined;
+        });
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        await press('结束录音');
+        await press(saved[0].title);
+        await press('原文');
+        const blocks = renderer.root.findAllByType(EnrichedMarkdownText).map(node => node.props.markdown);
+        expect(blocks.join('\n')).toContain(heading);
+        expect(blocks.join('\n')).toContain(unmatched);
+        expect(texts()).toContain('[00:00:05.0–00:00:09.8] 发言人 1');
+        const player = currentPlayer();
+        await act(async () => player.publish({ duration: 30 }));
+        const isSelected = (label: string) => renderer.root.findAll(node => node.props.accessibilityRole === 'button'
+            && node.findAllByType(Text).some(text => text.props.children === label)).at(-1)?.props.accessibilityState.selected;
+        await press('讨论第一项');
+        expect(player.seekTo).toHaveBeenLastCalledWith(5);
+        expect(isSelected('讨论第一项')).toBe(true);
+        await act(async () => player.publish({ currentTime: 7 }));
+        expect(isSelected('另一位发言人插话')).toBe(true);
+        await act(async () => player.publish({ currentTime: 8 }));
+        expect(isSelected('讨论第一项')).toBe(true);
+        await act(async () => player.publish({ currentTime: 9.8 }));
+        expect(isSelected('讨论第一项')).toBe(false);
+        await press('讨论第二项');
+        expect(player.seekTo).toHaveBeenLastCalledWith(12.1);
+        expect(isSelected('讨论第二项')).toBe(true);
+    });
+
     it('登记有总结时加载中直接选中总结，手动切换后正文返回不抢回标签', async () => {
         let publish: (notes: transcription.RecordingNotes) => void;
         jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_recording, listener) => {

@@ -10,12 +10,13 @@ import {
 } from './qwenRecording';
 
 type Phase = 'loading' | 'ready' | 'needSettings' | 'archiving' | 'uploading' | 'transcribing' | 'summarizing'
-    | 'readFailed' | 'processFailed' | 'uncertain';
+    | 'transcriptOnly' | 'readFailed' | 'processFailed' | 'uncertain';
 
 export interface RecordingNotes {
     phase: Phase;
     upload?: boolean;
     segments?: RecordingSegment[];
+    transcript?: string;
     summary?: string;
     hasSummary?: boolean;
     /** 本次提交转写的时间，用于显示已用时长。恢复已有任务时不知道真实起点，不设置 */
@@ -35,23 +36,25 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
     let task = status.task;
     const upload = !status.uploaded;
     let segments: RecordingSegment[] | undefined;
+    let transcript: string | undefined;
     let summary: string | undefined;
     let transcribingSince: number | undefined;
     let checkedAt: number | undefined;
     const publish = (phase: Phase) => update({
-        phase, segments, summary, upload, hasSummary: status.hasSummary || !!summary, transcribingSince, checkedAt,
+        phase, segments, transcript, summary, upload, hasSummary: status.hasSummary || !!summary, transcribingSince, checkedAt,
     });
     // 先告知详情页本机登记状态，选择初始标签无需等待网盘。
     publish('loading');
     if (!status.configured) return publish(status.hasTranscript || status.hasSummary ? 'readFailed' : 'needSettings');
     if (status.hasTranscript || status.hasSummary) {
         // 缓存只送到视图，不能作为后续付费处理、写入或任务恢复的依据。
-        let displayedText: string | undefined;
         const showOriginal = (text?: string) => {
-            if (displayedText === text) return;
+            if (transcript === text) return;
+            transcript = text;
             segments = undefined;
-            if (text) segments = parseTranscript(text);
-            displayedText = text;
+            if (text) {
+                try { segments = parseTranscript(text); } catch { /* 普通原文由详情页直接展示。 */ }
+            }
             publish('loading');
         };
         const showSummary = (text?: string) => {
@@ -60,13 +63,12 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
             publish('loading');
         };
         const [original, summaryResult] = await Promise.allSettled([
-            status.hasTranscript ? readRecordingNote(id, 'transcript', text => {
-                try { showOriginal(text); } catch { /* 无效副本不阻止远端读取 */ }
-            }).then(showOriginal) : undefined,
+            status.hasTranscript ? readRecordingNote(id, 'transcript', showOriginal).then(showOriginal) : undefined,
             status.hasSummary ? readRecordingNote(id, 'summary', showSummary).then(showSummary) : undefined,
         ]);
         if (original.status === 'rejected' || summaryResult.status === 'rejected') return publish('readFailed');
         if (summary && segments) return publish('ready');
+        if (transcript !== undefined && !segments) return publish(summary ? 'ready' : 'transcriptOnly');
     }
     const settings = await readRecordingSettings();
     if (!settings.apiKey) return publish('needSettings');
