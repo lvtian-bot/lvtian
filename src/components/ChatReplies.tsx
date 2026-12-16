@@ -74,21 +74,26 @@ export function ChatQuestionBubble({ request, drafts, metrics, online, onAnswer 
         drafts.set(requestId, next);
         setState(next);
     };
-    const edit = (patch: Partial<Draft>) => {
+    const withAnswer = (patch: Partial<Draft>) => {
         const changed = entries.slice();
         changed[page] = { ...answer, skipped: false, ...patch };
-        update({ entries: changed });
+        return changed;
     };
-    const submit = () => {
-        if (!ready || drafts.get(requestId)?.submitted === request) return;
-        if (!last) return update({ page: page + 1 });
+    const edit = (patch: Partial<Draft>) => update({ entries: withAnswer(patch) });
+    const advance = (nextEntries: Draft[]) => {
+        const current = drafts.get(requestId);
+        if (current?.submitted === request || (current && current.page !== page)) return;
+        if (!last) return update({ entries: nextEntries, page: page + 1 });
         const answers = questions.map((q, i) => {
-            const { selected, custom, writing, skipped } = entries[i];
+            const { selected, custom, writing, skipped } = nextEntries[i];
             return { id: q.id, selected: skipped ? [] : selected,
                 ...(!skipped && writing && custom.trim() && { custom: custom.trim() }) };
         });
-        if (online && onAnswer(requestId, answers)) update({ submitted: request });
+        const sent = online && onAnswer(requestId, answers);
+        update({ entries: nextEntries, submitted: sent ? request : undefined });
     };
+    // 单选直接使用本次选择，避免提交上一帧的答案。末题未送达时保留手动重试入口。
+    const showSubmit = question.multiSelect || answer.writing || answer.skipped || (last && ready);
     const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
     const disabled = !ready || busy || (last && !online);
     return <View style={styles.question} testID={'question-' + requestId}>
@@ -104,9 +109,13 @@ export function ChatQuestionBubble({ request, drafts, metrics, online, onAnswer 
                 : (checked ? 'radio-button-checked' : 'radio-button-unchecked');
             return <TouchableOpacity key={index} testID={'question-option-' + index} disabled={busy}
                 accessibilityRole={question.multiSelect ? 'checkbox' : 'radio'} accessibilityState={{ checked }}
-                style={[styles.option, checked && styles.checked]} onPress={() => edit(question.multiSelect
-                    ? { selected: checked ? answer.selected.filter(v => v !== value) : [...answer.selected, value] }
-                    : { selected: [value], writing: false })}>
+                style={[styles.option, checked && styles.checked]} onPress={() => {
+                    if (question.multiSelect) {
+                        edit({ selected: checked ? answer.selected.filter(v => v !== value) : [...answer.selected, value] });
+                    } else {
+                        advance(withAnswer({ selected: [value], writing: false }));
+                    }
+                }}>
                 <Icon name={icon} size={19} color={checked ? colors.primaryDark : colors.textSecondary} />
                 <View style={styles.optionText}>
                     <Text style={[styles.body, body]}>{value}{value !== label && <Text style={styles.link}>  {t('assistant.questionRecommended')}</Text>}</Text>
@@ -128,16 +137,17 @@ export function ChatQuestionBubble({ request, drafts, metrics, online, onAnswer 
             style={[styles.input, body]} value={answer.custom} onChangeText={custom => edit({ custom })}
             placeholder={t('assistant.fillAnswer')} placeholderTextColor={colors.textSecondary} />}
         {!online && <Text style={styles.hint}>{t('assistant.questionOffline')}</Text>}
-        <View style={styles.actions}>
-            {page > 0 && <TouchableOpacity disabled={busy} accessibilityRole="button" style={styles.action}
+        {(page > 0 || showSubmit) && <View style={styles.actions}>
+            {page > 0 && <TouchableOpacity testID="question-previous" disabled={busy} accessibilityRole="button" style={styles.action}
                 onPress={() => update({ page: page - 1 })}><Text style={styles.link}>{t('assistant.previousQuestion')}</Text></TouchableOpacity>}
-            <TouchableOpacity accessibilityRole="button" testID="question-submit" disabled={disabled} onPress={submit}
+            {showSubmit && <TouchableOpacity accessibilityRole="button" testID="question-submit" disabled={disabled}
+                onPress={() => ready && advance(entries)}
                 style={[styles.submit, disabled && styles.inactive]}>
                 <Text style={disabled ? styles.hint : styles.submitText}>
                     {t(busy ? 'assistant.answerSending' : last ? 'assistant.submitAnswer' : 'assistant.nextQuestion')}
                 </Text>
-            </TouchableOpacity>
-        </View>
+            </TouchableOpacity>}
+        </View>}
     </View>;
 }
 
