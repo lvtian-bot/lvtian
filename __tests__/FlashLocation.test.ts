@@ -436,3 +436,30 @@ it('正文中的日期标题按条持久化，写入后回执丢失，再打开�
     expect(restarted.parseNotes(remote.get(main)!)).toHaveLength(2);
     expect(await changes()).toHaveLength(0);
 });
+
+it('整批写入成功但回执丢失，重启后保留云端新增和下一批编辑，不重复修改同秒闪念', async () => {
+    const source = note('A') + '\n\n' + note('B');
+    remote.set(main, source);
+    await sync();
+    offline();
+    await flashNoteService.updateNote(id, 'C', main, 'A');
+    await flashNoteService.updateNote(id, 'A', main, 'B');
+    await sync();
+    online();
+    jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async (path, text) => {
+        remote.set(path, text + '\n\n' + note('电脑新内容'));
+        throw new Error('回执丢失');
+    });
+    await sync();
+    expect(await changes()).toHaveLength(2);
+    expect(remote.get(main)).toBe(note('C') + '\n\n' + note('A') + '\n\n' + note('电脑新内容'));
+    offline();
+    await flashNoteService.updateNote(id, '下一批', main, 'A');
+    await sync();
+    online();
+    const restarted = new FlashNoteService();
+    await restarted.syncAll();
+    expect(remote.get(main)).toBe(note('C') + '\n\n' + note('下一批') + '\n\n' + note('电脑新内容'));
+    expect(cloudService.writeFlashFile).toHaveBeenCalledTimes(2);
+    expect(await changes()).toEqual([]);
+});

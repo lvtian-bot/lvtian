@@ -30,7 +30,8 @@ function recover(path: string, content: string, base: string | null) {
         if (edit) edit.before = before;
         else changes.push({ path, id, before });
     }
-    return base === null ? changes : planChanges(base, changes).prepared;
+    // 旧基准只用来核对原文份数，提交结果必须根据网盘最新正文计算。
+    return base === null ? changes : planChanges(base, changes, { recordOutcome: false }).prepared;
 }
 
 export async function migrateFlash(settings: Settings, commit: (changes: FlashChange[]) => Promise<void>) {

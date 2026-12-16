@@ -14,6 +14,7 @@ export interface FlashChange {
     header?: string; // 粘贴旧版日期标题时保留原有写法
     copies?: number;
     remaining?: number; // 删除或编辑后至少还应保留的相同原文份数
+    outcome?: [original: number, replacement: number]; // 整批完成后，同一时间戳下原文、新正文各有几份
 }
 
 export const normalizeNoteBody = (body: string) => body.replace(/\r\n?/g, '\n').trimEnd();
@@ -61,15 +62,44 @@ function entryChanges(change: FlashChange): FlashChange[] {
 
 // 始终在传入的正文上按条操作。未命中的删除不影响其他版本，未命中的编辑保留为新条目。
 export function applyChanges(text: string, changes: FlashChange[]): string {
-    return changes.length ? planChanges(text, changes.flatMap(entryChanges)).content : text;
+    return changes.length ? planChanges(text, changes.flatMap(entryChanges), { recordOutcome: false }).content : text;
 }
 
-export function planChanges(text: string, changes: FlashChange[]) {
+// 同秒操作可能再次引入先前的原文。用整批最终份数判断是否已执行，
+// 避免把后来写入的同名条目当成旧操作的目标。无关正文和其他时间戳单独处理。
+function countOutcomes(blocks: { id: string; body: string }[], changes: FlashChange[]) {
+    const ids = new Set(changes.map(change => change.id));
+    const groups = new Map<string, Map<string, number>>();
+    for (const { id, body } of blocks) {
+        if (!ids.has(id)) continue;
+        const counts = groups.get(id) ?? new Map<string, number>();
+        counts.set(body, (counts.get(body) ?? 0) + 1);
+        groups.set(id, counts);
+    }
+    return ({ id, before, after }: FlashChange): [number, number] => {
+        const counts = groups.get(id);
+        return [before === undefined ? 0 : counts?.get(before) ?? 0,
+            after === undefined ? 0 : counts?.get(normalizeNoteBody(after)) ?? 0];
+    };
+}
+
+export function planChanges(text: string, changes: FlashChange[], { recordOutcome = true } = {}) {
     const { prefix, blocks } = split(text);
+    const incomplete = new Set<string>();
+    if (changes.some(change => change.outcome)) {
+        const current = countOutcomes(blocks, changes);
+        for (const change of changes) {
+            if (!change.outcome) continue;
+            const [before, after] = current(change);
+            if (change.outcome[0] !== before || change.outcome[1] !== after) incomplete.add(change.id);
+        }
+    }
     let prepared = changes;
     let changed = false;
     for (const [position, change] of changes.entries()) {
         const { id, before, after, copies = 1, remaining = 0 } = change;
+        // 展示时在途批次后还可能有新保存的操作，新操作没有旧批次的结果。
+        if (change.outcome && !incomplete.has(id)) continue;
         let index = -1;
         if (before !== undefined) {
             const matches = blocks.filter(b => b.id === id && b.body === before);
@@ -102,6 +132,10 @@ export function planChanges(text: string, changes: FlashChange[]) {
         }
     }
     if (!changed) return { content: text, prepared };
+    if (recordOutcome && changes.length > 1) {
+        const final = countOutcomes(blocks, changes);
+        prepared = prepared.map(change => ({ ...change, outcome: final(change) }));
+    }
     if (!blocks.length && !prefix.trim()) return { content: '', prepared };
     let result = prefix;
     for (const block of blocks) {

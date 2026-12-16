@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fsService } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { useSettingsStore } from '../src/store/useSettingsStore';
-import { applyChanges, enqueue, type FlashChange } from '../src/services/flashEntries';
+import { applyChanges, enqueue, planChanges, type FlashChange } from '../src/services/flashEntries';
 
 beforeEach(async () => {
     await AsyncStorage.clear();
@@ -255,4 +255,38 @@ it('粘贴两条完全相同的闪念后离线修改其中一条，新正文不�
     const first = applyChanges('', pending);
     expect(flashNoteService.parseNotes(first)).toHaveLength(3);
     expect(applyChanges(first, pending)).toBe(first);
+});
+
+it.each([
+    ['改写后复用原文', 'C', 'A', ['C', 'A']],
+    ['删除后复用原文', undefined, 'A', ['A']],
+    ['改为两份相同的内容', 'C', 'C', ['C', 'C']],
+] as const)('整批重试保留最终结果，%s', (_label, firstBody, secondBody, expected) => {
+    const originalText = '## ' + id + '\nA\n\n## ' + id + '\nB';
+    const pending: FlashChange[] = [];
+    enqueue(pending, { path, id, before: 'A', after: firstBody });
+    enqueue(pending, { path, id, before: 'B', after: secondBody });
+    const first = planChanges(originalText, pending);
+    expect(flashNoteService.parseNotes(first.content).map(n => n.content)).toEqual(expected);
+    // 写入前中断或 412 时，原文仍在，必须真正执行整批修改。
+    expect(planChanges(originalText, first.prepared).content).toBe(first.content);
+    const withExtra = first.content + '\n\n## ' + id + '\n电脑新内容';
+    expect(planChanges(withExtra, first.prepared).content).toBe(withExtra);
+    expect(applyChanges(first.content, [...first.prepared, { path, id, before: 'A', after: '下一批' }]))
+        .toBe(applyChanges(first.content, [{ path, id, before: 'A', after: '下一批' }]));
+});
+
+it('同秒条目批量改写和删除的所有两步组合，重启后重复重放均不再变动', () => {
+    const source = '## ' + id + '\nA\n\n## ' + id + '\nB';
+    for (const first of [undefined, 'B', 'C']) {
+        for (const second of [undefined, 'A', 'C']) {
+            const pending: FlashChange[] = [];
+            enqueue(pending, { path, id, before: 'A', after: first });
+            enqueue(pending, { path, id, before: 'B', after: second });
+            const { content, prepared } = planChanges(source, pending);
+            const restored: FlashChange[] = JSON.parse(JSON.stringify(prepared));
+            expect(planChanges(content, restored).content).toEqual(content);
+            expect(planChanges(source, restored).content).toEqual(content);
+        }
+    }
 });
