@@ -41,7 +41,7 @@ const Summary = React.memo(function MarkdownSummary({ text }: { text: string }) 
     return (
         <ChatTableViewport style={styles.page}>
             <ScrollView style={styles.page} contentContainerStyle={styles.summary}>
-                <ChatMarkdownBubble text={text} metrics={metrics} plain />
+                <ChatMarkdownBubble text={text} metrics={metrics} plain blockImages />
             </ScrollView>
         </ChatTableViewport>
     );
@@ -125,7 +125,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
             </View>
             {selected === 'waveform' ? (
                 <ScrollView contentContainerStyle={styles.waveform}>{children}</ScrollView>
-            ) : selected === 'summary' && summary ? (
+            ) : selected === 'summary' && summary && !processing ? (
                 <Summary text={summary} />
             ) : selected === 'transcript' && segments ? (
                 <FlatList data={segments} style={styles.page} contentContainerStyle={styles.list}
