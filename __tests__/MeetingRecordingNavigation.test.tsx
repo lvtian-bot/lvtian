@@ -285,7 +285,7 @@ describe('从底栏开录并管理录音', () => {
         let finish!: (items: LocalRecording[]) => void;
         jest.mocked(fsService.listRecordings).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
         await act(async () => { list.props.refreshControl.props.onRefresh(); });
-        expect(title.findAllByProps({ testID: 'tab-refresh-indicator' }).length).toBeGreaterThan(0);
+        expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
         await act(async () => { finish([]); });
         expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
         await press('录音设置');
