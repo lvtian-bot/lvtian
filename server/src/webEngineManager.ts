@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { answeredQuestions } from './chatQuestions.js';
 import { splitQuickReplies } from './quickReplies.js';
 import { chatPrompt } from './chatQuote.js';
-import type { ChatQuote } from './protocol.js';
+import type { ChatActivity, ChatQuote } from './protocol.js';
 import type { ChildProcess } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { sanitizeHostDiagnostic } from './nativeTaskHost.js';
@@ -141,6 +141,7 @@ function chatPromptBlocks(workspace: string, fullPrompt: string, attachments?: C
 type InterruptReason = 'task_stopped' | 'approval_timeout' | 'task_timeout';
 
 interface ActiveExecution {
+    activity?: 'thinking' | 'replying' | 'working';
     assistantMessageId: string;
     callbacks: EngineCallbacks;
     done: Promise<void>;
@@ -444,6 +445,22 @@ export class WebEngineManager {
     private googleWorkspace?: { tools: GoogleWorkspaceTools; connector: Pick<GoogleWorkspaceConnector, 'watchAvailability'> };
     onSkillsChanged?: () => void;
     onAutonomousJobReply?: (sessionId: string, reply: AutonomousJobReply) => void;
+    onChatActivity?: (activity: ChatActivity) => void;
+    private lastActivity: ChatActivity = 'idle';
+    private backgroundOwner?: string;
+
+    get chatActivity(): ChatActivity {
+        const main = this.activeSessions.get('main');
+        if (main?.activity && !main.finished) return main.activity;
+        return this.backgroundOwner && this.backgroundOwner === this.sessionManager.getDshSessionId('main') ? 'background' : 'idle';
+    }
+
+    private refreshActivity(): void {
+        const activity = this.chatActivity;
+        if (activity === this.lastActivity) return;
+        this.lastActivity = activity;
+        this.onChatActivity?.(activity);
+    }
     onUncleanMainDisconnect?: (engineSessionId: string) => void;
     private privateEnvironment: Readonly<Record<string, string>>;
 
@@ -663,6 +680,7 @@ export class WebEngineManager {
             }
             try {
                 this.sessionManager.setDshSessionId(sessionId, '');
+                this.refreshActivity();
             } catch (err) {
                 console.warn(`[WebEngine] 清除 dshSessionId 失败 (已容错): ${err instanceof Error ? err.message : String(err)}`);
             }
@@ -697,6 +715,7 @@ export class WebEngineManager {
         try {
             this.sessionManager.resetBindingForHandoff(sessionId);
             this.engineSessionIndex.delete(engineSessionId);
+            this.refreshActivity();
             console.log(`[WebEngine] 会话 ${sessionId} 已安排上下文接力`);
             try {
                 await this.contextConsolidator?.consolidateNow(sessionId);
@@ -840,6 +859,7 @@ export class WebEngineManager {
         if (!active || active.finished) return;
         // 工具回调本身可能触发停止。先确定本轮结果，避免递归取消或出现两个结果。
         active.finished = true;
+        this.refreshActivity();
         const interrupted = status === 'stopped' || payload?.code === 'task_timeout';
         if (interrupted) {
             const runtime = this.runtimes.get(sessionId);
@@ -1020,6 +1040,10 @@ export class WebEngineManager {
         });
         const active: ActiveExecution = { assistantMessageId, callbacks, done: donePromise, finished: false };
         this.activeSessions.set(sessionId, active);
+        if (sessionId === 'main' && source === 'user') {
+            active.activity = 'thinking';
+            this.refreshActivity();
+        }
         this.executionGeneration++;
         // 门禁判定以「消息到达时刻」为准：建引擎可能耗时数秒，不能让它把 2h59:59 的消息拖成 3h 后
         const arrivalAt = Date.now();
@@ -1171,7 +1195,7 @@ export class WebEngineManager {
             }
             // 汇报的消息编号跨尝试稳定。仅在报告库确认可重试后产生新请求号，
             // 避免 Web 把新尝试识别为已完成的重复请求，导致一直等待不存在的新一轮。
-            const requestId = source === 'task_report' ? randomUUID() : assistantMessageId;
+            const requestId = source === 'task_report' ? `task-report:${randomUUID()}` : assistantMessageId;
             // 绿天前台轮已串行化；自主续跑时让真实输入在下一步进入，报告仍独立排队。
             const mode = sessionId === 'main' && source === 'user' ? 'steer' : 'queue';
             const stopReason = await transport.prompt(engineSessionId, requestId, promptBlocks, workspaceLifetime.signal, mode);
@@ -1239,6 +1263,7 @@ export class WebEngineManager {
             workspaceLifetime.abort();
             this.runtimes.delete(sessionId);
             this.activeSessions.delete(sessionId);
+            this.refreshActivity();
             resolveDone();
             this.notifyIdleIfEmpty();
             // 执行已收尾：取消停止回收计时器，避免误杀同会话的后续请求。
@@ -1404,9 +1429,13 @@ export class WebEngineManager {
 
     private attachServices(child: ChildProcess, taskTools: boolean): void {
         this.liveChild = child;
+        this.backgroundOwner = undefined;
+        this.refreshActivity();
         child.once('exit', () => {
             if (this.liveChild === child) {
                 this.liveChild = undefined;
+                this.backgroundOwner = undefined;
+                this.refreshActivity();
                 this.services = undefined;
             }
         });
@@ -1443,6 +1472,13 @@ export class WebEngineManager {
                 child.send({ type: 'background_drain_probe', requestId, scope }, error => { if (error) failed(); });
             }, timeoutMs);
             child.on('message', frame => {
+                if (this.liveChild === child && frame && typeof frame === 'object' && 'type' in frame && frame.type === 'chat_background'
+                    && 'sessionId' in frame && typeof frame.sessionId === 'string' && frame.sessionId === this.sessionManager.getDshSessionId('main')
+                    && 'busy' in frame && typeof frame.busy === 'boolean') {
+                    this.backgroundOwner = frame.busy ? frame.sessionId : undefined;
+                    this.refreshActivity();
+                    return;
+                }
                 if (!frame || typeof frame !== 'object' || !('type' in frame) || frame.type !== 'take_supplement'
                     || !('requestId' in frame) || typeof frame.requestId !== 'number'
                     || !('sessionId' in frame) || typeof frame.sessionId !== 'string' || !child.connected) return;
@@ -1493,6 +1529,7 @@ export class WebEngineManager {
         if (!saved) this.sessionManager.setDshSessionId(sessionId, id);
         else if (id !== saved) this.sessionManager.resetBindingForHandoff(sessionId, id);
         this.engineSessionIndex.set(id, sessionId);
+        this.refreshActivity();
         if (sessionId === 'main') this.mainSessionModel = { connection, sessionId: id };
         return { id, replaced: !!saved && saved !== id, savedId: saved };
     }
@@ -1510,6 +1547,12 @@ export class WebEngineManager {
         }
 
         const progress = () => this.scheduleTaskWatchdog(sessionId, runtime.assistantMessageId);
+        const phase = (value: 'thinking' | 'working' | 'replying') => {
+            const active = this.activeSessions.get(sessionId);
+            if (!active?.activity || active.finished) return;
+            active.activity = runtime.outstandingTools.size ? 'working' : value;
+            this.refreshActivity();
+        };
         const toolProgress = (id: string, value: object) => {
             const previous = runtime.toolProgress.get(id);
             const next = { ...previous };
@@ -1530,7 +1573,7 @@ export class WebEngineManager {
             progress();
         };
         switch (update.kind) {
-            case 'progress': progress(); break;
+            case 'progress': if (update.activity) phase(update.activity); progress(); break;
             case 'message': {
                 const { content, messageId } = update as {
                     content?: { type?: string; text?: string; data?: string; mimeType?: string }; messageId?: string;
@@ -1554,6 +1597,7 @@ export class WebEngineManager {
                 if (raw.trim()) runtime.callbacks.onQuickReplies?.(replies);
                 if (text) {
                     if (text.trim()) {
+                        phase('replying');
                         progress();
                         if (sessionId === 'main' && typeof messageId === 'string') {
                             runtime.nativeReplyReceipt = engineMessageReceipt(engineSessionId, messageId);
@@ -1577,6 +1621,7 @@ export class WebEngineManager {
                 break;
             }
             case 'thinking': {
+                phase('thinking');
                 const content = (update as { content?: { type?: string; text?: string } }).content;
                 if (content?.type === 'text' && content.text?.trim()) progress();
                 runtime.callbacks.onStatusChange('thinking');
@@ -1604,6 +1649,7 @@ export class WebEngineManager {
                 runtime.callbacks.onToolCall({ ...toolCall });
                 if (!terminal && !this.activeSessions.get(sessionId)?.finished) {
                     runtime.outstandingTools.set(toolCall.id, toolCall);
+                    phase('working');
                     runtime.callbacks.onStatusChange('running_tool');
                 }
                 break;
@@ -1636,6 +1682,7 @@ export class WebEngineManager {
                     // 终态（完成/失败）即从进行中集合移除，防止后续文本或收尾事件把失败结果覆盖为成功
                     tool.status = t.status === 'completed' ? 'done' : 'failed';
                     runtime.outstandingTools.delete(tool.id);
+                    phase('thinking');
                     runtime.callbacks.onToolCall({ ...tool });
                 } else {
                     tool.status = 'running';

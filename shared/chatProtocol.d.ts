@@ -172,7 +172,10 @@ export interface ServiceUpgradingMessage {
     reason?: string;
 }
 
+export type ChatActivity = 'thinking' | 'working' | 'replying' | 'background' | 'idle';
+
 export type ServerMessage =
+    | { type: 'chat_activity'; sessionId: string; activity: ChatActivity }
     | ServiceUpgradingMessage
     | { type: 'question_state'; sessionId: string; pendingQuestions: QuestionRequest[]; rejectedId?: string }
     | {

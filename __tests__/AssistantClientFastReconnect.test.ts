@@ -9,6 +9,7 @@ import { ensureDeviceKey, resetLoadedDeviceKeyForTest } from '../src/services/co
 import { deriveDevicePublicKey } from '../src/services/deviceKeyCrypto';
 import { fsService } from '../src/services/FileSystemService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import { useChatActivity } from '../src/store/useChatActivity';
 import { ServerMessage } from '../src/types/assistantProtocol';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
@@ -106,6 +107,26 @@ describe('AssistantClient connection recovery', () => {
         ws.receive(sync);
         return ws;
     }
+
+    it('只接收主聊天活动，断线撤销待切换状态，重连按服务端重播恢复', async () => {
+        const ws = await ready();
+        ws.receive({ type: 'chat_activity', sessionId: 'other', activity: 'replying' });
+        expect(useChatActivity.getState()).toBe('idle');
+        ws.receive({ type: 'chat_activity', sessionId: 'main', activity: 'replying' });
+        expect(useChatActivity.getState()).toBe('replying');
+        ws.receive({ type: 'chat_activity', sessionId: 'main', activity: 'working' });
+        ws.onclose?.();
+        expect(useChatActivity.getState()).toBe('idle');
+        await jest.advanceTimersByTimeAsync(500);
+        const next = TestSocket.instances[1];
+        next.open();
+        next.receive({ type: 'auth_result', success: true });
+        next.receive(sync);
+        expect(useChatActivity.getState()).toBe('idle');
+        next.receive({ type: 'chat_activity', sessionId: 'main', activity: 'background' });
+        jest.advanceTimersByTime(250);
+        expect(useChatActivity.getState()).toBe('background');
+    });
 
     it('后台计时器挂起时，回前台立即按原截止时间中断过期的 HTTP 请求', async () => {
         await ready();

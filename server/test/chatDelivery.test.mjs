@@ -210,8 +210,14 @@ test('主聊天只向支持原生问答的设备交付，重连恢复，抢答�
     const [{ requestId, messageId }] = snapshot.pendingQuestions;
     assert.equal(messageId, id);
     const another = { isAuthenticated: true, readyState: 1 };
+    server.webEngine.chatActivity = 'working';
+    const beforeSync = events.length;
     await server.handleClientMessage(another, sync);
-    assert.deepEqual(events.at(-1).pendingQuestions, snapshot.pendingQuestions);
+    const replay = events.slice(beforeSync);
+    assert.deepEqual(replay.map(frame => frame.type), ['sync_result', 'chat_activity']);
+    assert.equal(replay[0].sessionId, 'main');
+    assert.deepEqual(replay[0].pendingQuestions, snapshot.pendingQuestions);
+    assert.deepEqual(replay[1], { type: 'chat_activity', sessionId: 'main', activity: 'working' });
     const answers = [{ id: 'a', selected: ['项目组'] }, { id: 'b', selected: ['进度', '风险'], custom: '预算' }];
     const answer = { type: 'question_response', requestId, answers };
     for (const invalid of [[], [answers[0], answers[0]], [{ id: 'a', selected: ['其他'] }, answers[1]],

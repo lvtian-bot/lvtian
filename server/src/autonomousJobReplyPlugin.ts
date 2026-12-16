@@ -5,6 +5,7 @@ import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent';
 import type { Session } from '@deepseek-ai/dsh-session';
 import type {} from '@deepseek-ai/dsh-tool-jobs';
+import type {} from '@deepseek-ai/dsh-subagent';
 
 const MAX_TEXT_BYTES = 128 * 1024;
 const MAX_FRAME_BYTES = 256 * 1024;
@@ -21,6 +22,95 @@ function isRoot(session: Session): boolean {
     const { parentSession, origin, delegationDepth, agentPreset } = session.header;
     if (agentPreset && agentPreset !== CHAT_PRESET) return false;
     return !parentSession && origin !== 'subagent' && (delegationDepth ?? 0) === 0;
+}
+
+/** Activity is advisory: never share the reply/drain pipe or send model content. */
+export function watchChatBackground(ctx: Context, notify: (id: string, busy: boolean) => void): () => void {
+    class Root {
+        constructor(readonly id: string) {}
+        readonly live = new Set<string>();
+        readonly ignored = new Set<string>();
+        reportGoal = false;
+        turn?: 'report' | 'user' | 'autonomous';
+        busy = false;
+        pending?: NodeJS.Immediate;
+
+        refresh(): void {
+            // Coalesce settlement and immediate autonomous wake, including mixed input turns.
+            this.pending ??= setImmediate(() => {
+                this.pending = undefined;
+                const busy = this.live.size > 0 || this.turn === 'autonomous';
+                if (busy === this.busy) return;
+                this.busy = busy;
+                notify(this.id, busy);
+            });
+        }
+    }
+    const owners = new Map<string, Root>();
+    const jobs = new Map<string, Root>();
+    const excluded = (root: Root, owner: string) => owner === root.id ? root.turn === 'report' : root.ignored.has(owner);
+    const start = ctx.on('subagent/start', ({ id, parentSessionId, runId }) => {
+        const root = owners.get(parentSessionId);
+        if (!root) return;
+        owners.set(id, root);
+        if (excluded(root, parentSessionId)) root.ignored.add(id);
+        else if (!root.ignored.has(id)) root.live.add(runId);
+        root.refresh();
+    });
+    const end = ctx.on('subagent/end', ({ id, runId }) => {
+        const root = owners.get(id);
+        owners.delete(id);
+        if (root?.live.delete(runId)) root.refresh();
+    });
+    const events = ctx.on('session/event', (session, event) => {
+        const id = session.id;
+        if (event.type === 'turn/start' && isRoot(session) && session.header.agentPreset === CHAT_PRESET && !owners.has(id)) {
+            owners.set(id, new Root(id));
+        }
+        const root = event.type === 'job/settled' ? jobs.get(event.data.jobId) : owners.get(id);
+        if (!root) return;
+        if (event.type === 'job/registered' && event.data.owner === id) {
+            if (!excluded(root, id)) {
+                root.live.add(event.data.jobId);
+                jobs.set(event.data.jobId, root);
+            } else if (id === root.id) root.ignored.add(event.data.jobId);
+        } else if (event.type === 'job/settled' && event.data.owner === id) {
+            root.live.delete(event.data.jobId);
+            jobs.delete(event.data.jobId);
+        } else if (id !== root.id) return;
+        else if (event.type === 'turn/start' || event.type === 'turn/end') root.turn = undefined;
+        else if (String(event.type) === 'goal/change') root.reportGoal = root.turn === 'report';
+        else if (event.type === 'user/message' && event.surfaceOp === 'append') {
+            const { source, content } = event.data;
+            if (source.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string') {
+                root.turn = source.rpcId.startsWith('task-report:') ? 'report' : 'user';
+            } else if (isAutonomousWake(event.data) && root.turn !== 'user' && root.turn !== 'report') {
+                let ignored = false;
+                if ('senderSessionId' in source) ignored = root.ignored.has(source.senderSessionId);
+                else if (source.kind === 'tool-jobs' && root.ignored.size) {
+                    // rc.2 has no structured jobId here. Match only the native notice header.
+                    const head = content[0];
+                    const job = head?.type === 'text' && /^background job (\S+)/u.exec(head.text)?.[1];
+                    ignored = !!job && root.ignored.delete(job);
+                } else if (['goal', 'tool-goal'].includes(source.kind)) ignored = root.reportGoal;
+                root.turn = ignored ? 'report' : 'autonomous';
+            }
+        } else return;
+        root.refresh();
+    });
+    const disposed = ctx.on('agent/disposed', ({ agent }) => {
+        const root = owners.get(agent.session.id);
+        if (root?.id !== agent.session.id) return;
+        for (const [id, owner] of owners) if (owner === root) owners.delete(id);
+        for (const [id, owner] of jobs) if (owner === root) jobs.delete(id);
+        root.live.clear();
+        root.turn = undefined;
+        root.refresh();
+    });
+    return () => {
+        start(); end(); events(); disposed();
+        for (const root of owners.values()) clearImmediate(root.pending);
+    };
 }
 
 /** 主聊天 Web 插件: observe typed DSH events and export only finalized background-job replies. */
@@ -94,6 +184,9 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
     };
     process.on('message', probeDrain);
     const stopRecoveryReader = registerBackgroundRecoveryReader(ctx);
+    const stopActivity = watchChatBackground(ctx, (sessionId, busy) => {
+        if (process.connected) process.send?.({ type: 'chat_background', sessionId, busy }, () => {});
+    });
 
     const turns = new WeakMap<Session, TurnState>();
     const stopClaimed = ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
@@ -145,6 +238,7 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
     return () => {
         process.off('message', probeDrain);
         stopRecoveryReader();
+        stopActivity();
         stopClaimed();
         stopSession();
         if (!isDisabled()) output.end();

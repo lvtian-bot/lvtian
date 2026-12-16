@@ -627,6 +627,14 @@
     "statusDisconnected": "Disconnected",
     "statusError": "Connection Error",
     "headerConnecting": "Connecting...",
+    "headerActivity": {
+      "approval": "Waiting for your approval",
+      "question": "Waiting for your answer",
+      "replying": "Replying…",
+      "working": "Working…",
+      "thinking": "Thinking…",
+      "background": "Working in the background…"
+    },
     "headerUpdating": "Updating...",
     "headerWaitingNetwork": "Waiting for network...",
     "headerUpgrading": "Server updating...",

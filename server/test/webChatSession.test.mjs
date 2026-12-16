@@ -38,6 +38,8 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
     ]));
     sessions.addMessage('main', { role: 'user', content: '原会话内容', id: 'old', timestamp: 1, status: 'done' });
     sessions.setDshSessionId('main', 'old-session');
+    const phases = [];
+    engine.onChatActivity = activity => phases.push(activity);
     let n = 0;
     async function ask(prompt, answer) {
         const approvals = [];
@@ -76,9 +78,13 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
     assert.equal(restored.isHandoffPending('main'), true);
     assert.equal(new SessionManager(data).isHandoffPending('main'), false);
     assert.equal(await ask('审批一', true), 'allowed-once');
+    assert.equal(phases[0], 'thinking');
+    assert.ok(phases.includes('working') && phases.includes('replying'));
+    assert.equal(phases.at(-1), 'idle');
     assert.equal(await ask('审批二', false), 'rejected');
     const connection = engine.connection;
     assert.equal(await ask('审批三', 'stop'), '');
+    assert.equal(engine.chatActivity, 'idle');
     assert.equal(JSON.parse(await ask('继续')).prompt, '继续');
     assert.ok(connection && engine.connection === connection, '取消审批不应重连共用宿主');
 
@@ -112,6 +118,7 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
     // 报告库确认可重试时，展示编号不变。Web 必须能接受下一次独立生成请求。
     const submit = connection.transport.prompt.bind(connection.transport);
     const modes = [];
+    phases.length = 0;
     connection.transport.prompt = (...args) => { modes.push(args[4]); return submit(...args); };
     for (const prompt of ['生成报告', '重新生成报告']) {
         let text = '';
@@ -125,6 +132,7 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
     }
     connection.transport.prompt = submit;
     assert.deepEqual(modes, ['queue', 'queue']);
+    assert.deepEqual(phases, []);
 
     for (const [mode, policy] of [['danger-full-access', 'never'], ['workspace-write', 'ask']]) {
         const previous = sessions.getDshSessionId('main');
@@ -197,7 +205,7 @@ test('Web 仅交付本次输入的正式回复，忽略后台作业、草稿和�
             yield event('turn/start', { turn: 2 });
             yield event('user/message', { source: { kind: 'user', rpcId: 'mine' } }, 'append');
             yield { type: 'assistant-stream', frame: { type: 'start', attemptId: 'a', turn: 2 } };
-            yield { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a', chunk: { text: '草稿' } } };
+            yield { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a', chunk: { type: 'text-delta', text: '草稿' } } };
             yield message(2, '历史替换', { op: 'replace' });
             yield message(2, '本次回复');
             yield end(2);
@@ -207,6 +215,7 @@ test('Web 仅交付本次输入的正式回复，忽略后台作业、草稿和�
     const session = new WebChatSession(client, (_id, item) => updates.push(item));
     assert.equal(await session.prompt('one', 'mine', [], new AbortController().signal, 'steer'), 'end_turn');
     assert.deepEqual(updates.map(item => item.kind), ['progress', 'message']);
+    assert.deepEqual(updates[0], { kind: 'progress', activity: 'replying' });
     assert.equal(updates[1].content.text, '本次回复');
 });
 

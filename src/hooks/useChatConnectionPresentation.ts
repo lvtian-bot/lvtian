@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useAssistantStore } from '../store/useAssistantStore';
+import { useChatActivity } from '../store/useChatActivity';
+import type { ChatActivity } from '../types/assistantProtocol';
 import {
     CONNECTING_GRACE_MS,
     MIN_STATUS_VISIBLE_MS,
@@ -13,6 +15,7 @@ import {
 
 export interface ChatConnectionPresentation {
     headerMode: ChatHeaderConnectionMode;
+    activity?: Exclude<ChatActivity, 'idle'> | 'approval' | 'question';
 }
 
 function isImmediateStatus(mode: ChatHeaderConnectionMode): boolean {
@@ -38,6 +41,9 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
     const connectionErrorKind = useAssistantStore((state) => state.connectionErrorKind);
     const isNetworkOffline = useAssistantStore((state) => state.isNetworkOffline);
     const isServerUpgrading = useAssistantStore((state) => state.isServerUpgrading);
+    const activity = useChatActivity();
+    const waiting = useAssistantStore(state => state.pendingApprovals.some(a => a.status === 'pending')
+        ? 'approval' : state.pendingQuestions.length ? 'question' : undefined);
 
     const hasServerConfig = Boolean(serverUrl);
     const credentialsReady = credentialsStatus === 'ready';
@@ -258,7 +264,10 @@ export function useChatConnectionPresentation(): ChatConnectionPresentation {
     const effectiveHeaderMode: ChatHeaderConnectionMode =
         shouldWaitForReachability && showUnreachable ? 'unreachable' : headerMode;
 
+    const canShowActivity = foreground.active && hasServerConfig && credentialsReady && !isServerUpgrading
+        && connectionState === 'connected' && effectiveHeaderMode === 'title';
     return {
         headerMode: effectiveHeaderMode,
+        activity: canShowActivity ? waiting ?? (activity === 'idle' ? undefined : activity) : undefined,
     };
 }
