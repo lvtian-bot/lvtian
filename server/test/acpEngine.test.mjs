@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import * as acp from '@agentclientprotocol/sdk';
 import { WebEngineManager, formatToolDetails, extractToolOutput } from './fixtures/chatContract.mjs';
+import { setDshModelSelection } from '../dist/dshConfigManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 
@@ -48,6 +49,13 @@ function createMockEngineApp(options = {}) {
             }
             activeOnConnection.add(c.params.sessionId);
             return { configOptions: [] }; // DSH rc.5 resumes the requested ID without returning it.
+        })
+        .onRequest(acp.methods.agent.session.setConfigOption, ({ params: { sessionId, configId, value } }) => {
+            if (!activeOnConnection.has(sessionId)) {
+                throw new acp.RequestError(-32002, 'session not active on this connection');
+            }
+            options.configOptionLog?.push({ sessionId, configId, value });
+            return { configOptions: [] };
         })
         .onRequest(acp.methods.agent.session.prompt, async (c) => {
             const sessionId = c.params.sessionId;
@@ -251,6 +259,7 @@ function buildManager(agentOptions = {}, managerOptions = {}) {
 
     const manager = new WebEngineManager(tmp, memoryManager, sessionManager, {
         connectEngine,
+        dshProfileDir: tmp,
         ...managerOptions,
     });
     return { manager, sessionManager, memoryManager, tmp };
@@ -285,15 +294,29 @@ test('目录委派准入窗口停止：不发送原提示，也不吞下次请�
     assert.equal(lastStatus(events), 'done');
 });
 
-test('任务执行：文本增量聚合、终态 completed、引擎会话绑定持久化', async () => {
-    const { manager, sessionManager } = buildManager({ chunkCount: 3 });
+test('任务执行：设置模型、聚合文本增量并持久化已完成的引擎会话', async t => {
+    const model = { provider: 'test-provider', model: 'test-model' };
+    const configOptionLog = [];
+    const { manager, sessionManager, tmp } = buildManager({ chunkCount: 3, configOptionLog });
+    t.after(async () => {
+        await manager.stopAll();
+        sessionManager.close();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
+    setDshModelSelection(model, tmp);
     const events = [];
     await manager.execute('main', 'asst-1', '你好', collectCallbacks(events));
 
+    const sessionId = sessionManager.getDshSessionId('main');
+    assert.ok(sessionId, '应持久化引擎侧会话 ID');
+    assert.deepStrictEqual(configOptionLog, [{
+        sessionId,
+        configId: 'model',
+        value: JSON.stringify([model.provider, model.model]),
+    }]);
     assert.strictEqual(deltas(events), 'chunk-1chunk-2chunk-3');
     assert.strictEqual(lastStatus(events), 'done');
     assert.strictEqual(sessionManager.getOrCreateSession('main').taskState, 'completed');
-    assert.ok(sessionManager.getDshSessionId('main'), '应持久化引擎侧会话 ID');
 });
 
 test('审批允许：请求转发客户端，应答后任务继续并完成', async () => {
