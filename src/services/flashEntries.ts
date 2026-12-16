@@ -12,6 +12,7 @@ export interface FlashChange {
     before?: string;
     after?: string;
     copies?: number;
+    remaining?: number; // 删除或编辑后至少还应保留的相同原文份数
 }
 
 export const normalizeNoteBody = (body: string) => body.replace(/\r\n?/g, '\n').trimEnd();
@@ -40,11 +41,25 @@ export function parseNotes(text: string, filePath = ''): FlashNote[] {
 
 // 始终在传入的正文上按条操作。未命中的删除不影响其他版本，未命中的编辑保留为新条目。
 export function applyChanges(text: string, changes: FlashChange[]): string {
-    if (!changes.length) return text;
+    return changes.length ? planChanges(text, changes).content : text;
+}
+
+export function planChanges(text: string, changes: FlashChange[]) {
     const { prefix, blocks } = split(text);
+    let prepared = changes;
     let changed = false;
-    for (const { id, before, after, copies = 1 } of changes) {
-        const index = before === undefined ? -1 : blocks.findIndex(b => b.id === id && b.body === before);
+    for (const [position, change] of changes.entries()) {
+        const { id, before, after, copies = 1, remaining = 0 } = change;
+        let index = -1;
+        if (before !== undefined) {
+            const matches = blocks.filter(b => b.id === id && b.body === before);
+            if (matches.length > remaining) index = blocks.indexOf(matches[0]);
+            // 原文完全相同的副本没有独立标识。写入前记住保留数量，重试只消耗超出的份数。
+            if (matches.length - 1 > remaining) {
+                if (prepared === changes) prepared = changes.slice();
+                prepared[position] = { ...change, remaining: matches.length - 1 };
+            }
+        }
         if (after === undefined) {
             if (index >= 0) {
                 blocks.splice(index, 1);
@@ -66,14 +81,14 @@ export function applyChanges(text: string, changes: FlashChange[]): string {
             blocks.push({ id, header, body, raw: header + '\n' + after });
         }
     }
-    if (!changed) return text;
-    if (!blocks.length && !prefix.trim()) return '';
+    if (!changed) return { content: text, prepared };
+    if (!blocks.length && !prefix.trim()) return { content: '', prepared };
     let result = prefix;
     for (const block of blocks) {
         if (result && !result.endsWith('\n')) result += '\n\n';
         result += block.raw;
     }
-    return result;
+    return { content: result, prepared };
 }
 
 // 只折叠还没有发出的连续编辑。已经在途的操作必须等网盘确认。

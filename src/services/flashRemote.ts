@@ -1,7 +1,7 @@
 import { useSettingsStore } from '../store/useSettingsStore';
 import { cloudService } from './CloudService';
 import { archivePaths, cacheFlash, readFlashCache } from './flashCache';
-import { applyChanges, type FlashChange } from './flashEntries';
+import { planChanges, type FlashChange } from './flashEntries';
 import { flashPaths, getFlashLocationKey, isFlashPath, type Settings } from './flashNoteLocation';
 import { flashOutbox } from './flashOutbox';
 import { recordOperation } from './operationDiagnostics';
@@ -28,13 +28,18 @@ async function submit(settings: Settings, path: string, changes: FlashChange[]) 
             checkAccount(settings);
             const remote = await cloudService.readFlashFile(path, true);
             checkAccount(settings);
-            const content = applyChanges(remote?.content ?? '', changes);
+            const { content, prepared } = planChanges(remote?.content ?? '', changes);
             if (content === (remote?.content ?? '')) {
                 // 包括写入成功但上次回执丢失，以及对方已删除的条目。
                 await cacheFlash(settings, path, remote && { content, version: remote.etag });
                 return;
             }
             if (remote && !remote.etag) throw Object.assign(new Error('Missing version'), { code: 'WEBDAV_ETAG_REQUIRED' });
+            if (prepared !== changes) {
+                await flashOutbox.updateSending(settings, path, prepared);
+                changes = prepared;
+                checkAccount(settings);
+            }
             await cloudService.writeFlashFile(path, content, remote?.etag ?? null);
             await cacheFlash(settings, path, { content });
             return;
@@ -58,7 +63,7 @@ export async function refreshFlash(settings: Settings, full: boolean, publish: (
                 const changes = await flashOutbox.start(settings, path);
                 if (!changes.length) break;
                 await submit(settings, path, changes);
-                if (!await flashOutbox.finish(settings, path)) break;
+                if (!await flashOutbox.updateSending(settings, path, [])) break;
             }
             publish();
         } catch (error) {

@@ -93,10 +93,10 @@ export const flashOutbox = {
             return changes;
         });
     },
-    finish(settings: Settings, path: string) {
+    updateSending(settings: Settings, path: string, changes: FlashChange[] = []) {
         return local(async () => {
             const box = await load(settings);
-            box.sending = box.sending.filter(c => c.path !== path);
+            box.sending = box.sending.filter(c => c.path !== path).concat(changes);
             await save(settings, box);
             return box.pending.some(c => c.path === path);
         });

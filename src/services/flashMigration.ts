@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { stableHash } from '../utils/identityHash';
 import { fsService } from './FileSystemService';
 import { cacheFlash } from './flashCache';
-import { parseNotes, type FlashChange } from './flashEntries';
+import { parseNotes, planChanges, type FlashChange } from './flashEntries';
 import { flashPaths, isFlashPath, type Settings } from './flashNoteLocation';
 
 interface LegacyRecord {
@@ -30,7 +30,7 @@ function recover(path: string, content: string, base: string | null) {
         if (edit) edit.before = before;
         else changes.push({ path, id, before });
     }
-    return changes;
+    return base === null ? changes : planChanges(base, changes).prepared;
 }
 
 export async function migrateFlash(settings: Settings, commit: (changes: FlashChange[]) => Promise<void>) {

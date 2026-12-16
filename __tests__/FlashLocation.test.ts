@@ -396,3 +396,25 @@ it('旧版无法识别的正文保留原件，不能视为删除全部闪念', a
     expect(await visible()).toBe(note('云端原件'));
     expect(uploads).toEqual([]);
 });
+
+it.each(['删除', '修改'])('%s两份完全相同的闪念之一，回执丢失后重启重试不能再动另一份', async action => {
+    remote.set(main, note('相同') + '\n\n' + note('相同'));
+    await sync();
+    offline();
+    if (action === '删除') await flashNoteService.deleteNote(id, main, '相同');
+    else await flashNoteService.updateNote(id, '新版本', main, '相同');
+    await sync();
+    online();
+    jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async (path, content) => {
+        remote.set(path, content);
+        throw new Error('回执丢失');
+    });
+    await sync();
+    expect(await changes()).toHaveLength(1);
+    const restarted = new FlashNoteService();
+    await restarted.syncAll();
+    expect(await changes()).toHaveLength(0);
+    expect(cloudService.writeFlashFile).toHaveBeenCalledTimes(1);
+    expect(restarted.parseNotes(remote.get(main)!).map(n => n.content).sort())
+        .toEqual((action === '删除' ? ['相同'] : ['相同', '新版本']).sort());
+});
