@@ -1,10 +1,11 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useMemo, useRef } from 'react';
+import React, { useEffect, useMemo, useRef } from 'react';
 import { Platform, StyleSheet, Text, View, type ViewProps } from 'react-native';
 import { requireNativeView, requireOptionalNativeModule } from 'expo';
 import * as Linking from 'expo-linking';
 import { useTranslation } from 'react-i18next';
 import { EnrichedMarkdownText, type MarkdownRenderers, type MarkdownStyle } from 'react-native-enriched-markdown';
+import { ensureSessionToken, getCachedSessionToken, isCachedSessionTokenExpired } from '../services/assistantAuthSession';
 import { getChatReplyImageSource } from '../services/ServerFileService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import type { FontSizeMetrics } from '../utils/fontSize';
@@ -46,8 +47,8 @@ function imageSource(url: string, enabled: boolean) {
     if (/^https?:\/\//i.test(url)) return { uri: url };
     const path = enabled && chatFilePath(url);
     if (!path) return undefined;
-    const { credentialsStatus, serverUrl, sessionToken } = useAssistantStore.getState();
-    if (credentialsStatus !== 'ready') return undefined;
+    const { credentialsStatus, serverUrl, deviceKeyFingerprint, sessionToken } = useAssistantStore.getState();
+    if (credentialsStatus !== 'ready' || isCachedSessionTokenExpired(serverUrl, deviceKeyFingerprint)) return undefined;
     const source = getChatReplyImageSource(serverUrl, sessionToken, { path });
     return source?.uri ? { uri: source.uri, headers: source.headers } : undefined;
 }
@@ -70,6 +71,9 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     const { t } = useTranslation();
     const touch = useRef({ x: 0, y: 0 });
     const markdownStyle = useMemo(() => getMarkdownStyle(metrics, colors), [metrics, colors]);
+    const credentialsStatus = useAssistantStore(state => state.credentialsStatus);
+    const serverUrl = useAssistantStore(state => state.serverUrl);
+    const deviceKeyFingerprint = useAssistantStore(state => state.deviceKeyFingerprint);
     const sessionToken = useAssistantStore(state => state.sessionToken);
     const preview = localImages?.onPreview;
     const enabled = !!localImages?.enabled && !streaming;
@@ -82,6 +86,14 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
     }
     const hasImages = text.includes('![');
     const renderers = useMemo(() => mediaRenderers(enabled, colors, preview), [enabled, colors, preview]);
+
+    useEffect(() => {
+        if (!hasImages || !enabled || credentialsStatus !== 'ready' || !serverUrl || !deviceKeyFingerprint) return;
+        getCachedSessionToken(serverUrl, deviceKeyFingerprint);
+        if (!useAssistantStore.getState().sessionToken) {
+            void ensureSessionToken(serverUrl, deviceKeyFingerprint, { allowHttp: true }).catch(() => undefined);
+        }
+    }, [hasImages, enabled, credentialsStatus, serverUrl, deviceKeyFingerprint, sessionToken]);
 
     const interactive = !!actions && !streaming;
     const regions = useMemo(() => interactive ? markdownSwipeRegions(text) : undefined, [interactive, text]);
@@ -105,6 +117,13 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
             renderers={hasImages || /<video/i.test(text) ? renderers : undefined}
             resolveImageSource={hasImages ? ({ url }) => imageSource(url, enabled) ?? blockedImage : undefined}
             onImagePress={preview ? ({ url }) => {
+                if (enabled && credentialsStatus === 'ready' && serverUrl && deviceKeyFingerprint) {
+                    getCachedSessionToken(serverUrl, deviceKeyFingerprint);
+                    if (!useAssistantStore.getState().sessionToken) {
+                        void ensureSessionToken(serverUrl, deviceKeyFingerprint, { allowHttp: true }).catch(() => undefined);
+                        return;
+                    }
+                }
                 const source = imageSource(url, enabled);
                 if (source) preview(source);
             } : undefined}

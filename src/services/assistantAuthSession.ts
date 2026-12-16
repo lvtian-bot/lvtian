@@ -140,6 +140,14 @@ export function getCachedSessionToken(serverUrl: string, keyFingerprint: string)
     return entry.sessionToken;
 }
 
+export function isCachedSessionTokenExpired(serverUrl: string, keyFingerprint: string): boolean {
+    const trimmedFingerprint = keyFingerprint.trim();
+    if (!trimmedFingerprint || !serverUrl.trim()) return false;
+    const entry = sessionCache.get(sessionKey(serverUrl, trimmedFingerprint));
+    if (!entry) return false;
+    return entry.expiresAt - currentServerNowMs(serverUrl) <= SESSION_EXPIRY_SAFETY_MARGIN_MS;
+}
+
 export function invalidateSessionToken(
     serverUrl: string,
     keyFingerprint: string,
@@ -149,13 +157,21 @@ export function invalidateSessionToken(
     if (!trimmedFingerprint || !serverUrl.trim()) return;
     const key = sessionKey(serverUrl, trimmedFingerprint);
     const current = sessionCache.get(key);
-    invalidationSeqByKey.set(key, (invalidationSeqByKey.get(key) ?? 0) + 1);
-    if (current && (!expectedToken || current.sessionToken === expectedToken)) {
+    if (expectedToken !== undefined) {
+        const trimmedExpected = expectedToken.trim();
+        if (!trimmedExpected || !current || current.sessionToken !== trimmedExpected) {
+            return;
+        }
+        invalidationSeqByKey.set(key, (invalidationSeqByKey.get(key) ?? 0) + 1);
         sessionCache.delete(key);
         sessionTokenListener?.(serverUrl, trimmedFingerprint, '');
-    } else if (!expectedToken) {
-        sessionTokenListener?.(serverUrl, trimmedFingerprint, '');
+        return;
     }
+    invalidationSeqByKey.set(key, (invalidationSeqByKey.get(key) ?? 0) + 1);
+    if (current) {
+        sessionCache.delete(key);
+    }
+    sessionTokenListener?.(serverUrl, trimmedFingerprint, '');
 }
 
 export function clearAllAuthSessions(): void {

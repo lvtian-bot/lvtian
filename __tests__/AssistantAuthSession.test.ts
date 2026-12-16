@@ -237,4 +237,34 @@ describe('assistantAuthSession', () => {
             sessionToken: 'ws-fallback-sess',
         });
     });
+
+    it('keeps concurrent force-refresh token cached when a second caller invalidates the same stale token', async () => {
+        const listenerCalls: string[] = [];
+        setSessionTokenListener((_url, _fp, token) => listenerCalls.push(token));
+        cacheSessionToken(serverUrl, fingerprint, 'expired-tok', Date.now() + 3600_000);
+
+        const d = deferred<{ status: number; ok: boolean; redirected: boolean; json: () => Promise<unknown> }>();
+        mockFetch.mockReturnValueOnce(d.promise);
+
+        invalidateSessionToken(serverUrl, fingerprint, 'expired-tok');
+        const p1 = ensureSessionToken(serverUrl, fingerprint, { forceRefresh: true });
+        invalidateSessionToken(serverUrl, fingerprint, 'expired-tok');
+        const p2 = ensureSessionToken(serverUrl, fingerprint, { forceRefresh: true });
+
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        d.resolve({
+            status: 200,
+            ok: true,
+            redirected: false,
+            json: async () => ({
+                sessionToken: 'fresh-tok',
+                expiresAt: Date.now() + 3600_000,
+            }),
+        });
+
+        await expect(p1).resolves.toBe('fresh-tok');
+        await expect(p2).resolves.toBe('fresh-tok');
+        expect(getCachedSessionToken(serverUrl, fingerprint)).toBe('fresh-tok');
+        expect(listenerCalls.at(-1)).toBe('fresh-tok');
+    });
 });

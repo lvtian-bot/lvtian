@@ -31,6 +31,7 @@ describe('聊天 Markdown 原生组件接入', () => {
         await ReactTestRenderer.act(async () => renderer?.unmount());
         renderer = undefined;
         resetChatReplyImageRetryStateForTest();
+        authSession.clearAllAuthSessions();
         jest.restoreAllMocks();
         jest.clearAllMocks();
     });
@@ -139,6 +140,93 @@ describe('聊天 Markdown 原生组件接入', () => {
             expect(slotRenderer!.root.findAllByType(Image)).toHaveLength(1);
         } finally {
             await ReactTestRenderer.act(async () => slotRenderer?.unmount());
+            useAssistantStore.setState(saved);
+        }
+    });
+
+    it('仅含行内本地图片且会话过期时自动刷新凭据并重新解析图片', async () => {
+        const saved = useAssistantStore.getState();
+        const ensureSpy = jest.spyOn(authSession, 'ensureSessionToken').mockImplementation(async (url, fp) => {
+            authSession.cacheSessionToken(url, fp, 'refreshed-inline-tok', Date.now() + 3600_000);
+            return 'refreshed-inline-tok';
+        });
+        let inlineRenderer: ReactTestRenderer.ReactTestRenderer | undefined;
+        try {
+            authSession.cacheSessionToken('https://example.org', 'SHA256:fixture', 'expired-24h', Date.now() - 10_000);
+            useAssistantStore.setState({
+                credentialsStatus: 'ready',
+                serverUrl: 'https://example.org',
+                deviceKeyFingerprint: 'SHA256:fixture',
+                sessionToken: 'expired-24h',
+            });
+            const inlineText = '结果 ![内嵌图](chart.png) 完成';
+            await ReactTestRenderer.act(async () => {
+                inlineRenderer = ReactTestRenderer.create(
+                    <ChatMarkdownBubble
+                        text={inlineText}
+                        metrics={metrics}
+                        localImages={{ enabled: true, onPreview: preview, serverIdentity: 'srv-inline' }}
+                    />,
+                );
+            });
+            expect(ensureSpy).toHaveBeenCalledTimes(1);
+            expect(useAssistantStore.getState().sessionToken).toBe('refreshed-inline-tok');
+            const refreshedSource = inlineRenderer!.root.findByType(EnrichedMarkdownText).props.resolveImageSource({ url: 'chart.png' });
+            expect(refreshedSource).toEqual({
+                uri: 'https://example.org/api/chat/image?path=chart.png',
+                headers: { Authorization: 'Bearer refreshed-inline-tok' },
+            });
+        } finally {
+            await ReactTestRenderer.act(async () => inlineRenderer?.unmount());
+            useAssistantStore.setState(saved);
+        }
+    });
+
+    it('令牌刷新失败导致无令牌失败态后，用户点击图片占位仍可重新获取会话并恢复显示', async () => {
+        const saved = useAssistantStore.getState();
+        const ensureSpy = jest.spyOn(authSession, 'ensureSessionToken')
+            .mockRejectedValueOnce(new Error('network timeout'))
+            .mockImplementationOnce(async (url, fp) => {
+                authSession.cacheSessionToken(url, fp, 'tok-recovered', Date.now() + 3600_000);
+                return 'tok-recovered';
+            });
+        let imgRenderer: ReactTestRenderer.ReactTestRenderer | undefined;
+        try {
+            authSession.cacheSessionToken('https://example.org', 'SHA256:fixture', 'tok-1', Date.now() + 3600_000);
+            useAssistantStore.setState({
+                credentialsStatus: 'ready',
+                serverUrl: 'https://example.org',
+                deviceKeyFingerprint: 'SHA256:fixture',
+                sessionToken: 'tok-1',
+            });
+            await ReactTestRenderer.act(async () => {
+                imgRenderer = ReactTestRenderer.create(
+                    <ChatReplyImage reference={{ path: 'retry.png' }} description="图表" onPreview={preview} />,
+                );
+            });
+
+            // 第一次加载失败并刷新令牌超时 -> sessionToken 被清空，组件标为 failed 但按钮保持可点击重试
+            await ReactTestRenderer.act(async () => {
+                imgRenderer!.root.findByType(Image).props.onError();
+            });
+            expect(ensureSpy).toHaveBeenCalledTimes(1);
+            expect(useAssistantStore.getState().sessionToken).toBe('');
+            expect(imgRenderer!.root.findAllByType(Image)).toHaveLength(0);
+            const retryButton = imgRenderer!.root.findByType(TouchableOpacity);
+            expect(retryButton.props.disabled).toBe(false);
+
+            // 网络恢复后点击占位重试 -> 重新签发会话令牌并加载图片
+            await ReactTestRenderer.act(async () => {
+                retryButton.props.onPress();
+            });
+            expect(ensureSpy).toHaveBeenCalledTimes(2);
+            expect(useAssistantStore.getState().sessionToken).toBe('tok-recovered');
+            expect(imgRenderer!.root.findByType(Image).props.source).toEqual({
+                uri: 'https://example.org/api/chat/image?path=retry.png',
+                headers: { Authorization: 'Bearer tok-recovered' },
+            });
+        } finally {
+            await ReactTestRenderer.act(async () => imgRenderer?.unmount());
             useAssistantStore.setState(saved);
         }
     });

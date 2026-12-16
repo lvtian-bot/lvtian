@@ -3,7 +3,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { StyleSheet, Text, TouchableOpacity } from 'react-native';
 import { Image, type ImageSource } from 'expo-image';
 import { useTranslation } from 'react-i18next';
-import { ensureSessionToken, invalidateSessionToken } from '../services/assistantAuthSession';
+import { ensureSessionToken, getCachedSessionToken, invalidateSessionToken, isCachedSessionTokenExpired } from '../services/assistantAuthSession';
 import { getChatReplyImageSource, type ChatReplyImageReference } from '../services/ServerFileService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useBubblePress } from './ChatBubbleSurface';
@@ -59,12 +59,22 @@ export function ChatReplyImage({ reference, description, onPreview }: {
     const failed = Boolean(retryKey && imageErrorStates.get(retryKey)?.failed);
 
     useEffect(() => {
-        if (ready && serverUrl && deviceKeyFingerprint && !sessionToken && !failed) {
-            void ensureSessionToken(serverUrl, deviceKeyFingerprint, { allowHttp: true }).catch(() => undefined);
+        if (!ready || !serverUrl || !deviceKeyFingerprint || failed) return;
+        if (isCachedSessionTokenExpired(serverUrl, deviceKeyFingerprint)) {
+            getCachedSessionToken(serverUrl, deviceKeyFingerprint);
         }
-    }, [ready, serverUrl, deviceKeyFingerprint, sessionToken, failed]);
+        if (!useAssistantStore.getState().sessionToken) {
+            void ensureSessionToken(serverUrl, deviceKeyFingerprint, { allowHttp: true }).catch(() => {
+                if (retryKey) {
+                    setImageErrorState(retryKey, { refreshed: true, failed: true });
+                    if (isMountedRef.current) setRetryTick(v => v + 1);
+                }
+            });
+        }
+    }, [ready, serverUrl, deviceKeyFingerprint, sessionToken, failed, retryKey]);
 
     const source = ready ? getChatReplyImageSource(serverUrl, sessionToken, reference) : undefined;
+    const canRetry = Boolean(failed && ready && serverUrl.trim() && deviceKeyFingerprint.trim());
     const handleImageLoad = () => {
         if (retryKey && imageErrorStates.delete(retryKey) && isMountedRef.current) {
             setRetryTick(v => v + 1);
@@ -92,7 +102,7 @@ export function ChatReplyImage({ reference, description, onPreview }: {
         <TouchableOpacity
             style={styles.preview}
             activeOpacity={0.85}
-            disabled={!source}
+            disabled={!source && !canRetry}
             accessibilityRole="button"
             accessibilityLabel={description || t('chat.previewImage')}
             onLongPress={onLongPress}
