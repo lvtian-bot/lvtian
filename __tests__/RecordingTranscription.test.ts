@@ -39,7 +39,7 @@ function response(value: unknown, status = 200): FetchResponse {
 async function run(action: 'open' | 'start' | 'restart') {
     const result = await new Promise<RecordingNotes>(resolve => {
         watchRecordingNotes(recording, state => {
-            if (!['loading', 'uploading', 'transcribing', 'summarizing'].includes(state.phase)) resolve(state);
+            if (!['loading', 'archiving', 'uploading', 'transcribing', 'summarizing'].includes(state.phase)) resolve(state);
         }, action);
     });
     await new Promise(resolve => setTimeout(resolve, 0));
@@ -199,6 +199,7 @@ it('已登记总结时先通知详情页选中总结，再从网盘加载正文'
 
 it.each([
     ['# **周五**的[安排](https://example.org)\n\n## 概览\n仅留云端', '周五的安排'],
+    ['# 销量复盘与交付安排\n\n# 甲品牌销量复盘\n\n## 会后落实\n周五复核\n\n# 乙公司交付安排', '销量复盘与交付安排'],
     ['## 概览\n仅留云端', null],
 ])('已有录音补取并缓存一级标题，列表可接收后台生成结果 %s', async (content, expected) => {
     const update = jest.fn();

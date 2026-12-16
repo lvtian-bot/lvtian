@@ -9,7 +9,7 @@ import {
     summarizeRecording, transcriptMarkdown, uploadToQwen,
 } from './qwenRecording';
 
-type Phase = 'loading' | 'ready' | 'needSettings' | 'uploading' | 'transcribing' | 'summarizing'
+type Phase = 'loading' | 'ready' | 'needSettings' | 'archiving' | 'uploading' | 'transcribing' | 'summarizing'
     | 'readFailed' | 'processFailed' | 'uncertain';
 
 export interface RecordingNotes {
@@ -18,6 +18,10 @@ export interface RecordingNotes {
     segments?: RecordingSegment[];
     summary?: string;
     hasSummary?: boolean;
+    /** 本次提交转写的时间，用于显示已用时长。恢复已有任务时不知道真实起点，不设置 */
+    transcribingSince?: number;
+    /** 最近一次向云端查询转写进度的时间 */
+    checkedAt?: number;
 }
 
 type Listener = (state: RecordingNotes) => void;
@@ -32,7 +36,11 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
     const upload = !status.uploaded;
     let segments: RecordingSegment[] | undefined;
     let summary: string | undefined;
-    const publish = (phase: Phase) => update({ phase, segments, summary, upload, hasSummary: status.hasSummary || !!summary });
+    let transcribingSince: number | undefined;
+    let checkedAt: number | undefined;
+    const publish = (phase: Phase) => update({
+        phase, segments, summary, upload, hasSummary: status.hasSummary || !!summary, transcribingSince, checkedAt,
+    });
     // 先告知详情页本机登记状态，选择初始标签无需等待网盘。
     publish('loading');
     if (!status.configured) return publish(status.hasTranscript || status.hasSummary ? 'readFailed' : 'needSettings');
@@ -66,10 +74,11 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
     if (!start && (!task || segments)) return publish(segments && !summary ? 'processFailed' : 'ready');
     try {
         if (upload) {
-            publish('uploading');
+            publish('archiving');
             await prepareRecordingNotes(recording);
         }
         if (!segments) {
+            let submittedAt: number | undefined;
             // Only the transcript name is known before the paid request.
             if (!status.hasTranscript) await readRecordingNote(id, 'transcript');
             if (!task || task === unknownTask) {
@@ -79,6 +88,7 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
                 await saveRecordingTask(id, unknownTask);
                 try {
                     task = await submitTranscription(file, settings, duration);
+                    submittedAt = Date.now();
                     await saveRecordingTask(id, task);
                 } catch (error) {
                     if (error instanceof QwenError && [400, 401, 403, 404, 413, 415, 422, 429].includes(error.status)) {
@@ -88,16 +98,19 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
                     return publish('uncertain');
                 }
             }
+            transcribingSince = submittedAt;
             publish('transcribing');
             const deadline = Date.now() + 60 * 60_000;
             while (!segments) {
                 if (Date.now() > deadline || (await recordingNoteStatus(recording)).task !== task) return publish('processFailed');
                 const result = await pollTranscription(task, settings);
+                checkedAt = Date.now();
                 if (result === null) {
                     await saveRecordingTask(id);
                     return publish('processFailed');
                 }
                 if (!result) {
+                    publish('transcribing');
                     await new Promise(resolve => setTimeout(resolve, 5000));
                     continue;
                 }
