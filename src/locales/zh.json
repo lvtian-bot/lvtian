@@ -624,6 +624,14 @@
     "statusDisconnected": "服务未连接",
     "statusError": "连接异常",
     "headerConnecting": "连接中…",
+    "headerActivity": {
+      "approval": "等待你确认",
+      "question": "等待你回答",
+      "replying": "正在回复…",
+      "working": "正在工作…",
+      "thinking": "正在思考…",
+      "background": "后台工作中…"
+    },
     "headerUpdating": "更新中…",
     "headerWaitingNetwork": "等待网络…",
     "headerUpgrading": "服务端升级中…",

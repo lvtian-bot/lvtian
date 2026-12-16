@@ -32,7 +32,7 @@ type HeaderStatusIndicator = 'spinner' | 'cloud-off' | 'error-outline';
 interface HeaderStatusPresentation {
     text: string;
     tone: HeaderStatusTone;
-    indicator: HeaderStatusIndicator;
+    indicator?: HeaderStatusIndicator;
 }
 
 function getHeaderStatusPresentation(
@@ -111,7 +111,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
     const size = useSettingsStore(state => state.chatAvatarSize);
     const displayName = useSettingsStore(state => state.assistantDisplayName);
     const [nameHeight, setNameHeight] = useState(identityLayout.nameLineHeight);
-    const { headerMode } = useChatConnectionPresentation();
+    const { headerMode, activity } = useChatConnectionPresentation();
     const reduceMotion = useReducedMotion();
     const hasMountedRef = useRef(false);
     const prevModeRef = useRef<ChatHeaderConnectionMode>(headerMode);
@@ -151,9 +151,10 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
         transform: [{ translateY: translateY.value }],
     }));
 
-    const isStatus = headerMode !== 'title';
     const name = displayName ?? t('about.appName');
-    const status = isStatus ? getHeaderStatusPresentation(headerMode, t) : undefined;
+    const status: HeaderStatusPresentation | undefined = headerMode !== 'title'
+        ? getHeaderStatusPresentation(headerMode, t)
+        : activity && { text: t(`assistant.headerActivity.${activity}`), tone: 'neutral' };
 
     return (
         <SafeAreaView edges={['top', 'left', 'right']} style={styles.container} pointerEvents="box-none"
@@ -173,7 +174,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
                         onLayout={event => setNameHeight(event.nativeEvent.layout.height)}>{name}</Text>
                     {status && (
                         <Animated.View style={[styles.status, animatedStyle]} accessibilityLiveRegion="polite" testID="chat-header-status">
-                            <View style={styles.spinnerSlot}>
+                            {status.indicator && <View style={styles.spinnerSlot}>
                                 {status.indicator === 'spinner' ? (
                                     <ActivityIndicator size={Platform.OS === 'android' ? 12 : 'small'}
                                         color={colors.textSecondary} style={Platform.OS === 'ios' ? styles.iosSpinnerScale : undefined} />
@@ -184,7 +185,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
                                         color={status.tone === 'danger' ? colors.dangerText : colors.warnText}
                                     />
                                 )}
-                            </View>
+                            </View>}
                             <Text
                                 testID="chat-header-status-text"
                                 style={[

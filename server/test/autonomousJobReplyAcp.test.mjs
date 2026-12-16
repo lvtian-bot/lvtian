@@ -197,10 +197,13 @@ test('real Web job leaves chat available and publishes one persistent reply afte
 test('Web 在自主轮中途订阅：真实用户消息进入下一步，旧正文不串入且不重复交付', { timeout: 20_000 }, async t => {
     const { engine, sessions, dataDir, releaseFile, releaseReply, expectNormalTurn } = await startRuntime(t, true);
     await expectNormalTurn('before', '启动作业');
+    await until(() => engine.chatActivity === 'background', '主聊天作业未显示');
     await fs.writeFile(releaseFile, 'settle');
     await until(() => fs.stat(`${releaseReply}.started`).catch(() => false), '自主轮未开始');
+    await until(() => engine.chatActivity === 'background', '自主轮未显示');
     const sessionId = sessions.getDshSessionId('main');
     const pending = expectNormalTurn('during', '追加输入');
+    assert.equal(engine.chatActivity, 'thinking');
     try {
         const item = await until(async () => {
             const result = await engine.connection.transport.client.chat.state({ sessionId });
@@ -212,6 +215,7 @@ test('Web 在自主轮中途订阅：真实用户消息进入下一步，旧正�
         await pending;
     }
     assert.equal(await engine.waitForSafeReclaim(3000, 'chat'), true);
+    await until(() => engine.chatActivity === 'idle', '自主轮未清除');
     assert.deepEqual(persistedReports(dataDir), []);
 });
 

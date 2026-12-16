@@ -1145,6 +1145,11 @@ test('任务无进展超时：实时/重连/重启保留原因正文，回收后
     t.after(() => reconnected.close());
     reconnected.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
     const sync = await waitForMsg(replay, m => m.type === 'sync_result', 'reconnect sync');
+    const idle = { type: 'chat_activity', sessionId: 'main', activity: 'idle' };
+    assert.deepEqual(replay.find(m => m.type === 'chat_activity'), idle);
+    await waitForMsg(replay, m => m.type === 'chat_activity' && replay.indexOf(m) > replay.indexOf(sync), 'replay activity');
+    assert.deepEqual(replay[replay.indexOf(sync) + 1], idle);
+    assert.ok(received.some(m => m.type === 'chat_activity' && m.activity === 'replying'));
     assert.equal(sync.messages.find(m => m.id === original.id).errorMessage, 'task_timeout');
     assert.equal(sync.messages.find(m => m.id === original.id).content, 'partial work');
     const cold = new SessionManager(tmp).getOrCreateSession('main').messages.find(m => m.id === original.id);

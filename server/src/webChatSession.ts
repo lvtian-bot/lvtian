@@ -11,7 +11,7 @@ export type ChatUpdate =
     | { kind: 'message'; messageId: string; content: ChatPromptBlock }
     | { kind: 'thinking'; content?: { type: 'text'; text: string } }
     | { kind: 'toolStart' | 'toolUpdate'; toolCallId: string; title?: string; status: string; rawInput?: unknown; content?: unknown; toolKind?: string }
-    | { kind: 'progress' }
+    | { kind: 'progress'; activity?: 'thinking' | 'replying' }
     | { kind: 'usage'; used: number; size: number };
 
 export interface ChatTransport {
@@ -191,7 +191,12 @@ export class WebChatSession implements ChatTransport {
                 if (frame.type === 'assistant-stream') {
                     const part = frame.frame;
                     if (part.type === 'start' && current.owned && part.turn === turn) attempt = part.attemptId;
-                    if (part.type === 'chunk' && part.attemptId === attempt) post({ kind: 'progress' });
+                    if (part.type === 'chunk' && part.attemptId === attempt) {
+                        const chunk = part.chunk && typeof part.chunk === 'object' && !Array.isArray(part.chunk) ? part.chunk : undefined;
+                        const activity = chunk?.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text.trim() ? 'replying'
+                            : chunk?.type === 'reasoning-delta' ? 'thinking' : undefined;
+                        post({ kind: 'progress', activity });
+                    }
                     if (part.type === 'end' && part.attemptId === attempt) attempt = undefined;
                     continue;
                 }

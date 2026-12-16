@@ -317,6 +317,7 @@ export class LvtianServer {
         this.webEngine = webEngine;
         this.chat = this.createChatExecution();
         this.webEngine.onAutonomousJobReply = (sessionId, reply) => this.publishAutonomousJobReply(sessionId, reply);
+        this.webEngine.onChatActivity = activity => this.broadcastSession('main', { type: 'chat_activity', sessionId: 'main', activity });
         this.webEngine.onUncleanMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
         this.fileManager = fileManager || new FileManager(config.workspace);
         this.chatReplyImages = new ChatReplyImages(sessionManager.workspace, this.fileManager, file => sessionManager.storage.outgoingFile(file));
@@ -1239,6 +1240,10 @@ export class LvtianServer {
         }, 30000);
     }
 
+    private sendChatActivity(ws: AuthenticatedSocket): void {
+        this.send(ws, { type: 'chat_activity', sessionId: 'main', activity: this.webEngine.chatActivity ?? 'idle' });
+    }
+
     private async handleClientMessage(ws: AuthenticatedSocket, msg: ClientMessage): Promise<void> {
         if (ws.authFailed) return;
         if (!msg || typeof msg.type !== 'string') {
@@ -1310,6 +1315,7 @@ export class LvtianServer {
                                 assistantName: this.config.assistantName,
                             },
                         });
+                        this.sendChatActivity(ws);
                     } else {
                         const limited = this.sshAuth.recordFailure(clientIp, 'session');
                         ws.loggedAuthFailure = true;
@@ -1354,6 +1360,7 @@ export class LvtianServer {
                                 assistantName: this.config.assistantName,
                             },
                         });
+                        this.sendChatActivity(ws);
                     } else {
                         ws.loggedAuthFailure = true;
                         console.info('[Server:connection]', ws.connectionId, 'authentication_failed', { trace: ws.connectionTrace });
@@ -1420,6 +1427,7 @@ export class LvtianServer {
                 const sync = this.chatSync(sessionId, msg.lastSeq, cursor, ws.compactHistory, msg.workspaceScope);
                 if (ws.supportsQuestions) sync.pendingQuestions = this.chat.questions.snapshot();
                 this.send(ws, sync);
+                if (sessionId === 'main') this.sendChatActivity(ws);
                 break;
             }
 

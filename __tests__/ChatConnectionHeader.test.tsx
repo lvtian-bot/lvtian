@@ -8,6 +8,7 @@ import { floatingAvatarShadow, floatingSurfaceShadow } from '../src/components/s
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+import { resetChatActivity, showChatActivity } from '../src/store/useChatActivity';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import {
     CONNECTING_GRACE_MS,
@@ -88,6 +89,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
                 messages: [],
                 taskState: 'idle',
                 pendingApprovals: [],
+                pendingQuestions: [],
                 pendingSendQueue: [],
             });
         });
@@ -106,6 +108,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
             });
             screenRenderer = undefined;
         }
+        resetChatActivity();
         jest.restoreAllMocks();
         AppState.currentState = defaultAppState;
         jest.useRealTimers();
@@ -155,6 +158,46 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         } finally {
             await act(async () => useSettingsStore.getState().setUserAvatar(previousAvatar));
         }
+    });
+
+    it('不从任务状态猜测工作，滤掉短暂工具切换，短回复仍可见', async () => {
+        await act(async () => {
+            useAssistantStore.setState({ connectionState: 'connected', taskState: 'processing' });
+            headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />);
+        });
+        await act(async () => { jest.advanceTimersByTime(500); });
+        expect(headerStatusTexts()).toEqual([]);
+        await act(async () => { showChatActivity('thinking'); jest.advanceTimersByTime(250); });
+        expect(headerStatusTexts()).toEqual(['正在思考…']);
+        expect(hasHeaderSpinner()).toBe(false);
+        expect(headerStatusIcons()).toEqual([]);
+        await act(async () => { showChatActivity('working'); jest.advanceTimersByTime(100); });
+        expect(headerStatusTexts()).toEqual(['正在思考…']);
+        await act(async () => { showChatActivity('replying'); showChatActivity('idle'); });
+        expect(headerStatusTexts()).toEqual(['正在回复…']);
+        await act(async () => { jest.advanceTimersByTime(450); });
+        expect(headerStatusTexts()).toEqual([]);
+    });
+
+    it('系统提示优先，其次是待审批和待答，断线静默期不显示旧请求', async () => {
+        await act(async () => {
+            useAssistantStore.setState({ connectionState: 'connected', isServerUpgrading: true,
+                pendingApprovals: [{ approvalId: 'a', status: 'pending', prompt: '确认' }],
+                pendingQuestions: [{ requestId: 'q', messageId: 'm', questions: [{ id: '1', question: '哪个？' }] }],
+            });
+            showChatActivity('working');
+            jest.advanceTimersByTime(250);
+            headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />);
+        });
+        expect(headerStatusTexts()).toEqual(['服务端升级中…']);
+        await act(async () => { useAssistantStore.setState({ isServerUpgrading: false }); });
+        expect(headerStatusTexts()).toEqual(['等待你确认']);
+        await act(async () => { useAssistantStore.setState({ pendingApprovals: [] }); });
+        expect(headerStatusTexts()).toEqual(['等待你回答']);
+        await act(async () => { useAssistantStore.setState({ pendingQuestions: [] }); });
+        expect(headerStatusTexts()).toEqual(['正在工作…']);
+        await act(async () => { useAssistantStore.getState().setConnectionState('reconnecting'); });
+        expect(headerStatusTexts()).toEqual([]);
     });
 
     it('常规建连 2 秒内完成时头像下不显示状态，聊天区不弹横幅', async () => {

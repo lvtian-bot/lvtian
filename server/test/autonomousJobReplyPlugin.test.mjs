@@ -4,6 +4,58 @@ import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { text } from 'node:stream/consumers';
 import { fileURLToPath } from 'node:url';
+import { Context } from '@deepseek-ai/cordis';
+import { watchChatBackground } from '../dist/autonomousJobReplyPlugin.js';
+import { CHAT_PRESET } from '../dist/webChatPreset.js';
+
+test('只计主聊天子树及其续跑，排除独立任务和主代理任务报告的衍生工作', async t => {
+    const ctx = new Context();
+    const seen = [];
+    t.after(watchChatBackground(ctx, (...frame) => seen.push(frame)));
+    const flush = () => new Promise(resolve => setImmediate(resolve));
+    const send = (id, type, data = {}) => ctx.emit('session/event',
+        { id, header: { agentPreset: id === 'task' ? 'standard' : CHAT_PRESET } }, { type, data, surfaceOp: 'append' });
+    const child = (op, parentSessionId, id) => ctx.emit(`subagent/${op}`, { parentSessionId, id, runId: `${id}-run` });
+    const input = source => send('root', 'user/message', { source });
+    send('task', 'turn/start');
+    child('start', 'task', 'scheduled');
+    send('root', 'turn/start');
+    input({ kind: 'user', rpcId: 'task-report:uuid' });
+    child('start', 'root', 'report');
+    child('start', 'report', 'excluded');
+    send('root', 'job/registered', { owner: 'root', jobId: 'hidden' });
+    send('root', 'turn/end');
+    await flush();
+    send('root', 'job/settled', { owner: 'root', jobId: 'hidden' });
+    send('root', 'turn/start');
+    send('root', 'user/message', { source: { kind: 'tool-jobs', form: 'notice' },
+        content: [{ type: 'text', text: 'background job hidden (bash: demo) finished' }] });
+    await flush();
+    send('root', 'turn/end');
+    send('root', 'turn/start');
+    input({ kind: 'subagent-settled', form: 'notice', senderSessionId: 'report' });
+    await flush();
+    assert.deepEqual(seen, []);
+    send('root', 'turn/end');
+    send('root', 'turn/start');
+    input({ kind: 'user', rpcId: 'chat' });
+    child('start', 'root', 'direct');
+    child('start', 'direct', 'nested');
+    send('root', 'turn/end');
+    child('end', 'root', 'direct');
+    await flush();
+    assert.deepEqual(seen, [['root', true]]);
+    child('end', 'direct', 'nested');
+    await flush();
+    assert.deepEqual(seen, [['root', true], ['root', false]]);
+    send('root', 'turn/start');
+    input({ kind: 'goal' });
+    await flush();
+    assert.deepEqual(seen.at(-1), ['root', true]);
+    send('root', 'turn/end');
+    await flush();
+    assert.deepEqual(seen.at(-1), ['root', false]);
+});
 
 const fixture = fileURLToPath(new URL('./fixtures/autonomousJobReplyHarness.mjs', import.meta.url));
 

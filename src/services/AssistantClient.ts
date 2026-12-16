@@ -2,6 +2,7 @@ import { AppState, type AppStateStatus } from 'react-native';
 import { expireOverdueHttpRequests } from './httpDeadline';
 import * as Network from 'expo-network';
 import i18n from '../i18n';
+import { resetChatActivity, showChatActivity } from '../store/useChatActivity';
 import { retryOutbox, selectChatWorkspace, useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
 import { fsService } from './FileSystemService';
 import { parseChatSkills } from './chatSkillCache';
@@ -610,6 +611,7 @@ export class AssistantClient {
     }
 
     private cleanUpWs(): void {
+        resetChatActivity();
         for (const finish of this.resetAcks.values()) finish?.('disconnected');
         this.resetAcks.clear();
         this.releaseSendLock();
@@ -1582,6 +1584,12 @@ export class AssistantClient {
                 }
                 break;
             }
+
+            case 'chat_activity':
+                if (msg.sessionId === 'main' && ['idle', 'thinking', 'working', 'replying', 'background'].includes(msg.activity)) {
+                    showChatActivity(msg.activity);
+                }
+                break;
 
             case 'service_upgrading': {
                 this.releaseSendLock();
