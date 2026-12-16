@@ -112,6 +112,29 @@ test('工作区备份可独立回看，保留引用、脱敏工具全文、标�
     restored.close();
 });
 
+test('同一项目的临时预览图随聊天归档，反复展示的正式设计稿保留原件', t => {
+    const { open, workspace } = fixture(t);
+    const sessions = open();
+    t.after(() => sessions.close());
+    const preview = path.join(workspace, '.lvtian/chat/outbox/预览-1.png');
+    const design = path.join(workspace, '项目', '设计稿.png');
+    fs.mkdirSync(path.dirname(design));
+    fs.writeFileSync(preview, png);
+    const original = Buffer.concat([png, Buffer.from('design')]);
+    fs.writeFileSync(design, original);
+    const link = file => '![图](<' + encodeURI(file.split(path.sep).join('/')) + '>)';
+    for (const [id, content] of [['first', link(preview) + '\n' + link(design)], ['again', link(design)]]) {
+        sessions.beginChatTurn('main', user('u-' + id), id);
+        sessions.appendDelta('main', id, content);
+        sessions.finishChatTurn('main', id, 'completed');
+    }
+    assert.ok(!fs.existsSync(preview));
+    assert.deepEqual(fs.readFileSync(sessions.storage.outgoingFile(preview)), png);
+    assert.deepEqual(fs.readdirSync(sessions.storage.archive.attachments), [digest(png)]);
+    assert.deepEqual(fs.readFileSync(design), original);
+    assert.equal(sessions.getMessage('main', 'again').content, link(design));
+});
+
 test('迁移只读活跃日志，保留旧图、删除回执与待接力内容，导出新增消息并验证可重放', t => {
     const { open, workspace, log, data, root } = fixture(t);
     fs.mkdirSync(path.dirname(log), { recursive: true });

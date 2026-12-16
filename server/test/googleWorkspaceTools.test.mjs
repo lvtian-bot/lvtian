@@ -420,7 +420,9 @@ async function createWorkspaceEngine(t, approvalTimeoutMs, withCatalog = false) 
             : req.params.requestState ? completed : challenge;
         return Response.json({ jsonrpc: '2.0', id: req.id, result });
     });
-    engine.configureGoogleWorkspaceTools(testTools, dataDir);
+    engine.configureGoogleWorkspaceTools(testTools, {
+        watchAvailability(listener) { listener(true); return () => {}; },
+    });
     return { engine, sessions, remoteCalls };
 }
 

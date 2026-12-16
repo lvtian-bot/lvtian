@@ -15,6 +15,7 @@ async function createMockServerDir(root) {
     await mkdir(path.join(serverDir, 'dist', 'nested'), { recursive: true });
     await mkdir(path.join(serverDir, 'prompts', 'openclaw', 'templates'), { recursive: true });
     await mkdir(path.join(serverDir, 'skills', 'lvtian-google-workspace'), { recursive: true });
+    await mkdir(path.join(serverDir, 'skills', 'lvtian-management'), { recursive: true });
     await mkdir(path.join(serverDir, 'scripts'), { recursive: true });
     await mkdir(path.join(serverDir, 'src'), { recursive: true });
     await mkdir(path.join(serverDir, 'test'), { recursive: true });
@@ -37,6 +38,7 @@ async function createMockServerDir(root) {
     await writeFile(path.join(serverDir, 'scripts', 'install.sh'), '#!/usr/bin/env bash\necho ok\n');
     await writeFile(path.join(serverDir, 'scripts', 'start.sh'), '#!/usr/bin/env bash\n');
     await writeFile(path.join(serverDir, 'skills', 'lvtian-google-workspace', 'SKILL.md'), '# fixture skill\n');
+    await writeFile(path.join(serverDir, 'skills', 'lvtian-management', 'SKILL.md'), '# fixture skill\n');
     await writeFile(path.join(serverDir, 'src', 'index.ts'), 'export {};\n');
     await writeFile(path.join(serverDir, 'test', 'sample.test.mjs'), '// test\n');
     await writeFile(path.join(serverDir, 'package.json'), JSON.stringify({
@@ -77,6 +79,7 @@ test('packageServerRelease 打包干净的服务端运行产物并排除开发�
             'scripts/lvtian-server.service',
             'scripts/install.sh',
             'skills/lvtian-google-workspace/SKILL.md',
+            'skills/lvtian-management/SKILL.md',
             'package.json',
             'package-lock.json',
             'release-meta.json',

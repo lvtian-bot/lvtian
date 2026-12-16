@@ -88,6 +88,14 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     const system = first.filter(message => message.role === 'system').map(text).join('\n');
     const tools = JSON.parse(await fs.readFile(toolNamesFile, 'utf8'));
     assert.ok(tools.includes('read'));
+    assert.ok(system.includes('先使用 lvtian-management 技能'));
+    assert.ok(!system.includes('lvtian-server status'), '日常聊天只加载管理入口，不展开操作步骤');
+    assert.ok(tools.includes('present'), '停用桌面交付提示词后仍提供文件展示工具');
+    assert.doesNotMatch(system, /Use present to publish complete deliverables|append #L24/);
+    assert.match(system, /需要持续保存的项目成果、素材和工作资料，放在所属项目目录/);
+    assert.match(system, /比较方案.*即使讨论的是某个项目.*聊天附件.*唯一文件名.*\.lvtian\/chat\/outbox\/.*绝对路径/);
+    assert.match(system, /展示已有文件时，直接引用原位置，不搬移、不重复归档/);
+    assert.ok(system.includes('results%2520final.md'));
     assert.ok(!tools.includes('lvtian_subagent_at'), '未连接主聊天私有通道时不提供指定目录委派');
     assert.ok(!tools.includes('memory_search') && !tools.includes('memory_get'));
     const localRules = await fs.readFile(new URL('../prompts/既有工作区规则.md', import.meta.url), 'utf8');
@@ -101,6 +109,16 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     assert.deepEqual(changes(files(first)[0]).map(([name]) => name).sort(),
         ['AGENTS.md', 'BOOTSTRAP.md', 'IDENTITY.md', 'MEMORY.md', 'PROJECT.md', 'SOUL.md', 'USER.md']);
     for (const content of contents.values()) assert.ok(text(files(first)[0]).includes(content));
+    const guidance = new Map([
+        ['SOUL', 'SOUL.md：人格与语气，除非有更高优先级的指令覆盖，否则遵循。'],
+        ['MEMORY', 'MEMORY.md：长期有效的非个人档案类事实和决策，相关时使用，除非有更高优先级的指令覆盖。'],
+        ['USER', 'USER.md：长期有效的用户偏好和个人档案指令，除非有更高优先级的指令覆盖，否则遵循。'],
+    ]);
+    for (const [name, description] of guidance) {
+        assert.ok(text(files(first)[0]).includes(description + '\n\n' + contents.get(name)));
+        assert.equal(second.map(text).join('\n').split(description).length, 2, name);
+        assert.equal(await fs.readFile(path.join(workspace, name + '.md'), 'utf8'), contents.get(name));
+    }
     assert.ok(first.every(message => !text(message).includes('按需读取的日记')));
     assert.ok(first.every(message => !text(message).includes('# 当前工作区上下文')));
 
@@ -110,7 +128,8 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     await ask('外部修改和删除后的下一问');
     const edited = files((await captured()).at(-1)).at(-1);
     assert.deepEqual(changes(edited).sort(), [['BOOTSTRAP.md', 'remove'], ['SOUL.md', 'replace']]);
-    assert.ok(text(edited).includes(updated));
+    assert.ok(text(edited).includes(guidance.get('SOUL') + '\n\n' + updated));
+    assert.ok(!text(edited).includes(guidance.get('USER')));
     assert.match(text(edited), /Instructions removed: .*BOOTSTRAP\.md/);
 
     await ask('按需读取日记');
@@ -131,7 +150,9 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
         if (!child) await delay(100);
     }
     assert.ok(child, '独立子代理未发出模型请求');
+    assert.ok(child.every(message => !text(message).includes('.lvtian/chat/outbox/')));
     assert.deepEqual(files(child).flatMap(changes).map(([name]) => name), ['AGENTS.md', 'PROJECT.md']);
+    for (const description of guidance.values()) assert.ok(child.every(message => !text(message).includes(description)));
     for (const [name, content] of contents) {
         if (name !== 'AGENTS') assert.ok(child.every(message => !text(message).includes(content)));
     }
@@ -144,6 +165,7 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
         await ask('更换为工作区外链接后的下一问');
         const request = (await captured()).at(-1);
         assert.deepEqual(changes(files(request).at(-1)), [['MEMORY.md', 'remove']]);
+        assert.ok(!text(files(request).at(-1)).includes(guidance.get('MEMORY')));
         assert.ok(request.every(message => !text(message).includes('工作区外文件不得自动加载')));
     }
 
@@ -155,6 +177,7 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     assert.equal(sessions.getDshSessionId('main'), id, '同一底层会话恢复');
     const resumed = (await captured()).at(-1);
     assert.deepEqual(changes(files(resumed).at(-1)), [['USER.md', 'remove']]);
+    assert.ok(!text(files(resumed).at(-1)).includes(guidance.get('USER')));
     assert.match(text(files(resumed).at(-1)), /Instructions removed: .*USER\.md/);
     assert.equal(files(resumed).filter(message => message.source.baseline).length, 1);
 });

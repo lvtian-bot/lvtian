@@ -2,6 +2,27 @@ import type { ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { MAX_WORKSPACE_ARGUMENT_BYTES, isWorkspaceToolProduct, workspaceRecord, type WorkspaceToolProduct } from './googleWorkspaceToolPolicy.js';
 import type { WorkspaceToolCall } from './googleWorkspaceTools.js';
+import type { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
+
+/** 宿主启动后订阅一次。等 DSH 确认目录失效再通知手机，避免立即重读到旧列表。 */
+export function attachGoogleSkillAvailability(
+    child: ChildProcess, connector: Pick<GoogleWorkspaceConnector, 'watchAvailability'>, onChanged: () => void,
+): void {
+    let unsubscribe: (() => void) | undefined;
+    child.on('message', (message: unknown) => {
+        if (!child.connected) return;
+        const frame = workspaceRecord(message);
+        if (frame?.type === 'lvtian_skills_ready') {
+            unsubscribe?.();
+            unsubscribe = connector.watchAvailability(connected => {
+                if (child.connected) child.send({ type: 'lvtian_google_connected', connected }, () => {});
+            });
+        } else if (frame?.type === 'lvtian_skills_changed') {
+            onChanged();
+        }
+    });
+    child.once('disconnect', () => unsubscribe?.());
+}
 
 export function attachGoogleWorkspaceToolIpc(
     child: ChildProcess,

@@ -103,6 +103,7 @@ async function createReleaseTarball(root, { version, sha, crashOnStart = false, 
     await mkdir(path.join(serverDir, 'dist'), { recursive: true });
     await mkdir(path.join(serverDir, 'prompts', 'openclaw', 'templates'), { recursive: true });
     await mkdir(path.join(serverDir, 'skills', 'lvtian-google-workspace'), { recursive: true });
+    await mkdir(path.join(serverDir, 'skills', 'lvtian-management'), { recursive: true });
     await mkdir(path.join(serverDir, 'scripts'), { recursive: true });
 
     await writeFile(path.join(serverDir, 'dist', 'index.js'), makeStubIndexSource(version, crashOnStart));
@@ -115,6 +116,7 @@ async function createReleaseTarball(root, { version, sha, crashOnStart = false, 
     await writeFile(path.join(serverDir, 'prompts', 'context_consolidation.md'), '# consolidate\n');
     await writeFile(path.join(serverDir, 'prompts', 'openclaw', 'templates', 'AGENTS.md'), '# agents\n');
     await writeFile(path.join(serverDir, 'skills', 'lvtian-google-workspace', 'SKILL.md'), '# skill\n');
+    await writeFile(path.join(serverDir, 'skills', 'lvtian-management', 'SKILL.md'), '# skill\n');
     await copyFile(UPGRADE_NOTIFY_SCRIPT, path.join(serverDir, 'scripts', 'upgrade-notify.mjs'));
     await copyFile(SYSTEMD_UNIT_TEMPLATE, path.join(serverDir, 'scripts', 'lvtian-server.service'));
     await copyFile(INSTALL_SCRIPT, path.join(serverDir, 'scripts', 'install.sh'));

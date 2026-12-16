@@ -67,6 +67,27 @@ export class GoogleWorkspaceConnector {
     private flow?: AuthorizationFlow;
     private access?: { token: string; expiresAt: number };
     private readonly operations = new Map<GoogleWorkspaceProduct, AbortController>();
+    private readonly availabilityListeners = new Set<() => void>();
+
+    /** 仅向技能目录提供是否至少有一项服务已连接，不传账号或授权材料。 */
+    watchAvailability(listener: (connected: boolean) => void): () => void {
+        let previous: boolean | undefined;
+        const update = () => {
+            const connected = Object.values(this.snapshot().services).includes('connected');
+            if (connected === previous) return;
+            previous = connected;
+            listener(connected);
+        };
+        this.availabilityListeners.add(update);
+        update();
+        // 重启后的持久授权须先核验。复用状态查询的并发合并和重试间隔。
+        void this.status();
+        return () => this.availabilityListeners.delete(update);
+    }
+
+    private notifyAvailability(): void {
+        for (const update of this.availabilityListeners) update();
+    }
 
     constructor(private readonly config?: GoogleWorkspaceConfig, oauth?: GoogleWorkspaceOAuth) {
         if (!config) return;
@@ -86,7 +107,10 @@ export class GoogleWorkspaceConnector {
     }
 
     async status(): Promise<GoogleWorkspaceStatus> {
-        if (this.flow && this.flow.expiresAt <= Date.now()) this.flow = undefined;
+        if (this.flow && this.flow.expiresAt <= Date.now()) {
+            this.flow = undefined;
+            this.notifyAvailability();
+        }
         if (!this.flow && this.grant && this.verifyAfter <= Date.now()) {
             this.refresh ??= this.verifyGrant(this.grant);
             await this.refresh;
@@ -114,6 +138,7 @@ export class GoogleWorkspaceConnector {
             code_challenge: createHash('sha256').update(flow.verifier).digest('base64url'),
         }).toString();
         this.flow = flow;
+        this.notifyAvailability();
         return { authorizationUrl: url.toString() };
     }
 
@@ -169,6 +194,7 @@ export class GoogleWorkspaceConnector {
             // Leave a previous grant intact. Browser and App never receive Google errors or tokens.
         } finally {
             if (this.flow === flow) this.flow = undefined;
+            this.notifyAvailability();
         }
         return true;
     }
@@ -177,6 +203,7 @@ export class GoogleWorkspaceConnector {
         if (!product) {
             this.clearGrant();
             this.flow = undefined;
+            this.notifyAvailability();
             return this.snapshot();
         }
 
@@ -194,6 +221,7 @@ export class GoogleWorkspaceConnector {
             }
         }
         if (this.flow?.products.includes(product)) this.flow = undefined;
+        this.notifyAvailability();
         return this.snapshot();
     }
 
@@ -283,6 +311,7 @@ export class GoogleWorkspaceConnector {
             this.verifyAfter = invalidGrant ? Infinity : Date.now() + RETRY_VERIFICATION_MS;
         } finally {
             this.refresh = undefined;
+            this.notifyAvailability();
         }
     }
 }
