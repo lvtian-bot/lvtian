@@ -238,6 +238,14 @@ export function ConnectionSettingsScreen() {
                 setGroupError('server', result.message);
                 return;
             }
+            const current = useAssistantStore.getState();
+            if (
+                current.serverUrl === serverUrl
+                && current.deviceKeyFingerprint === deviceKeyFingerprint
+                && (current.connectionState === 'error' || current.connectionState === 'disconnected')
+            ) {
+                void AssistantClient.getInstance().connect(true);
+            }
             showToast(t('assistant.testSuccess'));
         } catch {
             setGroupError('server', t('settings.error.validation'));

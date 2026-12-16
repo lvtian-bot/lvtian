@@ -203,6 +203,7 @@ describe('绿天连接设置', () => {
     });
 
     it('验证服务端和云端的已保存配置，无需重复保存或重连', async () => {
+        useAssistantStore.setState({ connectionState: 'connected' });
         await render();
         await verify('server');
         await verify('cloud');
@@ -212,6 +213,32 @@ describe('绿天连接设置', () => {
         expect(setServerUrl).not.toHaveBeenCalled();
         expect(saveWebDavConnection).not.toHaveBeenCalled();
         expect(connect).not.toHaveBeenCalled();
+    });
+
+    it('设备公钥获批后验证连接成功会立即触发重连，验证失败时不重连', async () => {
+        useAssistantStore.setState({
+            connectionState: 'error',
+            connectionErrorKind: 'auth',
+        });
+        jest.mocked(AssistantClient.testConnection).mockResolvedValueOnce({
+            success: false,
+            message: i18n.t('assistant.keyUnauthorized'),
+        });
+        await render();
+        await verify('server');
+        expect(connect).not.toHaveBeenCalled();
+
+        await verify('server');
+        expect(connect).toHaveBeenCalledTimes(1);
+        expect(connect).toHaveBeenCalledWith(true);
+
+        connect.mockClear();
+        await act(async () => {
+            useAssistantStore.setState({ connectionState: 'disconnected', connectionErrorKind: null });
+        });
+        await verify('server');
+        expect(connect).toHaveBeenCalledTimes(1);
+        expect(connect).toHaveBeenCalledWith(true);
     });
 
     it('服务地址或设备密钥未就绪时验证直接提示错误而不发起连接测试', async () => {

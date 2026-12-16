@@ -18,7 +18,7 @@ import { NativeTaskReporting, TaskReportStore, reportMessageId, taskReportPrompt
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import type WebSocket from 'ws';
-import type { WebSocketServer } from 'ws';
+import type { RawData, WebSocketServer } from 'ws';
 import { ServerConfig } from './config.js';
 import { resolveClientIp, SshAuthManager } from './sshAuth.js';
 import {
@@ -81,6 +81,7 @@ const DSH_RUNTIME_VERSION = (require('@deepseek-ai/dsh/package.json') as { versi
 // JSON 序列化最坏情况下单个字符会膨胀至 6 字节（\uXXXX 转义），
 // 传输上限需覆盖最坏膨胀并留出 JSON 结构（path 等字段）余量，避免合法内容在传输层被误拒
 const SAVE_BODY_MAX_BYTES = 5 * 1024 * 1024 * 6 + 2 * 1024 * 1024;
+const MAX_UNAUTHENTICATED_WS_FRAME_BYTES = 16 * 1024;
 
 export interface LvtianServerOptions {
     internalTaskToken?: string;
@@ -1153,10 +1154,36 @@ export class LvtianServer {
                 ws.isAlive = true;
             });
 
-            ws.on('message', (raw: Buffer) => {
+            ws.on('message', (raw: RawData) => {
                 if (ws.authFailed) return;
+                if (!ws.isAuthenticated) {
+                    const frameBytes = Buffer.isBuffer(raw)
+                        ? raw.length
+                        : Array.isArray(raw)
+                            ? raw.reduce((sum, chunk) => sum + chunk.length, 0)
+                            : raw.byteLength;
+                    if (frameBytes > MAX_UNAUTHENTICATED_WS_FRAME_BYTES) {
+                        const limited = this.sshAuth.recordFailure(ws.clientIp ?? 'unknown', 'signature');
+                        if (!ws.loggedAuthFailure) {
+                            ws.loggedAuthFailure = true;
+                            console.info('[Server:connection]', ws.connectionId, 'authentication_failed', { trace: ws.connectionTrace });
+                        }
+                        this.rejectAndClose(ws, {
+                            type: 'auth_result',
+                            success: false,
+                            code: limited ? 'RATE_LIMITED' : 'UNAUTHORIZED',
+                            error: limited ? '认证尝试过于频繁，请稍后再试' : '认证报文过大',
+                        }, 4001, limited ? 'Rate limited' : 'Auth payload too large');
+                        return;
+                    }
+                }
                 try {
-                    const msg = JSON.parse(raw.toString('utf8')) as ClientMessage;
+                    const text = Buffer.isBuffer(raw)
+                        ? raw.toString('utf8')
+                        : Array.isArray(raw)
+                            ? Buffer.concat(raw).toString('utf8')
+                            : Buffer.from(raw).toString('utf8');
+                    const msg = JSON.parse(text) as ClientMessage;
                     this.handleClientMessage(ws, msg).catch((err) => {
                         console.warn(`[Server] 处理客户端消息异常: ${err}`);
                     });

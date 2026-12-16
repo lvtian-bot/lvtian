@@ -16,6 +16,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import {
+    MAX_SSH_SIGNATURE_LENGTH,
     SshAuthManager,
     addAuthorizedKey,
     buildSshAuthMessage,
@@ -966,5 +967,62 @@ test('lvtian-server CLI 在读取或移除授权公钥遭遇 I/O 错误时按系
         const zhShow = await runCli(['--show-keys'], 'zh_CN.UTF-8');
         assert.equal(zhShow.code, 1);
         assert.match(zhShow.stderr, /^读取授权公钥失败:/);
+    });
+});
+
+test('拒绝超大公钥与超长 WebSocket 认证报文并在前置校验直接断连', async () => {
+    const valid = createTestKeyPair('oversize-check');
+    const parsedMap = new Map([[valid.fingerprint, parseOpenSshPublicKey(valid.publicKeyLine)]]);
+    const msg = buildSshAuthMessage('127.0.0.1:1999', 'ws', Math.floor(Date.now() / 1000), 'nonce-oversize-check-1234');
+    assert.deepEqual(
+        verifySshSignature('A'.repeat(MAX_SSH_SIGNATURE_LENGTH + 1), msg, parsedMap),
+        { ok: false, reason: 'signature_too_large' },
+    );
+    assert.throws(
+        () => parseOpenSshPublicKey(`${valid.publicKeyLine} ${'x'.repeat(MAX_SSH_SIGNATURE_LENGTH)}`),
+        /public_key_too_large/,
+    );
+
+    await withTempDir(async (dir) => {
+        const { keyPair, authorizedKeysPath } = setupTestAuth(dir, 'phone');
+        const server = new LvtianServer(
+            { host: '127.0.0.1', port: 0, authorizedKeysPath, workspace: dir, dataDir: dir, assistantName: 'Test' },
+            new SessionManager(dir),
+            new MemoryManager(dir),
+            createMockEngine(),
+        );
+        await server.start();
+        try {
+            const port = server.httpServer.address().port;
+            const ws = new WebSocket(`ws://127.0.0.1:${port}`);
+            await new Promise((resolve, reject) => {
+                ws.once('open', resolve);
+                ws.once('error', reject);
+            });
+            const outcomePromise = new Promise((resolve) => {
+                let firstMsg = null;
+                ws.on('message', (data) => {
+                    if (!firstMsg) firstMsg = JSON.parse(data.toString('utf8'));
+                });
+                ws.once('close', (code) => resolve({ firstMsg, code }));
+            });
+            ws.send(JSON.stringify({
+                type: 'auth',
+                timestamp: Math.floor(Date.now() / 1000),
+                nonce: '0123456789abcdef0123456789abcdef',
+                signature: 'A'.repeat(64 * 1024),
+            }));
+            const outcome = await outcomePromise;
+            assert.equal(outcome.code, 4001);
+            assert.equal(outcome.firstMsg?.type, 'auth_result');
+            assert.equal(outcome.firstMsg?.success, false);
+            assert.equal(outcome.firstMsg?.code, 'UNAUTHORIZED');
+
+            // 服务保持健康，合法设备仍可正常认证建连
+            const { ws: goodWs } = await openAuthenticatedWs(port, keyPair);
+            goodWs.close();
+        } finally {
+            await server.stop();
+        }
     });
 });

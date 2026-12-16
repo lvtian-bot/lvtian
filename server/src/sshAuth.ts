@@ -38,6 +38,8 @@ export const DEFAULT_RATE_LIMIT_MAX_FAILURES = 20;
 export const DEFAULT_RATE_LIMIT_SESSION_MAX_FAILURES = 100;
 export const DEFAULT_RATE_LIMIT_BLOCK_MS = 60 * 1000;
 export const DEFAULT_RATE_LIMIT_MAX_ENTRIES = 10_000;
+export const MAX_SSH_SIGNATURE_LENGTH = 16 * 1024;
+export const MAX_PUBLIC_KEY_LINE_LENGTH = 16 * 1024;
 
 export type SupportedSshKeyType =
     | 'ssh-ed25519'
@@ -179,6 +181,9 @@ export function computeKeyFingerprint(keyBlob: Buffer): string {
 }
 
 export function parseOpenSshPublicKey(rawLine: string): AuthorizedKeyEntry {
+    if (rawLine.length > MAX_PUBLIC_KEY_LINE_LENGTH) {
+        throw new Error('public_key_too_large');
+    }
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith('#')) {
         throw new Error('empty_or_comment_key');
@@ -481,6 +486,9 @@ export function buildSshAuthMessage(
 }
 
 function decodeSshSigEnvelope(signatureInput: string): Buffer {
+    if (signatureInput.length > MAX_SSH_SIGNATURE_LENGTH) {
+        throw new Error('signature_too_large');
+    }
     const trimmed = signatureInput.trim();
     if (!trimmed) {
         throw new Error('empty_signature');
@@ -974,6 +982,7 @@ export class SshAuthManager {
             || typeof input.nonce !== 'string'
             || !NONCE_RE.test(input.nonce)
             || typeof input.signature !== 'string'
+            || input.signature.length > MAX_SSH_SIGNATURE_LENGTH
         ) {
             return fail();
         }
