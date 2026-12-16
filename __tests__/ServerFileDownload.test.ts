@@ -27,6 +27,16 @@ describe('系统文件下载错误', () => {
     await expect(serverFileService.downloadFile('/file', 'file:///cache/file')).rejects.toMatchObject({ code: 'DOWNLOAD_FAILED' });
   });
 
+  it('下载收到旧会话的 401 后用重连取得的新会话重试', async () => {
+    jest.mocked(downloadToFile).mockImplementationOnce(async () => {
+      cacheSessionToken(mockServerUrl, 'token', 'new-session', Date.now() + 3600_000);
+      throw new Error('HTTP 401');
+    }).mockResolvedValueOnce('file:///cache/file');
+    await serverFileService.downloadFile('/file', 'file:///cache/file');
+    expect(downloadToFile).toHaveBeenCalledTimes(2);
+    expect(jest.mocked(downloadToFile).mock.calls[1][2]).toEqual({ Authorization: 'Bearer new-session' });
+  });
+
   it('无进展超时保留专门的超时错误', async () => {
     jest.mocked(downloadToFile).mockRejectedValueOnce(new DownloadTimeoutError());
     await expect(serverFileService.downloadFile('/file', 'file:///cache/file')).rejects.toMatchObject({ code: 'DOWNLOAD_TIMEOUT', status: 408 });

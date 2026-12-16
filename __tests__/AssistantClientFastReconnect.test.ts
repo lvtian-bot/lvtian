@@ -3,6 +3,7 @@ import { fetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import * as SecureStore from 'expo-secure-store';
 import { AssistantClient } from '../src/services/AssistantClient';
+import { requestAssistantJson } from '../src/services/assistantHttpClient';
 import { cacheSessionToken, clearAllAuthSessions, getCachedSessionToken } from '../src/services/assistantAuthSession';
 import { ensureDeviceKey, resetLoadedDeviceKeyForTest } from '../src/services/connectionConfig';
 import { deriveDevicePublicKey } from '../src/services/deviceKeyCrypto';
@@ -105,6 +106,21 @@ describe('AssistantClient connection recovery', () => {
         ws.receive(sync);
         return ws;
     }
+
+    it('后台计时器挂起时，回前台立即按原截止时间中断过期的 HTTP 请求', async () => {
+        await ready();
+        const transport = jest.mocked(fetch);
+        transport.mockImplementationOnce(() => new Promise(() => {}));
+        const request = requestAssistantJson({ serverUrl: 'https://server.test', keyFingerprint: TEST_KEY.fingerprint }, {
+            path: '/api/model', method: 'POST', timeoutMs: 60_000, decode: value => value,
+        });
+        appChange('background');
+        jest.setSystemTime(Date.now() + 610_000);
+        appChange('active');
+        expect(transport.mock.calls[0][1]?.signal?.aborted).toBe(true);
+        await expect(request).rejects.toMatchObject({ code: 'timeout' });
+        expect(transport).toHaveBeenCalledTimes(1);
+    });
 
     it('对账保留长期授权选项，其他设备应答后只保留剩余审批', async () => {
         const ws = await ready();

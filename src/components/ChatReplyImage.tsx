@@ -87,7 +87,7 @@ export function ChatReplyImage({ reference, description, onPreview }: {
             setImageErrorState(retryKey, { refreshed: true, failed: false });
             if (isMountedRef.current) setRetryTick(v => v + 1);
             invalidateSessionToken(serverUrl, deviceKeyFingerprint, sessionToken);
-            void ensureSessionToken(serverUrl, deviceKeyFingerprint, { forceRefresh: true, allowHttp: true })
+            void ensureSessionToken(serverUrl, deviceKeyFingerprint, { allowHttp: true })
                 .catch(() => {
                     setImageErrorState(retryKey, { refreshed: true, failed: true });
                     if (isMountedRef.current) setRetryTick(v => v + 1);

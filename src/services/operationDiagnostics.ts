@@ -1,6 +1,8 @@
 import type { RecordingFailure, RecordingPhase } from './recordingTransferDiagnostics';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as Updates from 'expo-updates';
+import { randomUUID } from 'expo-crypto';
+import type { AccountUsageSnapshot, ChatGptUsageSection, DeepSeekUsageSection } from '../types/accountUsage';
 import { classifyNetworkError } from '../utils/networkErrorCategory';
 
 export type HttpReadOutcome =
@@ -49,11 +51,28 @@ const httpReadOperations = {
     chat_notification_reply: 'chat_http',
 } as const;
 type HttpRead = keyof typeof httpReadOperations;
-type HttpReadPhase = 'connection' | 'response_headers' | 'response_body' | 'verify_connection' | 'validate_response';
+type HttpReadPhase = 'connection' | 'session_auth' | 'response_headers' | 'response_body' | 'verify_connection' | 'validate_response';
 const networkTypes = ['BLUETOOTH', 'CELLULAR', 'ETHERNET', 'NONE', 'OTHER', 'UNKNOWN', 'VPN', 'WIFI', 'WIMAX'] as const;
 type DiagnosticNetwork = typeof networkTypes[number];
 
-type HttpReadResult = HttpReadOutcome | 'recovered' | 'success';
+type HttpReadResult = HttpReadOutcome | 'recovered' | 'success' | 'provider_error';
+
+// 每次实际发起业务请求都单独编号。并发等待同一次令牌兑换时共用兑换编号。
+type HttpAttempt = {
+    kind: 'session' | 'request';
+    traceId: string;
+    startMs: number;
+    status?: number;
+    headersMs?: number;
+    endMs?: number;
+    shared?: boolean;
+    source?: 'websocket' | 'http';
+};
+
+const tracedRequests = new Set<HttpRead>([
+    'connection_info', 'remote_permission_read', 'remote_permission_update', 'remote_model_read',
+    'remote_model_update', 'chat_skills', 'account_usage_all', 'account_usage_active',
+]);
 
 export type OperationReasons = {
     connection_test: HttpReadResult;
@@ -132,6 +151,9 @@ type HttpReadDetails = {
     networkAtStart: DiagnosticNetwork;
     networkAtEnd: DiagnosticNetwork;
     headersElapsedMs?: number;
+    attempts?: HttpAttempt[];
+    chatgptStatus?: ChatGptUsageSection['status'];
+    deepseekStatus?: DeepSeekUsageSection['status'];
     errorCategory?: ReturnType<typeof classifyNetworkError>;
     retried?: true;
 };
@@ -160,22 +182,61 @@ export function startHttpReadDiagnostic(request: HttpRead, sampleSuccess = false
     let headersElapsedMs: number | undefined;
     let httpStatus: number | undefined;
     let retried = false;
+    const attempts: HttpAttempt[] = [];
+    let chatgptStatus: ChatGptUsageSection['status'] | undefined;
+    let deepseekStatus: DeepSeekUsageSection['status'] | undefined;
     const elapsed = () => Math.max(0, Date.now() - startedAt);
 
     const report = (outcome: HttpReadResult, error?: unknown) => {
+        const last = attempts.at(-1);
+        if (last?.kind === 'session' && last.endMs === undefined) last.endMs = elapsed();
         const errorCategory = outcome === 'network'
             ? classifyNetworkError(error instanceof Error ? error.message : error)
             : undefined;
         saveOperation(operation, outcome, { httpStatus, elapsedMs: elapsed() }, {
             request, phase, startedAt, networkAtStart, networkAtEnd: diagnosticNetwork, headersElapsedMs, errorCategory,
+            attempts: attempts.length ? attempts : undefined, chatgptStatus, deepseekStatus,
             ...(retried ? { retried: true as const } : {}),
         });
     };
 
     return {
+        recordExchange(traceId: string, shared: boolean) {
+            attempts.push({ kind: 'session', traceId, shared, startMs: elapsed() });
+        },
+        sessionReady(source: 'websocket' | 'http') {
+            const exchange = attempts.at(-1);
+            if (exchange?.kind === 'session') exchange.source = source;
+        },
+        finishExchange() {
+            const exchange = attempts.at(-1);
+            if (exchange?.kind === 'session') exchange.endMs = elapsed();
+        },
+        startAttempt() {
+            phase = 'response_headers';
+            httpStatus = undefined;
+            headersElapsedMs = undefined;
+            if (!tracedRequests.has(request)) return;
+            const traceId = randomUUID();
+            attempts.push({ kind: 'request', traceId, startMs: elapsed() });
+            return traceId;
+        },
+        recordUsage(snapshot: AccountUsageSnapshot) {
+            chatgptStatus = snapshot.chatgpt?.status;
+            deepseekStatus = snapshot.deepseek?.status;
+        },
         mark(nextPhase: HttpReadPhase, status?: number) {
             phase = nextPhase;
+            if (phase === 'session_auth') {
+                httpStatus = undefined;
+                headersElapsedMs = undefined;
+            }
             if (status !== undefined) {
+                const attempt = attempts.at(-1);
+                if (attempt?.kind === 'request') {
+                    attempt.status = status;
+                    attempt.headersMs = elapsed();
+                }
                 httpStatus = status;
                 headersElapsedMs = elapsed();
             }
@@ -188,8 +249,13 @@ export function startHttpReadDiagnostic(request: HttpRead, sampleSuccess = false
         },
         succeed() {
             const previous = lastReport.get(request);
-            if (previous && previous.outcome !== 'recovered' && previous.outcome !== 'success') {
+            if (chatgptStatus === 'auth_expired' || chatgptStatus === 'rate_limited' || chatgptStatus === 'error'
+                || deepseekStatus === 'auth_invalid' || deepseekStatus === 'error') {
+                report('provider_error');
+            } else if (previous && previous.outcome !== 'recovered' && previous.outcome !== 'success') {
                 report('recovered');
+            } else if (request === 'remote_model_update' || request === 'remote_permission_update') {
+                report('success');
             } else if (sampleSuccess) {
                 const key = `${request}:${networkAtStart}:${diagnosticNetwork}`;
                 const now = Date.now();
@@ -241,11 +307,13 @@ function saveOperation<K extends keyof OperationReasons>(
     const key = http?.request ?? operation;
     const signature = JSON.stringify([
         normalizedHttpStatus, http?.phase ?? details.phase, http?.networkAtStart, http?.networkAtEnd, http?.errorCategory, http?.retried,
+        http?.chatgptStatus, http?.deepseekStatus, http?.attempts?.map(attempt => [attempt.kind, attempt.status, attempt.source, attempt.shared]),
     ]);
     const previous = lastReport.get(key);
     const age = previous ? timestamp - previous.timestamp : Infinity;
     if (
         outcome !== 'success' &&
+        http?.request !== 'remote_model_update' && http?.request !== 'remote_permission_update' &&
         previous?.outcome === outcome &&
         previous.signature === signature &&
         age >= 0 &&

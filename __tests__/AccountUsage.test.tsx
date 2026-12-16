@@ -19,6 +19,7 @@ import { accountUsageIdentity, useAccountUsageStore } from '../src/store/useAcco
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 import { displayCacheIdentity } from '../src/services/serverDisplayCache';
+import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 const mockNavigation = { setOptions: jest.fn() };
@@ -81,6 +82,23 @@ describe('AccountUsageService 与纯格式化函数', () => {
         cacheSessionToken('https://agent.example.com', 'SHA256:test-token', 'test-token', Date.now() + 3600_000);
     });
 
+    it('HTTP 200 仍记录各提供商的失败和恢复，屏蔽账号详情', async () => {
+        await resetOperationDiagnosticsState();
+        await AsyncStorage.clear();
+        mockFetchResponse(makeSnapshot({
+            chatgpt: { status: 'auth_expired', planType: 'prolite', windows: [], credits: null, errorCode: 'private-detail' },
+        }));
+        await accountUsageService.fetchUsage(connection);
+        mockFetchResponse(makeSnapshot());
+        await accountUsageService.fetchUsage(connection);
+        const rows = await readOperationReports();
+        expect(rows.map(line => JSON.parse(line))).toMatchObject([
+            { outcome: 'recovered', chatgptStatus: 'ok', deepseekStatus: 'ok' },
+            { outcome: 'provider_error', httpStatus: 200, chatgptStatus: 'auth_expired', deepseekStatus: 'ok' },
+        ]);
+        expect(rows.join('')).not.toMatch(/prolite|private-detail|agent.example.com|test-token|29\.73/);
+    });
+
     it('fetchUsage 正确发送 Bearer 鉴权、redirect:error、?scope=active、?refresh=1 与处理错误', async () => {
         const snapshot = makeSnapshot();
         mockFetchResponse(snapshot);
@@ -91,7 +109,7 @@ describe('AccountUsageService 与纯格式化函数', () => {
             expect.objectContaining({
                 method: 'GET',
                 redirect: 'error',
-                headers: { Authorization: 'Bearer test-token' },
+                headers: { Authorization: 'Bearer test-token', 'X-Lvtian-Trace': expect.any(String) },
             }),
         );
 
@@ -184,6 +202,23 @@ describe('AccountUsageGroups 渲染', () => {
         expect(texts).toContain('¥29.73');
         expect(texts.some(line => line.startsWith('上次更新'))).toBe(false);
         expect(texts.some(line => line.startsWith('充值'))).toBe(false);
+    });
+
+    it('已配置但授权被拒绝时，账号与额度都提示重新登录，点击账号进入授权', async () => {
+        mockFetchResponse({ chatgptConfigured: true, deepseekConfigured: true });
+        const texts = await render({
+            snapshot: makeSnapshot({ chatgpt: { status: 'auth_expired', planType: 'prolite', windows: [], credits: null } }),
+            connection, loading: false, errorCode: null, pendingRefresh: true,
+        });
+        expect(texts).toEqual(expect.arrayContaining(['授权已失效', '需重新登录', '¥29.73']));
+        expect(texts).not.toContain('已登录 · Pro Lite');
+        expect(texts).not.toContain('待刷新');
+        await act(async () => {
+            renderer!.root.findAllByType(SettingsRow).find(row => row.props.title === 'ChatGPT 账号')!.props.onPress();
+        });
+        expect(renderer!.root.findByType(SettingsPrimaryButton).props.label).toBe('重新登录 ChatGPT');
+        expect(renderer!.root.findAllByType(Text).map(node => node.props.children))
+            .toContain('请重新登录 ChatGPT，恢复聊天和额度查询。');
     });
 
     it('异常状态只显示短标签', async () => {

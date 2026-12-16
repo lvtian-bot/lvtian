@@ -115,7 +115,7 @@ export const accountUsageService = {
         connection: AccountUsageConnection,
         options?: { forceRefresh?: boolean; scope?: AccountUsageScope; signal?: AbortSignal },
     ): Promise<AccountUsageSnapshot> {
-        const diagnostic = startHttpReadDiagnostic(options?.scope === 'active' ? 'account_usage_active' : 'account_usage_all');
+        const diagnostic = startHttpReadDiagnostic(options?.scope === 'active' ? 'account_usage_active' : 'account_usage_all', true);
         const params: string[] = [];
         if (options?.scope === 'active') params.push('scope=active');
         if (options?.forceRefresh) params.push('refresh=1');
@@ -132,6 +132,7 @@ export const accountUsageService = {
                     if (!isAccountUsageSnapshot(value)) {
                         throw new AssistantHttpError('invalid_response', status);
                     }
+                    diagnostic.recordUsage(value);
                     return value;
                 },
             });

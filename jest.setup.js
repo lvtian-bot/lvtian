@@ -87,8 +87,9 @@ jest.mock('@expo/vector-icons', () => {
 
 // Expo 的原生测试桩不计算摘要，也不会填充随机字节。
 jest.mock('expo-crypto', () => {
-  const { createHash, randomFillSync } = require('node:crypto');
+  const { createHash, randomFillSync, randomUUID } = require('node:crypto');
   return {
+    randomUUID,
     CryptoDigestAlgorithm: { SHA256: 'SHA-256' },
     digestStringAsync: async (algorithm, text) => createHash(algorithm).update(text).digest('hex'),
     getRandomValues: (bytes) => randomFillSync(bytes),

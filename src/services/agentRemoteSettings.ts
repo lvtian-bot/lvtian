@@ -16,12 +16,12 @@ interface ModelSettingResult extends RemoteSettingResult {
     reasoning?: ModelSelectionSnapshot['reasoning'];
 }
 
-class RemoteApplyRejectedError extends Error {
+class RemoteApplyRejectedError extends AssistantHttpError {
     constructor(
         readonly result: RemoteSettingResult,
         readonly httpStatus: number,
     ) {
-        super('Remote setting rejected');
+        super(httpStatus >= 400 ? 'http_error' : 'invalid_response', httpStatus);
     }
 }
 
@@ -173,7 +173,7 @@ async function applyRemoteSetting(options: {
             recordOperation('remote_setting', rejectedOutcome, { httpStatus: err.httpStatus });
             return err.result;
         }
-        const isUnconfirmed = err instanceof AssistantHttpError
+        const isUnconfirmed = err instanceof AssistantHttpError && !err.duringSessionAuth
             && (err.code === 'timeout' || err.code === 'cancelled' || err.category === 'timeout');
         recordOperation('remote_setting', isUnconfirmed ? unconfirmedOutcome : networkOutcome);
         return { success: false, code: isUnconfirmed ? 'REQUEST_UNCONFIRMED' : 'NETWORK_ERROR' };

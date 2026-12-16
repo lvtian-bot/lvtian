@@ -1,4 +1,6 @@
 import { fetch } from 'expo/fetch';
+import { randomUUID } from 'expo-crypto';
+import { scheduleHttpDeadline } from './httpDeadline';
 import { validateAssistantServerUrl, type EndpointValidationReason } from '../utils/assistantEndpointPolicy';
 import { classifyNetworkError } from '../utils/networkErrorCategory';
 import { getLoadedPrivateKeySeed } from './connectionConfig';
@@ -56,19 +58,26 @@ interface CachedSession {
     expiresAt: number;
 }
 
+interface ExchangeWaiter {
+    requireExchange: boolean;
+    resolve: (token: string, source: 'websocket' | 'http') => void;
+    reject: (error: unknown) => void;
+}
+
 interface InFlightExchange {
-    promise: Promise<string>;
-    isForceRefresh: boolean;
-    addWaiter: (timeoutMs: number | undefined, signal: AbortSignal | undefined) => Promise<string>;
+    traceId: string;
+    controller: AbortController;
+    waiters: Set<ExchangeWaiter>;
 }
 
 const sessionCache = new Map<string, CachedSession>();
 const inFlightExchange = new Map<string, InFlightExchange>();
 const clockOffsetByHost = new Map<string, number>();
-const invalidationSeqByKey = new Map<string, number>();
 let sessionTokenListener: SessionTokenListener | null = null;
 
-function toCanonicalHttpUrl(rawUrl: string): string {
+export function toCanonicalHttpUrl(rawUrl: string): string {
+    const validated = validateAssistantServerUrl(rawUrl);
+    if (validated.ok) return validated.httpUrl;
     return rawUrl.trim().replace(/\/+$/, '').replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://');
 }
 
@@ -123,6 +132,13 @@ export function cacheSessionToken(
         ? expiresAt
         : currentServerNowMs(serverUrl) + 23 * 60 * 60 * 1000;
     sessionCache.set(key, { sessionToken: trimmedToken, expiresAt: resolvedExpiresAt });
+    // 聊天重连可能比 HTTP 兑换更早取得可用的会话，唤醒同一身份的普通等待者。
+    const pending = inFlightExchange.get(key);
+    if (pending && resolvedExpiresAt - currentServerNowMs(serverUrl) > SESSION_EXPIRY_SAFETY_MARGIN_MS) {
+        for (const waiter of pending.waiters) {
+            if (!waiter.requireExchange) waiter.resolve(trimmedToken, 'websocket');
+        }
+    }
     sessionTokenListener?.(serverUrl, trimmedFingerprint, trimmedToken);
 }
 
@@ -162,24 +178,25 @@ export function invalidateSessionToken(
         if (!trimmedExpected || !current || current.sessionToken !== trimmedExpected) {
             return;
         }
-        invalidationSeqByKey.set(key, (invalidationSeqByKey.get(key) ?? 0) + 1);
-        sessionCache.delete(key);
-        sessionTokenListener?.(serverUrl, trimmedFingerprint, '');
-        return;
+    } else {
+        // 主动切换身份或撤销会话时，迟到的兑换结果也必须作废。
+        cancelExchange(key);
     }
-    invalidationSeqByKey.set(key, (invalidationSeqByKey.get(key) ?? 0) + 1);
-    if (current) {
-        sessionCache.delete(key);
-    }
+    sessionCache.delete(key);
     sessionTokenListener?.(serverUrl, trimmedFingerprint, '');
+}
+
+function cancelExchange(key: string): void {
+    const entry = inFlightExchange.get(key);
+    if (!entry) return;
+    for (const waiter of entry.waiters) waiter.reject(new AssistantAuthSessionError('cancelled'));
 }
 
 export function clearAllAuthSessions(): void {
     const entries = Array.from(sessionCache.entries());
     sessionCache.clear();
-    inFlightExchange.clear();
+    for (const key of inFlightExchange.keys()) cancelExchange(key);
     clockOffsetByHost.clear();
-    invalidationSeqByKey.clear();
     if (sessionTokenListener) {
         for (const [key] of entries) {
             const sep = key.lastIndexOf('|');
@@ -202,8 +219,7 @@ export function buildWsAuthMessage(
 
     const seed = getLoadedPrivateKeySeed(trimmedFingerprint);
     if (seed) {
-        const canonical = toCanonicalHttpUrl(serverUrl);
-        const host = tryNormalizeHost(canonical);
+        const host = tryNormalizeHost(serverUrl);
         if (!host) {
             throw new AssistantAuthSessionError('invalid_endpoint', undefined, undefined, 'invalid_url');
         }
@@ -243,6 +259,7 @@ async function postSessionExchange(
     host: string,
     seedBase64: string,
     transport: AuthHttpFetch,
+    traceId: string,
     signal: AbortSignal,
     override?: { serverTime: number; challenge: string },
 ): Promise<{
@@ -265,7 +282,7 @@ async function postSessionExchange(
     try {
         response = await transport(endpoint, {
             method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
+            headers: { 'Content-Type': 'application/json', 'X-Lvtian-Trace': traceId },
             body: JSON.stringify(signed),
             redirect: 'error',
             signal,
@@ -351,16 +368,20 @@ async function postSessionExchange(
     };
 }
 
+interface SessionRequestOptions {
+    forceRefresh?: boolean;
+    timeoutMs?: number;
+    signal?: AbortSignal;
+    transport?: AuthHttpFetch;
+    onExchange?: (traceId: string, shared: boolean) => void;
+    onSessionReady?: (source: 'websocket' | 'http') => void;
+    allowHttp?: boolean;
+}
+
 export async function ensureSessionToken(
     serverUrl: string,
     keyFingerprint: string,
-    options?: {
-        forceRefresh?: boolean;
-        timeoutMs?: number;
-        signal?: AbortSignal;
-        transport?: AuthHttpFetch;
-        allowHttp?: boolean;
-    },
+    options?: SessionRequestOptions,
 ): Promise<string> {
     if (options?.signal?.aborted) {
         throw new AssistantAuthSessionError('cancelled');
@@ -383,17 +404,15 @@ export async function ensureSessionToken(
     if (!options?.forceRefresh) {
         const cached = getCachedSessionToken(validated.httpUrl, trimmedFingerprint);
         if (cached) return cached;
-        const existing = inFlightExchange.get(key);
-        if (existing) {
-            return existing.addWaiter(options?.timeoutMs, options?.signal);
-        }
-    } else {
-        const existing = inFlightExchange.get(key);
-        if (existing?.isForceRefresh) {
-            return existing.addWaiter(options?.timeoutMs, options?.signal);
-        }
-        invalidateSessionToken(validated.httpUrl, trimmedFingerprint);
     }
+
+    // 即使「验证」要求重新签名，也可共用已在进行的签名兑换，不能仅凭缓存判定成功。
+    const existing = inFlightExchange.get(key);
+    if (existing) {
+        options?.onExchange?.(existing.traceId, true);
+        return waitForExchange(key, existing, options);
+    }
+    if (options?.forceRefresh) invalidateSessionToken(validated.httpUrl, trimmedFingerprint);
 
     const seed = getLoadedPrivateKeySeed(trimmedFingerprint);
     if (!seed) {
@@ -407,106 +426,80 @@ export async function ensureSessionToken(
 
     const endpoint = `${validated.httpUrl}/api/auth/session`;
     const transport: AuthHttpFetch = options?.transport ?? (fetch as unknown as AuthHttpFetch);
-    const requestController = new AbortController();
-    const generationAtStart = invalidationSeqByKey.get(key) ?? 0;
-    let activeWaiters = 0;
-    let entry: InFlightExchange | undefined;
-
-    const exchangePromise = (async (): Promise<string> => {
-        try {
-            const first = await postSessionExchange(endpoint, host, seed, transport, requestController.signal);
-            if (first.kind === 'ok') {
-                if ((invalidationSeqByKey.get(key) ?? 0) === generationAtStart) {
-                    cacheSessionToken(validated.httpUrl, trimmedFingerprint, first.sessionToken, first.expiresAt);
-                }
-                return first.sessionToken;
-            }
-
-            recordClockOffset(validated.httpUrl, first.serverTime);
-            const second = await postSessionExchange(endpoint, host, seed, transport, requestController.signal, {
-                serverTime: first.serverTime,
-                challenge: first.challenge,
-            });
-            if (second.kind === 'clock_skew') {
-                throw new AssistantAuthSessionError('unauthorized', 401);
-            }
-            if ((invalidationSeqByKey.get(key) ?? 0) === generationAtStart) {
-                cacheSessionToken(validated.httpUrl, trimmedFingerprint, second.sessionToken, second.expiresAt);
-            }
-            return second.sessionToken;
-        } finally {
-            if (inFlightExchange.get(key) === entry) {
-                inFlightExchange.delete(key);
-            }
-        }
-    })();
-
-    const releaseWaiter = () => {
-        activeWaiters = Math.max(0, activeWaiters - 1);
-        if (activeWaiters === 0) {
-            if (inFlightExchange.get(key) === entry) {
-                inFlightExchange.delete(key);
-            }
-            if (!requestController.signal.aborted) {
-                requestController.abort();
-            }
-        }
-    };
-
-    const addWaiter = (timeoutMs: number | undefined, signal: AbortSignal | undefined): Promise<string> => {
-        if (signal?.aborted) {
-            return Promise.reject(new AssistantAuthSessionError('cancelled'));
-        }
-        activeWaiters += 1;
-
-        return new Promise<string>((resolve, reject) => {
-            let settled = false;
-            const effectiveTimeout = timeoutMs !== undefined && Number.isFinite(timeoutMs)
-                ? Math.max(0, timeoutMs)
-                : (!signal ? DEFAULT_SESSION_REQUEST_TIMEOUT_MS : undefined);
-            let timer: ReturnType<typeof setTimeout> | undefined;
-
-            const cleanup = () => {
-                if (timer !== undefined) {
-                    clearTimeout(timer);
-                    timer = undefined;
-                }
-                signal?.removeEventListener('abort', onAbort);
-            };
-
-            const finishResolve = (value: string) => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                activeWaiters = Math.max(0, activeWaiters - 1);
-                resolve(value);
-            };
-
-            const finishReject = (err: unknown) => {
-                if (settled) return;
-                settled = true;
-                cleanup();
-                releaseWaiter();
-                reject(err);
-            };
-
-            const onAbort = () => finishReject(new AssistantAuthSessionError('cancelled'));
-            if (signal) {
-                signal.addEventListener('abort', onAbort, { once: true });
-            }
-            if (effectiveTimeout !== undefined) {
-                timer = setTimeout(() => finishReject(new AssistantAuthSessionError('timeout')), effectiveTimeout);
-            }
-
-            exchangePromise.then(finishResolve, finishReject);
-        });
-    };
-
-    entry = {
-        promise: exchangePromise,
-        isForceRefresh: Boolean(options?.forceRefresh),
-        addWaiter,
+    const entry: InFlightExchange = {
+        traceId: randomUUID(),
+        controller: new AbortController(),
+        waiters: new Set(),
     };
     inFlightExchange.set(key, entry);
-    return addWaiter(options?.timeoutMs, options?.signal);
+    options?.onExchange?.(entry.traceId, false);
+    const pending = waitForExchange(key, entry, options);
+    const { signal } = entry.controller;
+
+    const exchange = async () => {
+        try {
+            let result = await postSessionExchange(endpoint, host, seed, transport, entry.traceId, signal);
+            if (result.kind === 'clock_skew') {
+                recordClockOffset(validated.httpUrl, result.serverTime);
+                result = await postSessionExchange(endpoint, host, seed, transport, entry.traceId, signal, result);
+                if (result.kind === 'clock_skew') throw new AssistantAuthSessionError('unauthorized', 401);
+            }
+            if (inFlightExchange.get(key) !== entry) return;
+            inFlightExchange.delete(key);
+            // 主动验证期间，已由聊天写入的新会话优先，验证本身仍使用本次兑换结果。
+            if (!getCachedSessionToken(validated.httpUrl, trimmedFingerprint)) {
+                cacheSessionToken(validated.httpUrl, trimmedFingerprint, result.sessionToken, result.expiresAt);
+            }
+            for (const waiter of entry.waiters) waiter.resolve(result.sessionToken, 'http');
+        } catch (error) {
+            if (inFlightExchange.get(key) === entry) inFlightExchange.delete(key);
+            for (const waiter of entry.waiters) waiter.reject(error);
+        }
+    };
+    exchange();
+    return pending;
+}
+
+function waitForExchange(
+    key: string,
+    entry: InFlightExchange,
+    options?: SessionRequestOptions,
+): Promise<string> {
+    const { timeoutMs, signal } = options ?? {};
+    const waitMs = timeoutMs !== undefined && Number.isFinite(timeoutMs)
+        ? Math.max(0, timeoutMs)
+        : DEFAULT_SESSION_REQUEST_TIMEOUT_MS;
+    const deadline = Date.now() + waitMs;
+
+    return new Promise<string>((resolve, reject) => {
+        const release = () => {
+            entry.waiters.delete(waiter);
+            clearDeadline();
+            signal?.removeEventListener('abort', onAbort);
+            if (!entry.waiters.size && inFlightExchange.get(key) === entry) {
+                inFlightExchange.delete(key);
+                entry.controller.abort();
+            }
+        };
+        const waiter: ExchangeWaiter = {
+            requireExchange: Boolean(options?.forceRefresh),
+            resolve(token, source) {
+                release();
+                if (Date.now() >= deadline) {
+                    reject(new AssistantAuthSessionError('timeout'));
+                    return;
+                }
+                resolve(token);
+                options?.onSessionReady?.(source);
+            },
+            reject(error) {
+                release();
+                reject(error);
+            },
+        };
+        const onAbort = () => waiter.reject(new AssistantAuthSessionError('cancelled'));
+        const clearDeadline = scheduleHttpDeadline(deadline, () => waiter.reject(new AssistantAuthSessionError('timeout')));
+        entry.waiters.add(waiter);
+        signal?.addEventListener('abort', onAbort, { once: true });
+    });
 }

@@ -291,7 +291,7 @@ export class ServerFileService {
                 invalidateSessionToken(baseUrl, keyFingerprint, sessionToken);
                 let refreshedToken: string;
                 try {
-                    refreshedToken = await ensureSessionToken(baseUrl, keyFingerprint, { forceRefresh: true, allowHttp: true });
+                    refreshedToken = await ensureSessionToken(baseUrl, keyFingerprint, { allowHttp: true });
                 } catch (refreshError: unknown) {
                     if (isUnauthorizedError(refreshError)) throwUnauthorized();
                     throw refreshError;

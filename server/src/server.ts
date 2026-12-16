@@ -4,6 +4,7 @@ import { CHAT_PAGE_BYTES, chatAttachments, chatHistoryPage, compactChatMessage, 
 import http from 'node:http';
 import { ChatReplyImages } from './chatReplyImages.js';
 import { sendJson } from './httpJson.js';
+import { traceHttpRequest } from './httpDiagnostics.js';
 import { SERVER_VERSION } from './buildVersion.js';
 import { readReasoningEffort, reasoningSetting } from './reasoningSettings.js';
 import { splitQuickReplies } from './quickReplies.js';
@@ -519,6 +520,7 @@ export class LvtianServer {
         }
 
         const pathname = urlObj.pathname;
+        const trace = traceHttpRequest(req, res, pathname);
 
         if (pathname === GOOGLE_WORKSPACE_CALLBACK) {
             await handleGoogleOAuthCallback(req, res, this.googleWorkspace, this.isDraining);
@@ -651,6 +653,7 @@ export class LvtianServer {
                 return;
             }
             authFingerprint = auth.fingerprint;
+            trace?.('authorizedMs');
         }
 
         if (isModelCredentialsPath(pathname)) {
@@ -881,6 +884,7 @@ export class LvtianServer {
             let body: (DshModelSelection & { effort?: string | null }) | undefined;
             if (req.method === 'POST') {
                 body = await this.readJsonBody<DshModelSelection>(req, 4096).catch(() => undefined);
+                trace?.('bodyMs');
                 if (typeof body?.provider !== 'string' || !body.provider || typeof body.model !== 'string' || !body.model) {
                     await sendJson(req, res, 400, { code: 'PARAM_INVALID' });
                     return;
@@ -890,6 +894,7 @@ export class LvtianServer {
             const patch = resolveDshProfilePatchPath(this.config.dshProfileDir);
             const target = body ? { provider: body.provider, model: body.model } : readDshModelSelection(patch) ?? DEFAULT_MODEL_OPTION;
             const catalog = this.isDraining ? null : await this.webEngine.listMainModels(target).catch(() => null);
+            trace?.('catalogMs');
             if (!catalog || (body && catalog.failedProviders.includes(target.provider)) || (setEffort && catalog.efforts === null)) {
                 await sendJson(req, res, 503, { code: 'MODEL_CATALOG_UNAVAILABLE' });
                 return;
@@ -911,6 +916,7 @@ export class LvtianServer {
             }
             try {
                 const result = await this.webEngine.setMainModel(target, efforts, setEffort ? body.effort : undefined);
+                trace?.('appliedMs');
                 if (!result) {
                     await sendJson(req, res, 409, { code: 'MODEL_CHANGED' });
                     return;

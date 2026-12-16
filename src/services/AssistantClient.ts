@@ -1,4 +1,5 @@
 import { AppState, type AppStateStatus } from 'react-native';
+import { expireOverdueHttpRequests } from './httpDeadline';
 import * as Network from 'expo-network';
 import i18n from '../i18n';
 import { retryOutbox, selectChatWorkspace, useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
@@ -252,6 +253,7 @@ export class AssistantClient {
 
     public handleAppForeground(): void {
         const now = Date.now();
+        expireOverdueHttpRequests(now);
         const backgroundMs = this.backgroundStartedAt === undefined ? 0 : Math.max(0, now - this.backgroundStartedAt);
         this.backgroundStartedAt = undefined;
         const store = useAssistantStore.getState();

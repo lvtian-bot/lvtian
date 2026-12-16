@@ -13,10 +13,11 @@ import { SettingsSheet } from './SettingsSheet';
 interface CredentialDialogsProps {
     controls: ReturnType<typeof useModelCredentials>;
     chatGptConfigured: boolean;
+    chatGptExpired: boolean;
     deepSeekConfigured: boolean;
 }
 
-export function ModelCredentialDialogs({ controls, chatGptConfigured, deepSeekConfigured }: CredentialDialogsProps) {
+export function ModelCredentialDialogs({ controls, chatGptConfigured, chatGptExpired, deepSeekConfigured }: CredentialDialogsProps) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
@@ -61,7 +62,10 @@ export function ModelCredentialDialogs({ controls, chatGptConfigured, deepSeekCo
     }
 
     if (controls.dialog !== 'chatgpt') return null;
-    const manageLabel = t(chatGptConfigured ? 'modelCredentials.replaceChatGpt' : 'modelCredentials.loginChatGpt');
+    const manageLabel = chatGptExpired ? t('modelCredentials.reauthorizeChatGpt')
+        : t(chatGptConfigured ? 'modelCredentials.replaceChatGpt' : 'modelCredentials.loginChatGpt');
+    const hint = chatGptExpired ? t('modelCredentials.reauthorizeHint')
+        : t(chatGptConfigured ? 'modelCredentials.replaceHint' : 'modelCredentials.loginHint');
 
     return (
         <SettingsSheet
@@ -94,8 +98,7 @@ export function ModelCredentialDialogs({ controls, chatGptConfigured, deepSeekCo
                 </>
             ) : (
                 <>
-                    <Text style={styles.note}>{t(pending ? 'modelCredentials.startingAuth'
-                        : chatGptConfigured ? 'modelCredentials.replaceHint' : 'modelCredentials.loginHint')}</Text>
+                    <Text style={styles.note}>{pending ? t('modelCredentials.startingAuth') : hint}</Text>
                     <SettingsPrimaryButton
                         label={manageLabel}
                         loading={busy || pending}
