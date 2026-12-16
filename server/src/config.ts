@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import dns from 'node:dns/promises';
 import { bindChatInstallation } from './chatDatabase.js';
 import { createInstance } from 'i18next';
 import { resolveCliLanguage, type CliLanguage } from './cliLanguage.js';
@@ -74,7 +75,42 @@ export function resolveUserPath(p: string): string {
 }
 
 export function isLoopbackHost(host: string): boolean {
-    return host === '127.0.0.1' || host === '::1' || host === 'localhost';
+    const normalized = host.trim().toLowerCase();
+    return normalized === '127.0.0.1' || normalized === '::1' || normalized === 'localhost';
+}
+
+export async function resolveNativeTaskEndpoint(
+    host: string,
+    lookup: (hostname: string) => Promise<{ address: string }> = (hostname) => dns.lookup(hostname),
+): Promise<{ listenHost: string; taskApiHost: string }> {
+    const normalized = host.trim().toLowerCase();
+    if (normalized === '127.0.0.1') {
+        return { listenHost: '127.0.0.1', taskApiHost: '127.0.0.1' };
+    }
+    if (normalized === '::1') {
+        return { listenHost: '::1', taskApiHost: '[::1]' };
+    }
+    if (normalized === '0.0.0.0') {
+        return { listenHost: '0.0.0.0', taskApiHost: '127.0.0.1' };
+    }
+    if (normalized === '::') {
+        return { listenHost: '::', taskApiHost: '[::1]' };
+    }
+    if (normalized === 'localhost') {
+        let resolved: { address: string };
+        try {
+            resolved = await lookup('localhost');
+        } catch {
+            throw new Error('Native task bridge requires an existing loopback or wildcard server listener');
+        }
+        if (resolved.address === '127.0.0.1') {
+            return { listenHost: '127.0.0.1', taskApiHost: '127.0.0.1' };
+        }
+        if (resolved.address === '::1') {
+            return { listenHost: '::1', taskApiHost: '[::1]' };
+        }
+    }
+    throw new Error('Native task bridge requires an existing loopback or wildcard server listener');
 }
 
 export function formatHostForUrl(host: string): string {

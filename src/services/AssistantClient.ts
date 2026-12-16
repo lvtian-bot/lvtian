@@ -43,6 +43,7 @@ type SessionResetResult = 'success' | 'failed' | 'unconfirmed';
 const MAX_AUTO_SEND_RETRIES = 3;
 const SEND_ACK_TIMEOUTS_MS = [6000, 6000, 8000, 10000] as const;
 const SEND_RETRY_DELAYS_MS = [3000, 6000, 10000] as const;
+const RATE_LIMIT_RETRY_DELAYS_MS = [15_000, 30_000, 60_000] as const;
 type ChatSyncResult = Extract<ServerMessage, { type: 'sync_result' }>;
 
 function validId(id: string): boolean {
@@ -123,6 +124,7 @@ export class AssistantClient {
     private pendingWsClockSkew?: { serverTime: number; challenge: string };
     private wsSessionRetryUsed = false;
     private wsClockSkewRetryUsed = false;
+    private rateLimitRetryAttempts = 0;
     private cancellingMessages: Map<string, AssistantMessage> = new Map();
     private currentAppState: AppStateStatus = (AppState.currentState as AppStateStatus) || 'active';
     private appStateSubscription: { remove: () => void } | null = null;
@@ -218,6 +220,9 @@ export class AssistantClient {
                 this.cleanUpWs();
                 store.setConnectionState('reconnecting');
                 this.reconnectAttempts = 0;
+                if (restored || switched) {
+                    this.rateLimitRetryAttempts = 0;
+                }
                 if (this.currentAppState === 'active') {
                     // Coalesce interface and validation events; foreground resume can
                     // cancel this timer and connect immediately instead.
@@ -466,6 +471,7 @@ export class AssistantClient {
             this.pendingWsClockSkew = undefined;
             this.wsSessionRetryUsed = false;
             this.wsClockSkewRetryUsed = false;
+            this.rateLimitRetryAttempts = 0;
             this.isExplicitlyClosed = true;
             this.logConnection(
                 endpoint.reason === 'insecure_public_url' ? 'insecure_public_url_blocked' : 'invalid_endpoint_blocked',
@@ -498,6 +504,7 @@ export class AssistantClient {
         if (this.activeUrl !== url || this.activeKeyFingerprint !== keyFingerprint) {
             this.wsSessionRetryUsed = false;
             this.wsClockSkewRetryUsed = false;
+            this.rateLimitRetryAttempts = 0;
             this.pendingWsClockSkew = undefined;
         }
         this.activeUrl = url;
@@ -592,6 +599,7 @@ export class AssistantClient {
         this.pendingWsClockSkew = undefined;
         this.wsSessionRetryUsed = false;
         this.wsClockSkewRetryUsed = false;
+        this.rateLimitRetryAttempts = 0;
         this.sendRetries.clear();
         this.retryingIds.clear();
         this.clearReconnectTimer();
@@ -644,6 +652,21 @@ export class AssistantClient {
             // 后台断开采用退避，避免无效重试占用电量
             delay = Math.min(1000 * Math.pow(2, this.reconnectAttempts - 1), 10000);
         }
+
+        this.logConnection('retry_scheduled', { retryDelayMs: delay });
+        this.reconnectTimer = setTimeout(() => {
+            this.reconnectTimer = null;
+            this.connect();
+        }, delay);
+    }
+
+    private scheduleRateLimitReconnect(): void {
+        if (this.isExplicitlyClosed || this.reconnectTimer || this.networkState?.isConnected === false) return;
+
+        const delayIndex = Math.min(this.rateLimitRetryAttempts, RATE_LIMIT_RETRY_DELAYS_MS.length - 1);
+        const delay = RATE_LIMIT_RETRY_DELAYS_MS[delayIndex];
+        this.rateLimitRetryAttempts += 1;
+        this.reconnectAttempts += 1;
 
         this.logConnection('retry_scheduled', { retryDelayMs: delay });
         this.reconnectTimer = setTimeout(() => {
@@ -1487,6 +1510,7 @@ export class AssistantClient {
                 if (msg.success) {
                     this.wsSessionRetryUsed = false;
                     this.wsClockSkewRetryUsed = false;
+                    this.rateLimitRetryAttempts = 0;
                     this.pendingWsClockSkew = undefined;
                     if (typeof msg.sessionToken === 'string' && msg.sessionToken.trim() && this.activeUrl && this.activeKeyFingerprint) {
                         const expiresAt = typeof msg.expiresAt === 'number' && Number.isFinite(msg.expiresAt)
@@ -1529,8 +1553,20 @@ export class AssistantClient {
                         this.connect(true);
                         break;
                     }
+                    if (msg.code === 'RATE_LIMITED') {
+                        this.wsSessionRetryUsed = false;
+                        this.wsClockSkewRetryUsed = false;
+                        this.pendingWsClockSkew = undefined;
+                        this.logConnection('authentication_rate_limited');
+                        this.clearReconnectTimer();
+                        this.cleanUpWs();
+                        store.setConnectionState(this.networkState?.isConnected === false ? 'disconnected' : 'reconnecting');
+                        this.scheduleRateLimitReconnect();
+                        break;
+                    }
                     this.wsSessionRetryUsed = false;
                     this.wsClockSkewRetryUsed = false;
+                    this.rateLimitRetryAttempts = 0;
                     this.pendingWsClockSkew = undefined;
                     this.logConnection('authentication_failed');
                     store.setConnectionState('error', msg.error || null, 'auth');

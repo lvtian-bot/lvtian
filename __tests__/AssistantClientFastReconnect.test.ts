@@ -699,11 +699,11 @@ describe('AssistantClient connection recovery', () => {
         expect(useAssistantStore.getState().connectionErrorKind).toBe('auth');
     });
 
-    it.each(['UNAUTHORIZED', 'RATE_LIMITED'] as const)('stops auto-reconnecting permanently on %s auth failure', async code => {
+    it('stops auto-reconnecting permanently on UNAUTHORIZED auth failure', async () => {
         await client.connect();
         const ws = TestSocket.instances[0];
         ws.open();
-        ws.receive({ type: 'auth_result', success: false, code, error: `rejected:${code}` });
+        ws.receive({ type: 'auth_result', success: false, code: 'UNAUTHORIZED', error: 'rejected:UNAUTHORIZED' });
         appChange('background');
         appChange('active');
         networkChange(cellular);
@@ -711,5 +711,92 @@ describe('AssistantClient connection recovery', () => {
         expect(TestSocket.instances).toHaveLength(1);
         expect(useAssistantStore.getState().connectionState).toBe('error');
         expect(useAssistantStore.getState().connectionErrorKind).toBe('auth');
+    });
+
+    it('retries RATE_LIMITED WebSocket auth with 15s/30s/60s backoff and resets after auth succeeds', async () => {
+        await client.connect();
+        const ws1 = TestSocket.instances[0];
+        ws1.open();
+        ws1.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+
+        expect(ws1.close).toHaveBeenCalledTimes(1);
+        expect(useAssistantStore.getState().connectionState).toBe('reconnecting');
+        expect(useAssistantStore.getState().connectionErrorKind).toBeNull();
+
+        jest.advanceTimersByTime(50);
+        expect(TestSocket.instances).toHaveLength(1);
+        jest.advanceTimersByTime(2950);
+        expect(TestSocket.instances).toHaveLength(1);
+        jest.advanceTimersByTime(11_999);
+        expect(TestSocket.instances).toHaveLength(1);
+
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(2);
+        const ws2 = TestSocket.instances[1];
+        ws2.open();
+        ws2.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+        jest.advanceTimersByTime(29_999);
+        expect(TestSocket.instances).toHaveLength(2);
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(3);
+
+        const ws3 = TestSocket.instances[2];
+        ws3.open();
+        ws3.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+        jest.advanceTimersByTime(59_999);
+        expect(TestSocket.instances).toHaveLength(3);
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(4);
+
+        const ws4 = TestSocket.instances[3];
+        ws4.open();
+        ws4.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+        jest.advanceTimersByTime(59_999);
+        expect(TestSocket.instances).toHaveLength(4);
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(5);
+
+        const ws5 = TestSocket.instances[4];
+        ws5.open();
+        ws5.receive({ type: 'auth_result', success: true });
+        ws5.receive(sync);
+        expect(useAssistantStore.getState().connectionState).toBe('connected');
+
+        await client.connect(true);
+        expect(TestSocket.instances).toHaveLength(6);
+        const ws6 = TestSocket.instances[5];
+        ws6.open();
+        ws6.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+        jest.advanceTimersByTime(14_999);
+        expect(TestSocket.instances).toHaveLength(6);
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(7);
+    });
+
+    it('recovers immediately on network change or app foreground while waiting out RATE_LIMITED backoff', async () => {
+        await client.connect();
+        const ws1 = TestSocket.instances[0];
+        ws1.open();
+        ws1.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+
+        networkChange(cellular);
+        expect(TestSocket.instances).toHaveLength(1);
+        jest.advanceTimersByTime(250);
+        expect(TestSocket.instances).toHaveLength(2);
+
+        const ws2 = TestSocket.instances[1];
+        ws2.open();
+        ws2.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+
+        appChange('background');
+        appChange('active');
+        await Promise.resolve();
+        expect(TestSocket.instances).toHaveLength(3);
+
+        const ws3 = TestSocket.instances[2];
+        ws3.open();
+        ws3.receive({ type: 'auth_result', success: true });
+        ws3.receive(sync);
+        expect(useAssistantStore.getState().connectionState).toBe('connected');
     });
 });

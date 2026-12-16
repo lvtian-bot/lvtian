@@ -8,6 +8,7 @@ import {
     formatListenLines,
     loadOrCreateConfig,
     resolveCliLanguage,
+    resolveNativeTaskEndpoint,
     ServerConfig,
 } from './config.js';
 import {
@@ -32,12 +33,14 @@ await indexI18n.init({
                 keysBanner: '🔑 Lvtian Server Authorized Public Keys',
                 missingAddKeyArg: 'Missing public key argument. Usage: --add-key "<openssh-public-key>"',
                 missingRemoveKeyArg: 'Missing target argument. Usage: --remove-key "<fingerprint-or-key-or-comment>"',
+                listKeysFailed: 'Failed to read authorized public keys: {{error}}',
                 keyAdded: 'Added authorized public key: {{fingerprint}} ({{type}})',
                 keyExists: 'Public key is already authorized: {{fingerprint}} ({{type}})',
                 addKeyFailed: 'Failed to add public key: {{error}}',
                 keyRemoved: 'Removed {{count}} authorized public key(s): {{fingerprints}}',
                 keyNotFound: 'No matching authorized public key found: {{target}}',
                 removeKeyAmbiguous: 'Multiple keys share that comment; please remove by SHA256 fingerprint instead',
+                removeKeyFailed: 'Failed to remove public key: {{error}}',
                 keysCountSummary: '🔑 Authorized keys: {{count}} ({{path}})',
                 keysEmptyHint: '   ⚠️  No client public keys authorized yet. Add one via: npm run keys / lvtian-server add-key "<pubkey>"',
             },
@@ -47,12 +50,14 @@ await indexI18n.init({
                 keysBanner: '🔑 绿天独立服务端授权公钥管理',
                 missingAddKeyArg: '缺少公钥参数，用法: --add-key "<OpenSSH公钥>"',
                 missingRemoveKeyArg: '缺少目标参数，用法: --remove-key "<SHA256指纹/公钥/备注>"',
+                listKeysFailed: '读取授权公钥失败: {{error}}',
                 keyAdded: '已添加授权公钥: {{fingerprint}} ({{type}})',
                 keyExists: '该公钥已在授权名单中: {{fingerprint}} ({{type}})',
                 addKeyFailed: '添加公钥失败: {{error}}',
                 keyRemoved: '已移除 {{count}} 条授权公钥: {{fingerprints}}',
                 keyNotFound: '未找到匹配的授权公钥: {{target}}',
                 removeKeyAmbiguous: '存在多个相同备注的公钥，请改用 SHA256 指纹精准移除',
+                removeKeyFailed: '移除公钥失败: {{error}}',
                 keysCountSummary: '🔑 授权公钥数量:     {{count}} 个 ({{path}})',
                 keysEmptyHint: '   ⚠️  尚未配置任何设备公钥，请在手机/电脑端复制公钥后执行: lvtian-server add-key "<公钥>"',
             },
@@ -123,15 +128,20 @@ async function main() {
     const t = indexI18n.getFixedT(lang);
 
     if (action.mode === 'show-keys') {
-        const keys = listAuthorizedKeys(config.authorizedKeysPath);
-        console.log('====================================================');
-        console.log(t('keysBanner'));
-        console.log('====================================================');
-        for (const line of formatAuthorizedKeysLines(config, keys, localIps, lang)) {
-            console.log(line);
+        try {
+            const keys = listAuthorizedKeys(config.authorizedKeysPath);
+            console.log('====================================================');
+            console.log(t('keysBanner'));
+            console.log('====================================================');
+            for (const line of formatAuthorizedKeysLines(config, keys, localIps, lang)) {
+                console.log(line);
+            }
+            console.log('====================================================');
+            process.exit(0);
+        } catch (err: unknown) {
+            console.error(t('listKeysFailed', { error: err instanceof Error ? err.message : String(err) }));
+            process.exit(1);
         }
-        console.log('====================================================');
-        process.exit(0);
     }
 
     if (action.mode === 'add-key') {
@@ -169,7 +179,7 @@ async function main() {
             if (err instanceof Error && err.message === 'ambiguous_key_comment') {
                 console.error(t('removeKeyAmbiguous'));
             } else {
-                console.error(err instanceof Error ? err.message : String(err));
+                console.error(t('removeKeyFailed', { error: err instanceof Error ? err.message : String(err) }));
             }
             process.exit(1);
         }
@@ -181,10 +191,13 @@ async function main() {
 
     const memoryManager = new MemoryManager(config.workspace);
     const sessionManager = new SessionManager(config.dataDir, config.workspace);
-    if (config.nativeTasksEnabled && !['0.0.0.0', '::', '127.0.0.1', '::1'].includes(config.host)) {
-        throw new Error('Native task bridge requires an existing loopback or wildcard server listener');
+    let serverConfig = config;
+    let taskApiHost = '127.0.0.1';
+    if (config.nativeTasksEnabled) {
+        const resolved = await resolveNativeTaskEndpoint(config.host);
+        serverConfig = resolved.listenHost === config.host ? config : { ...config, host: resolved.listenHost };
+        taskApiHost = resolved.taskApiHost;
     }
-    const taskApiHost = config.host === '::1' ? '[::1]' : '127.0.0.1';
     const internalTaskToken = config.nativeTasksEnabled ? crypto.randomBytes(32).toString('hex') : undefined;
     const runtime = new NativeTaskRuntime({
         chatOnly: !config.nativeTasksEnabled,
@@ -214,7 +227,7 @@ async function main() {
     const fileManager = new FileManager(config.workspace);
 
     const server = new LvtianServer(
-        config,
+        serverConfig,
         sessionManager,
         memoryManager,
         webEngine,
@@ -235,8 +248,8 @@ async function main() {
     const authorizedKeys = listAuthorizedKeys(config.authorizedKeysPath);
     const currentMode = getDshPermissionMode(config.dshProfileDir);
 
-    console.log(`\n🚀 服务已成功启动并在端口 ${config.port} 监听:`);
-    for (const line of formatListenLines(config, localIps)) {
+    console.log(`\n🚀 服务已成功启动并在端口 ${serverConfig.port} 监听:`);
+    for (const line of formatListenLines(serverConfig, localIps)) {
         console.log(line);
     }
     console.log(`\n${t('keysCountSummary', { count: authorizedKeys.length, path: config.authorizedKeysPath })}`);

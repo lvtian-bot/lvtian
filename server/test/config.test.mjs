@@ -11,6 +11,7 @@ import {
     isLoopbackHost,
     loadOrCreateConfig,
     resolveCliLanguage,
+    resolveNativeTaskEndpoint,
 } from '../dist/config.js';
 import { createTestKeyPair } from './fixtures/sshAuthHelper.mjs';
 import { parseOpenSshPublicKey } from '../dist/sshAuth.js';
@@ -67,6 +68,8 @@ test('公钥提示和监听行根据绑定地址区分本地回环与通配地�
     assert.equal(isLoopbackHost('127.0.0.1'), true);
     assert.equal(isLoopbackHost('::1'), true);
     assert.equal(isLoopbackHost('localhost'), true);
+    assert.equal(isLoopbackHost('LOCALHOST'), true);
+    assert.equal(isLoopbackHost(' localhost '), true);
     assert.equal(isLoopbackHost('0.0.0.0'), false);
     assert.equal(formatHostForUrl('::1'), '[::1]');
     assert.equal(formatHostForUrl('127.0.0.1'), '127.0.0.1');
@@ -154,4 +157,33 @@ test('公钥提示和监听行根据绑定地址区分本地回环与通配地�
         if (prevLang === undefined) delete process.env.LANG;
         else process.env.LANG = prevLang;
     }
+});
+
+test('resolveNativeTaskEndpoint 兼容 localhost 与回环地址并拒绝非回环主机', async () => {
+    assert.deepEqual(await resolveNativeTaskEndpoint('127.0.0.1'), { listenHost: '127.0.0.1', taskApiHost: '127.0.0.1' });
+    assert.deepEqual(await resolveNativeTaskEndpoint('::1'), { listenHost: '::1', taskApiHost: '[::1]' });
+    assert.deepEqual(await resolveNativeTaskEndpoint('0.0.0.0'), { listenHost: '0.0.0.0', taskApiHost: '127.0.0.1' });
+    assert.deepEqual(await resolveNativeTaskEndpoint('::'), { listenHost: '::', taskApiHost: '[::1]' });
+
+    assert.deepEqual(
+        await resolveNativeTaskEndpoint('localhost', async () => ({ address: '127.0.0.1' })),
+        { listenHost: '127.0.0.1', taskApiHost: '127.0.0.1' },
+    );
+    assert.deepEqual(
+        await resolveNativeTaskEndpoint(' LOCALHOST ', async () => ({ address: '::1' })),
+        { listenHost: '::1', taskApiHost: '[::1]' },
+    );
+
+    await assert.rejects(
+        () => resolveNativeTaskEndpoint('localhost', async () => ({ address: '192.168.1.10' })),
+        /Native task bridge requires/,
+    );
+    await assert.rejects(
+        () => resolveNativeTaskEndpoint('localhost', async () => { throw new Error('ENOTFOUND'); }),
+        /Native task bridge requires/,
+    );
+    await assert.rejects(
+        () => resolveNativeTaskEndpoint('192.168.1.50'),
+        /Native task bridge requires/,
+    );
 });

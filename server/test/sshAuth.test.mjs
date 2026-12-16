@@ -929,3 +929,42 @@ test('移除设备公钥后立即停止向该设备推送消息预览，重启�
         }
     });
 });
+
+test('lvtian-server CLI 在读取或移除授权公钥遭遇 I/O 错误时按系统语言国际化输出', async () => {
+    await withTempDir(async (dir) => {
+        const homeDir = path.join(dir, 'home');
+        const badKeysDir = path.join(dir, 'keys-as-dir');
+        await fs.promises.mkdir(homeDir, { recursive: true });
+        await fs.promises.mkdir(badKeysDir, { recursive: true });
+        const cliPath = new URL('../dist/index.js', import.meta.url).pathname;
+
+        const runCli = async (args, locale) => {
+            try {
+                await execFileAsync(process.execPath, [cliPath, '--authorized-keys', badKeysDir, ...args], {
+                    env: { ...process.env, HOME: homeDir, LC_ALL: locale, LC_MESSAGES: locale, LANG: locale },
+                });
+                assert.fail(`expected non-zero exit for ${args.join(' ')}`);
+            } catch (err) {
+                return { code: err.code, stderr: String(err.stderr ?? '') };
+            }
+        };
+
+        const enRemove = await runCli(['--remove-key', 'foo'], 'en_US.UTF-8');
+        assert.equal(enRemove.code, 1);
+        assert.match(enRemove.stderr, /^Failed to remove public key:/);
+        assert.equal(/[\u4e00-\u9fff]/.test(enRemove.stderr), false);
+
+        const zhRemove = await runCli(['--remove-key', 'foo'], 'zh_CN.UTF-8');
+        assert.equal(zhRemove.code, 1);
+        assert.match(zhRemove.stderr, /^移除公钥失败:/);
+
+        const enShow = await runCli(['--show-keys'], 'en_US.UTF-8');
+        assert.equal(enShow.code, 1);
+        assert.match(enShow.stderr, /^Failed to read authorized public keys:/);
+        assert.equal(/[\u4e00-\u9fff]/.test(enShow.stderr), false);
+
+        const zhShow = await runCli(['--show-keys'], 'zh_CN.UTF-8');
+        assert.equal(zhShow.code, 1);
+        assert.match(zhShow.stderr, /^读取授权公钥失败:/);
+    });
+});
