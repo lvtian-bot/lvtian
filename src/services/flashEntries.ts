@@ -11,6 +11,7 @@ export interface FlashChange {
     id: string;
     before?: string;
     after?: string;
+    header?: string; // 粘贴旧版日期标题时保留原有写法
     copies?: number;
     remaining?: number; // 删除或编辑后至少还应保留的相同原文份数
 }
@@ -39,9 +40,28 @@ export function parseNotes(text: string, filePath = ''): FlashNote[] {
         .sort((a, b) => b.timestamp.localeCompare(a.timestamp));
 }
 
+// 正文中的日期标题在下次读取时也会成为条目边界。入队时按相同规则拆分，
+// 让局部编辑、删除以及丢失回执后的重试都使用文件中实际可定位的原文。
+function entryChanges(change: FlashChange): FlashChange[] {
+    if (!change.after) return [change];
+    const { prefix, blocks } = split(change.after);
+    if (!blocks.length) return [change];
+    const parts = [{ ...change, after: prefix }, ...blocks.map(block => ({
+        path: change.path, id: block.id, header: block.header,
+        after: block.raw.slice(block.header.length).replace(/^\r?\n/, ''),
+    }))];
+    const counts = new Map<string, number>();
+    return parts.map(part => {
+        const key = JSON.stringify([part.id, normalizeNoteBody(part.after)]);
+        const copies = (counts.get(key) ?? 0) + 1;
+        counts.set(key, copies);
+        return copies > 1 ? { ...part, copies } : part;
+    });
+}
+
 // 始终在传入的正文上按条操作。未命中的删除不影响其他版本，未命中的编辑保留为新条目。
 export function applyChanges(text: string, changes: FlashChange[]): string {
-    return changes.length ? planChanges(text, changes).content : text;
+    return changes.length ? planChanges(text, changes.flatMap(entryChanges)).content : text;
 }
 
 export function planChanges(text: string, changes: FlashChange[]) {
@@ -73,11 +93,11 @@ export function planChanges(text: string, changes: FlashChange[]) {
             const block = blocks[index];
             const eol = block.raw.includes('\r\n') ? '\r\n' : '\n';
             const tail = block.raw.match(/(?:\r?\n[ \t]*)+$/)?.[0] ?? '';
-            block.raw = block.header + eol + after + tail;
+            block.raw = block.header + eol + after + (after.endsWith('\n') ? '' : tail);
             block.body = body;
         } else if (blocks.filter(b => b.id === id && b.body === body).length < copies) {
             changed = true;
-            const header = '## ' + id;
+            const header = change.header ?? '## ' + id;
             blocks.push({ id, header, body, raw: header + '\n' + after });
         }
     }
@@ -93,6 +113,10 @@ export function planChanges(text: string, changes: FlashChange[]) {
 
 // 只折叠还没有发出的连续编辑。已经在途的操作必须等网盘确认。
 export function enqueue(pending: FlashChange[], change: FlashChange) {
+    for (const part of entryChanges(change)) enqueueEntry(pending, part);
+}
+
+function enqueueEntry(pending: FlashChange[], change: FlashChange) {
     const { path, id, before, after } = change;
     if (before !== undefined) {
         for (let index = pending.length - 1; index >= 0; index--) {
@@ -100,7 +124,7 @@ export function enqueue(pending: FlashChange[], change: FlashChange) {
             if (previous.path !== path || previous.id !== id || previous.after === undefined
                 || normalizeNoteBody(previous.after) !== before) continue;
             if (previous.before === after) pending.splice(index, 1);
-            else pending[index] = { ...previous, after };
+            else pending[index] = { ...previous, after, copies: undefined };
             return;
         }
     }

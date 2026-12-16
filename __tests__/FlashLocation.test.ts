@@ -418,3 +418,21 @@ it.each(['删除', '修改'])('%s两份完全相同的闪念之一，回执丢�
     expect(restarted.parseNotes(remote.get(main)!).map(n => n.content).sort())
         .toEqual((action === '删除' ? ['相同'] : ['相同', '新版本']).sort());
 });
+
+it('正文中的日期标题按条持久化，写入后回执丢失，再打开不重复上传整段', async () => {
+    offline();
+    await flashNoteService.addNote('原文\n\n## 2026-12-15 10:00:00\n粘贴内容');
+    await sync();
+    online();
+    jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async (path, content) => {
+        remote.set(path, content);
+        throw new Error('回执丢失');
+    });
+    await sync();
+    expect(await changes()).toHaveLength(2);
+    const restarted = new FlashNoteService();
+    await restarted.syncAll();
+    expect(cloudService.writeFlashFile).toHaveBeenCalledTimes(1);
+    expect(restarted.parseNotes(remote.get(main)!)).toHaveLength(2);
+    expect(await changes()).toHaveLength(0);
+});

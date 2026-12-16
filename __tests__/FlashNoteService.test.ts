@@ -221,3 +221,38 @@ describe('闪念草稿键与恢复判定', () => {
         });
     });
 });
+
+it.each(['## 2026-12-15 10:00:00', '# 2026/12/15 10:00'])('正文内有日期标题 %s，再次提交不重复，也可单独编辑和删除', heading => {
+    const after = '原文\n\n' + heading + '\n    粘贴的内容';
+    const change = { id, path, after };
+    const first = applyChanges('', [change]);
+    expect(first).toBe('## ' + id + '\n' + after);
+    expect(applyChanges(first, [change])).toBe(first);
+    const pending: FlashChange[] = [];
+    enqueue(pending, change);
+    const nestedId = heading.split(' ').slice(1).join(' ');
+    enqueue(pending, { path, id: nestedId, before: '    粘贴的内容', after: '已修改' });
+    const edited = applyChanges('', pending);
+    expect(edited).toBe(first.replace('    粘贴的内容', '已修改'));
+    expect(applyChanges(edited, pending)).toBe(edited);
+    enqueue(pending, { path, id: nestedId, before: '已修改' });
+    expect(flashNoteService.parseNotes(applyChanges('', pending)).map(n => n.content)).toEqual(['原文']);
+});
+
+it('编辑时粘贴重复的日期标题和正文，重试后份数不变', () => {
+    const after = '修改后\n\n## 2026-12-15 10:00:00\n甲\n\n## 2026-12-15 10:00:00\n甲';
+    const change = { path, id, before: '原文', after };
+    const first = applyChanges('## ' + id + '\n原文', [change]);
+    expect(first).toBe('## ' + id + '\n' + after);
+    expect(applyChanges(first, [change])).toBe(first);
+});
+
+it('粘贴两条完全相同的闪念后离线修改其中一条，新正文不继承旧正文的份数', () => {
+    const pending: FlashChange[] = [];
+    const nestedId = '2026-12-15 10:00:00';
+    enqueue(pending, { path, id, after: '原文' + ('\n\n## ' + nestedId + '\n相同').repeat(2) });
+    enqueue(pending, { path, id: nestedId, before: '相同', after: '修订' });
+    const first = applyChanges('', pending);
+    expect(flashNoteService.parseNotes(first)).toHaveLength(3);
+    expect(applyChanges(first, pending)).toBe(first);
+});
