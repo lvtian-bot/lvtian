@@ -1,12 +1,12 @@
-type TranscriptBlock = { markdown: string } | { start: number; label: string; text: string };
+type TranscriptBlock = { markdown: string } | { start: number; end: number; label: string; text: string };
 
 const timestamp = String.raw`\d{2,}:[0-5]\d:[0-5]\d(?:\.\d{1,3})?`;
 const timestampLine = new RegExp(String.raw`^ {0,3}(\*\*)?(\[(` + timestamp
     + String.raw`)\s*[-–—]\s*(` + timestamp + String.raw`)\])(.*)$`);
 
-function secondsAt(time: string) {
+function millisecondsAt(time: string) {
     const [hours, minutes, seconds] = time.split(':').map(Number);
-    return hours * 3600 + minutes * 60 + seconds;
+    return Math.round((hours * 3600 + minutes * 60 + seconds) * 1000);
 }
 
 export function recordingTranscriptBlocks(markdown: string): TranscriptBlock[] {
@@ -31,15 +31,15 @@ export function recordingTranscriptBlocks(markdown: string): TranscriptBlock[] {
         }
         const match = timestampLine.exec(line);
         if (!match) continue;
-        const start = secondsAt(match[3]);
-        const end = secondsAt(match[4]);
+        const start = millisecondsAt(match[3]);
+        const end = millisecondsAt(match[4]);
         const labelEnd = match[1] ? match[5].indexOf('**') : -1;
         if (!Number.isFinite(end) || end < start || (match[1] && labelEnd < 0)) continue;
 
         appendMarkdown(index);
         const label = labelEnd < 0 ? match[2] : match[2] + match[5].slice(0, labelEnd);
         const text = labelEnd < 0 ? match[5] : match[5].slice(labelEnd + 2);
-        blocks.push({ start, label, text: text.trimStart() });
+        blocks.push({ start, end, label, text: text.trimStart() });
         cursor = index + 1;
     }
 

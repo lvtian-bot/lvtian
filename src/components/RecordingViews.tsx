@@ -24,7 +24,7 @@ interface Props {
 const tabs = ['waveform', 'summary', 'transcript'] as const;
 type Tab = typeof tabs[number];
 
-function activeIndex(items: RecordingSegment[], position: number) {
+function activeIndex(items: readonly Pick<RecordingSegment, 'start' | 'end'>[], position: number) {
     let low = 0;
     let high = items.length;
     while (low < high) {
@@ -52,24 +52,28 @@ const NoteDocument = React.memo(function ScrollableNote({ text }: { text: string
     );
 });
 
-const ImportedTranscript = React.memo(function TranscriptWithTimestamps({ text, playFrom }: {
+const ImportedTranscript = React.memo(function TranscriptWithTimestamps({ text, currentTime, playFrom }: {
     text: string;
+    currentTime: number;
     playFrom?: Props['playFrom'];
 }) {
     const styles = getStyles(useAppColors());
     const font = useSettingsFont();
     const blocks = useMemo(() => recordingTranscriptBlocks(text), [text]);
+    const segments = useMemo(() => blocks.filter(block => 'start' in block).sort((a, b) => a.start - b.start), [blocks]);
+    const active = segments[activeIndex(segments, currentTime * 1000)];
     if (blocks.length === 1 && 'markdown' in blocks[0]) return <NoteDocument text={text} />;
 
     return (
         <ChatTableViewport style={styles.page}>
             <FlatList data={blocks} style={styles.page} contentContainerStyle={styles.list}
-                keyExtractor={(_, index) => String(index)}
+                keyExtractor={(_, index) => String(index)} extraData={active}
                 renderItem={({ item }) => 'markdown' in item ? (
                     <View style={styles.segment}><RecordingMarkdown text={item.markdown} /></View>
                 ) : (
-                    <Pressable disabled={!playFrom} onPress={() => playFrom?.(item.start)}
-                        accessibilityRole="button" style={styles.segment}>
+                    <Pressable disabled={!playFrom} onPress={() => playFrom?.(item.start / 1000)}
+                        accessibilityRole="button" accessibilityState={{ selected: item === active }}
+                        style={[styles.segment, item === active && styles.highlight]}>
                         <Text style={styles.time}>{item.label}</Text>
                         <Text style={[styles.body, { fontSize: font.chatBody, lineHeight: font.chatLineHeight }]}>{item.text}</Text>
                     </Pressable>
@@ -171,7 +175,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
                         </Pressable>
                     )} />
             ) : selected === 'transcript' && transcript !== undefined ? (
-                <ImportedTranscript text={transcript} playFrom={playFrom} />
+                <ImportedTranscript text={transcript} currentTime={currentTime} playFrom={playFrom} />
             ) : (
                 <ScrollView contentContainerStyle={styles.empty}>
                     {busy && !processing && <ActivityIndicator />}
