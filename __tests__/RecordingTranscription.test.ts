@@ -38,7 +38,7 @@ function response(value: unknown, status = 200): FetchResponse {
 async function run(action: 'open' | 'start' | 'restart') {
     const result = await new Promise<RecordingNotes>(resolve => {
         watchRecordingNotes(recording, state => {
-            if (!['loading', 'uploading', 'transcribing', 'summarizing'].includes(state.phase)) resolve(state);
+            if (!['loading', 'archiving', 'uploading', 'transcribing', 'summarizing'].includes(state.phase)) resolve(state);
         }, action);
     });
     await new Promise(resolve => setTimeout(resolve, 0));

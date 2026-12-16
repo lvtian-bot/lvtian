@@ -47,6 +47,44 @@ const Summary = React.memo(function MarkdownSummary({ text }: { text: string }) 
     );
 });
 
+const stepPhases = ['archiving', 'uploading', 'transcribing', 'summarizing'] as const;
+
+function Steps({ notes }: { notes: RecordingNotes }) {
+    const styles = getStyles(useAppColors());
+    const { t } = useTranslation();
+    const [now, setNow] = useState(Date.now());
+    useEffect(() => {
+        const timer = setInterval(() => setNow(Date.now()), 1000);
+        return () => clearInterval(timer);
+    }, []);
+    const current = stepPhases.indexOf(notes.phase as typeof stepPhases[number]);
+    const seconds = (from: number) => Math.max(0, Math.floor((now - from) / 1000));
+    const elapsed = notes.transcribingSince === undefined ? 0 : seconds(notes.transcribingSince);
+    return (
+        <View style={styles.steps} accessibilityLiveRegion="polite">
+            {stepPhases.map((step, index) => {
+                if (step === 'archiving' && !notes.upload) return null;
+                const done = index < current;
+                const doing = index === current;
+                return (
+                    <View key={step} style={styles.step}>
+                        <Text style={[styles.mark, done && styles.markDone]}>{done ? '✓' : doing ? '…' : '○'}</Text>
+                        <View style={styles.stepText}>
+                            <Text style={[styles.stepTitle, !done && !doing && styles.pending]}>{t(`recordings.step_${step}`)}</Text>
+                            {step === 'transcribing' && doing && (
+                                <Text style={styles.notice}>
+                                    {t('recordings.elapsed', { minutes: Math.floor(elapsed / 60), seconds: elapsed % 60 })}
+                                    {notes.checkedAt === undefined ? '' : '　' + t('recordings.checkedAgo', { seconds: seconds(notes.checkedAt) })}
+                                </Text>
+                            )}
+                        </View>
+                    </View>
+                );
+            })}
+        </View>
+    );
+}
+
 export function RecordingViews({ recording, currentTime, playFrom, children }: Props) {
     const styles = getStyles(useAppColors());
     const font = useSettingsFont();
@@ -65,8 +103,9 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
     }, [run]);
     const { summary, segments, phase } = notes;
     const resolvingTab = phase === 'loading' && notes.hasSummary === undefined;
-    const selected = selection ?? (summary || notes.hasSummary ? 'summary' : resolvingTab ? undefined : 'waveform');
-    const busy = phase === 'loading' || phase === 'uploading' || phase === 'transcribing' || phase === 'summarizing';
+    const processing = (stepPhases as readonly string[]).includes(phase);
+    const selected = selection ?? (summary || notes.hasSummary || processing ? 'summary' : resolvingTab ? undefined : 'waveform');
+    const busy = phase === 'loading' || processing;
     const active = segments ? activeIndex(segments, currentTime * 1000) : -1;
     const message = phase === 'loading' ? t('common.loading') : phase === 'ready' ? '' : t(`recordings.${phase}`);
     const label = phase === 'needSettings' ? t('recordings.settings') : phase === 'ready' ? t('recordings.transcribe')
@@ -100,8 +139,9 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
                     )} />
             ) : (
                 <ScrollView contentContainerStyle={styles.empty}>
-                    {busy && <ActivityIndicator />}
-                    {!!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
+                    {busy && !processing && <ActivityIndicator />}
+                    {processing && <Steps notes={notes} />}
+                    {!processing && !!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
                     {!busy && (
                         <>
                             {phase !== 'readFailed' && phase !== 'needSettings' && (
@@ -140,6 +180,13 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     body: { color: colors.text },
     summary: { paddingHorizontal: 20, paddingBottom: 16 },
     empty: { flexGrow: 1, justifyContent: 'center', alignItems: 'center', gap: 12, paddingHorizontal: 26 },
+    steps: { alignSelf: 'stretch', gap: 14, paddingHorizontal: 14 },
+    step: { flexDirection: 'row', gap: 12, alignItems: 'flex-start' },
+    mark: { width: 22, textAlign: 'center', fontSize: 17, lineHeight: 24, color: colors.primaryDark },
+    markDone: { fontWeight: '700' },
+    stepText: { flex: 1, gap: 2 },
+    stepTitle: { fontSize: 16, lineHeight: 24, color: colors.text },
+    pending: { color: colors.textSecondary },
     notice: { textAlign: 'center', fontSize: 14, lineHeight: 21, color: colors.textSecondary },
     button: { minHeight: 46, justifyContent: 'center', backgroundColor: colors.primaryDark, paddingHorizontal: 26, borderRadius: 24 },
     buttonText: { color: colors.onPrimary, fontSize: 16, fontWeight: '600' },
