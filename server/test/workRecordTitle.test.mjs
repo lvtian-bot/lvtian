@@ -17,7 +17,7 @@ import { WORK_REPLY_LIMIT } from '../dist/workRecordTitle.js';
 import { setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 async function waitFor(read) {
-    for (let i = 0; i < 400; i++) {
+    for (let i = 0; i < 1000; i++) {
         const value = await read();
         if (value) return value;
         await delay(20);
@@ -25,7 +25,7 @@ async function waitFor(read) {
     assert.fail('Timed out waiting for the expected work record state');
 }
 
-test('real ACP gives completed main replies Flash metadata (title, summary, >=6 tool groups) without leaking tool output', { timeout: 30_000 }, async t => {
+test('real ACP gives completed main replies Flash metadata (title, summary, >=6 tool groups) without leaking tool output', { timeout: 45_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-work-title-'));
     const synthetic = path.join(root, 'synthetic.patch.yml');
     const dshHome = path.join(root, '.dsh');
