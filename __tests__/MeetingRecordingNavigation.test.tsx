@@ -112,7 +112,7 @@ function useMockAudioPlayer(): AudioPlayer {
     return player;
 }
 jest.mock('../src/hooks/useFlashNoteList', () => ({
-    useFlashNoteList: () => ({ data: [], checkSync: jest.fn() }),
+    useFlashNoteList: () => ({ data: [], checkSync: jest.fn(), syncStatus: 'synced', uploadErrorFiles: [] }),
 }));
 jest.mock('../src/screens/ChatScreen', () => ({ ChatScreen: () => null }));
 jest.mock('../src/screens/TodoScreen', () => ({ TodoScreen: () => null }));
