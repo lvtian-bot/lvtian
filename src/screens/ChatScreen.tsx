@@ -1078,36 +1078,42 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const suggestions = original && item.role === 'assistant' && item.status === 'done' && canQuote(original)
                         && Array.isArray(item.quickReplies) && item.quickReplies.every(text => typeof text === 'string')
                         ? item.quickReplies : undefined;
-                    if (!standalone && !assistantParts.length && !questions.length && !suggestions?.length) return null;
+                    const hasTail = standalone || questions.length > 0 || !!suggestions?.length;
+                    if (!assistantParts.length && !hasTail) return null;
                     const separator = formatChatSeparator(item.timelineTimestamp ?? item.timestamp,
                         previousMessageTimes[index], dateNow, chatI18n.language, t);
-                    const bubblePressable = (
-                        <View style={isUser ? styles.userBubblePressable : styles.assistantMessageGroup}>
-                            {!isUser && assistantParts.map((part) => {
-                                if (part.type === 'tools') return <AnsweredQuestions key={part.key} tools={part.tools} />;
-                                if (part.type === 'image') {
-                                    return (
-                                        <ChatBubbleSurface key={part.key} style={[styles.bubble, styles.assistantBubble, styles.replyImageBubble]}>
-                                            <ChatReplyImage reference={{ id: part.image.id }} onPreview={setPreviewImage} />
-                                        </ChatBubbleSurface>
-                                    );
-                                }
-                                return isPlainChatText(part.text) ? (
+                    // 回答与前后正文共用整行，分别按用户和助手的宽度排版。
+                    const replyParts = assistantParts.map(part => {
+                        if (part.type === 'tools') return (
+                            <View key={part.key} style={[styles.userMessageGroup, styles.answeredGroup]}>
+                                <AnsweredQuestions tools={part.tools} />
+                            </View>
+                        );
+                        return (
+                            <View key={part.key} style={styles.assistantMessageGroup}>
+                                {part.type === 'image' ? (
+                                    <ChatBubbleSurface style={[styles.bubble, styles.assistantBubble, styles.replyImageBubble]}>
+                                        <ChatReplyImage reference={{ id: part.image.id }} onPreview={setPreviewImage} />
+                                    </ChatBubbleSurface>
+                                ) : isPlainChatText(part.text) ? (
                                     <ChatBubbleSurface actions={actions(part.key, part.text)}
-                                        key={part.key}
                                         testID={`assistant-prose-${item.id}-${part.key}`}
                                         style={[styles.bubble, styles.assistantBubble]}
                                     >
                                         {fold(part.key, part.text, <Text selectable={false} selectionColor={chatSelectionColor} style={textStyle}>{part.text}</Text>)}
                                     </ChatBubbleSurface>
                                 ) : (
-                                    <ChatMarkdownBubble actions={actions(part.key, part.text, true)} key={part.key} text={part.text} streaming={streaming} metrics={metrics}
+                                    <ChatMarkdownBubble actions={actions(part.key, part.text, true)} text={part.text} streaming={streaming} metrics={metrics}
                                         wrapBody={body => fold(part.key, part.text, body)}
                                         localImages={{ serverIdentity, enabled: item.status !== 'processing', onPreview: setPreviewImage }}
                                         onOpenFile={openChatFile}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
-                                );
-                            })}
+                                )}
+                            </View>
+                        );
+                    });
+                    const bubblePressable = hasTail && (
+                        <View style={isUser ? styles.userBubblePressable : styles.assistantMessageGroup}>
                             {questions.map(request => (
                                 <ChatQuestionBubble key={request.requestId} request={request} drafts={questionDrafts} metrics={metrics}
                                     online={connectionState === 'connected'}
@@ -1230,7 +1236,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         </TouchableOpacity>
                                     )}
                                 </View>
-                            ) : bubblePressable}
+                            ) : <>{replyParts}{bubblePressable}</>}
                         </ChatBubbleReveal>
                     );
                 }}
@@ -1591,14 +1597,19 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     dateSeparator: { alignItems: 'center', marginTop: 4, marginBottom: 12 },
     dateSeparatorText: { fontSize: auxFontSizes.caption, color: colors.textSecondary, backgroundColor: colors.background, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12 },
     messageRow: {
-        flexDirection: 'row',
         marginBottom: 12,
     },
     userRow: {
+        flexDirection: 'row',
         justifyContent: 'flex-end',
     },
     assistantRow: {
-        justifyContent: 'flex-start',
+        alignItems: 'flex-start',
+        gap: 6,
+    },
+    answeredGroup: {
+        alignSelf: 'flex-end',
+        gap: 6,
     },
     bubble: {
         borderRadius: 20,

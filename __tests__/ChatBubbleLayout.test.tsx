@@ -2,6 +2,7 @@ import React from 'react';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { ActivityIndicator, FlatList, StyleSheet, Text, View } from 'react-native';
 import ReactTestRenderer from 'react-test-renderer';
+import { AnsweredQuestions } from '../src/components/ChatReplies';
 import { ChatMarkdownBubble } from '../src/components/ChatMarkdownBubble';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { ToolCallsCard } from '../src/components/ToolCallsCard';
@@ -97,6 +98,33 @@ describe('bubble rendering', () => {
             await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item: message({ content }), index: 0 })));
             const bubble = renderer!.root.findAllByType(View).find(node => node.props.testID === 'assistant-prose-reply-text-0');
             expect(StyleSheet.flatten(bubble?.props.style)?.backgroundColor).toBe(theme.colors.surface);
+        }
+    });
+    it('已答气泡靠整行右侧，保留前后绿天回复的顺序和宽度', async () => {
+        jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
+        const item = message({
+            content: '开始**结束**',
+            toolCalls: [{ ...call('ask'), answeredQuestions: [{ question: '选哪个？', answers: ['一'] }] }],
+            toolCallPositions: [{ toolCallId: 'ask', textOffset: 2 }],
+        });
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', messages: [], pendingApprovals: [], connectionState: 'connected' });
+            renderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const renderItem = renderer!.root.findByType(FlatList).props.renderItem;
+        await ReactTestRenderer.act(async () => renderer!.update(renderItem({ item, index: 0 })));
+        const parts = renderer!.root.findAllByType(View).filter(node => {
+            const style = StyleSheet.flatten(node.props.style);
+            return style?.width === '93%' || style?.maxWidth === '85%';
+        });
+        expect(parts.length).toBe(3);
+        const [before, answer, after] = parts;
+        expect(StyleSheet.flatten(answer.props.style)).toMatchObject({ alignSelf: 'flex-end', maxWidth: '85%' });
+        expect(answer.findAllByType(AnsweredQuestions)).toHaveLength(1);
+        expect(before.findByType(Text).props.children).toBe('开始');
+        expect(after.findByType(ChatMarkdownBubble).props.text).toBe('**结束**');
+        for (const part of [before, after]) {
+            expect(StyleSheet.flatten(part.props.style)).toMatchObject({ width: '93%', alignItems: 'flex-start' });
         }
     });
     it('routes indented code and entities through the existing Markdown renderer in chat cells', async () => {
