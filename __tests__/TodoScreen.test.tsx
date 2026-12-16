@@ -84,7 +84,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         await AsyncStorage.clear();
         jest.clearAllMocks();
         Object.defineProperty(service, 'generation', { configurable: true, value: 0 });
-        useAssistantStore.setState({ serverUrl: 'http://server-a', serverToken: 'a', credentialsStatus: 'ready', credentialsError: null,
+        useAssistantStore.setState({ serverUrl: 'http://server-a', deviceKeyFingerprint: 'a', credentialsStatus: 'ready', credentialsError: null,
             loadSavedCredentials: jest.fn(), connectionState: 'connected' });
         catalog.mockReset().mockResolvedValue({ tasks: [task], generation: 0 });
         history.mockReset().mockResolvedValue({ history: { id: task.id, records: [], retention: { days: 30, records: 100 }, earlierRecordsUnavailable: false, earlierRecordsPruned: false }, generation: 0 });
@@ -153,7 +153,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
     });
 
     it.each(['retry', 'pull'] as const)('凭据读取失败不循环重试，%s 显式重试失败后仍可再次恢复', async retry => {
-        const load = jest.fn<Promise<{ url: string; token: string }>, []>(async () => {
+        const load = jest.fn<Promise<{ url: string; publicKey: string; fingerprint: string }>, []>(async () => {
             useAssistantStore.setState({ credentialsStatus: 'loading', credentialsError: null });
             useAssistantStore.setState({ credentialsStatus: 'error', credentialsError: 'credentials_read_failed' });
             throw new Error('credentials_read_failed');
@@ -167,7 +167,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(catalog).not.toHaveBeenCalled();
         expect(load).not.toHaveBeenCalled();
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
-        expect(texts()).toContain('读取访问令牌失败，请重试；已保存的令牌未被清除。');
+        expect(texts()).toContain('读取设备凭据失败，请重试；已保存的配置未被清除。');
         expect(texts().some(text => text.includes('无法读取服务器任务'))).toBe(false);
         await leave(); await back();
         expect(load).not.toHaveBeenCalled();
@@ -180,7 +180,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         load.mockImplementationOnce(async () => {
             useAssistantStore.setState({ credentialsStatus: 'loading', credentialsError: null });
             useAssistantStore.setState({ credentialsStatus: 'ready' });
-            return { url: 'http://server-a', token: 'a' };
+            return { url: 'http://server-a', publicKey: 'ssh-ed25519 A', fingerprint: 'a' };
         });
         await manualRetry();
         expect(load).toHaveBeenCalledTimes(2);
@@ -271,7 +271,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         const signal = catalog.mock.calls[0][0]!.signal!;
         Object.defineProperty(service, 'generation', { configurable: true, value: 1 });
         catalog.mockResolvedValueOnce({ tasks: [{ ...task, title: '新服务器任务' }], generation: 1 });
-        await act(async () => { useAssistantStore.setState({ serverUrl: 'http://server-b', serverToken: 'b' }); });
+        await act(async () => { useAssistantStore.setState({ serverUrl: 'http://server-b', deviceKeyFingerprint: 'b' }); });
         expect(signal.aborted).toBe(true);
         await act(async () => { pending.resolve({ tasks: [task], generation: 0 }); });
         expect(texts()).toContain('新服务器任务'); expect(texts()).not.toContain(task.title);
@@ -492,7 +492,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         const signal = result.mock.calls[0][1]!.signal!;
         Object.defineProperty(service, 'generation', { configurable: true, value: 1 });
         catalog.mockResolvedValueOnce({ tasks: [{ ...task, title: '新身份任务' }], generation: 1 });
-        await act(async () => { useAssistantStore.setState({ serverToken: 'new' }); });
+        await act(async () => { useAssistantStore.setState({ deviceKeyFingerprint: 'new' }); });
         expect(signal.aborted).toBe(true);
         await act(async () => { pending.resolve({ result: { taskId: task.id, status: 'ended', endReason: 'completed', assistantText: ['旧身份结果'], truncated: false, delivery }, generation: 0 }); });
         expect(texts()).not.toContain('旧身份结果');
@@ -570,17 +570,17 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(catalog).toHaveBeenCalledTimes(3);
     });
 
-    it('失焦时切换URL或token不回显旧列表，旧缓存读取迟到也不覆盖新身份', async () => {
+    it('失焦时切换URL或密钥不回显旧列表，旧缓存读取迟到也不覆盖新身份', async () => {
         await mount();
         await leave();
-        await act(async () => { useAssistantStore.setState({ serverToken: 'new-token' }); });
+        await act(async () => { useAssistantStore.setState({ deviceKeyFingerprint: 'new-token' }); });
         expect(texts()).not.toContain(task.title);
         const cached = deferred<import('../src/services/AutomaticTaskCache').TaskCatalogSnapshot | undefined>();
         jest.spyOn(automaticTaskCache, 'read').mockReturnValueOnce(cached.promise);
         await back();
         Object.defineProperty(service, 'generation', { configurable: true, value: 1 });
         catalog.mockResolvedValueOnce({ tasks: [{ ...task, title: '新身份任务' }], generation: 1 });
-        await act(async () => { useAssistantStore.setState({ serverUrl: 'http://server-b', serverToken: 'b' }); });
+        await act(async () => { useAssistantStore.setState({ serverUrl: 'http://server-b', deviceKeyFingerprint: 'b' }); });
         expect(texts()).toContain('新身份任务');
         await act(async () => { cached.resolve({ tasks: [task], fetchedAt: Date.now() }); });
         expect(texts()).toContain('新身份任务');
@@ -643,11 +643,11 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(texts()).toContain(task.title);
     });
 
-    it('token从空恢复后读取匹配缓存且取消旧身份请求', async () => {
+    it('设备密钥从空恢复后读取匹配缓存且取消旧身份请求', async () => {
         await automaticTaskCache.write('http://server-a', 'restored', { tasks: [task], fetchedAt: Date.now() });
-        useAssistantStore.setState({ serverToken: '' });
+        useAssistantStore.setState({ deviceKeyFingerprint: '' });
         catalog.mockImplementationOnce(async () => {
-            useAssistantStore.setState({ serverToken: 'restored' });
+            useAssistantStore.setState({ deviceKeyFingerprint: 'restored' });
             return { tasks: [{ ...task, title: '旧请求不得显示' }], generation: 0 };
         });
         await mount();

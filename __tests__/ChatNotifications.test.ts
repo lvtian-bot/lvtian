@@ -8,6 +8,7 @@ import {
     removeLegacyChatNotificationChannel, setChatNotificationPermission, setSystemNotificationEnrollment,
     startChatNotifications,
 } from '../src/services/chatNotifications';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { AssistantMessage } from '../src/types/assistantProtocol';
@@ -53,11 +54,14 @@ let stop: (() => void) | undefined;
 
 beforeEach(async () => {
     jest.clearAllMocks();
+    clearAllAuthSessions();
     jest.mocked(fetch).mockReset();
     await Promise.resolve();
     Object.defineProperty(AppState, 'currentState', { configurable: true, value: 'active' });
+    const deviceKeyFingerprint = 'test-' + ++testAccount;
+    cacheSessionToken('https://server.test', deviceKeyFingerprint, 'session-' + testAccount, Date.now() + 3600_000);
     useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'https://server.test',
-        serverToken: 'test-' + ++testAccount, connectionState: 'connected', messages: [], currentSeq: 0 });
+        deviceKeyFingerprint, connectionState: 'connected', messages: [], currentSeq: 0 });
     useSettingsStore.setState({ hasHydrated: true, chatNotificationsEnabled: true, chatNotificationPreview: true });
     mockGetPermissions.mockResolvedValue({ granted: true });
     mockDeleteChannel.mockResolvedValue(undefined);
@@ -333,8 +337,8 @@ it('notifies for WeChat replies on live completion and later catch-up', async ()
 
 it('reads notification replies via native fetch and safely ignores 404 or redirects', async () => {
     const mockFetch = jest.mocked(fetch);
-    const { serverUrl, serverToken } = useAssistantStore.getState();
-    const target = { messageId: 'reply-ok', serverIdentity: chatServerIdentity(serverUrl, serverToken) };
+    const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
+    const target = { messageId: 'reply-ok', serverIdentity: chatServerIdentity(serverUrl, deviceKeyFingerprint) };
     const message = reply(target.messageId);
     type FetchResponse = Awaited<ReturnType<typeof fetch>>;
 
@@ -347,7 +351,7 @@ it('reads notification replies via native fetch and safely ignores 404 or redire
     await expect(readNotificationReply(target, new AbortController().signal)).resolves.toEqual(message);
     expect(mockFetch).toHaveBeenCalledWith(
         'https://server.test/api/chat/reply?id=reply-ok',
-        expect.objectContaining({ headers: { Authorization: `Bearer ${serverToken}` }, redirect: 'error' }),
+        expect.objectContaining({ headers: { Authorization: `Bearer session-${testAccount}` }, redirect: 'error' }),
     );
 
     mockFetch.mockResolvedValueOnce({
@@ -369,9 +373,9 @@ it('reads notification replies via native fetch and safely ignores 404 or redire
 
 
 it('finds and notifies about an older image-only reply outside the chat window', async () => {
-    const { serverUrl, serverToken } = useAssistantStore.getState();
+    const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
     const message = { ...reply('older-image'), content: '', replyImages: [{ id: 'a'.repeat(64), textOffset: 0 }] };
-    const target = { messageId: message.id, serverIdentity: chatServerIdentity(serverUrl, serverToken) };
+    const target = { messageId: message.id, serverIdentity: chatServerIdentity(serverUrl, deviceKeyFingerprint) };
     jest.mocked(fetch).mockResolvedValueOnce({
         status: 200, ok: true, redirected: false, json: async () => message,
     } as unknown as Awaited<ReturnType<typeof fetch>>);

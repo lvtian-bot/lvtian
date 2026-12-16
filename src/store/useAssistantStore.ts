@@ -1,16 +1,26 @@
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { outboxKey, readOutbox, writeOutbox, validOptionalQuote, type ChatOutbox, type PendingChatMessage } from '../services/chatOutbox';
+import { outboxKey, migrateLegacyOutbox, readOutbox, writeOutbox, validOptionalQuote, type ChatOutbox, type PendingChatMessage } from '../services/chatOutbox';
 import { cacheChatSkills, readChatSkills } from '../services/chatSkillCache';
 import { recordOperation } from '../services/operationDiagnostics';
 import { nextAccountUsageStamp } from '../types/accountUsage';
 import {
+    clearAllAuthSessions,
+    getCachedSessionToken,
+    invalidateSessionToken,
+    setSessionTokenListener,
+} from '../services/assistantAuthSession';
+import {
     ConnectionConfigError,
     CredentialsErrorCode,
     credentialsErrorCode,
+    deleteLegacyToken,
+    ensureDeviceKey,
     loadConnectionCredentials,
-    saveConnectionCredentials,
+    readLegacyTokenForOutboxMigration,
+    regenerateDeviceKey as regenerateStoredDeviceKey,
+    saveServerUrl,
 } from '../services/connectionConfig';
 import {
     AssistantMessage,
@@ -38,6 +48,30 @@ let cacheRepair = Promise.resolve();
 let outboxRead = Promise.resolve();
 let cacheWrite = Promise.resolve();
 let outboxGeneration = 0;
+let legacyOutboxMigrated = false;
+let legacyOutboxMigration: Promise<void> | null = null;
+
+async function migrateLegacyOutboxIfNeeded(serverUrl: string, keyFingerprint: string): Promise<void> {
+    if (legacyOutboxMigrated || !serverUrl || !keyFingerprint) return;
+    while (legacyOutboxMigration) {
+        await legacyOutboxMigration.catch(() => undefined);
+        if (legacyOutboxMigrated) return;
+    }
+    legacyOutboxMigration = (async () => {
+        const legacy = await readLegacyTokenForOutboxMigration();
+        if (legacy.status === 'error') {
+            throw new Error('legacy_token_read_failed');
+        }
+        if (legacy.status === 'found') {
+            await migrateLegacyOutbox(serverUrl, keyFingerprint, legacy.token);
+        }
+        await deleteLegacyToken();
+        legacyOutboxMigrated = true;
+    })().finally(() => {
+        legacyOutboxMigration = null;
+    });
+    await legacyOutboxMigration;
+}
 // 对账可能早于本地队列返回。删除后气泡已不存在，合并时仍要记住服务端的决定。
 const outboxReceipts = new Map<string, 'accepted' | 'deleted' | 'cancel_failed'>();
 const outboxWrites = new Map<string, Promise<void>>();
@@ -118,7 +152,9 @@ function parseChatCache(value: unknown): Partial<AssistantState> {
 
 interface AssistantState {
     serverUrl: string;
-    serverToken: string;
+    devicePublicKey: string;
+    deviceKeyFingerprint: string;
+    sessionToken: string;
     connectionState: ConnectionState;
     connectionError: string | null;
     connectionErrorKind: ConnectionErrorKind | null;
@@ -156,8 +192,10 @@ interface AssistantState {
     setPermissionMode: (mode: 'workspace-write' | 'danger-full-access') => void;
     setAgentModelSelection: (selection: { provider: string; model: string } | null) => void;
     setSkills: (skills: AgentSkill[]) => void;
-    setServerConfig: (url: string, token: string) => Promise<void>;
-    loadSavedCredentials: () => Promise<{ url: string; token: string }>;
+    setServerUrl: (url: string) => Promise<void>;
+    regenerateDeviceKey: () => Promise<{ publicKey: string; fingerprint: string }>;
+    setSessionToken: (token: string) => void;
+    loadSavedCredentials: () => Promise<{ url: string; publicKey: string; fingerprint: string }>;
     setConnectionState: (state: ConnectionState, error?: string | null, errorKind?: ConnectionErrorKind | null) => void;
     setConnectionPhase: (phase: ConnectionPhase | null) => void;
     setIsNetworkOffline: (offline: boolean) => void;
@@ -188,7 +226,9 @@ export const useAssistantStore = create<AssistantState>()(
         (set, get) => {
             return {
                 serverUrl: '',
-                serverToken: '',
+                devicePublicKey: '',
+                deviceKeyFingerprint: '',
+                sessionToken: '',
                 connectionState: 'disconnected',
                 connectionError: null,
                 connectionErrorKind: null,
@@ -222,33 +262,41 @@ export const useAssistantStore = create<AssistantState>()(
                         agentModelSelection,
                         agentModelSelectionUpdatedAt: agentModelSelection ? nextAccountUsageStamp() : 0,
                     }),
+                setSessionToken: (sessionToken) => set({ sessionToken }),
                 setSkills: (skills) => {
-                    const { serverUrl, serverToken } = get();
+                    const { serverUrl, deviceKeyFingerprint } = get();
                     set({ skills });
-                    if (serverUrl && serverToken) cacheChatSkills(serverUrl, serverToken, skills);
+                    if (serverUrl && deviceKeyFingerprint) cacheChatSkills(serverUrl, deviceKeyFingerprint, skills);
                 },
 
-                setServerConfig: (url, token) => serialize(async () => {
+                setServerUrl: (url) => serialize(async () => {
                     const cleanUrl = url.trim().replace(/\/+$/, '');
-                    const cleanToken = token.trim();
                     set({ credentialsStatus: 'loading', credentialsError: null });
                     try {
-                        // Explicit user-supplied configuration authorizes replacement;
-                        // it must not depend on reading a corrupt legacy/chat record.
                         const identityUnknown = !credentialsInitialized;
                         const currentUrl = get().serverUrl;
-                        const currentToken = get().serverToken;
-                        await saveConnectionCredentials(cleanUrl, cleanToken);
+                        let currentFingerprint = get().deviceKeyFingerprint;
+                        let currentPublicKey = get().devicePublicKey;
+                        await saveServerUrl(cleanUrl);
+                        if (identityUnknown || !currentFingerprint || !currentPublicKey) {
+                            const key = await ensureDeviceKey();
+                            currentFingerprint = key.fingerprint;
+                            currentPublicKey = key.publicKey;
+                        }
                         credentialsInitialized = true;
 
-                        // 切换身份或尚未读出旧身份时，清除旧服务器的聊天与对账状态。
-                        if (identityUnknown || currentUrl !== cleanUrl || currentToken !== cleanToken) {
+                        if (identityUnknown || currentUrl !== cleanUrl) {
                             outboxGeneration += 1;
                             cacheSuperseded = true;
                             cacheIdentityStarted = '';
+                            if (currentUrl && currentFingerprint) {
+                                invalidateSessionToken(currentUrl, currentFingerprint);
+                            }
                             set({
                                 serverUrl: cleanUrl,
-                                serverToken: cleanToken,
+                                devicePublicKey: currentPublicKey,
+                                deviceKeyFingerprint: currentFingerprint,
+                                sessionToken: cleanUrl ? (getCachedSessionToken(cleanUrl, currentFingerprint) ?? '') : '',
                                 workspaceScope: undefined, outboxStatus: 'loading',
                                 messages: [],
                                 currentSeq: 0,
@@ -265,10 +313,65 @@ export const useAssistantStore = create<AssistantState>()(
                                 agentModelSelectionUpdatedAt: 0,
                             });
                         } else {
-                            set({ serverUrl: cleanUrl, serverToken: cleanToken });
+                            set({
+                                serverUrl: cleanUrl,
+                                devicePublicKey: currentPublicKey,
+                                deviceKeyFingerprint: currentFingerprint,
+                            });
                         }
                         set({ credentialsStatus: 'ready', credentialsError: null });
-                        startChatStorage(cleanUrl, cleanToken);
+                        startChatStorage(cleanUrl, currentFingerprint);
+                    } catch (error) {
+                        const code = credentialsErrorCode(error);
+                        recordOperation('credentials', code);
+                        set({ credentialsStatus: 'error', credentialsError: code });
+                        throw new ConnectionConfigError(code);
+                    }
+                }),
+
+                regenerateDeviceKey: () => serialize(async () => {
+                    set({ credentialsStatus: 'loading', credentialsError: null });
+                    try {
+                        const currentUrl = get().serverUrl;
+                        const currentFingerprint = get().deviceKeyFingerprint;
+                        const identityUnknown = !credentialsInitialized;
+                        const regenerated = await regenerateStoredDeviceKey();
+                        clearAllAuthSessions();
+                        credentialsInitialized = true;
+
+                        if (identityUnknown || currentFingerprint !== regenerated.fingerprint) {
+                            outboxGeneration += 1;
+                            cacheSuperseded = true;
+                            cacheIdentityStarted = '';
+                            set({
+                                devicePublicKey: regenerated.publicKey,
+                                deviceKeyFingerprint: regenerated.fingerprint,
+                                sessionToken: '',
+                                workspaceScope: undefined, outboxStatus: 'loading',
+                                messages: [],
+                                currentSeq: 0,
+                                chatSyncCursor: undefined,
+                                chatHistoryBefore: undefined,
+                                clearedSeq: 0,
+                                taskState: 'idle',
+                                pendingApprovals: [], pendingQuestions: [],
+                                isServerUpgrading: false,
+                                pendingSendQueue: [],
+                                pendingCancelQueue: [],
+                                skills: [],
+                                agentModelSelection: null,
+                                agentModelSelectionUpdatedAt: 0,
+                            });
+                        } else {
+                            set({
+                                devicePublicKey: regenerated.publicKey,
+                                deviceKeyFingerprint: regenerated.fingerprint,
+                                sessionToken: '',
+                            });
+                        }
+                        set({ credentialsStatus: 'ready', credentialsError: null });
+                        startChatStorage(currentUrl, regenerated.fingerprint);
+                        return regenerated;
                     } catch (error) {
                         const code = credentialsErrorCode(error);
                         recordOperation('credentials', code);
@@ -281,19 +384,27 @@ export const useAssistantStore = create<AssistantState>()(
                     set({ credentialsStatus: 'loading', credentialsError: null });
                     try {
                         const currentUrl = get().serverUrl;
-                        const currentToken = get().serverToken;
+                        const currentFingerprint = get().deviceKeyFingerprint;
                         const credentials = await loadConnectionCredentials();
                         const identityChanged = credentialsInitialized
-                            && (currentUrl !== credentials.url || currentToken !== credentials.token);
+                            && (currentUrl !== credentials.url || currentFingerprint !== credentials.fingerprint);
                         if (identityChanged) {
                             outboxGeneration += 1;
                             cacheSuperseded = true;
                             cacheIdentityStarted = '';
+                            if (currentUrl && currentFingerprint) {
+                                invalidateSessionToken(currentUrl, currentFingerprint);
+                            }
                         }
                         credentialsInitialized = true;
+                        const nextSessionToken = identityChanged
+                            ? ''
+                            : (getCachedSessionToken(credentials.url, credentials.fingerprint) ?? get().sessionToken);
                         set({
                             serverUrl: credentials.url,
-                            serverToken: credentials.token,
+                            devicePublicKey: credentials.publicKey,
+                            deviceKeyFingerprint: credentials.fingerprint,
+                            sessionToken: nextSessionToken,
                             credentialsStatus: 'ready',
                             credentialsError: null,
                             ...(identityChanged ? {
@@ -304,7 +415,7 @@ export const useAssistantStore = create<AssistantState>()(
                                 skills: [], agentModelSelection: null, agentModelSelectionUpdatedAt: 0,
                             } : {}),
                         });
-                        startChatStorage(credentials.url, credentials.token);
+                        startChatStorage(credentials.url, credentials.fingerprint);
                         return credentials;
                     } catch (error) {
                         const code = credentialsErrorCode(error);
@@ -485,7 +596,7 @@ export const useAssistantStore = create<AssistantState>()(
             storage: createJSONStorage(() => chatStorage),
             merge: (persisted, current) => {
                 if (cacheSuperseded || current.messages.length > 0 || !isRecord(persisted)
-                    || persisted.identity !== outboxKey(current.serverUrl, current.serverToken)) return current;
+                    || persisted.identity !== outboxKey(current.serverUrl, current.deviceKeyFingerprint)) return current;
                 const saved = parseChatCache(persisted);
                 const cursor = saved.chatSyncCursor;
                 const chatSyncCursor = cursor && typeof cursor.epoch === 'string'
@@ -537,7 +648,7 @@ export const useAssistantStore = create<AssistantState>()(
                     && !stripsImageData && !state.messages.some(m => m.status === 'processing')
                     && state.clearedSeq === 0;
                 return {
-                    identity: outboxKey(state.serverUrl, state.serverToken),
+                    identity: outboxKey(state.serverUrl, state.deviceKeyFingerprint),
                     messages: persistedMessages,
                     // A sender's file URI may belong to another device. Fetch a
                     // new snapshot whenever the disk cache drops image data.
@@ -563,17 +674,17 @@ export const useAssistantStore = create<AssistantState>()(
 );
 
 // Chat snapshots and the durable outbox are independent of credentials and each other.
-function startChatStorage(url: string, token: string): void {
+function startChatStorage(url: string, fingerprint: string): void {
     if (!url) { cacheIdentityStarted = ''; return; }
-    const identity = outboxKey(url, token);
+    const identity = outboxKey(url, fingerprint);
     if (cacheIdentityStarted !== identity) {
         cacheIdentityStarted = identity;
         cacheSuperseded = false;
         // A live response (even an empty catalog) or identity switch replaces this array.
         const initialSkills = useAssistantStore.getState().skills;
-        if (token) readChatSkills(url, token).then(skills => {
+        if (fingerprint) readChatSkills(url, fingerprint).then(skills => {
             const current = useAssistantStore.getState();
-            if (skills && current.skills === initialSkills && current.serverUrl === url && current.serverToken === token) {
+            if (skills && current.skills === initialSkills && current.serverUrl === url && current.deviceKeyFingerprint === fingerprint) {
                 useAssistantStore.setState({ skills });
             }
         });
@@ -584,7 +695,7 @@ function startChatStorage(url: string, token: string): void {
 }
 
 function queueKey(state: AssistantState): string {
-    const key = outboxKey(state.serverUrl, state.serverToken);
+    const key = outboxKey(state.serverUrl, state.deviceKeyFingerprint);
     return !state.workspaceScope || state.workspaceScope === 'main' ? key : key + ':' + state.workspaceScope;
 }
 
@@ -595,7 +706,7 @@ const validScope = (value: unknown): value is string =>
 export function selectChatWorkspace(scope: string): void {
     const state = useAssistantStore.getState();
     if (!validScope(scope) || state.workspaceScope === scope) return;
-    const identity = outboxKey(state.serverUrl, state.serverToken);
+    const identity = outboxKey(state.serverUrl, state.deviceKeyFingerprint);
     AsyncStorage.setItem(identity + ':workspace', scope).catch(() => recordOperation('chat_storage', 'outbox_write_failed'));
     const changed = (state.workspaceScope ?? 'main') !== scope;
     if (changed) {
@@ -634,7 +745,7 @@ function initializeOutbox(manualRetry = false, restoreScope = false): Promise<vo
     useAssistantStore.setState({ outboxStatus: 'loading' });
     const isCurrent = () => {
         const current = useAssistantStore.getState();
-        return generation === outboxGeneration && current.serverUrl === state.serverUrl && current.serverToken === state.serverToken;
+        return generation === outboxGeneration && current.serverUrl === state.serverUrl && current.deviceKeyFingerprint === state.deviceKeyFingerprint;
     };
     const block = (reason: 'outbox_read_timeout' | 'outbox_invalid' | 'outbox_read_failed') => {
         if (!isCurrent()) return;
@@ -656,8 +767,10 @@ function initializeOutbox(manualRetry = false, restoreScope = false): Promise<vo
         }, 10_000);
     });
     const read = (async () => {
+        await migrateLegacyOutboxIfNeeded(state.serverUrl, state.deviceKeyFingerprint);
+        if (!isCurrent()) return;
         if (restoreScope) {
-            const stored = await AsyncStorage.getItem(outboxKey(state.serverUrl, state.serverToken) + ':workspace');
+            const stored = await AsyncStorage.getItem(outboxKey(state.serverUrl, state.deviceKeyFingerprint) + ':workspace');
             if (!isCurrent()) return;
             if (!useAssistantStore.getState().workspaceScope) {
                 useAssistantStore.setState({ workspaceScope: validScope(stored) ? stored : 'main' });
@@ -676,7 +789,7 @@ function initializeOutbox(manualRetry = false, restoreScope = false): Promise<vo
 
 export async function retryOutbox(): Promise<boolean> {
     const state = useAssistantStore.getState();
-    if (state.outboxStatus === 'blocked') outboxRead = initializeOutbox(true);
+    if (state.outboxStatus === 'blocked') outboxRead = initializeOutbox(true, !state.workspaceScope);
     const generation = outboxGeneration;
     await outboxRead;
     return generation === outboxGeneration && useAssistantStore.getState().outboxStatus === 'ready';
@@ -735,6 +848,18 @@ useAssistantStore.subscribe((state, previous) => {
     persistOutbox(queueKey(state), {
         pendingSendQueue: state.pendingSendQueue, pendingCancelQueue: state.pendingCancelQueue,
     });
+});
+
+const normalizeBaseUrl = (url: string) =>
+    url.trim().replace(/\/+$/, '').replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://');
+
+setSessionTokenListener((url, keyFingerprint, token) => {
+    const current = useAssistantStore.getState();
+    if (normalizeBaseUrl(current.serverUrl) === normalizeBaseUrl(url) && current.deviceKeyFingerprint === keyFingerprint) {
+        if (current.sessionToken !== token) {
+            useAssistantStore.setState({ sessionToken: token });
+        }
+    }
 });
 
 // The retired mixed record is disposable and is not read or migrated.

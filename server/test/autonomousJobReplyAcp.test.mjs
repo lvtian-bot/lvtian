@@ -11,6 +11,7 @@ import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 async function startRuntime(t, holdReply = false, reuseRoot) {
     const root = reuseRoot ?? await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-autonomous-reply-acp-'));
@@ -28,7 +29,8 @@ async function startRuntime(t, holdReply = false, reuseRoot) {
     const releaseFile = path.join(root, 'release-job');
     const releaseReply = path.join(root, 'release-reply');
     const dataDir = path.join(root, 'data');
-    const config = { workspace: root, dataDir, dshProfileDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+    const { keyPair, authorizedKeysPath } = setupTestAuth(root);
+    const config = { workspace: root, dataDir, dshProfileDir, authorizedKeysPath, host: '127.0.0.1', port: 0, assistantName: 'test' };
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(root);
     const engine = new WebEngineManager(root, memory, sessions, {
@@ -56,7 +58,7 @@ async function startRuntime(t, holdReply = false, reuseRoot) {
         assert.equal(terminal?.[0], 'done', JSON.stringify(terminal));
         assert.equal(text, '普通回复');
     }
-    return { root, engine, server, sessions, dataDir, releaseFile, releaseReply, expectNormalTurn };
+    return { root, engine, server, sessions, dataDir, releaseFile, releaseReply, expectNormalTurn, keyPair };
 }
 
 function persistedReports(dataDir) {
@@ -194,7 +196,7 @@ test('real Web job leaves chat available and publishes one persistent reply afte
 
 for (const operation of ['upgrade', 'permission']) {
     test(`${operation} preserves real Web jobs through settlement and durable reply`, { timeout: 20_000 }, async t => {
-        const { engine, server, dataDir, releaseFile, releaseReply, expectNormalTurn } = await startRuntime(t, true);
+        const { engine, server, dataDir, releaseFile, releaseReply, expectNormalTurn, keyPair } = await startRuntime(t, true);
         await expectNormalTurn('start-background', '启动后台作业');
         assert.equal(engine.hasActiveTasks(), false);
         const connection = engine.connection;
@@ -208,7 +210,8 @@ for (const operation of ['upgrade', 'permission']) {
         };
         const upgrade = timeoutMs => server.gracefulDrainAndStop({ timeoutMs });
         const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-        const headers = { Authorization: 'Bearer local-test', 'Content-Type': 'application/json' };
+        const { sessionToken } = await exchangeSessionToken(origin, keyPair);
+        const headers = { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json' };
         const getPermission = async () => (await (await fetch(origin + '/api/permission', { headers })).json()).permissionMode;
         const previousPermission = await getPermission();
         const permissionMode = previousPermission === 'workspace-write' ? 'danger-full-access' : 'workspace-write';

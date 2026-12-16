@@ -45,14 +45,14 @@ export function davAccount({ server, username }: { server: string; username: str
     return server && username ? displayKey('webdav', server.replace(/\/+$/, ''), username) : '';
 }
 
-export function serverAccount(url: string, token: string) {
-    return url ? displayKey('server', url, token) : '';
+export function serverAccount(url: string, keyFingerprint: string) {
+    return url ? displayKey('server', url, keyFingerprint) : '';
 }
 
 export function onlineAccount(source: OnlineSource): string {
     if (source === 'server') {
-        const { serverUrl, serverToken, credentialsStatus } = useAssistantStore.getState();
-        return credentialsStatus === 'ready' ? serverAccount(serverUrl, serverToken) : '';
+        const { serverUrl, deviceKeyFingerprint, credentialsStatus } = useAssistantStore.getState();
+        return credentialsStatus === 'ready' ? serverAccount(serverUrl, deviceKeyFingerprint) : '';
     }
     const { webDavConfig, cloudProvider, hasHydrated } = useSettingsStore.getState();
     return hasHydrated && cloudProvider === 'webdav' ? davAccount(webDavConfig) : '';

@@ -1,8 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { AssistantClient } from '../src/services/AssistantClient';
-import { CONNECTION_CONFIG_KEY } from '../src/services/connectionConfig';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
+import { CONNECTION_CONFIG_KEY, resetLoadedDeviceKeyForTest } from '../src/services/connectionConfig';
 import { useAssistantStore } from '../src/store/useAssistantStore';
+
+const SAVED_SEED = Buffer.alloc(32, 7).toString('base64');
 
 jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn() }));
 
@@ -32,9 +35,11 @@ describe('AssistantClient independent connection initialization', () => {
 
     beforeEach(async () => {
         jest.useFakeTimers();
+        clearAllAuthSessions();
+        resetLoadedDeviceKeyForTest();
         await AsyncStorage.clear();
         await AsyncStorage.setItem(CONNECTION_CONFIG_KEY, JSON.stringify({ url: 'https://saved.test' }));
-        jest.mocked(SecureStore.getItemAsync).mockReset().mockResolvedValue('saved-token');
+        jest.mocked(SecureStore.getItemAsync).mockReset().mockResolvedValue(SAVED_SEED);
         // Drain the store's independent startup initialization before setting each scenario.
         await loadSavedCredentials();
         load = jest.fn(loadSavedCredentials);
@@ -42,8 +47,9 @@ describe('AssistantClient independent connection initialization', () => {
         global.WebSocket = TestSocket as unknown as typeof WebSocket;
         client = AssistantClient.getInstance();
         client.disconnect();
+        cacheSessionToken('https://memory.test', 'SHA256:memory-key', 'memory-session', Date.now() + 3600_000);
         useAssistantStore.setState({
-            serverUrl: 'https://memory.test', serverToken: 'memory-token',
+            serverUrl: 'https://memory.test', devicePublicKey: 'ssh-ed25519 MEMORY', deviceKeyFingerprint: 'SHA256:memory-key',
             credentialsStatus: 'ready', credentialsError: null,
             outboxStatus: 'ready', workspaceScope: 'main',
             connectionState: 'disconnected', connectionError: null,
@@ -75,7 +81,7 @@ describe('AssistantClient independent connection initialization', () => {
 
         const code = failure === 'url' ? 'connection_config_read_failed' : 'credentials_read_failed';
         expect(useAssistantStore.getState()).toMatchObject({
-            serverUrl: 'https://memory.test', serverToken: 'memory-token',
+            serverUrl: 'https://memory.test', deviceKeyFingerprint: 'SHA256:memory-key',
             credentialsStatus: 'error', credentialsError: code,
             connectionState: 'disconnected', connectionError: code,
         });
@@ -100,7 +106,12 @@ describe('AssistantClient independent connection initialization', () => {
             connectionState: 'connected', connectionError: null,
         });
         expect(socket.send.mock.calls.map(([value]) => JSON.parse(value as string) as unknown)).toEqual([
-            { type: 'auth', token: 'saved-token' },
+            {
+                type: 'auth',
+                timestamp: expect.any(Number),
+                nonce: expect.any(String),
+                signature: expect.stringContaining('-----BEGIN SSH SIGNATURE-----'),
+            },
             { type: 'sync', sessionId: 'main', lastSeq: 0, historyVersion: 1, questionVersion: 1 },
         ]);
     });
@@ -115,14 +126,14 @@ describe('AssistantClient independent connection initialization', () => {
     });
 
     it('connects as soon as credentials are ready even while cache is unsettled', async () => {
-        let resolveToken!: (token: string) => void;
-        const token = new Promise<string>(resolve => { resolveToken = resolve; });
-        jest.mocked(SecureStore.getItemAsync).mockReturnValueOnce(token);
+        let resolveSeed!: (seed: string) => void;
+        const seed = new Promise<string>(resolve => { resolveSeed = resolve; });
+        jest.mocked(SecureStore.getItemAsync).mockReturnValueOnce(seed);
         useAssistantStore.setState({ credentialsStatus: 'loading' });
         const connecting = client.connect();
         expect(load).toHaveBeenCalledTimes(1);
         expect(TestSocket.instances).toHaveLength(0);
-        resolveToken('saved-token');
+        resolveSeed(SAVED_SEED);
         await connecting;
         expect(useAssistantStore.getState().credentialsStatus).toBe('ready');
         expect(TestSocket.instances).toHaveLength(1);
@@ -144,7 +155,7 @@ describe('AssistantClient independent connection initialization', () => {
         expect(socket.send.mock.calls.some(([value]) => JSON.parse(value as string).messageId === 'late')).toBe(true);
     });
 
-    it.each(['serverUrl', 'serverToken'] as const)('closes the old connection when %s is missing without reloading saved credentials', async missing => {
+    it.each(['serverUrl', 'deviceKeyFingerprint'] as const)('closes the old connection when %s is missing without reloading saved credentials', async missing => {
         await client.connect();
         const socket = TestSocket.instances[0];
         useAssistantStore.setState({ [missing]: '' });

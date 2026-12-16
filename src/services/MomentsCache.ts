@@ -13,8 +13,8 @@ export interface MomentsSnapshot {
     refreshedAt: number;
 }
 
-export function momentsIdentity({ serverUrl, serverToken }: MomentsConnection): string {
-    return stableHash(JSON.stringify([serverUrl, serverToken]));
+export function momentsIdentity({ serverUrl, keyFingerprint }: MomentsConnection): string {
+    return stableHash(JSON.stringify([serverUrl, keyFingerprint]));
 }
 
 export function invalidateMoment(identity: string, id: string) {

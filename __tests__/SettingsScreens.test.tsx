@@ -77,7 +77,7 @@ describe('设置页面', () => {
             });
             useAssistantStore.setState({
                 serverUrl: 'http://192.168.1.100:3000',
-                serverToken: '',
+                deviceKeyFingerprint: '',
                 connectionState: 'connected',
                 permissionMode: 'workspace-write',
                 agentModelSelection: null,
@@ -432,7 +432,7 @@ describe('设置页面', () => {
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({
                 serverUrl: 'https://agent.example.com',
-                serverToken: 'test-token',
+                deviceKeyFingerprint: 'SHA256:test-key',
                 connectionState: 'connected',
             });
             currentRenderer = renderMeScreen();

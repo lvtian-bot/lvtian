@@ -14,6 +14,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { WebEngineManager } from './fixtures/chatContract.mjs';
 import { FileManager } from '../dist/fileManager.js';
 import WebSocket from 'ws';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -66,14 +67,16 @@ test('background chat sync uses the same cursor and authenticated result as WebS
         requests.push(message);
         return { responses: [{ success: true }], failureCount: 0 };
     } });
-    const token = 'test-chat-sync-token';
+    const { authorizedKeysPath, keyPair } = setupTestAuth(dataDir);
     const server = new LvtianServer({
-        port: 0, host: '127.0.0.1', token, workspace: dataDir, dataDir, assistantName: 'TestBot',
+        port: 0, host: '127.0.0.1', authorizedKeysPath, workspace: dataDir, dataDir, assistantName: 'TestBot',
     }, sessions, memory, engine, undefined, undefined, undefined, push);
     await server.start();
     const address = server.httpServer.address().port;
-    const endpoint = `http://127.0.0.1:${address}/api/chat`;
-    const headers = { Authorization: `Bearer ${token}` };
+    const baseUrl = `http://127.0.0.1:${address}`;
+    const endpoint = `${baseUrl}/api/chat`;
+    const { sessionToken } = await exchangeSessionToken(baseUrl, keyPair);
+    const headers = { Authorization: `Bearer ${sessionToken}` };
     const socket = new WebSocket(`ws://127.0.0.1:${address}`);
     t.after(async () => {
         socket.terminate();
@@ -116,7 +119,7 @@ test('background chat sync uses the same cursor and authenticated result as WebS
     assert.deepEqual(incremental.messages.map(m => m.content), ['result']);
     const wsResult = await new Promise((resolve, reject) => {
         function sendSync() {
-            socket.send(JSON.stringify({ type: 'auth', token }));
+            socket.send(JSON.stringify({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${address}`, action: 'ws' }) }));
             socket.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0, cursor }));
         }
         socket.on('error', reject);
@@ -224,7 +227,6 @@ test('LvtianServer handles WebSocket connection error without crash', { timeout:
     const config = {
         port: 0, // 动态随机端口
         host: '127.0.0.1',
-        token: 'test-token-12345678901234567890',
         workspace: tmpDir,
         dataDir: tmpDir,
         assistantName: 'TestBot',
@@ -470,7 +472,7 @@ test('FileManager correctly lists, reads, saves and resolves files', async () =>
     fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('LvtianServer handles /api/files HTTP endpoints with token authentication', async () => {
+test('LvtianServer handles /api/files HTTP endpoints with SSH session authentication', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-files-srv-'));
     const sm = new SessionManager(tmpDir);
     const mm = new MemoryManager(tmpDir);
@@ -484,11 +486,11 @@ test('LvtianServer handles /api/files HTTP endpoints with token authentication',
     const testFile = path.join(tmpDir, 'report.md');
     fs.writeFileSync(testFile, '初始报告内容', 'utf8');
 
-    const token = 'test-token-file-12345';
+    const { authorizedKeysPath, keyPair } = setupTestAuth(tmpDir);
     const config = {
         port: 0,
         host: '127.0.0.1',
-        token,
+        authorizedKeysPath,
         workspace: tmpDir,
         dataDir: tmpDir,
         assistantName: 'TestBot',
@@ -498,6 +500,7 @@ test('LvtianServer handles /api/files HTTP endpoints with token authentication',
     await server.start();
     const port = server.httpServer.address().port;
     const baseUrl = `http://127.0.0.1:${port}`;
+    const { sessionToken: token } = await exchangeSessionToken(baseUrl, keyPair);
 
     try {
         // 1. 无 Token 访问应返回 401
@@ -909,10 +912,11 @@ async function buildWiredServer(engineOptions = {}, managerOptions = {}) {
     const engine = new WebEngineManager(tmp, memoryManager, sessionManager, {
         dshProfileDir: path.join(tmp, '.dsh', 'profiles', 'acp'), connectEngine, ...managerOptions,
     });
+    const { authorizedKeysPath, keyPair } = setupTestAuth(tmp);
     const config = {
         port: 0,
         host: '127.0.0.1',
-        token: 'test-token-wired-12345',
+        authorizedKeysPath,
         workspace: tmp,
         dataDir: tmp,
         assistantName: 'TestBot',
@@ -920,7 +924,7 @@ async function buildWiredServer(engineOptions = {}, managerOptions = {}) {
     const server = new LvtianServer(config, sessionManager, memoryManager, engine);
     await server.start();
     const port = server.httpServer.address().port;
-    return { server, sessionManager, tmp, port };
+    return { server, sessionManager, tmp, port, keyPair };
 }
 
 function waitForMsg(received, predicate, desc, timeoutMs = 4000) {
@@ -940,13 +944,13 @@ function waitForMsg(received, predicate, desc, timeoutMs = 4000) {
 }
 
 /** 建立已认证的 WebSocket 客户端，服务端广播按到达顺序收进 received */
-async function openAuthenticatedClient(port, token, received) {
+async function openAuthenticatedClient(port, keyPair, received) {
     const ws = new WebSocket(`ws://127.0.0.1:${port}`);
     ws.on('message', (raw) => received.push(JSON.parse(raw.toString('utf8'))));
     await new Promise((resolve, reject) => {
         ws.on('error', reject);
         ws.on('open', () => {
-            ws.send(JSON.stringify({ type: 'auth', token }));
+            ws.send(JSON.stringify({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) }));
             resolve();
         });
     });
@@ -955,9 +959,9 @@ async function openAuthenticatedClient(port, token, received) {
 }
 
 test('聊天正文和附件先校验再收件，不保存或回传手机路径', async t => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer();
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer();
     const received = [];
-    const ws = await openAuthenticatedClient(port, server.config.token, received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
     t.after(async () => {
         ws.terminate();
         await server.stop();
@@ -977,9 +981,9 @@ test('聊天正文和附件先校验再收件，不保存或回传手机路径',
 });
 
 test('保存完成回复失败后引擎收尾不能改回完成，重连和重启均保持中断', async t => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 1 });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 1 });
     const received = [];
-    const ws = await openAuthenticatedClient(port, server.config.token, received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
     t.after(async () => {
         ws.terminate();
         await server.stop();
@@ -1007,9 +1011,9 @@ test('保存完成回复失败后引擎收尾不能改回完成，重连和重�
 });
 
 test('主聊天经接线层发送受理回执、流式增量、完成终态和普通回复的系统通知', async t => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 2 });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 2 });
     const received = [];
-    const token = 'test-token-wired-12345';
+    const { sessionToken: token } = await exchangeSessionToken(`http://127.0.0.1:${port}`, keyPair);
     const notices = [];
     server.chatSyncPush = new ChatSyncPush(tmp, { sendEachForMulticast: async message => {
         notices.push(message);
@@ -1040,7 +1044,7 @@ test('主聊天经接线层发送受理回执、流式增量、完成终态和�
         token: hiddenDevice,
         taskNotification: { routeId: hiddenRouteId, language: 'zh', scope: 'chat', preview: false, channelId: 'chat-messages-v2' },
     })).headers.get('X-Lvtian-Task-Notification'), '2');
-    const ws = await openAuthenticatedClient(port, token, received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '你好' }));
 
@@ -1094,13 +1098,13 @@ test('主聊天经接线层发送受理回执、流式增量、完成终态和�
 });
 
 test('超时取消宽限期收到手动 stop：广播和持久化不改写为 task_stopped', { timeout: 4000 }, async (t) => {
-    const { server, sessionManager, port } = await buildWiredServer({ promptBehavior: async (_c, notify) => {
+    const { server, sessionManager, port, keyPair } = await buildWiredServer({ promptBehavior: async (_c, notify) => {
         await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } });
         await new Promise(() => {});
     } }, { taskTimeoutMs: 100, stopTimeoutMs: 200 });
     t.after(async () => { await server.stop(); });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
     t.after(() => ws.close());
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'user', content: 'first' }));
     await waitForMsg(received, m => m.type === 'event_chunk' && m.delta === 'partial', 'partial');
@@ -1115,14 +1119,14 @@ test('超时取消宽限期收到手动 stop：广播和持久化不改写为 ta
 
 test('任务无进展超时：实时/重连/重启保留原因正文，回收后唤醒既有队列', { timeout: 4000 }, async (t) => {
     let round = 0;
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ promptBehavior: async (_c, notify) => {
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ promptBehavior: async (_c, notify) => {
         await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ++round === 1 ? 'partial work' : 'next reply' } });
         if (round === 1) await new Promise(() => {});
         return { stopReason: 'end_turn' };
     } }, { taskTimeoutMs: 100, stopTimeoutMs: 120 });
     t.after(async () => { await server.stop(); });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
     t.after(() => ws.close());
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'timeout-user', content: 'first' }));
     await waitForMsg(received, m => m.type === 'event_chunk' && m.delta === 'partial work', 'partial work');
@@ -1137,7 +1141,7 @@ test('任务无进展超时：实时/重连/重启保留原因正文，回收后
     assert.equal(original.status, 'error');
     assert.equal(original.completedAt, undefined);
     const replay = [];
-    const reconnected = await openAuthenticatedClient(port, 'test-token-wired-12345', replay);
+    const reconnected = await openAuthenticatedClient(port, keyPair, replay);
     t.after(() => reconnected.close());
     reconnected.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
     const sync = await waitForMsg(replay, m => m.type === 'sync_result', 'reconnect sync');
@@ -1150,9 +1154,9 @@ test('任务无进展超时：实时/重连/重启保留原因正文，回收后
 
 for (const channel of [undefined, 'weixin']) {
     test(`审批卡下发与应答：${channel ?? 'App'} 发起的任务由 App 审批后继续`, async t => {
-        const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 1, enablePermission: true });
+        const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 1, enablePermission: true });
         const received = [];
-        const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+        const ws = await openAuthenticatedClient(port, keyPair, received);
 
         t.after(async () => {
             ws.terminate();
@@ -1186,9 +1190,9 @@ for (const channel of [undefined, 'weixin']) {
 }
 
 test('审批拒绝后任务不终止：状态恢复执行中并由引擎正常收尾', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 1, enablePermission: true });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 1, enablePermission: true });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '执行操作' }));
 
@@ -1212,7 +1216,7 @@ test('审批拒绝后任务不终止：状态恢复执行中并由引擎正常�
 test('停止后立即再发，等待原执行退出再出队，迟到的正常结束不能改写停止结果', { timeout: 5000 }, async t => {
     const release = Promise.withResolvers();
     let runs = 0;
-    const { server, sessionManager, tmp, port } = await buildWiredServer({
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({
         promptBehavior: async (_c, notify) => {
             const index = ++runs;
             await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回复' + index } });
@@ -1221,7 +1225,7 @@ test('停止后立即再发，等待原执行退出再出队，迟到的正常�
         },
     });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
     t.after(async () => {
         release.resolve();
         ws.close();
@@ -1256,9 +1260,9 @@ test('停止后立即再发，等待原执行退出再出队，迟到的正常�
 });
 
 test('停止报文广播 stopped 终态并停止后续增量广播', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 3, chunkDelayMs: 100 });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 3, chunkDelayMs: 100 });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '长任务' }));
     await waitForMsg(received, (m) => m.type === 'event_chunk' && m.delta === 'chunk-1', '首个增量');
@@ -1286,12 +1290,12 @@ test('停止报文广播 stopped 终态并停止后续增量广播', async () =>
 });
 
 test('审批超时自动拒绝：广播 stopped 终态并携带稳定错误码', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer(
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer(
         { chunkCount: 1, enablePermission: true },
         { approvalTimeoutMs: 100 }
     );
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '执行操作' }));
     await waitForMsg(received, (m) => m.type === 'approval_request', 'approval_request');
@@ -1308,7 +1312,7 @@ test('审批超时自动拒绝：广播 stopped 终态并携带稳定错误码',
 
     ws.close();
     const replay = [];
-    const reconnected = await openAuthenticatedClient(port, 'test-token-wired-12345', replay);
+    const reconnected = await openAuthenticatedClient(port, keyPair, replay);
     reconnected.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
     const sync = await waitForMsg(replay, m => m.type === 'sync_result', '审批超时后重连');
     assert.equal(sync.taskState, 'stopped');
@@ -1319,9 +1323,9 @@ test('审批超时自动拒绝：广播 stopped 终态并携带稳定错误码',
 });
 
 test('同一会话并发审批：两卡独立下发、各自应答互不丢弃', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ doublePermission: true });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ doublePermission: true });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '并发审批任务' }));
 
@@ -1336,7 +1340,7 @@ test('同一会话并发审批：两卡独立下发、各自应答互不丢弃',
     assert.equal(session.pendingApprovals.length, 2, '服务端待审批队列应同时登记两项');
 
     const peerFrames = [];
-    const peer = await openAuthenticatedClient(port, server.config.token, peerFrames);
+    const peer = await openAuthenticatedClient(port, keyPair, peerFrames);
     ws.send(JSON.stringify({ type: 'approval_response', approvalId: approvals[1].approvalId, approved: 'false' }));
     ws.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
     const restored = await waitForMsg(received, m => m.type === 'sync_result', '无效应答不得移除审批');
@@ -1363,12 +1367,11 @@ test('同一会话并发审批：两卡独立下发、各自应答互不丢弃',
 });
 
 test('服务端优雅停机：向所有在线客户端广播 service_upgrading 并平滑退出', async () => {
-    const { server, tmp, port } = await buildWiredServer();
-    const token = 'test-token-wired-12345';
+    const { server, tmp, port, keyPair } = await buildWiredServer();
     const received1 = [];
     const received2 = [];
-    const ws1 = await openAuthenticatedClient(port, token, received1);
-    const ws2 = await openAuthenticatedClient(port, token, received2);
+    const ws1 = await openAuthenticatedClient(port, keyPair, received1);
+    const ws2 = await openAuthenticatedClient(port, keyPair, received2);
 
     // 触发优雅停机
     await server.gracefulDrainAndStop({
@@ -1394,7 +1397,7 @@ test('服务端优雅停机：向所有在线客户端广播 service_upgrading �
 test('服务端优雅停机避让：超时保留连接，活跃任务完成后才广播并停机', { timeout: 8000 }, async () => {
     const started = Promise.withResolvers();
     const finish = Promise.withResolvers();
-    const { server, tmp, port } = await buildWiredServer({
+    const { server, tmp, port, keyPair } = await buildWiredServer({
         async promptBehavior(_context, notify) {
             started.resolve();
             await finish.promise;
@@ -1402,9 +1405,8 @@ test('服务端优雅停机避让：超时保留连接，活跃任务完成后�
             return { stopReason: 'end_turn' };
         },
     });
-    const token = 'test-token-wired-12345';
     const received = [];
-    const ws = await openAuthenticatedClient(port, token, received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     // 发送任务
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u-drain-1', content: '测试排空' }));
@@ -1436,9 +1438,9 @@ test('服务端优雅停机避让：超时保留连接，活跃任务完成后�
 });
 
 test('并发发送消息自动排队，前序任务完成后按序流水推进', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 2, chunkDelayMs: 60 });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 2, chunkDelayMs: 60 });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     // 1. 发送第一条消息
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '第一条指令' }));
@@ -1494,9 +1496,9 @@ test('并发发送消息自动排队，前序任务完成后按序流水推进',
 });
 
 test('撤销排队消息：cancel_queued 将排队中消息彻底删除并广播 message_deleted 且不执行', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 3, chunkDelayMs: 80 });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 3, chunkDelayMs: 80 });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     // 发送第一条
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '正在执行' }));
@@ -1534,9 +1536,9 @@ test('撤销排队消息：cancel_queued 将排队中消息彻底删除并广播
 });
 
 test('撤销排队消息：目标非排队态时返回 cancel_failed 回执且不删除消息', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 2, chunkDelayMs: 60 });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 2, chunkDelayMs: 60 });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     // 1. 对不存在的消息发送撤销
     ws.send(JSON.stringify({ type: 'cancel_queued', sessionId: 'main', messageId: 'not-exist' }));
@@ -1573,9 +1575,9 @@ test('撤销排队消息：目标非排队态时返回 cancel_failed 回执且�
 });
 
 test('手动终止 stop：同时终止运行中任务与排队中的消息', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 4, chunkDelayMs: 80 });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 4, chunkDelayMs: 80 });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '执行中' }));
     await waitForMsg(received, (m) => m.type === 'message_ack' && m.messageId === 'u1', 'u1 ack');
@@ -1666,9 +1668,9 @@ test('SessionManager: getHistoryDialogue 与 getVerbatimExcerpts 自动过滤 qu
 });
 
 test('排队保序：队列中有未处理消息时，新到达消息保持 queued 状态而不插队', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 3, chunkDelayMs: 60 });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 3, chunkDelayMs: 60 });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     // 1. 发送 u1，并在执行期间发送 u2 排队
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '任务1' }));
@@ -1717,9 +1719,9 @@ test('SessionManager: addMessage 落盘失败时回滚内存队列与序号', ()
 });
 
 test('排队幂等去重：相同 messageId 重复到达时不重复追加排队项', async () => {
-    const { server, sessionManager, tmp, port } = await buildWiredServer({ chunkCount: 2, chunkDelayMs: 60 });
+    const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ chunkCount: 2, chunkDelayMs: 60 });
     const received = [];
-    const ws = await openAuthenticatedClient(port, 'test-token-wired-12345', received);
+    const ws = await openAuthenticatedClient(port, keyPair, received);
 
     // 1. 发送 u1 启动任务
     ws.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'u1', content: '正在执行' }));
@@ -1834,10 +1836,11 @@ test('LvtianServer supports /api/session/reset and WS reset_session', async () =
         handoverTriggeredReason = reason;
     };
 
+    const { authorizedKeysPath, keyPair } = setupTestAuth(tmpDir);
     const config = {
         port: 0,
         host: '127.0.0.1',
-        token: 'test-token-skill-reset-1234567890',
+        authorizedKeysPath,
         workspace: tmpDir,
         dataDir: tmpDir,
         assistantName: 'TestBot',
@@ -1846,13 +1849,14 @@ test('LvtianServer supports /api/session/reset and WS reset_session', async () =
     const server = new LvtianServer(config, sm, mm, engine);
     await server.start();
     const port = server.httpServer.address().port;
+    const { sessionToken } = await exchangeSessionToken(`http://127.0.0.1:${port}`, keyPair);
 
     try {
         // POST /api/session/reset
         const resetRes = await fetch(`http://127.0.0.1:${port}/api/session/reset`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: JSON.stringify({ sessionId: 'main' }),
@@ -1869,7 +1873,7 @@ test('LvtianServer supports /api/session/reset and WS reset_session', async () =
         const badJsonRes = await fetch(`http://127.0.0.1:${port}/api/session/reset`, {
             method: 'POST',
             headers: {
-                Authorization: `Bearer ${config.token}`,
+                Authorization: `Bearer ${sessionToken}`,
                 'Content-Type': 'application/json',
             },
             body: '{ malformed json ',
@@ -1884,7 +1888,7 @@ test('LvtianServer supports /api/session/reset and WS reset_session', async () =
         await new Promise((resolve, reject) => {
             const ws = new WebSocket(`ws://127.0.0.1:${port}`);
             ws.on('open', () => {
-                ws.send(JSON.stringify({ type: 'auth', token: config.token }));
+                ws.send(JSON.stringify({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) }));
             });
             ws.on('message', (raw) => {
                 const msg = JSON.parse(raw.toString('utf8'));
@@ -1940,7 +1944,7 @@ test('LvtianServer returns X-Lvtian-Upgrade-Drain only for matching loopback req
         const server = new LvtianServer({
             port: 0,
             host,
-            token: 'test-token-health-drain-1234567890',
+            authorizedKeysPath: path.join(tmpDir, 'authorized_keys'),
             workspace: tmpDir,
             dataDir: tmpDir,
             assistantName: 'TestBot',
@@ -1973,11 +1977,11 @@ test('LvtianServer sets 65s keepAliveTimeout / 66s headersTimeout and gzips JSON
         },
     });
     const fm = new FileManager(tmpDir, tmpDir);
-    const token = 'test-token-gzip-keepalive-1234567890';
+    const { authorizedKeysPath, keyPair } = setupTestAuth(tmpDir);
     const server = new LvtianServer({
         port: 0,
         host: '127.0.0.1',
-        token,
+        authorizedKeysPath,
         workspace: tmpDir,
         dataDir: tmpDir,
         assistantName: 'GzipTestBot',
@@ -1992,6 +1996,7 @@ test('LvtianServer sets 65s keepAliveTimeout / 66s headersTimeout and gzips JSON
 
     await server.start();
     const port = server.httpServer.address().port;
+    const { sessionToken: token } = await exchangeSessionToken(`http://127.0.0.1:${port}`, keyPair);
 
     const rawGet = (reqPath, headers = {}) => new Promise((resolve, reject) => {
         const req = http.request({

@@ -53,8 +53,18 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 
-if (process.argv.includes('--show-token')) {
-    console.log('Token:      stub-token');
+if (process.argv.includes('--show-keys')) {
+    console.log('Authorized keys: stub');
+    process.exit(0);
+}
+if (process.argv.includes('--add-key')) {
+    const idx = process.argv.indexOf('--add-key');
+    console.log('Added key:', process.argv[idx + 1] || '');
+    process.exit(0);
+}
+if (process.argv.includes('--remove-key')) {
+    const idx = process.argv.indexOf('--remove-key');
+    console.log('Removed key:', process.argv[idx + 1] || '');
     process.exit(0);
 }
 
@@ -68,7 +78,7 @@ if (fs.existsSync(configPath)) {
     if (typeof cfg.host === 'string' && cfg.host) host = cfg.host;
 } else {
     fs.mkdirSync(configDir, { recursive: true, mode: 0o700 });
-    fs.writeFileSync(configPath, JSON.stringify({ host, port, token: 'generated-test-token' }, null, 2), { mode: 0o600 });
+    fs.writeFileSync(configPath, JSON.stringify({ host, port }, null, 2), { mode: 0o600 });
 }
 
 const server = http.createServer((req, res) => {
@@ -302,7 +312,7 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
     await mkdir(path.join(homeDir, '.config', 'lvtian'), { recursive: true, mode: 0o700 });
     await writeFile(
         path.join(homeDir, '.config', 'lvtian', 'config.json'),
-        JSON.stringify({ host: '127.0.0.1', port, token: 'initial-test-token' }, null, 2),
+        JSON.stringify({ host: '127.0.0.1', port }, null, 2),
         { mode: 0o600 },
     );
     await createMockToolchain(mockBinDir, stateDir);
@@ -357,9 +367,19 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
 
         const cliHelpZh = await exec(cliPath, ['help'], { env, timeout: 10_000 });
         assert.match(cliHelpZh.stdout, /绿天服务端 \(lvtian-server\) 管理命令/);
+        assert.match(cliHelpZh.stdout, /\bkeys\b/);
+        assert.match(cliHelpZh.stdout, /\badd-key\b/);
         const cliHelpEn = await exec(cliPath, ['help'], { env: enEnv, timeout: 10_000 });
         assert.match(cliHelpEn.stdout, /Lvtian Server \(lvtian-server\) management CLI/);
+        assert.match(cliHelpEn.stdout, /\bkeys\b/);
         assert.equal(/[\u4e00-\u9fff]/.test(cliHelpEn.stdout), false);
+
+        const keysOut = await exec(cliPath, ['keys'], { env, timeout: 10_000 });
+        assert.match(keysOut.stdout, /Authorized keys: stub/);
+        const addKeyOut = await exec(cliPath, ['add-key', 'ssh-ed25519', 'AAAA', 'phone'], { env, timeout: 10_000 });
+        assert.match(addKeyOut.stdout, /Added key: ssh-ed25519 AAAA phone/);
+        const removeKeyOut = await exec(cliPath, ['remove-key', 'SHA256:abc'], { env, timeout: 10_000 });
+        assert.match(removeKeyOut.stdout, /Removed key: SHA256:abc/);
 
         const statusEn = await exec(cliPath, ['status'], { env: enEnv, timeout: 10_000 });
         assert.match(statusEn.stdout, /--- Installed Version ---/);
@@ -380,7 +400,7 @@ test('install.sh 完整覆盖 Linux VPS 安装、幂等跳过、优雅升级、�
         // 3. 写入自定义配置与 env 后升级到 0.4.2（通过 lvtian-server upgrade）
         const customEnv = 'DEEPSEEK_API_KEY=sk-test-keep\n';
         await writeFile(envFile, customEnv, { mode: 0o600 });
-        const customCfg = JSON.stringify({ host: '127.0.0.1', port, token: 'keep-this-token' }, null, 2);
+        const customCfg = JSON.stringify({ host: '127.0.0.1', port }, null, 2);
         await writeFile(configFile, customCfg, { mode: 0o600 });
 
         const upgradeRes = await exec(cliPath, ['upgrade', '--tarball', v2.tarPath], { env, timeout: 30_000 });
@@ -554,7 +574,7 @@ test('install.sh 支持监听 ::1 的 IPv6 服务安装与原地升级', { skip:
     await mkdir(path.join(homeDir, '.config', 'lvtian'), { recursive: true, mode: 0o700 });
     await writeFile(
         path.join(homeDir, '.config', 'lvtian', 'config.json'),
-        JSON.stringify({ host: '::1', port, token: 'ipv6-test-token' }, null, 2),
+        JSON.stringify({ host: '::1', port }, null, 2),
         { mode: 0o600 },
     );
     await createMockToolchain(mockBinDir, stateDir);
@@ -624,7 +644,7 @@ test('使用自定义 LVTIAN_DEPLOY_ROOT 与 LVTIAN_BIN_DIR 安装后，无环�
     await mkdir(path.join(homeDir, '.config', 'lvtian'), { recursive: true, mode: 0o700 });
     await writeFile(
         path.join(homeDir, '.config', 'lvtian', 'config.json'),
-        JSON.stringify({ host: '127.0.0.1', port, token: 'initial-test-token' }, null, 2),
+        JSON.stringify({ host: '127.0.0.1', port }, null, 2),
         { mode: 0o600 },
     );
     await createMockToolchain(mockBinDir, stateDir);

@@ -140,7 +140,7 @@ test('连接器离线保留已知状态，重新联网核对后才恢复连接�
     let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
     try {
         useAssistantStore.setState({
-            serverUrl: url, serverToken: token, credentialsStatus: 'ready', connectionState: 'disconnected',
+            serverUrl: url, deviceKeyFingerprint: token, credentialsStatus: 'ready', connectionState: 'disconnected',
         });
         await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(<Probe />); });
         const gmail = () => renderer!.root.findAllByType(SettingsRow)[0];
@@ -165,7 +165,7 @@ test('连接器离线保留已知状态，重新联网核对后才恢复连接�
         expect(stored).not.toContain(account);
 
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ connectionState: 'disconnected', serverToken: 'other-fixture' });
+            useAssistantStore.setState({ connectionState: 'disconnected', deviceKeyFingerprint: 'other-fixture' });
         });
         expect(gmail().props.value).toBe(i18n.t('connectors.connect'));
         expect(gmail().props.onPress).toBeUndefined();

@@ -1,4 +1,5 @@
 import type { useAssistantStore as Store } from '../src/store/useAssistantStore';
+import { deriveDevicePublicKey } from '../src/services/deviceKeyCrypto';
 
 jest.mock('@react-native-async-storage/async-storage', () => ({
     __esModule: true, default: { getItem: jest.fn(), setItem: jest.fn(), removeItem: jest.fn() },
@@ -9,8 +10,11 @@ jest.mock('expo-secure-store', () => ({
 
 const CONFIG = 'lvtian-connection-config-v1';
 const CACHE = 'lvtian-chat-cache-v2';
+const SEED_KEY = 'lvtian_device_key_seed_v1';
 const URL = 'https://saved.example';
-const TOKEN = 'saved-token';
+const SEED = Buffer.alloc(32, 7).toString('base64');
+const DERIVED = deriveDevicePublicKey(SEED);
+const FINGERPRINT = DERIVED.fingerprint;
 const message = { id: 'saved', role: 'assistant', content: 'Saved', timestamp: 1, seq: 1, status: 'done' };
 const item = { sessionId: 'main', messageId: 'pending', content: 'Waiting' };
 const flush = async () => { for (let i = 0; i < 80; i += 1) await Promise.resolve(); };
@@ -29,16 +33,17 @@ function setup(entries: Record<string, string> = {}) {
         getItemAsync: jest.Mock; setItemAsync: jest.Mock; deleteItemAsync: jest.Mock;
     };
     const data = new Map(Object.entries(entries));
+    const secureData = new Map<string, string>([[SEED_KEY, SEED]]);
     storage.getItem.mockReset().mockImplementation(async (key: string) => data.get(key) ?? null);
     storage.setItem.mockReset().mockImplementation(async (key: string, value: string) => { data.set(key, value); });
     storage.removeItem.mockReset().mockImplementation(async (key: string) => { data.delete(key); });
-    secure.getItemAsync.mockReset().mockResolvedValue(TOKEN);
-    secure.setItemAsync.mockReset().mockResolvedValue(undefined);
-    secure.deleteItemAsync.mockReset().mockResolvedValue(undefined);
+    secure.getItemAsync.mockReset().mockImplementation(async (key: string) => secureData.get(key) ?? null);
+    secure.setItemAsync.mockReset().mockImplementation(async (key: string, value: string) => { secureData.set(key, value); });
+    secure.deleteItemAsync.mockReset().mockImplementation(async (key: string) => { secureData.delete(key); });
     const { outboxKey } = require('../src/services/chatOutbox') as typeof import('../src/services/chatOutbox');
-    const key = outboxKey(URL, TOKEN);
+    const key = outboxKey(URL, FINGERPRINT);
     const start = () => (require('../src/store/useAssistantStore') as { useAssistantStore: typeof Store }).useAssistantStore;
-    return { storage, secure, data, key, start };
+    return { storage, secure, data, secureData, key, start };
 }
 
 const config = JSON.stringify({ url: URL });
@@ -85,16 +90,17 @@ describe('independent credentials, disposable chat cache, and durable outbox', (
         await flush();
         expect(store.getState().skills).toEqual(skills);
         expect(store.persist.hasHydrated()).toBe(false);
-        await store.getState().setServerConfig(URL, 'other');
+        await store.getState().setServerUrl('https://other.example');
         await flush();
         expect(store.getState().skills).toEqual([]);
-        await store.getState().setServerConfig('https://other.example', TOKEN);
-        await flush();
-        expect(store.getState().skills).toEqual([]);
-        await store.getState().setServerConfig(URL, TOKEN);
+        await store.getState().setServerUrl(URL);
         await flush();
         expect(store.getState().skills).toEqual(skills);
         store.getState().setSkills([]);
+        await flush();
+        await store.getState().regenerateDeviceKey();
+        await flush();
+        expect(store.getState().skills).toEqual([]);
         await flush();
         const again = setup(Object.fromEntries(cold.data)).start();
         await flush();
@@ -205,7 +211,9 @@ describe('independent credentials, disposable chat cache, and durable outbox', (
         const cached = JSON.parse(raw).state;
         expect(cached.messages.map((entry: { id: string }) => entry.id)).toEqual(['recent']);
         expect(cached).not.toHaveProperty('pendingSendQueue');
-        expect(cached).not.toHaveProperty('serverToken');
+        expect(cached).not.toHaveProperty('deviceKeyFingerprint');
+        expect(cached).not.toHaveProperty('devicePublicKey');
+        expect(cached).not.toHaveProperty('sessionToken');
         expect(cached).not.toHaveProperty('currentSeq');
         expect(cached).not.toHaveProperty('chatSyncCursor');
         expect(raw.length).toBeLessThan(128 * 1024);
@@ -361,8 +369,9 @@ describe('independent credentials, disposable chat cache, and durable outbox', (
         await flush();
         const saved = JSON.parse(data.get(key)!).pendingSendQueue[0];
         expect(saved.attachments[0]).toEqual({ type: 'image', name: 'photo.jpg', uri: 'file:///photo.jpg' });
-        expect(key).not.toContain(TOKEN);
-        expect(data.get(key)).not.toContain(TOKEN);
+        expect(key).not.toContain(FINGERPRINT);
+        expect(data.get(key)).not.toContain(FINGERPRINT);
+        expect(data.get(key)).not.toContain(SEED);
         expect(JSON.parse(data.get(CACHE)!).state).not.toHaveProperty('pendingSendQueue');
     });
 
@@ -426,7 +435,7 @@ describe('independent credentials, disposable chat cache, and durable outbox', (
         data.set(key, queued);
         const store = start();
         await flush();
-        await store.getState().setServerConfig('https://another.example', 'another-token');
+        await store.getState().setServerUrl('https://another.example');
         await flush();
         expect(store.getState().pendingSendQueue).toEqual([]);
         expect(data.get(key)).toBe(queued);
@@ -438,7 +447,7 @@ describe('independent credentials, disposable chat cache, and durable outbox', (
         storage.getItem.mockImplementation((name: string) => name === key ? oldRead.promise : Promise.resolve(data.get(name) ?? null));
         const store = start();
         await flush();
-        await store.getState().setServerConfig('https://another.example', 'another-token');
+        await store.getState().setServerUrl('https://another.example');
         await flush();
         oldRead.resolve(queued);
         await flush();
@@ -452,47 +461,154 @@ describe('independent credentials, disposable chat cache, and durable outbox', (
         expect(store.getState().credentialsError).toBe('connection_config_invalid');
     });
 
-    it('preserves in-memory credentials when secure storage cannot be read', async () => {
+    it('preserves in-memory credentials when secure storage cannot be read or contains corrupt seed', async () => {
         const { start, secure } = setup({ [CONFIG]: config });
         const store = start();
         await flush();
-        store.setState({ serverUrl: 'https://memory.example', serverToken: 'memory-token' });
-        secure.getItemAsync.mockRejectedValue(new Error('unavailable'));
+        store.setState({ serverUrl: 'https://memory.example', deviceKeyFingerprint: 'SHA256:memory-key' });
+        secure.getItemAsync.mockRejectedValueOnce(new Error('unavailable'));
         await expect(store.getState().loadSavedCredentials()).rejects.toMatchObject({ code: 'credentials_read_failed' });
-        expect(store.getState()).toMatchObject({ serverUrl: 'https://memory.example', serverToken: 'memory-token' });
+        expect(store.getState()).toMatchObject({ serverUrl: 'https://memory.example', deviceKeyFingerprint: 'SHA256:memory-key' });
+
+        secure.getItemAsync.mockResolvedValueOnce('corrupt-seed-not-32-bytes');
+        await expect(store.getState().loadSavedCredentials()).rejects.toMatchObject({ code: 'credentials_read_failed' });
+        expect(secure.setItemAsync).not.toHaveBeenCalled();
+    });
+
+    it('auto-generates an Ed25519 device key on first load, cleans legacy token, and saves URL without touching SecureStore', async () => {
+        const { start, secure, secureData, data } = setup({ [CONFIG]: '{corrupt' });
+        secureData.delete(SEED_KEY);
+        const store = start();
+        await flush();
+        expect(store.getState().credentialsError).toBe('connection_config_invalid');
+
+        // Explicit save of a valid URL recovers from corrupt JSON config and initializes the keypair.
+        await store.getState().setServerUrl('https://fresh.example/');
+        await flush();
+        expect(store.getState()).toMatchObject({
+            serverUrl: 'https://fresh.example',
+            credentialsStatus: 'ready',
+            credentialsError: null,
+        });
+        expect(store.getState().devicePublicKey).toMatch(/^ssh-ed25519 /);
+        expect(store.getState().deviceKeyFingerprint).toMatch(/^SHA256:/);
+        expect(secure.setItemAsync).toHaveBeenCalledTimes(1);
+        expect(secure.deleteItemAsync).toHaveBeenCalledWith('lvtian_assistant_token');
+        expect(JSON.parse(data.get(CONFIG)!)).toEqual({ url: 'https://fresh.example' });
+
+        secure.setItemAsync.mockClear();
+        await store.getState().setServerUrl('https://updated.example');
+        expect(secure.setItemAsync).not.toHaveBeenCalled();
+        expect(store.getState().serverUrl).toBe('https://updated.example');
     });
 
     it('serializes a pending credential read and an explicit save', async () => {
         const { start, secure } = setup({ [CONFIG]: config });
-        const token = deferred<string | null>();
-        secure.getItemAsync.mockReturnValueOnce(token.promise);
+        const seedRead = deferred<string | null>();
+        secure.getItemAsync.mockReturnValueOnce(seedRead.promise);
         const store = start();
         await flush();
-        const saving = store.getState().setServerConfig('https://new.example', 'new-token');
-        token.resolve(TOKEN);
+        const saving = store.getState().setServerUrl('https://new.example');
+        seedRead.resolve(SEED);
         await saving;
-        expect(store.getState()).toMatchObject({ serverUrl: 'https://new.example', serverToken: 'new-token', credentialsStatus: 'ready' });
-    });
-
-    it('rolls token back if saving the connection URL fails', async () => {
-        const { start, storage, secure } = setup({ [CONFIG]: config });
-        const store = start();
-        await flush();
-        storage.setItem.mockImplementation(async (key: string) => {
-            if (key === CONFIG) throw new Error('disk full');
+        expect(store.getState()).toMatchObject({
+            serverUrl: 'https://new.example',
+            deviceKeyFingerprint: FINGERPRINT,
+            credentialsStatus: 'ready',
         });
-        await expect(store.getState().setServerConfig('https://new.example', 'new-token')).rejects.toMatchObject({ code: 'connection_config_write_failed' });
-        expect(secure.setItemAsync.mock.calls).toEqual([
-            ['lvtian_assistant_token', 'new-token'], ['lvtian_assistant_token', TOKEN],
-        ]);
     });
 
-    it('reports a failure to roll back the access token', async () => {
-        const { start, storage, secure } = setup({ [CONFIG]: config });
+    it('regenerates the device keypair and leaves existing key intact if SecureStore write fails', async () => {
+        const { start, secure } = setup({ [CONFIG]: config });
         const store = start();
         await flush();
-        storage.setItem.mockImplementation(async (key: string) => { if (key === CONFIG) throw new Error('write failed'); });
-        secure.setItemAsync.mockResolvedValueOnce(undefined).mockRejectedValueOnce(new Error('rollback failed'));
-        await expect(store.getState().setServerConfig('https://new.example', 'new-token')).rejects.toMatchObject({ code: 'credentials_rollback_failed' });
+        const originalFingerprint = store.getState().deviceKeyFingerprint;
+        expect(originalFingerprint).toBe(FINGERPRINT);
+
+        secure.setItemAsync.mockRejectedValueOnce(new Error('keychain locked'));
+        await expect(store.getState().regenerateDeviceKey()).rejects.toMatchObject({ code: 'credentials_write_failed' });
+        expect(store.getState().credentialsError).toBe('credentials_write_failed');
+        expect(store.getState().deviceKeyFingerprint).toBe(originalFingerprint);
+
+        const next = await store.getState().regenerateDeviceKey();
+        expect(next.fingerprint).not.toBe(originalFingerprint);
+        expect(next.publicKey).toMatch(/^ssh-ed25519 /);
+        expect(store.getState()).toMatchObject({
+            devicePublicKey: next.publicKey,
+            deviceKeyFingerprint: next.fingerprint,
+            credentialsStatus: 'ready',
+        });
+    });
+
+    it('升级时在清理遗留静态令牌前安全迁移主会话与工作区待发队列，并在读取失败时保留供重试恢复', async () => {
+        const legacyToken = 'legacy-static-token';
+        const workspaceUuid = '11111111-2222-3333-4444-555555555555';
+        const { outboxKey: getOutboxKey } = require('../src/services/chatOutbox') as typeof import('../src/services/chatOutbox');
+        const legacyBase = getOutboxKey(URL, legacyToken);
+        const mainPending = {
+            sessionId: 'main',
+            messageId: 'legacy-main-1',
+            content: '离线文本与附件',
+            attachments: [{ type: 'image' as const, name: 'offline.jpg', uri: 'file:///offline.jpg' }],
+        };
+        const wsPending = { sessionId: 'main', messageId: 'legacy-ws-1', content: '工作区待发' };
+
+        // 1) 若迁移期间读取失败，旧队列与 lvtian_assistant_token 均保留，retryOutbox() 恢复后完成迁移
+        const initialEntries: Record<string, string> = {
+            [CONFIG]: config,
+            [legacyBase]: JSON.stringify({ pendingSendQueue: [mainPending], pendingCancelQueue: ['cancel-1'] }),
+            [`${legacyBase}:workspace`]: workspaceUuid,
+            [`${legacyBase}:${workspaceUuid}`]: JSON.stringify({ pendingSendQueue: [wsPending], pendingCancelQueue: [] }),
+        };
+        const { start, storage, secure, data, secureData } = setup(initialEntries);
+        secureData.delete(SEED_KEY);
+        secureData.set('lvtian_assistant_token', legacyToken);
+
+        let blockLegacyRead = true;
+        storage.getItem.mockImplementation(async (name: string) => {
+            if (blockLegacyRead && name === `${legacyBase}:${workspaceUuid}`) {
+                throw new Error('async storage temporary failure');
+            }
+            return data.get(name) ?? null;
+        });
+
+        const store = start();
+        await flush();
+
+        const generatedFingerprint = store.getState().deviceKeyFingerprint;
+        expect(generatedFingerprint).toMatch(/^SHA256:/);
+        expect(store.getState().credentialsStatus).toBe('ready');
+        expect(store.getState().outboxStatus).toBe('blocked');
+        // 迁移尚未完成前不得删掉用于定位旧队列的 lvtian_assistant_token 与旧数据
+        expect(secure.deleteItemAsync).not.toHaveBeenCalledWith('lvtian_assistant_token');
+        expect(data.has(legacyBase)).toBe(true);
+
+        // 重试恢复：迁入新指纹工作区队列并切换 workspaceScope，同时清除旧键与遗留静态令牌
+        blockLegacyRead = false;
+        const { retryOutbox, selectChatWorkspace } = require('../src/store/useAssistantStore') as typeof import('../src/store/useAssistantStore');
+        await expect(retryOutbox()).resolves.toBe(true);
+        await flush();
+
+        const newBase = getOutboxKey(URL, generatedFingerprint);
+        expect(store.getState()).toMatchObject({
+            outboxStatus: 'ready',
+            workspaceScope: workspaceUuid,
+            pendingSendQueue: [wsPending],
+        });
+        expect(secure.deleteItemAsync).toHaveBeenCalledWith('lvtian_assistant_token');
+        expect(secureData.has('lvtian_assistant_token')).toBe(false);
+        expect(data.has(legacyBase)).toBe(false);
+        expect(data.has(`${legacyBase}:workspace`)).toBe(false);
+        expect(data.has(`${legacyBase}:${workspaceUuid}`)).toBe(false);
+        expect(data.get(`${newBase}:workspace`)).toBe(workspaceUuid);
+
+        // 切回主工作区后，迁移过来的主工作区文本、附件及撤销记录完整保留
+        selectChatWorkspace('main');
+        await flush();
+        expect(store.getState()).toMatchObject({
+            workspaceScope: 'main',
+            pendingSendQueue: [mainPending],
+            pendingCancelQueue: ['cancel-1'],
+        });
     });
 });

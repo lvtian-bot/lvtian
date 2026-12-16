@@ -51,7 +51,7 @@ describe('聊天附件待发送', () => {
         send = jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('sent-id');
         jest.spyOn(Alert, 'alert').mockImplementation(() => {});
         jest.spyOn(fsService, 'readAttachment').mockResolvedValue({ content: 'file contents', size: 20 });
-        useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected',
+        useAssistantStore.setState({ serverUrl: 'http://localhost:8080', deviceKeyFingerprint: 'SHA256:test-key', connectionState: 'connected',
             messages: [], taskState: 'idle', pendingApprovals: [], isServerUpgrading: false });
         await ReactTestRenderer.act(async () => { renderer = ReactTestRenderer.create(<ChatScreen />); });
     });

@@ -41,6 +41,7 @@ interface SystemNotification {
 interface PushDevice {
     registeredAt: number;
     systemNotification?: SystemNotification;
+    fingerprint?: string;
 }
 
 export function isChatPushToken(value: unknown): value is string {
@@ -75,7 +76,12 @@ export class ChatSyncPush {
             for (const row of raw.slice(-MAX_DEVICES)) {
                 if (Array.isArray(row) && isChatPushToken(row[0])
                     && typeof row[1] === 'number' && row[1] > Date.now() - DEVICE_TTL_MS) {
-                    this.devices.set(row[0], { registeredAt: row[1], systemNotification: readSystemNotification(row[2]) });
+                    const fingerprint = typeof row[3] === 'string' && row[3].trim() ? row[3].trim() : undefined;
+                    this.devices.set(row[0], {
+                        registeredAt: row[1],
+                        systemNotification: readSystemNotification(row[2]),
+                        ...(fingerprint ? { fingerprint } : {}),
+                    });
                 }
             }
         } catch (error) {
@@ -85,10 +91,14 @@ export class ChatSyncPush {
         }
     }
 
-    register(token: string, systemNotification?: SystemNotification): void {
+    register(token: string, systemNotification?: SystemNotification, fingerprint?: string): void {
         const now = Date.now();
+        const normalizedFingerprint = fingerprint?.trim() || undefined;
         const recent = this.activeDevices().filter(([saved]) => saved !== token);
-        this.save(new Map([...recent.slice(-(MAX_DEVICES - 1)), [token, { registeredAt: now, systemNotification }]]));
+        this.save(new Map([
+            ...recent.slice(-(MAX_DEVICES - 1)),
+            [token, { registeredAt: now, systemNotification, ...(normalizedFingerprint ? { fingerprint: normalizedFingerprint } : {}) }],
+        ]));
     }
 
     unregister(token: string): void {
@@ -96,6 +106,32 @@ export class ChatSyncPush {
         const devices = new Map(this.devices);
         devices.delete(token);
         this.save(devices);
+    }
+
+    revokeFingerprints(revoked: ReadonlySet<string>): void {
+        if (revoked.size === 0 || this.devices.size === 0) return;
+        const devices = new Map(this.devices);
+        let changed = false;
+        for (const [token, device] of devices) {
+            if (device.fingerprint && revoked.has(device.fingerprint)) {
+                devices.delete(token);
+                changed = true;
+            }
+        }
+        if (changed) this.save(devices);
+    }
+
+    retainAuthorizedFingerprints(authorized: ReadonlySet<string>): void {
+        if (this.devices.size === 0) return;
+        const devices = new Map(this.devices);
+        let changed = false;
+        for (const [token, device] of devices) {
+            if (!device.fingerprint || !authorized.has(device.fingerprint)) {
+                devices.delete(token);
+                changed = true;
+            }
+        }
+        if (changed) this.save(devices);
     }
 
     wakeDevices(messageId: string, notice?: 'chat' | 'task' | { kind: 'chat' | 'task'; content?: string; backgroundRecovery?: BackgroundRecoveryNotice }): void {
@@ -178,7 +214,12 @@ export class ChatSyncPush {
 
     private save(devices: Map<string, PushDevice>): void {
         const temporary = this.filename + '.tmp';
-        const rows = Array.from(devices, ([token, device]) => [token, device.registeredAt, device.systemNotification ?? null]);
+        const rows = Array.from(devices, ([token, device]) => [
+            token,
+            device.registeredAt,
+            device.systemNotification ?? null,
+            device.fingerprint ?? null,
+        ]);
         fs.writeFileSync(temporary, JSON.stringify(rows), { mode: 0o600 });
         fs.renameSync(temporary, this.filename);
         this.devices = devices;

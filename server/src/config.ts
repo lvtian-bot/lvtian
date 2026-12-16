@@ -1,14 +1,16 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
-import crypto from 'node:crypto';
+import dns from 'node:dns/promises';
 import { bindChatInstallation } from './chatDatabase.js';
 import { createInstance } from 'i18next';
+import { resolveCliLanguage, type CliLanguage } from './cliLanguage.js';
+import { ensureAuthorizedKeysFile, type AuthorizedKeyEntry } from './sshAuth.js';
 
 export interface ServerConfig {
     host: string;
     port: number;
-    token: string;
+    authorizedKeysPath?: string;
     workspace: string;
     dataDir: string;
     assistantName: string;
@@ -16,15 +18,20 @@ export interface ServerConfig {
     nativeTasksEnabled?: boolean;
 }
 
-export type CliLanguage = 'zh' | 'en';
+export type LoadedServerConfig = ServerConfig & { authorizedKeysPath: string };
+
+export { resolveCliLanguage, type CliLanguage };
 
 const cliResources = {
     en: {
         translation: {
-            tokenLine: 'Token:          {{token}}',
+            keysFileLine: 'Authorized keys: {{path}}',
+            keysCountLine: 'Authorized keys ({{count}}):',
+            keysEmptyLine: 'No authorized public keys yet. Add client public keys with: lvtian-server add-key "<pubkey>"',
+            keyEntryLine: '   {{index}}. {{fingerprint}} ({{type}}){{comment}}',
             localAddressLine: 'Local URL:      {{url}}',
-            publicAccessLine: 'Public access:  Forward via an HTTPS reverse proxy (e.g. Caddy) to the local port, then enter https://<your-domain> and the token above in the mobile app',
-            quickConnectLine: 'Quick connect:  {{url}}',
+            publicAccessLine: 'Public access:  Forward via an HTTPS reverse proxy (e.g. Caddy) to the local port, then enter https://<your-domain> in the mobile app and add its public key above',
+            networkUrlLine: 'Server URL:     {{url}}',
             configFileLine: 'Config file:    ~/.config/lvtian/config.json',
             listenLoopbackOnly: '   - Loopback:   {{url}} (local only; use an HTTPS reverse proxy for public access)',
             listenLoopback: '   - Loopback:   {{url}}',
@@ -34,10 +41,13 @@ const cliResources = {
     },
     zh: {
         translation: {
-            tokenLine: 'Token:      {{token}}',
+            keysFileLine: '公钥文件:   {{path}}',
+            keysCountLine: '已授权公钥 ({{count}}):',
+            keysEmptyLine: '暂无已授权公钥。请将手机或电脑公钥写入上方文件，或执行: lvtian-server add-key "<公钥>"',
+            keyEntryLine: '   {{index}}. {{fingerprint}} ({{type}}){{comment}}',
             localAddressLine: '本地地址:   {{url}}',
-            publicAccessLine: '公网接入:   请经 HTTPS 反向代理（如 Caddy）转发至本地端口，并在手机端填写 https://<你的域名> 与上方 Token',
-            quickConnectLine: '快捷连接:   {{url}}',
+            publicAccessLine: '公网接入:   请经 HTTPS 反向代理（如 Caddy）转发至本地端口，在手机端填写 https://<你的域名> 并将设备公钥加入上方文件',
+            networkUrlLine: '服务地址:   {{url}}',
             configFileLine: '配置文件:   ~/.config/lvtian/config.json',
             listenLoopbackOnly: '   - 本地回环:  {{url}} (仅本机访问，公网请通过 HTTPS 反向代理转发)',
             listenLoopback: '   - 本地回环:  {{url}}',
@@ -55,11 +65,7 @@ await cliI18n.init({
     interpolation: { escapeValue: false },
 });
 
-export function resolveCliLanguage(
-    locale: string = process.env.LC_ALL || process.env.LC_MESSAGES || process.env.LANG || 'en',
-): CliLanguage {
-    return /^zh(?:$|[-_.@])/i.test(locale) ? 'zh' : 'en';
-}
+// resolved by ./cliLanguage.js and re-exported above.
 
 export function resolveUserPath(p: string): string {
     if (p.startsWith('~/') || p === '~') {
@@ -69,28 +75,77 @@ export function resolveUserPath(p: string): string {
 }
 
 export function isLoopbackHost(host: string): boolean {
-    return host === '127.0.0.1' || host === '::1' || host === 'localhost';
+    const normalized = host.trim().toLowerCase();
+    return normalized === '127.0.0.1' || normalized === '::1' || normalized === 'localhost';
+}
+
+export async function resolveNativeTaskEndpoint(
+    host: string,
+    lookup: (hostname: string) => Promise<{ address: string }> = (hostname) => dns.lookup(hostname),
+): Promise<{ listenHost: string; taskApiHost: string }> {
+    const normalized = host.trim().toLowerCase();
+    if (normalized === '127.0.0.1') {
+        return { listenHost: '127.0.0.1', taskApiHost: '127.0.0.1' };
+    }
+    if (normalized === '::1') {
+        return { listenHost: '::1', taskApiHost: '[::1]' };
+    }
+    if (normalized === '0.0.0.0') {
+        return { listenHost: '0.0.0.0', taskApiHost: '127.0.0.1' };
+    }
+    if (normalized === '::') {
+        return { listenHost: '::', taskApiHost: '[::1]' };
+    }
+    if (normalized === 'localhost') {
+        let resolved: { address: string };
+        try {
+            resolved = await lookup('localhost');
+        } catch {
+            throw new Error('Native task bridge requires an existing loopback or wildcard server listener');
+        }
+        if (resolved.address === '127.0.0.1') {
+            return { listenHost: '127.0.0.1', taskApiHost: '127.0.0.1' };
+        }
+        if (resolved.address === '::1') {
+            return { listenHost: '::1', taskApiHost: '[::1]' };
+        }
+    }
+    throw new Error('Native task bridge requires an existing loopback or wildcard server listener');
 }
 
 export function formatHostForUrl(host: string): string {
     return host.includes(':') && !host.startsWith('[') ? `[${host}]` : host;
 }
 
-export function formatShowTokenLines(
-    config: Pick<ServerConfig, 'host' | 'port' | 'token'>,
+export function formatAuthorizedKeysLines(
+    config: Pick<LoadedServerConfig, 'host' | 'port' | 'authorizedKeysPath'>,
+    keys: readonly AuthorizedKeyEntry[],
     localIps: readonly string[],
     language: CliLanguage = resolveCliLanguage(),
 ): string[] {
     const t = cliI18n.getFixedT(language);
-    const lines = [t('tokenLine', { token: config.token })];
+    const lines = [t('keysFileLine', { path: config.authorizedKeysPath })];
+    if (keys.length === 0) {
+        lines.push(t('keysEmptyLine'));
+    } else {
+        lines.push(t('keysCountLine', { count: keys.length }));
+        keys.forEach((entry, idx) => {
+            lines.push(t('keyEntryLine', {
+                index: idx + 1,
+                fingerprint: entry.fingerprint,
+                type: entry.type,
+                comment: entry.comment ? `  ${entry.comment}` : '',
+            }));
+        });
+    }
     if (isLoopbackHost(config.host)) {
         lines.push(t('localAddressLine', { url: `http://${formatHostForUrl(config.host)}:${config.port}` }));
         lines.push(t('publicAccessLine'));
     } else if (config.host === '0.0.0.0' || config.host === '::') {
         const primaryIp = localIps[0] || '127.0.0.1';
-        lines.push(t('quickConnectLine', { url: `http://${formatHostForUrl(primaryIp)}:${config.port}?token=${config.token}` }));
+        lines.push(t('networkUrlLine', { url: `http://${formatHostForUrl(primaryIp)}:${config.port}` }));
     } else {
-        lines.push(t('quickConnectLine', { url: `http://${formatHostForUrl(config.host)}:${config.port}?token=${config.token}` }));
+        lines.push(t('networkUrlLine', { url: `http://${formatHostForUrl(config.host)}:${config.port}` }));
     }
     lines.push(t('configFileLine'));
     return lines;
@@ -116,7 +171,7 @@ export function formatListenLines(
     return [t('listenBind', { url: `http://${formatHostForUrl(config.host)}:${config.port}` })];
 }
 
-export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): ServerConfig {
+export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): LoadedServerConfig {
     const homeDir = os.homedir();
     const configDir = path.join(homeDir, '.config', 'lvtian');
     const configFile = path.join(configDir, 'config.json');
@@ -142,17 +197,19 @@ export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): ServerCon
 
     const host = overrides?.host || existing.host || '127.0.0.1';
     const port = overrides?.port || existing.port || 1999;
-    const token = overrides?.token || existing.token || crypto.randomBytes(16).toString('hex');
+    const authorizedKeysPath = resolveUserPath(
+        overrides?.authorizedKeysPath || existing.authorizedKeysPath || path.join(configDir, 'authorized_keys'),
+    );
     const workspace = resolveUserPath(overrides?.workspace || existing.workspace || '~/workspace');
     const dataDir = resolveUserPath(overrides?.dataDir || existing.dataDir || path.join(configDir, 'data'));
     const assistantName = overrides?.assistantName || existing.assistantName || '绿天';
     const dshProfileDir = overrides?.dshProfileDir || existing.dshProfileDir;
     const nativeTasksEnabled = overrides?.nativeTasksEnabled ?? (existing.nativeTasksEnabled === true);
 
-    const mergedConfig: ServerConfig = {
+    const mergedConfig: LoadedServerConfig = {
         host,
         port,
-        token,
+        authorizedKeysPath,
         workspace,
         dataDir,
         assistantName,
@@ -160,7 +217,7 @@ export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): ServerCon
         nativeTasksEnabled,
     };
 
-    // 确保工作区和数据目录存在
+    // 确保工作区、数据目录和公钥文件存在
     if (!fs.existsSync(workspace)) {
         fs.mkdirSync(workspace, { recursive: true, mode: 0o700 });
     }
@@ -172,6 +229,7 @@ export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): ServerCon
     } catch {
         // ignore
     }
+    ensureAuthorizedKeysFile(authorizedKeysPath);
 
     // 命令行切换工作区前固定旧日志的归属，避免把上一个工作区的聊天导入新位置。
     if (fs.existsSync(path.join(dataDir, 'sessions', 'main'))) {
@@ -179,7 +237,7 @@ export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): ServerCon
         bindChatInstallation(dataDir, resolveUserPath(existing.workspace));
     }
 
-    // 回写配置文件，限制仅本用户读写 (0600)，采用 tmp 文件原子重命名方式落盘
+    // 回写配置文件，限制仅本用户读写 (0600)，采用 tmp 文件原子重命名方式落盘（不保留历史遗留 token 字段）
     try {
         const tmpFile = `${configFile}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
         fs.writeFileSync(tmpFile, JSON.stringify(mergedConfig, null, 2), { encoding: 'utf8', mode: 0o600 });

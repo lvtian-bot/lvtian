@@ -30,7 +30,8 @@ describe('ChatScreen 图片增强功能测试', () => {
         jest.spyOn(AssistantClient.getInstance(), 'sendMessage').mockReturnValue('msg-1');
         useAssistantStore.setState({
             serverUrl: 'http://localhost:8080',
-            serverToken: 'test-token',
+            deviceKeyFingerprint: 'SHA256:test-key',
+            sessionToken: 'test-token',
             connectionState: 'connected',
             messages: [],
             taskState: 'idle',

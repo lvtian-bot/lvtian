@@ -40,7 +40,7 @@ describe('聊天文本预览', () => {
     beforeEach(() => {
         mockNavigation.navigate.mockClear();
         mockNavigation.goBack.mockClear();
-        useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'http://localhost:8080', serverToken: 'test-token' });
+        useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'http://localhost:8080', deviceKeyFingerprint: 'test-token' });
         jest.spyOn(Alert, 'alert').mockImplementation(() => {});
     });
 

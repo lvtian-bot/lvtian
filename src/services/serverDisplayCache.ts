@@ -2,9 +2,9 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { toAssistantHttpUrl } from './assistantHttpClient';
 import { stableHash } from '../utils/identityHash';
 
-export function displayCacheIdentity(serverUrl: string, serverToken: string): string {
-    if (!serverUrl.trim() || !serverToken.trim()) return '';
-    return stableHash(JSON.stringify([toAssistantHttpUrl(serverUrl), serverToken.trim()]));
+export function displayCacheIdentity(serverUrl: string, keyFingerprint: string): string {
+    if (!serverUrl.trim() || !keyFingerprint.trim()) return '';
+    return stableHash(JSON.stringify([toAssistantHttpUrl(serverUrl), keyFingerprint.trim()]));
 }
 
 export interface ServerDisplayCache<T> {

@@ -87,7 +87,7 @@ describe('bubble rendering', () => {
     it('keeps the chat background gray and both assistant bubble formats white', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', deviceKeyFingerprint: 'SHA256:test-key', connectionState: 'connected', messages: [], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const screen = renderer!.root.findByType(ChatScreen);
@@ -102,7 +102,7 @@ describe('bubble rendering', () => {
     it('routes indented code and entities through the existing Markdown renderer in chat cells', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', deviceKeyFingerprint: 'SHA256:test-key', connectionState: 'connected', messages: [], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const renderItem = renderer!.root.findByType(FlatList).props.renderItem;
@@ -115,7 +115,7 @@ describe('bubble rendering', () => {
     it('routes screenshot-style lists directly into the definite-width rich bubble without a shrink-wrap parent', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', deviceKeyFingerprint: 'SHA256:test-key', connectionState: 'connected', messages: [], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const renderItem = renderer!.root.findByType(FlatList).props.renderItem;
@@ -132,7 +132,7 @@ describe('bubble rendering', () => {
     it('发送、排队、失败和确认沿用原正文节点，气泡内没有时间和末行测量', async () => {
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', deviceKeyFingerprint: 'SHA256:test-key', connectionState: 'connected', messages: [], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const renderItem = renderer!.root.findByType(FlatList).props.renderItem;
@@ -197,7 +197,7 @@ describe('bubble rendering', () => {
             toolCallPositions: [{ toolCallId: 't1', textOffset: firstText.length }],
         });
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected', messages: [item], pendingApprovals: [] });
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', deviceKeyFingerprint: 'SHA256:test-key', connectionState: 'connected', messages: [item], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const renderItem = renderer!.root.findByType(FlatList).props.renderItem;
@@ -224,7 +224,7 @@ describe('bubble rendering', () => {
             supplementBoundaries: [{ messageId: supplement.id, timestamp: supplement.timestamp, textOffset: 6 }],
         });
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected',
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', deviceKeyFingerprint: 'SHA256:test-key', connectionState: 'connected',
                 messages: [reply, supplement], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });
@@ -255,7 +255,7 @@ describe('bubble rendering', () => {
             toolCallPositions: tools ? [{ toolCallId: 'tail-tool', textOffset: 6 }] : undefined,
         });
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', serverToken: 'test-token', connectionState: 'connected',
+            useAssistantStore.setState({ serverUrl: 'http://localhost:8080', deviceKeyFingerprint: 'SHA256:test-key', connectionState: 'connected',
                 messages: [reply, supplement], pendingApprovals: [] });
             renderer = ReactTestRenderer.create(<ChatScreen />);
         });

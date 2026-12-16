@@ -206,7 +206,7 @@ test('foreground candidate suppresses recovery only with a completed receipt in 
         ],
         stopAll: async () => {},
     };
-    const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+    const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, assistantName: 'test' };
     const server = new LvtianServer(config, new SessionManager(dataDir), new MemoryManager(root), mockEngine);
     t.after(async () => {
         if (server.httpServer.listening) await server.stop();
@@ -225,7 +225,7 @@ for (const readFails of [false, true]) {
         const dataDir = path.join(root, 'data');
         const file = path.join(dataDir, 'background-recovery.json');
         const sessions = new SessionManager(dataDir);
-        const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+        const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, assistantName: 'test' };
         const oldId = 'old-native-session';
         const newId = 'new-native-session';
         const jobs = [{ jobId: 'old-job', settled: true, reportTurns: [] }];

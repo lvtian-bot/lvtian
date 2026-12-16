@@ -11,6 +11,7 @@ import { fileURLToPath } from 'node:url';
 import { WebSocket } from 'ws';
 import yaml from 'yaml';
 import { DatabaseSync } from 'node:sqlite';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一目录', { timeout: 40_000 }, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-skills-'));
@@ -23,7 +24,7 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     const dataDir = path.join(root, 'data');
     const captureFile = path.join(root, 'captured.jsonl');
     const customSkills = path.join(root, 'profile-skills');
-    const token = 'isolated-skill-catalog';
+    const { keyPair, authorizedKeysPath } = setupTestAuth(configDir);
     let child;
     let socket;
     let logs = '';
@@ -84,7 +85,7 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     const { port } = listener.address();
     await new Promise(resolve => listener.close(resolve));
     await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
-        host: '127.0.0.1', port, token, dataDir, workspace, dshProfileDir: profile,
+        host: '127.0.0.1', port, authorizedKeysPath, dataDir, workspace, dshProfileDir: profile,
     }));
     const origin = `http://127.0.0.1:${port}`;
     const packets = [];
@@ -96,6 +97,7 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
         }
         assert.fail(logs);
     }
+    let sessionToken;
     async function start() {
         logs = '';
         child = spawn(process.execPath, [fileURLToPath(new URL('../dist/index.js', import.meta.url))], {
@@ -107,9 +109,10 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
         child.stdout.on('data', data => { logs += data; });
         child.stderr.on('data', data => { logs += data; });
         await until(() => logs.includes(`服务已成功启动并在端口 ${port} 监听`));
+        sessionToken = (await exchangeSessionToken(origin, keyPair)).sessionToken;
     }
     async function catalog() {
-        const response = await fetch(`${origin}/api/skills`, { headers: { Authorization: `Bearer ${token}` } });
+        const response = await fetch(`${origin}/api/skills`, { headers: { Authorization: `Bearer ${sessionToken}` } });
         assert.equal(response.status, 200, logs);
         const { skills } = await response.json();
         // Web 内置的 office 技能不属于此测试的文件目录。
@@ -144,7 +147,7 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     socket.on('message', data => packets.push(JSON.parse(data)));
     await once(socket, 'open');
     const send = frame => socket.send(JSON.stringify({ sessionId: 'main', ...frame }));
-    send({ type: 'auth', token });
+    send({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) });
     await until(() => packets.some(packet => packet.type === 'auth_result' && packet.success));
     async function chat(id, content, completed) {
         send({ type: 'chat', messageId: id, content });

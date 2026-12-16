@@ -19,6 +19,7 @@ import { SessionManager } from '../dist/sessionManager.js';
 import { loadWeixinBinding, privateWeixinDir, saveNewWeixinBinding } from '../dist/weixinBinding.js';
 import { WeixinChat } from '../dist/weixinChat.js';
 import { ILINK_ORIGIN, WeixinIlink } from '../dist/weixinIlink.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 const binding = {
     id: '00000000-0000-0000-0000-000000000001',
@@ -47,7 +48,8 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
     const model = path.join(root, 'synthetic.patch.yml');
     const gate = path.join(root, 'first-turn');
     const dshHome = path.join(root, '.dsh');
-    const config = { workspace, dataDir, host: '127.0.0.1', port: 0, token: 'isolated-test', assistantName: 'test' };
+    const { keyPair, authorizedKeysPath } = setupTestAuth(root);
+    const config = { workspace, dataDir, authorizedKeysPath, host: '127.0.0.1', port: 0, assistantName: 'test' };
     await fs.mkdir(privateDir, { mode: 0o700 });
     await fs.mkdir(workspace);
     await fs.writeFile(model, yaml.stringify([
@@ -67,13 +69,7 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
     delete later.message_id;
     later.item_list[0].msg_id = 'message-item-103';
     const afterApp = inbound(104, 'App 开轮期间的微信消息');
-    const batches = new Map([['', { get_updates_buf: 'first', msgs: [
-        first, first, supplement,
-        { ...inbound(201, '陌生人'), from_user_id: 'someone-else' },
-        { ...inbound(202, '群聊'), group_id: 'group' },
-        { ...inbound(203, '带附件'), item_list: [...first.item_list, { type: 2 }] },
-        { ...inbound(204, '机器人'), message_type: 2 },
-    ] }]]);
+    const batches = new Map();
     const cursors = [];
     const attempts = [];
     const pushed = [];
@@ -142,23 +138,32 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
         server = new LvtianServer(config, sessions, memory, engine, undefined, undefined, undefined,
             { wakeDevices: id => pushed.push(id) }, undefined, new WeixinChat(privateDir, binding, api));
         await server.start();
-        const address = '127.0.0.1:' + server.httpServer.address().port;
+        const port = server.httpServer.address().port;
+        const address = '127.0.0.1:' + port;
+        const { sessionToken } = await exchangeSessionToken(`http://${address}`, keyPair);
         const packets = [];
         socket = new WebSocket('ws://' + address);
         socket.on('message', raw => packets.push(JSON.parse(raw)));
         await once(socket, 'open');
         const send = packet => socket.send(JSON.stringify(packet));
-        send({ type: 'auth', token: config.token });
+        send({ type: 'auth', ...keyPair.signAuth({ host: address, action: 'ws' }) });
         await waitFor(() => packets.some(p => p.type === 'auth_result' && p.success));
         send({ type: 'sync', sessionId: 'main', lastSeq: 0 });
         await waitFor(() => packets.some(p => p.type === 'sync_result'));
         const sync = async () => (await fetch('http://' + address + '/api/chat/sync', {
-            headers: { Authorization: 'Bearer ' + config.token },
+            headers: { Authorization: 'Bearer ' + sessionToken },
         })).json();
         return { packets, send, sync, engine };
     };
 
     let app = await start();
+    batches.set('', { get_updates_buf: 'first', msgs: [
+        first, first, supplement,
+        { ...inbound(201, '陌生人'), from_user_id: 'someone-else' },
+        { ...inbound(202, '群聊'), group_id: 'group' },
+        { ...inbound(203, '带附件'), item_list: [...first.item_list, { type: 2 }] },
+        { ...inbound(204, '机器人'), message_type: 2 },
+    ] });
     await waitFor(() => fs.stat(gate + '.started').catch(() => false));
     batches.set('first', { get_updates_buf: 'second', msgs: [later] });
     await waitFor(() => app.packets.some(p => p.type === 'message_ack' && p.content === later.item_list[0].text_item.text && p.status === 'queued'));

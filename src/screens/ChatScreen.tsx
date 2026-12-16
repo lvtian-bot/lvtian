@@ -77,7 +77,6 @@ import { getFontSizeMetrics, auxFontSizes } from '../utils/fontSize';
 import i18n from '../i18n';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { chatServerIdentity, readNotificationReply } from '../services/chatNotifications';
-import { ConnectionConfigError } from '../services/connectionConfig';
 import { useOpenChatFile } from '../hooks/useOpenChatFile';
 
 function BubbleImageButton(props: React.ComponentProps<typeof TouchableOpacity>) {
@@ -305,7 +304,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
     const {
         serverUrl,
-        serverToken,
+        deviceKeyFingerprint,
         credentialsStatus,
         credentialsError,
         loadSavedCredentials,
@@ -318,15 +317,14 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         pendingQuestions,
         pendingSendQueue,
         skills,
-        setServerConfig,
     } = useAssistantStore();
 
     const [inputContent, setInputContent] = useState('');
     const [retryingStorage, setRetryingStorage] = useState(false);
     const [pendingAttachments, setPendingAttachments] = useState<ChatAttachment[]>([]);
     const [discussion, setDiscussion] = useState<ChatArticleReference>();
-    const serverIdentity = serverUrl && serverToken && credentialsStatus === 'ready'
-        ? chatServerIdentity(serverUrl, serverToken) : undefined;
+    const serverIdentity = serverUrl && deviceKeyFingerprint && credentialsStatus === 'ready'
+        ? chatServerIdentity(serverUrl, deviceKeyFingerprint) : undefined;
     const [questionDrafts] = useState(() => new Map<string, QuestionDraft>());
     useEffect(() => {
         for (const id of questionDrafts.keys()) {
@@ -796,10 +794,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
     useEffect(() => {
         // 自动连接
-        if (serverUrl && credentialsStatus === 'ready') {
+        if (serverUrl && deviceKeyFingerprint && credentialsStatus === 'ready') {
             AssistantClient.getInstance().connect();
         }
-    }, [serverUrl, serverToken, credentialsStatus]);
+    }, [serverUrl, deviceKeyFingerprint, credentialsStatus]);
 
     const showAttachmentIssue = (issue: ChatAttachmentIssue) => {
         if (issue === 'tooLarge') {
@@ -893,7 +891,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
     const sendQuickReply = (message: AssistantMessage, label: string) => {
         const current = useAssistantStore.getState();
-        if (current.serverUrl !== serverUrl || current.serverToken !== serverToken || current.clearedSeq >= message.seq) return;
+        if (current.serverUrl !== serverUrl || current.deviceKeyFingerprint !== deviceKeyFingerprint || current.clearedSeq >= message.seq) return;
         const source = buildQuote(message);
         if (!source || message.status !== 'done' || !message.quickReplies?.includes(label)) return;
         // 不借用普通输入框，避免带走未发的附件、引用或分享草稿。
@@ -913,41 +911,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         const sent = AssistantClient.getInstance().respondApproval(approvalId, approved, undefined, choiceId);
         if (!sent) {
             Alert.alert(t('common.notice', '提示'), t('assistant.approvalFailedOffline', '当前网络未就绪，审批指令未送达'));
-        }
-    };
-
-    const handlePasteQuickConnect = async () => {
-        try {
-            const text = await Clipboard.getStringAsync();
-            if (!text.trim()) {
-                Alert.alert(t('common.notice', '提示'), t('assistant.clipboardEmpty', '剪贴板内容为空'));
-                return;
-            }
-            const parsed = AssistantClient.parseConnectionUrl(text);
-            if (parsed.error === 'insecure_public_url') {
-                Alert.alert(
-                    t('common.error', '错误'),
-                    t('assistant.publicHttpsRequired', '公网地址仅支持 HTTPS/WSS 加密连接，明文 HTTP/WS 仅限局域网或本机使用'),
-                );
-                return;
-            }
-            if (parsed.url && parsed.token) {
-                try {
-                    await setServerConfig(parsed.url, parsed.token);
-                } catch (failure) {
-                    Alert.alert(t('common.error'), t(failure instanceof ConnectionConfigError
-                        ? connectionErrorKey(failure.code) : 'assistant.saveFailed'));
-                    return;
-                }
-                AssistantClient.getInstance().connect();
-                Alert.alert(t('common.success', '成功'), t('assistant.configApplied', '已成功解析并应用配置'));
-            } else if (parsed.url && !parsed.token) {
-                Alert.alert(t('common.error', '错误'), t('assistant.tokenMissingInClip', '剪贴板链接缺少访问令牌（Token）'));
-            } else {
-                Alert.alert(t('common.error', '错误'), t('assistant.configInvalid', '未能在剪贴板中识别出有效服务地址'));
-            }
-        } catch {
-            Alert.alert(t('common.error', '错误'), t('assistant.clipboardFail', '读取剪贴板失败'));
         }
     };
 
@@ -985,7 +948,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     }
 
     // 1. 未配置连接时的引导界面
-    if ((!serverUrl || !serverToken) && credentialsStatus === 'ready') {
+    if ((!serverUrl || !deviceKeyFingerprint) && credentialsStatus === 'ready') {
         return (
             <View style={styles.centerContainer}>
                 <View style={styles.guideCard}>
@@ -1004,15 +967,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     >
                         <Icon name="settings" size={20} color={colors.onPrimary} />
                         <Text style={[styles.primaryBtnText, { fontSize: metrics.chatBody }]}>{t('assistant.goToConfig', '前往配置服务')}</Text>
-                    </TouchableOpacity>
-
-                    <TouchableOpacity
-                        style={styles.secondaryBtn}
-                        onPress={handlePasteQuickConnect}
-                        activeOpacity={0.8}
-                    >
-                        <Icon name="content-paste" size={18} color={colors.primary} />
-                        <Text style={[styles.secondaryBtnText, { fontSize: metrics.chatBody }]}>{t('assistant.pasteConfig', '一键粘贴完整配置链接')}</Text>
                     </TouchableOpacity>
                 </View>
             </View>

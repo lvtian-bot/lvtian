@@ -21,6 +21,7 @@ import { TabBarHeightContext } from '../src/navigation/TabBarHeightContext';
 import { useChatShareStore } from '../src/store/useChatShareStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { AssistantClient } from '../src/services/AssistantClient';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 import { serverFileService } from '../src/services/ServerFileService';
 import * as onlineFiles from '../src/services/onlineFiles';
 import { ImageViewerModal } from '../src/components/ImageViewerModal';
@@ -52,12 +53,14 @@ describe('ChatScreen 输入区与操作菜单', () => {
 
     beforeEach(async () => {
         jest.clearAllMocks();
+        clearAllAuthSessions();
+        cacheSessionToken('http://localhost:8080', 'test-token', 'session-token', Date.now() + 3600_000);
         currentRenderer = undefined;
         jest.spyOn(AssistantClient.getInstance(), 'connect').mockImplementation(async () => {});
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({
                 serverUrl: 'http://localhost:8080',
-                serverToken: 'test-token',
+                deviceKeyFingerprint: 'test-token',
                 connectionState: 'connected',
                 messages: [],
                 taskState: 'idle',
@@ -211,9 +214,9 @@ describe('ChatScreen 输入区与操作菜单', () => {
 
     it('opens and copies the exact older reply when its notification is tapped', async () => {
         const serverUrl = 'http://localhost:8080';
-        const serverToken = 'selected-server';
+        const deviceKeyFingerprint = 'selected-server';
         const target = { messageId: 'from-notification',
-            serverIdentity: chatNotifications.chatServerIdentity(serverUrl, serverToken) };
+            serverIdentity: chatNotifications.chatServerIdentity(serverUrl, deviceKeyFingerprint) };
         const older = { id: target.messageId, role: 'assistant', status: 'done',
             content: 'The exact reply', seq: 1, timestamp: 1 } as const;
         const recent = { ...older, id: 'more-recent', seq: 2, timestamp: 2 };
@@ -221,7 +224,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const scroll = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
         const copy = jest.spyOn(Clipboard, 'setStringAsync').mockResolvedValue(true);
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ serverUrl, serverToken, credentialsStatus: 'ready', messages: [recent] });
+            useAssistantStore.setState({ serverUrl, deviceKeyFingerprint, credentialsStatus: 'ready', messages: [recent] });
             currentRenderer = ReactTestRenderer.create(<ChatScreen route={{
                 name: 'ChatScreen', key: 'main-chat', params: { notificationTarget: target },
             }} />);
@@ -1871,41 +1874,29 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
-    it('未配置引导页粘贴公网明文链接时弹窗提示仅支持 HTTPS 且不保存配置', async () => {
-        const previousSetServerConfig = useAssistantStore.getState().setServerConfig;
-        const setServerConfig = jest.fn(async () => {});
-        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
-        jest.spyOn(Clipboard, 'getStringAsync').mockResolvedValue('http://agent.example.com?token=secret-token');
-
-        try {
-            await ReactTestRenderer.act(async () => {
-                useAssistantStore.setState({
-                    serverUrl: '',
-                    serverToken: '',
-                    credentialsStatus: 'ready',
-                    setServerConfig,
-                });
-                currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+    it('未配置引导页显示配置引导并跳转连接设置，不再提供粘贴配置链接按钮', async () => {
+        mockNavigate.mockClear();
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({
+                serverUrl: '',
+                deviceKeyFingerprint: '',
+                credentialsStatus: 'ready',
             });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
 
-            const pasteBtn = currentRenderer!.root.findAllByType(TouchableOpacity).find(btn =>
-                btn.findAllByType(Text).some(node => node.props.children === i18n.t('assistant.pasteConfig')));
-            expect(pasteBtn).toBeDefined();
+        const pasteBtn = currentRenderer!.root.findAllByType(TouchableOpacity).find(btn =>
+            btn.findAllByType(Text).some(node => node.props.children === i18n.t('assistant.pasteConfig')));
+        expect(pasteBtn).toBeUndefined();
 
-            await ReactTestRenderer.act(async () => {
-                await pasteBtn!.props.onPress();
-            });
+        const goBtn = currentRenderer!.root.findAllByType(TouchableOpacity).find(btn =>
+            btn.findAllByType(Text).some(node => node.props.children === i18n.t('assistant.goToConfig')));
+        expect(goBtn).toBeDefined();
 
-            expect(setServerConfig).not.toHaveBeenCalled();
-            expect(alert).toHaveBeenCalledWith(
-                i18n.t('common.error', '错误'),
-                i18n.t('assistant.publicHttpsRequired'),
-            );
-        } finally {
-            await ReactTestRenderer.act(async () => {
-                useAssistantStore.setState({ setServerConfig: previousSetServerConfig });
-            });
-        }
+        await ReactTestRenderer.act(async () => {
+            goBtn!.props.onPress();
+        });
+        expect(mockNavigate).toHaveBeenCalledWith('ConnectionSettings');
     });
 
 });

@@ -30,6 +30,7 @@ import { TodoScreen } from '../src/screens/TodoScreen';
 import { FlashScreen } from '../src/screens/FlashScreen';
 import { MeScreen } from '../src/screens/MeScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 import { automaticTaskService } from '../src/services/AutomaticTaskService';
 import { cloudService } from '../src/services/CloudService';
 import { flashNoteService } from '../src/services/FlashNoteService';
@@ -185,7 +186,10 @@ describe('从绿天底栏进入动态', () => {
         jest.spyOn(Date, 'now').mockReturnValue(first.clippedAt);
         jest.spyOn(flashNoteService, 'getSortedFilePaths').mockResolvedValue([]);
         jest.spyOn(flashNoteService, 'syncAll').mockResolvedValue(undefined);
-        useAssistantStore.setState({ serverUrl: 'https://lvtian.example', serverToken: 'token', credentialsStatus: 'ready', connectionState: 'disconnected' });
+        clearAllAuthSessions();
+        cacheSessionToken('https://lvtian.example', 'token', 'session-1', Date.now() + 3600_000);
+        cacheSessionToken('https://lvtian.example', 'different-test-token', 'session-2', Date.now() + 3600_000);
+        useAssistantStore.setState({ serverUrl: 'https://lvtian.example', deviceKeyFingerprint: 'token', credentialsStatus: 'ready', connectionState: 'disconnected' });
     });
     afterEach(async () => {
         Platform.OS = platform;
@@ -938,7 +942,7 @@ describe('从绿天底栏进入动态', () => {
         await openMoments();
         expect(texts()).toContain('摘要标题');
         mockFetch.mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null, canEditSummary: false }));
-        await act(async () => { useAssistantStore.setState({ serverToken: 'different-test-token' }); });
+        await act(async () => { useAssistantStore.setState({ deviceKeyFingerprint: 'different-test-token' }); });
         expect(mockFetch).toHaveBeenCalledTimes(2);
         expect(texts()).not.toContain('摘要标题');
         expect(texts()).toContain('历史摘要标题');

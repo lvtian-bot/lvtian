@@ -1,8 +1,10 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
+import { deriveDevicePublicKey, generateDeviceKeyPair } from './deviceKeyCrypto';
 
 export const CONNECTION_CONFIG_KEY = 'lvtian-connection-config-v1';
-const TOKEN_KEY = 'lvtian_assistant_token';
+export const DEVICE_KEY_SEED_KEY = 'lvtian_device_key_seed_v1';
+const LEGACY_TOKEN_KEY = 'lvtian_assistant_token';
 
 export type CredentialsErrorCode =
     | 'connection_config_read_failed'
@@ -28,6 +30,8 @@ const normalizeUrl = (url: string): string => url.trim().replace(/\/+$/, '');
 const record = (value: unknown): Record<string, unknown> | null =>
     value !== null && typeof value === 'object' && !Array.isArray(value)
         ? value as Record<string, unknown> : null;
+
+let activeSeed: { fingerprint: string; seedBase64: string } | null = null;
 
 async function read(key: string, code: CredentialsErrorCode): Promise<string | null> {
     try {
@@ -55,6 +59,28 @@ async function writeUrl(url: string): Promise<void> {
     }
 }
 
+export async function readLegacyTokenForOutboxMigration(): Promise<
+    | { status: 'found'; token: string }
+    | { status: 'empty' }
+    | { status: 'error' }
+> {
+    try {
+        const legacyToken = await SecureStore.getItemAsync(LEGACY_TOKEN_KEY);
+        const trimmed = legacyToken?.trim() ?? '';
+        return trimmed ? { status: 'found', token: trimmed } : { status: 'empty' };
+    } catch {
+        return { status: 'error' };
+    }
+}
+
+export async function deleteLegacyToken(): Promise<void> {
+    try {
+        await Promise.resolve(SecureStore.deleteItemAsync?.(LEGACY_TOKEN_KEY)).catch(() => undefined);
+    } catch {
+        // Ignore unavailable native storage or test doubles during cleanup.
+    }
+}
+
 /** Missing and unreadable are deliberately different. Empty URL is an explicit config. */
 export async function loadConnectionConfig(): Promise<string> {
     const raw = await read(CONNECTION_CONFIG_KEY, 'connection_config_read_failed');
@@ -67,40 +93,88 @@ export async function loadConnectionConfig(): Promise<string> {
     return '';
 }
 
-export async function loadConnectionCredentials(): Promise<{ url: string; token: string }> {
-    const url = await loadConnectionConfig();
+export async function ensureDeviceKey(): Promise<{
+    publicKey: string;
+    fingerprint: string;
+}> {
+    let rawSeed: string | null;
     try {
-        const token = await SecureStore.getItemAsync(TOKEN_KEY);
-        return { url, token: token ?? '' };
+        rawSeed = await SecureStore.getItemAsync(DEVICE_KEY_SEED_KEY);
     } catch {
         throw new ConnectionConfigError('credentials_read_failed');
     }
+
+    const trimmedSeed = rawSeed?.trim() ?? '';
+    if (!trimmedSeed) {
+        const generated = generateDeviceKeyPair();
+        try {
+            await SecureStore.setItemAsync(DEVICE_KEY_SEED_KEY, generated.seedBase64);
+        } catch {
+            throw new ConnectionConfigError('credentials_write_failed');
+        }
+        activeSeed = { fingerprint: generated.fingerprint, seedBase64: generated.seedBase64 };
+        return {
+            publicKey: generated.publicKey,
+            fingerprint: generated.fingerprint,
+        };
+    }
+
+    let derived: { publicKey: string; fingerprint: string };
+    try {
+        derived = deriveDevicePublicKey(trimmedSeed);
+    } catch {
+        // Corrupted seed must not be silently overwritten or discarded.
+        throw new ConnectionConfigError('credentials_read_failed');
+    }
+
+    activeSeed = { fingerprint: derived.fingerprint, seedBase64: trimmedSeed };
+    return {
+        publicKey: derived.publicKey,
+        fingerprint: derived.fingerprint,
+    };
 }
 
-export async function saveConnectionCredentials(url: string, token: string): Promise<void> {
-    let previousToken: string | null;
-    try {
-        previousToken = await SecureStore.getItemAsync(TOKEN_KEY);
-    } catch {
-        throw new ConnectionConfigError('credentials_read_failed');
-    }
-    const storeToken = async (value: string | null): Promise<void> => {
-        if (value) await SecureStore.setItemAsync(TOKEN_KEY, value);
-        else await SecureStore.deleteItemAsync(TOKEN_KEY);
+export async function loadConnectionCredentials(): Promise<{
+    url: string;
+    publicKey: string;
+    fingerprint: string;
+}> {
+    const url = await loadConnectionConfig();
+    const key = await ensureDeviceKey();
+    return {
+        url,
+        publicKey: key.publicKey,
+        fingerprint: key.fingerprint,
     };
+}
+
+export async function saveServerUrl(url: string): Promise<void> {
+    await writeUrl(normalizeUrl(url));
+}
+
+export async function regenerateDeviceKey(): Promise<{
+    publicKey: string;
+    fingerprint: string;
+}> {
+    const generated = generateDeviceKeyPair();
     try {
-        await storeToken(token);
+        await SecureStore.setItemAsync(DEVICE_KEY_SEED_KEY, generated.seedBase64);
     } catch {
         throw new ConnectionConfigError('credentials_write_failed');
     }
-    try {
-        await writeUrl(url);
-    } catch (error) {
-        try {
-            await storeToken(previousToken);
-        } catch {
-            throw new ConnectionConfigError('credentials_rollback_failed');
-        }
-        throw error;
-    }
+    activeSeed = { fingerprint: generated.fingerprint, seedBase64: generated.seedBase64 };
+    return {
+        publicKey: generated.publicKey,
+        fingerprint: generated.fingerprint,
+    };
+}
+
+export function getLoadedPrivateKeySeed(expectedFingerprint: string): string | null {
+    const normalized = expectedFingerprint.trim();
+    if (!normalized || !activeSeed) return null;
+    return activeSeed.fingerprint === normalized ? activeSeed.seedBase64 : null;
+}
+
+export function resetLoadedDeviceKeyForTest(): void {
+    activeSeed = null;
 }

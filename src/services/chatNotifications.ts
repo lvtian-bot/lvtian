@@ -25,13 +25,13 @@ let delivery = Promise.resolve();
 
 export const chatNotificationsAvailable = Boolean(pushModules);
 
-export function chatServerIdentity(url: string, token: string): string {
-    return stableHash(JSON.stringify([url, token]));
+export function chatServerIdentity(url: string, keyFingerprint: string): string {
+    return stableHash(JSON.stringify([url, keyFingerprint]));
 }
 
 function currentChatIdentity(): string | undefined {
-    const { credentialsStatus, serverUrl, serverToken } = useAssistantStore.getState();
-    if (credentialsStatus === 'ready' && serverUrl && serverToken) return chatServerIdentity(serverUrl, serverToken);
+    const { credentialsStatus, serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
+    if (credentialsStatus === 'ready' && serverUrl && deviceKeyFingerprint) return chatServerIdentity(serverUrl, deviceKeyFingerprint);
 }
 
 function isReadingChat(): boolean {
@@ -183,10 +183,10 @@ export function notifyChatReplies(messages: AssistantMessage[]): Promise<void> {
 }
 
 export async function readNotificationReply(target: ChatNotificationTarget, signal: AbortSignal): Promise<AssistantMessage | undefined> {
-    const { serverUrl, serverToken, clearedSeq } = useAssistantStore.getState();
+    const { serverUrl, deviceKeyFingerprint, clearedSeq } = useAssistantStore.getState();
     if (currentChatIdentity() !== target.serverIdentity) return;
     try {
-        return await requestAssistantHttp({ serverUrl, serverToken }, {
+        return await requestAssistantHttp({ serverUrl, keyFingerprint: deviceKeyFingerprint }, {
             path: `/api/chat/reply?id=${encodeURIComponent(target.messageId)}`,
             timeoutMs: 8000,
             stalledHeadersRetryMs: 4_000,
@@ -306,7 +306,7 @@ export function startChatNotifications(isChatVisible: () => boolean, openReply: 
     });
     const unsubscribe = useAssistantStore.subscribe((state, before) => {
         if (state.messages === before.messages || state.serverUrl !== before.serverUrl
-            || state.serverToken !== before.serverToken || !useSettingsStore.getState().chatNotificationsEnabled) return;
+            || state.deviceKeyFingerprint !== before.deviceKeyFingerprint || !useSettingsStore.getState().chatNotificationsEnabled) return;
         const live = state.connectionState === 'connected' && before.connectionState === 'connected';
         const cursor = before.chatSyncCursor;
         const caughtUp = cursor && state.chatSyncCursor !== cursor && state.chatSyncCursor?.epoch === cursor.epoch;

@@ -152,8 +152,8 @@ describe('云盘编辑保存', () => {
         const saveOriginal = jest.spyOn(serverFileService, 'saveFileContent');
         const copy = jest.spyOn(serverFileService, 'saveContentCopy').mockResolvedValue(undefined);
         const path = '/documents/note.md';
-        const { serverUrl, serverToken } = useAssistantStore.getState();
-        const prefix = serverUrl ? stableHash(`${serverUrl}|${serverToken || ''}`) : 'default';
+        const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
+        const prefix = serverUrl ? stableHash(`${serverUrl}|${deviceKeyFingerprint || ''}`) : 'default';
         const key = `editor_draft_server_${prefix}_${path}`;
         await AsyncStorage.setItem(key, '旧草稿');
         mockParams = { filePath: path, source: 'server', initialContent: '预览正文', expectedMtime: 100 };

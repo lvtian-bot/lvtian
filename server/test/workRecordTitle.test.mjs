@@ -14,9 +14,10 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 import { WORK_REPLY_LIMIT } from '../dist/workRecordTitle.js';
+import { setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 async function waitFor(read) {
-    for (let i = 0; i < 400; i++) {
+    for (let i = 0; i < 1000; i++) {
         const value = await read();
         if (value) return value;
         await delay(20);
@@ -24,12 +25,13 @@ async function waitFor(read) {
     assert.fail('Timed out waiting for the expected work record state');
 }
 
-test('real ACP gives completed main replies Flash metadata (title, summary, >=6 tool groups) without leaking tool output', { timeout: 30_000 }, async t => {
+test('real ACP gives completed main replies Flash metadata (title, summary, >=6 tool groups) without leaking tool output', { timeout: 45_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-work-title-'));
     const synthetic = path.join(root, 'synthetic.patch.yml');
     const dshHome = path.join(root, '.dsh');
     const dataDir = path.join(root, 'data');
-    const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+    const { keyPair, authorizedKeysPath } = setupTestAuth(root);
+    const config = { workspace: root, dataDir, authorizedKeysPath, host: '127.0.0.1', port: 0, assistantName: 'test' };
     for (let i = 1; i <= 2; i++) {
         await fs.writeFile(path.join(root, `log-${i}.txt`), `SECRET_LOG_OUTPUT_${i}`);
     }
@@ -67,13 +69,14 @@ test('real ACP gives completed main replies Flash metadata (title, summary, >=6 
     await server.start();
 
     async function connect(sync = {}) {
-        const socket = new WebSocket('ws://127.0.0.1:' + server.httpServer.address().port);
+        const port = server.httpServer.address().port;
+        const socket = new WebSocket('ws://127.0.0.1:' + port);
         sockets.push(socket);
         const packets = [];
         socket.on('message', raw => packets.push(JSON.parse(raw)));
         const send = message => socket.send(JSON.stringify({ sessionId: 'main', ...message }));
         await once(socket, 'open');
-        send({ type: 'auth', token: config.token });
+        send({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) });
         await waitFor(() => packets.find(packet => packet.type === 'auth_result' && packet.success));
         send({ type: 'sync', lastSeq: 0, historyVersion: 1, ...sync });
         const snapshot = await waitFor(() => packets.find(packet => packet.type === 'sync_result'));

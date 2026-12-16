@@ -7,6 +7,7 @@ import zlib from 'node:zlib';
 import { mkdir, mkdtemp, readFile, rm, symlink, unlink, utimes, writeFile } from 'node:fs/promises';
 import { MomentsArchive } from '../dist/moments.js';
 import { LvtianServer } from '../dist/server.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { WebEngineManager } from '../dist/webEngineManager.js';
@@ -41,8 +42,9 @@ async function fixture(t, companionHandler) {
         process.env.LVTIAN_WEB_CLIPPER_API_TOKEN = 'clipper-test-token';
     }
     let server;
+    const { keyPair, authorizedKeysPath } = setupTestAuth(data);
     try {
-        server = new LvtianServer({ port: 0, host: '127.0.0.1', token: 'green-test-token', workspace: root, dataDir: data, assistantName: 'Test' }, sm, mm, engine);
+        server = new LvtianServer({ port: 0, host: '127.0.0.1', authorizedKeysPath, workspace: root, dataDir: data, assistantName: 'Test' }, sm, mm, engine);
     } finally {
         if (originalUrl !== undefined) process.env.LVTIAN_WEB_CLIPPER_API_URL = originalUrl;
         else delete process.env.LVTIAN_WEB_CLIPPER_API_URL;
@@ -52,8 +54,9 @@ async function fixture(t, companionHandler) {
     await server.start();
     t.after(async () => { await server.stop(); });
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
+    const { sessionToken } = await exchangeSessionToken(origin, keyPair);
     const request = (route = '', opts = {}) => fetch(origin + '/api/moments' + route, {
-        ...opts, headers: { Authorization: 'Bearer green-test-token', 'Content-Type': 'application/json', ...opts.headers },
+        ...opts, headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json', ...opts.headers },
     });
     const create = async (id, contents) => {
         const file = path.join(root, 'moments', ...id.split('/'));
@@ -61,7 +64,7 @@ async function fixture(t, companionHandler) {
         await writeFile(file, contents);
         return file;
     };
-    return { root, origin, request, create };
+    return { root, origin, request, create, sessionToken };
 }
 
 test('动态列表使用实际工作区和剪藏时间，保留完整摘要并分页读取历史', async t => {
@@ -233,7 +236,7 @@ test('整篇删除通过配对接口提交准确归档和版本，远端失败�
 });
 
 test('MomentsArchive 复用 stat 缓存、外部修改/删除后失效，且列表支持 gzip 响应压缩', async t => {
-    const { root, origin, request, create } = await fixture(t);
+    const { root, origin, request, create, sessionToken } = await fixture(t);
     const archive = new MomentsArchive(root);
     const origReadFile = archive.files.readFileContent.bind(archive.files);
     let diskReads = 0;
@@ -279,7 +282,7 @@ test('MomentsArchive 复用 stat 缓存、外部修改/删除后失效，且列�
         const req = http.request(`${origin}/api/moments`, {
             method: 'GET',
             headers: {
-                Authorization: 'Bearer green-test-token',
+                Authorization: `Bearer ${sessionToken}`,
                 'Accept-Encoding': 'gzip',
             },
         }, res => {

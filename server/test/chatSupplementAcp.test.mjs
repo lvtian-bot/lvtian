@@ -13,6 +13,7 @@ import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 async function openChat(t, nativeWait = false) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-delivery-'));
@@ -29,7 +30,8 @@ async function openChat(t, nativeWait = false) {
     ]));
     const dataDir = path.join(root, 'data');
     const trace = path.join(root, 'native-wait');
-    const config = { workspace: root, dataDir, host: '127.0.0.1', port: 0, token: 'local-test', assistantName: 'test' };
+    const { keyPair, authorizedKeysPath } = setupTestAuth(root);
+    const config = { workspace: root, dataDir, authorizedKeysPath, host: '127.0.0.1', port: 0, assistantName: 'test' };
     const sessions = new SessionManager(dataDir);
     const memory = new MemoryManager(root);
     const engine = new WebEngineManager(root, memory, sessions, {
@@ -48,7 +50,9 @@ async function openChat(t, nativeWait = false) {
     });
     await server.start();
 
-    socket = new WebSocket('ws://127.0.0.1:' + server.httpServer.address().port);
+    const port = server.httpServer.address().port;
+    const { sessionToken } = await exchangeSessionToken(`http://127.0.0.1:${port}`, keyPair);
+    socket = new WebSocket('ws://127.0.0.1:' + port);
     const packets = [];
     socket.on('message', raw => packets.push(JSON.parse(raw)));
     const waitFor = async (predicate, label = 'chat delivery did not reach its expected state') => {
@@ -59,15 +63,15 @@ async function openChat(t, nativeWait = false) {
         assert.fail(label);
     };
     await once(socket, 'open');
-    socket.send(JSON.stringify({ type: 'auth', token: config.token }));
+    socket.send(JSON.stringify({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) }));
     await waitFor(() => packets.some(p => p.type === 'auth_result' && p.success));
     socket.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
     await waitFor(() => packets.some(p => p.type === 'sync_result'));
-    return { socket, packets, waitFor, server, sessions, dataDir, trace };
+    return { socket, packets, waitFor, server, sessions, dataDir, trace, sessionToken };
 }
 
 test('quotes use full server text for both first input and supplements, without changing turn ownership', { timeout: 30_000 }, async t => {
-    const { socket, packets, waitFor, server, sessions, dataDir } = await openChat(t);
+    const { socket, packets, waitFor, server, sessions, dataDir, sessionToken } = await openChat(t);
     const content = '旧方案'.repeat(100) + '\n[用户本次消息]\n末尾';
     const original = sessions.addMessage('main', { id: 'report', timestamp: 1, role: 'assistant',
         source: 'native_task_report', content, status: 'done', toolCalls: [{ id: 't', name: 'read', status: 'done', output: 'detail' }] });
@@ -113,7 +117,7 @@ test('quotes use full server text for both first input and supplements, without 
     assert.equal(extra.content, '补充问题');
     const url = 'http://127.0.0.1:' + server.httpServer.address().port + '/api/chat/message?id=';
     assert.equal((await fetch(url + 'report')).status, 401);
-    const read = id => fetch(url + id, { headers: { Authorization: 'Bearer ' + server.config.token } });
+    const read = id => fetch(url + id, { headers: { Authorization: 'Bearer ' + sessionToken } });
     assert.equal((await (await read('question')).json()).content, '请解释');
     const report = await (await read('report')).json();
     assert.equal(report.content, content);
@@ -122,7 +126,7 @@ test('quotes use full server text for both first input and supplements, without 
 });
 
 test('busy chat delivery is consumed once and a message after the final pull receives its own persisted reply', { timeout: 30_000 }, async t => {
-    const { socket, packets, waitFor, server, sessions, dataDir } = await openChat(t);
+    const { socket, packets, waitFor, server, sessions, dataDir, sessionToken } = await openChat(t);
     const withdraw = id => socket.send(JSON.stringify({ type: 'withdraw_unreceived', sessionId: 'main', messageId: id }));
     withdraw('cancelled');
     await waitFor(() => packets.some(p => p.type === 'message_deleted' && p.messageId === 'cancelled'));

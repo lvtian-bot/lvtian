@@ -66,7 +66,7 @@ it('写入后移除旧副本，新账号看不到旧内容，切换期间丢弃�
 });
 
 it('服务端核对时只传已知摘要，后到的旧请求不覆盖新缓存', async () => {
-    useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: account.server, serverToken: 'a' });
+    useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: account.server, deviceKeyFingerprint: 'SHA256:a' });
     const read = jest.spyOn(serverFileService, 'readFileContent');
     const result = { content: 'new', size: 3, mtime: 100, version: 'digest' };
     let complete!: (value: typeof result) => void;

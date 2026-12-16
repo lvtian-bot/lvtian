@@ -12,17 +12,20 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { WebEngineManager } from '../dist/webEngineManager.js';
 import { NativeTaskServiceError } from '../dist/nativeTaskService.js';
 import { NativeTaskClientError } from '../dist/nativeTaskClient.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 async function fixture(runtime) {
   const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-task-http-'));
+  const { keyPair, authorizedKeysPath } = setupTestAuth(root);
   const sm = new SessionManager(root);
   const mm = new MemoryManager(root);
   const engine = new WebEngineManager(root, mm, sm, { connectEngine: async () => { throw new Error('Must not start main chat'); } });
-  const server = new LvtianServer({ port: 0, host: '127.0.0.1', token: 'fixture-bearer', workspace: root, dataDir: root, assistantName: 'Test' }, sm, mm, engine, undefined, undefined, runtime);
+  const server = new LvtianServer({ port: 0, host: '127.0.0.1', authorizedKeysPath, workspace: root, dataDir: root, assistantName: 'Test' }, sm, mm, engine, undefined, undefined, runtime);
   await server.start();
   const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
-  const request = (route, options = {}) => fetch(`${origin}${route}`, { ...options, headers: { Authorization: 'Bearer fixture-bearer', 'Content-Type': 'application/json', ...options.headers } });
-  return { server, request };
+  const { sessionToken } = await exchangeSessionToken(origin, keyPair);
+  const request = (route, options = {}) => fetch(`${origin}${route}`, { ...options, headers: { Authorization: `Bearer ${sessionToken}`, 'Content-Type': 'application/json', ...options.headers } });
+  return { server, request, keyPair };
 }
 
 const fakeRuntime = (service, status = async () => ({ enabled: true, available: true })) => ({
@@ -41,7 +44,7 @@ test('existing bearer authorization runs before task API and disabled feature is
 
 test('public health, HTTP info, runtime status and WebSocket auth report the product version', async () => {
   const { version } = JSON.parse(await readFile(new URL('../../package.json', import.meta.url), 'utf8'));
-  const { server, request } = await fixture(fakeRuntime({}, async () => ({ enabled: true, available: true })));
+  const { server, request, keyPair } = await fixture(fakeRuntime({}, async () => ({ enabled: true, available: true })));
   try {
     const health = await fetch(`http://127.0.0.1:${server.httpServer.address().port}/health`);
     assert.deepEqual(await health.json(), { status: 'ok', version, assistantName: 'Test' });
@@ -52,11 +55,12 @@ test('public health, HTTP info, runtime status and WebSocket auth report the pro
     assert.deepEqual(await response.json(), {
       version, dshVersion: manifest.dependencies['@deepseek-ai/dsh'], nativeTasks: { enabled: true, available: true },
     });
-    const ws = new WebSocket(`ws://127.0.0.1:${server.httpServer.address().port}`);
+    const port = server.httpServer.address().port;
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`);
     try {
       await once(ws, 'open');
       const reply = once(ws, 'message');
-      ws.send(JSON.stringify({ type: 'auth', token: 'fixture-bearer' }));
+      ws.send(JSON.stringify({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) }));
       const [raw] = await reply;
       const auth = JSON.parse(raw.toString());
       assert.equal(auth.type, 'auth_result');

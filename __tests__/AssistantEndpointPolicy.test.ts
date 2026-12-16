@@ -1,6 +1,5 @@
 import {
     isPrivateOrLocalHost,
-    parseAssistantConnectionInput,
     validateAssistantServerUrl,
 } from '../src/utils/assistantEndpointPolicy';
 
@@ -241,54 +240,6 @@ describe('assistantEndpointPolicy', () => {
                 ok: false,
                 reason: 'invalid_url',
             });
-        });
-    });
-
-    describe('parseAssistantConnectionInput', () => {
-        it('parses valid public and private quick-connect links', () => {
-            expect(parseAssistantConnectionInput('https://agent.example.com:8443/gw/?token=tok123#done')).toEqual({
-                url: 'https://agent.example.com:8443/gw',
-                token: 'tok123',
-            });
-            expect(parseAssistantConnectionInput('http://192.168.1.10:1999?token=tok123')).toEqual({
-                url: 'http://192.168.1.10:1999',
-                token: 'tok123',
-            });
-            expect(parseAssistantConnectionInput('192.168.1.10:443?token=tok123')).toEqual({
-                url: 'http://192.168.1.10:443',
-                token: 'tok123',
-            });
-            expect(parseAssistantConnectionInput('agent.example.com?token=tok123')).toEqual({
-                url: 'https://agent.example.com',
-                token: 'tok123',
-            });
-            expect(parseAssistantConnectionInput('wss://agent.example.com/ws/?token=tok123')).toEqual({
-                url: 'wss://agent.example.com/ws',
-                token: 'tok123',
-            });
-        });
-
-        it('rejects insecure public quick-connect links without returning credentials', () => {
-            expect(parseAssistantConnectionInput('http://agent.example.com?token=tok123')).toEqual({
-                url: '',
-                token: '',
-                error: 'insecure_public_url',
-            });
-            expect(parseAssistantConnectionInput('ws://192.0.2.1:1999?token=tok123')).toEqual({
-                url: '',
-                token: '',
-                error: 'insecure_public_url',
-            });
-        });
-
-        it('rejects malformed clipboard text', () => {
-            for (const input of ['', 'random text', 'ftp://example.com?token=tok123', 'https://user@example.com?token=tok123', 'javascript' + ':alert(1)']) {
-                expect(parseAssistantConnectionInput(input)).toEqual({
-                    url: '',
-                    token: '',
-                    error: 'invalid_url',
-                });
-            }
         });
     });
 });

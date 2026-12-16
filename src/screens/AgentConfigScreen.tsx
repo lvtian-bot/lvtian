@@ -41,12 +41,12 @@ export const AgentConfigScreen = () => {
     const navigation = useNavigation<NavigationProp>();
     const {
         serverUrl,
-        serverToken,
+        deviceKeyFingerprint,
         connectionState,
         setPermissionMode,
     } = useAssistantStore();
 
-    const isConnected = connectionState === 'connected' && Boolean(serverUrl && serverToken);
+    const isConnected = connectionState === 'connected' && Boolean(serverUrl && deviceKeyFingerprint);
 
     const {
         serverIdentity: usageIdentity,
@@ -57,27 +57,27 @@ export const AgentConfigScreen = () => {
         loadCached: loadCachedUsage,
         refresh: refreshUsage,
     } = useAccountUsageStore();
-    const expectedUsageIdentity = serverUrl && serverToken ? accountUsageIdentity({ serverUrl, serverToken }) : '';
+    const expectedUsageIdentity = serverUrl && deviceKeyFingerprint ? accountUsageIdentity({ serverUrl, keyFingerprint: deviceKeyFingerprint }) : '';
     const usageMatches = Boolean(expectedUsageIdentity && usageIdentity === expectedUsageIdentity);
     const usageLoading = isConnected && usageMatches && usageRefreshing !== null;
     const usageManualRefreshing = usageLoading && usageRefreshing === 'manual';
 
     const credentialsConnection = useMemo(
-        () => serverUrl && serverToken ? { serverUrl, serverToken } : undefined,
-        [serverUrl, serverToken],
+        () => serverUrl && deviceKeyFingerprint ? { serverUrl, keyFingerprint: deviceKeyFingerprint } : undefined,
+        [serverUrl, deviceKeyFingerprint],
     );
     const onCredentialsSaved = useCallback(() => {
         if (!credentialsConnection) return;
         const current = useAssistantStore.getState();
-        if (current.serverUrl !== credentialsConnection.serverUrl || current.serverToken !== credentialsConnection.serverToken) return;
+        if (current.serverUrl !== credentialsConnection.serverUrl || current.deviceKeyFingerprint !== credentialsConnection.keyFingerprint) return;
         useAccountUsageStore.getState().invalidate();
         refreshUsage(credentialsConnection, { forceRefresh: true, scope: 'all' }).catch(() => undefined);
     }, [credentialsConnection, refreshUsage]);
 
     const handleUsageRefresh = useCallback(() => {
         if (!isConnected) return;
-        refreshUsage({ serverUrl, serverToken }, { forceRefresh: true, scope: 'all' }).catch(() => undefined);
-    }, [isConnected, refreshUsage, serverToken, serverUrl]);
+        refreshUsage({ serverUrl, keyFingerprint: deviceKeyFingerprint }, { forceRefresh: true, scope: 'all' }).catch(() => undefined);
+    }, [isConnected, refreshUsage, deviceKeyFingerprint, serverUrl]);
 
     const headerRight = useCallback(() => (
                 <TouchableOpacity
@@ -109,9 +109,9 @@ export const AgentConfigScreen = () => {
         useCallback(() => {
             loadCachedUsage(expectedUsageIdentity);
             if (isConnected) {
-                refreshUsage({ serverUrl, serverToken }, { forceRefresh: false, scope: 'all' }).catch(() => undefined);
+                refreshUsage({ serverUrl, keyFingerprint: deviceKeyFingerprint }, { forceRefresh: false, scope: 'all' }).catch(() => undefined);
             }
-        }, [expectedUsageIdentity, isConnected, loadCachedUsage, refreshUsage, serverToken, serverUrl]),
+        }, [expectedUsageIdentity, isConnected, loadCachedUsage, refreshUsage, deviceKeyFingerprint, serverUrl]),
     );
 
     const permissionLabel = (mode: PermissionMode): string =>
@@ -234,7 +234,7 @@ export const AgentConfigScreen = () => {
     const [activePicker, setActivePicker] = useState<'permission' | 'model' | 'reasoning' | null>(null);
 
     const openPicker = (picker: 'permission' | 'model') => {
-        if (!serverUrl || !serverToken) {
+        if (!serverUrl || !deviceKeyFingerprint) {
             // 未配置服务：借 switchTo 的统一凭据检查给出提示，不打开弹层
             permissionSetting.switchTo('workspace-write');
             return;

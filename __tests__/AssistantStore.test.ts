@@ -89,9 +89,9 @@ describe('useAssistantStore persistence cursor and messages', () => {
         expect(partial).not.toHaveProperty('clearedSeq');
     });
 
-    test('setServerConfig resets clearedSeq when switching to a different server', async () => {
+    test('setServerUrl resets clearedSeq when switching to a different server', async () => {
         const store = useAssistantStore.getState();
-        await store.setServerConfig('https://server-a.example.com', 'token-a');
+        await store.setServerUrl('https://server-a.example.com');
         store.addOrUpdateMessage({
             id: 'user-1',
             seq: 100,
@@ -106,7 +106,7 @@ describe('useAssistantStore persistence cursor and messages', () => {
 
         // 切换到新服务器地址，验证 clearedSeq 与 currentSeq 一并重置归零，且技能列表清空
         store.setSkills([{ name: 'old-skill', description: '旧技能' }]);
-        await store.setServerConfig('https://server-b.example.com', 'token-b');
+        await store.setServerUrl('https://server-b.example.com');
         expect(useAssistantStore.getState().clearedSeq).toBe(0);
         expect(useAssistantStore.getState().currentSeq).toBe(0);
         expect(useAssistantStore.getState().skills).toEqual([]);
@@ -156,7 +156,7 @@ describe('useAssistantStore persistence cursor and messages', () => {
         expect(useAssistantStore.getState().pendingSendQueue[0].messageId).toBe('m1');
 
         // 切换服务器清空队列与升级态
-        await store.setServerConfig('https://server-c.example.com', 'token-c');
+        await store.setServerUrl('https://server-c.example.com');
         expect(useAssistantStore.getState().isServerUpgrading).toBe(false);
         expect(useAssistantStore.getState().pendingSendQueue).toEqual([]);
     });

@@ -42,7 +42,7 @@ async function updateDevice(registration: Registration, remove = false): Promise
 } | undefined> {
     try {
         const { token, taskNotification } = registration;
-        return await requestAssistantHttp({ serverUrl: registration.url, serverToken: registration.auth }, {
+        return await requestAssistantHttp({ serverUrl: registration.url, keyFingerprint: registration.auth }, {
             path: '/api/chat/sync-device',
             method: 'POST',
             payload: { token, remove, taskNotification: remove ? undefined : taskNotification },
@@ -83,17 +83,17 @@ export function startChatBackgroundPush(): (() => void) | undefined {
     function refresh(token?: string): void {
         operation = operation.then(async () => {
             if (!active) return;
-            const { credentialsStatus, serverUrl, serverToken } = useAssistantStore.getState();
+            const { credentialsStatus, serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
             const settings = useSettingsStore.getState();
             if (credentialsStatus !== 'ready' || !settings.hasHydrated) return;
             const previous = registration;
-            const sameServer = previous?.url === serverUrl && previous.auth === serverToken;
+            const sameServer = previous?.url === serverUrl && previous.auth === deviceKeyFingerprint;
             if (previous && !sameServer) {
                 registration = undefined;
                 updateDevice(previous, true).catch(() => undefined);
             }
-            if (!serverUrl || !serverToken) return;
-            const identity = chatServerIdentity(serverUrl, serverToken);
+            if (!serverUrl || !deviceKeyFingerprint) return;
+            const identity = chatServerIdentity(serverUrl, deviceKeyFingerprint);
             const enabled = settings.chatNotificationsEnabled && (await notifications.getPermissionsAsync()).granted;
             const language = i18n.language?.split('-')[0] === 'zh' ? 'zh' : 'en';
             const preview = settings.chatNotificationPreview;
@@ -124,7 +124,7 @@ export function startChatBackgroundPush(): (() => void) | undefined {
                 };
             }
             if (!active) return;
-            const next = { url: serverUrl, auth: serverToken, token: deviceToken, taskNotification };
+            const next = { url: serverUrl, auth: deviceKeyFingerprint, token: deviceToken, taskNotification };
             const response = await updateDevice(next);
             if (response) {
                 const scope = taskNotification && response.systemNotificationScope;
@@ -142,7 +142,7 @@ export function startChatBackgroundPush(): (() => void) | undefined {
 
     const removeStoreListener = useAssistantStore.subscribe((state, before) => {
         if (state.credentialsStatus === 'ready' && (before.credentialsStatus !== 'ready'
-            || before.serverUrl !== state.serverUrl || before.serverToken !== state.serverToken
+            || before.serverUrl !== state.serverUrl || before.deviceKeyFingerprint !== state.deviceKeyFingerprint
             || (state.connectionState === 'connected' && before.connectionState !== 'connected'))) refresh();
     });
     const appState = AppState.addEventListener('change', state => { if (state === 'active') refresh(); });

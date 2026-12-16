@@ -1,11 +1,17 @@
 import { fetch } from 'expo/fetch';
 import { type EndpointValidationReason, validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { classifyNetworkError } from '../utils/networkErrorCategory';
+import {
+    AssistantAuthSessionError,
+    ensureSessionToken,
+    getCachedSessionToken,
+    invalidateSessionToken,
+} from './assistantAuthSession';
 import type { startHttpReadDiagnostic } from './operationDiagnostics';
 
 export interface AssistantHttpConnection {
     serverUrl: string;
-    serverToken: string;
+    keyFingerprint: string;
 }
 
 type AssistantHttpErrorCode = 'invalid_endpoint' | 'invalid_token' | 'cancelled' | 'timeout'
@@ -40,7 +46,7 @@ interface AssistantHttpResponse {
 }
 
 export type AssistantHttpFetch = (url: string, request: AssistantHttpRequest) => Promise<AssistantHttpResponse>;
-type HttpConnection = { serverUrl: string; serverToken: string | null };
+type HttpConnection = { serverUrl: string; keyFingerprint: string | null };
 type Diagnostic = ReturnType<typeof startHttpReadDiagnostic>;
 
 interface HttpRequestOptions {
@@ -52,6 +58,7 @@ interface HttpRequestOptions {
     signal?: AbortSignal;
     diagnostic?: Diagnostic;
     allowHttp?: boolean;
+    forceRefreshAuth?: boolean;
 }
 
 interface JsonRequestOptions<T> extends HttpRequestOptions {
@@ -82,7 +89,20 @@ export function buildAssistantHttpEndpoint(serverUrl: string, path: string, allo
 
 export async function requestAssistantHttp<T>(
     connection: HttpConnection | ((signal: AbortSignal) => Promise<HttpConnection>),
-    { path, method = 'GET', payload, timeoutMs, stalledHeadersRetryMs, signal, diagnostic, allowHttp = false, allowEncodedSeparators = false, transport = fetch, read }: HttpRequestOptions & {
+    {
+        path,
+        method = 'GET',
+        payload,
+        timeoutMs,
+        stalledHeadersRetryMs,
+        signal,
+        diagnostic,
+        allowHttp = false,
+        allowEncodedSeparators = false,
+        forceRefreshAuth = false,
+        transport = fetch,
+        read,
+    }: HttpRequestOptions & {
         allowEncodedSeparators?: boolean;
         transport?: AssistantHttpFetch;
         read: (response: Pick<AssistantHttpResponse, 'ok' | 'status' | 'headers'>, readJson: () => Promise<unknown>, signal: AbortSignal) => T | Promise<T>;
@@ -119,26 +139,49 @@ export async function requestAssistantHttp<T>(
     try {
         const value = await Promise.race([interrupted, (async () => {
             checkActive();
-            const { serverUrl, serverToken } = typeof connection === 'function' ? await connection(controller.signal) : connection;
+            const { serverUrl, keyFingerprint } = typeof connection === 'function' ? await connection(controller.signal) : connection;
             checkActive();
             const endpoint = buildAssistantHttpEndpoint(serverUrl, path, allowHttp, allowEncodedSeparators);
-            const token = serverToken?.trim();
-            if (serverToken !== null && (!token || /[\r\n\0]/.test(serverToken))) {
+            const validatedBase = validateAssistantServerUrl(serverUrl, {
+                allowDefaultScheme: false,
+                allowPrivateHttp: allowHttp,
+            });
+            const baseUrl = validatedBase.ok ? validatedBase.httpUrl : toAssistantHttpUrl(serverUrl);
+            const fingerprint = keyFingerprint?.trim() ?? null;
+            if (keyFingerprint !== null && (!fingerprint || /[\r\n\0]/.test(keyFingerprint))) {
                 throw new AssistantHttpError('invalid_token');
             }
+
             diagnostic?.mark('response_headers');
-            const headers: Record<string, string> = {
-                ...(token ? { Authorization: `Bearer ${token}` } : {}),
-                ...(payload ? { 'Content-Type': 'application/json' } : {}),
+
+            const obtainSessionToken = async (forceRefresh: boolean): Promise<string | undefined> => {
+                if (!fingerprint) return undefined;
+                try {
+                    return await ensureSessionToken(baseUrl, fingerprint, {
+                        forceRefresh,
+                        signal: controller.signal,
+                        allowHttp,
+                        transport: (authUrl, authReq) => transport(authUrl, authReq),
+                    });
+                } catch (error: unknown) {
+                    checkActive();
+                    if (error instanceof AssistantAuthSessionError) {
+                        if (error.code === 'unauthorized' || error.code === 'rate_limited') {
+                            throw new AssistantHttpError('unauthorized', 401);
+                        }
+                        if (error.code === 'device_key_unavailable') {
+                            throw new AssistantHttpError('invalid_token');
+                        }
+                        if (error.code === 'network') {
+                            networkError = error;
+                        }
+                        throw new AssistantHttpError(error.code, error.status, error.category, error.endpointReason);
+                    }
+                    throw error;
+                }
             };
+
             const bodyText = payload ? JSON.stringify(payload) : undefined;
-            const sendAttempt = (attemptSignal: AbortSignal) => transport(endpoint, {
-                method,
-                headers,
-                ...(bodyText !== undefined ? { body: bodyText } : {}),
-                redirect: 'error',
-                signal: attemptSignal,
-            });
             const canRetryStalledHeaders = method === 'GET'
                 && typeof stalledHeadersRetryMs === 'number'
                 && Number.isFinite(stalledHeadersRetryMs)
@@ -146,54 +189,81 @@ export async function requestAssistantHttp<T>(
                 && stalledHeadersRetryMs < timeoutMs;
 
             let response: AssistantHttpResponse;
-            try {
-                // Expo refuses redirects before replaying the request.
-                const attempt1 = new AbortController();
-                activeAttemptController = attempt1;
-                const attempt1Promise = sendAttempt(attempt1.signal);
-                const remainingMs = deadline - Date.now();
-                if (canRetryStalledHeaders && stalledHeadersRetryMs < remainingMs) {
-                    const stalledToken = Symbol('stalled');
-                    let resolveStalled!: (value: typeof stalledToken) => void;
-                    const stalledPromise = new Promise<typeof stalledToken>(resolve => { resolveStalled = resolve; });
-                    stallTimer = setTimeout(() => resolveStalled(stalledToken), stalledHeadersRetryMs);
-                    let firstOutcome: AssistantHttpResponse | typeof stalledToken;
-                    try {
-                        firstOutcome = await Promise.race([attempt1Promise, stalledPromise]);
-                    } finally {
-                        if (stallTimer !== undefined) {
-                            clearTimeout(stallTimer);
-                            stallTimer = undefined;
-                        }
-                    }
-                    if (firstOutcome === stalledToken) {
-                        attempt1Promise.catch(() => undefined);
-                        if (!attempt1.signal.aborted) attempt1.abort();
-                        checkActive();
-                        diagnostic?.markRetried();
-                        const attempt2 = new AbortController();
-                        activeAttemptController = attempt2;
-                        response = await sendAttempt(attempt2.signal);
-                    } else {
-                        response = firstOutcome;
-                    }
-                } else {
-                    response = await attempt1Promise;
-                }
-            } catch (error: unknown) {
+            for (let authAttempt = 0; ; authAttempt++) {
+                const attemptToken = !fingerprint
+                    ? undefined
+                    : authAttempt === 0 && !forceRefreshAuth
+                        ? (getCachedSessionToken(baseUrl, fingerprint) ?? await obtainSessionToken(false))
+                        : await obtainSessionToken(true);
                 checkActive();
-                if (error instanceof AssistantHttpError) throw error;
-                if (error instanceof Error && error.message.includes("Redirect is not allowed when redirect mode is 'error'")) {
-                    throw new AssistantHttpError('redirect_blocked');
+                const headers: Record<string, string> = {
+                    ...(attemptToken ? { Authorization: `Bearer ${attemptToken}` } : {}),
+                    ...(payload ? { 'Content-Type': 'application/json' } : {}),
+                };
+                const sendAttempt = (attemptSignal: AbortSignal) => transport(endpoint, {
+                    method,
+                    headers,
+                    ...(bodyText !== undefined ? { body: bodyText } : {}),
+                    redirect: 'error',
+                    signal: attemptSignal,
+                });
+
+                try {
+                    // Expo refuses redirects before replaying the request.
+                    const attempt1 = new AbortController();
+                    activeAttemptController = attempt1;
+                    const attempt1Promise = sendAttempt(attempt1.signal);
+                    const remainingMs = deadline - Date.now();
+                    if (canRetryStalledHeaders && stalledHeadersRetryMs < remainingMs) {
+                        const stalledToken = Symbol('stalled');
+                        let resolveStalled!: (value: typeof stalledToken) => void;
+                        const stalledPromise = new Promise<typeof stalledToken>(resolve => { resolveStalled = resolve; });
+                        stallTimer = setTimeout(() => resolveStalled(stalledToken), stalledHeadersRetryMs);
+                        let firstOutcome: AssistantHttpResponse | typeof stalledToken;
+                        try {
+                            firstOutcome = await Promise.race([attempt1Promise, stalledPromise]);
+                        } finally {
+                            if (stallTimer !== undefined) {
+                                clearTimeout(stallTimer);
+                                stallTimer = undefined;
+                            }
+                        }
+                        if (firstOutcome === stalledToken) {
+                            attempt1Promise.catch(() => undefined);
+                            if (!attempt1.signal.aborted) attempt1.abort();
+                            checkActive();
+                            diagnostic?.markRetried();
+                            const attempt2 = new AbortController();
+                            activeAttemptController = attempt2;
+                            response = await sendAttempt(attempt2.signal);
+                        } else {
+                            response = firstOutcome;
+                        }
+                    } else {
+                        response = await attempt1Promise;
+                    }
+                } catch (error: unknown) {
+                    checkActive();
+                    if (error instanceof AssistantHttpError) throw error;
+                    if (error instanceof Error && error.message.includes("Redirect is not allowed when redirect mode is 'error'")) {
+                        throw new AssistantHttpError('redirect_blocked');
+                    }
+                    networkError = error;
+                    throw new AssistantHttpError(
+                        'network',
+                        undefined,
+                        classifyNetworkError(error instanceof Error ? error.message : error),
+                    );
                 }
-                networkError = error;
-                throw new AssistantHttpError(
-                    'network',
-                    undefined,
-                    classifyNetworkError(error instanceof Error ? error.message : error),
-                );
+
+                checkActive();
+                if (response.status === 401 && !response.redirected && fingerprint && !forceRefreshAuth && authAttempt === 0) {
+                    invalidateSessionToken(baseUrl, fingerprint, attemptToken);
+                    continue;
+                }
+                break;
             }
-            checkActive();
+
             status = response.status;
             diagnostic?.mark('response_headers', status);
             if (response.redirected || (status >= 300 && status < 400 && status !== 304)) {

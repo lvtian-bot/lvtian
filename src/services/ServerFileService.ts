@@ -5,12 +5,17 @@ import {
     ServerDirectoryListing,
 } from '../types/assistantProtocol';
 import { downloadToFile, DownloadTimeoutError } from './NativeDownloadService';
+import {
+    AssistantAuthSessionError,
+    ensureSessionToken,
+    invalidateSessionToken,
+} from './assistantAuthSession';
 import { AssistantHttpError, buildAssistantHttpEndpoint, requestAssistantHttp, toAssistantHttpUrl } from './assistantHttpClient';
 import { recordOperation, startHttpReadDiagnostic } from './operationDiagnostics';
 
 interface FileEndpoint {
     baseUrl: string;
-    token: string;
+    keyFingerprint: string;
 }
 
 export type ChatReplyImageReference = { id: string } | { path: string };
@@ -20,16 +25,16 @@ export function isChatImageName(name: string): boolean {
 }
 
 export function getChatReplyImageSource(
-    serverUrl: string, token: string, reference: ChatReplyImageReference,
+    serverUrl: string, sessionToken: string, reference: ChatReplyImageReference,
 ): ImageSource | undefined {
-    if (!token.trim() || /[\r\n\0]/.test(token)) return undefined;
+    if (!sessionToken.trim() || /[\r\n\0]/.test(sessionToken)) return undefined;
     try {
         const query = 'id' in reference
             ? `id=${encodeURIComponent(reference.id)}`
             : `path=${encodeURIComponent(reference.path)}`;
         return {
             uri: buildAssistantHttpEndpoint(serverUrl, `/api/chat/image?${query}`, true, false),
-            headers: { Authorization: `Bearer ${token.trim()}` },
+            headers: { Authorization: `Bearer ${sessionToken.trim()}` },
         };
     } catch {
         return undefined;
@@ -64,14 +69,14 @@ export class ServerFileService {
     private async getHttpEndpoint(): Promise<FileEndpoint> {
         const store = useAssistantStore.getState();
         let url = store.serverUrl;
-        let token = store.serverToken;
+        let keyFingerprint = store.deviceKeyFingerprint;
 
         // Do not treat a failed credentials read as an absent configuration or
         // reuse stale memory values after a failed save/read.
         if (store.credentialsStatus !== 'ready') {
             const creds = await store.loadSavedCredentials();
             url = creds.url;
-            token = creds.token;
+            keyFingerprint = creds.fingerprint;
         }
 
         const cleanUrl = (url || '').trim().replace(/\/+$/, '');
@@ -79,7 +84,7 @@ export class ServerFileService {
             throw new Error('未配置助理服务地址');
         }
 
-        return { baseUrl: toAssistantHttpUrl(cleanUrl), token: token.trim() };
+        return { baseUrl: toAssistantHttpUrl(cleanUrl), keyFingerprint: keyFingerprint.trim() };
     }
 
     private toEndpointError(error: AssistantHttpError): ServerFileError {
@@ -104,10 +109,10 @@ export class ServerFileService {
             endpoint?: FileEndpoint;
         } = {}
     ): Promise<T> {
-        const { baseUrl, token } = options.endpoint ?? await this.getHttpEndpoint();
+        const { baseUrl, keyFingerprint } = options.endpoint ?? await this.getHttpEndpoint();
         const diagnostic = startHttpReadDiagnostic(operation, operation === 'server_file_info' || operation === 'server_file_list');
         try {
-            return await requestAssistantHttp({ serverUrl: baseUrl, serverToken: token }, {
+            return await requestAssistantHttp({ serverUrl: baseUrl, keyFingerprint }, {
                 path, diagnostic, allowHttp: true,
                 method: options.body ? 'POST' : 'GET',
                 payload: options.body,
@@ -136,7 +141,7 @@ export class ServerFileService {
                     throw this.toEndpointError(error);
                 }
                 if (error.code === 'unauthorized') {
-                    throw new ServerFileError('访问令牌无效或已过期，请重新配置', 'UNAUTHORIZED', 401);
+                    throw new ServerFileError('设备未授权或会话已失效，请检查服务端公钥配置', 'UNAUTHORIZED', 401);
                 }
                 if (error.code === 'timeout') {
                     throw new ServerFileError('请求超时，请检查服务端连接', 'TIMEOUT', 408);
@@ -240,7 +245,7 @@ export class ServerFileService {
      * 超时按「30 秒无进展」判定而非固定总时长：慢速链路上的大文件只要仍在传输就不中断。
      */
     public async downloadFile(remotePath: string, localDestUri: string): Promise<string> {
-        const { baseUrl, token } = await this.getHttpEndpoint();
+        const { baseUrl, keyFingerprint } = await this.getHttpEndpoint();
         let url: string;
         try {
             url = buildAssistantHttpEndpoint(baseUrl, `/api/files/download?path=${encodeURIComponent(remotePath)}`, true, false);
@@ -251,12 +256,58 @@ export class ServerFileService {
             throw error;
         }
 
+        const isUnauthorizedError = (error: unknown): boolean => {
+            if (error instanceof AssistantAuthSessionError) {
+                return error.code === 'unauthorized' || error.code === 'rate_limited' || error.code === 'device_key_unavailable';
+            }
+            if (error && typeof error === 'object' && 'status' in error && (error as { status?: unknown }).status === 401) {
+                return true;
+            }
+            const msg = error instanceof Error ? error.message : String(error ?? '');
+            return /\b401\b/.test(msg);
+        };
+
+        const throwUnauthorized = (): never => {
+            recordOperation('server_file', 'download_failed');
+            throw new ServerFileError('设备未授权或会话已失效，请检查服务端公钥配置', 'UNAUTHORIZED', 401);
+        };
+
         try {
-            return await downloadToFile(url, localDestUri, { Authorization: `Bearer ${token}` }, {
-                timeoutMs: 30000,
-                timeoutMode: 'idle',
-            });
+            let sessionToken: string;
+            try {
+                sessionToken = await ensureSessionToken(baseUrl, keyFingerprint, { allowHttp: true });
+            } catch (error: unknown) {
+                if (isUnauthorizedError(error)) throwUnauthorized();
+                throw error;
+            }
+
+            try {
+                return await downloadToFile(url, localDestUri, { Authorization: `Bearer ${sessionToken}` }, {
+                    timeoutMs: 30000,
+                    timeoutMode: 'idle',
+                });
+            } catch (error: unknown) {
+                if (!isUnauthorizedError(error)) throw error;
+                invalidateSessionToken(baseUrl, keyFingerprint, sessionToken);
+                let refreshedToken: string;
+                try {
+                    refreshedToken = await ensureSessionToken(baseUrl, keyFingerprint, { forceRefresh: true, allowHttp: true });
+                } catch (refreshError: unknown) {
+                    if (isUnauthorizedError(refreshError)) throwUnauthorized();
+                    throw refreshError;
+                }
+                try {
+                    return await downloadToFile(url, localDestUri, { Authorization: `Bearer ${refreshedToken}` }, {
+                        timeoutMs: 30000,
+                        timeoutMode: 'idle',
+                    });
+                } catch (retryError: unknown) {
+                    if (isUnauthorizedError(retryError)) throwUnauthorized();
+                    throw retryError;
+                }
+            }
         } catch (error: unknown) {
+            if (error instanceof ServerFileError) throw error;
             if (error instanceof DownloadTimeoutError) {
                 recordOperation('server_file', 'download_timeout');
                 throw new ServerFileError('文件下载超时（30 秒无进展），请检查网络或稍后重试', 'DOWNLOAD_TIMEOUT', 408);

@@ -76,7 +76,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         await act(async () => {
             useAssistantStore.setState({
                 serverUrl: 'https://server.test',
-                serverToken: 'token',
+                deviceKeyFingerprint: 'SHA256:test-key',
                 credentialsStatus: 'ready',
                 credentialsError: null,
                 connectionState: 'disconnected',
@@ -360,7 +360,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         expect(screenTexts()).not.toContain('暂时无法连接服务');
     });
 
-    it('认证失败时立即在胶囊内提示访问令牌已失效，聊天区无横幅且点击仍进工作记录', async () => {
+    it('认证失败时立即在胶囊内提示设备未授权，聊天区无横幅且点击仍进工作记录', async () => {
         const onOpenWorkRecords = jest.fn();
         await act(async () => {
             useAssistantStore.setState({
@@ -372,12 +372,12 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
             screenRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
 
-        expect(headerStatusTexts()).toEqual(['访问令牌已失效']);
+        expect(headerStatusTexts()).toEqual(['设备未授权']);
         expect(headerStatusIcons()).toEqual(['error-outline']);
         expect(hasHeaderSpinner()).toBe(false);
         expect(headerStatusTextColor()).toBe(theme.colors.dangerText);
         expect(screenRenderer!.root.findAllByProps({ testID: 'chat-auth-error-banner' })).toHaveLength(0);
-        expect(screenTexts()).not.toContain('访问令牌已失效');
+        expect(screenTexts()).not.toContain('设备未授权');
         expect(screenTexts()).not.toContain('访问令牌已失效，请重新配置');
         expect(screenTexts()).not.toContain('去设置');
         expect(screenTexts()).not.toContain('invalid token');
@@ -385,7 +385,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         await act(async () => {
             jest.advanceTimersByTime(UNREACHABLE_STATUS_DELAY_MS);
         });
-        expect(headerStatusTexts()).toEqual(['访问令牌已失效']);
+        expect(headerStatusTexts()).toEqual(['设备未授权']);
 
         await pressWorkRecordsEntry();
         expect(onOpenWorkRecords).toHaveBeenCalledTimes(1);
@@ -491,7 +491,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         await act(async () => {
             useAssistantStore.getState().setConnectionState('error', 'invalid', 'auth');
         });
-        expect(headerStatusTexts()).toEqual(['Access token invalid']);
+        expect(headerStatusTexts()).toEqual(['Device not authorized']);
         expect(headerStatusIcons()).toEqual(['error-outline']);
     });
 

@@ -30,11 +30,11 @@ class RemoteApplyRejectedError extends Error {
  */
 export async function fetchPermissionMode(
     serverUrl: string,
-    token: string
+    keyFingerprint: string
 ): Promise<PermissionMode | null> {
-    if (!toAssistantHttpUrl(serverUrl) || !token.trim()) return null;
+    if (!toAssistantHttpUrl(serverUrl) || !keyFingerprint.trim()) return null;
     try {
-        return await requestAssistantHttp({ serverUrl, serverToken: token }, {
+        return await requestAssistantHttp({ serverUrl, keyFingerprint }, {
             path: '/api/permission', timeoutMs: 6000, allowHttp: true,
             diagnostic: startHttpReadDiagnostic('remote_permission_read', true),
             async read({ ok, status }, readJson) {
@@ -55,12 +55,12 @@ export async function fetchPermissionMode(
  */
 export function updatePermissionMode(
     serverUrl: string,
-    token: string,
+    keyFingerprint: string,
     mode: PermissionMode
 ): Promise<RemoteSettingResult> {
     return applyRemoteSetting({
         serverUrl,
-        token,
+        keyFingerprint,
         path: '/api/permission',
         payload: { permissionMode: mode },
         diagnosticRequest: 'remote_permission_update',
@@ -75,11 +75,11 @@ export function updatePermissionMode(
  */
 export async function fetchModelSelection(
     serverUrl: string,
-    token: string
+    keyFingerprint: string
 ): Promise<ModelSelectionSnapshot | null> {
-    if (!toAssistantHttpUrl(serverUrl) || !token.trim()) return null;
+    if (!toAssistantHttpUrl(serverUrl) || !keyFingerprint.trim()) return null;
     try {
-        return await requestAssistantHttp({ serverUrl, serverToken: token }, {
+        return await requestAssistantHttp({ serverUrl, keyFingerprint }, {
             path: '/api/model', timeoutMs: 12_000, allowHttp: true,
             diagnostic: startHttpReadDiagnostic('remote_model_read', true),
             async read({ ok, status }, readJson) {
@@ -99,14 +99,14 @@ export async function fetchModelSelection(
  */
 export function updateModelSelection(
     serverUrl: string,
-    token: string,
+    keyFingerprint: string,
     provider: string,
     model: string,
     effort?: string | null,
 ): Promise<ModelSettingResult> {
     return applyRemoteSetting({
         serverUrl,
-        token,
+        keyFingerprint,
         path: effort === undefined ? '/api/model' : '/api/model/reasoning',
         payload: { provider, model, effort },
         diagnosticRequest: 'remote_model_update',
@@ -119,7 +119,7 @@ export function updateModelSelection(
 
 async function applyRemoteSetting(options: {
     serverUrl: string;
-    token: string;
+    keyFingerprint: string;
     path: '/api/permission' | '/api/model' | '/api/model/reasoning';
     payload: object;
     diagnosticRequest: 'remote_permission_update' | 'remote_model_update';
@@ -129,12 +129,12 @@ async function applyRemoteSetting(options: {
     expectedModel?: { provider: string; model: string; effort?: string | null };
 }): Promise<ModelSettingResult> {
     const {
-        serverUrl, token, path, payload, diagnosticRequest,
+        serverUrl, keyFingerprint, path, payload, diagnosticRequest,
         rejectedOutcome, unconfirmedOutcome, networkOutcome, expectedModel,
     } = options;
-    if (!toAssistantHttpUrl(serverUrl) || !token.trim()) return { success: false, code: 'PARAM_INVALID' };
+    if (!toAssistantHttpUrl(serverUrl) || !keyFingerprint.trim()) return { success: false, code: 'PARAM_INVALID' };
     try {
-        return await requestAssistantHttp({ serverUrl, serverToken: token }, {
+        return await requestAssistantHttp({ serverUrl, keyFingerprint }, {
             path,
             method: 'POST',
             payload,

@@ -16,7 +16,7 @@ import { stableHash } from '../utils/identityHash';
 
 export function accountUsageIdentity(connection: AccountUsageConnection): string {
     const httpUrl = AssistantClient.toHttpUrl(connection.serverUrl);
-    return stableHash(JSON.stringify([httpUrl, connection.serverToken.trim()]));
+    return stableHash(JSON.stringify([httpUrl, connection.keyFingerprint.trim()]));
 }
 
 interface AccountUsageState {
@@ -87,7 +87,7 @@ export const useAccountUsageStore = create<AccountUsageState>((set, get) => ({
         connection: AccountUsageConnection,
         options?: { forceRefresh?: boolean; scope?: AccountUsageScope },
     ) => {
-        if (!connection.serverUrl.trim() || !connection.serverToken.trim()) {
+        if (!connection.serverUrl.trim() || !connection.keyFingerprint.trim()) {
             get().clear();
             return;
         }

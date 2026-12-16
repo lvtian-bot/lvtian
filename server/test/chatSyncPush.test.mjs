@@ -114,3 +114,40 @@ test('renders a recovery preview in each device language without changing the st
     assert.equal(sent[0].notification.body, '后台作业 `bash-123`：作业已结束，未找到汇报。');
     assert.equal(sent[1].notification.body, 'Background job `bash-123`: The job ended, but no report was found.');
 });
+
+test('binds push registrations to key fingerprint, persists across reload, and purges revoked or unattributed entries', async t => {
+    const { dir, sent, sender, push } = setupPush(t);
+    const phoneToken = 'test-fcm:phone-fingerprint-bound-token-1';
+    const laptopToken = 'test-fcm:laptop-fingerprint-bound-token';
+    const legacyToken = 'test-fcm:legacy-unattributed-token-123';
+    const phoneFp = 'SHA256:phonefingerprint';
+    const laptopFp = 'SHA256:laptopfingerprint';
+
+    push.register(phoneToken, readSystemNotification({
+        routeId: '11'.repeat(16), language: 'zh', scope: 'chat', preview: true, channelId: CHAT_NOTIFICATION_CHANNEL,
+    }), phoneFp);
+    push.register(laptopToken, readSystemNotification({
+        routeId: '22'.repeat(16), language: 'zh', scope: 'chat', preview: true, channelId: CHAT_NOTIFICATION_CHANNEL,
+    }), laptopFp);
+    push.register(legacyToken, readSystemNotification({
+        routeId: '33'.repeat(16), language: 'zh', scope: 'chat', preview: true, channelId: CHAT_NOTIFICATION_CHANNEL,
+    }));
+
+    // 确认指纹随第 4 列落盘并在重新加载后保持撤销/保留过滤能力
+    const reloaded = new ChatSyncPush(dir, sender);
+    reloaded.revokeFingerprints(new Set([phoneFp]));
+    const afterRevokeRows = JSON.parse(fs.readFileSync(path.join(dir, 'chat-sync-devices.json'), 'utf8'));
+    assert.deepEqual(afterRevokeRows.map(row => row[0]), [laptopToken, legacyToken]);
+    assert.equal(afterRevokeRows[0][3], laptopFp);
+    assert.equal(afterRevokeRows[1][3], null);
+
+    reloaded.retainAuthorizedFingerprints(new Set([laptopFp]));
+    const afterRetainRows = JSON.parse(fs.readFileSync(path.join(dir, 'chat-sync-devices.json'), 'utf8'));
+    assert.deepEqual(afterRetainRows.map(row => row[0]), [laptopToken]);
+
+    reloaded.wakeDevices('msg-after-prune', { kind: 'chat', content: '仅保留已授权设备' });
+    await flushMicrotasks();
+    assert.equal(sent.length, 2);
+    assert.deepEqual(sent[0].tokens, [laptopToken]);
+    assert.deepEqual(sent[1].tokens, [laptopToken]);
+});

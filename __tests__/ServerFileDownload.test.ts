@@ -1,4 +1,5 @@
 import { serverFileService } from '../src/services/ServerFileService';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 import { downloadToFile, DownloadTimeoutError } from '../src/services/NativeDownloadService';
 
 let mockServerUrl = 'wss://example.test';
@@ -8,11 +9,13 @@ jest.mock('../src/services/NativeDownloadService', () => ({
   DownloadTimeoutError: class extends Error {},
 }));
 jest.mock('../src/store/useAssistantStore', () => ({
-  useAssistantStore: { getState: () => ({ serverUrl: mockServerUrl, serverToken: 'token', credentialsStatus: 'ready' }) },
+  useAssistantStore: { getState: () => ({ serverUrl: mockServerUrl, deviceKeyFingerprint: 'token', credentialsStatus: 'ready' }) },
 }));
 
 describe('系统文件下载错误', () => {
   beforeEach(() => {
+    clearAllAuthSessions();
+    cacheSessionToken('https://example.test', 'token', 'session-token', Date.now() + 3600_000);
     mockServerUrl = 'wss://example.test';
     jest.mocked(downloadToFile).mockClear();
   });

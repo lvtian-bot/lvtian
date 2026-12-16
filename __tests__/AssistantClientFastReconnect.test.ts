@@ -1,13 +1,21 @@
 import { AppState, type AppStateStatus } from 'react-native';
 import { fetch } from 'expo/fetch';
 import * as Network from 'expo-network';
+import * as SecureStore from 'expo-secure-store';
 import { AssistantClient } from '../src/services/AssistantClient';
+import { cacheSessionToken, clearAllAuthSessions, getCachedSessionToken } from '../src/services/assistantAuthSession';
+import { ensureDeviceKey, resetLoadedDeviceKeyForTest } from '../src/services/connectionConfig';
+import { deriveDevicePublicKey } from '../src/services/deviceKeyCrypto';
 import { fsService } from '../src/services/FileSystemService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { ServerMessage } from '../src/types/assistantProtocol';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-network', () => ({ addNetworkStateListener: jest.fn() }));
+jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn() }));
+
+const TEST_SEED = Buffer.alloc(32, 7).toString('base64');
+const TEST_KEY = deriveDevicePublicKey(TEST_SEED);
 
 class TestSocket {
     static readonly CONNECTING = 0;
@@ -57,9 +65,14 @@ describe('AssistantClient connection recovery', () => {
         client = AssistantClient.getInstance();
     });
 
-    beforeEach(() => {
+    beforeEach(async () => {
         jest.useFakeTimers();
         jest.mocked(fetch).mockReset();
+        clearAllAuthSessions();
+        resetLoadedDeviceKeyForTest();
+        jest.mocked(SecureStore.getItemAsync).mockReset().mockResolvedValue(TEST_SEED);
+        await ensureDeviceKey();
+        cacheSessionToken('https://server.test', TEST_KEY.fingerprint, 'private-token', Date.now() + 3600_000);
         client.disconnect();
         networkChange(wifi);
         appChange('background');
@@ -68,7 +81,7 @@ describe('AssistantClient connection recovery', () => {
         jest.spyOn(console, 'info').mockImplementation(() => {});
         jest.spyOn(client, 'fetchSkills').mockResolvedValue([]);
         useAssistantStore.setState({
-            serverUrl: 'https://server.test', serverToken: 'private-token',
+            serverUrl: 'https://server.test', devicePublicKey: TEST_KEY.publicKey, deviceKeyFingerprint: TEST_KEY.fingerprint,
             credentialsStatus: 'ready', credentialsError: null, outboxStatus: 'ready',
             connectionState: 'disconnected', isServerUpgrading: false,
             messages: [], pendingSendQueue: [], pendingCancelQueue: [], currentSeq: 0, clearedSeq: 0, chatSyncCursor: undefined, chatHistoryBefore: undefined,
@@ -599,8 +612,8 @@ describe('AssistantClient connection recovery', () => {
     it('cancels a credential read that settles after an explicit disconnect', async () => {
         let finish!: () => void;
         jest.spyOn(useAssistantStore.getState(), 'loadSavedCredentials').mockImplementation(() =>
-            new Promise<{ url: string; token: string }>(resolve => {
-                finish = () => resolve({ url: 'https://server.test', token: 'private-token' });
+            new Promise<{ url: string; publicKey: string; fingerprint: string }>(resolve => {
+                finish = () => resolve({ url: 'https://server.test', publicKey: TEST_KEY.publicKey, fingerprint: TEST_KEY.fingerprint });
             }));
         useAssistantStore.setState({ credentialsStatus: 'loading' });
         const pending = client.connect();
@@ -613,7 +626,7 @@ describe('AssistantClient connection recovery', () => {
     it('blocks saved insecure public HTTP URLs without opening a socket or scheduling reconnects, and recovers once switched to HTTPS', async () => {
         useAssistantStore.setState({
             serverUrl: 'http://public.example.com',
-            serverToken: 'private-token',
+            deviceKeyFingerprint: TEST_KEY.fingerprint,
         });
         await client.connect();
         expect(TestSocket.instances).toHaveLength(0);
@@ -633,5 +646,157 @@ describe('AssistantClient connection recovery', () => {
         expect(TestSocket.instances).toHaveLength(1);
         expect(TestSocket.instances[0].url).toBe('wss://public.example.com');
         expect(useAssistantStore.getState().connectionErrorKind).toBeNull();
+    });
+
+    it('recovers sequentially from SESSION_EXPIRED and CLOCK_SKEW within one reconnect sequence', async () => {
+        await client.connect();
+        const firstSocket = TestSocket.instances[0];
+        firstSocket.open();
+        firstSocket.receive({ type: 'auth_result', success: false, code: 'SESSION_EXPIRED' });
+
+        expect(getCachedSessionToken('https://server.test', TEST_KEY.fingerprint)).toBeNull();
+        expect(TestSocket.instances).toHaveLength(2);
+        const secondSocket = TestSocket.instances[1];
+        secondSocket.open();
+
+        const serverTime = Math.floor(Date.now() / 1000) + 180;
+        secondSocket.receive({ type: 'auth_result', success: false, code: 'CLOCK_SKEW', serverTime, challenge: 'srv-nonce-1' });
+
+        expect(TestSocket.instances).toHaveLength(3);
+        const thirdSocket = TestSocket.instances[2];
+        thirdSocket.open();
+        const thirdAuth = JSON.parse(thirdSocket.send.mock.calls[0][0] as string) as {
+            type: string; timestamp: number; nonce: string; signature: string;
+        };
+        expect(thirdAuth).toMatchObject({
+            type: 'auth',
+            timestamp: serverTime,
+            nonce: 'srv-nonce-1',
+        });
+        expect(thirdAuth.signature).toContain('-----BEGIN SSH SIGNATURE-----');
+
+        const expiresAt = Date.now() + 7200_000;
+        thirdSocket.receive({ type: 'auth_result', success: true, sessionToken: 'fresh-ws-session', expiresAt });
+        thirdSocket.receive(sync);
+        expect(getCachedSessionToken('https://server.test', TEST_KEY.fingerprint)).toBe('fresh-ws-session');
+        expect(useAssistantStore.getState().connectionState).toBe('connected');
+    });
+
+    it('stops retrying when WS CLOCK_SKEW occurs twice in the same connect sequence', async () => {
+        await client.connect();
+        const ws1 = TestSocket.instances[0];
+        ws1.open();
+        const serverTime = Math.floor(Date.now() / 1000) + 180;
+        ws1.receive({ type: 'auth_result', success: false, code: 'CLOCK_SKEW', serverTime, challenge: 'nonce-1' });
+        expect(TestSocket.instances).toHaveLength(2);
+
+        const ws2 = TestSocket.instances[1];
+        ws2.open();
+        ws2.receive({ type: 'auth_result', success: false, code: 'CLOCK_SKEW', serverTime: serverTime + 5, challenge: 'nonce-2', error: 'clock skew persistent' });
+        jest.advanceTimersByTime(60_000);
+        expect(TestSocket.instances).toHaveLength(2);
+        expect(useAssistantStore.getState().connectionState).toBe('error');
+        expect(useAssistantStore.getState().connectionErrorKind).toBe('auth');
+    });
+
+    it('stops auto-reconnecting permanently on UNAUTHORIZED auth failure', async () => {
+        await client.connect();
+        const ws = TestSocket.instances[0];
+        ws.open();
+        ws.receive({ type: 'auth_result', success: false, code: 'UNAUTHORIZED', error: 'rejected:UNAUTHORIZED' });
+        appChange('background');
+        appChange('active');
+        networkChange(cellular);
+        jest.advanceTimersByTime(60_000);
+        expect(TestSocket.instances).toHaveLength(1);
+        expect(useAssistantStore.getState().connectionState).toBe('error');
+        expect(useAssistantStore.getState().connectionErrorKind).toBe('auth');
+    });
+
+    it('retries RATE_LIMITED WebSocket auth with 15s/30s/60s backoff and resets after auth succeeds', async () => {
+        await client.connect();
+        const ws1 = TestSocket.instances[0];
+        ws1.open();
+        ws1.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+
+        expect(ws1.close).toHaveBeenCalledTimes(1);
+        expect(useAssistantStore.getState().connectionState).toBe('reconnecting');
+        expect(useAssistantStore.getState().connectionErrorKind).toBeNull();
+
+        jest.advanceTimersByTime(50);
+        expect(TestSocket.instances).toHaveLength(1);
+        jest.advanceTimersByTime(2950);
+        expect(TestSocket.instances).toHaveLength(1);
+        jest.advanceTimersByTime(11_999);
+        expect(TestSocket.instances).toHaveLength(1);
+
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(2);
+        const ws2 = TestSocket.instances[1];
+        ws2.open();
+        ws2.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+        jest.advanceTimersByTime(29_999);
+        expect(TestSocket.instances).toHaveLength(2);
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(3);
+
+        const ws3 = TestSocket.instances[2];
+        ws3.open();
+        ws3.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+        jest.advanceTimersByTime(59_999);
+        expect(TestSocket.instances).toHaveLength(3);
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(4);
+
+        const ws4 = TestSocket.instances[3];
+        ws4.open();
+        ws4.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+        jest.advanceTimersByTime(59_999);
+        expect(TestSocket.instances).toHaveLength(4);
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(5);
+
+        const ws5 = TestSocket.instances[4];
+        ws5.open();
+        ws5.receive({ type: 'auth_result', success: true });
+        ws5.receive(sync);
+        expect(useAssistantStore.getState().connectionState).toBe('connected');
+
+        await client.connect(true);
+        expect(TestSocket.instances).toHaveLength(6);
+        const ws6 = TestSocket.instances[5];
+        ws6.open();
+        ws6.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+        jest.advanceTimersByTime(14_999);
+        expect(TestSocket.instances).toHaveLength(6);
+        jest.advanceTimersByTime(1);
+        expect(TestSocket.instances).toHaveLength(7);
+    });
+
+    it('recovers immediately on network change or app foreground while waiting out RATE_LIMITED backoff', async () => {
+        await client.connect();
+        const ws1 = TestSocket.instances[0];
+        ws1.open();
+        ws1.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+
+        networkChange(cellular);
+        expect(TestSocket.instances).toHaveLength(1);
+        jest.advanceTimersByTime(250);
+        expect(TestSocket.instances).toHaveLength(2);
+
+        const ws2 = TestSocket.instances[1];
+        ws2.open();
+        ws2.receive({ type: 'auth_result', success: false, code: 'RATE_LIMITED', error: 'rate limited' });
+
+        appChange('background');
+        appChange('active');
+        await Promise.resolve();
+        expect(TestSocket.instances).toHaveLength(3);
+
+        const ws3 = TestSocket.instances[2];
+        ws3.open();
+        ws3.receive({ type: 'auth_result', success: true });
+        ws3.receive(sync);
+        expect(useAssistantStore.getState().connectionState).toBe('connected');
     });
 });

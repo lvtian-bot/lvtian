@@ -2,6 +2,7 @@ import { fetch } from 'expo/fetch';
 import {
     fetchModelSelection, fetchPermissionMode, updateModelSelection, updatePermissionMode,
 } from '../src/services/agentRemoteSettings';
+import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 
@@ -21,6 +22,9 @@ describe('远程权限、模型和推理强度设置', () => {
 
     beforeEach(() => {
         fetchMock.mockReset();
+        clearAllAuthSessions();
+        cacheSessionToken('http://127.0.0.1:3000/agent', 'test', 'session-agent', Date.now() + 3600_000);
+        cacheSessionToken('http://127.0.0.1:3000', 'token-a', 'session-a', Date.now() + 3600_000);
     });
 
     afterEach(() => {

@@ -12,6 +12,7 @@ import { FileManager } from '../dist/fileManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
+import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
 test('actual Web preserves reply images across live delivery and history, with authenticated file loading', { timeout: 25_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-images-'));
@@ -38,8 +39,8 @@ test('actual Web preserves reply images across live delivery and history, with a
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_WORKSPACE: workspace },
         additionalPatches: [patch],
     });
-    const token = 'reply-image-test';
-    const server = new LvtianServer({ port: 0, host: '127.0.0.1', token, workspace, dataDir, assistantName: 'Test' },
+    const { keyPair, authorizedKeysPath } = setupTestAuth(root);
+    const server = new LvtianServer({ port: 0, host: '127.0.0.1', authorizedKeysPath, workspace, dataDir, assistantName: 'Test' },
         sessions, memory, engine, new FileManager(workspace, workspace));
     let socket;
     t.after(async () => {
@@ -49,8 +50,9 @@ test('actual Web preserves reply images across live delivery and history, with a
     });
     await server.start();
     const port = server.httpServer.address().port;
+    const { sessionToken } = await exchangeSessionToken(`http://127.0.0.1:${port}`, keyPair);
     const base = 'http://127.0.0.1:' + port + '/api/chat';
-    const headers = { Authorization: 'Bearer ' + token };
+    const headers = { Authorization: 'Bearer ' + sessionToken };
     const imageUrl = file => base + '/image?path=' + encodeURIComponent(file);
 
     assert.equal((await fetch(imageUrl(filename))).status, 401);
@@ -75,7 +77,7 @@ test('actual Web preserves reply images across live delivery and history, with a
             if (packet.type === 'task_status' && packet.state === 'error') reject(new Error(JSON.stringify(packet)));
         });
     });
-    socket.send(JSON.stringify({ type: 'auth', token }));
+    socket.send(JSON.stringify({ type: 'auth', ...keyPair.signAuth({ host: `127.0.0.1:${port}`, action: 'ws' }) }));
     socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', messageId: 'draw', content: '请发图' }));
     await completed;
 

@@ -10,12 +10,6 @@ export type AssistantEndpointValidation =
     }
     | { ok: false; reason: EndpointValidationReason };
 
-export interface ParsedConnectionUrl {
-    url: string;
-    token: string;
-    error?: EndpointValidationReason;
-}
-
 const DNS_LABEL_PATTERN = '[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?';
 const LOCALHOST_SUBDOMAIN_RE = new RegExp(`^(?:${DNS_LABEL_PATTERN}\\.)+localhost$`);
 const LOCAL_MDNS_RE = new RegExp(`^(?:${DNS_LABEL_PATTERN}\\.)+local$`);
@@ -231,54 +225,4 @@ export function validateAssistantServerUrl(
         normalizedUrl,
         isPrivateOrLocal,
     };
-}
-
-/**
- * 解析一键配置链接，提取服务地址与 Token，并校验公网传输安全性。
- */
-export function parseAssistantConnectionInput(rawInput: string): ParsedConnectionUrl {
-    const trimmed = rawInput.trim();
-    if (!trimmed || hasControlOrSpaceOrBackslash(trimmed)) {
-        return { url: '', token: '', error: 'invalid_url' };
-    }
-
-    const schemeMatch = EXPLICIT_SCHEME_RE.exec(trimmed);
-    let urlForTokenParse: string;
-    if (schemeMatch) {
-        const candidate = schemeMatch[1].toLowerCase();
-        if (!ALLOWED_SCHEMES.has(candidate)) {
-            return { url: '', token: '', error: 'invalid_url' };
-        }
-        const remainder = trimmed.slice(schemeMatch[0].length);
-        if (!/^[^/@?#]+(?:[/?#]|$)/.test(remainder)) {
-            return { url: '', token: '', error: 'invalid_url' };
-        }
-        const httpEquivalent = candidate === 'ws' ? 'http' : candidate === 'wss' ? 'https' : candidate;
-        urlForTokenParse = `${httpEquivalent}://${remainder}`;
-    } else {
-        if (!trimmed.startsWith('[') && /^[a-z][a-z\d+.-]*:(?!\d+(?:\/|\?|#|$))/i.test(trimmed)) {
-            return { url: '', token: '', error: 'invalid_url' };
-        }
-        if (!/^[^/@?#]+(?:[/?#]|$)/.test(trimmed)) {
-            return { url: '', token: '', error: 'invalid_url' };
-        }
-        urlForTokenParse = `https://${trimmed}`;
-    }
-
-    const parsedForToken = parseHttpEquivalentUrl(urlForTokenParse);
-    if (!parsedForToken) {
-        return { url: '', token: '', error: 'invalid_url' };
-    }
-
-    const rawBase = trimmed.split(/[?#]/, 1)[0];
-    const validated = validateAssistantServerUrl(rawBase, {
-        allowDefaultScheme: !schemeMatch,
-        allowPrivateHttp: true,
-    });
-    if (!validated.ok) {
-        return { url: '', token: '', error: validated.reason };
-    }
-
-    const token = parsedForToken.searchParams.get('token')?.trim() || '';
-    return { url: validated.normalizedUrl, token };
 }
