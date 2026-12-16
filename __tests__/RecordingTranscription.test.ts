@@ -151,14 +151,13 @@ it('同一主机切换 WebDAV 服务路径后，旧文稿不能出现在详情�
     stop();
 });
 
-it('原文格式损坏时仍保留总结，不触发转写或总结', async () => {
-    const path = original;
+it('云端原文替换为普通 Markdown 时仍能读取原文和已有总结', async () => {
     const generated = await run('start');
-    files.set(path, '已被其他文件替换');
+    const transcript = '## 外部转录\n\n讨论安排';
+    files.set(original, transcript);
     const reopened = await run('open');
-    expect(reopened.phase).toBe('readFailed');
-    expect(reopened.summary).toBe(generated.summary);
-    expect(reopened.segments).toEqual(path === original ? undefined : generated.segments);
+    expect(reopened).toMatchObject({ phase: 'ready', transcript, summary: generated.summary });
+    expect(reopened.segments).toBeUndefined();
     expect([submitted, summarized]).toEqual([1, 1]);
 });
 

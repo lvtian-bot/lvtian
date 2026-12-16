@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
@@ -9,6 +9,7 @@ import type { RecordingSegment } from '../services/qwenRecording';
 import { watchRecordingNotes, type RecordingNotes } from '../services/recordingTranscription';
 import { themedStyles, useAppColors } from '../utils/appearance';
 import { formatRecordingTime } from '../utils/recordingTime';
+import { recordingTranscriptBlocks } from '../utils/recordingTranscript';
 import { getFontSizeMetrics } from '../utils/fontSize';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { ChatMarkdownBubble, ChatTableViewport } from './ChatMarkdownBubble';
@@ -34,15 +35,45 @@ function activeIndex(items: RecordingSegment[], position: number) {
     return low && items[low - 1].end > position ? low - 1 : -1;
 }
 
-const Summary = React.memo(function MarkdownSummary({ text }: { text: string }) {
-    const styles = getStyles(useAppColors());
+const RecordingMarkdown = React.memo(function MarkdownBody({ text }: { text: string }) {
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
+    return <ChatMarkdownBubble text={text} metrics={metrics} plain blockImages />;
+});
+
+const NoteDocument = React.memo(function ScrollableNote({ text }: { text: string }) {
+    const styles = getStyles(useAppColors());
     // 与聊天共用同一套 Markdown 渲染，表格、代码块等样式保持一致。
     return (
         <ChatTableViewport style={styles.page}>
             <ScrollView style={styles.page} contentContainerStyle={styles.summary}>
-                <ChatMarkdownBubble text={text} metrics={metrics} plain blockImages />
+                <RecordingMarkdown text={text} />
             </ScrollView>
+        </ChatTableViewport>
+    );
+});
+
+const ImportedTranscript = React.memo(function TranscriptWithTimestamps({ text, playFrom }: {
+    text: string;
+    playFrom?: Props['playFrom'];
+}) {
+    const styles = getStyles(useAppColors());
+    const font = useSettingsFont();
+    const blocks = useMemo(() => recordingTranscriptBlocks(text), [text]);
+    if (blocks.length === 1 && 'markdown' in blocks[0]) return <NoteDocument text={text} />;
+
+    return (
+        <ChatTableViewport style={styles.page}>
+            <FlatList data={blocks} style={styles.page} contentContainerStyle={styles.list}
+                keyExtractor={(_, index) => String(index)}
+                renderItem={({ item }) => 'markdown' in item ? (
+                    <View style={styles.segment}><RecordingMarkdown text={item.markdown} /></View>
+                ) : (
+                    <Pressable disabled={!playFrom} onPress={() => playFrom?.(item.start)}
+                        accessibilityRole="button" style={styles.segment}>
+                        <Text style={styles.time}>{item.label}</Text>
+                        <Text style={[styles.body, { fontSize: font.chatBody, lineHeight: font.chatLineHeight }]}>{item.text}</Text>
+                    </Pressable>
+                )} />
         </ChatTableViewport>
     );
 });
@@ -103,7 +134,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
         run('open');
         return () => unsubscribe.current?.();
     }, [run]);
-    const { summary, segments, phase } = notes;
+    const { summary, segments, transcript, phase } = notes;
     const resolvingTab = phase === 'loading' && notes.hasSummary === undefined;
     const processing = (stepPhases as readonly string[]).includes(phase);
     const selected = selection ?? (summary || notes.hasSummary || processing ? 'summary' : resolvingTab ? undefined : 'waveform');
@@ -126,7 +157,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
             {selected === 'waveform' ? (
                 <ScrollView contentContainerStyle={styles.waveform}>{children}</ScrollView>
             ) : selected === 'summary' && summary && !processing ? (
-                <Summary text={summary} />
+                <NoteDocument text={summary} />
             ) : selected === 'transcript' && segments ? (
                 <FlatList data={segments} style={styles.page} contentContainerStyle={styles.list}
                     keyExtractor={(_, index) => String(index)} extraData={active}
@@ -139,6 +170,8 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
                             <Text style={[styles.body, { fontSize: font.chatBody, lineHeight: font.chatLineHeight }]}>{item.text}</Text>
                         </Pressable>
                     )} />
+            ) : selected === 'transcript' && transcript !== undefined ? (
+                <ImportedTranscript text={transcript} playFrom={playFrom} />
             ) : (
                 <ScrollView contentContainerStyle={styles.empty}>
                     {busy && !processing && <ActivityIndicator />}

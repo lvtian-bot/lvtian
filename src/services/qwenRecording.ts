@@ -132,7 +132,9 @@ function milliseconds(time: string) {
 export function parseTranscript(markdown: string): RecordingSegment[] {
     // The number survives language changes, including previously written Chinese documents.
     const pattern = /^\*\*\[([\d:]{8}\.\d{3})–([\d:]{8}\.\d{3})\](?: [^\d*]+(\d+))?\*\*　(.+)$/;
-    const items = markdown.trim().split(/\r?\n/).slice(1).filter(Boolean).map(line => {
+    const [title, ...lines] = markdown.trim().split(/\r?\n/);
+    if (!title.startsWith('# ')) throw new Error('Missing transcript title');
+    const items = lines.filter(Boolean).map(line => {
         const match = pattern.exec(line);
         if (!match) throw new Error('Invalid transcript');
         return {
