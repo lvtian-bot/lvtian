@@ -199,7 +199,7 @@ describe('综合诊断日志与关键操作失败记录', () => {
             success: true, version: '1', permissionMode: 'workspace-write',
         });
         expect(mockFetch).toHaveBeenNthCalledWith(2, 'https://secret.example.com:8443/lvtian/api/info',
-            expect.objectContaining({ headers: { Authorization: `Bearer ${token}` }, redirect: 'error' }));
+            expect.objectContaining({ headers: { Authorization: `Bearer ${token}`, 'X-Lvtian-Trace': expect.any(String) }, redirect: 'error' }));
 
         mockFetch.mockResolvedValueOnce(reply({ sessionToken: token, expiresAt: Date.now() + 3600_000 }));
         mockFetch.mockResolvedValueOnce(reply({}, 401));

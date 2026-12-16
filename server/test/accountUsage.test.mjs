@@ -138,6 +138,33 @@ test('GET /api/account-usage 校验鉴权、HTTP 方法与 scope 参数', async 
     assert.equal((await request('?scope=invalid')).status, 400);
 });
 
+test('HTTP 诊断仅记录合法的请求编号、固定操作和响应状态', async t => {
+    const { request } = await createTestServer(t, { fetchFn: async () => new Response('{}') });
+    const records = [];
+    t.mock.method(console, 'info', (label, line) => {
+        if (label === '[Server:http]') records.push(JSON.parse(line));
+    });
+    const traceId = 'f096a50e-b86c-4819-9ee3-9f5830f960bf';
+    await request('?private=hidden', { headers: { 'X-Lvtian-Trace': 'malformed' } });
+    await request('?private=hidden', { headers: { 'X-Lvtian-Trace': traceId, Authorization: '' } });
+    await request('?private=hidden', { headers: { 'X-Lvtian-Trace': traceId } });
+    assert.deepEqual(records.map(row => row.event), ['received', 'closed', 'received', 'closed']);
+    assert.equal(records[1].status, 401);
+    assert.equal(records[1].authorizedMs, undefined);
+    assert.equal(records[3].status, 200);
+    assert.ok(records[3].authorizedMs >= 0);
+    for (const row of records) {
+        assert.equal(row.traceId, traceId);
+        assert.equal(row.operation, 'account_usage');
+        assert.ok(row.receivedAt > 0);
+        if (row.event === 'closed') {
+            assert.equal(row.finished, true);
+            assert.ok(row.elapsedMs >= 0);
+        }
+        assert.doesNotMatch(JSON.stringify(row), /hidden|private|Bearer|malformed/);
+    }
+});
+
 test('额度查询只接受 DSH 原生格式，凭据异常时不改用环境中的其他账号', async t => {
     const calls = [];
     const { credentialsPath, request } = await createTestServer(t, {

@@ -33,6 +33,7 @@ export function AccountUsageGroups({
     const chatConfigured = controls.status?.chatgptConfigured ?? (chat ? chat.status !== 'unconfigured' : undefined);
     const deepSeekConfigured = controls.status?.deepseekConfigured ?? (deepSeek ? deepSeek.status !== 'unconfigured' : undefined);
     const plan = chat ? formatPlanName(chat.planType) : null;
+    const chatExpired = chat?.status === 'auth_expired' && chatConfigured === true;
     const chatValue = chatConfigured === undefined ? undefined : chatConfigured
         ? (plan ? t('modelCredentials.signedInPlan', { plan }) : t('modelCredentials.signedIn'))
         : t('modelCredentials.signedOut');
@@ -54,10 +55,10 @@ export function AccountUsageGroups({
                     <SettingsRow
                         icon="account-outline"
                         title={t('modelCredentials.chatGptAccount')}
-                        value={chatValue}
+                        value={chatExpired ? t('modelCredentials.chatGptAuthExpired') : chatValue}
                         onPress={connection ? () => controls.open('chatgpt') : undefined}
                         reserveChevron
-                        last={windows.length === 0 && !credits && chat?.status !== 'rate_limited' && chat?.status !== 'auth_expired'}
+                        last={windows.length === 0 && !credits && chat?.status !== 'rate_limited' && !chatExpired}
                     />
                     {windows.map((win, index) => (
                         <SettingsRow
@@ -79,11 +80,11 @@ export function AccountUsageGroups({
                             last
                         />
                     ) : null}
-                    {chat?.status === 'rate_limited' || chat?.status === 'auth_expired' ? (
+                    {chat?.status === 'rate_limited' || chatExpired ? (
                         <SettingsRow
                             icon="timer-sand"
                             title={t('modelCredentials.usage')}
-                            value={t(chat.status === 'rate_limited' ? 'accountUsage.badgePaused' : 'accountUsage.badgePendingRefresh')}
+                            value={t(chatExpired ? 'modelCredentials.signInRequired' : 'accountUsage.badgePaused')}
                             reserveChevron
                             last
                         />
@@ -120,7 +121,7 @@ export function AccountUsageGroups({
             {loading && !snapshot ? (
                 <Text style={styles.note} accessibilityLiveRegion="polite">{t('modelCredentials.loadingUsage')}</Text>
             ) : null}
-            {pendingRefresh && snapshot && !usageFailed ? (
+            {pendingRefresh && snapshot && !usageFailed && !chatExpired ? (
                 <Text style={styles.note}>{t('accountUsage.badgePendingRefresh')}</Text>
             ) : null}
             {usageFailed ? (
@@ -135,7 +136,7 @@ export function AccountUsageGroups({
             ) : null}
             {controls.dialog ? (
                 <ModelCredentialDialogs key={controls.dialog} controls={controls}
-                    chatGptConfigured={chatConfigured === true} deepSeekConfigured={deepSeekConfigured === true} />
+                    chatGptExpired={chatExpired} chatGptConfigured={chatConfigured === true} deepSeekConfigured={deepSeekConfigured === true} />
             ) : null}
         </>
     );

@@ -6,6 +6,7 @@ import {
     clearAllAuthSessions,
 } from './assistantAuthSession';
 import { AssistantHttpError, requestAssistantHttp, requestAssistantJson } from './assistantHttpClient';
+import { updateModelSelection } from './agentRemoteSettings';
 import { DEVICE_KEY_SEED_KEY, loadConnectionCredentials, resetLoadedDeviceKeyForTest } from './connectionConfig';
 import { readOperationReports, resetOperationDiagnosticsState, startHttpReadDiagnostic } from './operationDiagnostics';
 
@@ -201,6 +202,105 @@ test('refreshes session once on 401 and retries business request, or fails when 
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(mockFetch.mock.calls[0][0]).toBe('https://example.com:8443/gateway/lvtian/api/auth/session');
     expect((mockFetch.mock.calls[1][1]?.headers as Record<string, string> | undefined)?.Authorization).toBe('Bearer verified-fresh-token');
+});
+
+test('并发查询共用一次会话兑换，超时日志可对应服务端，且不误记成业务请求', async () => {
+    jest.useFakeTimers();
+    clearAllAuthSessions();
+    mockFetch.mockImplementationOnce(() => new Promise(() => {}));
+    const pending = (['remote_model_read', 'remote_permission_read'] as const).map(request =>
+        requestAssistantJson(connection, { ...options, diagnostic: startHttpReadDiagnostic(request) })
+            .catch((error: unknown) => error));
+    await jest.advanceTimersByTimeAsync(options.timeoutMs);
+    await Promise.all(pending);
+    expect(mockFetch).toHaveBeenCalledTimes(1);
+    const headers = mockFetch.mock.calls[0][1]?.headers as Record<string, string>;
+    const traceId = headers['X-Lvtian-Trace'];
+    expect(traceId).toMatch(/^[0-9a-f-]{36}$/);
+    const rows = await reports();
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+        expect(row).toMatchObject({ phase: 'session_auth', outcome: 'timeout', attempts: [{ kind: 'session', traceId }] });
+    }
+});
+
+test('权限超时不会取消其他等待者，模型兑换 8 秒到期后不发送写请求也不回查', async () => {
+    jest.useFakeTimers();
+    clearAllAuthSessions();
+    mockFetch.mockImplementationOnce(() => new Promise(() => {}));
+    const update = updateModelSelection(baseUrl, connection.keyFingerprint, 'test', 'example');
+    const permission = requestAssistantJson(connection, {
+        ...options, path: '/api/permission', timeoutMs: 6000,
+    }).catch((error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(6000);
+    expect(await permission).toMatchObject({ code: 'timeout' });
+    const signal = mockFetch.mock.calls[0][1]?.signal;
+    expect(signal?.aborted).toBe(false);
+    await jest.advanceTimersByTimeAsync(2000);
+    expect(await update).toMatchObject({ success: false, code: 'NETWORK_ERROR' });
+    expect(signal?.aborted).toBe(true);
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(['https://example.com:8443/gateway/lvtian/api/auth/session']);
+    expect(await reports()).toContainEqual(expect.objectContaining({
+        outcome: 'timeout', phase: 'session_auth', request: 'remote_model_update', elapsedMs: 8000,
+    }));
+    expect(jest.getTimerCount()).toBe(0);
+});
+
+test('旧请求迟到的 401 复用聊天刚取得的令牌，仅重发一次', async () => {
+    mockFetch.mockImplementationOnce(async () => {
+        cacheSessionToken(baseUrl, connection.keyFingerprint, 'new-session', Date.now() + 3600_000);
+        return { status: 401, ok: false, redirected: false } as Response;
+    });
+    respond(200);
+    await requestAssistantJson(connection, { ...options, path: '/api/model', method: 'POST' });
+    expect(mockFetch.mock.calls.map(([url]) => url)).toEqual([
+        'https://example.com:8443/gateway/lvtian/api/model',
+        'https://example.com:8443/gateway/lvtian/api/model',
+    ]);
+    expect(mockFetch.mock.calls[1][1]?.headers).toMatchObject({ Authorization: 'Bearer new-session' });
+});
+
+test('聊天认证解除同一设备的兑换等待，诊断区分共享兑换和实际发送', async () => {
+    jest.useFakeTimers();
+    clearAllAuthSessions();
+    mockFetch.mockImplementationOnce(() => new Promise(() => {}));
+    respond(200);
+    respond(200);
+    const pending = (['remote_model_read', 'remote_permission_read'] as const).map(request =>
+        requestAssistantJson(connection, { ...options, diagnostic: startHttpReadDiagnostic(request, true) }));
+    await jest.advanceTimersByTimeAsync(350);
+    cacheSessionToken(baseUrl, connection.keyFingerprint, 'active-session', Date.now() + 3600_000);
+    await Promise.all(pending);
+    expect(mockFetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    const rows = await reports();
+    expect(rows).toHaveLength(2);
+    expect(rows[0].attempts[0].traceId).toBe(rows[1].attempts[0].traceId);
+    expect(rows.map(row => row.attempts[0].shared).sort()).toEqual([false, true]);
+    for (const row of rows) {
+        expect(row.attempts).toMatchObject([
+            { kind: 'session', source: 'websocket', startMs: 0, endMs: 350 },
+            { kind: 'request', startMs: 350, status: 200 },
+        ]);
+    }
+    expect(jest.getTimerCount()).toBe(0);
+});
+
+test('业务 401、会话兑换及重试按顺序关联独立编号', async () => {
+    respond(401);
+    respond(200, jest.fn().mockResolvedValue({ sessionToken: 'fixture', expiresAt: Date.now() + 3600_000 }));
+    respond(200);
+    await requestAssistantJson(connection, {
+        ...options, method: 'POST', path: '/api/model', diagnostic: startHttpReadDiagnostic('remote_model_update'),
+    });
+    const ids = mockFetch.mock.calls.map(([, init]) => (init?.headers as Record<string, string>)['X-Lvtian-Trace']);
+    expect(new Set(ids).size).toBe(3);
+    const [row] = await reports();
+    expect(row.attempts).toMatchObject([
+        { kind: 'request', traceId: ids[0], status: 401 },
+        { kind: 'session', traceId: ids[1] },
+        { kind: 'request', traceId: ids[2], status: 200 },
+    ]);
+    expect(JSON.stringify(row)).not.toMatch(/fixture|client-session-token|example\.com/);
 });
 
 test('sanitizes transport errors and logs only fixed categories, with no implicit retry', async () => {

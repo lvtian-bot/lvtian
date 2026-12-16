@@ -44,6 +44,7 @@ export type EngineMessageCode =
     | 'task_stopped' // 任务被用户手动终止
     | 'approval_timeout' // 审批超时未应答，任务已终止
     | 'task_timeout' // 连续无实质进展超时，当前轮已取消
+    | 'chatgpt_auth_expired' // 主聊天当前轮使用的 ChatGPT 授权被拒绝
     | 'engine_refusal' // 模型拒绝了本次请求
     | 'engine_error'; // 引擎执行异常，detail 透传技术原因
 
@@ -59,6 +60,12 @@ export interface EngineStatusPayload {
 
 export type EngineFailure = 'authentication' | 'quota' | 'context_overflow' | 'transient' | 'attachment_too_large' | 'unknown';
 
+function isCredentialFailure(code?: string, status?: number): boolean {
+    return status === 401 || code === 'HTTP_401' || code === 'AUTH'
+        || code === 'INVALID_CREDENTIAL' || code === 'MISSING_CREDENTIAL'
+        || code === 'ACCOUNT_SIGN_IN_REQUIRED' || code === 'ACCOUNT_TOKEN_INVALID';
+}
+
 function classifyEngineFailure(message: string, code?: string, status?: number): EngineFailure {
     if (code === 'CONTEXT_WINDOW_EXCEEDED'
         || /detected context overflow|context[_ ]window[_ ]exceeded|context[_ ]length[_ ]exceeded|exceeds the context window/i.test(message)) {
@@ -71,9 +78,7 @@ function classifyEngineFailure(message: string, code?: string, status?: number):
         || /usage limit has been reached|quota[_ ]exceeded|insufficient_quota|account[_ ]quota(?:[_ ]exceeded)?/i.test(message)) {
         return 'quota';
     }
-    if (status === 401 || code === 'HTTP_401' || code === 'AUTH'
-        || code === 'INVALID_CREDENTIAL' || code === 'MISSING_CREDENTIAL'
-        || code === 'ACCOUNT_SIGN_IN_REQUIRED' || code === 'ACCOUNT_TOKEN_INVALID'
+    if (isCredentialFailure(code, status)
         || /authentication token has expired|invalid[_ ]credential|missing[_ ]credential|account[_ ]sign[_ ]in[_ ]required|account[_ ]token[_ ]invalid|invalid[_ ]api[_ ]key|\b401\b|unauthorized/i.test(message)) {
         return 'authentication';
     }
@@ -1023,6 +1028,7 @@ export class WebEngineManager {
         let pendingBackground: string | null = null;
         let shouldRotate = false;
         let promptedEngineSession: string | undefined;
+        let promptedProvider: string | undefined;
         const workspaceLifetime = new AbortController();
         try {
             // Freeze legacy/new-session fallback before background state/usage writes move updatedAt.
@@ -1159,6 +1165,10 @@ export class WebEngineManager {
                 return;
             }
             promptedEngineSession = engineSessionId;
+            // 进行中允许切换模型。用提交这一轮时的提供商判断授权错误。
+            if (sessionId === 'main' && this.mainSessionModel?.sessionId === engineSessionId) {
+                promptedProvider = this.mainSessionModel.value?.provider;
+            }
             // 汇报的消息编号跨尝试稳定。仅在报告库确认可重试后产生新请求号，
             // 避免 Web 把新尝试识别为已完成的重复请求，导致一直等待不存在的新一轮。
             const requestId = source === 'task_report' ? randomUUID() : assistantMessageId;
@@ -1208,8 +1218,11 @@ export class WebEngineManager {
                 failureStatus !== undefined ? `status=${failureStatus}` : '',
             ].filter(Boolean).join(' ');
             console.error(`[WebEngine] 执行任务异常: ${failure}${meta ? ` (${meta})` : ''}${detail ? ` - ${detail}` : ''}`);
+            const chatGptAuthFailed = promptedProvider === 'openai-codex'
+                && err instanceof TurnFailure && failure === 'authentication'
+                && (isCredentialFailure(failureCode, failureStatus) || /authentication token has expired/i.test(message));
             this.finishExecution(sessionId, 'error', {
-                code: 'engine_error', detail: message, failure,
+                code: chatGptAuthFailed ? 'chatgpt_auth_expired' : 'engine_error', detail: message, failure,
                 promptSettled: promptedEngineSession !== undefined && err instanceof TurnFailure,
             });
         } finally {

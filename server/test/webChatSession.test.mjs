@@ -272,9 +272,14 @@ test('忽略被打断消息、透传 TurnFailure 错误码分类，并在重连�
     const failures = [
         new TurnFailure('generic failure', 'CONTEXT_WINDOW_EXCEEDED', 400),
         new TurnFailure('generic failure', 'ACCOUNT_SIGN_IN_REQUIRED', 401),
+        new TurnFailure('generic failure', 'AUTH', 401),
+        new TurnFailure('generic failure', 'QUOTA', 429),
     ];
     const seenFailures = [];
+    const codes = [];
+    const dshProfileDir = path.join(root, 'profile');
     const manager = new WebEngineManager(root, new MemoryManager(root), new SessionManager(path.join(root, 'data')), {
+        dshProfileDir,
         connectEngine: async () => ({
             transport: {
                 async create() { return 's-1'; },
@@ -289,16 +294,22 @@ test('忽略被打断消息、透传 TurnFailure 错误码分类，并在重连�
         }),
     });
     t.after(async () => { await manager.stopAll(); });
-    for (const i of [1, 2]) {
+    for (const i of [1, 2, 3, 4]) {
+        const provider = i < 3 ? 'deepseek-official' : 'openai-codex';
+        setDshModelSelection({ provider, model: 'test' }, dshProfileDir);
         await manager.execute('main', `msg-${i}`, 'hi', {
             onDelta() {},
             onToolCall() {},
             onStatusChange(status, payload) {
-                if (status === 'error') seenFailures.push(payload?.failure);
+                if (status === 'error') {
+                    seenFailures.push(payload?.failure);
+                    codes.push(payload?.code);
+                }
             },
         });
     }
-    assert.deepEqual(seenFailures, ['context_overflow', 'authentication']);
+    assert.deepEqual(seenFailures, ['context_overflow', 'authentication', 'authentication', 'quota']);
+    assert.deepEqual(codes, ['engine_error', 'engine_error', 'chatgpt_auth_expired', 'engine_error']);
 
     // 轮次已归属后遇到第二个 snapshot，应先尽力取消底层轮次再抛出 web_chat_subscription_replaced。
     let cancelCalled = 0;

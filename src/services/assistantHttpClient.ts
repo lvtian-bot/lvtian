@@ -1,4 +1,5 @@
 import { fetch } from 'expo/fetch';
+import { scheduleHttpDeadline } from './httpDeadline';
 import { type EndpointValidationReason, validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { classifyNetworkError } from '../utils/networkErrorCategory';
 import {
@@ -18,6 +19,9 @@ type AssistantHttpErrorCode = 'invalid_endpoint' | 'invalid_token' | 'cancelled'
     | 'redirect_blocked' | 'unauthorized' | 'http_error' | 'invalid_response' | 'network';
 
 export class AssistantHttpError extends Error {
+    // 兑换阶段失败时，设置写入尚未发出或已被服务端明确拒绝。
+    duringSessionAuth = false;
+
     constructor(
         readonly code: AssistantHttpErrorCode,
         readonly status?: number,
@@ -110,6 +114,7 @@ export async function requestAssistantHttp<T>(
 ): Promise<T> {
     if (signal?.aborted) throw new AssistantHttpError('cancelled');
 
+    let waitingForSession = false;
     const controller = new AbortController();
     let activeAttemptController: AbortController | undefined;
     let stallTimer: ReturnType<typeof setTimeout> | undefined;
@@ -134,7 +139,7 @@ export async function requestAssistantHttp<T>(
         if (interruption) throw interruption;
     };
     signal?.addEventListener('abort', cancel);
-    const timer = setTimeout(() => interrupt('timeout'), timeoutMs);
+    const clearDeadline = scheduleHttpDeadline(deadline, () => interrupt('timeout'));
 
     try {
         const value = await Promise.race([interrupted, (async () => {
@@ -152,13 +157,15 @@ export async function requestAssistantHttp<T>(
                 throw new AssistantHttpError('invalid_token');
             }
 
-            diagnostic?.mark('response_headers');
-
             const obtainSessionToken = async (forceRefresh: boolean): Promise<string | undefined> => {
                 if (!fingerprint) return undefined;
+                waitingForSession = true;
+                diagnostic?.mark('session_auth');
                 try {
                     return await ensureSessionToken(baseUrl, fingerprint, {
                         forceRefresh,
+                        onExchange: diagnostic?.recordExchange,
+                        onSessionReady: diagnostic?.sessionReady,
                         signal: controller.signal,
                         allowHttp,
                         transport: (authUrl, authReq) => transport(authUrl, authReq),
@@ -178,6 +185,8 @@ export async function requestAssistantHttp<T>(
                         throw new AssistantHttpError(error.code, error.status, error.category, error.endpointReason);
                     }
                     throw error;
+                } finally {
+                    diagnostic?.finishExchange();
                 }
             };
 
@@ -192,21 +201,25 @@ export async function requestAssistantHttp<T>(
             for (let authAttempt = 0; ; authAttempt++) {
                 const attemptToken = !fingerprint
                     ? undefined
-                    : authAttempt === 0 && !forceRefreshAuth
-                        ? (getCachedSessionToken(baseUrl, fingerprint) ?? await obtainSessionToken(false))
-                        : await obtainSessionToken(true);
+                    : forceRefreshAuth
+                        ? await obtainSessionToken(true)
+                        : (getCachedSessionToken(baseUrl, fingerprint) ?? await obtainSessionToken(false));
                 checkActive();
                 const headers: Record<string, string> = {
                     ...(attemptToken ? { Authorization: `Bearer ${attemptToken}` } : {}),
                     ...(payload ? { 'Content-Type': 'application/json' } : {}),
                 };
-                const sendAttempt = (attemptSignal: AbortSignal) => transport(endpoint, {
-                    method,
-                    headers,
-                    ...(bodyText !== undefined ? { body: bodyText } : {}),
-                    redirect: 'error',
-                    signal: attemptSignal,
-                });
+                const sendAttempt = (attemptSignal: AbortSignal) => {
+                    waitingForSession = false;
+                    const traceId = diagnostic?.startAttempt();
+                    return transport(endpoint, {
+                        method,
+                        headers: traceId ? { ...headers, 'X-Lvtian-Trace': traceId } : headers,
+                        ...(bodyText !== undefined ? { body: bodyText } : {}),
+                        redirect: 'error',
+                        signal: attemptSignal,
+                    });
+                };
 
                 try {
                     // Expo refuses redirects before replaying the request.
@@ -258,6 +271,8 @@ export async function requestAssistantHttp<T>(
 
                 checkActive();
                 if (response.status === 401 && !response.redirected && fingerprint && !forceRefreshAuth && authAttempt === 0) {
+                    diagnostic?.mark('response_headers', 401);
+                    activeAttemptController?.abort();
                     invalidateSessionToken(baseUrl, fingerprint, attemptToken);
                     continue;
                 }
@@ -292,15 +307,16 @@ export async function requestAssistantHttp<T>(
     } catch (error: unknown) {
         if (Date.now() >= deadline) interrupt('timeout');
         const failure = interruption ?? error;
-        if (failure instanceof AssistantHttpError && failure.code !== 'cancelled') {
-            diagnostic?.fail(failure.code, networkError);
+        if (failure instanceof AssistantHttpError) {
+            failure.duringSessionAuth = waitingForSession;
+            if (failure.code !== 'cancelled') diagnostic?.fail(failure.code, networkError);
         }
         // Release an unread response body and pending native I/O.
         if (!controller.signal.aborted) controller.abort();
         if (activeAttemptController && !activeAttemptController.signal.aborted) activeAttemptController.abort();
         throw failure;
     } finally {
-        clearTimeout(timer);
+        clearDeadline();
         if (stallTimer !== undefined) clearTimeout(stallTimer);
         signal?.removeEventListener('abort', cancel);
     }

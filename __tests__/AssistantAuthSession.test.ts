@@ -238,6 +238,36 @@ describe('assistantAuthSession', () => {
         });
     });
 
+    it('聊天认证只唤醒同一身份的普通请求，主动验证等到签名兑换完成', async () => {
+        const exchange = deferred<{ status: number; ok: boolean; redirected: boolean; json: () => Promise<unknown> }>();
+        mockFetch.mockReturnValueOnce(exchange.promise);
+        const check = ensureSessionToken(serverUrl, fingerprint, { forceRefresh: true });
+        const ordinary = ensureSessionToken(serverUrl, fingerprint);
+        const signal = mockFetch.mock.calls[0][1].signal;
+        cacheSessionToken(serverUrl, 'other', 'wrong-device');
+        cacheSessionToken('https://elsewhere.test', fingerprint, 'wrong-server');
+        cacheSessionToken(serverUrl, fingerprint, 'near-expiry', Date.now() + 1000);
+        cacheSessionToken('wss://BOT.example.com:8443/gateway/', fingerprint, 'current');
+        await expect(ordinary).resolves.toBe('current');
+        expect(signal.aborted).toBe(false);
+        exchange.resolve({ status: 200, ok: true, redirected: false, json: async () => ({ sessionToken: 'check' }) });
+        await expect(check).resolves.toBe('check');
+        expect(getCachedSessionToken(serverUrl, fingerprint)).toBe('current');
+    });
+
+    it('清空会话会终止在途兑换，迟到的结果不能覆盖新身份', async () => {
+        const exchange = deferred<{ status: number; ok: boolean; redirected: boolean; json: () => Promise<unknown> }>();
+        mockFetch.mockReturnValueOnce(exchange.promise);
+        const pending = ensureSessionToken(serverUrl, fingerprint);
+        clearAllAuthSessions();
+        await expect(pending).rejects.toMatchObject({ code: 'cancelled' });
+        expect(mockFetch.mock.calls[0][1].signal.aborted).toBe(true);
+        cacheSessionToken(serverUrl, fingerprint, 'new-session');
+        exchange.resolve({ status: 200, ok: true, redirected: false, json: async () => ({ sessionToken: 'old-session' }) });
+        await exchange.promise;
+        expect(getCachedSessionToken(serverUrl, fingerprint)).toBe('new-session');
+    });
+
     it('keeps concurrent force-refresh token cached when a second caller invalidates the same stale token', async () => {
         const listenerCalls: string[] = [];
         setSessionTokenListener((_url, _fp, token) => listenerCalls.push(token));

@@ -1279,6 +1279,24 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(mockSetOptions).not.toHaveBeenCalled();
     });
 
+    it('主聊天显示 ChatGPT 授权失效和重新登录路径', async () => {
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({
+                taskState: 'error',
+                messages: [{
+                    id: 'auth-error', seq: 1, role: 'assistant', content: '',
+                    timestamp: Date.now(), status: 'error', errorMessage: 'chatgpt_auth_expired',
+                }],
+            });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const texts = currentRenderer!.root.findAllByType(Text).map(node => node.props.children);
+        expect(texts).toContain(i18n.t('assistant.errorChatGptAuthExpired'));
+        expect(texts).not.toContain(i18n.t('assistant.errorEngineError'));
+        expect(i18n.t('assistant.errorChatGptAuthExpired', { lng: 'zh' })).toContain('我 → AI 智能体 → ChatGPT 账号');
+        expect(i18n.t('assistant.errorChatGptAuthExpired', { lng: 'en' })).toContain('Me → AI Agent → ChatGPT account');
+    });
+
     it('任务超时单独说明后台任务可能仍在运行，不提示直接重试', async () => {
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({

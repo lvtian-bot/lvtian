@@ -10,6 +10,7 @@ import {
     getCachedSessionToken,
     invalidateSessionToken,
     setSessionTokenListener,
+    toCanonicalHttpUrl,
 } from '../services/assistantAuthSession';
 import {
     ConnectionConfigError,
@@ -850,12 +851,9 @@ useAssistantStore.subscribe((state, previous) => {
     });
 });
 
-const normalizeBaseUrl = (url: string) =>
-    url.trim().replace(/\/+$/, '').replace(/^ws:\/\//i, 'http://').replace(/^wss:\/\//i, 'https://');
-
 setSessionTokenListener((url, keyFingerprint, token) => {
     const current = useAssistantStore.getState();
-    if (normalizeBaseUrl(current.serverUrl) === normalizeBaseUrl(url) && current.deviceKeyFingerprint === keyFingerprint) {
+    if (toCanonicalHttpUrl(current.serverUrl) === toCanonicalHttpUrl(url) && current.deviceKeyFingerprint === keyFingerprint) {
         if (current.sessionToken !== token) {
             useAssistantStore.setState({ sessionToken: token });
         }
