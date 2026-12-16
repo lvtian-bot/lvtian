@@ -187,7 +187,6 @@ export function RecordingsScreen({ navigation }: Props) {
     const listStyle = useTabFeedListStyle();
     const listRef = useRef<SectionList<RecordingItem>>(null);
     useScrollToTop(listRef);
-    const [refreshing, setRefreshing] = useState(false);
     const revision = useRecordingTransfers(state => state.revision);
     const request = useRef<AbortController | undefined>(undefined);
     const reload = useCallback(async () => {
@@ -195,7 +194,6 @@ export function RecordingsScreen({ navigation }: Props) {
         const controller = new AbortController();
         request.current = controller;
         const { signal } = controller;
-        setRefreshing(true);
         try {
             const list = await fsService.listRecordings();
             if (signal.aborted) return;
@@ -206,8 +204,6 @@ export function RecordingsScreen({ navigation }: Props) {
             show(await recordingLibrary(list, signal, show));
         } catch {
             if (!signal.aborted) setListError(true);
-        } finally {
-            if (!signal.aborted) setRefreshing(false);
         }
     }, [identity]);
     const [openId, setOpenId] = useState<string>();
@@ -225,11 +221,10 @@ export function RecordingsScreen({ navigation }: Props) {
         return () => back.remove();
     }, [isFocused, closeRow, openId]);
 
-    const { refreshControl, indicator } = useTabRefreshControl(refreshing, reload);
+    const { refreshControl } = useTabRefreshControl(false, reload);
 
     useEffect(() => {
         if (!isFocused) {
-            setRefreshing(false);
             closeRow();
             return;
         }
@@ -299,7 +294,7 @@ export function RecordingsScreen({ navigation }: Props) {
                 sections={sections}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
-                ListHeaderComponent={<TabFeedHeader label={t('recordings.title')} leading={indicator}
+                ListHeaderComponent={<TabFeedHeader label={t('recordings.title')}
                     settingsLabel={t('recordings.settings')} onSettings={() => navigation.navigate('RecordingSettings')} />}
                 keyExtractor={item => item.id}
                 contentContainerStyle={[listStyle, { paddingBottom: startButtonBottom + startButtonHeight + theme.spacing.md }]}
