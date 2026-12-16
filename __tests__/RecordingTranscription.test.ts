@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
 import * as SecureStore from 'expo-secure-store';
+import { recordingSummaryPrompt } from '../src/prompts/recordingSummary';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import { watchRecordingSummaryTitle, writeRecordingNote } from '../src/services/recordingWebDav';
 import { watchRecordingNotes, type RecordingNotes } from '../src/services/recordingTranscription';
@@ -236,6 +237,17 @@ it('总结失败保留原文，重试不再次转写', async () => {
     mode = 'ok';
     expect(await run('start')).toMatchObject({ phase: 'ready', segments });
     expect([submitted, summarized]).toEqual([1, 2]);
+});
+
+it('生成总结时将内置提示词和录音发言分别发送给模型', async () => {
+    expect((await run('start')).phase).toBe('ready');
+    const request = transport.mock.calls.find(([url]) => String(url).endsWith('/chat/completions'));
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+        messages: [
+            { role: 'system', content: recordingSummaryPrompt },
+            { role: 'user', content: '说话人1　' + segments[0].text },
+        ],
+    });
 });
 
 it('查询断网，重新打开后使用已有任务', async () => {
