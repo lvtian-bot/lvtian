@@ -319,7 +319,7 @@ test('MemoryManager loads context from workspace directory and preserves existin
     fs.rmSync(tmpDir, { recursive: true, force: true });
 });
 
-test('MemoryManager seeds the official workspace templates and leaves MEMORY until the first write', t => {
+test('MemoryManager 初始化默认模板，身份与用户信息留空，首次写入前不创建 MEMORY', t => {
     const workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-default-workspace-'));
     t.after(() => fs.rmSync(workspace, { recursive: true, force: true }));
     new MemoryManager(workspace);
@@ -327,7 +327,19 @@ test('MemoryManager seeds the official workspace templates and leaves MEMORY unt
         const source = fs.readFileSync(new URL(`../prompts/openclaw/templates/${name}`, import.meta.url), 'utf8');
         const heading = source.indexOf('# ');
         assert.ok(heading > 0);
-        assert.equal(fs.readFileSync(path.join(workspace, name), 'utf8'), source.slice(heading));
+        const body = fs.readFileSync(path.join(workspace, name), 'utf8');
+        assert.equal(body, source.slice(heading));
+        assert.doesNotMatch(body, /USER-MAINTAINED:/);
+        if (name === 'AGENTS.md') {
+            assert.doesNotMatch(body, /## Automations|### Memory Maintenance|openclaw automations/);
+        }
+        if (name === 'IDENTITY.md' || name === 'USER.md') {
+            const fields = name === 'IDENTITY.md'
+                ? ['Name', 'Creature', 'Vibe', 'Emoji', 'Avatar']
+                : ['Name', 'What to call them', 'Timezone', 'Notes'];
+            assert.deepEqual(body.split(/\r?\n/).filter(line => line.startsWith('- **')),
+                fields.map(field => `- **${field}:**`));
+        }
     }
     for (const name of ['MEMORY.md', 'BOOTSTRAP.md']) {
         assert.equal(fs.existsSync(path.join(workspace, name)), false);

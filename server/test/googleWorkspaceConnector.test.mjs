@@ -85,9 +85,14 @@ test('OAuth requests only the selected scopes and reports only the products Goog
     assert.equal(bytes.includes('fixture-refresh'), false);
     assert.equal((await fs.stat(file)).mode & 0o777, 0o600);
     const restarted = f.newConnector();
+    const updates = [];
+    const unsubscribe = restarted.watchAvailability(connected => updates.push(connected));
     assert.deepEqual(await restarted.status(), connected('calendar'));
+    assert.deepEqual(updates, [false, true]);
     assert.equal(f.requests[1].get('refresh_token'), 'fixture-refresh');
     assert.equal(restarted.disconnect().status, 'disconnected');
+    assert.deepEqual(updates, [false, true, false]);
+    unsubscribe();
     await assert.rejects(fs.stat(file), { code: 'ENOENT' });
 });
 
@@ -121,6 +126,73 @@ test('incremental authorization keeps earlier services and disconnects only the 
     // A later combined token may include Gmail's scopes; only an explicit Gmail connection enables it again.
     await connector.callback(f.begin(['tasks']), 'fixture-code');
     assert.deepEqual(await connector.status(), connected('drive', 'tasks'));
+});
+
+test('同一 Web 宿主按授权增减内置技能，模型和手机目录保持一致', { timeout: 45000 }, async t => {
+    const { fileURLToPath } = await import('node:url');
+    const { default: yaml } = await import('yaml');
+    const { WebEngineManager } = await import('../dist/webEngineManager.js');
+    const { SessionManager } = await import('../dist/sessionManager.js');
+    const { MemoryManager } = await import('../dist/memoryManager.js');
+    const { GoogleWorkspaceTools } = await import('../dist/googleWorkspaceTools.js');
+    const { prepareAutonomousJobReplyOverlay } = await import('../dist/autonomousJobReplyOverlay.js');
+    const f = await fixture(t);
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-skill-switch-'));
+    const workspace = path.join(root, 'workspace');
+    const data = path.join(root, 'data');
+    const captureFile = path.join(root, 'messages.jsonl');
+    const home = path.join(root, 'dsh');
+    const patch = path.join(root, 'fixture.patch.yml');
+    const model = { provider: 'lvtian-context-test', model: 'synthetic' };
+    await fs.writeFile(patch, yaml.stringify([
+        { id: 'acp', config: model }, { id: 'agent-default-model', config: model },
+        { id: 'session-title-llm', disabled: true },
+        { insert: [{ id: 'capture', name: fileURLToPath(new URL('./fixtures/contextCapturePlugin.mjs', import.meta.url)),
+            config: { captureFile } }] },
+    ]));
+    const sessions = new SessionManager(data, workspace);
+    const engine = new WebEngineManager(workspace, new MemoryManager(workspace), sessions, {
+        dshProfileDir: path.join(home, 'profiles', 'acp'),
+        privateEnvironment: { HOME: root, USERPROFILE: root, DSH_HOME: home, DSH_AGENTS_HOME: path.join(root, 'agents') },
+        additionalPatches: [patch, await prepareAutonomousJobReplyOverlay(data)], autonomousJobReplies: true,
+    });
+    t.after(async () => {
+        await engine.stopAll();
+        sessions.close();
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    engine.configureGoogleWorkspaceTools(new GoogleWorkspaceTools(f.connector), f.connector);
+    const google = 'lvtian-google-workspace';
+    let turn = 0;
+    async function check(connected) {
+        const catalog = await engine.listMainChatSkills();
+        assert.equal(catalog.filter(s => s.name === google).length, Number(connected));
+        assert.ok(catalog.some(s => s.name === 'lvtian-management'));
+        const prompt = '检查目录' + ++turn;
+        await engine.execute('main', prompt, prompt, { onDelta() {}, onToolCall() {}, onStatusChange() {} });
+        const messages = JSON.parse((await fs.readFile(captureFile, 'utf8')).trim().split('\n').at(-1));
+        const entries = messages.findLast(m => m.source?.kind === 'skill-catalog').source.entries;
+        assert.equal(entries.some(s => s.name === google), connected);
+        assert.ok(entries.some(s => s.name === 'lvtian-management'));
+    }
+    async function change(action) {
+        const changed = Promise.withResolvers();
+        engine.onSkillsChanged = changed.resolve;
+        await action();
+        await changed.promise;
+    }
+    await check(false);
+    const id = sessions.getDshSessionId('main');
+    await change(() => f.connector.callback(f.begin(['gmail', 'drive']), 'fixture-code'));
+    await check(true);
+    f.connector.disconnect('gmail');
+    await check(true);
+    await change(() => f.connector.disconnect('drive'));
+    await check(false);
+    await change(() => f.connector.callback(f.begin(['calendar']), 'fixture-code'));
+    await check(true);
+    assert.equal(sessions.getDshSessionId('main'), id);
+    assert.ok(!(await fs.readdir(workspace)).includes('skills'));
 });
 
 test('a new grant without previously verified scopes leaves earlier services connected', async t => {
@@ -183,8 +255,12 @@ test('refresh is shared by concurrent status requests and distinguishes revoked 
     await f.connector.callback(f.begin(['gmail']), 'fixture-code');
     f.refresh(async () => { throw new Error('fixture outage'); });
     const restarted = f.newConnector();
+    const availability = [];
+    const unsubscribe = restarted.watchAvailability(connected => availability.push(connected));
     const results = await Promise.all([restarted.status(), restarted.status()]);
     assert.deepEqual(results.map(result => result.status), ['verification_unavailable', 'verification_unavailable']);
+    assert.deepEqual(availability, [false]);
+    unsubscribe();
     assert.equal(f.requests.length, 2);
 
     f.refresh(async () => { throw new GoogleOAuthFailure(true); });
@@ -226,7 +302,7 @@ test('normal HTTP routes protect setup and return from the fixed HTTPS callback 
     server = new LvtianServer({ port: 0, host: '127.0.0.1', authorizedKeysPath, workspace: dataDir, dataDir, assistantName: 'Test' },
         sessions, memory, engine, undefined, undefined, undefined, undefined, undefined, undefined, f.connector);
     assert.equal(configure.mock.callCount(), 1);
-    assert.equal(configure.mock.calls[0].arguments[1], dataDir);
+    assert.equal(configure.mock.calls[0].arguments[1], f.connector);
     await server.start();
     const origin = `http://127.0.0.1:${server.httpServer.address().port}`;
     const { sessionToken } = await exchangeSessionToken(origin, keyPair);

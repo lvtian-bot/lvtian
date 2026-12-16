@@ -56,6 +56,7 @@ export function packageServerRelease({ serverDir, sha, outPath }) {
     const systemdUnitSrc = path.join(resolvedServerDir, 'scripts', 'lvtian-server.service');
     const installScriptSrc = path.join(resolvedServerDir, 'scripts', 'install.sh');
     const workspaceRuntimeAssets = [
+        'skills/lvtian-management/SKILL.md',
         'skills/lvtian-google-workspace/SKILL.md',
     ];
     const pkgJsonPath = path.join(resolvedServerDir, 'package.json');

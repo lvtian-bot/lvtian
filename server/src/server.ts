@@ -325,7 +325,8 @@ export class LvtianServer {
         ));
         if (this.googleWorkspace.redirectUri) {
             const workspaceTools = new GoogleWorkspaceTools(this.googleWorkspace);
-            this.webEngine.configureGoogleWorkspaceTools(workspaceTools, config.dataDir);
+            this.webEngine.configureGoogleWorkspaceTools(workspaceTools, this.googleWorkspace);
+            this.webEngine.onSkillsChanged = () => this.broadcastSession('main', { type: 'skills_changed' });
             this.nativeTasks?.configureWorkspaceTools?.({
                 tools: workspaceTools,
             });

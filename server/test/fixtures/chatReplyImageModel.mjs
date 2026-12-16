@@ -11,7 +11,7 @@ export function apply(ctx) {
         async *stream(request) {
             const messages = request.messages;
             if (!messages.some(message => message.role === 'system'
-                && message.content.some(block => block.type === 'text' && block.text.includes('embed it in the final reply')))) {
+                && message.content.some(block => block.type === 'text' && block.text.includes('![说明](</absolute/path/to/image.png>)')))) {
                 throw new Error('Markdown image guidance missing');
             }
             if (!messages.some(message => message.role === 'system'

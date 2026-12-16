@@ -1114,6 +1114,31 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
         }
     });
 
+    test('连接器状态变化立即重取目录，旧响应不能把已断开的技能加回来', async () => {
+        const receiver = client as unknown as { handleServerMessage: (message: ServerMessage) => void };
+        const visible = [{ name: 'lvtian-management', description: '管理' }];
+        const old = [...visible, { name: 'lvtian-google-workspace', description: 'Google' }];
+        type FetchResponse = Awaited<ReturnType<typeof fetch>>;
+        const response = (skills: typeof visible) => ({
+            status: 200, ok: true, redirected: false, json: async () => ({ skills }),
+        } as unknown as FetchResponse);
+        let finish!: (value: FetchResponse) => void;
+        const fetchSpy = jest.mocked(fetch).mockReset()
+            .mockReturnValueOnce(new Promise(resolve => { finish = resolve; }))
+            .mockResolvedValueOnce(response(visible));
+        try {
+            const previous = client.fetchSkills();
+            receiver.handleServerMessage({ type: 'skills_changed' });
+            expect(fetchSpy).toHaveBeenCalledTimes(2);
+            await expect(client.fetchSkills()).resolves.toEqual(visible);
+            finish(response(old));
+            await expect(previous).resolves.toEqual([]);
+            expect(useAssistantStore.getState().skills).toEqual(visible);
+        } finally {
+            fetchSpy.mockReset();
+        }
+    });
+
     test('切走再切回同一服务器，斜杠菜单不会被上次连接的旧响应覆盖', async () => {
         useAssistantStore.setState({ serverUrl: 'https://server.example.com', deviceKeyFingerprint: 'token', skills: [] });
         type FetchResponse = Awaited<ReturnType<typeof fetch>>;

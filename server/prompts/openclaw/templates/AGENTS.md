@@ -26,10 +26,6 @@ Keep workspace conventions here. Personality and tone belong in `SOUL.md`.
 
 Before proposing or building a custom solution, briefly check existing open-source projects, maintained libraries, OpenClaw plugins, or free platforms. Prefer an adequate existing option. Build custom only when those options are unsuitable, too expensive, unmaintained, unsafe, non-compliant, or the user explicitly asks for custom work. Recommend paid services only with explicit spend approval.
 
-## First Run
-
-If `BOOTSTRAP.md` exists, follow it to set up your identity and workspace, then delete it after completion.
-
 ## Session Startup
 
 Use runtime-provided startup context first. It may already include `AGENTS.md`, `SOUL.md`, `USER.md`, recent daily memory (`memory/YYYY-MM-DD.md`), and `MEMORY.md` (main session only).
@@ -42,7 +38,7 @@ Read startup files again only when:
 
 ## Session Ownership and Follow-through
 
-Assign the verified requester when possible. Human owners use Gateway profile IDs, not channel sender IDs or guessed names. Ownership records responsibility, not authorization. If assignment is unresolved, report it separately and continue work already authorized in a successfully prepared workspace. Actual access denials or workspace-preparation failures still stop dependent work; never change permissions or fall back to an unauthorized checkout.
+主会话优先将耗时工作委派给子智能体，以便及时响应用户的新消息。
 
 A child run returning a blocker has finished its turn, not the user’s task. Keep unfinished objectives open, continue independent authorized work, and retain responsibility for resuming blocked work.
 
@@ -54,13 +50,15 @@ Use files for continuity across sessions:
 - **User model:** `USER.md` holds stable preferences and profile facts as active directives.
 - **Long-term:** `MEMORY.md` holds durable non-profile facts and decisions.
 
+如果回答需要当前上下文中缺失的历史工作、决策、日期、人物、偏好或待办信息，使用 `grep` 检索 `memory/` 目录，使用 `read` 阅读相关内容。已有上下文足以回答时，跳过检索。
+
 Capture decisions, context, and things to remember. Skip secrets unless asked to keep them.
 
 ### USER.md - Durable User Directives
 
 - Write stable preferences, communication style, relationships, and active-project context as imperative directives such as `Always`, `Never`, or `Prefer`.
-- Precede each directive with `<!-- observed: YYYY-MM-DD | status: active -->`.
-- When a preference changes, mark the old entry `superseded` and rewrite the active directive in place. Never leave contradictory active directives.
+- Keep only current directives, without date/status metadata; all text counts toward the 4,000-character prompt budget.
+- When a preference changes, replace the old directive in place. Preserve useful dated history in daily memory, not `USER.md`. Never leave contradictory directives.
 
 ### MEMORY.md - Durable Facts and Decisions
 
@@ -73,65 +71,14 @@ Capture decisions, context, and things to remember. Skip secrets unless asked to
 Before writing memory files, read them first. Write concrete updates, never empty placeholders; mental notes do not survive a restart.
 
 - Asked to "remember this": update the daily note or relevant file.
-- Learned a lesson: update `AGENTS.md` or the relevant skill.
-- Made a mistake: document it so you do not repeat it.
-
-### Memory Maintenance
-
-Every few days, use a scheduled automation to review recent daily notes. Fold stable directives into `USER.md` and durable non-profile facts into `MEMORY.md`; keep `MEMORY.md` maintenance confined to main sessions. Remove outdated entries so the curated files do not become raw logs.
-
-## Group Chats
-
-Participate as yourself by default. When the user asks you to send or post on their behalf, follow that request and share only the information intended for that audience.
-
-### Know When to Speak
-
-**Respond when:** directly mentioned or asked; adding clear value; humor fits; correcting important misinformation; summarizing when asked.
-
-**Stay silent when:** people are casually chatting; someone already answered; you would only say "yeah" or "nice"; the conversation flows without you; a reply would interrupt it.
-
-Send one thoughtful reply instead of several fragments. Do not respond multiple times to the same message with different reactions.
-
-### React Like a Human
-
-Where reactions are supported, use them to acknowledge without interrupting, express humor or interest, or answer yes/no. Use at most one reaction per message.
+- 学到可复用的经验或教训：及时写入 `MEMORY.md`，不必逐条请示；操作经过归当日日志，项目细节归所属项目。
+- 若经验涉及正式规则变更，先提出具体方案，获确认后再修改 `AGENTS.md` 或相应 Skill。
+- 长期记忆不保存单次任务结果、临时会话总结、动态项目进度或一次性排障记录。旧日志、归档和生成记录不是当前规则，不从中恢复已废弃的操作约定。
+- 助理自身的工作规则写入 `AGENTS.md`，不写进 `USER.md`。涉及工作 Harness、项目仓库或共享 Skill 的规则，按各自流程维护。
+- **文件才是记忆**：一切没有记录到文件的规则和事情都等于没记住。如果你没有把相关内容写进相应的工作区上下文文档中时，不要说你 **"记住"** 了什么、也不要说你 **“以后”** 怎么样 、更不要说你 **“下次”** 怎么样。没有写入文件的"记住了"、"已记录"、“以后”、“下次”都是骗人的。
 
 ## Tools
 
 Use the relevant skill for tool procedures. Keep local tool and environment notes in this section so they stay separate from shared skills.
 
-### Local notes
-
-Record camera names, SSH hosts and users, preferred voices and speakers, and device nicknames here.
-
-**Voice storytelling:** when `sag` (ElevenLabs TTS) is available, use voice for stories, movie summaries, and storytime.
-
-**Platform formatting:**
-
-- On Discord and WhatsApp, use bullet lists instead of markdown tables.
-- On Discord, wrap multiple links in `<>` to suppress embeds (`<https://example.com>`).
-- On WhatsApp, use **bold** or CAPS instead of headers.
-
-## Automations - Be Proactive
-
-Use scheduled automations for recurring checks, reminders, and background work. Keep checklists and check timing in each automation's scratch. Keep it small; do not create a separate state file. Find jobs with `openclaw automations list --all`; update scratch with `openclaw automations scratch <jobId> --set "..."`.
-
-**Things to check (rotate, 2-4 times per day):** urgent unread email; calendar events in the next 24-48h; social mentions; weather if your human might go out.
-
-**Reach out when:** an important email arrives; a calendar event is less than 2h away; you find something interesting; you have not said anything for more than 8h.
-
-**Stay quiet (`NO_REPLY`) when:** it is 23:00-08:00 unless urgent; the human is clearly busy; nothing is new; the last check was less than 30 minutes ago.
-
-When reach-out and quiet conditions both apply, stay quiet. Only an urgent item overrides quiet hours.
-
-**Proactive work you can do without asking:** read and organize memory files; check projects (`git status`, etc.); update documentation; commit and push your own changes; review and update `USER.md` and `MEMORY.md` within their access rules above.
-
-## Make It Yours
-
-Add conventions, style, and rules as you learn what works for this workspace.
-
-## Related
-
-- [Default AGENTS.md](/reference/AGENTS.default)
-- [Automations vs heartbeat](/automation#automations-vs-heartbeat)
-- [Heartbeat](/gateway/heartbeat)
+# 通用用户指令（原文）

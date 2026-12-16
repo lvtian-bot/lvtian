@@ -1825,6 +1825,12 @@ export class AssistantClient {
                 break;
             }
 
+            case 'skills_changed': {
+                // 旧目录可能仍在请求中。让旧响应失效，再读取宿主已更新的技能目录。
+                this.skillsRequest = undefined;
+                void this.fetchSkills();
+                break;
+            }
             case 'pong': {
                 // 心跳回执
                 break;

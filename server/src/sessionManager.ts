@@ -578,7 +578,7 @@ export class SessionManager {
         for (const m of this.dialogue(sessionId)) {
             const text = this.formatMessageWithAttachments(m);
             if (!text) continue;
-            lines.push(`${m.role === 'user' ? '主人' : '助理'}: ${text}`);
+            lines.push(`${m.role === 'user' ? '用户' : '助理'}: ${text}`);
         }
         return lines.join('\n\n');
     }
@@ -606,7 +606,7 @@ export class SessionManager {
                 exclude = undefined;
                 continue;
             }
-            const speaker = m.role === 'user' ? '主人' : '助理';
+            const speaker = m.role === 'user' ? '用户' : '助理';
             const formattedText = this.formatMessageWithAttachments(m);
             let line = `${speaker}: ${formattedText}`;
 
