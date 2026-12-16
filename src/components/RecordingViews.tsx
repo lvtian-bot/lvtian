@@ -61,7 +61,7 @@ function Steps({ notes }: { notes: RecordingNotes }) {
     const seconds = (from: number) => Math.max(0, Math.floor((now - from) / 1000));
     const elapsed = notes.transcribingSince === undefined ? 0 : seconds(notes.transcribingSince);
     return (
-        <View style={styles.steps} accessibilityLiveRegion="polite">
+        <View style={styles.steps}>
             {stepPhases.map((step, index) => {
                 if (step === 'archiving' && !notes.upload) return null;
                 const done = index < current;
@@ -70,11 +70,13 @@ function Steps({ notes }: { notes: RecordingNotes }) {
                     <View key={step} style={styles.step}>
                         <Text style={[styles.mark, done && styles.markDone]}>{done ? '✓' : doing ? '…' : '○'}</Text>
                         <View style={styles.stepText}>
-                            <Text style={[styles.stepTitle, !done && !doing && styles.pending]}>{t(`recordings.step_${step}`)}</Text>
-                            {step === 'transcribing' && doing && (
+                            <Text style={[styles.stepTitle, !done && !doing && styles.pending]}
+                                accessibilityLiveRegion={doing ? 'polite' : undefined}>{t(`recordings.step_${step}`)}</Text>
+                            {step === 'transcribing' && doing && (notes.transcribingSince !== undefined || notes.checkedAt !== undefined) && (
                                 <Text style={styles.notice}>
-                                    {t('recordings.elapsed', { minutes: Math.floor(elapsed / 60), seconds: elapsed % 60 })}
-                                    {notes.checkedAt === undefined ? '' : '　' + t('recordings.checkedAgo', { seconds: seconds(notes.checkedAt) })}
+                                    {notes.transcribingSince === undefined ? '' : t('recordings.elapsed', { minutes: Math.floor(elapsed / 60), seconds: elapsed % 60 })}
+                                    {notes.transcribingSince !== undefined && notes.checkedAt !== undefined ? '　' : ''}
+                                    {notes.checkedAt === undefined ? '' : t('recordings.checkedAgo', { seconds: seconds(notes.checkedAt) })}
                                 </Text>
                             )}
                         </View>

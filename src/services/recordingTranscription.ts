@@ -18,7 +18,7 @@ export interface RecordingNotes {
     segments?: RecordingSegment[];
     summary?: string;
     hasSummary?: boolean;
-    /** 进入云端转写的时间，用于显示已用时长 */
+    /** 本次提交转写的时间，用于显示已用时长。恢复已有任务时不知道真实起点，不设置 */
     transcribingSince?: number;
     /** 最近一次向云端查询转写进度的时间 */
     checkedAt?: number;
@@ -78,6 +78,7 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
             await prepareRecordingNotes(recording);
         }
         if (!segments) {
+            let submittedAt: number | undefined;
             // Only the transcript name is known before the paid request.
             if (!status.hasTranscript) await readRecordingNote(id, 'transcript');
             if (!task || task === unknownTask) {
@@ -87,6 +88,7 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
                 await saveRecordingTask(id, unknownTask);
                 try {
                     task = await submitTranscription(file, settings, duration);
+                    submittedAt = Date.now();
                     await saveRecordingTask(id, task);
                 } catch (error) {
                     if (error instanceof QwenError && [400, 401, 403, 404, 413, 415, 422, 429].includes(error.status)) {
@@ -96,7 +98,7 @@ async function processNotes(recording: LocalRecording, start: boolean, restart: 
                     return publish('uncertain');
                 }
             }
-            transcribingSince = Date.now();
+            transcribingSince = submittedAt;
             publish('transcribing');
             const deadline = Date.now() + 60 * 60_000;
             while (!segments) {
