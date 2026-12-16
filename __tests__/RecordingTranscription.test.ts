@@ -3,6 +3,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
 import * as SecureStore from 'expo-secure-store';
+import { recordingSummaryPrompt } from '../src/prompts/recordingSummary';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import { watchRecordingSummaryTitle, writeRecordingNote } from '../src/services/recordingWebDav';
 import { watchRecordingNotes, type RecordingNotes } from '../src/services/recordingTranscription';
@@ -198,6 +199,7 @@ it('已登记总结时先通知详情页选中总结，再从网盘加载正文'
 
 it.each([
     ['# **周五**的[安排](https://example.org)\n\n## 概览\n仅留云端', '周五的安排'],
+    ['# 销量复盘与交付安排\n\n# 甲品牌销量复盘\n\n## 会后落实\n周五复核\n\n# 乙公司交付安排', '销量复盘与交付安排'],
     ['## 概览\n仅留云端', null],
 ])('已有录音补取并缓存一级标题，列表可接收后台生成结果 %s', async (content, expected) => {
     const update = jest.fn();
@@ -236,6 +238,17 @@ it('总结失败保留原文，重试不再次转写', async () => {
     mode = 'ok';
     expect(await run('start')).toMatchObject({ phase: 'ready', segments });
     expect([submitted, summarized]).toEqual([1, 2]);
+});
+
+it('生成总结时将内置提示词和录音发言分别发送给模型', async () => {
+    expect((await run('start')).phase).toBe('ready');
+    const request = transport.mock.calls.find(([url]) => String(url).endsWith('/chat/completions'));
+    expect(JSON.parse(String(request?.[1]?.body))).toMatchObject({
+        messages: [
+            { role: 'system', content: recordingSummaryPrompt },
+            { role: 'user', content: '说话人1　' + segments[0].text },
+        ],
+    });
 });
 
 it('查询断网，重新打开后使用已有任务', async () => {
