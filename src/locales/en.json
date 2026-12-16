@@ -563,11 +563,7 @@
   "statusBanner": {
     "unconfigured": "Cloud not configured: Using local storage only",
     "uploadFailed": "Last upload failed",
-    "uploadFailedShort": "Upload failed",
-    "conflict": "Conflict: Local and Cloud modified",
-    "resolveUseLocal": "Overwrite Cloud with Local",
-    "resolveUseCloud": "Use Cloud Version",
-    "resolveSaveCopy": "Save Copy"
+    "uploadFailedShort": "Upload failed"
   },
   "assistant": {
     "dateToday": "Today",

@@ -6,7 +6,7 @@ import { readConnectionDiagnostics } from './connectionDiagnostics';
 import { readOperationReports } from './operationDiagnostics';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
-import { useFileMetadataStore } from '../store/useFileMetadataStore';
+import { pendingFlashCount } from './flashOutbox';
 
 export type DiagnosticExportResult =
     | { status: 'saved'; fileName: string; uri: string }
@@ -38,15 +38,6 @@ export function buildEnvironmentReport(connectionMissedWrites: number): string {
     try {
         const assistantState = useAssistantStore.getState();
         const settingsState = useSettingsStore.getState();
-        const metadataMap = useFileMetadataStore.getState().metadata || {};
-
-        let cloudFailedCount = 0;
-        let cloudConflictCount = 0;
-        for (const meta of Object.values(metadataMap)) {
-            if (meta?.uploadState === 'failed') cloudFailedCount += 1;
-            else if (meta?.uploadState === 'conflict-failed') cloudConflictCount += 1;
-        }
-
         return JSON.stringify({
             type: 'environment',
             time: new Date().toISOString(),
@@ -71,8 +62,7 @@ export function buildEnvironmentReport(connectionMissedWrites: number): string {
             permissionMode: assistantState.permissionMode,
             modelConfigured: Boolean(assistantState.agentModelSelection),
             cloudProvider: settingsState.cloudProvider,
-            cloudFailedCount,
-            cloudConflictCount,
+            flashPendingCount: pendingFlashCount(settingsState),
             connectionMissedWrites,
         });
     } catch {

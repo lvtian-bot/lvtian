@@ -560,11 +560,7 @@
   "statusBanner": {
     "unconfigured": "未配置云服务：当前仅使用本地存储",
     "uploadFailed": "上次上传失败",
-    "uploadFailedShort": "上传失败",
-    "conflict": "本地和云端已同时修改 (冲突)",
-    "resolveUseLocal": "上传本地覆盖云端",
-    "resolveUseCloud": "使用云端版本",
-    "resolveSaveCopy": "保存副本"
+    "uploadFailedShort": "上传失败"
   },
   "assistant": {
     "dateToday": "今天",

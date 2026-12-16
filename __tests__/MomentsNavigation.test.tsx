@@ -34,7 +34,7 @@ import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assista
 import { automaticTaskService } from '../src/services/AutomaticTaskService';
 import { cloudService } from '../src/services/CloudService';
 import { flashNoteService } from '../src/services/FlashNoteService';
-import { syncService } from '../src/services/SyncService';
+import { flashOutbox } from '../src/services/flashOutbox';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
@@ -530,65 +530,35 @@ describe('从绿天底栏进入动态', () => {
         expect(catalog).toHaveBeenCalledTimes(2);
     });
 
-    it('闪念自动和手动刷新共用标题旁的进度，仍复用进行中的请求并保留冷却和冲突提示', async () => {
-        const online = jest.spyOn(Network, 'getNetworkStateAsync').mockResolvedValue({ isConnected: true });
+    it('闪念自动和手动刷新共用标题进度，并发合并，每次回到闪念都重新读取', async () => {
+        jest.spyOn(Network, 'getNetworkStateAsync').mockResolvedValue({ isConnected: true });
+        jest.spyOn(flashOutbox, 'read').mockResolvedValue([]);
+        const previous = useSettingsStore.getState();
+        const account = { server: 'https://example.test', username: 'A' };
+        useSettingsStore.setState({ cloudProvider: 'webdav', webDavConfig: account });
         jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
-        jest.spyOn(cloudService, 'headFile').mockResolvedValue(null);
-        jest.spyOn(cloudService, 'uploadFile').mockResolvedValue({ etag: 'uploaded', lastModified: '2026-11-28T09:00:00Z' });
-        jest.mocked(flashNoteService.getSortedFilePaths).mockResolvedValue(['flash_notes.md']);
-        const batch = jest.spyOn(syncService, 'syncBatchFiles');
-        const successful: Awaited<ReturnType<typeof syncService.syncBatchFiles>> = {
-            synced: 1, errors: 0, conflicts: 0, conflictedFiles: [], errorFiles: [],
-        };
-        let finishAuto!: (value: typeof successful) => void;
-        batch.mockImplementationOnce(() => new Promise(resolve => { finishAuto = resolve; }));
-        await mount();
-        jest.mocked(flashNoteService.syncAll).mockRestore();
-        await tapTab('Flash');
-        expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(1);
-
-        await act(async () => { expect(await syncService.uploadFile('unrelated.md')).toBe(true); });
-        expect(refreshIndicators('Flash')).toHaveLength(1);
-
-        await act(async () => renderer.unmount());
-        await mount();
-        await tapTab('Flash');
-        expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(1);
-
-        await onPull('Flash');
-        await onPull('Flash');
-        expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(1);
-        await act(async () => { finishAuto(successful); });
-        expect(refreshIndicators('Flash')).toHaveLength(0);
-        expect(texts()).not.toContain('✅');
-
-        await tapTab('Chat');
-        await tapTab('Flash');
-        await onPull('Flash');
-        expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(0);
-
-        jest.mocked(Date.now).mockReturnValue(first.clippedAt + 10_001);
-        online.mockRejectedValueOnce(new Error('network state unavailable'));
-        await act(async () => { await expect(flashNoteService.syncAll()).rejects.toThrow('network state unavailable'); });
-        online.mockRejectedValueOnce(new Error('network state unavailable'));
-        await tapTab('Chat');
-        await tapTab('Flash');
-        expect(batch).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Flash')).toHaveLength(0);
-
-        let finishManual!: (value: typeof successful) => void;
-        batch.mockImplementationOnce(() => new Promise(resolve => { finishManual = resolve; }));
-        await onPull('Flash');
-        expect(batch).toHaveBeenCalledTimes(2);
-        expect(refreshIndicators('Flash')).toHaveLength(1);
-        await act(async () => { finishManual({ ...successful, conflicts: 1, conflictedFiles: ['notes/conflicted.md'] }); });
-        expect(refreshIndicators('Flash')).toHaveLength(0);
-        expect(texts()).toContain('⚠️');
-        expect(texts().some(value => typeof value === 'string' && value.includes('conflicted.md'))).toBe(true);
+        jest.spyOn(cloudService, 'getAccount').mockReturnValue(account);
+        const firstRead = Promise.withResolvers<null>();
+        const read = jest.spyOn(cloudService, 'readFlashFile').mockResolvedValue(null).mockReturnValueOnce(firstRead.promise);
+        try {
+            await mount();
+            jest.mocked(flashNoteService.syncAll).mockRestore();
+            await tapTab('Flash');
+            expect(read).toHaveBeenCalledTimes(1);
+            expect(refreshIndicators('Flash')).toHaveLength(1);
+            await onPull('Flash');
+            await onPull('Flash');
+            expect(read).toHaveBeenCalledTimes(1);
+            await act(async () => { firstRead.resolve(null); });
+            expect(refreshIndicators('Flash')).toHaveLength(0);
+            await tapTab('Chat');
+            await tapTab('Flash');
+            expect(read).toHaveBeenCalledTimes(2);
+            await onPull('Flash');
+            expect(read).toHaveBeenCalledTimes(3);
+        } finally {
+            await act(async () => { useSettingsStore.setState(previous); });
+        }
     });
 
     it('点主聊天头像和名字进入工作记录，实时更新列表、详情标题并可从对账恢复', async () => {
