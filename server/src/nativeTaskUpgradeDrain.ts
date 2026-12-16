@@ -1,5 +1,6 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-jobs';
+import { isAutonomousWake } from './backgroundJobRecovery.js';
 
 export const inject = ['schedule', 'agents', 'sessions'];
 
@@ -40,10 +41,8 @@ export function apply(ctx: Context): void {
                 reply(false);
                 return;
             }
-            const isJobNotice = (message: { source: { kind: string; form?: string } }) =>
-                message.source.kind === 'tool-jobs' && message.source.form === 'notice';
             const hasLiveJobs = () => (jobs?.list().some(job => job.status === 'running' || job.status === 'stopping') ?? false)
-                || agents.list().some(agent => agent.inbox.nextTurn.some(isJobNotice) || (agent.inbox.nextStep?.some(isJobNotice) ?? false));
+                || agents.list().some(agent => agent.inbox.nextTurn.some(isAutonomousWake) || (agent.inbox.nextStep?.some(isAutonomousWake) ?? false));
             let frozen = false;
             let wakeWait: (() => void) | undefined;
             const lease = {

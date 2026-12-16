@@ -139,8 +139,9 @@ test('joint reports publish once, retain interrupted progress, and stay deleted 
     initial.addMessage('main', { id: 'active', role: 'assistant', content: 'progress', status: 'processing', timestamp: Date.now() });
     const jobs = collectBackgroundRecovery(session, [register('a', 12), register('b', 12), settled('a'), settled('b'),
         start(1), ...notice('a', 'a1'), ...notice('b', 'b1'), reply(1, 'joint'), complete(1)], 10, 30);
-    const read = async () => {
-        await fs.writeFile(path.join(dataDir, 'background-recovery.json'), '{"since":1,"clean":false}');
+    jobs.push({ standalone: { turn: 2, started: 20, text: 'standalone' } });
+    const read = async autonomousSince => {
+        await fs.writeFile(path.join(dataDir, 'background-recovery.json'), JSON.stringify({ since: 1, clean: false, autonomousSince }));
         const server = new LvtianServer({ workspace: root, dataDir, host: '127.0.0.1', port: 0 }, new SessionManager(dataDir), new MemoryManager(root), {
             supportsBackgroundRecovery: () => true, readBackgroundRecovery: async () => jobs, stopAll: async () => {},
         });
@@ -153,6 +154,11 @@ test('joint reports publish once, retain interrupted progress, and stay deleted 
         [['progress', 'service_restarted'], ['joint', undefined]]);
     assert.equal(saved.deleteMessage('main', autonomousReplyId(session, 1)), true);
     assert.deepEqual((await read()).getOrCreateSession('main').messages.map(m => m.content), ['progress']);
+    for (let i = 0; i < 2; i++) {
+        assert.deepEqual((await read(10)).getOrCreateSession('main').messages.map(m => m.content), ['progress', 'standalone']);
+    }
+    assert.equal((await read(10)).deleteMessage('main', autonomousReplyId(session, 2)), true);
+    assert.deepEqual((await read(10)).getOrCreateSession('main').messages.map(m => m.content), ['progress']);
 });
 
 test('exact native claims yield receipt candidates, not guesses based on cancellation, labels, or adjacent jobs', () => {

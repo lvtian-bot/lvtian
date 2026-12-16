@@ -18,6 +18,7 @@ interface Response {
 
 interface SupplementTurn {
     number: number;
+    owner: string;
     signal: AbortSignal;
     failure?: Error;
 }
@@ -61,7 +62,7 @@ export function apply(ctx: Context): (() => void) | void {
             };
             requests.set(requestId, settle);
             signal.addEventListener('abort', abort, { once: true });
-            process.send!({ type: 'take_supplement', requestId, sessionId: agent.session.id },
+            process.send!({ type: 'take_supplement', requestId, sessionId: agent.session.id, owner: turns.get(agent)?.owner },
                 error => { if (error) settle(); });
         });
         if (!result?.message) return;
@@ -124,8 +125,10 @@ export function apply(ctx: Context): (() => void) | void {
     const stopStep = ctx.on('agent/pre-step', async ({ agent, turn, messages, signal }, next) => {
         const decision = await next();
         if (decision.kind !== 'enter' || agent.session.header.parentSession || agent.session.header.agentPreset !== CHAT_PRESET) return decision;
-        if (messages.some(m => m.source.kind === 'user')) {
-            turns.set(agent, { number: turn, signal });
+        const source = messages.find(m => m.source.kind === 'user')?.source;
+        // Preserve the original Web request across subsequent steered supplements.
+        if (turns.get(agent)?.number !== turn && source?.kind === 'user' && 'rpcId' in source && typeof source.rpcId === 'string') {
+            turns.set(agent, { number: turn, signal, owner: source.rpcId });
         }
         const active = turns.get(agent);
         if (active?.number !== turn) {

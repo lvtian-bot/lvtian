@@ -14,6 +14,7 @@ export interface BackgroundRecoveryWindow {
 
 export interface BackgroundRecoveryCheckpoint {
     since: number;
+    autonomousSince?: number;
     clean: boolean;
     pending: BackgroundRecoveryWindow[];
 }
@@ -28,11 +29,11 @@ function validWindow(value: unknown): value is BackgroundRecoveryWindow {
 
 export function readRecoveryCheckpoint(value: unknown): BackgroundRecoveryCheckpoint {
     if (!value || typeof value !== 'object') throw new Error('background_recovery_invalid_checkpoint');
-    const { since, clean, pending = [] } = value as Record<string, unknown>;
+    const { since, clean, pending = [], autonomousSince } = value as Record<string, unknown>;
     if (!validTime(since) || typeof clean !== 'boolean' || !Array.isArray(pending) || !pending.every(validWindow)) {
         throw new Error('background_recovery_invalid_checkpoint');
     }
-    return { since, clean, pending };
+    return { since, clean, pending, autonomousSince: validTime(autonomousSince) ? autonomousSince : undefined };
 }
 
 /** Deduplicate identical or overlapping ranges without discarding an uninspected session. */
@@ -59,6 +60,38 @@ export interface BackgroundRecoveryJob {
     finalReply?: { turn: number; text: string; jobIds: string[] };
 }
 
+export type BackgroundRecoveryEntry = BackgroundRecoveryJob | { standalone: { turn: number; text: string; started: number } };
+
+interface Input { id: string; source: { kind: string; form?: string } }
+const nativeContext = new Set(['runtime-context', 'time-context', 'agent-instructions', 'skill-catalog']);
+
+export function isAutonomousWake({ source: { kind, form } }: Pick<Input, 'source'>): boolean {
+    return (kind === 'tool-jobs' || kind === 'subagent-settled' || kind === 'tool-goal') && form === 'notice'
+        || kind === 'agent-message' && form === 'relay' || kind === 'goal' && form === undefined;
+}
+
+/** Live and replay paths must agree: claim and append the same input, never infer a wake from context. */
+export class AutonomousInputs {
+    private readonly claimed = new Map<string, string>();
+    private entered = false;
+    mixed = false;
+    get eligible(): boolean { return this.entered && !this.mixed && !this.claimed.size; }
+    claim(input: Input): void {
+        if (input.id && isAutonomousWake(input)) this.claimed.set(input.id, input.source.kind);
+        else this.mixed = true;
+    }
+    append(input: Input): boolean {
+        const kind = this.claimed.get(input.id);
+        if (kind && kind === input.source.kind && isAutonomousWake(input)) {
+            this.claimed.delete(input.id);
+            this.entered = true;
+            return true;
+        }
+        if (kind || !nativeContext.has(input.source.kind)) this.mixed = true;
+        return false;
+    }
+}
+
 export function autonomousReplyId(sessionId: string, turn: number): string {
     return 'job-reply-' + createHash('sha256').update(`${sessionId}:${turn}`).digest('hex');
 }
@@ -74,24 +107,24 @@ export function backgroundRecoveryId(sessionId: string, jobId: string): string {
 /** Read committed native facts without resuming, replaying, or including tool results in IPC. */
 export function collectBackgroundRecovery(
     sessionId: string, events: readonly SessionEvent[], since: number, before: number,
-): BackgroundRecoveryJob[] {
+): BackgroundRecoveryEntry[] {
     const jobs = new Map<string, BackgroundRecoveryJob>();
+    const standalone: { turn: number; text: string; started: number }[] = [];
     const attachedBashCalls = new Map<string, { step: number; jobIds: string[] }>();
     const attachedBashResults = new Set<string>();
     const rootBash = new Set<string>();
     const promoted = new Set<string>();
     const reads = new Map<string, string>();
-    const inbox: Record<'next-step' | 'next-turn', { id: string; source: { kind: string; form?: string } }[]> = { 'next-step': [], 'next-turn': [] };
-    const nativeContext = new Set(['runtime-context', 'time-context', 'agent-instructions', 'skill-catalog']);
+    const inbox: Record<'next-step' | 'next-turn', Input[]> = { 'next-step': [], 'next-turn': [] };
     let previous: SessionEvent | undefined;
     let turn: {
-        number: number; mixed: boolean; claimed: Set<string>; notices: Set<string>;
+        number: number; started: number; inputs: AutonomousInputs; notices: Set<string>;
         foregroundReads: Set<string>; finalMessageId?: string;
         unsafe: boolean; finalText?: string; aborted: Set<string>;
     } | undefined;
     const retainReceiptCandidates = () => {
         // The App receipt proves delivery even if the tail of the native turn was torn by the crash.
-        if (turn && !turn.mixed) for (const id of turn.notices) jobs.get(id)?.reportTurns.push(turn.number);
+        if (turn && !turn.inputs.mixed) for (const id of turn.notices) jobs.get(id)?.reportTurns.push(turn.number);
     };
     for (const event of events) {
         if (event.time >= before) continue;
@@ -115,7 +148,7 @@ export function collectBackgroundRecovery(
             }
             case 'turn/start':
                 turn = {
-                    number: event.data.turn, mixed: false, claimed: new Set(), notices: new Set(),
+                    number: event.data.turn, started: event.time, inputs: new AutonomousInputs(), notices: new Set(),
                     foregroundReads: new Set(), unsafe: event.time < since, aborted: new Set(),
                 };
                 reads.clear();
@@ -124,23 +157,20 @@ export function collectBackgroundRecovery(
             case 'agent/inbox/spliced': {
                 const { target, start, removedCount, inserted, outcome } = event.data;
                 const removed = inbox[target].splice(start, removedCount ?? 0, ...inserted.map(({ id, source }) => ({ id, source })));
-                if (!outcome && turn) for (const { id, source } of removed) {
-                    if (source.kind !== 'tool-jobs' || source.form !== 'notice') turn.mixed = true;
-                    else turn.claimed.add(id);
-                }
+                if (!outcome && turn) for (const input of removed) turn.inputs.claim(input);
                 break;
             }
             case 'user/message': {
                 if (!turn || event.surfaceOp !== 'append') break;
-                const source: { kind: string; form?: string } = event.data.source;
-                if (source.kind === 'tool-jobs' && source.form === 'notice') {
+                if (!turn.inputs.append(event.data)) break;
+                turn.finalText = undefined;
+                if (event.data.source.kind === 'tool-jobs') {
                     const first = event.data.content[0];
                     // rc.5's native notice starts with this exact job id; never infer it from a label or timestamp.
                     const id = first?.type === 'text' ? /^background job ([\w-]+)(?=\s|[.:]|$)/.exec(first.text)?.[1] : undefined;
-                    if (id && turn.claimed.delete(event.data.id) && jobs.get(id)?.settled) turn.notices.add(id);
+                    if (id && jobs.get(id)?.settled) turn.notices.add(id);
                     else turn.unsafe = true;
-                    turn.finalText = undefined;
-                } else if (!nativeContext.has(source.kind) || turn.claimed.has(event.data.id)) turn.mixed = true;
+                }
                 break;
             }
             case 'tool/call':
@@ -200,7 +230,7 @@ export function collectBackgroundRecovery(
                     ) ? event.data.message.id : undefined;
                     turn.finalText = undefined;
                     const msg = event.data.message;
-                    if (turn.finalMessageId && turn.notices.size && event.surfaceOp === 'append'
+                    if (turn.finalMessageId && turn.inputs.eligible && event.surfaceOp === 'append'
                         && msg.role === 'assistant' && msg.source.kind === 'model'
                         && msg.content.every(block => block.type === 'text' || block.type === 'reasoning')) {
                         const text = msg.content.map(block => block.type === 'text' ? block.text : '').join('');
@@ -212,7 +242,7 @@ export function collectBackgroundRecovery(
                 if (!turn || turn.number !== event.data.turn) break;
                 if (event.data.reason.kind === 'aborted') for (const id of turn.aborted) attachedBashResults.add(id);
                 // A normal response may include these results. The parent must prove it was saved.
-                if (turn.mixed && event.data.reason.kind === 'completed' && turn.finalMessageId) {
+                if (turn.inputs.mixed && event.data.reason.kind === 'completed' && turn.finalMessageId) {
                     const receipt = engineMessageReceipt(sessionId, turn.finalMessageId);
                     for (const id of new Set([...turn.notices, ...turn.foregroundReads])) {
                         const job = jobs.get(id);
@@ -220,11 +250,12 @@ export function collectBackgroundRecovery(
                     }
                 } else {
                     retainReceiptCandidates();
-                    if (event.data.reason.kind === 'completed' && !turn.mixed && !turn.unsafe && !turn.claimed.size
+                    if (event.data.reason.kind === 'completed' && turn.inputs.eligible && !turn.unsafe
                         && turn.finalText && Number.isSafeInteger(turn.number) && turn.number > 0) {
                         const jobIds = [...turn.notices];
                         const first = jobs.get(jobIds[0]!);
-                        if (first && jobIds.every(id => !attachedBashResults.has(id))) {
+                        if (!jobIds.length) standalone.push({ turn: turn.number, text: turn.finalText, started: turn.started });
+                        else if (first && jobIds.every(id => !attachedBashResults.has(id))) {
                             first.finalReply = { turn: turn.number, text: turn.finalText, jobIds };
                         }
                     }
@@ -244,7 +275,14 @@ export function collectBackgroundRecovery(
         if (bytes > budget || bytes > 256 * 1024) delete job.finalReply;
         else budget -= bytes;
     }
-    return results;
+    const extra: BackgroundRecoveryEntry[] = [];
+    for (const reply of standalone.reverse()) {
+        const bytes = Buffer.byteLength(JSON.stringify(reply));
+        if (bytes > budget || bytes > 256 * 1024) continue;
+        extra.push({ standalone: reply });
+        budget -= bytes;
+    }
+    return [...results, ...extra.reverse()];
 }
 
 const RECOVERY_TIMEOUT = 5000;
@@ -258,7 +296,7 @@ export function registerBackgroundRecoveryReader(ctx: Context): () => void {
         if (type !== 'background_recovery_request' || typeof requestId !== 'string' || typeof sessionId !== 'string'
             || typeof since !== 'number' || typeof before !== 'number' || !Number.isSafeInteger(since)
             || !Number.isSafeInteger(before) || since >= before) return;
-        const respond = (jobs?: BackgroundRecoveryJob[]) => {
+        const respond = (jobs?: BackgroundRecoveryEntry[]) => {
             if (process.connected) process.send?.({ type: 'background_recovery_result', requestId, jobs }, () => {});
         };
         const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(RECOVERY_TIMEOUT - 500)]);
@@ -280,10 +318,10 @@ export function registerBackgroundRecoveryReader(ctx: Context): () => void {
     return () => { lifetime.abort(); process.off('message', receive); };
 }
 
-export function readBackgroundRecovery(child: ChildProcess, sessionId: string, since: number, before: number): Promise<BackgroundRecoveryJob[]> {
+export function readBackgroundRecovery(child: ChildProcess, sessionId: string, since: number, before: number): Promise<BackgroundRecoveryEntry[]> {
     const requestId = randomUUID();
     return new Promise((resolve, reject) => {
-        const finish = (jobs?: BackgroundRecoveryJob[]) => {
+        const finish = (jobs?: BackgroundRecoveryEntry[]) => {
             clearTimeout(timer);
             child.off('message', receive);
             child.off('disconnect', disconnected);
@@ -292,7 +330,7 @@ export function readBackgroundRecovery(child: ChildProcess, sessionId: string, s
         };
         const receive = (value: unknown) => {
             if (!value || typeof value !== 'object') return;
-            const reply = value as { type?: unknown; requestId?: unknown; jobs?: BackgroundRecoveryJob[] };
+            const reply = value as { type?: unknown; requestId?: unknown; jobs?: BackgroundRecoveryEntry[] };
             if (reply.type === 'background_recovery_result' && reply.requestId === requestId) {
                 finish(Array.isArray(reply.jobs) ? reply.jobs : undefined);
             }

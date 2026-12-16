@@ -110,6 +110,9 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
     assert.deepEqual(quick, ['展开说明', '生成表格']);
 
     // 报告库确认可重试时，展示编号不变。Web 必须能接受下一次独立生成请求。
+    const submit = connection.transport.prompt.bind(connection.transport);
+    const modes = [];
+    connection.transport.prompt = (...args) => { modes.push(args[4]); return submit(...args); };
     for (const prompt of ['生成报告', '重新生成报告']) {
         let text = '';
         let status;
@@ -120,6 +123,8 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
         assert.equal(status, 'done');
         assert.ok(JSON.parse(text).prompt.endsWith(prompt));
     }
+    connection.transport.prompt = submit;
+    assert.deepEqual(modes, ['queue', 'queue']);
 
     for (const [mode, policy] of [['danger-full-access', 'never'], ['workspace-write', 'ask']]) {
         const previous = sessions.getDshSessionId('main');
@@ -160,13 +165,13 @@ test('撤销尚未进入主聊天的输入时，后台轮和其他排队消息�
         },
         prompt: async () => ({ ok: true, value: { accepted: true } }),
         state: async () => ({ ok: true, value: { running: true, queue: [
-            { id: 'first', rpcId: 'another' }, { id: 'second', rpcId: 'mine' },
+            { id: 'first', rpcId: 'another' }, { id: 'second', rpcId: 'mine', placement: 'steering' },
         ] } }),
         updateQueue: async request => { changes.push(request); return { ok: true }; },
         cancel: () => assert.fail('不能停止后台轮'),
     } };
     const session = new WebChatSession(client, () => assert.fail('意外消息'));
-    const done = assert.rejects(session.prompt('one', 'mine', [], new AbortController().signal));
+    const done = assert.rejects(session.prompt('one', 'mine', [], new AbortController().signal, 'steer'));
     await queued.promise;
     await session.cancel('one');
     await done;
@@ -181,8 +186,11 @@ test('Web 仅交付本次输入的正式回复，忽略后台作业、草稿和�
     const end = turn => event('turn/end', { turn, reason: { kind: 'completed' } });
     const client = { lifetime: new AbortController().signal, chat: {
         async *follow() {
-            yield { type: 'snapshot', header: { id: 'one' } };
+            yield { type: 'snapshot', header: { id: 'one' }, projections: { values: {
+                inbox: { 'next-turn': [{ source: { kind: 'user', rpcId: 'old-report' } }] },
+            } } };
             yield event('turn/start', { turn: 1 });
+            yield event('user/message', { source: { kind: 'user', rpcId: 'old-report' } }, 'append');
             yield event('user/message', { source: { kind: 'tool-jobs' } }, 'append');
             yield message(1, '后台结果');
             yield end(1);
@@ -194,10 +202,10 @@ test('Web 仅交付本次输入的正式回复，忽略后台作业、草稿和�
             yield message(2, '本次回复');
             yield end(2);
         },
-        prompt: async () => ({ ok: true, value: { accepted: true } }),
+        prompt: async ({ mode }) => { assert.equal(mode, 'queue'); return { ok: true, value: { accepted: true } }; },
     }, projections: async () => null };
     const session = new WebChatSession(client, (_id, item) => updates.push(item));
-    assert.equal(await session.prompt('one', 'mine', [], new AbortController().signal), 'end_turn');
+    assert.equal(await session.prompt('one', 'mine', [], new AbortController().signal, 'steer'), 'end_turn');
     assert.deepEqual(updates.map(item => item.kind), ['progress', 'message']);
     assert.equal(updates[1].content.text, '本次回复');
 });

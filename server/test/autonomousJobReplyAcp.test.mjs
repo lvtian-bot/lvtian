@@ -194,6 +194,27 @@ test('real Web job leaves chat available and publishes one persistent reply afte
     assert.equal(reloaded.getPendingBackground('main'), `已有摘要：作业仍在运行\n\n[后台作业回复 ${persisted[0].id}]\n后台结果：已完成`);
 });
 
+test('Web 在自主轮中途订阅：真实用户消息进入下一步，旧正文不串入且不重复交付', { timeout: 20_000 }, async t => {
+    const { engine, sessions, dataDir, releaseFile, releaseReply, expectNormalTurn } = await startRuntime(t, true);
+    await expectNormalTurn('before', '启动作业');
+    await fs.writeFile(releaseFile, 'settle');
+    await until(() => fs.stat(`${releaseReply}.started`).catch(() => false), '自主轮未开始');
+    const sessionId = sessions.getDshSessionId('main');
+    const pending = expectNormalTurn('during', '追加输入');
+    try {
+        const item = await until(async () => {
+            const result = await engine.connection.transport.client.chat.state({ sessionId });
+            return result.value?.queue?.find(item => item.rpcId === 'during');
+        }, '输入未进入原生收件箱');
+        assert.equal(item.placement, 'steering');
+    } finally {
+        await fs.writeFile(releaseReply, 'finish');
+        await pending;
+    }
+    assert.equal(await engine.waitForSafeReclaim(3000, 'chat'), true);
+    assert.deepEqual(persistedReports(dataDir), []);
+});
+
 for (const operation of ['upgrade', 'permission']) {
     test(`${operation} preserves real Web jobs through settlement and durable reply`, { timeout: 20_000 }, async t => {
         const { engine, server, dataDir, releaseFile, releaseReply, expectNormalTurn, keyPair } = await startRuntime(t, true);

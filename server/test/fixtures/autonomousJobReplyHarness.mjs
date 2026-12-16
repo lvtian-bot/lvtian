@@ -13,6 +13,7 @@ import * as ToolJobs from '@deepseek-ai/dsh-tool-jobs';
 import ToolRuntime from '@deepseek-ai/dsh-tools';
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native';
 import { apply } from '../../dist/autonomousJobReplyPlugin.js';
+import { collectBackgroundRecovery } from '../../dist/backgroundJobRecovery.js';
 
 function* block(index, value) {
     yield { type: 'block-start', index, blockType: value.type };
@@ -112,6 +113,34 @@ try {
         { turn: 1, reason: { kind: 'completed' } }, { turn: 2, reason: { kind: 'completed' } },
     ]);
     const ids = events.filter((event) => event.type === 'assistant/message').map((event) => event.data.message.id);
+    const relay = { kind: 'agent-message', form: 'relay', senderSessionId: 'child' };
+    const settled = { kind: 'subagent-settled', form: 'notice', senderSessionId: 'child', stopReason: 'completed' };
+    const goal = { kind: 'goal', goalId: 'g', revision: 1, round: 1 };
+    const wrap = { kind: 'tool-goal', form: 'notice', summary: 'complete' };
+    const make = source => createUserMessage({ content: [text('private input')], source });
+    ctx.on('agent/pre-step', async (_, next) => {
+        const decision = await next();
+        return { ...decision, messages: [...decision.messages, make({ kind: 'time-context', form: 'snapshot' })] };
+    });
+    for (const [first, extra] of [[relay, settled], [goal, wrap], [settled], [relay, { kind: 'user', rpcId: 'mine' }],
+        [relay, { kind: 'other' }], [{ kind: 'agent-message', form: 'notice' }], [{ kind: 'time-context' }]]) {
+        adapter.steps.push(async function* () {
+            if (extra) agent.steer(make(extra));
+            yield* block(0, text(extra ? 'not final' : first.kind));
+            yield stop;
+        });
+        if (extra) adapter.steps.push(async function* () {
+            yield* block(0, { type: 'reasoning', text: 'private reasoning' });
+            yield* block(1, text(first.kind));
+            yield stop;
+        });
+        agent.followup(make(first));
+        await agent.whenIdle();
+        assert.equal(adapter.steps.length, 0);
+    }
+    const recovery = collectBackgroundRecovery(agent.session.id, events, 0, Date.now() + 1);
+    assert.deepEqual(recovery.filter(row => row.standalone).map(({ standalone }) => [standalone.turn, standalone.text]),
+        [[3, 'agent-message'], [4, 'goal'], [5, 'subagent-settled']]);
     process.stdout.write(JSON.stringify({ ids }));
 } finally {
     dispose?.();
