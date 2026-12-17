@@ -20,7 +20,7 @@ import { MemoryManager } from './memoryManager.js';
 import { SessionManager } from './sessionManager.js';
 import { WebEngineManager } from './webEngineManager.js';
 import { FileManager } from './fileManager.js';
-import { getDshPermissionMode, resolveDshProfilePatchPath, resolveMainDshHome } from './dshConfigManager.js';
+import { getDshPermissionMode, resolveDshProfilePatchPath, resolveLvtianDshHome } from './dshConfigManager.js';
 import { LvtianServer } from './server.js';
 import { prepareSessionTitleOverlay } from './sessionTitleConfig.js';
 import { prepareAutonomousJobReplyOverlay } from './autonomousJobReplyOverlay.js';
@@ -208,7 +208,7 @@ async function main() {
         workspace: config.workspace,
         mainModelSource: {
             profilePatch: path.resolve(resolveDshProfilePatchPath(config.dshProfileDir)),
-            dshHome: resolveMainDshHome(config.dshProfileDir),
+            dshHome: resolveLvtianDshHome(config.dshProfileDir),
         },
     });
     const nativeTasks = config.nativeTasksEnabled ? runtime : undefined;

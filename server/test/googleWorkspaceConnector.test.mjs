@@ -152,7 +152,7 @@ test('同一 Web 宿主按授权增减内置技能，模型和手机目录保持
     ]));
     const sessions = new SessionManager(data, workspace);
     const engine = new WebEngineManager(workspace, new MemoryManager(workspace), sessions, {
-        dshProfileDir: path.join(home, 'profiles', 'acp'),
+        dshProfileDir: path.join(home, 'profiles', 'web'),
         privateEnvironment: { HOME: root, USERPROFILE: root, DSH_HOME: home, DSH_AGENTS_HOME: path.join(root, 'agents') },
         additionalPatches: [patch, await prepareAutonomousJobReplyOverlay(data)], autonomousJobReplies: true,
     });

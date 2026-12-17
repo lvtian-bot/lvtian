@@ -6,7 +6,7 @@ import { pathToFileURL } from 'node:url';
 import { migrateNativeTaskData, type NativeTaskDataMigrationPaths } from './nativeTaskDataMigration.js';
 
 const [leaseFile, migrationJson, launcher, ...args] = process.argv.slice(2);
-if (!leaseFile || !migrationJson || !launcher) throw new Error('native_host_runner_arguments_missing');
+if (!leaseFile || !migrationJson || launcher === undefined) throw new Error('native_host_runner_arguments_missing');
 const sqlite = createRequire(import.meta.url)('node:sqlite') as {
     DatabaseSync: new (filename: string) => { exec(sql: string): void; close(): void };
 };
@@ -34,7 +34,21 @@ process.stdin.once('end', () => {
     process.kill(process.pid, 'SIGTERM');
 });
 process.stdin.resume();
-process.argv = [process.execPath, launcher, ...args];
-const entry = await import(pathToFileURL(launcher).href) as { runCli?: () => Promise<void> };
-// The official launcher gates its executable path on import.meta.main.
-if (entry.runCli) await entry.runCli();
+if (launcher) {
+    process.argv = [process.execPath, launcher, ...args];
+    const entry = await import(pathToFileURL(launcher).href) as { runCli?: () => Promise<void> };
+    if (entry.runCli) await entry.runCli();
+} else {
+    const [{ runProfile }, { createLaunchEnvironmentSnapshot }] = await Promise.all([
+        import('@deepseek-ai/dsh/profile-boot'), import('@deepseek-ai/dsh-launch-environment'),
+    ]);
+    const appStart = args.indexOf('--host');
+    const patchFiles = args.slice(2, appStart).filter((_, index) => index % 2 === 1);
+    await runProfile({
+        profile: 'web',
+        patchFiles,
+        args: args.slice(appStart),
+        // 模型与插件仅接收绿天宿主环境及绿天 DSH 主目录中的 .env。
+        environment: createLaunchEnvironmentSnapshot([{ source: 'process', values: process.env as Record<string, string> }]),
+    });
+}

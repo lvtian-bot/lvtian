@@ -35,7 +35,7 @@ test('actual Web preserves reply images across live delivery and history, with a
     const sessions = new SessionManager(dataDir, workspace);
     const memory = new MemoryManager(workspace);
     const engine = new WebEngineManager(workspace, memory, sessions, {
-        dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
+        dshProfileDir: path.join(dshHome, 'profiles', 'web'),
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_WORKSPACE: workspace },
         additionalPatches: [patch],
     });

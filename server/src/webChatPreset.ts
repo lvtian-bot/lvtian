@@ -1,12 +1,9 @@
-import { resolveAgentsHome } from '@deepseek-ai/dsh-home-paths';
-import { isJsExpr } from '@deepseek-ai/cordis-plugin-loader';
 import { createRequire } from 'node:module';
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
 import { writeDshOverlay } from './dshOverlay.js';
-import { readPatchedPluginState } from './nativeTaskModel.js';
 
 export const CHAT_PRESET = 'lvtian-chat';
 
@@ -35,40 +32,27 @@ export async function webPresetPatches() {
     return presets.map(({ id, config }) => ({ id, config }));
 }
 
-export async function prepareChatPreset(root: string, taskTools: boolean, source?: { dshHome: string; profilePatch: string }): Promise<string> {
-    const preset = await readWebPreset('standard', taskTools);
-    const excluded = new Set(['agent-instructions']);
-    const host: object[] = [];
-    if (source) {
-        // 主聊天与冷启动目录读取共用官方文件提供方。按 profile -> home 顺序继承用户补丁配置。
-        const homePatch = path.join(source.dshHome, 'cordis.patch.yml');
-        const skill = readPatchedPluginState(source.profilePatch, homePatch, 'skill-filesystem', '@deepseek-ai/dsh-skill-filesystem');
-        const rawConfig = skill.hasConfig ? skill.config : undefined;
-        if (rawConfig !== undefined && rawConfig !== null && (typeof rawConfig !== 'object' || Array.isArray(rawConfig) || isJsExpr(rawConfig))) {
-            throw new Error('invalid_skill_config');
+/** Web 默认将技能发现放在各预设内。绿天的浏览入口与主会话共用宿主提供方。 */
+async function usesPrivateSkillSetting(dshHome: string): Promise<boolean> {
+    for (const file of [path.join(dshHome, 'profiles', 'web', 'cordis.patch.yml'), path.join(dshHome, 'cordis.patch.yml')]) {
+        try {
+            const rows: unknown = yaml.parse(await readFile(file, 'utf8'), {
+                customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (value: string) => value }],
+            });
+            if (Array.isArray(rows) && rows.some(row => row?.id === 'skill-filesystem' && Object.hasOwn(row, 'disabled'))) {
+                return true;
+            }
+        } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
         }
-        const userConfig = (rawConfig ?? {}) as Record<string, unknown>;
-        const custom = userConfig.customSkillDirs;
-        if (custom !== undefined && custom !== null && !isJsExpr(custom)
-            && (!Array.isArray(custom) || custom.some(item => typeof item !== 'string' && !isJsExpr(item)))) {
-            throw new Error('invalid_skill_dirs');
-        }
-        const disabled = skill.hasDisabled
-            ? (isJsExpr(skill.disabled) ? skill.disabled : Boolean(skill.disabled))
-            : false;
-        host.push({
-            id: 'skill-filesystem',
-            disabled,
-            config: {
-                ...userConfig,
-                dshHome: userConfig.dshHome !== undefined ? userConfig.dshHome : source.dshHome,
-                agentsHome: userConfig.agentsHome !== undefined ? userConfig.agentsHome : resolveAgentsHome(),
-                includeDefaultRoots: userConfig.includeDefaultRoots !== undefined ? userConfig.includeDefaultRoots : true,
-                customSkillDirs: custom ?? [],
-            },
-        });
-        excluded.add('skill-filesystem');
     }
+    return false;
+}
+
+export async function prepareChatPreset(root: string, taskTools: boolean, dshHome: string): Promise<string> {
+    const preset = await readWebPreset('standard', taskTools);
+    const excluded = new Set(['agent-instructions', 'skill-filesystem']);
+    const host = await usesPrivateSkillSetting(dshHome) ? [] : [{ id: 'skill-filesystem', disabled: false }];
     preset.id = 'preset-lvtian-chat';
     preset.config.id = CHAT_PRESET;
     preset.config.plugins = preset.config.plugins.filter(p => !excluded.has(p.id));

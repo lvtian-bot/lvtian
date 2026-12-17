@@ -1,16 +1,14 @@
 import type { TaskChange } from './taskArchive.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getDshPermissionMode } from './dshConfigManager.js';
+import { getDshPermissionMode, readDshEnvironment } from './dshConfigManager.js';
 import { writeDshOverlay } from './dshOverlay.js';
 import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
-import { BRIDGED_HOST_PLUGINS, readBridgedInsertedPlugins, readPatchedPluginState } from './nativeTaskModel.js';
 import { prepareChatPreset, webPresetPatches } from './webChatPreset.js';
 import type { WebApproval, WebQuestion } from './nativeTaskClient.js';
 import { prepareWebAccessOverlay } from './webAccessConfig.js';
@@ -36,12 +34,12 @@ export interface NativeTaskHostOptions {
     /** Chat-only profiles keep their own storage but share the workspace's native sessions. */
     nativeRoot?: string;
     chat?: ChatHostConfig;
-    /** Dedicated persistent root; must not be the main Harness home. */
+    /** Dedicated runtime state for this workspace and mode. */
     root: string;
     workspace: string;
     /** Existing controlled model environment; values are never written to disk. */
     modelEnvironment?: Readonly<Record<string, string>>;
-    mainModelSource?: { profilePatch: string; dshHome: string };
+    mainModelSource?: { profilePatch: string; dshHome: string; agentsHome?: string };
     launcher?: string;
     runner?: string;
     migrationTimeoutMs?: number;
@@ -88,6 +86,8 @@ export function isPrivateServerEnvKey(key: string): boolean {
     return PRIVATE_SERVER_ENV_KEYS.has(key) || PRIVATE_SERVER_ENV_PREFIX.test(key);
 }
 
+const hostSystemEnvironment = /^(?:PATH|HOME|USERPROFILE|USER|LOGNAME|SHELL|SYSTEMROOT|WINDIR|COMSPEC|PATHEXT|LANG|LANGUAGE|LC_[A-Z_]+|TERM|COLORTERM|TZ|TMPDIR|TMP|TEMP|SSH_AUTH_SOCK|SSH_AGENT_PID|DISPLAY|WAYLAND_DISPLAY|DBUS_SESSION_BUS_ADDRESS|XDG_RUNTIME_DIR|SSL_CERT_FILE|SSL_CERT_DIR)$/i;
+
 function buildHostEnvironment(
     options: Pick<NativeTaskHostOptions, 'mainModelSource' | 'modelEnvironment' | 'chat'>,
     home: string,
@@ -95,15 +95,13 @@ function buildHostEnvironment(
 ): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(process.env)) {
-        if (value !== undefined && !isPrivateServerEnvKey(key)) env[key] = value;
+        if (value !== undefined && hostSystemEnvironment.test(key)) env[key] = value;
+    }
+    for (const [key, value] of Object.entries({ ...readDshEnvironment(home), ...options.modelEnvironment })) {
+        if (!isPrivateServerEnvKey(key)) env[key] = value;
     }
     if (options.mainModelSource?.profilePatch) {
         env.DSH_PERMISSION_MODE = getDshPermissionMode(path.dirname(options.mainModelSource.profilePatch));
-    }
-    if (options.modelEnvironment) {
-        for (const [key, value] of Object.entries(options.modelEnvironment)) {
-            if (!isPrivateServerEnvKey(key)) env[key] = value;
-        }
     }
     env.DSH_HOME = home;
     env.DSH_AGENTS_HOME = agents;
@@ -112,7 +110,7 @@ function buildHostEnvironment(
     return env;
 }
 
-async function prepareHostOverlay(root: string, sessionsRoot?: string): Promise<string> {
+async function prepareHostOverlay(root: string, runtimeHome: string, sessionsRoot: string, chatOnly: boolean): Promise<string> {
     return writeDshOverlay(root, 'managed-host', [
         { id: 'goal', disabled: true },
         { id: 'goal-round-driver', disabled: true },
@@ -120,72 +118,27 @@ async function prepareHostOverlay(root: string, sessionsRoot?: string): Promise<
         ...(await webPresetPatches()),
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
-        // 关闭排程时使用单独的 Home，只共享会话，避免接收已禁用的任务变更。
-        sessionsRoot ? { id: 'session-persistence-jsonl', config: { root: sessionsRoot } } : {
+        { id: 'session-persistence-jsonl', config: { root: sessionsRoot } },
+        { id: 'storage-json', config: { root: path.join(runtimeHome, 'storages') } },
+        { id: 'attachment-local', config: { dshHome: runtimeHome } },
+        ...(!chatOnly ? [{
             insert: [{ id: 'lvtian-task-changes', name: fileURLToPath(new URL('./nativeTaskChanges.js', import.meta.url)) }],
-        },
+        }] : []),
     ], 'native_host_overlay_conflict');
 }
 
-function ensureCredentialsInject(inject: unknown): unknown {
-    if (inject === undefined || inject === null) return ['credentials'];
-    if (Array.isArray(inject)) return inject.includes('credentials') ? [...inject] : [...inject, 'credentials'];
-    if (typeof inject === 'object') {
-        const map = inject as Record<string, unknown>;
-        return Object.hasOwn(map, 'credentials') ? { ...map } : { ...map, credentials: true };
+async function prepareSettingsOverlay(root: string, profilePatch: string): Promise<string> {
+    await fs.mkdir(path.dirname(profilePatch), { recursive: true, mode: 0o700 });
+    try {
+        await fs.writeFile(profilePatch, '[]\n', { flag: 'wx', mode: 0o600 });
+    } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error;
     }
-    return ['credentials'];
-}
-
-async function prepareModelOverlay(root: string, source: NonNullable<NativeTaskHostOptions['mainModelSource']>): Promise<string> {
-    const plugin = fileURLToPath(new URL('./nativeTaskModel.js', import.meta.url));
-    const homePatch = path.join(source.dshHome, 'cordis.patch.yml');
-    // Evaluate inside Cordis so user plugin config and endpoints never pass through a generated file.
-    const evalBridged = (
-        method: 'readBridgedPluginConfig' | 'readBridgedPluginDisabled' | 'readBridgedInsertedConfig' | 'readBridgedInsertedDisabled',
-        id: string,
-    ) => `process.getBuiltinModule('node:module').createRequire(${JSON.stringify(plugin)})`
-        + `(${JSON.stringify(plugin)}).${method}(${JSON.stringify(source.profilePatch)}, ${JSON.stringify(homePatch)}, ${JSON.stringify(id)}, ctx)`;
-
-    const insertedPlugins: Record<string, unknown>[] = [
-        { id: 'lvtian-native-task-model', name: plugin, config: { mainProfilePatch: source.profilePatch } },
-        {
-            id: 'lvtian-native-task-model-credentials',
-            name: fileURLToPath(new URL('./nativeTaskModelCredentials.js', import.meta.url)),
-            config: {
-                path: path.join(source.dshHome, '.credentials.yaml'),
-                fallbackPath: path.join(root, 'home', '.credentials.yaml'),
-            },
-        },
-    ];
-    for (const entry of readBridgedInsertedPlugins(source.profilePatch, homePatch)) {
-        const inject = entry.name === '@deepseek-ai/dsh-mcp-client'
-            ? ensureCredentialsInject(entry.inject)
-            : entry.inject;
-        insertedPlugins.push({
-            id: entry.id,
-            name: entry.name,
-            ...(inject !== undefined ? { inject } : {}),
-            ...(entry.hasDisabled ? { disabled: { __jsExpr: evalBridged('readBridgedInsertedDisabled', entry.id) } } : {}),
-            ...(entry.hasConfig ? { config: { __jsExpr: evalBridged('readBridgedInsertedConfig', entry.id) } } : {}),
-        });
-    }
-
-    const patches: object[] = [
-        { id: 'credentials', disabled: true },
-        { insert: insertedPlugins },
-    ];
-    for (const [id, expectedName] of Object.entries(BRIDGED_HOST_PLUGINS)) {
-        const state = readPatchedPluginState(source.profilePatch, homePatch, id, expectedName);
-        if (!state.found || (!state.hasConfig && !state.hasDisabled)) continue;
-        patches.push({
-            id,
-            ...(state.hasDisabled ? { disabled: { __jsExpr: evalBridged('readBridgedPluginDisabled', id) } } : {}),
-            ...(state.hasConfig ? { config: { __jsExpr: evalBridged('readBridgedPluginConfig', id) } } : {}),
-        });
-    }
-
-    return writeDshOverlay(root, 'managed-model', patches, 'native_host_model_overlay_conflict');
+    return writeDshOverlay(root, 'managed-settings', [{ insert: [{
+        id: 'lvtian-native-task-model',
+        name: fileURLToPath(new URL('./nativeTaskModel.js', import.meta.url)),
+        config: { mainProfilePatch: profilePatch },
+    }] }]);
 }
 
 /** Owns only a native Harness process. It never computes a task's execution time. */
@@ -221,8 +174,10 @@ export class NativeTaskHost {
     private async launch(): Promise<NativeTaskHostEndpoint> {
         const root = path.resolve(this.options.root);
         if (this.options.chat && !(await fs.stat(this.options.workspace)).isDirectory()) throw new Error('web_workspace_missing');
-        const home = path.join(root, this.options.chatOnly && !this.options.nativeRoot ? 'chat-only-home' : 'home');
-        const agents = path.join(root, 'agents');
+        const runtimeHome = path.join(root, this.options.chatOnly && !this.options.nativeRoot ? 'chat-only-home' : 'home');
+        const source = this.options.mainModelSource;
+        const home = source?.dshHome ?? runtimeHome;
+        const agents = source?.agentsHome ?? (source ? path.join(home, 'agents') : path.join(root, 'agents'));
         const workspaceData = path.join(path.resolve(this.options.workspace), '.lvtian', 'native-tasks');
         // 自动任务关闭时，不能让 Web 的 Schedule 读取并运行已停用的任务库。
         const nativeRoot = this.options.chatOnly ? path.resolve(this.options.nativeRoot ?? root) : root;
@@ -231,10 +186,10 @@ export class NativeTaskHost {
         await fs.mkdir(root, { recursive: true, mode: 0o700 });
         await fs.mkdir(agents, { recursive: true, mode: 0o700 });
         try {
-            const overlay = await prepareHostOverlay(root, this.options.chatOnly ? sessionsRoot : undefined);
-            const launcher = this.options.launcher ?? path.join(path.dirname(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json')), 'lib', 'bin.js');
+            const overlay = await prepareHostOverlay(root, runtimeHome, sessionsRoot, !!this.options.chatOnly);
+            const launcher = this.options.launcher ?? '';
             const runner = this.options.runner ?? fileURLToPath(new URL('./nativeTaskHostRunner.js', import.meta.url));
-            const modelOverlay = this.options.mainModelSource ? await prepareModelOverlay(root, this.options.mainModelSource) : undefined;
+            const settingsOverlay = source ? await prepareSettingsOverlay(root, source.profilePatch) : undefined;
             await fs.mkdir(workspaceData, { recursive: true, mode: 0o700 });
             const env = buildHostEnvironment(this.options, home, agents);
             await fs.mkdir(nativeRoot, { recursive: true, mode: 0o700 });
@@ -250,15 +205,17 @@ export class NativeTaskHost {
                 name: fileURLToPath(new URL('./nativeTaskUpgradeDrain.js', import.meta.url)),
             }] }], 'native_host_drain_overlay_conflict');
             const chat = this.options.chat;
-            const chatPatches = chat ? [await prepareChatPreset(root, chat.taskTools, this.options.mainModelSource), ...chat.patches] : [];
+            const chatPatches = chat ? [await prepareChatPreset(root, chat.taskTools, home), ...chat.patches] : [];
             const workspaceTools = this.workspaceTools ?? (chat?.hasWorkspaceTools() ? chat.workspaceTool : undefined);
             const workspaceOverlay = workspaceTools ? await prepareGoogleWorkspaceToolOverlay(root, !!chat) : undefined;
             const contextOverlay = await prepareWorkspaceContextOverlay(root, { scheduledWorkspace: path.resolve(this.options.workspace) });
             const webOverlay = await prepareWebAccessOverlay(root);
+            const patches = [overlay, ...chatPatches, drainOverlay, contextOverlay, webOverlay];
+            if (source && settingsOverlay) patches.push(source.profilePatch, settingsOverlay);
+            if (workspaceOverlay) patches.push(workspaceOverlay);
             const child = spawn(process.execPath, [
-                runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web', '--patch', overlay,
-                ...chatPatches.flatMap(file => ['--patch', file]), '--patch', drainOverlay, '--patch', contextOverlay, '--patch', webOverlay, ...(modelOverlay ? ['--patch', modelOverlay] : []),
-                ...(workspaceOverlay ? ['--patch', workspaceOverlay] : []), '--host', '127.0.0.1', '--port', '0', '--no-open',
+                runner, path.join(workspaceData, 'host-lease.sqlite'), migration, launcher, '--profile', 'web',
+                ...patches.flatMap(file => ['--patch', file]), '--host', '127.0.0.1', '--port', '0', '--no-open',
             ], {
                 cwd: this.options.workspace, env, stdio: chat ? ['pipe', 'pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe', 'ipc'],
             });

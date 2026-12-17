@@ -11,7 +11,7 @@ import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { WebEngineManager } from '../dist/webEngineManager.js';
 import { AccountUsageService } from '../dist/accountUsage.js';
-import { resolveMainDshHome, setDshModelSelection } from '../dist/dshConfigManager.js';
+import { resolveLvtianDshHome, setDshModelSelection } from '../dist/dshConfigManager.js';
 
 function makeJwt(claims) {
     const header = Buffer.from(JSON.stringify({ alg: 'none', typ: 'JWT' })).toString('base64url');
@@ -60,17 +60,14 @@ async function createTestServer(t, {
     chatgptBaseUrl = 'https://chatgpt.test',
     injectAccountUsage = true,
 } = {}) {
-    const previous = process.env.DEEPSEEK_API_KEY;
-    if (deepSeekApiKey === undefined) delete process.env.DEEPSEEK_API_KEY;
-    else process.env.DEEPSEEK_API_KEY = deepSeekApiKey;
-    t.after(() => {
-        if (previous === undefined) delete process.env.DEEPSEEK_API_KEY;
-        else process.env.DEEPSEEK_API_KEY = previous;
-    });
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-usage-'));
     const data = path.join(root, 'data');
     const dshHome = path.join(root, 'home', '.dsh');
-    const profileDir = path.join(dshHome, 'profiles', 'acp');
+    const profileDir = path.join(dshHome, 'profiles', 'web');
+    if (deepSeekApiKey !== undefined) {
+        await mkdir(dshHome, { recursive: true });
+        await writeFile(path.join(dshHome, '.env'), 'DEEPSEEK_API_KEY=' + deepSeekApiKey + '\n', { mode: 0o600 });
+    }
     await mkdir(data, { recursive: true });
     await mkdir(profileDir, { recursive: true });
     t.after(async () => { await rm(root, { force: true, recursive: true }); });
@@ -577,20 +574,16 @@ test('上游响应体读取卡死时触发超时并释放单飞锁，后续正�
     assert.equal(second.chatgpt.windows[0].remainingPercent, 88);
 });
 
-test('主聊天数据目录优先使用环境设置，兼容自定义标准目录和 DSH 路径展开', t => {
+test('绿天 DSH 主目录独立于官方 DSH_HOME', t => {
     const previous = process.env.DSH_HOME;
     t.after(() => {
         if (previous === undefined) delete process.env.DSH_HOME;
         else process.env.DSH_HOME = previous;
     });
-    const profile = path.resolve('custom', '.dsh', 'profiles', 'acp');
-    process.env.DSH_HOME = '   ';
-    assert.equal(resolveMainDshHome(profile), path.resolve('custom', '.dsh'));
-    assert.equal(resolveMainDshHome(path.resolve('custom.dsh', 'profiles', 'acp')), path.join(os.homedir(), '.dsh'));
-    process.env.DSH_HOME = ' relative-home ';
-    assert.equal(resolveMainDshHome(profile), path.resolve('relative-home'));
-    process.env.DSH_HOME = '~/custom-home';
-    assert.equal(resolveMainDshHome(profile), path.join(os.homedir(), 'custom-home'));
+    process.env.DSH_HOME = path.resolve('official-dsh');
+    assert.equal(resolveLvtianDshHome(), path.join(os.homedir(), '.config', 'lvtian', 'dsh'));
+    const profile = path.resolve('fixture-dsh', 'profiles', 'web');
+    assert.equal(resolveLvtianDshHome(profile), path.resolve('fixture-dsh'));
 });
 
 test('LvtianServer 未显式注入 accountUsage 时按 dshProfileDir 读取对应目录凭据', async t => {

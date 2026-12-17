@@ -54,7 +54,7 @@ test('real ACP gives completed main replies Flash metadata (title, summary, >=6 
     ]));
     const memory = new MemoryManager(root);
     const engine = new WebEngineManager(root, memory, sessions, {
-        dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
+        dshProfileDir: path.join(dshHome, 'profiles', 'web'),
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_WORKSPACE: root },
         additionalPatches: [synthetic, await prepareAutonomousJobReplyOverlay(dataDir)],
         autonomousJobReplies: true, workRecordTitles: true,

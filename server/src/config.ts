@@ -203,7 +203,6 @@ export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): LoadedSer
     const workspace = resolveUserPath(overrides?.workspace || existing.workspace || '~/workspace');
     const dataDir = resolveUserPath(overrides?.dataDir || existing.dataDir || path.join(configDir, 'data'));
     const assistantName = overrides?.assistantName || existing.assistantName || '绿天';
-    const dshProfileDir = overrides?.dshProfileDir || existing.dshProfileDir;
     const nativeTasksEnabled = overrides?.nativeTasksEnabled ?? (existing.nativeTasksEnabled === true);
 
     const mergedConfig: LoadedServerConfig = {
@@ -213,7 +212,6 @@ export function loadOrCreateConfig(overrides?: Partial<ServerConfig>): LoadedSer
         workspace,
         dataDir,
         assistantName,
-        ...(dshProfileDir ? { dshProfileDir } : {}),
         nativeTasksEnabled,
     };
 

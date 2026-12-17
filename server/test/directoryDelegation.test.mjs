@@ -54,7 +54,7 @@ async function setup(t, mode, maxDepth) {
             config: { commands, captureFile } }] },
     ]));
     engine = new WebEngineManager(workspace, new MemoryManager(workspace), new SessionManager(data), {
-        dshProfileDir: path.join(home, 'profiles', 'acp'), autonomousJobReplies: true,
+        dshProfileDir: path.join(home, 'profiles', 'web'), autonomousJobReplies: true,
         additionalPatches: [patch, await prepareAutonomousJobReplyOverlay(data)],
         privateEnvironment: { DSH_HOME: home, DSH_AGENTS_HOME: path.join(root, '.agents'), HOME: root, USERPROFILE: root },
     });

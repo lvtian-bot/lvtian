@@ -26,7 +26,7 @@ test('real Web forwards 1,200 ordinary updates in order before prompt completion
         { insert: [{ id: 'local-autonomous-smoke', name: fileURLToPath(new URL('./fixtures/autonomousReplySmokePlugin.mjs', import.meta.url)) }] },
     ]));
     const engine = new WebEngineManager(root, new MemoryManager(root), new SessionManager(dataDir), {
-        dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
+        dshProfileDir: path.join(dshHome, 'profiles', 'web'),
         privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents') },
         additionalPatches: [modelPatch, await prepareAutonomousJobReplyOverlay(dataDir)],
         autonomousJobReplies: true,

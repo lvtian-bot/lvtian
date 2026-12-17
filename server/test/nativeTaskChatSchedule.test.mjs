@@ -170,7 +170,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
       const memory = new MemoryManager(workspace);
       const privateEnvironment = { ...modelEnvironment, DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, 'agents'), LVTIAN_TASK_API_TOKEN: internalTaskToken };
       const engine = new WebEngineManager(workspace, memory, sessions, {
-        dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
+        dshProfileDir: path.join(dshHome, 'profiles', 'web'),
         runtime, additionalPatches: [profile], privateEnvironment,
       });
       server = new LvtianServer({ host: '127.0.0.1', port: 0, authorizedKeysPath, workspace, dataDir, assistantName: 'Test' },

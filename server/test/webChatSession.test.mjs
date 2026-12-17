@@ -19,7 +19,7 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
     const patch = path.join(root, 'test.patch.yml');
     const sessions = new SessionManager(data);
     const memory = new MemoryManager(root);
-    const dshProfileDir = path.join(root, '.dsh', 'profiles', 'acp');
+    const dshProfileDir = path.join(root, '.dsh', 'profiles', 'web');
     setDshModelSelection({ provider: 'test-web', model: 'test' }, dshProfileDir);
     setDshPermissionMode('workspace-write', dshProfileDir);
     const engine = new WebEngineManager(root, memory, sessions, {

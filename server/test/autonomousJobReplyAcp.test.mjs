@@ -16,7 +16,7 @@ import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mj
 async function startRuntime(t, holdReply = false, reuseRoot) {
     const root = reuseRoot ?? await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-autonomous-reply-acp-'));
     const dshHome = path.join(root, '.dsh');
-    const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
+    const dshProfileDir = path.join(dshHome, 'profiles', 'web');
     const synthetic = path.join(root, 'synthetic.patch.yml');
     await fs.writeFile(synthetic, yaml.stringify([
         { id: 'acp', config: { provider: 'local-job-smoke', model: 'synthetic' } },

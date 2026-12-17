@@ -26,7 +26,7 @@ import {
     type WorkRecordGenerationResult, type WorkRecordTitleInput,
 } from './workRecordTitle.js';
 import {
-    readDshModelSelection, resolveDshProfilePatchPath, resolveMainDshHome,
+    readDshModelSelection, resolveDshProfilePatchPath, resolveLvtianDshHome,
     DEFAULT_MODEL_OPTION, setDshModelSelection, type DshModelSelection,
 } from './dshConfigManager.js';
 import { readReasoningEffort, reasoningSetting, saveReasoningEffort, type ReasoningOption } from './reasoningSettings.js';
@@ -198,7 +198,7 @@ export interface WebEngineManagerOptions {
     connectEngine?: (hooks: EngineHooks) => Promise<EngineConnection>;
     /** 上下文提炼整合器（用于主动交接、权限切换时即时生成交接摘要） */
     contextConsolidator?: ContextConsolidator;
-    /** DSH 配置文件自定义目录 (~/.dsh/profiles/acp)，用于测试隔离或非标准安装路径对齐 */
+    /** 测试使用的私有 DSH 设置目录。 */
     dshProfileDir?: string;
     /** 只给当前 Web 宿主加载的受管扩展。 */
     additionalPatches?: readonly string[];
@@ -1399,24 +1399,17 @@ export class WebEngineManager {
     private async connectWeb(hooks: EngineHooks): Promise<EngineConnection> {
         if (!fs.statSync(this.workspace).isDirectory()) throw new Error('web_workspace_missing');
         if (!this.runtime && !this.managedRuntime) {
-            const mainProfilePatch = this.dshProfileDir ? path.resolve(resolveDshProfilePatchPath(this.dshProfileDir)) : undefined;
-            const mainDshHome = this.dshProfileDir ? (this.privateEnvironment.DSH_HOME ?? resolveMainDshHome(this.dshProfileDir)) : undefined;
-            const hasMainSource = Boolean(
-                mainProfilePatch && mainDshHome && (
-                    fs.existsSync(mainProfilePatch)
-                    || fs.existsSync(path.join(mainDshHome, 'cordis.patch.yml'))
-                    || fs.existsSync(path.join(mainDshHome, '.credentials.yaml'))
-                ),
-            );
+            const dshHome = this.privateEnvironment.DSH_HOME ?? resolveLvtianDshHome(this.dshProfileDir);
             this.managedRuntime = new NativeTaskRuntime({
                 workspace: this.workspace, chatOnly: true,
                 nativeRoot: path.join(this.sessionManager.storage.runtimeDir, 'native-tasks'),
                 root: path.join(this.sessionManager.storage.runtimeDir, 'chat-web'),
                 modelEnvironment: this.privateEnvironment,
-                mainModelSource: hasMainSource && mainProfilePatch && mainDshHome ? {
-                    profilePatch: mainProfilePatch,
-                    dshHome: mainDshHome,
-                } : undefined,
+                mainModelSource: {
+                    profilePatch: path.resolve(resolveDshProfilePatchPath(this.dshProfileDir)),
+                    dshHome,
+                    agentsHome: this.privateEnvironment.DSH_AGENTS_HOME,
+                },
             });
             this.configureRuntime(this.managedRuntime, false);
         }

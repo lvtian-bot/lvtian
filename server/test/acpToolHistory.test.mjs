@@ -13,7 +13,7 @@ import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOver
 test('real Web compaction after reconnect preserves both work records and the current reply', { timeout: 30_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-acp-tool-history-'));
     const dshHome = path.join(root, '.dsh');
-    const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
+    const dshProfileDir = path.join(dshHome, 'profiles', 'web');
     const dataDir = path.join(root, 'data');
     const patch = path.join(root, 'synthetic.patch.yml');
     const model = { provider: 'acp-tool-history-test', model: 'synthetic' };
