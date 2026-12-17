@@ -92,6 +92,81 @@ export class AutonomousInputs {
     }
 }
 
+/** Carry a completed model reply only across consecutive, independently woken silent steps. */
+export class AutonomousReply {
+    readonly inputs = new AutonomousInputs();
+    finalText?: string;
+    finalTooLarge = false;
+    private step = 0;
+    private woke = false;
+    private stopped = false;
+    private completed?: { step: number; text: string };
+    private previous?: string;
+    private silentReply?: string;
+
+    constructor(readonly turn: number) {}
+
+    append(input: Input): boolean {
+        if (!this.inputs.append(input)) return false;
+        this.woke = true;
+        this.finalText = undefined;
+        this.stopped = false;
+        this.completed = undefined;
+        return true;
+    }
+
+    observe(event: SessionEvent): void {
+        if (event.type === 'step/start' && event.data.turn === this.turn) {
+            this.previous = this.completed && event.data.step === this.completed.step + 1 ? this.completed.text : undefined;
+            this.step = event.data.step;
+            this.woke = false;
+            this.resetMessage();
+        } else if (event.type === 'step/end' && event.data.turn === this.turn) {
+            if (this.stopped && event.data.step === this.step) {
+                this.finalText ??= this.silentReply;
+                if (this.finalText) this.completed = { step: this.step, text: this.finalText };
+            }
+            this.previous = undefined;
+        } else if (event.type === 'assistant/message' && event.data.turn === this.turn) {
+            const previous = this.previous;
+            this.previous = undefined;
+            this.resetMessage();
+            const { message, interrupted, stream, step } = event.data;
+            if (!this.inputs.eligible || !message.id || interrupted || event.surfaceOp !== 'append'
+                || message.role !== 'assistant' || message.source.kind !== 'model'
+                || !message.content.every(block => block.type === 'text' || block.type === 'reasoning')) return;
+            const blocks: string[] = [];
+            let bytes = 0;
+            for (const block of message.content) {
+                if (block.type !== 'text') continue;
+                bytes += Buffer.byteLength(block.text);
+                if (bytes > 128 * 1024) {
+                    this.finalTooLarge = true;
+                    return;
+                }
+                blocks.push(block.text);
+            }
+            this.stopped = step === this.step && stream?.some(item => item.type === 'chunk'
+                && item.chunk.type === 'finish' && item.chunk.reason.kind === 'stop') === true;
+            const text = blocks.join('');
+            if (text.trim()) this.finalText = text;
+            else if (this.woke && blocks.length) this.silentReply = previous;
+        } else if ((event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'assistant/attempt')
+            && event.data.turn === this.turn) {
+            this.previous = undefined;
+            this.resetMessage();
+        }
+    }
+
+    private resetMessage(): void {
+        this.completed = undefined;
+        this.silentReply = undefined;
+        this.finalText = undefined;
+        this.stopped = false;
+        this.finalTooLarge = false;
+    }
+}
+
 export function autonomousReplyId(sessionId: string, turn: number): string {
     return 'job-reply-' + createHash('sha256').update(`${sessionId}:${turn}`).digest('hex');
 }
@@ -118,18 +193,19 @@ export function collectBackgroundRecovery(
     const inbox: Record<'next-step' | 'next-turn', Input[]> = { 'next-step': [], 'next-turn': [] };
     let previous: SessionEvent | undefined;
     let turn: {
-        number: number; started: number; inputs: AutonomousInputs; notices: Set<string>;
+        number: number; started: number; reply: AutonomousReply; notices: Set<string>;
         foregroundReads: Set<string>; finalMessageId?: string;
-        unsafe: boolean; finalText?: string; aborted: Set<string>;
+        unsafe: boolean; aborted: Set<string>;
     } | undefined;
     const retainReceiptCandidates = () => {
         // The App receipt proves delivery even if the tail of the native turn was torn by the crash.
-        if (turn && !turn.inputs.mixed) for (const id of turn.notices) jobs.get(id)?.reportTurns.push(turn.number);
+        if (turn && !turn.reply.inputs.mixed) for (const id of turn.notices) jobs.get(id)?.reportTurns.push(turn.number);
     };
     for (const event of events) {
         if (event.time >= before) continue;
         const prior = previous;
         previous = event;
+        turn?.reply.observe(event);
         switch (event.type) {
             case 'job/registered':
                 if (event.data.owner === sessionId && event.time >= since) {
@@ -148,7 +224,7 @@ export function collectBackgroundRecovery(
             }
             case 'turn/start':
                 turn = {
-                    number: event.data.turn, started: event.time, inputs: new AutonomousInputs(), notices: new Set(),
+                    number: event.data.turn, started: event.time, reply: new AutonomousReply(event.data.turn), notices: new Set(),
                     foregroundReads: new Set(), unsafe: event.time < since, aborted: new Set(),
                 };
                 reads.clear();
@@ -157,13 +233,12 @@ export function collectBackgroundRecovery(
             case 'agent/inbox/spliced': {
                 const { target, start, removedCount, inserted, outcome } = event.data;
                 const removed = inbox[target].splice(start, removedCount ?? 0, ...inserted.map(({ id, source }) => ({ id, source })));
-                if (!outcome && turn) for (const input of removed) turn.inputs.claim(input);
+                if (!outcome && turn) for (const input of removed) turn.reply.inputs.claim(input);
                 break;
             }
             case 'user/message': {
                 if (!turn || event.surfaceOp !== 'append') break;
-                if (!turn.inputs.append(event.data)) break;
-                turn.finalText = undefined;
+                if (!turn.reply.append(event.data)) break;
                 if (event.data.source.kind === 'tool-jobs') {
                     const first = event.data.content[0];
                     // rc.5's native notice starts with this exact job id; never infer it from a label or timestamp.
@@ -174,7 +249,6 @@ export function collectBackgroundRecovery(
                 break;
             }
             case 'tool/call':
-                if (turn) turn.finalText = undefined;
                 if (turn?.number === event.data.turn && (event.data.name === 'job_output' || event.data.name === 'bash')) {
                     try {
                         const args: unknown = JSON.parse(event.data.arguments);
@@ -220,7 +294,6 @@ export function collectBackgroundRecovery(
             case 'step/start':
                 if (turn?.number === event.data.turn) {
                     turn.finalMessageId = undefined;
-                    turn.finalText = undefined;
                 }
                 break;
             case 'assistant/message':
@@ -228,21 +301,13 @@ export function collectBackgroundRecovery(
                     turn.finalMessageId = !event.data.interrupted && event.data.message.content.some(
                         block => block.type === 'text' && block.text.trim().length > 0,
                     ) ? event.data.message.id : undefined;
-                    turn.finalText = undefined;
-                    const msg = event.data.message;
-                    if (turn.finalMessageId && turn.inputs.eligible && event.surfaceOp === 'append'
-                        && msg.role === 'assistant' && msg.source.kind === 'model'
-                        && msg.content.every(block => block.type === 'text' || block.type === 'reasoning')) {
-                        const text = msg.content.map(block => block.type === 'text' ? block.text : '').join('');
-                        if (Buffer.byteLength(text) <= 128 * 1024) turn.finalText = text;
-                    }
                 }
                 break;
             case 'turn/end':
                 if (!turn || turn.number !== event.data.turn) break;
                 if (event.data.reason.kind === 'aborted') for (const id of turn.aborted) attachedBashResults.add(id);
                 // A normal response may include these results. The parent must prove it was saved.
-                if (turn.inputs.mixed && event.data.reason.kind === 'completed' && turn.finalMessageId) {
+                if (turn.reply.inputs.mixed && event.data.reason.kind === 'completed' && turn.finalMessageId) {
                     const receipt = engineMessageReceipt(sessionId, turn.finalMessageId);
                     for (const id of new Set([...turn.notices, ...turn.foregroundReads])) {
                         const job = jobs.get(id);
@@ -250,13 +315,13 @@ export function collectBackgroundRecovery(
                     }
                 } else {
                     retainReceiptCandidates();
-                    if (event.data.reason.kind === 'completed' && turn.inputs.eligible && !turn.unsafe
-                        && turn.finalText && Number.isSafeInteger(turn.number) && turn.number > 0) {
+                    if (event.data.reason.kind === 'completed' && turn.reply.inputs.eligible && !turn.unsafe
+                        && turn.reply.finalText && Number.isSafeInteger(turn.number) && turn.number > 0) {
                         const jobIds = [...turn.notices];
                         const first = jobs.get(jobIds[0]!);
-                        if (!jobIds.length) standalone.push({ turn: turn.number, text: turn.finalText, started: turn.started });
+                        if (!jobIds.length) standalone.push({ turn: turn.number, text: turn.reply.finalText, started: turn.started });
                         else if (first && jobIds.every(id => !attachedBashResults.has(id))) {
-                            first.finalReply = { turn: turn.number, text: turn.finalText, jobIds };
+                            first.finalReply = { turn: turn.number, text: turn.reply.finalText, jobIds };
                         }
                     }
                 }

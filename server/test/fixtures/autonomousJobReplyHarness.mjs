@@ -138,10 +138,50 @@ try {
         await agent.whenIdle();
         assert.equal(adapter.steps.length, 0);
     }
+    // Each row runs in one native turn. Steer the next wake while the model is still streaming.
+    const tool = { type: 'tool-call', id: 'another-call', name: 'job_list', arguments: '{}' };
+    const silent = [text('')];
+    const thinking = [{ type: 'reasoning', text: 'private' }, ...silent];
+    const report = [text('summary')];
+    for (const steps of [
+        [report, thinking, thinking, [text('updated'), text(' summary')], silent],
+        [report, silent, silent],
+        [report, silent, [text('newest')]],
+        [silent, silent],
+        [report, [text('working'), tool], silent],
+        [report, [text('x'.repeat(128 * 1024 + 1))], silent],
+        [report, silent, { user: true }],
+        [report, silent, { truncated: true }],
+    ]) {
+        steps.forEach((content, i) => adapter.steps.push(async function* () {
+            const next = steps[i + 1];
+            if (next) agent.steer(make(next.user ? { kind: 'user' } : i % 2 ? relay : settled));
+            const blocks = Array.isArray(content) ? content : silent;
+            for (const [index, item] of blocks.entries()) yield* block(index, item);
+            const kind = content.truncated ? 'max-tokens' : blocks.includes(tool) ? 'tool-calls' : 'stop';
+            yield { type: 'finish', reason: { kind } };
+        }));
+        agent.followup(make(relay));
+        await agent.whenIdle();
+        assert.equal(adapter.steps.length, 0);
+    }
+    // Remove or damage evidence in a copy of the synthetic silent tail, not the live session.
+    const tail = events.findIndex(e => e.type === 'assistant/message' && e.data.turn === 11 && e.data.step === 3);
+    assert.ok(tail > 0);
+    const message = events[tail];
+    for (const replacement of [
+        [], [{ ...message, surfaceOp: 'replace' }],
+        [{ ...message, data: { ...message.data, interrupted: true } }],
+        [{ ...message, data: { ...message.data, stream: [] } }],
+        [{ ...message, type: 'assistant/attempt' }, message],
+    ]) {
+        const copy = events.toSpliced(tail, 1, ...replacement);
+        assert.ok(!collectBackgroundRecovery(agent.session.id, copy, 0, Date.now() + 1)
+            .some(row => row.standalone?.turn === 11));
+    }
     const recovery = collectBackgroundRecovery(agent.session.id, events, 0, Date.now() + 1);
-    assert.deepEqual(recovery.filter(row => row.standalone).map(({ standalone }) => [standalone.turn, standalone.text]),
-        [[3, 'agent-message'], [4, 'goal'], [5, 'subagent-settled']]);
-    process.stdout.write(JSON.stringify({ ids }));
+    const recovered = recovery.filter(row => row.standalone).map(({ standalone }) => [standalone.turn, standalone.text]);
+    process.stdout.write(JSON.stringify({ ids, recovered }));
 } finally {
     dispose?.();
     await ctx.fiber.dispose();
