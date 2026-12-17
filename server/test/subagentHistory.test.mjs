@@ -42,6 +42,7 @@ test('子智能体详情使用服务端发现的父会话，只返回自身日�
     };
     const recent = await readSubagentDetail(client, 'child');
     assert.equal(recent.nextBefore, 15);
+    assert.equal(recent.throughSeq, 16);
     assert.deepEqual(recent.activity.map(row => row.text), ['read', '子智能体回复']);
     const older = await readSubagentDetail(client, 'child', recent.nextBefore);
     assert.equal(older.nextBefore, undefined);

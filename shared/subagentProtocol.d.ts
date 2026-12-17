@@ -18,6 +18,7 @@ export interface SubagentActivity {
 export interface SubagentDetail {
     agent: SubagentSummary;
     activity: SubagentActivity[];
+    throughSeq?: number;
     nextBefore?: number;
     historyUnavailable?: boolean;
     endReason?: string;

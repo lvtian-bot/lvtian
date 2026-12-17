@@ -89,7 +89,7 @@ export async function readSubagentDetail(client: NativeTaskClient, id: string, b
         && typeof reason === 'string' ? reason : undefined;
     if (endReason === 'interrupted') agent.status = 'interrupted';
     const first = events[0]?.seq;
-    return { agent, activity: events.flatMap(activityOf),
+    return { agent, activity: events.flatMap(activityOf), throughSeq: projection.asOfSeq,
         nextBefore: page.hasMore && first !== undefined && first > identity.seq + 1 ? first : undefined,
         endReason };
 }

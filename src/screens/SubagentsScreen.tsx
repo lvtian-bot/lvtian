@@ -10,7 +10,7 @@ import { PageTopBar } from '../components/PageTopBar';
 import { WorkCloseButton, workCloseButtonSize } from '../components/WorkCloseButton';
 import { WorkRefreshError } from '../components/WorkRefreshError';
 import type { AssistantHttpConnection } from '../services/assistantHttpClient';
-import { getSubagent, listSubagents } from '../services/SubagentService';
+import { getSubagent, listSubagents, refreshSubagent } from '../services/SubagentService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { themedStyles, useAppColors } from '../utils/appearance';
@@ -62,8 +62,12 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
     const { serverUrl, keyFingerprint } = connection;
-    const read = useCallback((signal: AbortSignal) => getSubagent({ serverUrl, keyFingerprint }, summary.id, signal),
-        [serverUrl, keyFingerprint, summary.id]);
+    const latest = useRef<SubagentDetail>(undefined);
+    const read = useCallback(async (signal: AbortSignal) => {
+        const detail = await refreshSubagent({ serverUrl, keyFingerprint }, summary.id, signal, latest.current);
+        if (!signal.aborted) latest.current = detail;
+        return detail;
+    }, [serverUrl, keyFingerprint, summary.id]);
     const { value, error, retry } = useSubagentRefresh(true, read, 5000);
     const agent = value?.agent ?? summary;
     const endReason = value?.endReason ? t(`subagents.reason.${value.endReason}`, { defaultValue: '' }) : '';
@@ -79,10 +83,7 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
         try {
             const page = await getSubagent(connection, summary.id, controller.signal, nextBefore);
             if (controller.signal.aborted) return;
-            setOlder(previous => {
-                const rows = [...page.activity, ...(previous?.activity ?? []), ...(value?.activity ?? [])];
-                return { ...page, activity: [...new Map(rows.map(row => [row.seq, row])).values()] };
-            });
+            setOlder(previous => ({ ...page, activity: [...page.activity, ...(previous?.activity ?? [])] }));
             setOlderError(false);
         } catch {
             if (!controller.signal.aborted) setOlderError(true);

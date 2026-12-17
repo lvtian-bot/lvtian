@@ -529,6 +529,36 @@ describe('从绿天底栏进入动态', () => {
         expect(texts()).not.toContain('资料已整理完毕');
     });
 
+    it('查看过更早的子智能体记录后，自动更新补齐新旧记录中间的缺口', async () => {
+        const agent = { id: 'a', title: '核对进度', status: 'running', updatedAt: 1000 };
+        const activity = (seq: number) => ({ seq, type: 'reply', text: `第 ${seq} 条记录` });
+        let caughtUp = false;
+        mockFetch.mockImplementation(async url => {
+            const path = String(url);
+            if (path.endsWith('/api/subagents')) return response({ agents: [agent] });
+            if (path.endsWith('/api/subagents?id=a&before=2')) return response({ agent, activity: [activity(1)], throughSeq: 3 });
+            if (path.endsWith('/api/subagents?id=a&before=5')) {
+                return response({ agent, activity: [activity(3), activity(4)], throughSeq: 6, nextBefore: 3 });
+            }
+            if (path.endsWith('/api/subagents?id=a')) return response(caughtUp
+                ? { agent, activity: [activity(5), activity(6)], throughSeq: 6, nextBefore: 5 }
+                : { agent, activity: [activity(2), activity(3)], throughSeq: 3, nextBefore: 2 });
+            return response(page);
+        });
+        await mount();
+        await press('绿天');
+        await press('子智能体');
+        await press('核对进度');
+        const earlier = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
+            node.findAllByType(Text).some(textNode => textNode.props.children === '查看更早的执行记录')).at(-1)!;
+        await act(async () => { earlier.props.onPress(); });
+        expect(texts()).toContain('第 1 条记录');
+        caughtUp = true;
+        await act(async () => { useAssistantStore.setState({ connectionState: 'connected' }); });
+        expect(texts()).toEqual(expect.arrayContaining(Array.from({ length: 6 }, (_, index) => `第 ${index + 1} 条记录`)));
+        expect(texts().filter(text => text === '第 3 条记录')).toHaveLength(1);
+    });
+
     it('点击任务进入根导航的二级详情，返回后回到任务标签', async () => {
         const task = {
             id: 'weekly-review', sessionId: 'weekly-session', title: '整理周报', prompt: '汇总本周进展',
