@@ -19,6 +19,8 @@ export interface PendingChatMessage {
     attempted?: boolean;
     /** Automatic retries exhausted or permanent send/attachment failure. */
     failed?: boolean;
+    /** The server explicitly rejected delivery, not merely missing a receipt. */
+    rejected?: boolean;
     withdrawal?: 'cancel' | 'edit' | 'draft';
     sessionId: string;
     messageId: string;
@@ -62,6 +64,7 @@ function parseOutbox(raw: string): ChatOutbox {
             && (item.withdrawal === undefined || ['edit', 'cancel', 'draft'].includes(item.withdrawal))
             && (item.submittedOnline === undefined || typeof item.submittedOnline === 'boolean')
             && (item.failed === undefined || typeof item.failed === 'boolean')
+            && (item.rejected === undefined || typeof item.rejected === 'boolean')
             && (item.attachments === undefined || (Array.isArray(item.attachments)
                 && item.attachments.every(attachment => attachment
                     && (attachment.type === 'image' || attachment.type === 'file')

@@ -1,10 +1,13 @@
 import { AppState, type AppStateStatus } from 'react-native';
 import { expireOverdueHttpRequests } from './httpDeadline';
 import * as Network from 'expo-network';
+import { randomUUID } from 'expo-crypto';
 import i18n from '../i18n';
 import { resetChatActivity, showChatActivity } from '../store/useChatActivity';
 import { retryOutbox, selectChatWorkspace, useAssistantStore, waitForChatCache, waitForChatCacheWrite } from '../store/useAssistantStore';
 import { fsService } from './FileSystemService';
+import type { PendingChatMessage } from './chatOutbox';
+import { indexQuickReplyChoices, MANUAL_QUOTE_ID_PREFIX, QUICK_REPLY_ID_PREFIX } from './chatQuickReplies';
 import { parseChatSkills } from './chatSkillCache';
 import { classifySocketError, recordConnectionEvent, type ConnectionEventDetails } from './connectionDiagnostics';
 import { recordOperation, setOperationDiagnosticNetwork, startHttpReadDiagnostic, type OperationReasons } from './operationDiagnostics';
@@ -743,6 +746,20 @@ export class AssistantClient {
         return false;
     }
 
+    public sendQuickReply(label: string, quote: ChatQuote, options: string[]): string | undefined {
+        const store = useAssistantStore.getState();
+        // Do not claim a new selection before discovering any persisted attempt.
+        if (store.outboxStatus !== 'ready' || !options.includes(label)) return;
+        const choice = indexQuickReplyChoices(store.messages, store.pendingSendQueue, { id: quote.id, quickReplies: options }).get(quote.id);
+        if (choice) {
+            if (!choice.retryId || !choice.selected.has(label)) return;
+            this.retryPendingMessage(choice.retryId).catch(() => {});
+            return choice.retryId;
+        }
+        // sendMessage claims this group synchronously in the outbox, before touching the socket.
+        return this.sendMessage(label, undefined, QUICK_REPLY_ID_PREFIX + randomUUID(), quote);
+    }
+
     /**
      * 发送聊天消息
      * 遵循产品铁律：无论离线、断线还是服务端升级期间，绝不弹窗报错或中断心流，
@@ -754,7 +771,7 @@ export class AssistantClient {
         }
         const store = useAssistantStore.getState();
         const isConnected = this.ws && this.ws.readyState === WebSocket.OPEN && store.connectionState === 'connected';
-        const messageId = customMessageId || `msg-${Date.now()}-${++AssistantClient.messageSeq}`;
+        const messageId = customMessageId || `${quote ? MANUAL_QUOTE_ID_PREFIX : 'msg-'}${Date.now()}-${++AssistantClient.messageSeq}`;
 
         const blocked = store.outboxStatus === 'blocked';
         const localMessage: AssistantMessage = {
@@ -854,7 +871,9 @@ export class AssistantClient {
         const pendingItem = store.pendingSendQueue.find(item => item.messageId === messageId && !item.withdrawal);
         if (!pendingItem) return;
         recordOperation('chat_send', diagnosticReason);
-        store.addToPendingSendQueue({ ...pendingItem, failed: true });
+        store.addToPendingSendQueue({ ...pendingItem, failed: true,
+            rejected: pendingItem.quote?.role === 'assistant' && !messageId.startsWith(MANUAL_QUOTE_ID_PREFIX)
+                && diagnosticReason === 'server_rejected' ? true : undefined });
         const existing = store.messages.find(message => message.id === messageId);
         store.addOrUpdateMessage({
             id: messageId,
@@ -923,7 +942,22 @@ export class AssistantClient {
             this.releaseSendLock(this.sendingId);
         }
         if (this.sendingId || store.connectionState !== 'connected' || store.isServerUpgrading || store.outboxStatus !== 'ready') return;
-        const nextItem = store.pendingSendQueue.find(item => !item.withdrawal && !item.failed);
+        // Reconnect may discover an earlier choice before this app's newly queued
+        // click reaches the wire. Never discard an attempt whose delivery is uncertain.
+        let accepted: ReturnType<typeof indexQuickReplyChoices> | undefined;
+        let nextItem: PendingChatMessage | undefined;
+        for (const item of store.pendingSendQueue) {
+            if (item.withdrawal || item.failed) continue;
+            if (item.attempted === false && item.quote && item.messageId.startsWith(QUICK_REPLY_ID_PREFIX)
+                && (accepted ??= indexQuickReplyChoices(store.messages, [])).get(item.quote.id)?.accepted) {
+                if (store.messages.some(message => message.id === item.messageId && message.seq > 0)) {
+                    store.removeFromPendingSendQueue(item.messageId);
+                } else store.removeMessage(item.messageId);
+                continue;
+            }
+            nextItem = item;
+            break;
+        }
         if (!nextItem) return;
         this.sendingId = nextItem.messageId;
         let attachments = nextItem.attachments;
@@ -1019,7 +1053,7 @@ export class AssistantClient {
             if (!latest) return { ok: true };
 
             this.sendRetries.delete(messageId);
-            store.addToPendingSendQueue({ ...latest, attachments: resolvedAttachments, failed: undefined });
+            store.addToPendingSendQueue({ ...latest, attachments: resolvedAttachments, failed: undefined, rejected: undefined });
             const existing = store.messages.find(m => m.id === messageId);
             store.addOrUpdateMessage({
                 id: messageId,

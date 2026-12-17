@@ -58,6 +58,7 @@ import { useChatShareStore } from '../store/useChatShareStore';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { TypingIndicator } from '../components/TypingIndicator';
 import { AssistantClient } from '../services/AssistantClient';
+import { indexQuickReplyChoices } from '../services/chatQuickReplies';
 import { getChatTimeline, ChatTimelineMessage } from '../utils/chatTimeline';
 import { AssistantMessage, ChatAttachment, ChatQuote } from '../types/assistantProtocol';
 import { getAssistantDisplayParts } from '../utils/assistantMessageParts';
@@ -317,6 +318,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         pendingApprovals,
         pendingQuestions,
         pendingSendQueue,
+        outboxStatus,
+        workspaceScope,
         skills,
     } = useAssistantStore();
 
@@ -332,17 +335,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             if (!pendingQuestions.some(q => q.requestId === id)) questionDrafts.delete(id);
         }
     }, [pendingQuestions, questionDrafts]);
-
-    const usedReplies = useMemo(() => {
-        const used = new Map<string, Set<string>>();
-        for (const m of messages) {
-            if (m.role !== 'user' || !m.quote || m.status === 'error') continue;
-            const labels = used.get(m.quote.id) ?? new Set<string>();
-            labels.add(m.content);
-            used.set(m.quote.id, labels);
-        }
-        return used;
-    }, [messages]);
 
     const [draftQuote, setDraftQuote] = useState<{ serverIdentity: string; quote: ChatQuote }>();
     useEffect(() => { setExpandedParts(new Set()); }, [serverIdentity, clearedSeq]);
@@ -627,6 +619,9 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         }
     }, [interactionRow, displayMessages, closeSelection]);
 
+    const quickReplyChoices = useMemo(() => indexQuickReplyChoices(messages, pendingSendQueue, extraReply),
+        [messages, pendingSendQueue, extraReply]);
+
     // 时间线可能只展示一段，长按和右滑都引用原始消息。
     const findMessage = (id: string) => messages.find(message => message.id === id)
         ?? (extraReply?.id === id ? extraReply : undefined);
@@ -892,11 +887,13 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
     const sendQuickReply = (message: AssistantMessage, label: string) => {
         const current = useAssistantStore.getState();
-        if (current.serverUrl !== serverUrl || current.deviceKeyFingerprint !== deviceKeyFingerprint || current.clearedSeq >= message.seq) return;
+        if (current.serverUrl !== serverUrl || current.deviceKeyFingerprint !== deviceKeyFingerprint
+            || current.workspaceScope !== workspaceScope || current.clearedSeq >= message.seq) return;
         const source = buildQuote(message);
-        if (!source || message.status !== 'done' || !message.quickReplies?.includes(label)) return;
+        if (!source || message.status !== 'done' || !message.quickReplies) return;
         // 不借用普通输入框，避免带走未发的附件、引用或分享草稿。
-        const id = AssistantClient.getInstance().sendMessage(label, undefined, undefined, source);
+        const id = AssistantClient.getInstance().sendQuickReply(label, source, message.quickReplies);
+        if (!id) return;
         setSubmittedId(taskRunning ? undefined : id);
         scrollToBottom();
     };
@@ -1078,8 +1075,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const suggestions = original && item.role === 'assistant' && item.status === 'done' && canQuote(original)
                         && Array.isArray(item.quickReplies) && item.quickReplies.every(text => typeof text === 'string')
                         ? item.quickReplies : undefined;
-                    const hasTail = standalone || questions.length > 0 || !!suggestions?.length;
-                    if (!assistantParts.length && !hasTail) return null;
+                    const hasTail = standalone || questions.length > 0;
+                    if (!assistantParts.length && !hasTail && !suggestions?.length) return null;
                     const separator = formatChatSeparator(item.timelineTimestamp ?? item.timestamp,
                         previousMessageTimes[index], dateNow, chatI18n.language, t);
                     // 回答与前后正文共用整行，分别按用户和助手的宽度排版。
@@ -1119,8 +1116,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                     online={connectionState === 'connected'}
                                     onAnswer={(id, answers) => AssistantClient.getInstance().answerQuestion(id, answers)} />
                             ))}
-                            {original && !!suggestions?.length && <QuickReplies items={suggestions} used={usedReplies.get(item.id)}
-                                metrics={metrics} onSend={text => sendQuickReply(original, text)} />}
                             {standalone && <ChatBubbleSurface actions={actions('body', isUser ? item.content : statusText)}
                                 testID={isUser ? `user-bubble-${item.id}` : `assistant-prose-${item.id}`}
                                 style={[styles.bubble, isUser ? styles.userBubble : styles.assistantBubble, dimUserBubble && styles.pendingBubble]}
@@ -1236,7 +1231,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                         </TouchableOpacity>
                                     )}
                                 </View>
-                            ) : <>{replyParts}{bubblePressable}</>}
+                            ) : <>{replyParts}{bubblePressable}
+                                {original && !!suggestions?.length && <QuickReplies items={suggestions} choice={quickReplyChoices.get(item.id)}
+                                    ready={outboxStatus === 'ready'} metrics={metrics} onSend={text => sendQuickReply(original, text)} />}
+                            </>}
                         </ChatBubbleReveal>
                     );
                 }}

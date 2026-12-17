@@ -8,12 +8,16 @@ import * as outbox from '../src/services/chatOutbox';
 import { readOutbox, writeOutbox } from '../src/services/chatOutbox';
 import { fsService } from '../src/services/FileSystemService';
 import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
-import { useAssistantStore } from '../src/store/useAssistantStore';
-import { AssistantMessage, ServerMessage } from '../src/types/assistantProtocol';
+import { retryOutbox, useAssistantStore } from '../src/store/useAssistantStore';
+import { AssistantMessage, ChatQuote, ServerMessage } from '../src/types/assistantProtocol';
 import i18n from '../src/i18n';
+
+const quickSource = { id: 'suggestion-source', seq: 1, role: 'assistant', preview: '方案' } as const;
+const quickOptions = ['继续', '其他选项'];
 
 describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () => {
     let client: AssistantClient;
+    const choose = (text: string, source: ChatQuote = quickSource) => client.sendQuickReply(text, source, quickOptions);
 
     beforeEach(() => {
         clearAllAuthSessions();
@@ -132,6 +136,132 @@ describe('AssistantClient 离线乐观排队与服务端优雅升级感知', () 
                 replyTo: 'turn', quote: { ...quote, preview: '服务端原文' }, content: '继续',
             });
             expect(useAssistantStore.getState().pendingSendQueue).toHaveLength(0);
+        } finally {
+            send.mockRestore();
+        }
+    });
+
+    test('快捷回复在冷启动读出离线队列前后都防重，重连已有回执时不再次发送', async () => {
+        const id = choose('继续')!;
+        expect(choose('其他选项')).toBeUndefined();
+        await writeOutbox('quick-restore', useAssistantStore.getState());
+        const saved = await readOutbox('quick-restore');
+        const read = jest.spyOn(outbox, 'readOutbox').mockResolvedValueOnce(saved);
+        const peer = client as unknown as { sendRaw: () => boolean; handleServerMessage: (msg: ServerMessage) => void };
+        const send = jest.spyOn(peer, 'sendRaw').mockReturnValue(true);
+        try {
+            client.disconnect();
+            useAssistantStore.setState({ outboxStatus: 'blocked', messages: [], pendingSendQueue: [] });
+            const restoring = retryOutbox();
+            expect(choose('继续')).toBeUndefined();
+            expect(await restoring).toBe(true);
+            expect(useAssistantStore.getState().messages).toContainEqual(expect.objectContaining({ id, status: 'sending', quote: quickSource }));
+            expect(choose('其他选项')).toBeUndefined();
+            peer.handleServerMessage({ type: 'sync_result', sessionId: 'main', replaceCache: true, currentSeq: 2,
+                taskState: 'processing', messages: [{ id, role: 'user', status: 'queued', content: '继续',
+                    seq: 2, timestamp: Date.now(), quote: quickSource }] });
+            expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_quote' }));
+            expect(useAssistantStore.getState().pendingSendQueue).toHaveLength(0);
+            expect(choose('继续')).toBeUndefined();
+        } finally {
+            read.mockRestore();
+            send.mockRestore();
+        }
+    });
+
+    test('重连发现同组已收件时，不发送这一轮从未尝试过的点选', () => {
+        const local = choose('其他选项');
+        const peer = client as unknown as { sendRaw: () => boolean; handleServerMessage: (msg: ServerMessage) => void };
+        const send = jest.spyOn(peer, 'sendRaw').mockReturnValue(true);
+        try {
+            peer.handleServerMessage({ type: 'sync_result', sessionId: 'main', currentSeq: 2,
+                taskState: 'processing', messages: [{ id: 'quick-reply-previous', role: 'user', status: 'sent',
+                    content: '继续', seq: 2, timestamp: Date.now(), quote: quickSource }] });
+            expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'chat_quote' }));
+            expect(useAssistantStore.getState().pendingSendQueue).toHaveLength(0);
+            expect(useAssistantStore.getState().messages.find(message => message.id === local)).toBeUndefined();
+            expect(choose('继续')).toBeUndefined();
+        } finally {
+            send.mockRestore();
+        }
+    });
+
+    test.each([false, true])('快捷回复明确拒收后点原选项按原 ID 重试 (旧版消息: %s)', async legacy => {
+        const connect = jest.spyOn(client, 'connect').mockImplementation(async () => {});
+        const id = legacy ? client.sendMessage('继续', undefined, 'msg-legacy', quickSource) : choose('继续')!;
+        const peer = client as unknown as { sendRaw: (msg: unknown) => boolean; handleServerMessage: (msg: ServerMessage) => void };
+        const send = jest.spyOn(peer, 'sendRaw').mockReturnValue(true);
+        try {
+            useAssistantStore.setState({ connectionState: 'connected' });
+            await client.flushPendingSendQueue();
+            peer.handleServerMessage({ type: 'message_ack', messageId: id, seq: 0, status: 'error', error: 'quote_unavailable' });
+            expect(useAssistantStore.getState().pendingSendQueue[0]).toMatchObject({ failed: true, rejected: true });
+            await writeOutbox('quick-rejected', useAssistantStore.getState());
+            useAssistantStore.setState(await readOutbox('quick-rejected'));
+            expect(choose('继续')).toBe(id);
+            expect(choose('继续')).toBeUndefined();
+            expect(choose('其他选项')).toBeUndefined();
+            await client.flushPendingSendQueue();
+            expect(send).toHaveBeenCalledTimes(2);
+            for (const [frame] of send.mock.calls) {
+                expect(frame).toMatchObject({ type: 'chat_quote', messageId: id, content: '继续' });
+            }
+            expect(useAssistantStore.getState().pendingSendQueue).toHaveLength(1);
+        } finally {
+            connect.mockRestore();
+            send.mockRestore();
+        }
+    });
+
+    test('快捷回复超时用原 ID 补发，结果未知时仍不可点选，迟到回执也不解锁', async () => {
+        jest.useFakeTimers();
+        const connect = jest.spyOn(client, 'connect').mockImplementation(async () => {});
+        const peer = client as unknown as { sendRaw: (msg: unknown) => boolean; handleServerMessage: (msg: ServerMessage) => void };
+        const send = jest.spyOn(peer, 'sendRaw').mockReturnValue(true);
+        try {
+            const id = choose('继续')!;
+            useAssistantStore.setState({ connectionState: 'connected' });
+            await client.flushPendingSendQueue();
+            jest.advanceTimersByTime(30_000);
+            expect(send).toHaveBeenCalledTimes(4);
+            for (const [frame] of send.mock.calls) expect(frame).toMatchObject({ messageId: id });
+            expect(useAssistantStore.getState().pendingSendQueue[0]).toMatchObject({ failed: true, rejected: undefined });
+            expect(choose('继续')).toBeUndefined();
+            expect(choose('其他选项')).toBeUndefined();
+            peer.handleServerMessage({ type: 'message_ack', messageId: id, status: 'error', seq: 2, error: 'task_stopped' });
+            expect(useAssistantStore.getState().pendingSendQueue).toHaveLength(0);
+            expect(choose('继续')).toBeUndefined();
+            expect(send).toHaveBeenCalledTimes(4);
+        } finally {
+            connect.mockRestore();
+            send.mockRestore();
+            jest.useRealTimers();
+        }
+    });
+
+    test('不同消息的同名选项、手动输入及新版同文引用不互相拦截', () => {
+        const manualQuote = client.sendMessage('继续', undefined, undefined, quickSource);
+        const first = choose('继续');
+        const other = choose('继续', { ...quickSource, id: 'another-source' });
+        const manual = client.sendMessage('继续');
+        expect([manualQuote, first, other, manual]).not.toContain(undefined);
+        expect(new Set([manualQuote, first, other, manual]).size).toBe(4);
+        expect(useAssistantStore.getState().pendingSendQueue.map(q => q.messageId)).toEqual([manualQuote, first, other, manual]);
+    });
+
+    test('快捷回复撤回请求在确认删除前仍锁定，确认后可以重新点选', async () => {
+        const id = choose('继续')!;
+        const peer = client as unknown as { sendRaw: () => boolean; handleServerMessage: (msg: ServerMessage) => void };
+        const send = jest.spyOn(peer, 'sendRaw').mockReturnValue(true);
+        try {
+            useAssistantStore.setState({ connectionState: 'connected' });
+            await client.flushPendingSendQueue();
+            client.withdrawPending(id, 'cancel');
+            expect(choose('继续')).toBeUndefined();
+            peer.handleServerMessage({ type: 'message_deleted', sessionId: 'main', messageId: id });
+            const later = choose('其他选项');
+            expect(later).toBeDefined();
+            expect(later).not.toBe(id);
         } finally {
             send.mockRestore();
         }
