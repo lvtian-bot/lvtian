@@ -1,6 +1,6 @@
 import { useSettingsStore } from '../store/useSettingsStore';
 import { cloudService } from './CloudService';
-import { archivePaths, cacheFlash, readFlashCache } from './flashCache';
+import { archiveEntries, cacheFlash, readFlashCache } from './flashCache';
 import { planChanges, type FlashChange } from './flashEntries';
 import { flashPaths, getFlashLocationKey, isFlashPath, type Settings } from './flashNoteLocation';
 import { flashOutbox } from './flashOutbox';
@@ -51,7 +51,21 @@ async function submit(settings: Settings, path: string, changes: FlashChange[]) 
     throw Object.assign(new Error('Flash retry limit'), { status: 412 });
 }
 
-export async function refreshFlash(settings: Settings, full: boolean, publish: () => void) {
+async function fetchText(settings: Settings, path: string) {
+    checkAccount(settings);
+    const remote = await cloudService.readFlashFile(path, false);
+    checkAccount(settings);
+    await cacheFlash(settings, path, remote && { content: remote.content, version: remote.etag });
+}
+
+export async function fetchArchive(settings: Settings, path: string) {
+    const entry = (await archiveEntries(settings)).find(file => file.path === path);
+    if (!entry) return;
+    if (entry.version && (await readFlashCache(settings, path))?.version === entry.version) return;
+    await fetchText(settings, path);
+}
+
+export async function refreshFlash(settings: Settings, full: boolean, publish: (path?: string) => void, startMain?: () => void) {
     const { main, history } = flashPaths(settings);
     const paths = new Set((await flashOutbox.read(settings)).map(change => change.path));
     const failed: string[] = [];
@@ -65,7 +79,7 @@ export async function refreshFlash(settings: Settings, full: boolean, publish: (
                 await submit(settings, path, changes);
                 if (!await flashOutbox.updateSending(settings, path, [])) break;
             }
-            publish();
+            publish(path);
         } catch (error) {
             failed.push(path);
             const { code, status } = reason(error);
@@ -74,22 +88,15 @@ export async function refreshFlash(settings: Settings, full: boolean, publish: (
         }
     }
 
-    const fetchText = async (path: string, listedVersion?: string) => {
-        if (paths.has(path)) return;
+    if (full && !paths.has(main)) {
         try {
-            if (listedVersion && (await readFlashCache(settings, path))?.version === listedVersion) return;
-            checkAccount(settings);
-            const remote = await cloudService.readFlashFile(path, false);
-            checkAccount(settings);
-            await cacheFlash(settings, path, remote && { content: remote.content, version: remote.etag });
+            startMain?.();
+            await fetchText(settings, main);
+            publish(main);
         } catch (error) {
             readFailed = true;
             recordOperation('cloud_sync', 'download_failed', { httpStatus: reason(error).status });
         }
-    };
-    if (full) {
-        await fetchText(main);
-        publish();
     }
     if (history && (full || [...paths].some(path => path !== main))) {
         try {
@@ -101,21 +108,15 @@ export async function refreshFlash(settings: Settings, full: boolean, publish: (
             checkAccount(settings);
             const archives = listing.files.filter(f => !f.isDirectory && f.key !== main
                 && isFlashPath(settings, f.key) && !f.key.slice(history.length + 1).includes('/'));
-            const visible = new Set(archives.map(f => f.key));
-            for (const old of await archivePaths(settings)) {
-                if (visible.has(old)) continue;
-                if (listing.truncated || paths.has(old)) visible.add(old);
-                else await cacheFlash(settings, old, null);
+            const visible = new Map(archives.map(f => [f.key, { path: f.key, version: propertyEtag(f.etag) }]));
+            for (const old of await archiveEntries(settings)) {
+                if (visible.has(old.path)) continue;
+                if (listing.truncated || paths.has(old.path)) visible.set(old.path, old);
+                else await cacheFlash(settings, old.path, null);
             }
-            for (const path of paths) if (path !== main) visible.add(path);
-            await cacheFlash(settings, '', { content: JSON.stringify([...visible]) });
+            for (const path of paths) if (path !== main && !visible.has(path)) visible.set(path, { path, version: undefined });
+            await cacheFlash(settings, '', { content: JSON.stringify([...visible.values()]) });
             if (listing.truncated) readFailed = true;
-            if (full) {
-                for (let i = 0; i < archives.length; i += 3) {
-                    await Promise.all(archives.slice(i, i + 3).map(f => fetchText(f.key, propertyEtag(f.etag))));
-                    if (i === 0) publish();
-                }
-            }
         } catch (error) {
             readFailed = true;
             recordOperation('cloud_sync', 'download_failed', { httpStatus: reason(error).status });

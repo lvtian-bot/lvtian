@@ -8,10 +8,6 @@ interface UseFlashNoteListOptions<T extends { id: string }> {
      */
     parser: (content: string, filePath: string) => T[];
     /**
-     * Initial number of files to load (default: 4)
-     */
-    initialLoadCount?: number;
-    /**
      * Sorting function for the final combined list
      */
     sorter?: (a: T, b: T) => number;
@@ -19,133 +15,112 @@ interface UseFlashNoteListOptions<T extends { id: string }> {
 
 export function useFlashNoteList<T extends { id: string }>({
     parser,
-    initialLoadCount = 4,
     sorter
 }: UseFlashNoteListOptions<T>) {
     const [data, setData] = useState<T[]>([]);
-    const [loading, setLoading] = useState(false);
+    const [loading, setLoading] = useState(true);
     const manualRefreshPending = useRef(false);
     const readVersion = useRef(0);
     const [refreshing, setRefreshing] = useState(false);
+    const paging = useRef(false);
+    const skipped = useRef(new Set<string>());
+    const archiveVersions = useRef(new Map<string, string | undefined>());
 
     const { status: syncStatus, failed } = useSyncExternalStore(flashNoteService.subscribe, flashNoteService.getStatus);
 
-    // File path state
-    const [allFilePaths, setAllFilePaths] = useState<string[]>([]);
-    const [loadedFilePaths, setLoadedFilePaths] = useState<string[]>([]);
-    const [nextFileIndex, setNextFileIndex] = useState(0);
+    const allPaths = useRef<string[]>([]);
+    const loaded = useRef(new Map<string, T[]>());
+    const changedArchives = useRef(new Set<string>());
     const [hasMore, setHasMore] = useState(true);
 
     const checkSync = useCallback(() => flashNoteService.syncAll(), []);
+    const updateList = useCallback(() => {
+        const items = allPaths.current.flatMap(path => loaded.current.get(path) ?? []);
+        setData(sorter ? items.sort(sorter) : items);
+        setHasMore(allPaths.current.some(path => !loaded.current.has(path)));
+    }, [sorter]);
 
-    // Helper: Load content from specific file
-    const loadFileContent = useCallback(async (filePath: string): Promise<T[]> => {
-        try {
-            return parser(await flashNoteService.readVisibleFile(filePath), filePath);
-        } catch (error) {
-            console.error(`Failed to load content from ${filePath}:`, error);
-        }
-        return [];
-    }, [parser]);
-
-    // 1. Load Paths & Initial Data (Local Only)
-    const fetchLocalData = useCallback(async (depth = initialLoadCount) => {
+    // 刷新只读取本地的主文件和目录。已显示的归档只因对应条目变动而重读。
+    const refreshLoadedData = useCallback(async (changedPath?: string) => {
+        if (changedPath && loaded.current.has(changedPath)) changedArchives.current.add(changedPath);
         const version = ++readVersion.current;
         try {
-            const paths = await flashNoteService.getSortedFilePaths();
-            const initialPaths = paths.slice(0, Math.max(initialLoadCount, depth));
-            const combinedData: T[] = [];
-            for (const path of initialPaths) combinedData.push(...await loadFileContent(path));
+            const versions = new Map<string, string | undefined>();
+            const paths = await flashNoteService.getSortedFilePaths(undefined, versions);
+            const updates = await Promise.all(paths.filter((path, index) => index === 0 || changedArchives.current.has(path))
+                .map(async path => [path, parser(await flashNoteService.readVisibleFile(path), path)] as const));
             if (version !== readVersion.current) return;
-            if (sorter) combinedData.sort(sorter);
-
-            setAllFilePaths(paths);
-            setData(combinedData);
-            setLoadedFilePaths(initialPaths);
-            setNextFileIndex(initialPaths.length);
-            setHasMore(initialPaths.length < paths.length);
+            allPaths.current = paths;
+            changedArchives.current.clear();
+            for (const path of loaded.current.keys()) if (!paths.includes(path)
+                || archiveVersions.current.get(path) !== versions.get(path)) loaded.current.delete(path);
+            archiveVersions.current = versions;
+            for (const [path, items] of updates) loaded.current.set(path, items);
+            updateList();
         } catch (error) {
             console.error('Failed to fetch local data:', error);
         } finally {
-            if (version === readVersion.current) setLoading(false);
+            if (version === readVersion.current && !paging.current) setLoading(false);
         }
-    }, [initialLoadCount, loadFileContent, sorter]);
+    }, [parser, updateList]);
 
-    // 2. Manual Refresh (UI Triggered)
     const handleRefresh = useCallback(async () => {
         if (manualRefreshPending.current) return;
         manualRefreshPending.current = true;
+        skipped.current.clear();
         setRefreshing(true);
         try {
-            // For manual refresh, we DO wait for sync to complete
             await flashNoteService.syncAll();
-            // Then re-fetch data
-            await fetchLocalData(loadedFilePaths.length);
-        } catch (error) {
-            console.error('Manual refresh failed:', error);
+            await refreshLoadedData();
         } finally {
             manualRefreshPending.current = false;
             setRefreshing(false);
         }
-    }, [fetchLocalData, loadedFilePaths.length]);
-
-    // 3. Load More
-    const handleLoadMore = async () => {
-        if (loading || !hasMore || nextFileIndex >= allFilePaths.length) return;
-
-        const version = readVersion.current;
-        setLoading(true);
-        try {
-            const nextPath = allFilePaths[nextFileIndex];
-            const newItems = await loadFileContent(nextPath);
-            if (version !== readVersion.current) return;
-
-            setData(prev => {
-                const combined = [...prev, ...newItems];
-                if (sorter) combined.sort(sorter);
-                return combined;
-            });
-
-            setLoadedFilePaths(prev => [...prev, nextPath]);
-            setNextFileIndex(prev => prev + 1);
-            setHasMore(nextFileIndex + 1 < allFilePaths.length);
-        } catch (error) {
-            console.error('Failed to load more:', error);
-        } finally {
-            setLoading(false);
-        }
-    };
-
-    // Optimistic UI helpers: mutate in-memory list without touching disk
-    const removeLocalItem = useCallback((predicate: (item: T) => boolean) => {
-        setData(prev => {
-            const idx = prev.findIndex(predicate);
-            if (idx === -1) return prev;
-            const next = [...prev];
-            next.splice(idx, 1);
-            return next;
-        });
-    }, []);
-
-    // 同步可能带来首屏加载时尚未下载的归档。重新扫描目录，同时保留已有分页深度。
-    const refreshLoadedData = useCallback(() => fetchLocalData(loadedFilePaths.length),
-        [fetchLocalData, loadedFilePaths.length]);
-
-    // Listeners
-    useEffect(() => {
-        const updateSub = DeviceEventEmitter.addListener(FLASH_NOTES_UPDATED_EVENT, refreshLoadedData);
-
-        return () => updateSub.remove();
     }, [refreshLoadedData]);
 
-    // FlashTimeline 按闪念位置重新挂载，旧位置的异步读取不会写入新列表。
+    const handleLoadMore = async (stillAtEnd?: () => boolean) => {
+        const path = allPaths.current.slice(1).find(file => !loaded.current.has(file) && !skipped.current.has(file));
+        if (!path || paging.current || manualRefreshPending.current) return;
+        const request = flashNoteService.loadArchive(path);
+        if (!request) return;
+
+        paging.current = true;
+        setLoading(true);
+        let empty = false;
+        try {
+            const text = await request;
+            if (allPaths.current.includes(path)) {
+                const items = text === null ? [] : parser(text, path);
+                empty = !items.length;
+                if (text === null) skipped.current.add(path);
+                else loaded.current.set(path, items);
+                updateList();
+            }
+        } catch (error) {
+            skipped.current.add(path);
+            console.error('Failed to load more:', error);
+        } finally {
+            paging.current = false;
+            setLoading(false);
+        }
+        // 空文件不会改变列表高度；若尾部仍可见，继续逐份查找可展示的内容。
+        if (empty && stillAtEnd?.()) await handleLoadMore(stillAtEnd);
+    };
+
+    const invalidateReads = useCallback(() => { ++readVersion.current; }, []);
     useEffect(() => {
-        fetchLocalData();
-        // eslint-disable-next-line react-hooks/exhaustive-deps
-    }, []);
+        const updateSub = DeviceEventEmitter.addListener(FLASH_NOTES_UPDATED_EVENT, refreshLoadedData);
+        refreshLoadedData();
+        return () => { invalidateReads(); updateSub.remove(); };
+    }, [invalidateReads, refreshLoadedData]);
 
     return {
-        data, loading, hasMore, handleLoadMore, handleRefresh, refreshLoadedData, removeLocalItem,
+        data, loading, hasMore, handleLoadMore, handleRefresh,
+        retryArchiveAtEnd: (stillAtEnd: () => boolean) => {
+            if (!skipped.current.size) return;
+            skipped.current.clear();
+            if (stillAtEnd()) handleLoadMore(stillAtEnd);
+        },
         syncStatus, refreshing: refreshing || syncStatus === 'checking', checkSync, uploadErrorFiles: failed,
     };
 }

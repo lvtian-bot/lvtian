@@ -10,16 +10,6 @@ beforeEach(async () => {
 });
 afterEach(() => jest.restoreAllMocks());
 
-it('搜索读取未分页加载的归档，并保留同一时间戳在不同文件里的来源', async () => {
-    const paths = ['main.md', 'a.md', 'b.md', 'c.md', 'd.md'];
-    const spy = jest.spyOn(flashNoteService, 'getSortedFilePaths').mockResolvedValue(paths);
-    try {
-        jest.spyOn(flashNoteService, 'readVisibleFile').mockImplementation(async path => '# 2026-12-01 09:30:00\n' + path);
-        const notes = await flashNoteService.readLocalNotesForSearch(new AbortController().signal);
-        expect(notes.map(note => [note.filePath, note.content])).toEqual(paths.map(path => [path, path]));
-    } finally { spy.mockRestore(); }
-});
-
 it('闪念文件夹保留已有文件名并拒绝上级路径', async () => {
     const current = useSettingsStore.getState();
     const settings = {

@@ -1,5 +1,6 @@
 import { WebDavProvider } from '../src/services/WebDavProvider';
 import AsyncStorage from '@react-native-async-storage/async-storage';
+import { AppState, type AppStateStatus } from 'react-native';
 import * as SecureStore from 'expo-secure-store';
 import { cloudService } from '../src/services/CloudService';
 import { fsService } from '../src/services/FileSystemService';
@@ -78,7 +79,7 @@ beforeEach(async () => {
         remote.set(path, text);
     });
     jest.spyOn(cloudService, 'listDirectory').mockImplementation(async () => ({
-        truncated: false, files: remote.has(archive) ? [{ key: archive, size: 1, lastModified: '', etag: '' }] : [],
+        truncated: false, files: remote.has(archive) ? [{ key: archive, size: 1, lastModified: '', etag: '"v0"' }] : [],
     }));
 });
 
@@ -88,7 +89,7 @@ afterEach(async () => {
     jest.clearAllMocks();
 });
 
-it('每次打开先读展示缓存并重新取主文件和历史目录，远端删除后不重建', async () => {
+it('刷新时先显示展示缓存并重新取主文件和历史目录，远端删除后不重建', async () => {
     remote.set(main, note('原文'));
     remote.set(archive, note('历史'));
     await sync();
@@ -104,6 +105,77 @@ it('每次打开先读展示缓存并重新取主文件和历史目录，远端�
     expect(await visible()).toBe('');
     expect(await flashNoteService.getSortedFilePaths()).toEqual([main]);
     expect(uploads).toEqual([]);
+});
+
+it('启动不读归档正文，分页优先使用有效缓存，搜索只覆盖已缓存正文', async () => {
+    remote.set(main, note('主文件'));
+    remote.set(archive, note('历史'));
+    const search = async () => (await flashNoteService.readLocalNotesForSearch(new AbortController().signal))
+        .map(result => [result.filePath, result.content]);
+    await sync();
+    expect(await flashNoteService.getSortedFilePaths()).toEqual([main, archive]);
+    expect(await search()).toEqual([[main, '主文件']]);
+    expect(cloudService.readFlashFile).toHaveBeenCalledTimes(1);
+    expect(await flashNoteService.loadArchive(archive)).toBe(note('历史'));
+    expect(await search()).toEqual([[main, '主文件'], [archive, '历史']]);
+    expect(await flashNoteService.loadArchive(archive)).toBe(note('历史'));
+    expect(jest.mocked(cloudService.readFlashFile).mock.calls).toEqual([[main, false], [archive, false]]);
+
+    remote.set(archive, note('新版历史'));
+    jest.mocked(cloudService.listDirectory).mockResolvedValueOnce({ truncated: false,
+        files: [{ key: archive, size: 1, lastModified: '', etag: '"v1"' }] });
+    await sync();
+    expect(await search()).toEqual([[main, '主文件'], [archive, '历史']]);
+    expect(cloudService.readFlashFile).toHaveBeenCalledTimes(3);
+    offline();
+    expect(await flashNoteService.loadArchive(archive)).toBe(note('历史'));
+    online();
+    expect(await flashNoteService.loadArchive(archive)).toBe(note('新版历史'));
+    expect(cloudService.readFlashFile).toHaveBeenLastCalledWith(archive, false);
+});
+
+it('切页、前后台和重连共享主文件的自动读取间隔，下拉和上传不受限', async () => {
+    const service = new FlashNoteService();
+    const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
+    const app = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() });
+    const stop = service.watchConnectivity();
+    const state = (status: AppStateStatus) => app.mock.lastCall![1](status);
+    const reconnect = () => jest.mocked(Network.addNetworkStateListener).mock.lastCall![0]({ isConnected: true });
+    const reads = () => jest.mocked(cloudService.readFlashFile).mock.calls;
+    try {
+        offline();
+        service.focus()();
+        await service.syncAll(false);
+        expect(reads()).toEqual([]);
+        online();
+        const blur = service.focus();
+        await service.syncAll(false);
+        blur();
+        service.focus();
+        clock.mockReturnValue(9_999);
+        state('background');
+        reconnect();
+        state('active');
+        await service.syncAll(false);
+        expect(reads()).toEqual([[main, false]]);
+        await service.syncAll();
+        await service.addNote('立即上传');
+        await service.syncAll(false);
+        expect(reads()).toEqual([[main, false], [main, false], [main, true]]);
+        clock.mockReturnValue(10_000);
+        state('background');
+        reconnect();
+        await service.syncAll(false);
+        expect(reads()).toHaveLength(3);
+        state('active');
+        reconnect();
+        await service.syncAll(false);
+        expect(reads()).toHaveLength(4);
+        clock.mockReturnValue(20_000);
+        reconnect();
+        await service.syncAll(false);
+        expect(reads()).toHaveLength(5);
+    } finally { stop(); }
 });
 
 it('离线修改和新增在清缓存、重启后仍可见，联网只在最新正文上提交一次', async () => {

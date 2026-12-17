@@ -588,7 +588,8 @@ describe('从绿天底栏进入动态', () => {
         expect(catalog).toHaveBeenCalledTimes(2);
     });
 
-    it('闪念自动和手动刷新共用标题进度，并发合并，每次回到闪念都重新读取', async () => {
+    it('闪念自动和手动刷新共用标题进度，短时间切页不重复读取', async () => {
+        const clock = jest.spyOn(performance, 'now').mockReturnValue(1000);
         jest.spyOn(Network, 'getNetworkStateAsync').mockResolvedValue({ isConnected: true });
         jest.spyOn(flashOutbox, 'read').mockResolvedValue([]);
         const previous = useSettingsStore.getState();
@@ -611,8 +612,12 @@ describe('从绿天底栏进入动态', () => {
             expect(refreshIndicators('Flash')).toHaveLength(0);
             await tapTab('Chat');
             await tapTab('Flash');
-            expect(read).toHaveBeenCalledTimes(2);
+            expect(read).toHaveBeenCalledTimes(1);
             await onPull('Flash');
+            expect(read).toHaveBeenCalledTimes(2);
+            clock.mockReturnValue(11_000);
+            await tapTab('Chat');
+            await tapTab('Flash');
             expect(read).toHaveBeenCalledTimes(3);
         } finally {
             await act(async () => { useSettingsStore.setState(previous); });

@@ -7,14 +7,14 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { CLOUD_INIT_COMPLETED_EVENT, FLASH_NOTES_UPDATED_EVENT } from '../constants/events';
 import { cloudService } from './CloudService';
 import { saveWebDavConnection } from './webDavCredentials';
-import { archivePaths, clearFlashCache, readFlashCache } from './flashCache';
+import { archiveEntries, clearFlashCache, readFlashCache } from './flashCache';
 import { applyChanges, normalizeNoteBody, parseNotes, timestamp, trimBlankLines, type FlashNote, type FlashChange } from './flashEntries';
 import {
     bindLegacyDrafts, canReadLegacyDraft, flashPaths, FlashSyncPendingError, getFlashLocationKey, needsFlashSwitch,
-    nextFlashLocation, prepareInitialFlashDrafts, type FlashLocationChange,
+    isFlashPath, nextFlashLocation, prepareInitialFlashDrafts, type FlashLocationChange,
 } from './flashNoteLocation';
 import { flashOutbox } from './flashOutbox';
-import { refreshFlash } from './flashRemote';
+import { fetchArchive, refreshFlash } from './flashRemote';
 import { recordOperation } from './operationDiagnostics';
 
 export type { FlashNote };
@@ -63,17 +63,22 @@ export interface FlashStatus {
     failed: string[];
 }
 
-const publish = () => DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT);
+const publish = (path?: string) => DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT, path);
+const AUTO_READ_INTERVAL_MS = 10_000;
+type SyncRequest = 'manual' | 'auto' | 'pending';
 
 export class FlashNoteService {
     private switching = false;
     private active?: Promise<void>;
-    private requested: 'full' | 'pending' | undefined;
+    private archiveRead?: Promise<string | null>;
+    private requested?: SyncRequest;
+    private lastAutoRead?: { location: string; time: number };
     private status: FlashStatus = { status: 'synced', failed: [] };
     private readonly listeners = new Set<() => void>();
     private writes = Promise.resolve();
     private lastSecond = 0;
     private focused = false;
+    private appState = AppState.currentState;
 
     getStatus = () => this.status;
     subscribe = (listener: () => void) => {
@@ -94,6 +99,7 @@ export class FlashNoteService {
         try {
             await this.writes;
             await this.active;
+            await this.archiveRead?.catch(() => undefined);
             const switching = needsFlashSwitch(change, before);
             if (switching) {
                 if ((await flashOutbox.read(before)).length && cloudService.isConfigured()) {
@@ -131,10 +137,12 @@ export class FlashNoteService {
 
     parseNotes = parseNotes;
 
-    async getSortedFilePaths(settings = useSettingsStore.getState()) {
+    async getSortedFilePaths(settings = useSettingsStore.getState(), versions?: Map<string, string | undefined>) {
         const main = flashPaths(settings).main;
         const changes = await flashOutbox.read(settings);
-        const paths = new Set([...await archivePaths(settings), ...changes.map(c => c.path)]);
+        const archives = await archiveEntries(settings);
+        for (const { path, version } of archives) versions?.set(path, version);
+        const paths = new Set([...archives.map(a => a.path), ...changes.map(c => c.path)]);
         paths.delete(main);
         return [main, ...[...paths].sort((a, b) => b.localeCompare(a))];
     }
@@ -145,12 +153,41 @@ export class FlashNoteService {
         return applyChanges(cached?.content ?? '', changes);
     }
 
+    // 与主文件刷新和提交串行，避免读到的旧副本覆盖刚提交的正文。
+    loadArchive(path: string) {
+        const settings = useSettingsStore.getState();
+        if (this.switching || !isFlashPath(settings, path) || path === flashPaths(settings).main || this.archiveRead) return;
+        this.archiveRead = Promise.resolve(this.active).then(async () => {
+            let unavailable = false;
+            if (!this.switching && cloudService.isConfigured()) {
+                const network = await Network.getNetworkStateAsync().catch(() => undefined);
+                unavailable = network?.isConnected === false;
+                if (!unavailable) {
+                    try { await fetchArchive(settings, path); }
+                    catch {
+                        unavailable = true;
+                        recordOperation('cloud_sync', 'download_failed');
+                    }
+                }
+            }
+            const copy = await readFlashCache(settings, path);
+            const changes = (await flashOutbox.read(settings)).filter(change => change.path === path);
+            if (unavailable && !copy && !changes.length) return null;
+            publish(path);
+            return applyChanges(copy?.content ?? '', changes);
+        }).finally(() => { this.archiveRead = undefined; });
+        return this.archiveRead;
+    }
+
     async readLocalNotesForSearch(signal: AbortSignal) {
         const settings = useSettingsStore.getState();
+        const changes = await flashOutbox.read(settings);
         const notes: FlashNote[] = [];
         for (const path of await this.getSortedFilePaths(settings)) {
             if (signal.aborted) break;
-            notes.push(...parseNotes(await this.readVisibleFile(path, settings), path));
+            const copy = await readFlashCache(settings, path);
+            const pending = changes.filter(change => change.path === path);
+            if (copy || pending.length) notes.push(...parseNotes(applyChanges(copy?.content ?? '', pending), path));
         }
         return notes.sort((a, b) => b.timestamp.localeCompare(a.timestamp));
     }
@@ -160,7 +197,7 @@ export class FlashNoteService {
         const settings = useSettingsStore.getState();
         const work = this.writes.then(async () => {
             await flashOutbox.append(settings, change);
-            publish();
+            publish(change.path);
             this.syncAll(false);
         });
         this.writes = work.catch(() => recordOperation('cloud_sync', 'flash_queue_failed'));
@@ -192,25 +229,29 @@ export class FlashNoteService {
 
     // 打开和下拉刷新合并并发请求。保存发生在网络等待期间时，当前轮结束后继续处理新操作。
     syncAll(full = true): Promise<void> {
+        return this.requestSync(full ? 'manual' : 'pending');
+    }
+
+    private requestSync(mode: SyncRequest): Promise<void> {
         if (this.switching) return Promise.resolve();
-        if (this.active) {
-            if (!full) this.requested ??= 'pending';
-            else if (!this.runningFull || this.requested === 'pending') this.requested = 'full';
-            return this.active;
+        if (mode === 'pending') this.requested ??= 'pending';
+        else if (!this.runningFull || this.requested === 'pending') {
+            if (this.requested !== 'manual') this.requested = mode;
         }
-        this.requested = full ? 'full' : 'pending';
-        this.active = Promise.resolve().then(async () => {
+        if (this.active) return this.active;
+        this.active = Promise.resolve(this.archiveRead).catch(() => undefined).then(async () => {
             try {
                 while (this.requested) {
-                    this.runningFull = this.requested === 'full';
+                    const request = this.requested;
                     this.requested = undefined;
-                    await this.run(this.runningFull);
+                    await this.run(request);
                 }
             } catch {
                 this.report('error');
                 recordOperation('cloud_sync', 'flash_queue_failed');
             } finally {
                 this.active = undefined;
+                this.runningFull = false;
             }
         });
         return this.active;
@@ -218,31 +259,44 @@ export class FlashNoteService {
 
     private runningFull = false;
 
-    private async run(full: boolean) {
+    private async run(mode: SyncRequest) {
         const settings = useSettingsStore.getState();
+        const location = getFlashLocationKey(settings);
+        const last = this.lastAutoRead;
+        const full = this.runningFull = mode === 'manual' || (mode === 'auto'
+            && (last?.location !== location || performance.now() - last.time >= AUTO_READ_INTERVAL_MS));
         const changes = await flashOutbox.read(settings);
         if (!full && !changes.length) return;
         this.report('checking');
         if (!cloudService.isConfigured()) return this.report('not-configured');
         const network = await Network.getNetworkStateAsync().catch(() => undefined);
         if (network?.isConnected === false) return this.report('offline');
-        const { failed, readFailed } = await refreshFlash(settings, full, publish);
+        const { failed, readFailed } = await refreshFlash(settings, full, publish, mode === 'auto' ? () => {
+            this.lastAutoRead = { location, time: performance.now() };
+        } : undefined);
         this.report(failed.length || readFailed ? 'error' : 'synced', failed);
         publish();
     }
 
     focus() {
         this.focused = true;
-        this.syncAll();
+        this.resume();
         return () => { this.focused = false; };
     }
 
+    private resume = () => {
+        const foreground = this.appState !== 'background' && this.appState !== 'inactive';
+        return this.requestSync(this.focused && foreground ? 'auto' : 'pending');
+    };
+
     watchConnectivity() {
-        const resume = () => { this.syncAll(this.focused); };
-        const app = AppState.addEventListener('change', state => { if (state === 'active') resume(); });
-        const network = Network.addNetworkStateListener(state => { if (state.isConnected) resume(); });
-        const cloud = DeviceEventEmitter.addListener(CLOUD_INIT_COMPLETED_EVENT, resume);
-        if (cloudService.isInitialized()) resume();
+        const app = AppState.addEventListener('change', state => {
+            this.appState = state;
+            if (state === 'active') this.resume();
+        });
+        const network = Network.addNetworkStateListener(state => { if (state.isConnected) this.resume(); });
+        const cloud = DeviceEventEmitter.addListener(CLOUD_INIT_COMPLETED_EVENT, this.resume);
+        if (cloudService.isInitialized()) this.resume();
         return () => { app.remove(); network.remove(); cloud.remove(); };
     }
 
