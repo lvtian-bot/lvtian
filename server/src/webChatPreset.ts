@@ -10,13 +10,13 @@ import { readPatchedPluginState } from './nativeTaskModel.js';
 
 export const CHAT_PRESET = 'lvtian-chat';
 
-// 任务只经绿天交办，提问通过消息传递。Schedule 和共享交互服务继续由宿主提供。
+// 任务管理仅在本人主聊天轮次开启，提问通过消息传递。Schedule 和共享交互服务继续由宿主提供。
 const excludedPlugins = new Set(['command-goal', 'tool-goal', 'tool-ask-user', 'tool-schedule']);
 type Plugin = { id: string; name: string; config?: Record<string, unknown> };
 type Preset = { id: string; name: string; config: { id: string; plugins: Plugin[] } };
 
 /** DSH 的补丁替换整份预设配置，保留原有标识、顺序和其余插件。 */
-async function readWebPreset(id: string): Promise<Preset> {
+async function readWebPreset(id: string, schedule = false): Promise<Preset> {
     const file = createRequire(import.meta.url).resolve(`@deepseek-ai/dsh-web-app/presets/${id}.patch.yml`);
     const rows: { insert?: Preset[] }[] = yaml.parse(await readFile(file, 'utf8'), {
         customTags: [{ tag: 'tag:yaml.org,2002:js', resolve: (source: string) => ({ __jsExpr: source }) }],
@@ -25,18 +25,18 @@ async function readWebPreset(id: string): Promise<Preset> {
     if (!preset || preset.config.id !== id || !Array.isArray(preset.config.plugins)) {
         throw new Error(`web_${id}_preset_unavailable`);
     }
-    preset.config.plugins = preset.config.plugins.filter(plugin => !excludedPlugins.has(plugin.id));
+    preset.config.plugins = preset.config.plugins.filter(plugin => !excludedPlugins.has(plugin.id) || (schedule && plugin.id === 'tool-schedule'));
     return preset;
 }
 
 /** 禁用宿主 Goal 服务时，所有依赖它的原生预设都要同步移除入口。 */
 export async function webPresetPatches() {
-    const presets = await Promise.all(['standard', 'ptc', 'cordis'].map(readWebPreset));
+    const presets = await Promise.all(['standard', 'ptc', 'cordis'].map(id => readWebPreset(id)));
     return presets.map(({ id, config }) => ({ id, config }));
 }
 
 export async function prepareChatPreset(root: string, taskTools: boolean, source?: { dshHome: string; profilePatch: string }): Promise<string> {
-    const preset = await readWebPreset('standard');
+    const preset = await readWebPreset('standard', taskTools);
     const excluded = new Set(['agent-instructions']);
     const host: object[] = [];
     if (source) {
@@ -79,6 +79,6 @@ export async function prepareChatPreset(root: string, taskTools: boolean, source
         id: 'lvtian-chat-instructions', name: fileURLToPath(new URL('./workspaceInstructionsPlugin.js', import.meta.url)),
         config: { preset: CHAT_PRESET },
     }, {
-        id: 'lvtian-directory-delegation', name: fileURLToPath(new URL('./directoryDelegationPlugin.js', import.meta.url)),
+        id: 'lvtian-directory-delegation', config: { taskTools }, name: fileURLToPath(new URL('./directoryDelegationPlugin.js', import.meta.url)),
     }] }], 'chat_preset_overlay_conflict');
 }

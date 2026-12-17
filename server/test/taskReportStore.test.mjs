@@ -245,7 +245,7 @@ test('failed and truncated native outcomes remain intact rather than becoming su
     const prompt = taskReportPrompt(f.store.next());
     assert.ok(prompt.includes('失败、未知、截断必须如实说明'));
     assert.ok(prompt.includes('不调用任何工具'));
-    assert.ok(prompt.includes('只汇报，不重新执行业务任务'));
+    assert.ok(prompt.includes('只作汇报判断，不重新执行业务任务'));
     assert.ok(prompt.includes('逐项说明不同结果'));
     assert.doesNotMatch(prompt.split('\n\n').slice(0, -1).join('\n'), /Git|10仓/);
     assert.ok(prompt.includes(JSON.stringify(r)));

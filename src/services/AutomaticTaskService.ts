@@ -97,7 +97,9 @@ function record(value: unknown): value is AutomaticTaskRecord {
     }
 }
 export function isAutomaticTask(value: unknown): value is AutomaticTask {
-    return record(value) && 'sessionId' in value && text(value.sessionId) && 'status' in value
+    return record(value) && (('sessionId' in value && text(value.sessionId))
+        || (!('sessionId' in value) && 'target' in value && object(value.target) && value.target.kind === 'new'))
+        && 'status' in value
         && (value.status === 'active' || value.status === 'paused' || value.status === 'ended' || value.status === 'inactive')
         && (!('lastDelivery' in value) || value.lastDelivery === undefined || delivery(value.lastDelivery));
 }

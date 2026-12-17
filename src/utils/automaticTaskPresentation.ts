@@ -51,7 +51,35 @@ export function taskFrequency(task: AutomaticTask, t: TFunction): string {
             time: taskClock(task.time),
             days: [...task.weekdays].sort((a, b) => a - b).map(day => t(`automaticTasks.weekday${day}`)).join(t('automaticTasks.separator')),
         });
-        case 'cron': case 'rrule': return t('automaticTasks.ruleCustom');
+        case 'rrule': {
+            // 只识别能用已有文案准确描述的规则，保留原表达式和服务端计算的下次时间。
+            const match = /^DTSTART(?:;TZID=[^:\n]+)?:\d{8}T(\d{2})(\d{2})(\d{2})Z?\r?\nRRULE:(.+)$/.exec(task.rrule);
+            if (!match) return t('automaticTasks.ruleCustom');
+            const [, hour, minute, second, rule] = match;
+            const time = [hour, minute, second].join(':');
+            const timeZone = taskTimeZone(task) ?? 'UTC';
+            const parts = new Map(rule.split(';').map(pair => {
+                const [key, value] = pair.split('=');
+                return [key, value] as const;
+            }));
+            if (parts.get('COUNT') === '1') return t('automaticTasks.ruleAt');
+            const freq = parts.get('FREQ');
+            const interval = Number(parts.get('INTERVAL') ?? 1);
+            if ([...parts.keys()].every(key => key === 'FREQ' || key === 'INTERVAL')) {
+                if (freq === 'DAILY' && interval === 1) return taskFrequency({ ...task, kind: 'daily', time, timeZone }, t);
+                if ((freq === 'HOURLY' || freq === 'MINUTELY') && Number.isSafeInteger(interval) && interval > 0) {
+                    return taskFrequency({ ...task, kind: 'every', everySeconds: interval * (freq === 'HOURLY' ? 3600 : 60) }, t);
+                }
+            }
+            if ((freq === 'WEEKLY' || freq === 'DAILY') && interval === 1 && parts.has('BYDAY') &&
+                [...parts.keys()].every(key => ['FREQ', 'INTERVAL', 'BYDAY'].includes(key))) {
+                const days = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
+                const weekdays = parts.get('BYDAY')!.split(',').map(day => days.indexOf(day) + 1);
+                if (!weekdays.includes(0)) return taskFrequency({ ...task, kind: 'weekly', weekdays, time, timeZone }, t);
+            }
+            return t('automaticTasks.ruleCustom');
+        }
+        case 'cron': return t('automaticTasks.ruleCustom');
     }
 }
 

@@ -201,7 +201,10 @@ async function main() {
     const internalTaskToken = config.nativeTasksEnabled ? crypto.randomBytes(32).toString('hex') : undefined;
     const runtime = new NativeTaskRuntime({
         chatOnly: !config.nativeTasksEnabled,
-        root: path.join(config.dataDir, config.nativeTasksEnabled ? 'native-tasks' : 'chat-web'),
+        nativeRoot: path.join(sessionManager.storage.runtimeDir, 'native-tasks'),
+        legacyMetadataPath: config.nativeTasksEnabled && sessionManager.storage.runtimeDir !== config.dataDir
+            ? path.join(config.dataDir, 'native-tasks', 'operations.json') : undefined,
+        root: path.join(sessionManager.storage.runtimeDir, config.nativeTasksEnabled ? 'native-tasks' : 'chat-web'),
         workspace: config.workspace,
         mainModelSource: {
             profilePatch: path.resolve(resolveDshProfilePatchPath(config.dshProfileDir)),

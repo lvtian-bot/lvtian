@@ -122,12 +122,19 @@
 
 **绿天（Lvtian）**是一款基于 **DeepSeek Harness** 的**个人 AI 代理（Personal AI Agent）**系统。由跨平台常驻的**独立服务端（`server/`）**承载代理执行中枢，并由 **React Native (Expo)** 移动端作为随身任务交互控制台。
 
+**以主 Agent 为核心的产品设计原则**
+
+- 用户拥有最终决策权，主 Agent 在用户授权范围内自主决策，统一负责理解需求、安排工作、调度资源和向用户汇报。
+- 子 Agent、定时任务等均为主 Agent 的执行角色，负责完成交办的工作并向主 Agent 提交结果，由主 Agent 决定后续行动及是否打扰用户。
+- 决策权集中于用户和主 Agent，执行角色遵循最小必要权限原则，仅获得完成交办工作所需的能力。
+- 凡是主 Agent 能够自主判断的事项，优先交由主 Agent 决定。技术上无法实现自主判断时，再采用固定规则。
+
 **核心特性：**
 *   **自主执行的代理中枢（Action-Oriented Agent Server）**：服务端独立常驻运行在用户 VPS 或电脑，以“代表用户自主执行任务”为核心；基于 DSH Web 宿主调度大模型工具链自主执行长期任务，管理透明可读的代理工作区与长期记忆档案（`SOUL.md`、`MEMORY.md`、`USER.md`），锁屏或断网时后台持续推进不中断。
 *   **任务交互控制台（Agent Console）**：以指令交互作为随身入口，随时下发任务、实时查看代理工具调用与执行进展、进行关键操作人工审批（Tool Approval）；支持离线乐观排队与网络恢复后的增量对账静默补发。
 *   **闪念与时间线 (Flash Note)**：快速捕捉随手灵感与指令碎屑，通过 `FlashNoteService` 流式时间线追加写入并与云端对账。
 *   **Android 本地录音**：从底栏「录音」开录、回听和管理本机 M4A，短按波形按钮开录，长按进入待机。详见 [本地录音](docs/录音/本地录音.md)。
-*   **服务端驱动任务与待办**：点击主聊天头像或名字，在「工作记录」旁切换到「任务」，只读查看服务端原生自动任务与执行结果。任务创建及管理通过主聊天工具桥交由服务端调度。
+*   **服务端驱动任务与待办**：点击主聊天头像或名字，在「工作记录」旁切换到「任务」，只读查看服务端原生自动任务与执行结果。主聊天通过 DSH 原生工具管理定时任务。
 *   **云协同与在线云盘**：支持 WebDAV 协议与宿主机文件系统在线浏览，云端为唯一真相来源。
 *   **双模编辑器**：闪念默认使用原生富文本输入（`FlashNoteRichInput`），普通文件及需保留 Markdown 源码的闪念使用 WebView 托管 CodeMirror 6 单文件打包。
 
@@ -156,7 +163,7 @@
 - **录音云端副本**：录音列表合并本机与 WebDAV 录音。仅新录音保存时自动上传，其他录音由用户选择上传或下载。刷新只核对文件状态，播放使用本机文件。详见 [闪念与录音目录](docs/多云端/多云端架构与实现.md#4-闪念与录音目录)。
 - **在线网盘与系统文件**：`CloudNoteScreen` 纯在线按需浏览与编辑 WebDAV 文件，`ServerFileScreen` 直连服务端文件系统浏览与下载。
 - **闪念与任务**：`FlashNoteService` 先持久化条目操作，再异步提交给 WebDAV；全屏闪念编辑通过 `EditorScreen` 进入（默认原生富文本输入），原 `TodoParser` 与 `FlashNoteInputModal` 已移除，底部「任务」标签展示服务端原生自动任务。
-- **DSH Web 与原生自动任务**采用 `nativeTaskRuntime` 管理的同一个 Web 宿主。`webEngineManager` 和 `webChatSession` 接入主聊天。任务启用时，`nativeTaskToolBridge` 保留绿天交办入口，`nativeTaskService` 负责归属和幂等，原生 Schedule 负责调度和执行。规则在 `<workspace>/.lvtian/native-tasks/storages/schedule.json`，原生会话在同级 `sessions/`。任务默认关闭，关闭时聊天宿主隔离规则目录。App 只读查看任务、触发记录和结果。`nativeTaskReporting` 通过原生投影和只读对账发现结果，持久化后交固定 `main` 主代理按需汇报，主聊天忙时避让，按稳定消息 ID 去重。详见 [自动任务架构与接口](docs/自动任务/自动任务架构与接口.md)。
+- **DSH Web 与原生自动任务**共用 `nativeTaskRuntime` 管理的宿主。仅本人主聊天可直接用原生 Schedule 工具管理排程，由主代理选择复用独立任务会话或逐次新建。原生数据归工作区对应的服务运行目录 `native-tasks/home/`。禁用任务后聊天宿主隔离规则。绿天在 `<workspace>/.lvtian/tasks/` 保存文本清单、变更和执行档案，App 只读展示。任务向固定 `main` 主代理交付结果，主代理决定是否通知用户。详见[自动任务架构与接口](docs/自动任务/自动任务架构与接口.md)。
 - **同一 Agent 的共享上下文**：主聊天、心跳和后台任务都是同一个绿天，共用同一份身份、规则、用户偏好和长期记忆，仅将聊天历史按会话分开。
 - **编辑器与预览**：`src/editor-web/` 为独立的 CodeMirror 6 工程（Vite 单文件打包），产物经 `editorHtml.ts` 注入 RN WebView，通过 Bridge 协议与 RN 侧通信；Markdown 预览渲染为同构的 `src/preview-web/` 工程（产物 `previewHtml.ts`）。
 - **国际化与事件**：`i18n.ts` 为国际化入口，App 启动首位加载。Android 文本分享由 `expo-sharing` 接收，`App.tsx` 导向主聊天，分享原文预填到输入框，由用户手动发送。同步等服务事件通过 `DeviceEventEmitter` 通信。

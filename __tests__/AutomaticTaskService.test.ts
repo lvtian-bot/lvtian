@@ -65,7 +65,8 @@ describe('AutomaticTaskService read-only contract and isolation', () => {
     });
     it('accepts native active, paused and ended tasks alongside existing catalog entries', async () => {
         const rule = { ...task, sessionId: 'session', kind: 'rrule', rrule: 'DTSTART:20990101T090000Z\nRRULE:FREQ=MONTHLY' };
-        const tasks = [{ ...task, sessionId: 'session', status: 'active' }, { ...rule, status: 'paused' }, { ...rule, status: 'ended' }];
+        const tasks = [{ ...task, target: { kind: 'new' }, status: 'active' },
+            { ...task, sessionId: 'session', status: 'active' }, { ...rule, status: 'paused' }, { ...rule, status: 'ended' }];
         const { service } = setup({ tasks });
         expect((await service.catalog()).tasks).toEqual(tasks);
         service.dispose();

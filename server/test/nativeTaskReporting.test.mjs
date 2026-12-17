@@ -259,26 +259,29 @@ test('report appends once to pre-generated handoff and repeats do not duplicate 
     assert.equal(sm.getOrCreateSession('main').messages.length, 1);
 });
 
-test('a quiet task has a durable receipt but never reaches main chat, model, or push, even after restart', async t => {
+test('a quiet task has a durable receipt but only reaches the main model, even after restart', async t => {
     let modelCalls = 0;
     const { sm, server } = fixture(t, async (_s, _id, _p, cb) => {
         modelCalls++;
-        cb.onDelta('实际警告'); cb.onStatusChange('done', { stopReason: 'end_turn' });
+        sm.setTaskState('main', 'processing');
+        sm.setTaskState('main', 'completed');
+        cb.onDelta(_p.includes('HEARTBEAT_OK') ? '[LVTIAN_SILENT]' : '实际警告'); cb.onStatusChange('done', { stopReason: 'end_turn' });
     });
     const filename = path.join(server.config.dataDir, 'quiet.sqlite');
     const store = new TaskReportStore(filename, 0);
     server.taskReportStore = store;
     const pushes = [];
+    const broadcasts = [];
+    server.broadcastSession = (_sid, message) => broadcasts.push(message);
     server.chatSyncPush = { wakeDevices: id => pushes.push(id) };
     let records = [{ messageId: 'quiet-run' }];
     let ended = false;
-    let laterQuiet = true;
     const service = {
         catalog: async () => [{ id: 'task-1', title: 'ordinary-looking title' }],
         history: async () => ({ records }),
         getReportResult: async (_id, messageId) => {
             if (messageId === 'alert') return { result: { ...result(messageId), endReason: 'error', assistantText: ['错误'] } };
-            return { result: { ...result(messageId, ended ? 'ended' : 'unknown'), assistantText: ['HEARTBEAT_OK'] }, ...(ended && laterQuiet ? { quiet: true } : {}) };
+            return { result: { ...result(messageId, ended ? 'ended' : 'unknown'), assistantText: ['HEARTBEAT_OK'] } };
         },
     };
     let reporting = new NativeTaskReporting({ store, service, report: r => server.reportNativeTask(r) });
@@ -290,9 +293,11 @@ test('a quiet task has a durable receipt but never reaches main chat, model, or 
     assert.equal(store.next(), undefined);
     assert.deepEqual(store.observing(), []);
     assert.equal(store.scanFrontier('task-1'), 'quiet-run');
-    assert.equal(modelCalls, 0);
+    assert.equal(modelCalls, 1);
     assert.deepEqual(sm.getOrCreateSession('main').messages, []);
     assert.deepEqual(pushes, []);
+    assert.deepEqual(broadcasts, [{ type: 'task_status', sessionId: 'main', state: 'completed',
+        seq: sm.getOrCreateSession('main').currentSeq }]);
 
     const inspection = new DatabaseSync(filename, { readOnly: true });
     const row = inspection.prepare('SELECT state, attempts FROM reports WHERE id=?').get('quiet-run');
@@ -301,17 +306,16 @@ test('a quiet task has a durable receipt but never reaches main chat, model, or 
     assert.equal(row.attempts, 0);
 
     // Re-open SQLite through a second reporting instance; force discovery from
-    // the beginning, with policy now off, and confirm that the quiet run is not replayed.
+    // the beginning, and confirm that the quiet run is not replayed.
     await reporting.stop();
     reporting = null;
     const reopened = new TaskReportStore(filename);
     server.taskReportStore = reopened;
     reporting = new NativeTaskReporting({ store: reopened, service, report: r => server.reportNativeTask(r) });
     reopened.commitScanFrontier('task-1', 'pruned-frontier');
-    laterQuiet = false;
     records = [{ messageId: 'alert' }, { messageId: 'quiet-run' }];
     reporting.wake(); await reporting.running;
-    assert.equal(modelCalls, 1);
+    assert.equal(modelCalls, 2);
     assert.deepEqual(sm.getOrCreateSession('main').messages.map(message => message.content), ['实际警告']);
     assert.deepEqual(pushes, [reportMessageId('alert')]);
 });
@@ -496,4 +500,18 @@ test('persisted inbox receipt is observed without replay and reports only after 
     await reporting.reconcile();
     assert.equal(store.next().id, 'receipt');
     assert.equal(resultReads, 2);
+});
+
+test('主代理错误选择静默时，失败、截断、缺少正文的结果转为待处理提醒', async t => {
+    const { store, server, sm } = fixture(t, async (_session, _id, _prompt, cb) => {
+        cb.onDelta('[LVTIAN_SILENT]');
+        cb.onStatusChange('done', { stopReason: 'end_turn' });
+    });
+    for (const [id, fields] of [['failed', { endReason: 'error' }], ['partial', { truncated: true }], ['empty', { assistantText: [] }]]) {
+        store.observe('task-1', '检查', { ...result(id), ...fields });
+        await server.reportNativeTask(store.next());
+        assert.equal(store.nextAlert()?.id, id);
+        store.acknowledgeAlert(id);
+    }
+    assert.deepEqual(sm.getOrCreateSession('main').messages, []);
 });

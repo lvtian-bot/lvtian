@@ -27,8 +27,8 @@ test('starts once for concurrent requests, preserves root and releases lease on 
     assert.ok(hostOverlayName, '应生成按内容寻址的 managed-host 补丁文件');
     const overlay = await readFile(path.join(options.root, hostOverlayName), 'utf8');
     assert.match(overlay, /session-log-deepseek/);
-    assert.match(overlay, /storage-json/);
-    assert.match(overlay, /session-persistence-jsonl/);
+    assert.doesNotMatch(overlay, /storage-json/);
+    assert.doesNotMatch(overlay, /session-persistence-jsonl/);
     const parsed = yaml.parse(overlay);
     for (const id of ['goal', 'goal-round-driver', 'ui-goal']) {
       assert.equal(parsed.find(row => row.id === id)?.disabled, true, id);
@@ -42,8 +42,6 @@ test('starts once for concurrent requests, preserves root and releases lease on 
       }
       assert.ok(plugins.includes('agent-instructions') && plugins.includes('tool-jobs'));
     }
-    assert.equal(parsed.find(e => e.id === 'storage-json')?.config?.root, path.join(options.workspace, '.lvtian', 'native-tasks', 'storages'));
-    assert.equal(parsed.find(e => e.id === 'session-persistence-jsonl')?.config?.root, path.join(options.workspace, '.lvtian', 'native-tasks', 'sessions'));
     await host.stop();
     assert.deepEqual(await host.start(), one);
   } finally { await host.stop(); }
@@ -145,10 +143,10 @@ test('does not overwrite a user-modified managed overlay', async () => {
   }
 });
 
-test('upgrades the exact legacy managed overlay and moves native data into the workspace', async () => {
+test('upgrades the exact legacy managed overlay and moves native data out of the workspace', async () => {
   const options = await fixture();
-  const oldStorage = path.join(options.root, 'home', 'storages');
-  const oldSessions = path.join(options.root, 'home', 'sessions');
+  const oldStorage = path.join(options.workspace, '.lvtian', 'native-tasks', 'storages');
+  const oldSessions = path.join(options.workspace, '.lvtian', 'native-tasks', 'sessions');
   await mkdir(oldStorage, { recursive: true });
   await mkdir(oldSessions, { recursive: true });
   await writeFile(path.join(oldStorage, 'schedule.json'), '{"tasks":[]}');
@@ -157,7 +155,7 @@ test('upgrades the exact legacy managed overlay and moves native data into the w
   const host = new NativeTaskHost(options);
   try {
     await host.start();
-    const target = path.join(options.workspace, '.lvtian', 'native-tasks');
+    const target = path.join(options.root, 'home');
     assert.equal(await readFile(path.join(target, 'storages', 'schedule.json'), 'utf8'), '{"tasks":[]}');
     assert.equal(await readFile(path.join(target, 'sessions', 'session.jsonl'), 'utf8'), 'session');
     await assert.rejects(access(path.join(oldStorage, 'schedule.json')));
@@ -166,8 +164,8 @@ test('upgrades the exact legacy managed overlay and moves native data into the w
     const hostOverlayName = files.find(name => /^managed-host-[0-9a-f]{16}\.patch\.yml$/.test(name));
     assert.ok(hostOverlayName);
     const content = await readFile(path.join(options.root, hostOverlayName), 'utf8');
-    assert.match(content, /storage-json/);
-    assert.match(content, /session-persistence-jsonl/);
+    assert.doesNotMatch(content, /storage-json/);
+    assert.doesNotMatch(content, /session-persistence-jsonl/);
   } finally { await host.stop(); }
 });
 
@@ -210,7 +208,7 @@ test('restarts through the host after cleaning an interrupted committed migratio
     await host.start();
     await host.stop();
     await host.start();
-    assert.equal(await readFile(path.join(target, 'session.jsonl'), 'utf8'), 'complete');
+    assert.equal(await readFile(path.join(options.root, 'home', 'sessions', 'session.jsonl'), 'utf8'), 'complete');
     await assert.rejects(access(staging));
     await assert.rejects(access(state));
   } finally { await host.stop(); }
@@ -384,7 +382,7 @@ test('content-addresses managed-host overlay across workspace moves and chatOnly
     await movedWorkspace.stop();
 
     const files = (await readdir(options.root)).filter(name => /^managed-host-[0-9a-f]{16}\.patch\.yml$/.test(name));
-    assert.equal(files.length, 3);
+    assert.equal(files.length, 2);
   } finally {
     await rm(options.root, { recursive: true, force: true });
     await rm(secondWorkspace, { recursive: true, force: true });

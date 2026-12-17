@@ -114,11 +114,12 @@ test('Web 主聊天预设禁用 Goal，保留后台作业、子代理和按需�
   const content = await readFile(overlay, 'utf8');
   const disabled = await readFile(await prepareChatPreset(runtime.options.root, false), 'utf8');
   for (const preset of [content, disabled]) {
-    assert.doesNotMatch(preset, /dsh-tool-(?:schedule|ask-user)|dsh-(?:command|tool)-goal/);
+    assert.doesNotMatch(preset, /dsh-tool-ask-user|dsh-(?:command|tool)-goal/);
     assert.match(preset, /dsh-tool-jobs/);
     assert.match(preset, /dsh-tool-subagent(?!-)/);
   }
-  assert.doesNotMatch(disabled, /nativeTaskToolBridge/);
+  assert.doesNotMatch(disabled, /nativeTaskToolBridge|dsh-tool-schedule/);
+  assert.match(content, /dsh-tool-schedule/);
   assert.match(content, /nativeTaskToolBridge\.js/);
   assert.doesNotMatch(content, /Bearer|TOKEN|Cookie|fixture-token/);
   assert.equal(await prepareChatPreset(runtime.options.root, true), overlay);

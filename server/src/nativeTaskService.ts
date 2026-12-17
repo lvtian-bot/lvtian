@@ -1,11 +1,11 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
-import { parseCronInput, parseWeeklyInput, weeklyTime, renderRecurringReminderBatchFraming, renderReminderFraming, ScheduleInputError, type AtInput, type ScheduleCatalogEntry, type ScheduleRecord, type ScheduleTiming, type ScheduleEditResult, type ScheduleDeliveryHistoryResult, type ScheduleDeliveryReceipt, type ScheduleDeliveryRecord } from '@deepseek-ai/dsh-schedule';
+import { parseCronInput, parseWeeklyInput, weeklyTime, ScheduleInputError, type AtInput, type ScheduleCatalogEntry, type ScheduleRecord, type ScheduleTiming, type ScheduleEditResult, type ScheduleDeliveryHistoryResult, type ScheduleDeliveryReceipt, type ScheduleDeliveryRecord } from '@deepseek-ai/dsh-schedule';
 import { canonicalClientTimeZone, formatFourDigitYearInstant, parseLocalCalendar, parseOffsetInstant, resolveLocalInstant, RRule } from '@deepseek-ai/dsh-util-time';
 import type { SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller';
 import { NativeTaskClientError, type NativeTaskClient } from './nativeTaskClient.js';
-import { hasOnlyNoChangeOutput, hasReportOnChangeHeader, matchesScheduledInput, NO_TASK_CHANGE } from './nativeTaskQuietPolicy.js';
+import { TaskArchive, type TaskChange } from './taskArchive.js';
 
 export type NativeTaskTiming =
   | { kind: 'at'; at: AtInput }
@@ -21,6 +21,7 @@ export interface NativeTaskUpdateInput { expected: ScheduleRecord & { updatedAt?
 export interface NativeTaskOperation { requestId: string; status: 'pending' | 'unknown' | 'ready'; sessionId?: string; taskId?: string }
 export interface NativeTaskResult {
   taskId: string;
+  instruction?: string;
   delivery?: ScheduleDeliveryReceipt;
   status: 'unknown' | 'not_delivered' | 'ended';
   turn?: number;
@@ -30,7 +31,7 @@ export interface NativeTaskResult {
   /** Reporting-only diagnostic; never substitutes for native execution outcome. */
   evidenceIssue?: 'delivery_unavailable';
 }
-export interface NativeTaskServiceOptions { clientFactory: () => Promise<NativeTaskClient>; metadataPath: string; workspace: string }
+export interface NativeTaskServiceOptions { clientFactory: () => Promise<NativeTaskClient>; metadataPath: string; legacyMetadataPath?: string; workspace: string; archive?: boolean }
 export class NativeTaskServiceError extends Error {
   readonly httpStatus: number;
   constructor(readonly code: 'invalid_input' | 'request_conflict' | 'not_found' | 'metadata_invalid' | 'service_closed') {
@@ -38,11 +39,10 @@ export class NativeTaskServiceError extends Error {
     this.httpStatus = code === 'invalid_input' ? 400 : code === 'request_conflict' ? 409 : code === 'not_found' ? 404 : 503;
   }
 }
-type OwnedTask = ScheduleCatalogEntry & { sessionId: string };
-interface QuietGrant { promptHash: string; after: number }
-interface Intent extends NativeTaskOperation { fingerprint: string; createQuiet?: true; quietGrant?: QuietGrant }
-interface Metadata { version: 1; operations: Intent[] }
-export interface NativeTaskReportResult { result: NativeTaskResult; quiet?: true }
+export type OwnedTask = ScheduleCatalogEntry & { sessionId?: string };
+type Intent = NativeTaskOperation & { fingerprint: string };
+interface Metadata { version: 1; operations: Intent[]; importedLegacy?: true }
+export interface NativeTaskReportResult { result: NativeTaskResult }
 function fail(code: ConstructorParameters<typeof NativeTaskServiceError>[0]): never { throw new NativeTaskServiceError(code); }
 function text(value: string, max: number): string {
   if (typeof value !== 'string' || !value.trim() || value.length > max || value.includes('\0')) fail('invalid_input');
@@ -126,18 +126,11 @@ function recordFingerprint(record: ScheduleRecord): string {
   }
 }
 function object(value: unknown): Record<string, unknown> { return value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : {}; }
-function promptHash(prompt: string): string { return createHash('sha256').update(prompt).digest('hex'); }
-function grantFor(record: ScheduleCatalogEntry): QuietGrant {
-  // Same-clock and already-delivered occurrences deliberately fall back to normal reporting.
-  return { promptHash: promptHash(record.prompt), after: Math.max(Date.now(), Date.parse(record.lastDelivery?.deliveredAt ?? '') || 0) };
-}
 function publicOperation(intent: Intent): NativeTaskOperation { return { requestId: intent.requestId, status: intent.status, ...(intent.sessionId ? { sessionId: intent.sessionId } : {}), ...(intent.taskId ? { taskId: intent.taskId } : {}) }; }
 /** Caller has found a unique native catalog record for this creation's session. */
 function confirmCreate(intent: Intent, record: ScheduleCatalogEntry): boolean {
   if (intent.status === 'ready' || record.target.kind !== 'session' || record.target.sessionId !== intent.sessionId
       || recordFingerprint(record) !== intent.fingerprint) return false;
-  if (intent.createQuiet && hasReportOnChangeHeader(record.prompt)) intent.quietGrant = grantFor(record);
-  delete intent.createQuiet;
   intent.status = 'ready';
   intent.taskId = record.id;
   return true;
@@ -152,7 +145,60 @@ export class NativeTaskService {
   private readonly statusReads = new Set<Promise<NativeTaskOperation>>();
   private catalogRead?: Promise<OwnedTask[]>;
   private closing = false;
-  constructor(private readonly options: NativeTaskServiceOptions) {}
+  private readonly archive?: TaskArchive;
+  private revision = 0;
+  private readonly imports = new Map<string, string[]>();
+  private readonly synced = new Map<string, string>();
+  constructor(private readonly options: NativeTaskServiceOptions) {
+    if (options.archive) this.archive = new TaskArchive(options.workspace);
+  }
+  recordChange(change: TaskChange) {
+    if (this.closing || !this.archive) return;
+    this.revision++;
+    this.catalogRead = undefined;
+    try { this.archive.record(change); }
+    catch { console.warn('[Tasks] Archive write failed; reconciliation will retry'); }
+  }
+  archivedTasks() { return this.archive?.deleted() ?? []; }
+  private async syncReceipts(client: NativeTaskClient, task: OwnedTask) {
+    if (!this.archive || !task.lastDelivery || this.synced.get(task.id) === task.lastDelivery.messageId) return;
+    const pages = [];
+    const revision = this.revision;
+    const seen = new Set<string>();
+    let before: ScheduleDeliveryRecord['messageId'] | undefined;
+    for (;;) {
+      const page = await client.history({ id: task.id, limit: 100, before });
+      if ('code' in page) throw new NativeTaskClientError('remote_failed', 'history');
+      pages.push(page);
+      if (!page.nextBefore || page.records.some(r => r.messageId === this.synced.get(task.id))) break;
+      if (seen.has(page.nextBefore)) throw new NativeTaskClientError('remote_failed', 'history');
+      seen.add(page.nextBefore);
+      before = page.nextBefore;
+    }
+    if (this.revision !== revision && (this.archive.get(task.id)?.deletedAt || this.archive.get(task.id)?.updatedAt !== task.updatedAt)) {
+      throw new NativeTaskClientError('remote_failed', 'history');
+    }
+    this.archive.savePages(this.archive.get(task.id) ?? task, pages);
+    if (!this.synced.has(task.id)) {
+      // 旧服务的汇报游标可能已越过未归档的结果。每次对账少量补读，不重发报告。
+      const missing = this.archive.pending(task.id);
+      if (missing?.length) this.imports.set(task.id, missing);
+    }
+    this.synced.set(task.id, task.lastDelivery.messageId);
+  }
+  async importPreviousResults() {
+    let budget = 8;
+    for (const [id, messages] of this.imports) {
+      while (messages.length && !this.closing && budget-- > 0) {
+        const message = messages.at(-1)!;
+        try { await this.getResult(id, message); }
+        catch { break; }
+        messages.pop();
+      }
+      if (!messages.length) this.imports.delete(id);
+      if (budget <= 0 || this.closing) break;
+    }
+  }
   private assertOpen(): void { if (this.closing) fail('service_closed'); }
   async close(): Promise<void> {
     this.closing = true;
@@ -165,9 +211,30 @@ export class NativeTaskService {
   private serial<T>(run: () => Promise<T>): Promise<T> {
     const next = this.chain.then(run, run); this.chain = next.catch(() => undefined); return next;
   }
+  // 所有入口共用串行队列，先取回旧请求关联，再允许新建或对账。
   private async load(): Promise<Metadata> {
+    const data = await this.readMetadata(this.options.metadataPath);
+    const legacy = this.options.legacyMetadataPath;
+    if (!legacy || data.importedLegacy || path.resolve(legacy) === path.resolve(this.options.metadataPath)) return data;
+    const source = await this.readMetadata(legacy);
+    if (source.operations.length) {
+      const catalog = await (await this.options.clientFactory()).catalog();
+      const requests = new Set(data.operations.map(row => row.requestId));
+      for (const row of source.operations) {
+        if (!row.sessionId || requests.has(row.requestId)) continue;
+        const matches = catalog.filter(task => task.target.kind === 'session' && task.target.sessionId === row.sessionId);
+        if (matches.length !== 1 || (row.taskId && matches[0].id !== row.taskId)) continue;
+        if (row.status !== 'ready' && !confirmCreate(row, matches[0])) continue;
+        data.operations.push(row);
+      }
+    }
+    data.importedLegacy = true;
+    await this.save(data);
+    return data;
+  }
+  private async readMetadata(filename: string): Promise<Metadata> {
     let raw: string;
-    try { raw = await fs.readFile(this.options.metadataPath, 'utf8'); }
+    try { raw = await fs.readFile(filename, 'utf8'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, operations: [] }; throw error; }
     try {
       const data = object(JSON.parse(raw) as unknown);
@@ -175,14 +242,10 @@ export class NativeTaskService {
       const operations: Intent[] = data.operations.map((entry: unknown) => {
         const row = object(entry);
         if (typeof row.requestId !== 'string' || !row.requestId || typeof row.fingerprint !== 'string' || !/^[a-f0-9]{64}$/.test(row.fingerprint) || !['pending', 'unknown', 'ready'].includes(String(row.status)) || (row.sessionId !== undefined && typeof row.sessionId !== 'string') || (row.taskId !== undefined && typeof row.taskId !== 'string') || (row.status === 'ready' && (!row.sessionId || !row.taskId))) fail('metadata_invalid');
-        const grant = object(row.quietGrant);
-        const quietGrant = row.status === 'ready' && typeof grant.promptHash === 'string' && /^[a-f0-9]{64}$/.test(grant.promptHash)
-          && typeof grant.after === 'number' && Number.isSafeInteger(grant.after) && grant.after >= 0
-          ? { promptHash: grant.promptHash, after: grant.after } : undefined;
-        return { requestId: row.requestId, fingerprint: row.fingerprint, status: row.status as Intent['status'], ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}), ...(typeof row.taskId === 'string' ? { taskId: row.taskId } : {}), ...(row.status !== 'ready' && row.createQuiet === true ? { createQuiet: true } : {}), ...(quietGrant ? { quietGrant } : {}) };
+        return { requestId: row.requestId, fingerprint: row.fingerprint, status: row.status as Intent['status'], ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}), ...(typeof row.taskId === 'string' ? { taskId: row.taskId } : {}) };
       });
       if (new Set(operations.map(row => row.requestId)).size !== operations.length) fail('metadata_invalid');
-      return { version: 1, operations };
+      return { version: 1, operations, ...(data.importedLegacy === true && { importedLegacy: true }) };
     } catch { return fail('metadata_invalid'); }
   }
   private async save(data: Metadata): Promise<void> {
@@ -208,7 +271,18 @@ export class NativeTaskService {
     this.assertOpen();
     const data = await this.serial(() => this.load());
     const sessions = new Set(data.operations.flatMap(row => row.sessionId ? [row.sessionId] : []));
-    return (await (await this.options.clientFactory()).catalog()).flatMap(row => row.target.kind === 'session' && sessions.has(row.target.sessionId) ? [{ ...row, sessionId: row.target.sessionId }] : []);
+    const tasks: OwnedTask[] = [];
+    const client = await this.options.clientFactory();
+    const revision = this.revision;
+    for (const row of await client.catalog()) {
+      const target = row.target;
+      // new_once 第一次投递后转成 session。任务以工作区独占宿主的原生编号关联。
+      if (target.kind === 'session' && !sessions.has(target.sessionId)
+          && row.lastDelivery?.targetSessionId !== target.sessionId) continue;
+      tasks.push(target.kind === 'new' ? row : { ...row, sessionId: target.sessionId });
+    }
+    if (this.archive && this.revision === revision) this.archive.reconcile(tasks);
+    return tasks;
   }
   private readCatalog(): Promise<OwnedTask[]> {
     this.assertOpen();
@@ -259,7 +333,7 @@ export class NativeTaskService {
       const data = await this.load(); const old = data.operations.find(row => row.requestId === requestId);
       if (old) { if (old.fingerprint !== hash) fail('request_conflict'); return false; }
       if (rule.kind === 'at' && Date.parse(rule.at) <= Date.now()) fail('invalid_input');
-      data.operations.push({ requestId, fingerprint: hash, status: 'unknown', ...(hasReportOnChangeHeader(prompt) ? { createQuiet: true } : {}) });
+      data.operations.push({ requestId, fingerprint: hash, status: 'unknown' });
       await this.save(data); return true;
     });
     if (!fresh) return this.getOperationStatus(requestId);
@@ -310,7 +384,7 @@ export class NativeTaskService {
     text(taskId, 200); const row = (await this.fetchCatalog()).find(entry => entry.id === taskId); return row ?? fail('not_found');
   }
   private async ownedRead(taskId: string): Promise<OwnedTask> {
-    text(taskId, 200); const row = (await this.readCatalog()).find(entry => entry.id === taskId); return row ?? fail('not_found');
+    text(taskId, 200); const row = (await this.readCatalog()).find(entry => entry.id === taskId); return row ?? this.archive?.get(taskId) ?? fail('not_found');
   }
   async update(taskId: string, input: NativeTaskUpdateInput): Promise<ScheduleEditResult> {
     text(taskId, 200);
@@ -329,36 +403,15 @@ export class NativeTaskService {
         this.catalogRead = undefined;
       }
     };
-    if (patch.prompt === undefined) return edit();
-    this.assertOpen();
-    return this.serial(async () => {
-      const data = await this.load();
-      const intent = data.operations.find(entry => entry.sessionId === row.sessionId
-        && (entry.status !== 'ready' || entry.taskId === row.id));
-      if (!intent) return edit();
-      // A prompt edit can destroy the original fingerprint. Finish any independently
-      // verifiable create first, using only the server's native catalog, never `expected`.
-      const confirmed = intent.status !== 'ready' && catalog.filter(entry => entry.sessionId === row.sessionId).length === 1
-        && confirmCreate(intent, row);
-      const { quietGrant, createQuiet } = intent;
-      // An unknown write or an interruption must not leave stale authority to suppress reports.
-      delete intent.quietGrant;
-      delete intent.createQuiet;
-      if (confirmed || quietGrant || createQuiet) await this.save(data);
-      const edited = await edit();
-      if ('code' in edited && edited.code === 'schedule_conflict' && (quietGrant || createQuiet)) {
-        // The native conflict guarantees no write. Restore the exact prior grant.
-        if (quietGrant) intent.quietGrant = quietGrant;
-        if (createQuiet) intent.createQuiet = createQuiet;
-        await this.save(data);
-      } else if ('prompt' in edited && edited.id === row.id && edited.target.kind === 'session'
-          && edited.target.sessionId === row.sessionId && intent.status === 'ready'
-          && edited.prompt === patch.prompt && hasReportOnChangeHeader(edited.prompt)) {
-        intent.quietGrant = grantFor(edited);
-        await this.save(data);
-      }
-      return edited;
-    });
+    if (patch.prompt !== undefined && row.sessionId) {
+      await this.serial(async () => {
+        const data = await this.load();
+        const intent = data.operations.find(entry => entry.sessionId === row.sessionId && entry.status !== 'ready');
+        if (intent && catalog.filter(entry => entry.sessionId === row.sessionId).length === 1 &&
+            confirmCreate(intent, row)) await this.save(data);
+      });
+    }
+    return edit();
   }
   async delete(taskId: string): Promise<ScheduleEditResult> {
     const row = await this.owned(taskId);
@@ -373,10 +426,14 @@ export class NativeTaskService {
     const row = await this.ownedRead(taskId); const limit = options.limit ?? 50;
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 100) fail('invalid_input');
     if (options.before !== undefined) text(options.before, 200);
+    if (this.archive) {
+      if (!this.archive.get(taskId)?.deletedAt) await this.syncReceipts(await this.options.clientFactory(), row);
+      return this.archive.history(row, limit, options.before);
+    }
     return (await this.options.clientFactory()).history({ id: row.id, limit, ...(options.before ? { before: options.before as NonNullable<Parameters<NativeTaskClient['history']>[0]['before']> } : {}) });
   }
-  private async selectedDelivery(row: OwnedTask, messageId: string, historyOnly = false): Promise<ScheduleDeliveryRecord> {
-    if (!historyOnly && row.lastDelivery?.messageId === messageId) return row.lastDelivery;
+  private async selectedDelivery(row: OwnedTask, messageId: string): Promise<ScheduleDeliveryRecord> {
+    if (row.lastDelivery?.messageId === messageId) return row.lastDelivery;
     const client = await this.options.clientFactory();
     let before: Parameters<NativeTaskClient['history']>[0]['before'];
     const cursors = new Set<string>();
@@ -400,35 +457,51 @@ export class NativeTaskService {
   async getResult(taskId: string, selectedMessageId?: string): Promise<NativeTaskResult> {
     return (await this.readResult(taskId, selectedMessageId)).result;
   }
-  /** Server-only decision. Never forwards the historical prompt or its grant with the result. */
+  /** 仅向主代理补充当次指令。 */
   getReportResult(taskId: string, messageId: string): Promise<NativeTaskReportResult> {
     return this.readResult(taskId, messageId, true);
   }
   private async readResult(taskId: string, selectedMessageId?: string, reporting = false): Promise<NativeTaskReportResult> {
+    this.assertOpen();
+    if (selectedMessageId !== undefined) {
+      const saved = this.archive?.read(text(taskId, 200), text(selectedMessageId, 200));
+      if (saved) return { result: { ...saved, ...(!reporting && { instruction: undefined }) } };
+    }
     const row = await this.ownedRead(taskId);
-    const delivery: ScheduleDeliveryRecord | undefined = selectedMessageId === undefined ? row.lastDelivery : await this.selectedDelivery(row, text(selectedMessageId, 200));
+    if (this.archive && !this.archive.get(taskId)?.deletedAt) await this.syncReceipts(await this.options.clientFactory(), row);
+    const selected = selectedMessageId === undefined ? row.lastDelivery?.messageId : text(selectedMessageId, 200);
+    const archived = selectedMessageId === undefined && selected && this.archive?.read(taskId, selected);
+    if (archived) return { result: { ...archived, ...(!reporting && { instruction: undefined }) } };
+    const delivery = selected === undefined ? undefined : this.archive
+      ? this.archive.lookup(taskId, selected) ?? fail('not_found') : await this.selectedDelivery(row, selected);
     const result: NativeTaskResult = { taskId, status: delivery ? 'unknown' : 'not_delivered', assistantText: [], truncated: false };
     if (!delivery) return { result };
     const { messageId, scheduledAt, deliveredAt, targetSessionId } = delivery;
     result.delivery = { messageId, scheduledAt, deliveredAt, targetSessionId };
+    if (reporting && delivery.prompt) result.instruction = delivery.prompt;
     const client = await this.options.clientFactory(); const projection = await client.projections({ sessionId: targetSessionId });
     if (!projection || projection.kind !== 'sequenced') return { result };
     let beforeSeq: number | undefined; const events: SessionWireEvent[] = [];
-    let remainingPages = 20;
-    for (let count = 0; count < 20; count++) {
+    for (let count = 0; ; count++) {
+      this.assertOpen();
       const page = await client.events({ address: { kind: 'session', sessionId: delivery.targetSessionId }, throughSeq: projection.asOfSeq, maxMessages: 100, ...(beforeSeq !== undefined ? { beforeSeq } : {}) });
       events.unshift(...page.records.map(record => record.event));
-      remainingPages = page.hasMore ? 19 - count : 0;
       const delivered = events.find(event => event.type === 'user/message' && object(event.data).id === delivery.messageId);
       if (delivered && events.some(event => event.type === 'turn/start' && event.seq < delivered.seq)) break;
+      // 倒查很久以前的投递时，只保留跨页的那一轮，避免把后续会话全部留在内存。
+      if (!delivered) {
+        const boundary = events.findIndex(event => event.type === 'turn/end');
+        if (boundary >= 0) events.length = boundary + 1;
+      }
       if (!page.hasMore) break;
       const next = page.records[0]?.event.seq;
       if (next === undefined || (beforeSeq !== undefined && next >= beforeSeq)) { result.truncated = true; break; }
-      beforeSeq = next; if (count === 19) result.truncated = true;
+      if (count === 19 && !this.archive) { result.truncated = true; break; }
+      beforeSeq = next;
     }
     events.sort((a, b) => a.seq - b.seq);
     const delivered = events.find(event => event.type === 'user/message' && object(event.data).id === delivery.messageId);
-    if (!delivered) return { result };
+    if (!delivered || (this.archive && object(object(delivered.data).source).kind !== 'schedule')) return { result };
     const start = events.filter(event => event.type === 'turn/start' && event.seq < delivered.seq).at(-1);
     const turn = object(start?.data).turn;
     if (!start || typeof turn !== 'number') return { result };
@@ -443,49 +516,12 @@ export class NativeTaskService {
       if (answer) result.assistantText.push(answer);
     }
     if (end) { result.status = 'ended'; const reason = object(object(end.data).reason).kind; if (typeof reason === 'string') result.endReason = reason; }
-    // An open persisted turn is not proof the process is currently running (or awaiting approval).
-    if (reporting && end && result.endReason === 'completed' && !result.truncated
-        && result.assistantText.length === 1 && result.assistantText[0] === NO_TASK_CHANGE) {
-      try {
-        const grant = await this.getQuietGrant(row, delivery);
-        if (grant) {
-          // A native prune can refer to an older turn outside the current page. Missing originals veto silence.
-          let earliest = start.seq;
-          for (const e of events) if (e.seq > start.seq && e.seq < end.seq && e.type === 'compaction/prune') {
-            const seq = object(object(e.data).shadowedRange).start;
-            if (typeof seq === 'number') earliest = Math.min(earliest, seq);
-          }
-          while (remainingPages-- > 0 && events[0]!.seq > earliest) {
-            const beforeSeq = events[0]!.seq;
-            const page = await client.events({ address: { kind: 'session', sessionId: targetSessionId }, throughSeq: projection.asOfSeq, maxMessages: 100, beforeSeq });
-            if (!page.records.length || page.records.some(record => record.event.seq >= beforeSeq)) return { result };
-            events.unshift(...page.records.map(record => record.event).sort((a, b) => a.seq - b.seq));
-            if (!page.hasMore) break;
-          }
-          if (!hasOnlyNoChangeOutput(events, start, delivered, end)) return { result };
-          // The catalog's latest receipt has no sent-prompt snapshot. Query history
-          // only for a quiet candidate with an authorization, not ordinary results.
-          const historic: ScheduleDeliveryRecord = delivery === row.lastDelivery ? await this.selectedDelivery(row, messageId, true) : delivery;
-          const prompt = historic.prompt;
-          if (historic.targetSessionId === targetSessionId && historic.deliveredAt === deliveredAt && historic.scheduledAt === scheduledAt
-              && typeof prompt === 'string' && hasReportOnChangeHeader(prompt) && promptHash(prompt) === grant.promptHash
-              // Session-target recurring runs may use batch framing for a single reminder.
-              // Exact native framing accepts that envelope but rules out shared receipts.
-              && (matchesScheduledInput(messageId, renderReminderFraming({ id: row.id, prompt, scheduledAt }), delivered)
-                || matchesScheduledInput(messageId, renderRecurringReminderBatchFraming([{ record: { id: row.id, prompt }, occurrenceAt: scheduledAt }]), delivered))
-              && (delivery !== row.lastDelivery || (await this.getQuietGrant(row, delivery))?.promptHash === grant.promptHash)) {
-            return { result, quiet: true };
-          }
-        }
-      } catch { /* Missing quiet evidence must never block the original reporting path. */ }
+    if (this.archive && end) {
+      const tools = events.filter(e => e.seq > delivered.seq && e.seq < end.seq &&
+        (e.type === 'tool/call' || e.type === 'tool/result')).map(({ type, seq, data }) => ({ type, seq, data }));
+      this.archive.save({ ...result, instruction: delivery.prompt }, tools);
     }
+    // An open persisted turn is not proof the process is currently running (or awaiting approval).
     return { result };
-  }
-  private getQuietGrant(row: OwnedTask, receipt: ScheduleDeliveryReceipt): Promise<QuietGrant | undefined> {
-    return this.serial(async () => {
-      const { operations } = await this.load();
-      const grant = operations.find(entry => entry.status === 'ready' && entry.taskId === row.id && entry.sessionId === row.sessionId)?.quietGrant;
-      return grant && receipt.targetSessionId === row.sessionId && Date.parse(receipt.deliveredAt) > grant.after ? grant : undefined;
-    });
   }
 }

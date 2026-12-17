@@ -6,7 +6,7 @@ import path from 'node:path';
 
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
 
-test('real NativeTaskRuntime upgrades existing DSH data into the AI workspace', async () => {
+test('real NativeTaskRuntime moves legacy workspace data into private DSH home', async () => {
   const fixture = await mkdtemp(path.join(os.tmpdir(), 'lvtian-real-runtime-'));
   const root = path.join(fixture, 'private-native-tasks');
   const workspace = path.join(fixture, 'workspace');
@@ -37,8 +37,8 @@ test('real NativeTaskRuntime upgrades existing DSH data into the AI workspace', 
 
     const workspaceData = path.join(workspace, '.lvtian', 'native-tasks');
     await mkdir(path.join(root, 'home'), { recursive: true });
-    await rename(path.join(workspaceData, 'storages'), path.join(root, 'home', 'storages'));
-    await rename(path.join(workspaceData, 'sessions'), path.join(root, 'home', 'sessions'));
+    await rename(path.join(root, 'home', 'storages'), path.join(workspaceData, 'storages'));
+    await rename(path.join(root, 'home', 'sessions'), path.join(workspaceData, 'sessions'));
     await writeFile(path.join(root, 'managed-host.patch.yml'), '- id: session-log-deepseek\n  disabled: true\n- id: session-telemetry-otel\n  disabled: true\n');
 
     runtime = new NativeTaskRuntime(options);
@@ -46,8 +46,8 @@ test('real NativeTaskRuntime upgrades existing DSH data into the AI workspace', 
     const [after] = await runtime.service.catalog();
     assert.equal(after.id, before.id);
     assert.equal(after.title, before.title);
-    await access(path.join(workspaceData, 'storages', 'schedule.json'));
-    await assert.rejects(access(path.join(root, 'home', 'storages', 'schedule.json')));
+    await assert.rejects(access(path.join(workspaceData, 'storages', 'schedule.json')));
+    await access(path.join(root, 'home', 'storages', 'schedule.json'));
     assert.equal(JSON.parse(await readFile(path.join(root, 'operations.json'), 'utf8')).operations.length, 1);
     assert.equal((await runtime.service.delete(after.id)).deleted, true);
     assert.deepEqual(await runtime.service.catalog(), []);

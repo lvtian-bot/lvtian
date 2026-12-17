@@ -1,5 +1,6 @@
 // Internal process entry: hold a crash-safe storage lease in the Harness process itself.
 // The SQLite file contains no tasks; only the upstream Schedule service schedules work.
+import path from 'node:path';
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { migrateNativeTaskData, type NativeTaskDataMigrationPaths } from './nativeTaskDataMigration.js';
@@ -21,11 +22,14 @@ catch {
 let migration: NativeTaskDataMigrationPaths;
 try { migration = JSON.parse(migrationJson) as NativeTaskDataMigrationPaths; }
 catch { throw new Error('native_host_runner_migration_invalid'); }
+const homeLease = migration.nativeRoot && new sqlite.DatabaseSync(path.join(migration.nativeRoot, 'host-lease.sqlite'));
+if (homeLease) homeLease.exec('BEGIN EXCLUSIVE');
 await migrateNativeTaskData(migration);
 process.stderr.write('LVTIAN_NATIVE_TASK_MIGRATION_COMPLETE\n');
 // Capture the database in a live listener so runtimes may not finalize the
 // lease if a synthetic launcher returns while other handles keep the host alive.
 process.stdin.once('end', () => {
+    if (homeLease) homeLease.close();
     lease.close();
     process.kill(process.pid, 'SIGTERM');
 });

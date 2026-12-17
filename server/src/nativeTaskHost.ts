@@ -1,3 +1,4 @@
+import type { TaskChange } from './taskArchive.js';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
@@ -32,6 +33,8 @@ export interface ChatHostConfig {
 
 export interface NativeTaskHostOptions {
     chatOnly?: boolean;
+    /** Chat-only profiles keep their own storage but share the workspace's native sessions. */
+    nativeRoot?: string;
     chat?: ChatHostConfig;
     /** Dedicated persistent root; must not be the main Harness home. */
     root: string;
@@ -45,6 +48,7 @@ export interface NativeTaskHostOptions {
     startupTimeoutMs?: number;
     stopTimeoutMs?: number;
     onUnexpectedExit?: () => void;
+    onTaskChange?: (change: TaskChange) => void;
 }
 
 const migrationCompleteMarker = 'LVTIAN_NATIVE_TASK_MIGRATION_COMPLETE';
@@ -108,7 +112,7 @@ function buildHostEnvironment(
     return env;
 }
 
-async function prepareHostOverlay(root: string, storageRoot: string, sessionsRoot: string): Promise<string> {
+async function prepareHostOverlay(root: string, sessionsRoot?: string): Promise<string> {
     return writeDshOverlay(root, 'managed-host', [
         { id: 'goal', disabled: true },
         { id: 'goal-round-driver', disabled: true },
@@ -116,8 +120,10 @@ async function prepareHostOverlay(root: string, storageRoot: string, sessionsRoo
         ...(await webPresetPatches()),
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
-        { id: 'storage-json', config: { root: storageRoot } },
-        { id: 'session-persistence-jsonl', config: { root: sessionsRoot } },
+        // 关闭排程时使用单独的 Home，只共享会话，避免接收已禁用的任务变更。
+        sessionsRoot ? { id: 'session-persistence-jsonl', config: { root: sessionsRoot } } : {
+            insert: [{ id: 'lvtian-task-changes', name: fileURLToPath(new URL('./nativeTaskChanges.js', import.meta.url)) }],
+        },
     ], 'native_host_overlay_conflict');
 }
 
@@ -215,28 +221,29 @@ export class NativeTaskHost {
     private async launch(): Promise<NativeTaskHostEndpoint> {
         const root = path.resolve(this.options.root);
         if (this.options.chat && !(await fs.stat(this.options.workspace)).isDirectory()) throw new Error('web_workspace_missing');
-        const home = path.join(root, 'home');
+        const home = path.join(root, this.options.chatOnly && !this.options.nativeRoot ? 'chat-only-home' : 'home');
         const agents = path.join(root, 'agents');
         const workspaceData = path.join(path.resolve(this.options.workspace), '.lvtian', 'native-tasks');
         // 自动任务关闭时，不能让 Web 的 Schedule 读取并运行已停用的任务库。
-        const storageRoot = path.join(this.options.chatOnly ? root : workspaceData, 'storages');
-        const sessionsRoot = path.join(workspaceData, 'sessions');
+        const nativeRoot = this.options.chatOnly ? path.resolve(this.options.nativeRoot ?? root) : root;
+        const storageRoot = path.join(nativeRoot, 'home', 'storages');
+        const sessionsRoot = path.join(nativeRoot, 'home', 'sessions');
         await fs.mkdir(root, { recursive: true, mode: 0o700 });
         await fs.mkdir(agents, { recursive: true, mode: 0o700 });
         try {
-            const overlay = await prepareHostOverlay(root, storageRoot, sessionsRoot);
+            const overlay = await prepareHostOverlay(root, this.options.chatOnly ? sessionsRoot : undefined);
             const launcher = this.options.launcher ?? path.join(path.dirname(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json')), 'lib', 'bin.js');
             const runner = this.options.runner ?? fileURLToPath(new URL('./nativeTaskHostRunner.js', import.meta.url));
             const modelOverlay = this.options.mainModelSource ? await prepareModelOverlay(root, this.options.mainModelSource) : undefined;
             await fs.mkdir(workspaceData, { recursive: true, mode: 0o700 });
             const env = buildHostEnvironment(this.options, home, agents);
+            await fs.mkdir(nativeRoot, { recursive: true, mode: 0o700 });
             const migration = JSON.stringify({
-                storageSource: path.join(home, 'storages'),
-                storageTarget: storageRoot,
-                storageState: path.join(root, 'storage-workspace-migration.json'),
-                sessionsSource: path.join(home, 'sessions'),
-                sessionsTarget: sessionsRoot,
-                sessionsState: path.join(root, 'sessions-workspace-migration.json'),
+                storageSource: path.join(workspaceData, 'storages'), storageTarget: storageRoot,
+                storageState: path.join(nativeRoot, 'storage-home-migration.json'),
+                sessionsSource: path.join(workspaceData, 'sessions'), sessionsTarget: sessionsRoot,
+                sessionsState: path.join(nativeRoot, 'sessions-home-migration.json'),
+                previousRoot: root, nativeRoot, chatOnly: !!this.options.chatOnly,
             });
             const drainOverlay = await writeDshOverlay(root, 'managed-upgrade-drain', [{ insert: [{
                 id: 'lvtian-native-task-upgrade-drain',
@@ -256,6 +263,9 @@ export class NativeTaskHost {
                 cwd: this.options.workspace, env, stdio: chat ? ['pipe', 'pipe', 'pipe', 'pipe', 'ipc'] : ['pipe', 'pipe', 'pipe', 'ipc'],
             });
             this.child = child;
+            if (this.options.onTaskChange) child.on('message', (frame: TaskChange) => {
+                if (this.child === child && frame?.type === 'task_change') this.options.onTaskChange?.(frame);
+            });
             chat?.attach(child);
             if (workspaceTools) attachGoogleWorkspaceToolIpc(child, async (sessionId, call, signal, deliveryId) => {
                 if (this.child !== child) return JSON.stringify({ error: 'workspace_unavailable' });

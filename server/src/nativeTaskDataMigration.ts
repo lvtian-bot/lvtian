@@ -172,9 +172,23 @@ export interface NativeTaskDataMigrationPaths {
     sessionsSource: string;
     sessionsTarget: string;
     sessionsState: string;
+    previousRoot?: string;
+    nativeRoot?: string;
+    chatOnly?: boolean;
 }
 
 export async function migrateNativeTaskData(paths: NativeTaskDataMigrationPaths): Promise<void> {
+    // 先收尾升级前已开始的跨盘复制，不能把未提交的暂存目录当作完整数据。
+    if (paths.previousRoot) {
+        for (const name of ['storage', 'sessions'] as const) {
+            const stateFile = path.join(paths.previousRoot, name + '-workspace-migration.json');
+            if (!await exists(stateFile)) continue;
+            const directory = name === 'storage' ? 'storages' : 'sessions';
+            const target = name === 'sessions' ? paths.sessionsSource :
+                paths.chatOnly ? path.join(paths.previousRoot, directory) : paths.storageSource;
+            await migrateNativeTaskDirectory(path.join(paths.previousRoot, 'home', directory), target, stateFile);
+        }
+    }
     await migrateNativeTaskDirectory(paths.storageSource, paths.storageTarget, paths.storageState);
     await migrateNativeTaskDirectory(paths.sessionsSource, paths.sessionsTarget, paths.sessionsState);
 }
