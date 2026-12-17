@@ -131,8 +131,8 @@ export class FlashNoteService {
         } finally {
             this.switching = false;
         }
-        if ('server' in change || 'flashNoteFolder' in change) this.requestSync('auto');
-        else await this.requestSync('auto');
+        if ('server' in change || 'flashNoteFolder' in change) this.syncAll();
+        else await this.syncAll();
     }
 
     parseNotes = parseNotes;
