@@ -31,7 +31,8 @@ export const AppNavigator = () => {
         <Stack.Navigator screenOptions={pageHeaderOptions} layout={AutomaticTaskCatalogProvider}>
             <Stack.Screen name="MainTabs" component={TabNavigator} options={{ headerShown: false }} />
             <Stack.Screen name="Moments" component={MomentsScreen} options={{ headerShown: false }} />
-            <Stack.Screen name="TaskDetail" component={TaskDetailScreen} options={{ headerShown: false }} />
+            <Stack.Screen name="TaskDetail" component={TaskDetailScreen}
+                options={{ headerShown: false, presentation: 'fullScreenModal', animation: 'slide_from_bottom' }} />
             {Platform.OS === 'android' && (
                 <Stack.Group>
                     <Stack.Screen

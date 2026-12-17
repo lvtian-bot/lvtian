@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 import type { SubagentActivity, SubagentDetail, SubagentSummary } from '../../shared/subagentProtocol';
 import { feedCardStyles } from '../components/feedCardStyles';
 import { PageTopBar } from '../components/PageTopBar';
-import { WorkCloseButton, workCloseButtonSize } from '../components/WorkCloseButton';
+import { WorkNavigationButton, workNavigationButtonSize } from '../components/WorkNavigationButton';
 import { WorkRefreshError } from '../components/WorkRefreshError';
 import type { AssistantHttpConnection } from '../services/assistantHttpClient';
 import { getSubagent, listSubagents, refreshSubagent } from '../services/SubagentService';
@@ -95,9 +95,9 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
     value?.activity.forEach(row => activity.set(row.seq, row));
     return <SafeAreaView edges={['bottom', 'left', 'right']} style={feedCardStyles(colors).page}>
         <PageTopBar>
-            <View style={styles.headerBalance} />
+            <WorkNavigationButton onPress={onClose} />
             <Text accessibilityRole="header" style={[styles.title, styles.headerTitle, body]}>{t('subagents.detail')}</Text>
-            <WorkCloseButton onClose={onClose} />
+            <View style={styles.headerBalance} />
         </PageTopBar>
         <FlatList data={[...activity.values()].sort((a, b) => a.seq - b.seq)} keyExtractor={row => String(row.seq)}
             contentContainerStyle={feedCardStyles(colors).list}
@@ -168,7 +168,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     secondary: { color: colors.textSecondary },
     link: { color: colors.primaryDark },
     empty: { textAlign: 'center', marginTop: theme.spacing.lg },
-    headerBalance: { width: workCloseButtonSize },
+    headerBalance: { width: workNavigationButtonSize },
     headerTitle: { flex: 1, textAlign: 'center' },
     detailHeader: { gap: theme.spacing.sm, marginBottom: theme.spacing.md },
     action: { alignSelf: 'flex-start', minHeight: 48, justifyContent: 'center' },

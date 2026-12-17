@@ -7,7 +7,7 @@ import { createNativeStackNavigator } from '@react-navigation/native-stack';
 import { TodoScreen } from '../src/screens/TodoScreen';
 import { TaskDetailScreen } from '../src/screens/TaskDetailScreen';
 import { WorkRefreshError } from '../src/components/WorkRefreshError';
-import { WorkCloseButton } from '../src/components/WorkCloseButton';
+import { WorkNavigationButton } from '../src/components/WorkNavigationButton';
 import { AutomaticTaskCatalogProvider } from '../src/components/AutomaticTaskCatalogProvider';
 import { automaticTaskService as service, AutomaticTaskError } from '../src/services/AutomaticTaskService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -64,7 +64,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
     const result = jest.mocked(service.getResult);
     const texts = () => renderer.root.findAllByType(Text).map(node => node.props.children).filter(value => typeof value === 'string');
     const press = async (label: string, index = 0) => {
-        const action = label === '关闭' ? renderer.root.findByType(WorkCloseButton).props.onClose
+        const action = label === '关闭' ? renderer.root.findByType(WorkNavigationButton).props.onPress
             : label === '重试' ? renderer.root.findByType(WorkRefreshError).props.onRetry
                 : renderer.root.findAllByType(TouchableOpacity).filter(node => node.props.accessibilityLabel === label)[index].props.onPress;
         await act(async () => { action(); });

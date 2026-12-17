@@ -4,20 +4,20 @@ import Icon from '@expo/vector-icons/MaterialIcons';
 import { useTranslation } from 'react-i18next';
 import { themedStyles, useAppColors } from '../utils/appearance';
 
-export const workCloseButtonSize = 48;
+export const workNavigationButtonSize = 48;
 
-export function WorkCloseButton({ onClose }: { onClose: () => void }) {
+export function WorkNavigationButton({ onPress, action = 'close' }: { onPress: () => void; action?: 'back' | 'close' }) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
-    return <Pressable onPress={onClose} style={styles.button} accessibilityRole="button" accessibilityLabel={t('common.close')}>
+    return <Pressable onPress={onPress} style={styles.button} accessibilityRole="button" accessibilityLabel={t(action === 'back' ? 'common.back' : 'common.close')}>
         <View style={styles.circle}>
-            <Icon name="close" size={22} color={colors.text} />
+            <Icon name={action === 'back' ? 'arrow-back' : 'close'} size={22} color={colors.text} />
         </View>
     </Pressable>;
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
-    button: { width: workCloseButtonSize, height: workCloseButtonSize, alignItems: 'center', justifyContent: 'center' },
+    button: { width: workNavigationButtonSize, height: workNavigationButtonSize, alignItems: 'center', justifyContent: 'center' },
     circle: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
 }));

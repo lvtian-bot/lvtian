@@ -432,7 +432,7 @@ describe('从绿天底栏进入动态', () => {
         expect(navigation.getCurrentRoute()?.name).toBe('Records');
         await press('定时任务');
         expect(renderer.root.findByType(TodoScreen).findByType(FlatList)).toBe(tasks);
-        await press('关闭');
+        await press('返回');
         expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
         await tapTab('Space');
         expect(renderer.root.findByType(SpaceScreen).findByType(TabHomeTitle).props.label).toBe('空间');

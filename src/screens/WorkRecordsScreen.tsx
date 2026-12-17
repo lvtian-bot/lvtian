@@ -1,6 +1,6 @@
 import { PageTopBar } from '../components/PageTopBar';
 import { WorkRefreshError } from '../components/WorkRefreshError';
-import { WorkCloseButton } from '../components/WorkCloseButton';
+import { WorkNavigationButton } from '../components/WorkNavigationButton';
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -57,10 +57,10 @@ export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }>
     return (
         <View style={styles.detailContainer} testID="work-record-detail">
             <PageTopBar>
+                <WorkNavigationButton onPress={onClose} />
                 <Text style={styles.detailTime}>
                     {day} {time}{status ? ` · ${status}` : ''}
                 </Text>
-                <WorkCloseButton onClose={onClose} />
             </PageTopBar>
             <ChatTableViewport style={styles.markdownViewport}>
                 <ScrollView
@@ -248,7 +248,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     empty: { paddingTop: spacing.xxl, alignItems: 'center' },
     emptyText: { color: colors.textSecondary },
     detailContainer: { flex: 1, backgroundColor: colors.background },
-    detailTime: { flex: 1, fontSize: auxFontSizes.caption, color: colors.mutedText },
+    detailTime: { flex: 1, textAlign: 'right', fontSize: auxFontSizes.caption, color: colors.mutedText },
     detailScroll: { padding: spacing.md, paddingTop: spacing.sm },
     detailTitle: { fontWeight: '700', color: colors.text },
     detailRequest: { color: colors.text, marginTop: spacing.sm },
