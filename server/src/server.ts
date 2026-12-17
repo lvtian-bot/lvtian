@@ -118,11 +118,12 @@ export class LvtianServer {
     private publishAutonomousJobReply(sessionId: string, reply: AutonomousJobReply): void {
         const id = autonomousReplyId(reply.engineSessionId, reply.turn);
         if (this.sessionManager.getMessage(sessionId, id) || this.sessionManager.deleted(sessionId, id)) return;
-        const { text } = splitQuickReplies(reply.text);
+        const { text, replies } = splitQuickReplies(reply.text);
         this.appendPendingReport(sessionId, `[后台作业回复 ${id}]`, text);
         const timestamp = Date.now();
         const message = this.sessionManager.addMessage(sessionId, {
             id, role: 'assistant', source: 'autonomous_job_reply', content: text, status: 'done', timestamp, completedAt: timestamp,
+            ...(replies && { quickReplies: replies }),
         });
         this.sessionManager.persistDurableMessage(sessionId, id);
         this.broadcastRecentMessage(sessionId, id);
@@ -1598,6 +1599,7 @@ export class LvtianServer {
             }
             if (!existing && report.reply === undefined) {
                 let text = '';
+                let quickReplies: string[] | undefined;
                 let completed = false;
                 generationFailed = true;
                 await this.webEngine.execute(sessionId, messageId, taskReportPrompt(report), {
@@ -1607,6 +1609,7 @@ export class LvtianServer {
                         return submitted;
                     },
                     onDelta: delta => { text += delta; },
+                    onQuickReplies: items => { quickReplies = items; },
                     onToolCall: () => { toolsUsed = true; this.webEngine.stop(sessionId); },
                     onApprovalRequest: request => {
                         toolsUsed = true;
@@ -1625,12 +1628,14 @@ export class LvtianServer {
                     throw new Error('task_report_agent_incomplete');
                 }
                 generationFailed = false;
-                store.generated(report.id, text);
+                store.generated(report.id, text, quickReplies);
                 report.reply = text;
+                report.quickReplies = quickReplies;
             }
             const message = existing ?? this.sessionManager.addMessage(sessionId, {
                 id: messageId, role: 'assistant', source: 'native_task_report', reportDeliveryId: report.result.delivery?.messageId ?? report.id,
                 content: report.reply!, timestamp: Date.now(), completedAt: Date.now(), status: 'done',
+                ...(report.quickReplies && { quickReplies: report.quickReplies }),
             });
             // A pre-generated handoff must not silently omit reports received after it was built.
             this.appendPendingReport(sessionId, `[后台任务报告 ${report.id}]`, message.content);

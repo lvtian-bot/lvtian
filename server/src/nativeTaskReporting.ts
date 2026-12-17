@@ -5,7 +5,10 @@ import { createHash } from 'node:crypto';
 import type { ScheduleDeliveryReceipt } from '@deepseek-ai/dsh-schedule';
 import { NativeTaskServiceError, type NativeTaskService, type NativeTaskResult } from './nativeTaskService.js';
 
-type Row = { id: string; taskId: string; title: string; result: string; state: string; attempts: number; retryAt: number; reply: string | null };
+type Row = {
+    id: string; taskId: string; title: string; result: string; state: string;
+    attempts: number; retryAt: number; reply: string | null; quickReplies: string | null;
+};
 type ScanFrontierRow = { messageId: string };
 const MAX_REPORT_ATTEMPTS = 3;
 const PROVIDER_HOLD_KEY = 'reportProviderHold';
@@ -22,6 +25,7 @@ export interface TaskReport {
     result: NativeTaskResult;
     attempts: number;
     reply?: string;
+    quickReplies?: string[];
 }
 
 /** Durable result inbox/outbox, NOT executable scheduling rules. Sole owner is the server runtime lease. */
@@ -62,6 +66,9 @@ export class TaskReportStore {
                 END;
             COMMIT;
         `);
+        if (!this.db.prepare("SELECT 1 FROM pragma_table_info('reports') WHERE name='quickReplies'").get()) {
+            this.db.exec('ALTER TABLE reports ADD COLUMN quickReplies TEXT');
+        }
         this.db.prepare('INSERT OR IGNORE INTO metadata VALUES (?, ?)').run('enabledAt', now);
         this.enabledAt = (this.db.prepare('SELECT value FROM metadata WHERE key = ?').get('enabledAt') as { value: number }).value;
     }
@@ -160,9 +167,12 @@ export class TaskReportStore {
     confirmProviderAvailable(): void {
         this.db.prepare('DELETE FROM metadata WHERE key=?').run(PROVIDER_HOLD_KEY);
     }
-    generated(id: string, reply: string): void { this.db.prepare("UPDATE reports SET state='generated',reply=?,retryAt=0 WHERE id=?").run(reply, id); }
+    generated(id: string, reply: string, quickReplies?: string[]): void {
+        this.db.prepare("UPDATE reports SET state='generated',reply=?,quickReplies=?,retryAt=0 WHERE id=?")
+            .run(reply, quickReplies ? JSON.stringify(quickReplies) : null, id);
+    }
     delivered(id: string): void {
-        this.db.prepare("UPDATE reports SET state='delivered',result='{}',reply=NULL WHERE id=?").run(id);
+        this.db.prepare("UPDATE reports SET state='delivered',result='{}',reply=NULL,quickReplies=NULL WHERE id=?").run(id);
         this.db.prepare('DELETE FROM report_submissions WHERE reportId=?').run(id);
         this.db.prepare('DELETE FROM report_recovery WHERE reportId=?').run(id);
     }
@@ -174,7 +184,14 @@ export class TaskReportStore {
         }
         this.db.prepare('UPDATE reports SET retryAt=? WHERE id=?').run(now + Math.min(300000, 1000 * 2 ** Math.min(row.attempts, 9)), id);
     }
-    private decode(row: Row): TaskReport { return { id: row.id, taskId: row.taskId, title: row.title, result: JSON.parse(row.result) as NativeTaskResult, attempts: row.attempts, ...(row.reply !== null ? { reply: row.reply } : {}) }; }
+    private decode(row: Row): TaskReport {
+        return {
+            id: row.id, taskId: row.taskId, title: row.title, attempts: row.attempts,
+            result: JSON.parse(row.result) as NativeTaskResult,
+            ...(row.reply !== null && { reply: row.reply }),
+            ...(row.quickReplies && { quickReplies: JSON.parse(row.quickReplies) as string[] }),
+        };
+    }
     private rows(sql: string): TaskReport[] { return (this.db.prepare(sql).all() as Row[]).map(row => this.decode(row)); }
     close(): void { this.db.close(); }
 }

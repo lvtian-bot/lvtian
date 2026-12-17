@@ -188,14 +188,22 @@ test('a client-created colliding message id cannot bypass actual agent reporting
 
 test('generated reply survives publication failure and retries without another model call', async t => {
     let calls = 0;
-    const { store, sm, server } = fixture(t, async (_s, _id, _p, cb) => { calls++; cb.onDelta('完整结果'); cb.onStatusChange('done', { stopReason: 'end_turn' }); });
+    const { store, sm, server } = fixture(t, async (_s, _id, _p, cb) => {
+        calls++;
+        cb.onDelta('完整结果');
+        cb.onQuickReplies(['查看明细']);
+        cb.onStatusChange('done', { stopReason: 'end_turn' });
+    });
     const report = enqueue(store);
     const persist = sm.persistDurableMessage.bind(sm);
     sm.persistDurableMessage = () => { throw new Error('disk failure'); };
     assert.equal(await server.reportNativeTask(report), false);
-    assert.equal(store.next(Date.now() + 100000).reply, '完整结果');
+    const pending = store.next(Date.now() + 100000);
+    assert.equal(pending.reply, '完整结果');
+    assert.deepEqual(pending.quickReplies, ['查看明细']);
     sm.persistDurableMessage = persist;
-    assert.equal(await server.reportNativeTask(store.next(Date.now() + 100000)), true);
+    assert.equal(await server.reportNativeTask(pending), true);
+    assert.deepEqual(sm.getOrCreateSession('main').messages[0].quickReplies, ['查看明细']);
     assert.equal(calls, 1); assert.equal(sm.getOrCreateSession('main').messages.length, 1);
 });
 
