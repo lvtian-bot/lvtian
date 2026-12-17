@@ -561,21 +561,25 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.unmount());
     });
 
-    it('快捷回复从右换行排列，快速点同组只发送一次，收到回执后保留选项并仅将未选项变灰', async () => {
+    it.each([undefined, 'weixin'] as const)('同步后的快捷回复（来源 %s）可点选且同组只发送一次，未选项在回执后变灰', async channel => {
         const item = { id: 'options', seq: 1, role: 'assistant' as const, status: 'done' as const, timestamp: 1,
-            content: '方案一。方案二。', quickReplies: ['测算差异', '列风险'] };
-        const recent = { ...item, id: 'later', seq: 2, timestamp: 2, content: '会议时间' };
+            content: '方案一。方案二。', quickReplies: ['测算差异', '列风险'], channel };
+        const recent = { ...item, id: 'later', seq: 2, timestamp: 2, content: '会议时间', channel: undefined };
         const client = AssistantClient.getInstance();
         const send = jest.spyOn(client, 'sendMessage');
         const receiver = client as unknown as { handleServerMessage: (msg: ServerMessage) => void };
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ credentialsStatus: 'ready', outboxStatus: 'ready', pendingSendQueue: [],
-                clearedSeq: 0, messages: [item, recent] });
+                clearedSeq: 0 });
+            receiver.handleServerMessage({ type: 'sync_result', sessionId: 'main', taskState: 'completed',
+                messages: [item, recent], currentSeq: 2, replaceCache: true });
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const root = currentRenderer!.root;
         await ReactTestRenderer.act(async () => root.findByType(TextInput).props.onChangeText('未发草稿'));
-        const renderRow = () => root.findByType(FlatList).props.renderItem({ item, index: 1 });
+        const synchronized = useAssistantStore.getState().messages.find(message => message.id === item.id);
+        expect(synchronized).toMatchObject(item);
+        const renderRow = () => root.findByType(FlatList).props.renderItem({ item: synchronized, index: 1 });
         let row!: ReactTestRenderer.ReactTestRenderer;
         await ReactTestRenderer.act(async () => {
             row = ReactTestRenderer.create(renderRow());
