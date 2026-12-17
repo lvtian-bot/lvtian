@@ -8,7 +8,7 @@ import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 
 const workspaceUnavailable = JSON.stringify({ error: 'workspace_unavailable' });
 
-export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'nativeRoot' | 'workspace' | 'modelEnvironment' | 'mainModelSource' | 'chatOnly'>;
+export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'nativeRoot' | 'workspace' | 'modelEnvironment' | 'mainModelSource' | 'chatOnly'> & { legacyMetadataPath?: string };
 
 /** Process/connection supervision only. All time rules and delivery belong to Harness. */
 export class NativeTaskRuntime {
@@ -52,7 +52,7 @@ export class NativeTaskRuntime {
         try {
             this.service = new NativeTaskService({
                 workspace: options.workspace, archive: !options.chatOnly,
-                metadataPath: path.join(options.root, 'operations.json'),
+                metadataPath: path.join(options.root, 'operations.json'), legacyMetadataPath: options.legacyMetadataPath,
                 clientFactory: () => this.getClient(),
             });
         } catch (error) {

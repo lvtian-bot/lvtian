@@ -329,3 +329,28 @@ test('并发只读 catalog/history/getResult 复用单次上游读取，写操�
   await Promise.all([inFlightRead, deletePromise, postDeleteRead]);
   assert.equal(catalogCalls, 5);
 });
+
+test('切换工作区首次读取只迁移当前目录确认的未投递任务，重启保留请求关联', async t => {
+  const f = await fixture(t);
+  const op = await f.service.create(input);
+  await f.service.close();
+  const legacy = JSON.parse(await fs.readFile(f.metadataPath, 'utf8'));
+  legacy.operations.push({ ...legacy.operations[0], requestId: 'other', taskId: 'other-task', sessionId: 'other-session' });
+  const previous = JSON.stringify(legacy);
+  await fs.writeFile(f.metadataPath, previous);
+  const options = { ...f.options, metadataPath: path.join(f.options.workspace, 'workspaces', 'second', 'native-tasks', 'operations.json'),
+    legacyMetadataPath: f.metadataPath };
+  const migrated = new NativeTaskService(options);
+  assert.deepEqual(await migrated.getOperationStatus(input.requestId), op);
+  assert.deepEqual((await migrated.catalog()).map(row => row.id), [op.taskId]);
+  await assert.rejects(migrated.getOperationStatus('other'), { code: 'not_found' });
+  await migrated.close();
+  assert.equal(await fs.readFile(f.metadataPath, 'utf8'), previous);
+  await fs.unlink(f.metadataPath);
+  const restored = new NativeTaskService(options);
+  assert.deepEqual(await restored.create(input), op);
+  assert.equal(f.calls.create, 1);
+  assert.equal((await restored.delete(op.taskId)).deleted, true);
+  assert.equal(f.calls.update.at(-1).id, op.taskId);
+  await restored.close();
+});

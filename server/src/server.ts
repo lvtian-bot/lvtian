@@ -1595,6 +1595,18 @@ export class LvtianServer {
         return true;
     }
 
+    private syncAfterTaskReport(sessionId: string): void {
+        // A reconnect may have observed the buffered round's processing state.
+        // Publish current authoritative status only (never buffered text), without
+        // overwriting a newer user/queue execution that may already own main.
+        const current = this.sessionManager.getOrCreateSession(sessionId);
+        this.broadcastSession(sessionId, {
+            type: 'task_status', seq: current.currentSeq, sessionId, state: current.taskState,
+            ...(current.taskState === 'error' ? { error: 'engine_error' } : {}),
+        });
+        this.chat.scheduleProcessQueue(sessionId);
+    }
+
     /** Deliver through the SAME main Web agent, never as a synthetic user message.
      * Buffer model output until terminal success, then persist outbox before publishing a stable-ID message. */
     private async reportNativeTask(report: TaskReport): Promise<boolean> {
@@ -1654,11 +1666,12 @@ export class LvtianServer {
                     if (result.status === 'ended' && result.endReason === 'completed' && !result.truncated &&
                         !result.evidenceIssue && result.assistantText.some(part => part.trim()) && !quickReplies?.length) {
                         store.quiet(report.id);
-                        this.chat.scheduleProcessQueue(sessionId);
+                        this.syncAfterTaskReport(sessionId);
                         return true;
                     }
                     // 不向用户发布内部标记。异常或证据不足时走既有的汇报失败提醒。
                     store.pause(report.id);
+                    this.syncAfterTaskReport(sessionId);
                     return true;
                 }
                 generationFailed = false;
@@ -1691,7 +1704,7 @@ export class LvtianServer {
                     try {
                         await this.webEngine.prepareContextHandoff(sessionId, engineSessionId);
                         store.markRecoveryPrepared(report.id, engineSessionId);
-                        this.chat.scheduleProcessQueue(sessionId);
+                        this.syncAfterTaskReport(sessionId);
                         return true;
                     } catch {
                         console.error('[TaskReporting] Could not persist the report session handoff');
@@ -1711,15 +1724,7 @@ export class LvtianServer {
                 store.failed(report.id);
             }
             console.warn(`[TaskReporting] Main agent report deferred after failure (${failure ?? 'incomplete'})`);
-            // A reconnect may have observed the buffered round's processing state.
-            // Publish current authoritative status only (never buffered text), without
-            // overwriting a newer user/queue execution that may already own main.
-            const current = this.sessionManager.getOrCreateSession(sessionId);
-            this.broadcastSession(sessionId, {
-                type: 'task_status', seq: current.currentSeq, sessionId, state: current.taskState,
-                ...(current.taskState === 'error' ? { error: 'engine_error' } : {}),
-            });
-            this.chat.scheduleProcessQueue(sessionId);
+            this.syncAfterTaskReport(sessionId);
             return false;
         }
     }

@@ -202,6 +202,8 @@ async function main() {
     const runtime = new NativeTaskRuntime({
         chatOnly: !config.nativeTasksEnabled,
         nativeRoot: path.join(sessionManager.storage.runtimeDir, 'native-tasks'),
+        legacyMetadataPath: config.nativeTasksEnabled && sessionManager.storage.runtimeDir !== config.dataDir
+            ? path.join(config.dataDir, 'native-tasks', 'operations.json') : undefined,
         root: path.join(sessionManager.storage.runtimeDir, config.nativeTasksEnabled ? 'native-tasks' : 'chat-web'),
         workspace: config.workspace,
         mainModelSource: {

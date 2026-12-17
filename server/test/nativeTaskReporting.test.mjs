@@ -263,12 +263,16 @@ test('a quiet task has a durable receipt but only reaches the main model, even a
     let modelCalls = 0;
     const { sm, server } = fixture(t, async (_s, _id, _p, cb) => {
         modelCalls++;
+        sm.setTaskState('main', 'processing');
+        sm.setTaskState('main', 'completed');
         cb.onDelta(_p.includes('HEARTBEAT_OK') ? '[LVTIAN_SILENT]' : '实际警告'); cb.onStatusChange('done', { stopReason: 'end_turn' });
     });
     const filename = path.join(server.config.dataDir, 'quiet.sqlite');
     const store = new TaskReportStore(filename, 0);
     server.taskReportStore = store;
     const pushes = [];
+    const broadcasts = [];
+    server.broadcastSession = (_sid, message) => broadcasts.push(message);
     server.chatSyncPush = { wakeDevices: id => pushes.push(id) };
     let records = [{ messageId: 'quiet-run' }];
     let ended = false;
@@ -292,6 +296,8 @@ test('a quiet task has a durable receipt but only reaches the main model, even a
     assert.equal(modelCalls, 1);
     assert.deepEqual(sm.getOrCreateSession('main').messages, []);
     assert.deepEqual(pushes, []);
+    assert.deepEqual(broadcasts, [{ type: 'task_status', sessionId: 'main', state: 'completed',
+        seq: sm.getOrCreateSession('main').currentSeq }]);
 
     const inspection = new DatabaseSync(filename, { readOnly: true });
     const row = inspection.prepare('SELECT state, attempts FROM reports WHERE id=?').get('quiet-run');

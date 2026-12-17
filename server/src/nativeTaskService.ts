@@ -31,7 +31,7 @@ export interface NativeTaskResult {
   /** Reporting-only diagnostic; never substitutes for native execution outcome. */
   evidenceIssue?: 'delivery_unavailable';
 }
-export interface NativeTaskServiceOptions { clientFactory: () => Promise<NativeTaskClient>; metadataPath: string; workspace: string; archive?: boolean }
+export interface NativeTaskServiceOptions { clientFactory: () => Promise<NativeTaskClient>; metadataPath: string; legacyMetadataPath?: string; workspace: string; archive?: boolean }
 export class NativeTaskServiceError extends Error {
   readonly httpStatus: number;
   constructor(readonly code: 'invalid_input' | 'request_conflict' | 'not_found' | 'metadata_invalid' | 'service_closed') {
@@ -41,7 +41,7 @@ export class NativeTaskServiceError extends Error {
 }
 export type OwnedTask = ScheduleCatalogEntry & { sessionId?: string };
 type Intent = NativeTaskOperation & { fingerprint: string };
-interface Metadata { version: 1; operations: Intent[] }
+interface Metadata { version: 1; operations: Intent[]; importedLegacy?: true }
 export interface NativeTaskReportResult { result: NativeTaskResult }
 function fail(code: ConstructorParameters<typeof NativeTaskServiceError>[0]): never { throw new NativeTaskServiceError(code); }
 function text(value: string, max: number): string {
@@ -211,9 +211,30 @@ export class NativeTaskService {
   private serial<T>(run: () => Promise<T>): Promise<T> {
     const next = this.chain.then(run, run); this.chain = next.catch(() => undefined); return next;
   }
+  // 所有入口共用串行队列，先取回旧请求关联，再允许新建或对账。
   private async load(): Promise<Metadata> {
+    const data = await this.readMetadata(this.options.metadataPath);
+    const legacy = this.options.legacyMetadataPath;
+    if (!legacy || data.importedLegacy || path.resolve(legacy) === path.resolve(this.options.metadataPath)) return data;
+    const source = await this.readMetadata(legacy);
+    if (source.operations.length) {
+      const catalog = await (await this.options.clientFactory()).catalog();
+      const requests = new Set(data.operations.map(row => row.requestId));
+      for (const row of source.operations) {
+        if (!row.sessionId || requests.has(row.requestId)) continue;
+        const matches = catalog.filter(task => task.target.kind === 'session' && task.target.sessionId === row.sessionId);
+        if (matches.length !== 1 || (row.taskId && matches[0].id !== row.taskId)) continue;
+        if (row.status !== 'ready' && !confirmCreate(row, matches[0])) continue;
+        data.operations.push(row);
+      }
+    }
+    data.importedLegacy = true;
+    await this.save(data);
+    return data;
+  }
+  private async readMetadata(filename: string): Promise<Metadata> {
     let raw: string;
-    try { raw = await fs.readFile(this.options.metadataPath, 'utf8'); }
+    try { raw = await fs.readFile(filename, 'utf8'); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === 'ENOENT') return { version: 1, operations: [] }; throw error; }
     try {
       const data = object(JSON.parse(raw) as unknown);
@@ -224,7 +245,7 @@ export class NativeTaskService {
         return { requestId: row.requestId, fingerprint: row.fingerprint, status: row.status as Intent['status'], ...(typeof row.sessionId === 'string' ? { sessionId: row.sessionId } : {}), ...(typeof row.taskId === 'string' ? { taskId: row.taskId } : {}) };
       });
       if (new Set(operations.map(row => row.requestId)).size !== operations.length) fail('metadata_invalid');
-      return { version: 1, operations };
+      return { version: 1, operations, ...(data.importedLegacy === true && { importedLegacy: true }) };
     } catch { return fail('metadata_invalid'); }
   }
   private async save(data: Metadata): Promise<void> {
