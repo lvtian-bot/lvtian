@@ -20,8 +20,8 @@ export function attachTaskTools(child: ChildProcess, env: Readonly<Record<string
             if (child.connected) child.send({ type: 'task_result', id, result }, () => {});
         };
         const signal = frame.sessionId && authorize(frame.sessionId);
-        if (!signal || signal.aborted || pending.size >= 16 || !['GET', 'POST'].includes(frame.method)
-            || typeof frame.path !== 'string' || !/^\/api\/(tasks|task-operations)(?:[/?]|$)/.test(frame.path)
+        if (!signal || signal.aborted || pending.size >= 16 || frame.method !== 'GET'
+            || typeof frame.path !== 'string' || !/^\/api\/tasks\/[^/?]+\/(?:history|result)(?:\?|$)/.test(frame.path)
             || frame.path.includes('..') || frame.path.includes('\\') || /%2e/i.test(frame.path)) return respond(unavailable);
         const controller = new AbortController();
         pending.set(id, controller);

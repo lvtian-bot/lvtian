@@ -8,7 +8,7 @@ import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 
 const workspaceUnavailable = JSON.stringify({ error: 'workspace_unavailable' });
 
-export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'workspace' | 'modelEnvironment' | 'mainModelSource' | 'chatOnly'>;
+export type NativeTaskRuntimeOptions = Pick<NativeTaskHostOptions, 'root' | 'nativeRoot' | 'workspace' | 'modelEnvironment' | 'mainModelSource' | 'chatOnly'>;
 
 /** Process/connection supervision only. All time rules and delivery belong to Harness. */
 export class NativeTaskRuntime {
@@ -46,12 +46,19 @@ export class NativeTaskRuntime {
         try { lease.exec('BEGIN EXCLUSIVE'); }
         catch { lease.close(); throw new Error('native_task_metadata_locked'); }
         this.ownerLease = lease;
-        this.host = new NativeTaskHost({ ...options, onUnexpectedExit: () => this.scheduleRecovery() });
-        this.service = new NativeTaskService({
-            workspace: options.workspace,
-            metadataPath: path.join(options.root, 'operations.json'),
-            clientFactory: () => this.getClient(),
+        this.host = new NativeTaskHost({ ...options, onUnexpectedExit: () => this.scheduleRecovery(),
+            onTaskChange: change => this.service.recordChange(change),
         });
+        try {
+            this.service = new NativeTaskService({
+                workspace: options.workspace, archive: !options.chatOnly,
+                metadataPath: path.join(options.root, 'operations.json'),
+                clientFactory: () => this.getClient(),
+            });
+        } catch (error) {
+            lease.close();
+            throw error;
+        }
     }
 
     configureWorkspaceTools(options: {

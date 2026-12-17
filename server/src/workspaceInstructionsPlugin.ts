@@ -6,8 +6,8 @@ import type { FileSystem, FsTarget } from '@deepseek-ai/dsh-fs';
 
 export const inject = ['loader'];
 
-export const SHARED_WORKSPACE_FILES = ['SOUL.md', 'IDENTITY.md', 'USER.md'] as const;
-const PERSONAL_FILES = new Set([...SHARED_WORKSPACE_FILES, 'MEMORY.md', 'BOOTSTRAP.md']);
+export const SHARED_WORKSPACE_FILES = ['SOUL.md', 'IDENTITY.md', 'USER.md', 'MEMORY.md'] as const;
+const PERSONAL_FILES = new Set([...SHARED_WORKSPACE_FILES, 'BOOTSTRAP.md']);
 const FILE_GUIDANCE = new Map([
     ['SOUL.md', 'SOUL.md：人格与语气，除非有更高优先级的指令覆盖，否则遵循。'],
     ['MEMORY.md', 'MEMORY.md：长期有效的非个人档案类事实和决策，相关时使用，除非有更高优先级的指令覆盖。'],

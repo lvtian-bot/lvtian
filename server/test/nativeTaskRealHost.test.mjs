@@ -26,13 +26,13 @@ try {
  await client.dispose(); client=undefined; await host.stop();
  const workspaceData=path.join(workspace,'.lvtian','native-tasks');
  await mkdir(path.join(root,'home'),{recursive:true});
- await rename(path.join(workspaceData,'storages'),path.join(root,'home','storages'));
- await rename(path.join(workspaceData,'sessions'),path.join(root,'home','sessions'));
+ await rename(path.join(root,'home','storages'), path.join(workspaceData,'storages'));
+ await rename(path.join(root,'home','sessions'), path.join(workspaceData,'sessions'));
  await writeFile(path.join(root,'managed-host.patch.yml'),'- id: session-log-deepseek\n  disabled: true\n- id: session-telemetry-otel\n  disabled: true\n');
  endpoint=await host.start(); client=await NativeTaskClient.connect({origin:endpoint.origin,bootToken:endpoint.token});
  [task]=await service.catalog(); assert.equal(task.title,'changed'); assert.equal(task.id,originalTaskId);
- await assert.rejects(access(path.join(root,'home','storages','schedule.json')));
- await access(path.join(workspaceData,'storages','schedule.json'));
+ await access(path.join(root,'home','storages','schedule.json'));
+ await assert.rejects(access(path.join(workspaceData,'storages','schedule.json')));
  const deleted=await service.delete(task.id); assert.equal(deleted.deleted,true); assert.deepEqual(await service.catalog(),[]);
  await service.close(); console.log('real host: create, conflict, history, restart and delete passed');
 } finally { await client?.dispose(); await host.stop(); await rm(root, { recursive: true, force: true }); }

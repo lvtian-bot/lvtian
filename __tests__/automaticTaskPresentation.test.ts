@@ -56,6 +56,11 @@ describe('automatic task presentation', () => {
         expect(taskTimeZone(rule)).toBe('Asia/Shanghai');
         expect(taskTimeZone({ ...rule, rrule: 'DTSTART:20990101T090000Z\nRRULE:FREQ=MONTHLY' })).toBe('UTC');
         expect(taskFrequency(rule, i18n.getFixedT('zh'))).toBe('自定义时间计划');
+        const label = (value: string) => taskFrequency({ ...rule, rrule: rule.rrule.replace('MONTHLY', value) }, i18n.getFixedT('zh'));
+        expect(label('DAILY')).toBe('每天 09:00');
+        expect(label('WEEKLY;BYDAY=FR,MO')).toBe('每周 周一、周五 09:00');
+        expect(label('HOURLY;INTERVAL=3')).toBe('每 3 小时');
+        expect(label('WEEKLY;INTERVAL=2;BYDAY=MO')).toBe('自定义时间计划');
     });
     it.each([
         ['ended', 'completed', 'completed'], ['ended', 'failed', 'failed'], ['ended', 'error', 'failed'],

@@ -15,7 +15,7 @@ import {
 } from './backgroundJobRecovery.js';
 import { backgroundRecoveryText, reportPausedText, type BackgroundRecoveryNotice } from './backgroundRecoveryLocale.js';
 import path from 'node:path';
-import { NativeTaskReporting, TaskReportStore, reportMessageId, taskReportPrompt, type TaskReport } from './nativeTaskReporting.js';
+import { NativeTaskReporting, TaskReportStore, reportMessageId, taskReportPrompt, SILENT_REPORT, type TaskReport } from './nativeTaskReporting.js';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import type WebSocket from 'ws';
@@ -1648,6 +1648,18 @@ export class LvtianServer {
                 confirmedEmpty = submitted && completed && !toolsUsed && !text.trim();
                 if (!completed || toolsUsed || !text.trim()) {
                     throw new Error('task_report_agent_incomplete');
+                }
+                if (text.trim() === SILENT_REPORT) {
+                    const result = report.result;
+                    if (result.status === 'ended' && result.endReason === 'completed' && !result.truncated &&
+                        !result.evidenceIssue && result.assistantText.some(part => part.trim()) && !quickReplies?.length) {
+                        store.quiet(report.id);
+                        this.chat.scheduleProcessQueue(sessionId);
+                        return true;
+                    }
+                    // 不向用户发布内部标记。异常或证据不足时走既有的汇报失败提醒。
+                    store.pause(report.id);
+                    return true;
                 }
                 generationFailed = false;
                 store.generated(report.id, text, quickReplies);

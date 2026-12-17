@@ -1410,7 +1410,8 @@ export class WebEngineManager {
             );
             this.managedRuntime = new NativeTaskRuntime({
                 workspace: this.workspace, chatOnly: true,
-                root: path.join(this.sessionManager.dataDir, 'chat-web'),
+                nativeRoot: path.join(this.sessionManager.storage.runtimeDir, 'native-tasks'),
+                root: path.join(this.sessionManager.storage.runtimeDir, 'chat-web'),
                 modelEnvironment: this.privateEnvironment,
                 mainModelSource: hasMainSource && mainProfilePatch && mainDshHome ? {
                     profilePatch: mainProfilePatch,
@@ -1452,7 +1453,7 @@ export class WebEngineManager {
             return active?.source === 'user' && active.engineSessionId === id ? active.workspaceLifetime.signal : undefined;
         });
         let notifyChatSupplement: EngineConnection['notifyChatSupplement'];
-        const prepareDirectoryDelegation = this.autonomousJobReplies ? bindDirectoryDelegation(child) : undefined;
+        const prepareDirectoryDelegation = this.autonomousJobReplies || taskTools ? bindDirectoryDelegation(child) : undefined;
         let probeBackgroundDrain: EngineConnection['probeBackgroundDrain'];
         if (this.autonomousJobReplies) {
             const pipe = child.stdio[3];

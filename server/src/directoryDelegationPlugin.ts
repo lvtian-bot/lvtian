@@ -25,9 +25,10 @@ async function directory(input: string): Promise<string> {
 }
 
 /** 仅在已授权的主聊天轮次提供跨目录委派，子代理生命周期由 DSH 管理。 */
-export function apply(ctx: Context): void | (() => void) {
+export function apply(ctx: Context, config?: { taskTools?: boolean }): void | (() => void) {
     if (!process.send || !process.connected) return;
     const admission = directoryAdmission();
+    if (config?.taskTools) installScheduleAccess(ctx, admission);
     const grants = new WeakMap<Agent, number>();
     const registry = new AgentToolRegistry();
     ctx.tools.include(registry);
@@ -84,4 +85,38 @@ export function apply(ctx: Context): void | (() => void) {
         },
     }));
     return admission.dispose;
+}
+
+// 原生新会话继承创建者预设。只有父服务确认的本人主聊天轮次可以看见、调用任务工具。
+function installScheduleAccess(ctx: Context, admission: ReturnType<typeof directoryAdmission>): void {
+    const deny = ['schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit', 'lvtian_task_history', 'lvtian_task_result'];
+    const masks = new WeakMap<Agent, () => void>();
+    const grants = new WeakMap<Agent, number>();
+    function mask(agent: Agent) {
+        grants.delete(agent);
+        if (!masks.has(agent)) masks.set(agent, agent.ctx.tools.restrict({ deny }));
+    }
+    ctx.on('agent/created', ({ agent }) => { mask(agent); });
+    ctx.on('session/event', (session, event) => {
+        if (event.type !== 'turn/end') return;
+        const agent = ctx.agents.get(session.id);
+        if (agent && grants.has(agent)) mask(agent);
+    });
+    ctx.on('agent/inbox/claimed', ({ agent, message }) => {
+        const header = agent.session.header;
+        const grant = admission.current(agent.session.id);
+        if (message.source.kind !== 'user' || grant === undefined || header.parentSession ||
+            header.origin === 'subagent' || header.delegationDepth) return mask(agent);
+        masks.get(agent)?.();
+        masks.delete(agent);
+        grants.set(agent, grant);
+    });
+    ctx.on('tools/pre-execute', async (exec, next) => {
+        if (!deny.includes(exec.name)) return next();
+        const grant = exec.agent && grants.get(exec.agent);
+        if (grant === undefined || !await admission.check(grant)) return { kind: 'deny', reason: 'task_api_unauthorized' };
+        const args = exec.arguments as { target?: unknown };
+        if (args?.target === 'this_session') return { kind: 'deny', reason: 'independent_task_session_required' };
+        return next();
+    });
 }

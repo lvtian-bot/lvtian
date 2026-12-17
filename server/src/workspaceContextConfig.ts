@@ -2,7 +2,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { writeDshOverlay } from './dshOverlay.js';
 
-/** 主聊天和自动任务共用规则，个人档案仅由主聊天预设加载。 */
+/** 主聊天和自动任务共用规则，按执行来源区分汇报职责。 */
 export async function prepareWorkspaceContextOverlay(dataDir: string, options: { scheduledWorkspace: string }): Promise<string> {
     return writeDshOverlay(path.join(dataDir, 'context'), 'schedule-context', [
         // 绿天借用 Web 宿主，聊天和自动任务都不应默认把用户所说的应用理解成 DSH 网页。

@@ -8,7 +8,7 @@ import { quickReplyInstructions } from './quickReplies.js';
 import { CHAT_PRESET } from './webChatPreset.js';
 import { scopedInstructionFiles, SHARED_WORKSPACE_FILES } from './workspaceInstructionsPlugin.js';
 
-export const inject = ['systemPrompt'];
+export const inject = ['systemPrompt', 'agents'];
 
 const stockPersona = 'You are a coding agent powered by the {{model}} model.';
 
@@ -24,9 +24,9 @@ const chatFilePlacement = [
 export function apply(ctx: Context, config: { scheduledWorkspace: string }): void {
     const workspaceRules = fs.readFileSync(new URL('../prompts/既有工作区规则.md', import.meta.url), 'utf8');
     const { scheduledWorkspace } = config;
-    const isChat = (session?: Agent['session']) => !!session && session.header.agentPreset === CHAT_PRESET &&
-        !session.header.parentSession && session.header.origin !== 'subagent' && !session.header.delegationDepth;
     const scheduled = new WeakMap<Agent['session'], Agent>();
+    const isChat = (session?: Agent['session']) => !!session && !scheduled.has(session) && session.header.agentPreset === CHAT_PRESET &&
+        !session.header.parentSession && session.header.origin !== 'subagent' && !session.header.delegationDepth;
     ctx.on('agent/inbox/claimed', ({ agent, message }) => {
         const { cwd, origin, parentSession, delegationDepth } = agent.session.header;
         if ((message.source as { kind: string }).kind === 'schedule' && cwd &&
@@ -41,6 +41,14 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
         name: 'lvtian:scheduled-report', order: 10301, interpolate: false,
         text: ({ session }) => session && scheduled.has(session)
             ? '你正在后台执行定时任务。你的汇报对象是主 Agent，由主 Agent 负责与用户沟通。' : '',
+    });
+    ctx.systemPrompt.section({
+        name: 'lvtian:task-management', order: 10302, interpolate: false,
+        text: ({ session }) => {
+            const agent = session && isChat(session) && ctx.agents.get(session.id);
+            return agent && agent.ctx.tools.get('schedule_create', agent)
+                ? '定时任务只向你提交结果，由你决定是否通知用户。按任务需要选择 new_once 复用该任务的独立会话，或 new 每次新建会话。不要投递到当前聊天。修改时无需改变执行会话就省略 target。把用户的汇报要求保留在任务说明中，让任务如实返回检查结果。创建结果不确定时先查询核对，不要盲目重复创建。' : '';
+        },
     });
     ctx.systemPrompt.section({
         name: 'lvtian:management', order: 10305, interpolate: false,
@@ -65,7 +73,7 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
         // 绿天规则本身已有助理定位；仅移除上游通用定位，保留部署自定义值。
         const sections = presentation.sections.filter(section =>
             section.name !== PERSONA_PREFIX_SECTION || section.text !== stockPersona);
-        if (!agent) return { ...presentation, sections };
+        if (!agent || agent.session.header.agentPreset === CHAT_PRESET) return { ...presentation, sections };
         // Web 预设已有原生 AGENTS.md 加载器。此处只补共享档案，避免两个原生插件
         // 同时改写同一会话的指令基线；来源、字节预算和渲染沿用 DSH 原生加载。
         const files = await scopedInstructionFiles(agent.ctx, scheduledWorkspace, signal, true);

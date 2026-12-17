@@ -23,7 +23,8 @@ export interface AutomaticTaskDelivery {
     readonly messageId: string;
 }
 export type AutomaticTask = AutomaticTaskRecord & {
-    readonly sessionId: string;
+    // 每次新建会话的任务只在单次投递上有会话编号。
+    readonly sessionId?: string;
     readonly status: 'active' | 'paused' | 'ended' | 'inactive';
     readonly lastDelivery?: AutomaticTaskDelivery;
 };

@@ -49,10 +49,10 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const prompt = 'Return an isolated test result.';
   const quietPrompt = '[LVTIAN_REPORT_ON_CHANGE]\nRead probe.txt, then return exactly HEARTBEAT_OK for this isolated no-change check.';
   const quietProbe = path.join(workspace, 'probe.txt');
-  const sharedFiles = ['fixture-agents-shared', 'fixture-soul-shared', '- **Name:** 小满', 'fixture-user-shared'];
-  const mainOnlyFiles = ['fixture-memory-private', 'fixture-bootstrap-private'];
-  const sharedMarkers = [...sharedFiles, 'SOUL.md：人格与语气', 'USER.md：长期有效的用户偏好'];
-  const mainOnlyMarkers = [...mainOnlyFiles, 'MEMORY.md：长期有效的非个人档案类事实和决策'];
+  const sharedFiles = ['fixture-agents-shared', 'fixture-soul-shared', '- **Name:** 小满', 'fixture-user-shared', 'fixture-memory-shared'];
+  const mainOnlyFiles = ['fixture-bootstrap-private'];
+  const sharedMarkers = [...sharedFiles, 'SOUL.md：人格与语气', 'USER.md：长期有效的用户偏好', 'MEMORY.md：长期有效的非个人档案类事实和决策'];
+  const mainOnlyMarkers = [...mainOnlyFiles];
   const updatedPreference = 'fixture-user-updated';
   const rules = '你是运行在绿天（Lvtian）中的个人助理。';
   const scheduledRole = '你的汇报对象是主 Agent';
@@ -67,25 +67,26 @@ test('main chat schedules an interval and native Schedule delivers after restart
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const { messages, system, tools } = JSON.parse(Buffer.concat(chunks));
-      const last = messages.at(-1).content;
+      // 档案发生变更时，原生加载器会在任务消息后补充上下文。
+      const last = messages.slice(messages.findLastIndex(item => item.role === 'assistant') + 1).flatMap(item => item.content);
       const hasText = (blocks, value) => blocks.some(block => block.type === 'text' && block.text.includes(value));
       const requestText = JSON.stringify({ messages, system });
       const hasMarker = marker => requestText.includes(marker);
       for (const { name } of tools) {
-        assert.doesNotMatch(name, /^(?:create_goal|get_goal|update_goal|ask_user_question)$|^schedule_/);
+        assert.doesNotMatch(name, /^(?:create_goal|get_goal|update_goal|ask_user_question)$/);
       }
       assert.ok(!hasMarker('create_goal'));
       assert.ok(!hasMarker('You are interacting with the user through the DeepSeek Harness Web GUI'));
       assert.ok(!hasMarker('The runtime context names the DeepSeek Harness implementation checkout'));
       const assertShared = () => {
         assert.ok(hasMarker(scheduledRole));
-        assert.ok(!tools.some(tool => tool.name.startsWith('lvtian_task_')));
+        assert.ok(!tools.some(tool => /^(lvtian_task_|schedule_)/.test(tool.name)));
         assert.ok(tools.some(tool => tool.name === 'send_message'));
         assert.ok(!hasMarker(replyRule));
         for (const marker of [...sharedMarkers, rules]) {
-          assert.equal(requestText.split(marker).length - 1, 1, `expected one copy of ${marker}`);
+          assert.equal(requestText.split(marker === "fixture-user-shared" && hasMarker(updatedPreference) ? updatedPreference : marker).length - 1, 1, `expected one copy of ${marker}`);
         }
-        for (const marker of [...mainOnlyMarkers, codingPersona, '请每 3 小时运行一次例行检查']) assert.ok(!hasMarker(marker), marker);
+        for (const marker of [codingPersona, '请每 3 小时运行一次例行检查']) assert.ok(!hasMarker(marker), marker);
       };
       if (hasText(last, '请每 3 小时运行一次例行检查')) {
         assert.ok(hasMarker(replyRule));
@@ -93,11 +94,15 @@ test('main chat schedules an interval and native Schedule delivers after restart
         mainSawProfile = [...sharedMarkers, ...mainOnlyMarkers, rules].every(hasMarker);
         assert.ok(!hasMarker(codingPersona));
       }
-      if (hasText(last, prompt)) {
+      if (hasText(last, prompt) && !hasText(last, 'native-task-result')) {
         scheduleSawPrompt = true;
         assertShared();
       }
-      if (hasText(last, '"assistantText":["HEARTBEAT_OK"]')) assert.fail('A quiet native result must not reach the main model');
+      if (hasText(last, '"assistantText":["HEARTBEAT_OK"]')) {
+        assert.ok(hasText(last, '决定是否需要打扰用户'));
+        stream(response, { type: 'text', text: '[LVTIAN_SILENT]' }, 'end_turn');
+        return;
+      }
       if (hasText(last, '"source":"native-task-result"')) {
         assert.ok(hasMarker(replyRule));
         assert.ok(!hasMarker(scheduledRole));
@@ -119,7 +124,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
         return;
       }
       if (result && result.tool_use_id.startsWith('schedule-test-')) {
-        plans.get(result.tool_use_id).result = JSON.parse(result.content[0].text);
+        plans.get(result.tool_use_id).result = result.is_error ? result.content[0].text : JSON.parse(result.content[0].text);
       } else {
         const plan = [...plans.values()].find(item => last.some(block => block.type === 'text' && block.text.includes(item.text)));
         if (plan) {
@@ -199,6 +204,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
       socket.send(JSON.stringify({ type: 'chat', sessionId: 'main', content: text, messageId: `user-${id}` }));
       await until(() => {
         if (modelError) throw modelError;
+        if (sessions.getOrCreateSession('main').taskState === 'error') throw new Error('turn error');
         return plan.result && sessions.getOrCreateSession('main').messages.filter(message => message.role === 'assistant' && message.status === 'done').length > count;
       });
       return plan.result;
@@ -207,27 +213,39 @@ test('main chat schedules an interval and native Schedule delivers after restart
     await start();
     const title = 'interval fixture';
     const input = { requestId: 'every-three-hours', title, prompt, timing: { kind: 'every', everySeconds: 10800 } };
-    const { operation } = await chat('请每 3 小时运行一次例行检查', 'lvtian_task_create', input);
+    const original = await chat('请每 3 小时运行一次例行检查', 'schedule_create', {
+      title, prompt, target: 'new_once', rrule: 'DTSTART:20990101T000000Z\nRRULE:FREQ=HOURLY;INTERVAL=3',
+    });
     assert.equal(mainSawProfile, true);
-    assert.equal(operation.status, 'ready');
-    const taskId = operation.taskId;
+    assert.equal(original.target?.kind, 'new_once', JSON.stringify(original));
+    const taskId = original.id;
     const readTask = async () => (await request('/api/tasks?view=native')).tasks.find(task => task.id === taskId);
-    const { tasks } = await chat('请读取例行检查的排程', 'lvtian_task_list', {});
-    const original = tasks.find(task => task.id === taskId);
-    assert.equal(original.everySeconds, 10800);
-    assert.equal(Date.parse(original.scheduledAt) - Date.parse(original.createdAt), 10800 * 1000);
+    const { items } = await chat('请读取例行检查的排程', 'schedule_list', {});
+    assert.equal(items[0].id, taskId);
     const mainId = sessions.getDshSessionId('main');
-    assert.notEqual(original.sessionId, mainId);
-    const shared = await runtime.chatClient();
-    assert.equal((await shared.projections({ sessionId: mainId })).values.agentPreset, 'lvtian-chat');
-    const taskProjection = await shared.projections({ sessionId: original.sessionId });
-    assert.equal(taskProjection.values.agentPreset, 'standard');
-    assert.ok(!Object.hasOwn(taskProjection.values, 'goal'));
-    assert.deepEqual((await request('/api/task-operations/every-three-hours')).operation, operation);
-    const { result: edited } = await chat('请修改例行检查的名称', 'lvtian_task_update', { taskId, expected: original, title: 'edited interval' });
+    assert.notEqual(original.target.sessionId, mainId);
+    assert.equal((await readTask()).sessionId, original.target.sessionId);
+    const edit = (text, expected, patch) => chat(text, 'schedule_edit', {
+      id: taskId, action: 'update', expectedUpdatedAt: expected.updatedAt, ...patch,
+    });
+    const rejectedTarget = await chat('校验主会话投递限制', 'schedule_create', {
+      title, prompt, target: 'this_session', rrule: 'DTSTART:20990101T000000Z\nRRULE:FREQ=DAILY',
+    });
+    assert.match(rejectedTarget, /independent_task_session_required/);
+    assert.equal((await request('/api/tasks?view=native')).tasks.length, 1);
+    const oneOff = await chat('请每次新开会话检查', 'schedule_create', {
+      title: 'fresh', prompt, target: 'new', rrule: 'DTSTART:20990101T000000Z\nRRULE:FREQ=DAILY',
+    });
+    assert.equal(oneOff.target.kind, 'new');
+    assert.equal((await request('/api/tasks?view=native')).tasks.find(x => x.id === oneOff.id).sessionId, undefined);
+    const detail = await chat('请核对这项任务', 'schedule_view', { id: oneOff.id });
+    assert.equal(detail.title, 'fresh');
+    const removed = await chat('请删除新建的检查', 'schedule_edit', { id: oneOff.id, action: 'delete', expectedUpdatedAt: detail.updatedAt });
+    assert.equal(removed.deleted, true);
+    const edited = await edit('请修改例行检查的名称', original, { title: 'edited interval' });
     assert.equal(edited.title, 'edited interval');
     assert.equal(edited.scheduledAt, original.scheduledAt);
-    const { result: paused } = await chat('请暂停例行检查', 'lvtian_task_update', { taskId, expected: edited, active: false });
+    const paused = await edit('请暂停例行检查', edited, { active: false });
     assert.equal(paused.status, 'paused');
     const updateRoute = `/api/tasks/${taskId}/update`;
     assert.equal((await request(updateRoute, { expected: edited, active: true })).result.code, 'schedule_conflict');
@@ -249,7 +267,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
       stored.set(timing.kind, created.taskId);
     }
     const legacy = (await request('/api/tasks')).tasks;
-    assert.equal(legacy.find(task => task.id === taskId).status, 'inactive');
+    assert.equal(legacy.find(task => task.id === taskId), undefined);
     assert.ok(!legacy.some(task => task.kind === 'rrule'));
     const rejected = { requestId: 'correct-invalid', title, prompt, timing: { kind: 'every', everySeconds: 1 } };
     assert.equal((await request('/api/tasks', rejected, 400)).code, 'invalid_input');
@@ -261,17 +279,14 @@ test('main chat schedules an interval and native Schedule delivers after restart
     assert.equal((await readTask()).status, 'paused');
     const restored = (await request('/api/tasks?view=native')).tasks;
     for (const [kind, id] of stored) assert.equal(restored.find(task => task.id === id).kind, kind);
-    const { result: resumed } = await chat('请恢复例行检查', 'lvtian_task_update', {
-      taskId, expected: await readTask(), active: true,
-    });
+    const resumed = await edit('请恢复例行检查', await readTask(), { active: true });
     assert.equal(sessions.getDshSessionId('main'), mainId);
     assert.equal(resumed.status, 'active');
-    assert.equal(resumed.everySeconds, 10800);
-    assert.equal(Date.parse(resumed.scheduledAt) - Date.parse(resumed.updatedAt), 10800 * 1000);
-    const { result: shortened } = await chat('请把验证频率改为每分钟一次', 'lvtian_task_update', {
-      taskId, expected: await readTask(), prompt: quietPrompt, timing: { kind: 'every', everySeconds: 60 },
+    const at = new Date(Date.now()+6500).toISOString().replace(/[-:]/g,'').replace(/\.\d+Z$/, 'Z');
+    const shortened = await edit('请把验证频率改为每分钟一次', resumed, {
+      prompt: quietPrompt, rrule: `DTSTART:${at}\nRRULE:FREQ=MINUTELY`,
     });
-    assert.equal(shortened.everySeconds, 60);
+    assert.equal(shortened.kind, 'rrule', JSON.stringify(shortened));
     assert.equal((await readTask()).scheduledAt, shortened.scheduledAt);
     socket.terminate();
 
@@ -302,26 +317,25 @@ test('main chat schedules an interval and native Schedule delivers after restart
         const disposition = await until(() => {
           if (modelError) throw modelError;
           const state = status.get(result.delivery.messageId)?.state;
-          return quiet && state !== 'observed' ? state : state === 'delivered' ? state : undefined;
+          return ['quiet', 'delivered', 'paused'].includes(state) ? state : undefined;
         });
-        if (quiet && disposition !== 'quiet') {
-          const { operations } = JSON.parse(await readFile(path.join(nativeRoot, 'operations.json'), 'utf8'));
-          const grant = operations.find(item => item.taskId === id)?.quietGrant;
-          const events = records.map(({ event: e }) => ({ seq: e.seq, type: e.type, surfaceOp: e.surfaceOp,
-            source: e.data?.source?.kind ?? e.data?.message?.source?.kind, isError: e.data?.message?.isError }));
-          assert.fail(JSON.stringify({ disposition, result, history, grant, events }, null, 2));
-        }
         assert.equal(disposition, quiet ? 'quiet' : 'delivered');
       } finally { reports.close(); }
       const report = sessions.getOrCreateSession('main').messages.find(message => message.reportDeliveryId === result.delivery.messageId);
       if (quiet) {
         assert.equal(report, undefined);
+        const log = path.join(workspace, '.lvtian', 'tasks', 'history', id, result.delivery.deliveredAt.slice(0, 7) + '.jsonl');
+        const storedRun = JSON.parse((await readFile(log, 'utf8')).trim().split('\n').at(-1));
+        assert.equal(storedRun.result.delivery.messageId, result.delivery.messageId);
+        assert.ok(storedRun.tools.some(tool => tool.type === 'tool/result'));
       } else {
         assert.equal(scheduleSawPrompt, true);
         assert.equal(report.content, '检查完成。');
         assert.deepEqual(report.quickReplies, ['查看检查明细']);
       }
     }
+    const snapshot = JSON.parse(await readFile(path.join(workspace, '.lvtian', 'tasks', 'tasks.json'), 'utf8'));
+    assert.ok(snapshot.find(row => row.id === oneOff.id)?.deletedAt);
     assert.equal(Date.parse((await readTask()).scheduledAt) - Date.parse(shortened.scheduledAt), 60000);
   } finally {
     socket?.terminate();
