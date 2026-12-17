@@ -10,7 +10,7 @@ import { readPatchedPluginState } from './nativeTaskModel.js';
 
 export const CHAT_PRESET = 'lvtian-chat';
 
-/** 从安装包的标准预设派生。仅替换绿天已负责的入口，任务仍使用原装 standard。 */
+/** 主聊天从标准预设派生，定时任务仍使用原装 standard。 */
 export async function prepareChatPreset(root: string, taskTools: boolean, source?: { dshHome: string; profilePatch: string }): Promise<string> {
     const file = createRequire(import.meta.url).resolve('@deepseek-ai/dsh-web-app/presets/standard.patch.yml');
     const rows: unknown = yaml.parse(await readFile(file, 'utf8'), {
@@ -22,7 +22,7 @@ export async function prepareChatPreset(root: string, taskTools: boolean, source
     if (!preset || preset.config.id !== 'standard' || !Array.isArray(preset.config.plugins)) {
         throw new Error('web_standard_preset_unavailable');
     }
-    const excluded = new Set(['agent-instructions', 'tool-schedule', 'tool-ask-user']);
+    const excluded = new Set(['agent-instructions', 'tool-schedule', 'tool-ask-user', 'command-goal', 'tool-goal']);
     const host: object[] = [];
     if (source) {
         // 主聊天与冷启动目录读取共用官方文件提供方。按 profile -> home 顺序继承用户补丁配置。
