@@ -14,13 +14,11 @@ const connectionIdentity = () => {
     const state = useAssistantStore.getState();
     return JSON.stringify([state.serverUrl, state.deviceKeyFingerprint, state.credentialsStatus]);
 };
-type RefreshMode = 'normal' | 'open' | 'force' | 'pull' | 'detail';
+type RefreshMode = 'normal' | 'open' | 'force' | 'detail';
 type CatalogRequest = {
     controller: AbortController;
     identity: string;
     force: boolean;
-    mode: RefreshMode;
-    catalogStarted: boolean;
 };
 
 interface TaskCatalogView {
@@ -28,8 +26,6 @@ interface TaskCatalogView {
     connectionKey: string;
     hasSnapshot: boolean;
     catalogRevision: number;
-    catalogRefreshing: boolean;
-    manualRefreshing: boolean;
     error: string | undefined;
     refresh: (mode?: RefreshMode) => Promise<void>;
     focus: (detail: boolean) => () => void;
@@ -45,8 +41,6 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
     const renderIdentity = useAssistantStore(state => JSON.stringify([state.serverUrl, state.deviceKeyFingerprint, state.credentialsStatus]));
     const [tasks, setTasks] = useState<AutomaticTask[]>([]);
     const [viewIdentity, setViewIdentity] = useState(renderIdentity);
-    const [catalogRefreshing, setCatalogRefreshing] = useState(false);
-    const [manualRefreshing, setManualRefreshing] = useState(false);
     const [loaded, setLoaded] = useState(false);
     const [error, setError] = useState<string>();
     const [catalogRevision, setCatalogRevision] = useState(0);
@@ -57,23 +51,19 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
         const identity = connectionIdentity();
         const inFlight = request.current;
         if (inFlight?.identity === identity && mode !== 'detail') {
-            // A home pull can replace a slow automatic cache read. Once the catalog
-            // request has started, or another pull is pending, reuse that refresh.
-            if (mode !== 'pull' || inFlight.catalogStarted || inFlight.mode === 'pull' || inFlight.mode === 'detail') {
-                if (mode !== 'normal') inFlight.force = true;
-                return;
-            }
+            if (mode !== 'normal') inFlight.force = true;
+            return;
         }
         request.current?.controller.abort();
         const controller = new AbortController();
-        const current = { controller, identity, force: mode !== 'normal', mode, catalogStarted: false };
+        const current = { controller, identity, force: mode !== 'normal' };
         request.current = current;
         const valid = () => !controller.signal.aborted && focusOwner.current !== undefined && connectionIdentity() === identity;
         if (snapshot.current?.identity !== identity) {
             snapshot.current = undefined;
             setTasks([]); setLoaded(false); setViewIdentity(identity);
         }
-        setCatalogRefreshing(false); setManualRefreshing(mode === 'detail'); setError(undefined);
+        setError(undefined);
         try {
             const state = useAssistantStore.getState();
             if (state.credentialsStatus === 'error' && mode !== 'normal' && mode !== 'open') {
@@ -94,8 +84,6 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
             }
             const cachedAt = snapshot.current?.fetchedAt;
             if (!current.force && cachedAt !== undefined && cachedAt > 0 && Date.now() >= cachedAt && Date.now() - cachedAt < TASK_CACHE_TTL_MS) return;
-            current.catalogStarted = true;
-            setCatalogRefreshing(true);
             const response = await service.catalog({ signal: controller.signal });
             if (!valid()) return;
             if (response.generation !== service.generation) throw new AutomaticTaskError('connection_changed');
@@ -123,7 +111,6 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
         } finally {
             if (valid() && request.current === current) {
                 request.current = undefined;
-                setCatalogRefreshing(false); setManualRefreshing(false);
             }
         }
     }, []);
@@ -149,13 +136,17 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
             if (online && wasOnline === false) refresh('force');
             wasOnline = online;
         });
+        // Reopening or reconnecting updates details without resetting history pagination on a timer.
+        const timer = detail ? undefined : setInterval(() => {
+            if (AppState.currentState === 'active') refresh();
+        }, TASK_CACHE_TTL_MS);
         return () => {
+            if (timer !== undefined) clearInterval(timer);
             stop(); app.remove(); network.remove();
             if (focusOwner.current !== owner) return;
             focusOwner.current = undefined;
             request.current?.controller.abort();
             request.current = undefined;
-            setCatalogRefreshing(false); setManualRefreshing(false);
         };
     }, [refresh]);
 
@@ -168,14 +159,11 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
             connectionKey,
             hasSnapshot: current && loaded,
             catalogRevision,
-            catalogRefreshing: current && catalogRefreshing,
-            manualRefreshing: current && manualRefreshing,
             error: current ? error : undefined,
             refresh,
             focus,
         };
-    }, [tasks, connectionKey, loaded, catalogRevision, viewIdentity, renderIdentity,
-        catalogRefreshing, manualRefreshing, error, refresh, focus]);
+    }, [tasks, connectionKey, loaded, catalogRevision, viewIdentity, renderIdentity, error, refresh, focus]);
 
     return <TaskCatalogContext.Provider value={value}>{children}</TaskCatalogContext.Provider>;
 }

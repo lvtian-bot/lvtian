@@ -11,6 +11,7 @@ import { getFontSizeMetrics } from '../src/utils/fontSize';
 import i18n from '../src/i18n';
 
 jest.mock('react-native-safe-area-context', () => ({
+    SafeAreaView: jest.requireActual('react-native').View,
     useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 

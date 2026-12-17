@@ -7,7 +7,7 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import { useAutomaticTaskCatalog } from '../components/AutomaticTaskCatalogProvider';
 import { feedCardStyles } from '../components/feedCardStyles';
-import { useTabRefreshControl } from '../components/TabRefreshIndicator';
+import { WorkRefreshError } from '../components/WorkRefreshError';
 import type { RootStackParamList } from '../types/navigation';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { getFontSizeMetrics } from '../utils/fontSize';
@@ -22,23 +22,13 @@ export const TodoScreen = () => {
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.flashBody, lineHeight: metrics.flashLineHeight };
     const metadata = { fontSize: metrics.flashBody - 2, lineHeight: metrics.flashLineHeight - 2 };
-    const { tasks, connectionKey, hasSnapshot, catalogRefreshing, manualRefreshing, error, refresh } = useAutomaticTaskCatalog();
-    const { refreshControl, indicator } = useTabRefreshControl(catalogRefreshing && !manualRefreshing, () => { refresh('pull'); });
+    const { tasks, connectionKey, hasSnapshot, error, refresh } = useAutomaticTaskCatalog();
 
     return <View style={feedCardStyles(colors).page}>
         <FlatList data={tasks} keyExtractor={task => task.id} contentContainerStyle={[feedCardStyles(colors).list, styles.list]}
             automaticallyAdjustContentInsets={false}
             contentInsetAdjustmentBehavior="never"
-            refreshControl={refreshControl}
-            ListHeaderComponent={<View>
-                {indicator}
-                {error ? <View style={styles.notice}>
-                    <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(error)}</Text>
-                    <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.retry')} style={styles.action} onPress={() => { refresh('force'); }}>
-                        <Text style={[body, styles.link]}>{t('automaticTasks.retry')}</Text>
-                    </TouchableOpacity>
-                </View> : null}
-            </View>}
+            ListHeaderComponent={error ? <WorkRefreshError message={t(error)} onRetry={() => { refresh('force'); }} /> : undefined}
             ListEmptyComponent={hasSnapshot && !error ? <View style={styles.empty}>
                 <Text style={[body, styles.title]}>{t('automaticTasks.empty')}</Text>
                 <Text style={[body, styles.secondary, styles.emptyHint]}>{t('automaticTasks.emptyHint')}</Text>
@@ -70,9 +60,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     secondary: { color: colors.textSecondary },
     nextRunRow: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.xs },
     nextRun: { flexShrink: 1, color: colors.text, fontWeight: '500' },
-    notice: { marginBottom: theme.spacing.sm },
-    action: { minHeight: 44, justifyContent: 'center', alignSelf: 'flex-start', paddingVertical: theme.spacing.sm },
-    link: { color: colors.primaryDark },
     empty: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingVertical: theme.spacing.xxl },
     emptyHint: { textAlign: 'center', marginTop: theme.spacing.sm },
 }));

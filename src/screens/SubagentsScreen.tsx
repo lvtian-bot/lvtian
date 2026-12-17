@@ -1,0 +1,174 @@
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import Icon from '@expo/vector-icons/MaterialIcons';
+import { useIsFocused } from '@react-navigation/native';
+import { AppState, FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { SafeAreaView } from 'react-native-safe-area-context';
+import { useTranslation } from 'react-i18next';
+import type { SubagentActivity, SubagentDetail, SubagentSummary } from '../../shared/subagentProtocol';
+import { feedCardStyles } from '../components/feedCardStyles';
+import { PageTopBar } from '../components/PageTopBar';
+import { WorkCloseButton, workCloseButtonSize } from '../components/WorkCloseButton';
+import { WorkRefreshError } from '../components/WorkRefreshError';
+import type { AssistantHttpConnection } from '../services/assistantHttpClient';
+import { getSubagent, listSubagents } from '../services/SubagentService';
+import { useAssistantStore } from '../store/useAssistantStore';
+import { useSettingsStore } from '../store/useSettingsStore';
+import { themedStyles, useAppColors } from '../utils/appearance';
+import { getFontSizeMetrics } from '../utils/fontSize';
+import { theme } from '../utils/theme';
+
+function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => Promise<T>, intervalMs: number) {
+    const [value, setValue] = useState<T>();
+    const [error, setError] = useState(false);
+    const retry = useRef<() => void>(undefined);
+    useEffect(() => {
+        if (!enabled) return;
+        const lifetime = new AbortController();
+        let pending = false;
+        const load = async () => {
+            if (pending || lifetime.signal.aborted || AppState.currentState === 'background') return;
+            pending = true;
+            try {
+                const result = await read(lifetime.signal);
+                if (!lifetime.signal.aborted) { setValue(result); setError(false); }
+            } catch {
+                if (!lifetime.signal.aborted) setError(true);
+            } finally {
+                pending = false;
+            }
+        };
+        retry.current = load;
+        const timer = setInterval(load, intervalMs);
+        const app = AppState.addEventListener('change', state => { if (state === 'active') load(); });
+        const stop = useAssistantStore.subscribe((next, previous) => {
+            if (next.connectionState === 'connected' && previous.connectionState !== 'connected') load();
+        });
+        load();
+        return () => {
+            lifetime.abort();
+            clearInterval(timer);
+            app.remove();
+            stop();
+            retry.current = undefined;
+        };
+    }, [enabled, read, intervalMs]);
+    return { value, error, retry: () => retry.current?.() };
+}
+
+function SubagentDetailView({ summary, connection, onClose }: { summary: SubagentSummary; connection: AssistantHttpConnection; onClose: () => void }) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    const { t } = useTranslation();
+    const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
+    const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
+    const { serverUrl, keyFingerprint } = connection;
+    const read = useCallback((signal: AbortSignal) => getSubagent({ serverUrl, keyFingerprint }, summary.id, signal),
+        [serverUrl, keyFingerprint, summary.id]);
+    const { value, error, retry } = useSubagentRefresh(true, read, 5000);
+    const agent = value?.agent ?? summary;
+    const endReason = value?.endReason ? t(`subagents.reason.${value.endReason}`, { defaultValue: '' }) : '';
+    const [older, setOlder] = useState<SubagentDetail>();
+    const [olderError, setOlderError] = useState(false);
+    const olderRequest = useRef<AbortController>(undefined);
+    useEffect(() => () => { olderRequest.current?.abort(); }, []);
+    const nextBefore = older ? older.nextBefore : value?.nextBefore;
+    const loadEarlier = async () => {
+        if (olderRequest.current || nextBefore === undefined) return;
+        const controller = new AbortController();
+        olderRequest.current = controller;
+        try {
+            const page = await getSubagent(connection, summary.id, controller.signal, nextBefore);
+            if (controller.signal.aborted) return;
+            setOlder(previous => {
+                const rows = [...page.activity, ...(previous?.activity ?? []), ...(value?.activity ?? [])];
+                return { ...page, activity: [...new Map(rows.map(row => [row.seq, row])).values()] };
+            });
+            setOlderError(false);
+        } catch {
+            if (!controller.signal.aborted) setOlderError(true);
+        } finally {
+            olderRequest.current = undefined;
+        }
+    };
+    const activity = new Map<number, SubagentActivity>(older?.activity.map(row => [row.seq, row]));
+    value?.activity.forEach(row => activity.set(row.seq, row));
+    return <SafeAreaView edges={['bottom', 'left', 'right']} style={feedCardStyles(colors).page}>
+        <PageTopBar>
+            <View style={styles.headerBalance} />
+            <Text accessibilityRole="header" style={[styles.title, styles.headerTitle, body]}>{t('subagents.detail')}</Text>
+            <WorkCloseButton onClose={onClose} />
+        </PageTopBar>
+        <FlatList data={[...activity.values()].sort((a, b) => a.seq - b.seq)} keyExtractor={row => String(row.seq)}
+            contentContainerStyle={feedCardStyles(colors).list}
+            ListHeaderComponent={<View style={styles.detailHeader}>
+                <Text style={[styles.title, { fontSize: metrics.chatHeading1 }]}>{agent.title || t('subagents.untitled')}</Text>
+                <Text style={[styles.secondary, body]}>{t(`subagents.status.${agent.status}`)}</Text>
+                {endReason ? <Text style={[styles.secondary, body]}>{endReason}</Text> : null}
+                {error && <WorkRefreshError onRetry={retry} />}
+                {(value?.historyUnavailable || (value && !activity.size && nextBefore === undefined)) &&
+                    <Text style={[styles.secondary, body]}>{t('subagents.emptyDetail')}</Text>}
+                {olderError ? <WorkRefreshError onRetry={loadEarlier} /> : nextBefore !== undefined &&
+                    <Pressable accessibilityRole="button" onPress={loadEarlier} style={styles.action}>
+                        <Text style={[styles.link, body]}>{t('subagents.earlier')}</Text>
+                    </Pressable>}
+            </View>}
+            renderItem={({ item }) => <View style={feedCardStyles(colors).card}>
+                <Text style={[styles.secondary, body]}>{t(`subagents.activity.${item.type}`)}</Text>
+                <Text selectable style={[styles.text, body]}>{item.text}</Text>
+            </View>} />
+    </SafeAreaView>;
+}
+
+function SubagentsView({ serverUrl, keyFingerprint }: AssistantHttpConnection) {
+    const colors = useAppColors();
+    const styles = getStyles(colors);
+    const { t, i18n } = useTranslation();
+    const focused = useIsFocused();
+    const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
+    const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
+    const [selected, setSelected] = useState<SubagentSummary>();
+    const read = useCallback((signal: AbortSignal) => listSubagents({ serverUrl, keyFingerprint }, signal), [serverUrl, keyFingerprint]);
+    const { value, error, retry } = useSubagentRefresh(focused && !!serverUrl && !!keyFingerprint && !selected, read, 10000);
+    const close = () => setSelected(undefined);
+    return <View style={feedCardStyles(colors).page}>
+        <FlatList data={value} keyExtractor={item => item.id} contentContainerStyle={feedCardStyles(colors).list}
+            ListHeaderComponent={error ? <WorkRefreshError onRetry={retry} /> : undefined}
+            ListEmptyComponent={value && !error ? <Text style={[styles.empty, styles.secondary, body]}>{t('subagents.empty')}</Text> : undefined}
+            renderItem={({ item }) => <Pressable accessibilityRole="button"
+                accessibilityLabel={item.title || t('subagents.untitled')} onPress={() => setSelected(item)}
+                style={[feedCardStyles(colors).card, styles.row]}>
+                <View style={styles.rowBody}>
+                    <Text numberOfLines={2} style={[styles.title, body]}>{item.title || t('subagents.untitled')}</Text>
+                    <Text style={[styles.secondary, body]}>
+                        {t(`subagents.status.${item.status}`)} · {new Date(item.endedAt ?? item.startedAt ?? item.updatedAt).toLocaleString(i18n.language)}
+                    </Text>
+                </View>
+                <Icon name="chevron-right" size={20} color={colors.textSecondary} />
+            </Pressable>} />
+        {selected && <Modal visible animationType="slide" statusBarTranslucent onRequestClose={close}>
+            <SubagentDetailView summary={selected} connection={{ serverUrl, keyFingerprint }} onClose={close} />
+        </Modal>}
+    </View>;
+}
+
+export function SubagentsScreen() {
+    const serverUrl = useAssistantStore(state => state.serverUrl);
+    const keyFingerprint = useAssistantStore(state => state.credentialsStatus === 'ready' ? state.deviceKeyFingerprint ?? '' : '');
+    const credentialError = useAssistantStore(state => state.credentialsStatus === 'error');
+    if (credentialError) return <WorkRefreshError onRetry={() => { useAssistantStore.getState().loadSavedCredentials().catch(() => undefined); }} />;
+    return <SubagentsView key={JSON.stringify([serverUrl, keyFingerprint])} serverUrl={serverUrl} keyFingerprint={keyFingerprint} />;
+}
+
+const getStyles = themedStyles(colors => StyleSheet.create({
+    row: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm },
+    rowBody: { flex: 1 },
+    title: { color: colors.text, fontWeight: '600' },
+    text: { color: colors.text },
+    secondary: { color: colors.textSecondary },
+    link: { color: colors.primaryDark },
+    empty: { textAlign: 'center', marginTop: theme.spacing.lg },
+    headerBalance: { width: workCloseButtonSize },
+    headerTitle: { flex: 1, textAlign: 'center' },
+    detailHeader: { gap: theme.spacing.sm, marginBottom: theme.spacing.md },
+    action: { alignSelf: 'flex-start', minHeight: 48, justifyContent: 'center' },
+}));

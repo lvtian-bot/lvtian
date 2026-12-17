@@ -1,0 +1,95 @@
+import type { SessionSummary, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller/types';
+import type {} from '@deepseek-ai/dsh-subagent';
+import type { SubagentActivity, SubagentDetail, SubagentSummary } from '../../shared/subagentProtocol.js';
+import type { NativeTaskClient } from './nativeTaskClient.js';
+
+function summarize(item: SessionSummary, items: ReadonlyMap<string, SessionSummary>): SubagentSummary {
+    const values = item.projections?.values;
+    const child = item.parentSessionId && items.get(item.parentSessionId)?.projections?.values.subagentCatalog
+        ?.find(entry => entry.id === item.sessionId);
+    const timing = values?.subagentTiming;
+    const running = item.running && item.agentAvailable;
+    let status: SubagentSummary['status'] = 'unknown';
+    if (running) status = 'running';
+    else if (timing?.active) status = 'interrupted';
+    else if (timing?.lastTurnCompleted === true) status = 'completed';
+    else if (timing?.lastTurnCompleted === false) status = 'failed';
+
+    return {
+        id: item.sessionId,
+        title: values?.title || values?.subagent?.label || (child ? child.label : undefined),
+        status, updatedAt: item.updatedAt,
+        startedAt: (child ? child.createdAt : undefined) ?? timing?.active?.since,
+        endedAt: timing?.lastTurnEndedAt,
+    };
+}
+
+function record(value: unknown): Record<string, unknown> {
+    return value && typeof value === 'object' ? value as Record<string, unknown> : {};
+}
+
+function textContent(value: unknown): string {
+    if (!Array.isArray(value)) return '';
+    return value.map((block: unknown) => {
+        const part = record(block);
+        return part.type === 'text' && typeof part.text === 'string' ? part.text : '';
+    }).join('').trim();
+}
+
+function activityOf(event: SessionWireEvent): SubagentActivity[] {
+    const data = record(event.data);
+    let type: SubagentActivity['type'];
+    let text: string;
+    switch (event.type) {
+        case 'user/message':
+            type = 'request';
+            text = textContent(data.content);
+            break;
+        case 'assistant/message':
+            type = 'reply';
+            text = textContent(record(data.message).content);
+            break;
+        case 'tool/call':
+            type = 'tool';
+            text = typeof data.name === 'string' ? data.name : '';
+            break;
+        default:
+            return [];
+    }
+    return text ? [{ seq: event.seq, type, text }] : [];
+}
+
+export async function readSubagents(client: NativeTaskClient): Promise<SubagentSummary[]> {
+    const { items } = await client.listSessions();
+    const byId = new Map(items.map(item => [item.sessionId, item]));
+    return items.filter(item => item.origin === 'subagent' && item.parentSessionId)
+        .map(item => summarize(item, byId))
+        .sort((a, b) => Number(b.status === 'running') - Number(a.status === 'running')
+            || (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt) || a.id.localeCompare(b.id));
+}
+
+export async function readSubagentDetail(client: NativeTaskClient, id: string, beforeSeq?: number): Promise<SubagentDetail | null> {
+    const { items } = await client.listSessions();
+    const byId = new Map(items.map(item => [item.sessionId, item]));
+    const item = items.find(entry => entry.sessionId === id);
+    if (item?.origin !== 'subagent' || !item.parentSessionId) return null;
+    const agent = summarize(item, byId);
+    const projection = await client.projections({ sessionId: item.sessionId });
+    const identity = projection?.values.subagent;
+    if (!identity || projection?.kind !== 'sequenced') return { agent, activity: [], historyUnavailable: true };
+    const page = await client.events({
+        address: { kind: 'subagent', parentSessionId: item.parentSessionId, childSessionId: item.sessionId, mode: identity.mode },
+        throughSeq: projection.asOfSeq, beforeSeq, maxMessages: 40,
+    });
+    // A fork inherits its parent's journal before its own descriptor.
+    const events = page.records.map(row => row.event).filter(event => event.seq > identity.seq);
+    const end = events.filter(event => event.type === 'turn/end').at(-1);
+    const reason = record(record(end?.data).reason).kind;
+    const endReason = beforeSeq === undefined && agent.status !== 'running' && agent.status !== 'interrupted'
+        && typeof reason === 'string' ? reason : undefined;
+    if (endReason === 'interrupted') agent.status = 'interrupted';
+    const first = events[0]?.seq;
+    return { agent, activity: events.flatMap(activityOf),
+        nextBefore: page.hasMore && first !== undefined && first > identity.seq + 1 ? first : undefined,
+        endReason };
+}

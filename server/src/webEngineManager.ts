@@ -1,3 +1,4 @@
+import { readSubagents, readSubagentDetail } from './subagentHistory.js';
 import { redact } from './chatRedaction.js';
 import { randomUUID } from 'node:crypto';
 import { answeredQuestions } from './chatQuestions.js';
@@ -758,6 +759,13 @@ export class WebEngineManager {
 
             this.idleWaiters.push(onIdle);
         });
+    }
+
+    public async subagentHistory(id?: string, beforeSeq?: number) {
+        const runtime = this.runtime ?? this.managedRuntime;
+        if (!runtime) throw new Error('subagent_history_unavailable');
+        const client = await runtime.chatClient();
+        return id === undefined ? { agents: await readSubagents(client) } : await readSubagentDetail(client, id, beforeSeq);
     }
 
     /** Bound the wait for both frontend execution and durable Web background delivery. */

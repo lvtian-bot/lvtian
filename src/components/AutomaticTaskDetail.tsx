@@ -1,7 +1,7 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { useIsFocused } from '@react-navigation/native';
-import { ActivityIndicator, FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { FlatList, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import { automaticTaskService as service, AutomaticTaskError } from '../services/AutomaticTaskService';
@@ -12,6 +12,7 @@ import { taskDateTime, taskFrequency, taskResultStatus, taskTimeZone } from '../
 import { theme } from '../utils/theme';
 import { feedCardStyles } from './feedCardStyles';
 import { PageTopBar } from './PageTopBar';
+import { WorkCloseButton, workCloseButtonSize } from './WorkCloseButton';
 
 type HistoryPage = Exclude<AutomaticTaskHistory, { code: string }>;
 type Receipt = AutomaticTaskDelivery & { readonly prompt?: string };
@@ -74,7 +75,7 @@ function ActivityRow({ task, receipt, latest, hasNextRecord, focused, revision }
                 <Text style={[body, styles.secondary]}>{t('automaticTasks.savedInstruction')}</Text>
                 <Text selectable style={[body, styles.text]}>{receipt.prompt}</Text>
             </View>}
-            {loading && <ActivityIndicator accessibilityLabel={t('automaticTasks.loadingResult')} color={colors.primaryDark} />}
+            {loading && <Text style={[body, styles.secondary]}>{t('automaticTasks.loadingResult')}</Text>}
             {error && <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(error)}</Text>}
             {!!text && <Text selectable={expanded} numberOfLines={expanded ? undefined : 3} style={[body, styles.text]}>{text}</Text>}
             {result && !text && <Text style={[body, styles.secondary]}>{t('automaticTasks.noResultText')}</Text>}
@@ -95,11 +96,10 @@ interface TaskDetailProps {
     onClose: () => void;
     onRefreshCatalog: () => void;
     catalogRevision: number;
-    catalogRefreshing: boolean;
     catalogError?: string;
 }
 
-export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRevision, catalogRefreshing, catalogError }: TaskDetailProps) {
+export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRevision, catalogError }: TaskDetailProps) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
@@ -147,14 +147,12 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
     const zone = taskTimeZone(task);
     return <SafeAreaView edges={['bottom', 'left', 'right']} style={feedCardStyles(colors).page}>
         <PageTopBar>
-            <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.back')} style={styles.back} onPress={onClose}>
-                <Text style={[body, styles.link]}>{t('automaticTasks.back')}</Text>
-            </TouchableOpacity>
-            <Text accessibilityRole="header" style={[body, styles.headerTitle]}>{t('automaticTasks.detail')}</Text>
             <View style={styles.headerBalance} />
+            <Text accessibilityRole="header" style={[body, styles.headerTitle]}>{t('automaticTasks.detail')}</Text>
+            <WorkCloseButton onClose={onClose} />
         </PageTopBar>
         <FlatList data={records} keyExtractor={row => row.messageId}
-            contentContainerStyle={[feedCardStyles(colors).list, styles.content]} refreshing={catalogRefreshing} onRefresh={onRefreshCatalog}
+            contentContainerStyle={[feedCardStyles(colors).list, styles.content]}
             ListHeaderComponent={<View>
                 {catalogError && <View style={styles.notice}>
                     <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(catalogError)}</Text>
@@ -184,7 +182,7 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
                             <Text style={[body, styles.link]}>{t('automaticTasks.retryHistory')}</Text>
                         </TouchableOpacity>
                     </View>}
-                    {loading && !history && !catalogRefreshing && <ActivityIndicator accessibilityLabel={t('automaticTasks.loadingHistory')} color={colors.primaryDark} />}
+                    {loading && !history && <Text style={[body, styles.secondary]}>{t('automaticTasks.loadingHistory')}</Text>}
                 </View>
             </View>}
             ListEmptyComponent={!loading && !error ? <Text style={[body, styles.secondary, styles.historyInset]}>{t('automaticTasks.noHistory')}</Text> : undefined}
@@ -201,9 +199,8 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
-    back: { minWidth: 64, minHeight: 48, justifyContent: 'center', paddingHorizontal: theme.spacing.sm },
     headerTitle: { flex: 1, textAlign: 'center', fontWeight: '600', color: colors.text },
-    headerBalance: { width: 64 },
+    headerBalance: { width: workCloseButtonSize },
     content: { paddingBottom: theme.spacing.xxl, flexGrow: 1 },
     taskTitle: { fontWeight: '600', color: colors.text, marginBottom: theme.spacing.md },
     sectionTitle: { fontWeight: '600', color: colors.text, marginBottom: theme.spacing.xs },

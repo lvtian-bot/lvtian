@@ -136,7 +136,7 @@
     }
   },
   "automaticTasks": {
-    "title": "任务",
+    "title": "定时任务",
     "readOnly": "任务保存在服务器，此处仅供查看。",
     "refresh": "刷新",
     "retry": "重试",
@@ -730,7 +730,35 @@
     "remoteSettledDifferent": "切换请求超时，服务端当前实际生效为「{{label}}」，已按服务端状态刷新",
     "remoteValuePending": "读取中…"
   },
+    "subagents": {
+      "title": "子智能体",
+      "detail": "子智能体详情",
+      "untitled": "未命名子智能体",
+      "empty": "还没有子智能体记录",
+      "emptyDetail": "暂无可查看的执行记录",
+      "earlier": "查看更早的执行记录",
+      "status": {
+        "running": "运行中",
+        "completed": "已完成",
+        "failed": "未正常结束",
+        "interrupted": "已中断",
+        "unknown": "状态未知"
+      },
+      "activity": {
+        "request": "委派内容",
+        "tool": "工具调用",
+        "reply": "子智能体回复"
+      },
+      "reason": {
+        "aborted": "执行已停止",
+        "blocked": "执行受阻",
+        "error": "执行失败",
+        "max-tokens": "执行达到输出上限",
+        "interrupted": "执行中断"
+      }
+    },
   "workRecords": {
+    "refreshFailed": "刷新失败",
     "title": "工作记录",
     "empty": "还没有工作记录",
     "steps": "工作过程",
