@@ -71,10 +71,16 @@ test('main chat schedules an interval and native Schedule delivers after restart
       const hasText = (blocks, value) => blocks.some(block => block.type === 'text' && block.text.includes(value));
       const requestText = JSON.stringify({ messages, system });
       const hasMarker = marker => requestText.includes(marker);
+      for (const { name } of tools) {
+        assert.doesNotMatch(name, /^(?:create_goal|get_goal|update_goal|ask_user_question)$|^schedule_/);
+      }
+      assert.ok(!hasMarker('create_goal'));
       assert.ok(!hasMarker('You are interacting with the user through the DeepSeek Harness Web GUI'));
       assert.ok(!hasMarker('The runtime context names the DeepSeek Harness implementation checkout'));
       const assertShared = () => {
         assert.ok(hasMarker(scheduledRole));
+        assert.ok(!tools.some(tool => tool.name.startsWith('lvtian_task_')));
+        assert.ok(tools.some(tool => tool.name === 'send_message'));
         assert.ok(!hasMarker(replyRule));
         for (const marker of [...sharedMarkers, rules]) {
           assert.equal(requestText.split(marker).length - 1, 1, `expected one copy of ${marker}`);
@@ -82,9 +88,6 @@ test('main chat schedules an interval and native Schedule delivers after restart
         for (const marker of [...mainOnlyMarkers, codingPersona, '请每 3 小时运行一次例行检查']) assert.ok(!hasMarker(marker), marker);
       };
       if (hasText(last, '请每 3 小时运行一次例行检查')) {
-        for (const name of ['ask_user_question', 'create_goal', 'get_goal', 'update_goal']) {
-          assert.ok(!tools.some(tool => tool.name === name), `主聊天不应提供 ${name}`);
-        }
         assert.ok(hasMarker(replyRule));
         assert.ok(!hasMarker(scheduledRole));
         mainSawProfile = [...sharedMarkers, ...mainOnlyMarkers, rules].every(hasMarker);
@@ -217,7 +220,9 @@ test('main chat schedules an interval and native Schedule delivers after restart
     assert.notEqual(original.sessionId, mainId);
     const shared = await runtime.chatClient();
     assert.equal((await shared.projections({ sessionId: mainId })).values.agentPreset, 'lvtian-chat');
-    assert.notEqual((await shared.projections({ sessionId: original.sessionId })).values.agentPreset, 'lvtian-chat');
+    const taskProjection = await shared.projections({ sessionId: original.sessionId });
+    assert.equal(taskProjection.values.agentPreset, 'standard');
+    assert.ok(!Object.hasOwn(taskProjection.values, 'goal'));
     assert.deepEqual((await request('/api/task-operations/every-three-hours')).operation, operation);
     const { result: edited } = await chat('请修改例行检查的名称', 'lvtian_task_update', { taskId, expected: original, title: 'edited interval' });
     assert.equal(edited.title, 'edited interval');

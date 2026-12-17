@@ -94,6 +94,8 @@ test('真实 Web：只有完全权限的本人主聊天能指定目录，独立�
     const [child, read] = requests.filter(delegated);
     assert.ok(child, '缺少独立子代理请求');
     assert.ok(!child.tools.includes(tool));
+    assert.ok(child.tools.includes('send_message'));
+    assert.ok(!child.tools.some(name => name.endsWith('_goal') || name === 'ask_user_question' || name.startsWith('schedule_')));
     const instructions = child.messages.filter(m => m.source?.kind === 'agent-instructions');
     assert.equal(instructions.length, 1);
     assert.match(body(instructions[0]), /仅供目标子代理的规则/);

@@ -10,7 +10,7 @@ import { attachGoogleWorkspaceToolIpc } from './googleWorkspaceToolIpc.js';
 import { prepareGoogleWorkspaceToolOverlay } from './googleWorkspaceToolOverlay.js';
 import { prepareWorkspaceContextOverlay } from './workspaceContextConfig.js';
 import { BRIDGED_HOST_PLUGINS, readBridgedInsertedPlugins, readPatchedPluginState } from './nativeTaskModel.js';
-import { prepareChatPreset } from './webChatPreset.js';
+import { prepareChatPreset, webPresetPatches } from './webChatPreset.js';
 import type { WebApproval, WebQuestion } from './nativeTaskClient.js';
 import { prepareWebAccessOverlay } from './webAccessConfig.js';
 
@@ -110,6 +110,10 @@ function buildHostEnvironment(
 
 async function prepareHostOverlay(root: string, storageRoot: string, sessionsRoot: string): Promise<string> {
     return writeDshOverlay(root, 'managed-host', [
+        { id: 'goal', disabled: true },
+        { id: 'goal-round-driver', disabled: true },
+        { id: 'ui-goal', disabled: true },
+        ...(await webPresetPatches()),
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
         { id: 'storage-json', config: { root: storageRoot } },
