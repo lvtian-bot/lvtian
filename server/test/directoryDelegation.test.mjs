@@ -69,11 +69,11 @@ async function setup(t, mode, maxDepth) {
         assert.equal(statuses.at(-1)?.[0], 'done', JSON.stringify(statuses));
         return (await captured()).at(-1);
     }
-    return { ask, captured };
+    return { ask, captured, engine };
 }
 
 test('真实 Web：只有完全权限的本人主聊天能指定目录，独立子代理首请求加载目标指令并回传', { timeout: 45000 }, async t => {
-    const { ask, captured } = await setup(t, 'danger-full-access');
+    const { ask, captured, engine } = await setup(t, 'danger-full-access');
     const first = await ask('主聊天私有历史');
     assert.ok(first.tools.includes(tool));
     assert.ok(first.tools.includes('subagent') && first.tools.includes('subagent_fork'));
@@ -101,6 +101,18 @@ test('真实 Web：只有完全权限的本人主聊天能指定目录，独立�
     assert.match(body(read.messages.find(m => m.role === 'tool')), /已使用目标相对路径/);
     assert.equal(notice?.source.stopReason, 'completed');
     assert.match(body(notice), /本地测试完成/);
+    const { agents } = await engine.subagentHistory();
+    assert.equal(agents.length, 1);
+    assert.equal(agents[0].status, 'completed');
+    assert.ok(agents[0].endedAt > 0);
+    const detail = await engine.subagentHistory(agents[0].id);
+    assert.equal(detail.endReason, 'completed');
+    assert.ok(detail.activity.some(row => row.type === 'request' && row.text.includes('目标验证')));
+    assert.ok(detail.activity.some(row => row.type === 'tool' && row.text === 'read'));
+    assert.ok(detail.activity.some(row => row.type === 'reply' && row.text.includes('本地测试完成')));
+    assert.ok(detail.activity.every(row => !row.text.includes('主聊天私有历史')));
+    assert.equal(await engine.subagentHistory('unrelated'), null);
+
     assert.match((await ask('主会话仍在')).messages.map(body).join('\n'), /个人工作区专用规则/);
     const revoked = await ask('调用前降权');
     assert.match(body(revoked.messages.findLast(m => m.role === 'tool')), /directory_delegation_unavailable/);

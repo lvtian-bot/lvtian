@@ -14,7 +14,7 @@
 
 ## 新功能
 
-- [ ] [子智能体管理](TODO/子智能体管理.md)：在工作记录与任务页面新增「子智能体」标签页，查看进度并单独停止运行中的子智能体。独立于顶部工作状态，尚未实施。下一步核实 DSH 原生查询和停止能力。
+- [ ] [子智能体管理](TODO/子智能体管理.md)：「子智能体」标签页已可查看运行状态和历史执行记录。待核实 DSH 定向停止能力，补上单独停止操作。
 - [ ] 跟进 Harness 技能指南下载组件的 tar 安全修复。上游支持修复版本后，复验指南下载和解压。[引擎兼容性核对](服务端/服务端架构与协议.md)
 - [ ] 用成熟库替代 expo-audio 原生补丁。待找到能检测麦克风中途被抢占的正式版方案，跟进 react-native-audio-api [PR #1488](https://github.com/software-mansion/react-native-audio-api/pull/1488)。移除补丁前须在真机上验证锁屏时被抢占后能及时停止并保存已有录音。通知栏停止可选。[录音中断与保存](分享与原生插件/原生定制替代方案.md#录音中断与保存)
 - [ ] 暂时保留聊天键盘补丁，跟进 react-native-keyboard-controller [#1557](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1557) 和 [#1824](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1824)。待正式版聊天列表支持按固定底栏高度逐帧避让，真机验证动画同步和历史消息阅读位置后移除。[聊天键盘避让](分享与原生插件/原生定制替代方案.md#聊天键盘避让)

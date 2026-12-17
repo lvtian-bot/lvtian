@@ -4,7 +4,7 @@ import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
 import { createGestureController } from 'react-native-gesture-handler/jest-utils';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, FlatList, Platform, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
+import { Alert, AppState, FlatList, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
 import { ActionSheetModal } from '../src/components/ActionSheetModal';
@@ -430,9 +430,9 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(tasks.props.contentContainerStyle).paddingTop).toBe(8);
         await press('工作记录');
         expect(navigation.getCurrentRoute()?.name).toBe('Records');
-        await press('任务');
+        await press('定时任务');
         expect(renderer.root.findByType(TodoScreen).findByType(FlatList)).toBe(tasks);
-        await press('返回');
+        await press('关闭');
         expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
         await tapTab('Space');
         expect(renderer.root.findByType(SpaceScreen).findByType(TabHomeTitle).props.label).toBe('空间');
@@ -487,18 +487,76 @@ describe('从绿天底栏进入动态', () => {
         expect(row('消息通知')).toBeUndefined();
     });
 
-    it('从工作记录进入任务，刷新进度在切走取消请求时收起', async () => {
+    it('从工作记录进入任务，自动更新不显示刷新进度，切走取消请求', async () => {
         const catalog = jest.spyOn(automaticTaskService, 'catalog').mockImplementation(() => new Promise(() => {}));
         await mount();
         expect(catalog).not.toHaveBeenCalled();
         await press('绿天');
-        await press('任务');
+        await press('定时任务');
         expect(catalog).toHaveBeenCalledTimes(1);
-        expect(refreshIndicators('Todo')).toHaveLength(1);
+        expect(refreshIndicators('Todo')).toHaveLength(0);
         const signal = catalog.mock.calls[0][0]?.signal;
         await press('工作记录');
         expect(signal?.aborted).toBe(true);
         expect(refreshIndicators('Todo')).toHaveLength(0);
+    });
+
+    it('从第三个等宽标签查看子智能体执行记录，关闭详情回到原标签', async () => {
+        const running = { id: 'a', title: '核对进度', status: 'running', updatedAt: 1000 };
+        const finished = { id: 'b', title: '整理资料', status: 'completed', updatedAt: 2000 };
+        mockFetch.mockImplementation(async url => {
+            if (String(url).endsWith('/api/subagents')) return response({ agents: [running, finished] });
+            if (String(url).endsWith('/api/subagents?id=b')) return response({
+                agent: finished, activity: [{ seq: 3, type: 'reply', text: '资料已整理完毕' }],
+            });
+            return response(page);
+        });
+        await mount();
+        await press('绿天');
+        const tabs = renderer.root.findAll(node => node.props.accessibilityRole === 'tab' && typeof node.props.onPress === 'function');
+        const tabStyles = tabs.filter(node => ['工作记录', '定时任务', '子智能体'].includes(node.props.accessibilityLabel))
+            .map(node => StyleSheet.flatten(node.props.style));
+        expect(tabStyles.length).toBeGreaterThanOrEqual(3);
+        expect(tabStyles.every(style => style.height === 44 && style.flex === 1)).toBe(true);
+        await press('子智能体');
+        expect(texts()).toEqual(expect.arrayContaining(['核对进度', '整理资料']));
+        await press('整理资料');
+        expect(texts()).toContain('资料已整理完毕');
+        const detail = renderer.root.findAllByType(FlatList).at(-1)!;
+        expect(detail.props.onRefresh).toBeUndefined();
+        await press('关闭', renderer.root.findAllByType(Modal).find(modal => modal.props.visible && modal.findAllByType(FlatList).length > 0)!);
+        expect(navigation.getCurrentRoute()?.name).toBe('Subagents');
+        expect(texts()).not.toContain('资料已整理完毕');
+    });
+
+    it('查看过更早的子智能体记录后，自动更新补齐新旧记录中间的缺口', async () => {
+        const agent = { id: 'a', title: '核对进度', status: 'running', updatedAt: 1000 };
+        const activity = (seq: number) => ({ seq, type: 'reply', text: `第 ${seq} 条记录` });
+        let caughtUp = false;
+        mockFetch.mockImplementation(async url => {
+            const path = String(url);
+            if (path.endsWith('/api/subagents')) return response({ agents: [agent] });
+            if (path.endsWith('/api/subagents?id=a&before=2')) return response({ agent, activity: [activity(1)], throughSeq: 3 });
+            if (path.endsWith('/api/subagents?id=a&before=5')) {
+                return response({ agent, activity: [activity(3), activity(4)], throughSeq: 6, nextBefore: 3 });
+            }
+            if (path.endsWith('/api/subagents?id=a')) return response(caughtUp
+                ? { agent, activity: [activity(5), activity(6)], throughSeq: 6, nextBefore: 5 }
+                : { agent, activity: [activity(2), activity(3)], throughSeq: 3, nextBefore: 2 });
+            return response(page);
+        });
+        await mount();
+        await press('绿天');
+        await press('子智能体');
+        await press('核对进度');
+        const earlier = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
+            node.findAllByType(Text).some(textNode => textNode.props.children === '查看更早的执行记录')).at(-1)!;
+        await act(async () => { earlier.props.onPress(); });
+        expect(texts()).toContain('第 1 条记录');
+        caughtUp = true;
+        await act(async () => { useAssistantStore.setState({ connectionState: 'connected' }); });
+        expect(texts()).toEqual(expect.arrayContaining(Array.from({ length: 6 }, (_, index) => `第 ${index + 1} 条记录`)));
+        expect(texts().filter(text => text === '第 3 条记录')).toHaveLength(1);
     });
 
     it('点击任务进入根导航的二级详情，返回后回到任务标签', async () => {
@@ -518,13 +576,13 @@ describe('从绿天底栏进入动态', () => {
 
         await mount();
         await press('绿天');
-        await press('任务');
+        await press('定时任务');
         await press(task.title);
         expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs', 'TaskDetail']);
         expect(texts()).toEqual(expect.arrayContaining(['任务详情', task.prompt, '执行动态']));
         expect(history).toHaveBeenCalledWith(task.id, expect.objectContaining({ limit: 20 }), expect.anything());
 
-        await press('返回', renderer.root.findByType(TaskDetailScreen));
+        await press('关闭', renderer.root.findByType(TaskDetailScreen));
         expect(navigation.getCurrentRoute()?.name).toBe('TodoScreen');
         expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
         expect(catalog).toHaveBeenCalledTimes(2);

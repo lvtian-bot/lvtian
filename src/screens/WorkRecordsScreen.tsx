@@ -1,3 +1,6 @@
+import { PageTopBar } from '../components/PageTopBar';
+import { WorkRefreshError } from '../components/WorkRefreshError';
+import { WorkCloseButton } from '../components/WorkCloseButton';
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
@@ -52,20 +55,13 @@ export const WorkRecordDetail: React.FC<{ turn: ChatTurn; onClose: () => void }>
     const status = statusLabel(turn, t);
 
     return (
-        <View style={[styles.detailContainer, { paddingTop: insets.top }]} testID="work-record-detail">
-            <View style={styles.detailHeader}>
-                <Pressable
-                    onPress={onClose}
-                    style={styles.detailClose}
-                    accessibilityRole="button"
-                    accessibilityLabel={t('common.close', '关闭')}
-                >
-                    <Icon name="close" size={22} color={colors.text} />
-                </Pressable>
+        <View style={styles.detailContainer} testID="work-record-detail">
+            <PageTopBar>
                 <Text style={styles.detailTime}>
                     {day} {time}{status ? ` · ${status}` : ''}
                 </Text>
-            </View>
+                <WorkCloseButton onClose={onClose} />
+            </PageTopBar>
             <ChatTableViewport style={styles.markdownViewport}>
                 <ScrollView
                     contentContainerStyle={[
@@ -126,6 +122,7 @@ export const WorkRecordsScreen: React.FC = () => {
     const { t, i18n } = useTranslation();
     const insets = useSafeAreaInsets();
     const messages = useAssistantStore((state) => state.messages);
+    const connectionFailed = useAssistantStore(state => state.connectionState === 'error' || !!state.credentialsError);
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
     const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -188,13 +185,15 @@ export const WorkRecordsScreen: React.FC = () => {
                         {formatChatDate(section.date, dateNow, i18n.language, t)}
                     </Text>
                 )}
-                ListEmptyComponent={(
+                ListHeaderComponent={connectionFailed ?
+                    <WorkRefreshError onRetry={() => { AssistantClient.getInstance().connect(true); }} /> : undefined}
+                ListEmptyComponent={!connectionFailed ? (
                     <View style={styles.empty}>
                         <Text style={[styles.emptyText, body]}>
                             {t('workRecords.empty', '还没有工作记录')}
                         </Text>
                     </View>
-                )}
+                ) : undefined}
                 contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + spacing.xl }]}
                 stickySectionHeadersEnabled={false}
             />
@@ -249,23 +248,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     empty: { paddingTop: spacing.xxl, alignItems: 'center' },
     emptyText: { color: colors.textSecondary },
     detailContainer: { flex: 1, backgroundColor: colors.background },
-    detailHeader: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'space-between',
-        paddingHorizontal: spacing.md,
-        paddingTop: spacing.sm,
-        paddingBottom: spacing.sm,
-    },
-    detailClose: {
-        width: 36,
-        height: 36,
-        borderRadius: 18,
-        backgroundColor: colors.surface,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
-    detailTime: { fontSize: auxFontSizes.caption, color: colors.mutedText },
+    detailTime: { flex: 1, fontSize: auxFontSizes.caption, color: colors.mutedText },
     detailScroll: { padding: spacing.md, paddingTop: spacing.sm },
     detailTitle: { fontWeight: '700', color: colors.text },
     detailRequest: { color: colors.text, marginTop: spacing.sm },

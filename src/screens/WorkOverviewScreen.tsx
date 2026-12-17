@@ -1,11 +1,10 @@
 import React from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
-import { GestureDetector } from 'react-native-gesture-handler';
-import { useHorizontalAction, type SwipeDirection } from '../hooks/useHorizontalAction';
+import { GestureDetector, useCompetingGestures } from 'react-native-gesture-handler';
+import { useHorizontalAction } from '../hooks/useHorizontalAction';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { createMaterialTopTabNavigator, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
-import Icon from '@expo/vector-icons/MaterialIcons';
 import { useTranslation } from 'react-i18next';
 import { ChatAvatar } from '../components/ChatHeader';
 import type { ChatStackParamList } from '../types/navigation';
@@ -13,35 +12,37 @@ import { themedStyles, useAppColors } from '../utils/appearance';
 import { theme } from '../utils/theme';
 import { TodoScreen } from './TodoScreen';
 import { WorkRecordsScreen } from './WorkRecordsScreen';
+import { SubagentsScreen } from './SubagentsScreen';
+import { PageTopBar } from '../components/PageTopBar';
+import { WorkCloseButton, workCloseButtonSize } from '../components/WorkCloseButton';
 
-const Tabs = createMaterialTopTabNavigator<{ Records: undefined; TodoScreen: undefined }>();
+const pages = ['Records', 'TodoScreen', 'Subagents'] as const;
+const Tabs = createMaterialTopTabNavigator<Record<typeof pages[number], undefined>>();
 
 interface WorkPageProps {
-    direction: SwipeDirection;
-    onSwitch: () => void;
+    onPrevious?: () => void;
+    onNext?: () => void;
     children: React.ReactNode;
 }
 
-function WorkPage({ direction, onSwitch, children }: WorkPageProps) {
-    const swipe = useHorizontalAction(direction, onSwitch);
-    return (
-        <GestureDetector gesture={swipe} touchAction="pan-y">
-            <View style={layout.page}>{children}</View>
-        </GestureDetector>
-    );
+function WorkPage({ onPrevious, onNext, children }: WorkPageProps) {
+    const previous = useHorizontalAction('right', onPrevious);
+    const next = useHorizontalAction('left', onNext);
+    const swipe = useCompetingGestures(previous, next);
+    return <GestureDetector gesture={onPrevious && onNext ? swipe : onPrevious ? previous : next} touchAction="pan-y">
+        <View style={layout.page}>{children}</View>
+    </GestureDetector>;
 }
 
 const layout = StyleSheet.create({ page: { flex: 1 } });
 
 const workPageLayout: NonNullable<React.ComponentProps<typeof Tabs.Navigator>['screenLayout']> =
     ({ route, navigation, children }) => {
-        const records = route.name === 'Records';
-        return (
-            <WorkPage direction={records ? 'left' : 'right'}
-                onSwitch={() => navigation.navigate(records ? 'TodoScreen' : 'Records')}>
-                {children}
-            </WorkPage>
-        );
+        const index = pages.indexOf(route.name);
+        const previous = pages[index - 1];
+        const next = pages[index + 1];
+        return <WorkPage onPrevious={previous ? () => navigation.navigate(previous) : undefined}
+            onNext={next ? () => navigation.navigate(next) : undefined}>{children}</WorkPage>;
     };
 
 function WorkTabs({ state, descriptors, navigation }: MaterialTopTabBarProps) {
@@ -63,7 +64,7 @@ function WorkTabs({ state, descriptors, navigation }: MaterialTopTabBarProps) {
                             if (!selected && !event.defaultPrevented) navigation.navigate(route.name);
                         }}
                     >
-                        <Text style={[styles.label, selected && styles.activeLabel]}>{label}</Text>
+                        <Text numberOfLines={1} adjustsFontSizeToFit style={[styles.label, selected && styles.activeLabel]}>{label}</Text>
                     </Pressable>
                 );
             })}
@@ -76,19 +77,18 @@ export function WorkOverviewScreen({ navigation }: NativeStackScreenProps<ChatSt
     const styles = getStyles(colors);
     const { t } = useTranslation();
     return (
-        <SafeAreaView edges={['top', 'left', 'right']} style={styles.page}>
-            <View style={styles.header}>
-                <Pressable accessibilityRole="button" accessibilityLabel={t('common.back')}
-                    onPress={navigation.goBack} style={styles.back}>
-                    <Icon name="arrow-back" size={24} color={colors.text} />
-                </Pressable>
+        <SafeAreaView edges={['left', 'right']} style={styles.page}>
+            <PageTopBar>
+                <View style={styles.headerBalance} />
                 <ChatAvatar />
-            </View>
+                <WorkCloseButton onClose={navigation.goBack} />
+            </PageTopBar>
             <Tabs.Navigator initialRouteName="Records" backBehavior="none" tabBar={WorkTabs}
                 screenOptions={{ lazy: true, swipeEnabled: false }}
                 screenLayout={workPageLayout}>
                 <Tabs.Screen name="Records" component={WorkRecordsScreen} options={{ title: t('workRecords.title') }} />
-                <Tabs.Screen name="TodoScreen" component={TodoScreen} options={{ title: t('tabs.todo') }} />
+                <Tabs.Screen name="TodoScreen" component={TodoScreen} options={{ title: t('automaticTasks.title') }} />
+                <Tabs.Screen name="Subagents" component={SubagentsScreen} options={{ title: t('subagents.title') }} />
             </Tabs.Navigator>
         </SafeAreaView>
     );
@@ -96,13 +96,12 @@ export function WorkOverviewScreen({ navigation }: NativeStackScreenProps<ChatSt
 
 const getStyles = themedStyles(colors => StyleSheet.create({
     page: { flex: 1, backgroundColor: colors.background },
-    header: { alignItems: 'center', justifyContent: 'center', paddingTop: theme.spacing.xs },
-    back: { position: 'absolute', left: theme.spacing.sm, width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+    headerBalance: { width: workCloseButtonSize },
     tabs: {
-        alignSelf: 'center', flexDirection: 'row', padding: 3, borderRadius: 28,
+        alignSelf: 'center', flexDirection: 'row', width: '94%', maxWidth: 480, padding: 3, borderRadius: 28,
         backgroundColor: colors.surface, marginTop: theme.spacing.sm, marginBottom: theme.spacing.xs,
     },
-    tab: { minHeight: 44, flexShrink: 1, paddingHorizontal: theme.spacing.md, borderRadius: 24, justifyContent: 'center' },
+    tab: { height: 44, flex: 1, paddingHorizontal: theme.spacing.xs, borderRadius: 24, justifyContent: 'center' },
     selected: { backgroundColor: colors.inputBg },
     label: { fontSize: 15, color: colors.textSecondary, textAlign: 'center' },
     activeLabel: { fontWeight: '600', color: colors.text },

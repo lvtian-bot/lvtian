@@ -8,7 +8,7 @@ import type { RootStackParamList } from '../types/navigation';
 
 export function TaskDetailScreen({ navigation, route }: NativeStackScreenProps<RootStackParamList, 'TaskDetail'>) {
     const focused = useIsFocused();
-    const { tasks, connectionKey, catalogRevision, manualRefreshing, error, refresh } = useAutomaticTaskCatalog(true);
+    const { tasks, connectionKey, catalogRevision, error, refresh } = useAutomaticTaskCatalog(true);
     const task = route.params.connectionKey === connectionKey
         ? tasks.find(item => item.id === route.params.taskId)
         : undefined;
@@ -20,6 +20,6 @@ export function TaskDetailScreen({ navigation, route }: NativeStackScreenProps<R
     if (!task) return null;
 
     return <AutomaticTaskDetail task={task} onClose={navigation.goBack}
-        catalogRevision={catalogRevision} catalogRefreshing={manualRefreshing}
+        catalogRevision={catalogRevision}
         catalogError={error} onRefreshCatalog={() => { refresh('detail'); }} />;
 }

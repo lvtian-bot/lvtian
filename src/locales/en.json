@@ -139,7 +139,7 @@
     }
   },
   "automaticTasks": {
-    "title": "Tasks",
+    "title": "Scheduled Tasks",
     "readOnly": "Tasks are stored on the server. This page is read-only.",
     "refresh": "Refresh",
     "retry": "Retry",
@@ -733,7 +733,35 @@
     "remoteSettledDifferent": "The request timed out; the server currently uses \"{{label}}\". Refreshed to match the server",
     "remoteValuePending": "Loading…"
   },
+    "subagents": {
+      "title": "Subagents",
+      "detail": "Subagent details",
+      "untitled": "Unnamed subagent",
+      "empty": "No subagent activity yet",
+      "emptyDetail": "No execution history available",
+      "earlier": "Show earlier activity",
+      "status": {
+        "running": "Running",
+        "completed": "Completed",
+        "failed": "Ended unexpectedly",
+        "interrupted": "Interrupted",
+        "unknown": "Unknown status"
+      },
+      "activity": {
+        "request": "Assignment",
+        "tool": "Tool call",
+        "reply": "Subagent reply"
+      },
+      "reason": {
+        "aborted": "Execution was stopped",
+        "blocked": "Execution was blocked",
+        "error": "Execution failed",
+        "max-tokens": "Execution reached the output limit",
+        "interrupted": "Execution was interrupted"
+      }
+    },
   "workRecords": {
+    "refreshFailed": "Couldn't refresh",
     "title": "Work log",
     "empty": "No work records yet",
     "steps": "Steps",

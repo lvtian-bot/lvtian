@@ -17,6 +17,7 @@ jest.mock('react-native-reanimated', () => {
   return {
     __esModule: true,
     default: { createAnimatedComponent, View, FlatList },
+    useComposedEventHandler: () => undefined,
     useAnimatedScrollHandler: (handler) => (event) => handler(event.nativeEvent),
     createAnimatedComponent,
     makeMutable: (value) => ({ value }),

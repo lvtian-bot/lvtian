@@ -692,6 +692,28 @@ export class LvtianServer {
             return;
         }
 
+        if (pathname === '/api/subagents') {
+            const headers = { 'Cache-Control': 'no-store' };
+            if (req.method !== 'GET') {
+                await sendJson(req, res, 405, { code: 'method_not_allowed' }, { ...headers, Allow: 'GET' });
+                return;
+            }
+            const id = urlObj.searchParams.get('id') ?? undefined;
+            const before = urlObj.searchParams.get('before');
+            const beforeSeq = before === null ? undefined : Number(before);
+            if ((id !== undefined && (!id || id.length > 256))
+                || (before !== null && (id === undefined || !/^\d+$/.test(before) || !Number.isSafeInteger(beforeSeq)))) {
+                await sendJson(req, res, 400, { code: 'invalid_input' }, headers);
+                return;
+            }
+            const value = this.isDraining ? undefined
+                : await this.webEngine.subagentHistory(id, beforeSeq).catch(() => undefined);
+            if (value === undefined) await sendJson(req, res, 503, { code: 'subagent_history_unavailable' }, headers);
+            else if (value === null) await sendJson(req, res, 404, { code: 'not_found' }, headers);
+            else await sendJson(req, res, 200, value, headers);
+            return;
+        }
+
         if (pathname === '/api/chat/sync' && req.method === 'GET') {
             const epoch = urlObj.searchParams.get('epoch');
             const seq = Number(urlObj.searchParams.get('seq') ?? Number.NaN);
