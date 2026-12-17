@@ -10,16 +10,17 @@ import { PageTopBar } from '../components/PageTopBar';
 import { WorkNavigationButton, workNavigationButtonSize } from '../components/WorkNavigationButton';
 import { WorkRefreshError } from '../components/WorkRefreshError';
 import type { AssistantHttpConnection } from '../services/assistantHttpClient';
-import { getSubagent, listSubagents, refreshSubagent } from '../services/SubagentService';
+import { cacheSubagents, getSubagent, listSubagents, readCachedSubagents, refreshSubagent } from '../services/SubagentService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { themedStyles, useAppColors } from '../utils/appearance';
 import { getFontSizeMetrics } from '../utils/fontSize';
 import { theme } from '../utils/theme';
 
-function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => Promise<T>, intervalMs: number) {
+function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => Promise<T>, intervalMs: number, readCached?: () => Promise<T | undefined>) {
     const [value, setValue] = useState<T>();
     const [error, setError] = useState(false);
+    const hydrated = useRef(false);
     const retry = useRef<() => void>(undefined);
     useEffect(() => {
         if (!enabled) return;
@@ -29,6 +30,12 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
             if (pending || lifetime.signal.aborted || AppState.currentState === 'background') return;
             pending = true;
             try {
+                if (readCached && !hydrated.current) {
+                    const cached = await readCached();
+                    if (lifetime.signal.aborted) return;
+                    hydrated.current = true;
+                    if (cached !== undefined) setValue(cached);
+                }
                 const result = await read(lifetime.signal);
                 if (!lifetime.signal.aborted) { setValue(result); setError(false); }
             } catch {
@@ -51,7 +58,7 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
             stop();
             retry.current = undefined;
         };
-    }, [enabled, read, intervalMs]);
+    }, [enabled, read, intervalMs, readCached]);
     return { value, error, retry: () => retry.current?.() };
 }
 
@@ -120,7 +127,7 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
     </SafeAreaView>;
 }
 
-function SubagentsView({ serverUrl, keyFingerprint }: AssistantHttpConnection) {
+function SubagentsView({ serverUrl, keyFingerprint, credentialsLoading }: AssistantHttpConnection & { credentialsLoading: boolean }) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
@@ -128,13 +135,24 @@ function SubagentsView({ serverUrl, keyFingerprint }: AssistantHttpConnection) {
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
     const [selected, setSelected] = useState<SubagentSummary>();
-    const read = useCallback((signal: AbortSignal) => listSubagents({ serverUrl, keyFingerprint }, signal), [serverUrl, keyFingerprint]);
-    const { value, error, retry } = useSubagentRefresh(focused && !!serverUrl && !!keyFingerprint && !selected, read, 10000);
+    const configured = !!serverUrl && !!keyFingerprint;
+    const readCached = useCallback(() => readCachedSubagents({ serverUrl, keyFingerprint }), [serverUrl, keyFingerprint]);
+    const read = useCallback(async (signal: AbortSignal) => {
+        const connection = { serverUrl, keyFingerprint };
+        const agents = await listSubagents(connection, signal);
+        const current = useAssistantStore.getState();
+        if (!signal.aborted && current.credentialsStatus === 'ready' && current.serverUrl === serverUrl
+            && current.deviceKeyFingerprint === keyFingerprint) cacheSubagents(connection, agents);
+        return agents;
+    }, [serverUrl, keyFingerprint]);
+    const { value, error, retry } = useSubagentRefresh(focused && configured && !selected, read, 10000, readCached);
+    const emptyState = value !== undefined ? 'subagents.empty'
+        : configured || (serverUrl && credentialsLoading) ? 'subagents.loading' : undefined;
     const close = () => setSelected(undefined);
     return <View style={feedCardStyles(colors).page}>
         <FlatList data={value} keyExtractor={item => item.id} contentContainerStyle={feedCardStyles(colors).list}
             ListHeaderComponent={error ? <WorkRefreshError onRetry={retry} /> : undefined}
-            ListEmptyComponent={value && !error ? <Text style={[styles.empty, styles.secondary, body]}>{t('subagents.empty')}</Text> : undefined}
+            ListEmptyComponent={!error && emptyState ? <Text style={[styles.empty, styles.secondary, body]}>{t(emptyState)}</Text> : undefined}
             renderItem={({ item }) => <Pressable accessibilityRole="button"
                 accessibilityLabel={item.title || t('subagents.untitled')} onPress={() => setSelected(item)}
                 style={[feedCardStyles(colors).card, styles.row]}>
@@ -155,9 +173,10 @@ function SubagentsView({ serverUrl, keyFingerprint }: AssistantHttpConnection) {
 export function SubagentsScreen() {
     const serverUrl = useAssistantStore(state => state.serverUrl);
     const keyFingerprint = useAssistantStore(state => state.credentialsStatus === 'ready' ? state.deviceKeyFingerprint ?? '' : '');
-    const credentialError = useAssistantStore(state => state.credentialsStatus === 'error');
-    if (credentialError) return <WorkRefreshError onRetry={() => { useAssistantStore.getState().loadSavedCredentials().catch(() => undefined); }} />;
-    return <SubagentsView key={JSON.stringify([serverUrl, keyFingerprint])} serverUrl={serverUrl} keyFingerprint={keyFingerprint} />;
+    const credentialsStatus = useAssistantStore(state => state.credentialsStatus);
+    if (credentialsStatus === 'error') return <WorkRefreshError onRetry={() => { useAssistantStore.getState().loadSavedCredentials().catch(() => undefined); }} />;
+    return <SubagentsView key={JSON.stringify([serverUrl, keyFingerprint])} serverUrl={serverUrl} keyFingerprint={keyFingerprint}
+        credentialsLoading={credentialsStatus === 'loading'} />;
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({

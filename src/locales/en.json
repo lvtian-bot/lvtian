@@ -737,6 +737,7 @@
       "title": "Subagents",
       "detail": "Subagent details",
       "untitled": "Unnamed subagent",
+      "loading": "Loading…",
       "empty": "No subagent activity yet",
       "emptyDetail": "No execution history available",
       "earlier": "Show earlier activity",
