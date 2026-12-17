@@ -70,14 +70,19 @@ test('真实 DSH：后台作业唤醒只汇报最终正文，混合用户轮不�
     ]);
     assert.equal(code, 0, `fixture failed (signal=${signal}): ${stderr}`);
     assert.match(wire, /\n$/u, 'FD frames must end with a newline');
-    const { ids } = JSON.parse(stdout);
+    const { ids, recovered } = JSON.parse(stdout);
     assert.equal(ids.length, 4);
     const engineSessionId = 'fixture-main';
-    assert.deepEqual(wire.trimEnd().split('\n').map(JSON.parse), [
+    const frames = wire.trimEnd().split('\n').map(JSON.parse);
+    assert.deepEqual(recovered, frames.filter(f => f.turn > 2).map(f => [f.turn, f.text]));
+    assert.deepEqual(frames, [
         { kind: 'reply', engineSessionId, turn: 1, text: '已完成，结果如下：\n第二行。' },
         { kind: 'reply', engineSessionId, turn: 3, text: 'agent-message' },
         { kind: 'reply', engineSessionId, turn: 4, text: 'goal' },
         { kind: 'reply', engineSessionId, turn: 5, text: 'subagent-settled' },
+        { kind: 'reply', engineSessionId, turn: 10, text: 'updated summary' },
+        { kind: 'reply', engineSessionId, turn: 11, text: 'summary' },
+        { kind: 'reply', engineSessionId, turn: 12, text: 'newest' },
     ]);
 });
 

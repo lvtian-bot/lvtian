@@ -1,22 +1,14 @@
 import fs from 'node:fs';
 import { CHAT_PRESET } from './webChatPreset.js';
-import { AutonomousInputs, isAutonomousWake, registerBackgroundRecoveryReader } from './backgroundJobRecovery.js';
+import { AutonomousReply, isAutonomousWake, registerBackgroundRecoveryReader } from './backgroundJobRecovery.js';
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent';
 import type { Session } from '@deepseek-ai/dsh-session';
 import type {} from '@deepseek-ai/dsh-tool-jobs';
 import type {} from '@deepseek-ai/dsh-subagent';
 
-const MAX_TEXT_BYTES = 128 * 1024;
 const MAX_FRAME_BYTES = 256 * 1024;
 const MAX_PENDING_BYTES = 1024 * 1024;
-
-interface TurnState {
-    readonly turn: number;
-    inputs: AutonomousInputs;
-    finalText?: string;
-    finalTooLarge?: boolean;
-}
 
 function isRoot(session: Session): boolean {
     const { parentSession, origin, delegationDepth, agentPreset } = session.header;
@@ -188,7 +180,7 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
         if (process.connected) process.send?.({ type: 'chat_background', sessionId, busy }, () => {});
     });
 
-    const turns = new WeakMap<Session, TurnState>();
+    const turns = new WeakMap<Session, AutonomousReply>();
     const stopClaimed = ctx.on('agent/inbox/claimed', ({ agent, message, turn }) => {
         const state = turns.get(agent.session);
         if (!state || state.turn !== turn) return;
@@ -197,33 +189,13 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
     const stopSession = ctx.on('session/event', (session, event) => {
         if (isDisabled() || !isRoot(session)) return;
         if (event.type === 'turn/start') {
-            turns.set(session, { turn: event.data.turn, inputs: new AutonomousInputs() });
+            turns.set(session, new AutonomousReply(event.data.turn));
             return;
         }
         const state = turns.get(session);
         if (!state) return;
         if (event.type === 'user/message' && event.surfaceOp === 'append') {
-            if (state.inputs.append(event.data)) state.finalText = undefined;
-        } else if (event.type === 'step/start' && event.data.turn === state.turn) {
-            // If the final step failed to produce a message, never recycle a preliminary one.
-            state.finalText = undefined;
-            state.finalTooLarge = false;
-        } else if (event.type === 'assistant/message' && event.data.turn === state.turn) {
-            state.finalText = undefined;
-            state.finalTooLarge = false;
-            const msg = event.data.message;
-            if (!state.inputs.eligible || event.data.interrupted || event.surfaceOp !== 'append'
-                || msg.role !== 'assistant' || msg.source.kind !== 'model'
-                || !msg.content.every(block => block.type === 'text' || block.type === 'reasoning')) return;
-            const blocks: string[] = [];
-            let bytes = 0;
-            for (const block of event.data.message.content) {
-                if (block.type !== 'text' || block.text.length === 0) continue;
-                bytes += Buffer.byteLength(block.text, 'utf8');
-                if (bytes > MAX_TEXT_BYTES) { state.finalTooLarge = true; return; }
-                blocks.push(block.text);
-            }
-            state.finalText = blocks.join('');
+            state.append(event.data);
         } else if (event.type === 'turn/end' && event.data.turn === state.turn) {
             turns.delete(session);
             if (event.data.reason.kind !== 'completed' || !state.inputs.eligible) return;
@@ -233,7 +205,7 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
             } else if (state.finalText?.trim()) {
                 send({ kind: 'reply', engineSessionId: session.id, turn: state.turn, text: state.finalText });
             }
-        }
+        } else state.observe(event);
     }, { prepend: true });
     return () => {
         process.off('message', probeDrain);
