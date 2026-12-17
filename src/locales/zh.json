@@ -734,6 +734,7 @@
       "title": "子智能体",
       "detail": "子智能体详情",
       "untitled": "未命名子智能体",
+      "loading": "正在加载",
       "empty": "还没有子智能体记录",
       "emptyDetail": "暂无可查看的执行记录",
       "earlier": "查看更早的执行记录",

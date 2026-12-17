@@ -1,5 +1,6 @@
 import type { SubagentActivity, SubagentDetail, SubagentSummary } from '../../shared/subagentProtocol';
 import { requestAssistantJson, type AssistantHttpConnection } from './assistantHttpClient';
+import { ListSnapshotCache } from './ListSnapshotCache';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
     return value !== null && typeof value === 'object';
@@ -11,6 +12,18 @@ function isSummary(value: unknown): value is SubagentSummary {
         && (value.startedAt === undefined || typeof value.startedAt === 'number')
         && (value.endedAt === undefined || typeof value.endedAt === 'number')
         && ['running', 'completed', 'failed', 'interrupted', 'unknown'].includes(String(value.status));
+}
+
+const listCache = new ListSnapshotCache('subagent-list-v1', 'agents', isSummary);
+
+export async function readCachedSubagents({ serverUrl, keyFingerprint }: AssistantHttpConnection) {
+    return (await listCache.read(serverUrl, keyFingerprint))?.items;
+}
+
+export function cacheSubagents({ serverUrl, keyFingerprint }: AssistantHttpConnection, agents: SubagentSummary[]) {
+    // Do not persist any extra fields even if returned by a newer server.
+    const summaries = agents.map(({ id, title, status, updatedAt, startedAt, endedAt }) => ({ id, title, status, updatedAt, startedAt, endedAt }));
+    return listCache.write(serverUrl, keyFingerprint, summaries, Date.now());
 }
 
 export function listSubagents(connection: AssistantHttpConnection, signal: AbortSignal) {
