@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import yaml from 'yaml';
 import { WebEngineManager } from '../dist/webEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
+import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
 
@@ -20,6 +21,7 @@ async function setup(t, mode, maxDepth) {
     const workspace = path.join(root, 'workspace');
     const target = path.join(root, '目标 目录');
     const home = path.join(root, '.dsh');
+    const dshProfileDir = path.join(home, 'profiles', 'web');
     const captureFile = path.join(root, 'capture.jsonl');
     const patch = path.join(root, 'synthetic.patch.yml');
     const data = path.join(root, 'data');
@@ -43,10 +45,10 @@ async function setup(t, mode, maxDepth) {
         '目标验证': { name: 'read', args: { file_path: 'only-here.txt' } },
     };
     const model = { provider: 'lvtian-context-test', model: 'synthetic' };
+    setDshModelSelection(model, dshProfileDir);
+    setDshPermissionMode(mode, dshProfileDir);
     await fs.writeFile(patch, yaml.stringify([
-        { id: 'acp', config: model }, { id: 'agent-default-model', config: model },
-        { id: 'sandbox-policy', config: { mode } }, { id: 'session-log-deepseek', disabled: true },
-        { id: 'approval', config: { policy: mode === 'danger-full-access' ? 'never' : 'ask' } },
+        { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
         { id: 'session-title-llm', disabled: true },
         ...(maxDepth === undefined ? [] : [{ id: 'tool-subagent', config: { provider: 'spawn', toolName: 'subagent', maxDepth } }]),
@@ -54,7 +56,7 @@ async function setup(t, mode, maxDepth) {
             config: { commands, captureFile } }] },
     ]));
     engine = new WebEngineManager(workspace, new MemoryManager(workspace), new SessionManager(data), {
-        dshProfileDir: path.join(home, 'profiles', 'web'), autonomousJobReplies: true,
+        dshProfileDir, autonomousJobReplies: true,
         additionalPatches: [patch, await prepareAutonomousJobReplyOverlay(data)],
         privateEnvironment: { DSH_HOME: home, DSH_AGENTS_HOME: path.join(root, '.agents'), HOME: root, USERPROFILE: root },
     });
@@ -69,11 +71,11 @@ async function setup(t, mode, maxDepth) {
         assert.equal(statuses.at(-1)?.[0], 'done', JSON.stringify(statuses));
         return (await captured()).at(-1);
     }
-    return { ask, captured, engine };
+    return { ask, captured, engine, dshProfileDir };
 }
 
 test('真实 Web：只有完全权限的本人主聊天能指定目录，独立子代理首请求加载目标指令并回传', { timeout: 45000 }, async t => {
-    const { ask, captured, engine } = await setup(t, 'danger-full-access');
+    const { ask, captured, engine, dshProfileDir } = await setup(t, 'danger-full-access');
     const first = await ask('主聊天私有历史');
     assert.ok(first.tools.includes(tool));
     assert.ok(first.tools.includes('subagent') && first.tools.includes('subagent_fork'));
@@ -118,6 +120,7 @@ test('真实 Web：只有完全权限的本人主聊天能指定目录，独立�
     assert.match((await ask('主会话仍在')).messages.map(body).join('\n'), /个人工作区专用规则/);
     const revoked = await ask('调用前降权');
     assert.match(body(revoked.messages.findLast(m => m.role === 'tool')), /directory_delegation_unavailable/);
+    setDshPermissionMode('workspace-write', dshProfileDir);
     assert.ok(!(await ask('降权后')).tools.includes(tool));
 });
 

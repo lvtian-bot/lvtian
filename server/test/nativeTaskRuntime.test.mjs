@@ -109,10 +109,11 @@ test('Web 主聊天预设禁用 Goal，保留后台作业、子代理和按需�
   const { prepareChatPreset } = await import('../dist/webChatPreset.js');
   const runtime = await runtimeFixture();
   await writeFile(path.join(runtime.options.root, 'acp-task-bridge.patch.yml'), 'legacy-install-path');
-  const overlay = await prepareChatPreset(runtime.options.root, true);
+  const home = path.join(runtime.options.root, 'home');
+  const overlay = await prepareChatPreset(runtime.options.root, true, home);
   assert.match(path.basename(overlay), /^managed-chat-[0-9a-f]{16}\.patch\.yml$/);
   const content = await readFile(overlay, 'utf8');
-  const disabled = await readFile(await prepareChatPreset(runtime.options.root, false), 'utf8');
+  const disabled = await readFile(await prepareChatPreset(runtime.options.root, false, home), 'utf8');
   for (const preset of [content, disabled]) {
     assert.doesNotMatch(preset, /dsh-tool-ask-user|dsh-(?:command|tool)-goal/);
     assert.match(preset, /dsh-tool-jobs/);
@@ -122,9 +123,9 @@ test('Web 主聊天预设禁用 Goal，保留后台作业、子代理和按需�
   assert.match(content, /dsh-tool-schedule/);
   assert.match(content, /nativeTaskToolBridge\.js/);
   assert.doesNotMatch(content, /Bearer|TOKEN|Cookie|fixture-token/);
-  assert.equal(await prepareChatPreset(runtime.options.root, true), overlay);
+  assert.equal(await prepareChatPreset(runtime.options.root, true, home), overlay);
   await writeFile(overlay, 'user modified');
-  await assert.rejects(prepareChatPreset(runtime.options.root, true), /overlay_conflict/);
+  await assert.rejects(prepareChatPreset(runtime.options.root, true, home), /overlay_conflict/);
   assert.equal(await readFile(overlay, 'utf8'), 'user modified');
   await runtime.stop();
 });

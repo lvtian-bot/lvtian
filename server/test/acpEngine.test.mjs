@@ -731,15 +731,26 @@ test('并发审批其一超时：其余审批一并取消，任务停止后不�
     assert.ok(stoppedEvent, '超时审批应广播 stopped 终态');
 });
 
-test('无进展看门狗：静默挂死先取消再回收，任务以 task_timeout 释放会话', { timeout: 3000 }, async (t) => {
-    keepEventLoopAlive(t);
+test('无进展看门狗：静默挂死先取消再回收，任务以 task_timeout 释放会话', { timeout: 12000 }, async (t) => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    t.mock.method(performance, 'now', () => Date.now());
     const { manager, sessionManager } = buildManager(
         { promptNeverEnds: true },
         { taskTimeoutMs: 100, stopTimeoutMs: 100 }
     );
     const events = [];
     sessionManager.addMessage('main', { id: 'asst-1', role: 'assistant', content: '', timestamp: Date.now(), status: 'processing' });
-    await manager.execute('main', 'asst-1', '静默挂死任务', collectCallbacks(events));
+    const started = Promise.withResolvers();
+    const callbacks = collectCallbacks(events);
+    const running = manager.execute('main', 'asst-1', '静默挂死任务', {
+        ...callbacks,
+        onDelta: delta => { callbacks.onDelta(delta); started.resolve(); },
+    });
+    await started.promise;
+    t.mock.timers.tick(100);
+    await new Promise(resolve => setImmediate(resolve));
+    t.mock.timers.tick(100);
+    await running;
 
     assert.strictEqual(manager.isRunning('main'), false, '看门狗回收后必须释放会话占用');
     assert.strictEqual(sessionManager.getOrCreateSession('main').taskState, 'error');
@@ -851,7 +862,9 @@ for (const failure of ['rejects', 'hangs', 'acks-without-prompt']) {
     });
 }
 
-test('实质文本/思考/工具进展允许任务超过原总时长期限', { timeout: 3000 }, async () => {
+test('实质文本/思考/工具进展允许任务超过原总时长期限', { timeout: 12000 }, async t => {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+    t.mock.method(performance, 'now', () => Date.now());
     const closeLog = [];
     const { manager } = buildManager({ closeLog, promptBehavior: async (_c, notify) => {
         const updates = [
@@ -862,7 +875,11 @@ test('实质文本/思考/工具进展允许任务超过原总时长期限', { t
             { sessionUpdate: 'tool_call_update', toolCallId: 'tool', content: [{ type: 'content', content: { type: 'text', text: 'result' } }] },
             { sessionUpdate: 'tool_call_update', toolCallId: 'tool', status: 'completed' },
         ];
-        for (const update of updates) { await delay(40); await notify(update); }
+        for (const update of updates) {
+            t.mock.timers.tick(40);
+            await notify(update);
+            await new Promise(resolve => setImmediate(resolve));
+        }
         return { stopReason: 'end_turn' };
     } }, { taskTimeoutMs: 100, stopTimeoutMs: 50 });
     const events = [];
