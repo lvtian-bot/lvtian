@@ -23,7 +23,8 @@ export function useFlashNoteList<T extends { id: string }>({
     const readVersion = useRef(0);
     const [refreshing, setRefreshing] = useState(false);
     const paging = useRef(false);
-    const failedPath = useRef<string | undefined>(undefined);
+    const skipped = useRef(new Set<string>());
+    const archiveVersions = useRef(new Map<string, string | undefined>());
 
     const { status: syncStatus, failed } = useSyncExternalStore(flashNoteService.subscribe, flashNoteService.getStatus);
 
@@ -44,13 +45,16 @@ export function useFlashNoteList<T extends { id: string }>({
         if (changedPath && loaded.current.has(changedPath)) changedArchives.current.add(changedPath);
         const version = ++readVersion.current;
         try {
-            const paths = await flashNoteService.getSortedFilePaths();
+            const versions = new Map<string, string | undefined>();
+            const paths = await flashNoteService.getSortedFilePaths(undefined, versions);
             const updates = await Promise.all(paths.filter((path, index) => index === 0 || changedArchives.current.has(path))
                 .map(async path => [path, parser(await flashNoteService.readVisibleFile(path), path)] as const));
             if (version !== readVersion.current) return;
             allPaths.current = paths;
             changedArchives.current.clear();
-            for (const path of loaded.current.keys()) if (!paths.includes(path)) loaded.current.delete(path);
+            for (const path of loaded.current.keys()) if (!paths.includes(path)
+                || archiveVersions.current.get(path) !== versions.get(path)) loaded.current.delete(path);
+            archiveVersions.current = versions;
             for (const [path, items] of updates) loaded.current.set(path, items);
             updateList();
         } catch (error) {
@@ -63,7 +67,7 @@ export function useFlashNoteList<T extends { id: string }>({
     const handleRefresh = useCallback(async () => {
         if (manualRefreshPending.current) return;
         manualRefreshPending.current = true;
-        failedPath.current = undefined;
+        skipped.current.clear();
         setRefreshing(true);
         try {
             await flashNoteService.syncAll();
@@ -75,8 +79,8 @@ export function useFlashNoteList<T extends { id: string }>({
     }, [refreshLoadedData]);
 
     const handleLoadMore = async (stillAtEnd?: () => boolean) => {
-        const path = allPaths.current.slice(1).find(file => !loaded.current.has(file));
-        if (!path || paging.current || manualRefreshPending.current || path === failedPath.current) return;
+        const path = allPaths.current.slice(1).find(file => !loaded.current.has(file) && !skipped.current.has(file));
+        if (!path || paging.current || manualRefreshPending.current) return;
         const request = flashNoteService.loadArchive(path);
         if (!request) return;
 
@@ -86,13 +90,14 @@ export function useFlashNoteList<T extends { id: string }>({
         try {
             const text = await request;
             if (allPaths.current.includes(path)) {
-                const items = parser(text, path);
+                const items = text === null ? [] : parser(text, path);
                 empty = !items.length;
-                loaded.current.set(path, items);
+                if (text === null) skipped.current.add(path);
+                else loaded.current.set(path, items);
                 updateList();
             }
         } catch (error) {
-            failedPath.current = path;
+            skipped.current.add(path);
             console.error('Failed to load more:', error);
         } finally {
             paging.current = false;
@@ -112,8 +117,8 @@ export function useFlashNoteList<T extends { id: string }>({
     return {
         data, loading, hasMore, handleLoadMore, handleRefresh,
         retryArchiveAtEnd: (stillAtEnd: () => boolean) => {
-            if (!failedPath.current) return;
-            failedPath.current = undefined;
+            if (!skipped.current.size) return;
+            skipped.current.clear();
             if (stillAtEnd()) handleLoadMore(stillAtEnd);
         },
         syncStatus, refreshing: refreshing || syncStatus === 'checking', checkSync, uploadErrorFiles: failed,

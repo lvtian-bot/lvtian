@@ -60,12 +60,24 @@ describe('闪念按时间线需求读取归档', () => {
         expect(list.hasMore).toBe(true);
     });
 
-    it('尾部仍可见时跳过空归档，有内容后等下一次显示需求', async () => {
-        jest.mocked(flashNoteService.loadArchive).mockResolvedValueOnce('');
+    it.each(['', null])('尾部仍可见时跳过空归档或离线缓存缺失（%p）', async content => {
+        jest.mocked(flashNoteService.loadArchive).mockResolvedValueOnce(content);
         await act(async () => { renderer = Renderer.create(<Timeline />); });
         await act(async () => { DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT); });
         await act(async () => list.handleLoadMore(() => true));
         expect(list.data.map(note => note.id)).toEqual([main, files[2]]);
         expect(jest.mocked(flashNoteService.loadArchive).mock.calls.flat()).toEqual(files.slice(1, 3));
+    });
+    it('目录版本改变后不主动读归档，下次触底重新读取它', async () => {
+        await act(async () => { renderer = Renderer.create(<Timeline />); });
+        await act(async () => { DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT); });
+        await act(async () => list.handleLoadMore());
+        jest.mocked(flashNoteService.getSortedFilePaths).mockImplementation(async (_, versions) => {
+            versions?.set(files[1], 'v2'); return files;
+        });
+        await act(async () => { DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT); });
+        expect(flashNoteService.loadArchive).toHaveBeenCalledTimes(1);
+        await act(async () => list.handleLoadMore());
+        expect(jest.mocked(flashNoteService.loadArchive).mock.calls.flat()).toEqual([files[1], files[1]]);
     });
 });

@@ -7,7 +7,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { CLOUD_INIT_COMPLETED_EVENT, FLASH_NOTES_UPDATED_EVENT } from '../constants/events';
 import { cloudService } from './CloudService';
 import { saveWebDavConnection } from './webDavCredentials';
-import { archivePaths, clearFlashCache, readFlashCache } from './flashCache';
+import { archiveEntries, clearFlashCache, readFlashCache } from './flashCache';
 import { applyChanges, normalizeNoteBody, parseNotes, timestamp, trimBlankLines, type FlashNote, type FlashChange } from './flashEntries';
 import {
     bindLegacyDrafts, canReadLegacyDraft, flashPaths, FlashSyncPendingError, getFlashLocationKey, needsFlashSwitch,
@@ -70,7 +70,7 @@ type SyncRequest = 'manual' | 'auto' | 'pending';
 export class FlashNoteService {
     private switching = false;
     private active?: Promise<void>;
-    private archiveRead?: Promise<string>;
+    private archiveRead?: Promise<string | null>;
     private requested?: SyncRequest;
     private lastAutoRead?: { location: string; time: number };
     private status: FlashStatus = { status: 'synced', failed: [] };
@@ -137,10 +137,12 @@ export class FlashNoteService {
 
     parseNotes = parseNotes;
 
-    async getSortedFilePaths(settings = useSettingsStore.getState()) {
+    async getSortedFilePaths(settings = useSettingsStore.getState(), versions?: Map<string, string | undefined>) {
         const main = flashPaths(settings).main;
         const changes = await flashOutbox.read(settings);
-        const paths = new Set([...await archivePaths(settings), ...changes.map(c => c.path)]);
+        const archives = await archiveEntries(settings);
+        for (const { path, version } of archives) versions?.set(path, version);
+        const paths = new Set([...archives.map(a => a.path), ...changes.map(c => c.path)]);
         paths.delete(main);
         return [main, ...[...paths].sort((a, b) => b.localeCompare(a))];
     }
@@ -170,7 +172,7 @@ export class FlashNoteService {
             }
             const copy = await readFlashCache(settings, path);
             const changes = (await flashOutbox.read(settings)).filter(change => change.path === path);
-            if (unavailable && !copy && !changes.length) throw new Error('Archive unavailable');
+            if (unavailable && !copy && !changes.length) return null;
             publish(path);
             return applyChanges(copy?.content ?? '', changes);
         }).finally(() => { this.archiveRead = undefined; });
