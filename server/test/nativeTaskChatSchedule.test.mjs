@@ -55,6 +55,8 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const mainOnlyMarkers = [...mainOnlyFiles, 'MEMORY.md：长期有效的非个人档案类事实和决策'];
   const updatedPreference = 'fixture-user-updated';
   const rules = '你是运行在绿天（Lvtian）中的个人助理。';
+  const scheduledRole = '你的汇报对象是主 Agent';
+  const replyRule = '默认在同一条消息底部附上可点击的快捷回复';
   const codingPersona = 'You are a coding agent powered by the ';
   const plans = new Map();
   let modelError;
@@ -72,12 +74,17 @@ test('main chat schedules an interval and native Schedule delivers after restart
       assert.ok(!hasMarker('You are interacting with the user through the DeepSeek Harness Web GUI'));
       assert.ok(!hasMarker('The runtime context names the DeepSeek Harness implementation checkout'));
       const assertShared = () => {
+        assert.ok(hasMarker(scheduledRole));
+        assert.ok(!hasMarker(replyRule));
         for (const marker of [...sharedMarkers, rules]) {
           assert.equal(requestText.split(marker).length - 1, 1, `expected one copy of ${marker}`);
         }
         for (const marker of [...mainOnlyMarkers, codingPersona, '请每 3 小时运行一次例行检查']) assert.ok(!hasMarker(marker), marker);
       };
       if (hasText(last, '请每 3 小时运行一次例行检查')) {
+        assert.ok(!tools.some(tool => tool.name === 'ask_user_question'));
+        assert.ok(hasMarker(replyRule));
+        assert.ok(!hasMarker(scheduledRole));
         mainSawProfile = [...sharedMarkers, ...mainOnlyMarkers, rules].every(hasMarker);
         assert.ok(!hasMarker(codingPersona));
       }
@@ -86,6 +93,12 @@ test('main chat schedules an interval and native Schedule delivers after restart
         assertShared();
       }
       if (hasText(last, '"assistantText":["HEARTBEAT_OK"]')) assert.fail('A quiet native result must not reach the main model');
+      if (hasText(last, '"source":"native-task-result"')) {
+        assert.ok(hasMarker(replyRule));
+        assert.ok(!hasMarker(scheduledRole));
+        stream(response, { type: 'text', text: '检查完成。\n<!--lvtian-replies:["查看检查明细"]-->' }, 'end_turn');
+        return;
+      }
       const result = last.find(block => block.type === 'tool_result');
       if (result?.tool_use_id === 'quiet-check-read') {
         assert.ok(hasText(result.content, 'isolated quiet check contents'));
@@ -293,9 +306,14 @@ test('main chat schedules an interval and native Schedule delivers after restart
         }
         assert.equal(disposition, quiet ? 'quiet' : 'delivered');
       } finally { reports.close(); }
-      const sent = sessions.getOrCreateSession('main').messages.some(message => message.reportDeliveryId === result.delivery.messageId);
-      assert.equal(sent, !quiet);
-      if (!quiet) assert.equal(scheduleSawPrompt, true);
+      const report = sessions.getOrCreateSession('main').messages.find(message => message.reportDeliveryId === result.delivery.messageId);
+      if (quiet) {
+        assert.equal(report, undefined);
+      } else {
+        assert.equal(scheduleSawPrompt, true);
+        assert.equal(report.content, '检查完成。');
+        assert.deepEqual(report.quickReplies, ['查看检查明细']);
+      }
     }
     assert.equal(Date.parse((await readTask()).scheduledAt) - Date.parse(shortened.scheduledAt), 60000);
   } finally {

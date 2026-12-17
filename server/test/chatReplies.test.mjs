@@ -16,7 +16,7 @@ test('只解析独占末行的快捷回复，格式错误保留正文，去重�
 });
 
 test('快捷回复提示词与解析均限制为 20 个字符，超长不截断发送', () => {
-    assert.match(quickReplyInstructions, /at most 20 characters/);
+    assert.match(quickReplyInstructions, /最多 20 个字符/);
     const parse = label => splitQuickReplies('正文\n<!--lvtian-replies:' + JSON.stringify([label]) + '-->');
     for (const label of ['字'.repeat(20), '字'.repeat(19) + '👍']) {
         assert.deepEqual(parse(label), { text: '正文', replies: [label] });

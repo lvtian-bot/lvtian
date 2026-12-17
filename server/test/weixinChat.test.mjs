@@ -204,7 +204,7 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
     assert.ok(replies[1].content.endsWith('/App 开轮/App 开轮期间的微信消息/App 自己补充'));
     assert.doesNotMatch(JSON.stringify(history), /mock-(?:bot-token|context)/u);
 
-    app.engine.onAutonomousJobReply('main', { engineSessionId: 'isolated', turn: 1, text: '独立后台作业回复' });
+    app.engine.onAutonomousJobReply('main', { engineSessionId: 'isolated', turn: 1, text: '独立后台作业回复\n<!--lvtian-replies:["查看作业明细"]-->' });
     await waitFor(() => pushed.some(id => id.startsWith('job-reply-')));
     // Background replies are also attempted on WeChat with the latest inbound context, without blocking the App.
     await waitFor(() => attempts.some(a => a.text.includes('独立后台作业回复')));
@@ -221,6 +221,9 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
     assert.deepEqual(restored.messages.filter(m => m.role === 'user'), inputs);
     assert.deepEqual(restored.messages.filter(m => m.role === 'assistant').slice(0, replies.length), replies);
     assert.match(restored.messages.at(-1).source, /^autonomous_job_reply$/);
+    assert.equal(restored.messages.at(-1).content, '独立后台作业回复');
+    assert.deepEqual(restored.messages.at(-1).quickReplies, ['查看作业明细']);
+    assert.ok(attempts.every(a => !a.text.includes('lvtian-replies')));
     for (const [reply, context] of [[replies[0], later.context_token], [replies[1], afterApp.context_token]]) {
         const ids = new Set(Array.from({ length: 12 }, (_, index) =>
             'lvtian-' + createHash('sha256').update(`${reply.id}:${index}`).digest('hex').slice(0, 24)));

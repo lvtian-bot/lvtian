@@ -38,6 +38,11 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
         text: ({ session }) => isChat(session) || (session && scheduled.has(session)) ? workspaceRules : '',
     });
     ctx.systemPrompt.section({
+        name: 'lvtian:scheduled-report', order: 10301, interpolate: false,
+        text: ({ session }) => session && scheduled.has(session)
+            ? '你正在后台执行定时任务。你的汇报对象是主 Agent，由主 Agent 负责与用户沟通。' : '',
+    });
+    ctx.systemPrompt.section({
         name: 'lvtian:management', order: 10305, interpolate: false,
         text: ({ session }) => isChat(session) ? '管理绿天服务端、排查运行问题或备份恢复时，先使用 lvtian-management 技能。' : '',
     });

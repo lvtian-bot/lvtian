@@ -83,9 +83,10 @@ test('restart after generated reply reuses persisted reply until delivery is ack
     const f = fixture(t);
     f.store.observe('schedule-1', '每日同步', result());
     f.store.accepted('delivery-1');
-    f.store.generated('delivery-1', '10个仓库的完整明细\n最后一行');
+    f.store.generated('delivery-1', '10个仓库的完整明细\n最后一行', ['重试失败项']);
     let row = f.reopen().next(enabledAt);
     assert.equal(row.reply, '10个仓库的完整明细\n最后一行');
+    assert.deepEqual(row.quickReplies, ['重试失败项']);
     assert.equal(row.attempts, 1);
     // The main-chat event may already exist in the cross-store crash window.
     // Its stable ID lets the server acknowledge without another insertion/model turn.

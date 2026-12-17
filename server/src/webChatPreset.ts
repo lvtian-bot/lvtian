@@ -22,7 +22,7 @@ export async function prepareChatPreset(root: string, taskTools: boolean, source
     if (!preset || preset.config.id !== 'standard' || !Array.isArray(preset.config.plugins)) {
         throw new Error('web_standard_preset_unavailable');
     }
-    const owned = new Set(['agent-instructions', 'tool-schedule']);
+    const excluded = new Set(['agent-instructions', 'tool-schedule', 'tool-ask-user']);
     const host: object[] = [];
     if (source) {
         // 主聊天与冷启动目录读取共用官方文件提供方。按 profile -> home 顺序继承用户补丁配置。
@@ -52,11 +52,11 @@ export async function prepareChatPreset(root: string, taskTools: boolean, source
                 customSkillDirs: custom ?? [],
             },
         });
-        owned.add('skill-filesystem');
+        excluded.add('skill-filesystem');
     }
     preset.id = 'preset-lvtian-chat';
     preset.config.id = CHAT_PRESET;
-    preset.config.plugins = preset.config.plugins.filter(p => !owned.has(p.id));
+    preset.config.plugins = preset.config.plugins.filter(p => !excluded.has(p.id));
     if (taskTools) preset.config.plugins.push({
         id: 'lvtian-task-tool-bridge', config: { web: true }, name: fileURLToPath(new URL('./nativeTaskToolBridge.js', import.meta.url)),
     });
