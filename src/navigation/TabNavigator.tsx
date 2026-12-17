@@ -60,7 +60,7 @@ const ChatStackScreen = () => {
             <ChatStack.Screen
                 name="WorkRecords"
                 component={WorkOverviewScreen}
-                options={{ headerShown: false }}
+                options={{ headerShown: false, animation: 'slide_from_left' }}
             />
         </ChatStack.Navigator>
     );

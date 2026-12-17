@@ -14,7 +14,7 @@ import { TodoScreen } from './TodoScreen';
 import { WorkRecordsScreen } from './WorkRecordsScreen';
 import { SubagentsScreen } from './SubagentsScreen';
 import { PageTopBar } from '../components/PageTopBar';
-import { WorkCloseButton, workCloseButtonSize } from '../components/WorkCloseButton';
+import { WorkNavigationButton, workNavigationButtonSize } from '../components/WorkNavigationButton';
 
 const pages = ['Records', 'TodoScreen', 'Subagents'] as const;
 const Tabs = createMaterialTopTabNavigator<Record<typeof pages[number], undefined>>();
@@ -79,9 +79,9 @@ export function WorkOverviewScreen({ navigation }: NativeStackScreenProps<ChatSt
     return (
         <SafeAreaView edges={['left', 'right']} style={styles.page}>
             <PageTopBar>
-                <View style={styles.headerBalance} />
+                <WorkNavigationButton action="back" onPress={navigation.goBack} />
                 <ChatAvatar />
-                <WorkCloseButton onClose={navigation.goBack} />
+                <View style={styles.headerBalance} />
             </PageTopBar>
             <Tabs.Navigator initialRouteName="Records" backBehavior="none" tabBar={WorkTabs}
                 screenOptions={{ lazy: true, swipeEnabled: false }}
@@ -96,7 +96,7 @@ export function WorkOverviewScreen({ navigation }: NativeStackScreenProps<ChatSt
 
 const getStyles = themedStyles(colors => StyleSheet.create({
     page: { flex: 1, backgroundColor: colors.background },
-    headerBalance: { width: workCloseButtonSize },
+    headerBalance: { width: workNavigationButtonSize },
     tabs: {
         alignSelf: 'center', flexDirection: 'row', width: '94%', maxWidth: 480, padding: 3, borderRadius: 28,
         backgroundColor: colors.surface, marginTop: theme.spacing.sm, marginBottom: theme.spacing.xs,

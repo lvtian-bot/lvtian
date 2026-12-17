@@ -12,7 +12,7 @@ import { taskDateTime, taskFrequency, taskResultStatus, taskTimeZone } from '../
 import { theme } from '../utils/theme';
 import { feedCardStyles } from './feedCardStyles';
 import { PageTopBar } from './PageTopBar';
-import { WorkCloseButton, workCloseButtonSize } from './WorkCloseButton';
+import { WorkNavigationButton, workNavigationButtonSize } from './WorkNavigationButton';
 
 type HistoryPage = Exclude<AutomaticTaskHistory, { code: string }>;
 type Receipt = AutomaticTaskDelivery & { readonly prompt?: string };
@@ -147,9 +147,9 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
     const zone = taskTimeZone(task);
     return <SafeAreaView edges={['bottom', 'left', 'right']} style={feedCardStyles(colors).page}>
         <PageTopBar>
-            <View style={styles.headerBalance} />
+            <WorkNavigationButton onPress={onClose} />
             <Text accessibilityRole="header" style={[body, styles.headerTitle]}>{t('automaticTasks.detail')}</Text>
-            <WorkCloseButton onClose={onClose} />
+            <View style={styles.headerBalance} />
         </PageTopBar>
         <FlatList data={records} keyExtractor={row => row.messageId}
             contentContainerStyle={[feedCardStyles(colors).list, styles.content]}
@@ -200,7 +200,7 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
 
 const getStyles = themedStyles(colors => StyleSheet.create({
     headerTitle: { flex: 1, textAlign: 'center', fontWeight: '600', color: colors.text },
-    headerBalance: { width: workCloseButtonSize },
+    headerBalance: { width: workNavigationButtonSize },
     content: { paddingBottom: theme.spacing.xxl, flexGrow: 1 },
     taskTitle: { fontWeight: '600', color: colors.text, marginBottom: theme.spacing.md },
     sectionTitle: { fontWeight: '600', color: colors.text, marginBottom: theme.spacing.xs },
