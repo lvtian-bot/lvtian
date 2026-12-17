@@ -64,7 +64,7 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     function startEngine() {
         sessions = new SessionManager(dataDir);
         engine = new WebEngineManager(workspace, memory, sessions, {
-            dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
+            dshProfileDir: path.join(dshHome, 'profiles', 'web'),
             additionalPatches: [synthetic],
             privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), HOME: root, USERPROFILE: root },
         });

@@ -910,7 +910,7 @@ async function buildWiredServer(engineOptions = {}, managerOptions = {}) {
         };
     };
     const engine = new WebEngineManager(tmp, memoryManager, sessionManager, {
-        dshProfileDir: path.join(tmp, '.dsh', 'profiles', 'acp'), connectEngine, ...managerOptions,
+        dshProfileDir: path.join(tmp, '.dsh', 'profiles', 'web'), connectEngine, ...managerOptions,
     });
     const { authorizedKeysPath, keyPair } = setupTestAuth(tmp);
     const config = {

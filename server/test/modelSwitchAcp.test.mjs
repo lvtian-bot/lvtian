@@ -31,8 +31,8 @@ async function waitFor(read, description) {
 test('App model API switches the same real Web session through requests, jobs and recovery', { timeout: 90_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-acp-model-'));
     const dshHome = path.join(root, '.dsh');
-    const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
-    const patchFile = path.join(dshProfileDir, 'cordis.patch.yml');
+    const dshProfileDir = path.join(dshHome, 'profiles', 'web');
+    const patchFile = path.join(dshProfileDir, 'lvtian.patch.yml');
     const overlay = path.join(root, 'local-models.patch.yml');
     const dataDir = path.join(root, 'data');
     const { keyPair, authorizedKeysPath } = setupTestAuth(root);

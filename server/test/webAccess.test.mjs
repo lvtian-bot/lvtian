@@ -186,7 +186,7 @@ test('受管 web overlay 生成幂等、防篡改且已在服务端入口挂载'
 
     const host = await fs.readFile(new URL('../src/nativeTaskHost.ts', import.meta.url), 'utf8');
     assert.match(host, /const webOverlay = await prepareWebAccessOverlay\(root\)/);
-    assert.match(host, /'--patch', webOverlay/);
+    assert.match(host, /contextOverlay, webOverlay/);
 });
 
 test('真实 DSH 合成配置：acp 与 web profile 统一覆盖为 Search API + 本机 http Fetch', async t => {
@@ -216,7 +216,7 @@ test('真实主聊天 Web：忽略旧 profile web 配置，搜索走 Search API 
     const workspace = path.join(root, 'workspace');
     const dataDir = path.join(root, 'data');
     const dshHome = path.join(root, '.dsh');
-    const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
+    const dshProfileDir = path.join(dshHome, 'profiles', 'web');
     const apiKey = 'acp-test-search-key';
     const mock = await createMockWebServer(apiKey, 'acp web access verified');
     let engine;
@@ -293,9 +293,8 @@ test('真实原生定时任务：共享主密钥走 Search API 且抓网页走�
     const dataDir = path.join(root, 'data');
     const nativeRoot = path.join(dataDir, 'native-tasks');
     const dshHome = path.join(root, '.dsh');
-    const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
-    const mainProfilePatch = path.join(dshProfileDir, 'cordis.patch.yml');
-    const nativeWebProfile = path.join(nativeRoot, 'home', 'profiles', 'web');
+    const dshProfileDir = path.join(dshHome, 'profiles', 'web');
+    const mainProfilePatch = path.join(dshProfileDir, 'lvtian.patch.yml');
     const sharedKey = 'shared-main-search-key';
     const mock = await createMockWebServer(sharedKey, 'native web access verified');
     let runtime;
@@ -308,7 +307,6 @@ test('真实原生定时任务：共享主密钥走 Search API 且抓网页走�
 
     await fs.mkdir(workspace, { recursive: true });
     await fs.mkdir(dshProfileDir, { recursive: true });
-    await fs.mkdir(nativeWebProfile, { recursive: true });
     await fs.writeFile(path.join(dshHome, '.credentials.yaml'), yaml.stringify({
         version: 1,
         refs: { DEEPSEEK_API_KEY: sharedKey },
@@ -317,7 +315,7 @@ test('真实原生定时任务：共享主密钥走 Search API 且抓网页走�
     setDshModelSelection(flash, dshProfileDir);
     setDshPermissionMode('danger-full-access', dshProfileDir);
 
-    await fs.writeFile(path.join(nativeWebProfile, 'cordis.patch.yml'), yaml.stringify([
+    await fs.writeFile(path.join(dshProfileDir, 'cordis.patch.yml'), yaml.stringify([
         { id: 'llm-deepseek', config: { baseURL: mock.baseURL } },
         { id: 'session-title-llm', disabled: true },
         { id: 'web', config: { searchProvider: 'deepseek-official', fetchProvider: 'deepseek-fetch-api' } },

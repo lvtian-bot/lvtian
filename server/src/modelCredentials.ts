@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { createLaunchEnvironmentSnapshot, DSH_LAUNCH_ENVIRONMENT_KEY } from '@deepseek-ai/dsh-launch-environment';
 import { Context } from '@deepseek-ai/cordis';
 import { AuthorizationService } from '@deepseek-ai/dsh-authorization';
 import { credentialKey, credentialRef, type CredentialKey, type CredentialRecord } from '@deepseek-ai/dsh-credentials';
@@ -7,6 +9,7 @@ import { LocalCredentialProvider, parseCredentialsDocument, resolveSpec } from '
 import { LlmRuntime } from '@deepseek-ai/dsh-llm';
 import * as piAi from '@deepseek-ai/dsh-llm-pi-ai';
 import type { AccountUsageService } from './accountUsage.js';
+import { readDshEnvironment } from './dshConfigManager.js';
 
 const codexKey = credentialKey('llm-pi-ai', 'openai-codex');
 const deepSeekRef = credentialRef('DEEPSEEK_API_KEY');
@@ -27,7 +30,7 @@ export function readUsageCredentials(dshHome: string) {
     const chat = records.get(codexKey);
     return {
         codexPayload: chat?.kind === 'grant' ? chat.payload : undefined,
-        deepSeekKey: (refs.get(deepSeekRef) ?? process.env[deepSeekRef])?.trim() || undefined,
+        deepSeekKey: (refs.get(deepSeekRef) ?? readDshEnvironment(dshHome)[deepSeekRef])?.trim() || undefined,
     };
 }
 
@@ -56,6 +59,9 @@ export class ModelCredentialsService {
     private async createRuntime(attempt?: AuthorizationAttempt): Promise<Context> {
         const ctx = new Context();
         try {
+            ctx.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([{
+                source: 'user-env', path: path.join(this.dshHome, '.env'), values: readDshEnvironment(this.dshHome),
+            }]));
             const config = { dshHome: this.dshHome };
             if (attempt) {
                 const pending = attempt;

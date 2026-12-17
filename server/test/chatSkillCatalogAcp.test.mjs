@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { access, mkdir, mkdtemp, readFile, rename, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -13,19 +14,23 @@ import yaml from 'yaml';
 import { DatabaseSync } from 'node:sqlite';
 import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
-test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一目录', { timeout: 40_000 }, async t => {
+test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一目录', { timeout: 55_000 }, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-skills-'));
     const workspace = path.join(root, 'workspace');
     const nextWorkspace = path.join(workspace, 'other');
-    const dshHome = path.join(root, 'dsh-home');
-    const agentsHome = path.join(root, 'agents-home');
-    const profile = path.join(dshHome, 'profiles', 'acp');
     const configDir = path.join(root, '.config', 'lvtian');
+    const dshHome = path.join(configDir, 'dsh');
+    const agentsHome = path.join(dshHome, 'agents');
+    const profile = path.join(dshHome, 'profiles', 'web');
+    const officialHome = path.join(root, '.dsh');
+    const officialAgents = path.join(root, '.agents');
+    const officialWorkspace = path.join(root, 'official-workspace');
     const dataDir = path.join(root, 'data');
     const captureFile = path.join(root, 'captured.jsonl');
     const customSkills = path.join(root, 'profile-skills');
     const { keyPair, authorizedKeysPath } = setupTestAuth(configDir);
     let child;
+    let official;
     let socket;
     let logs = '';
 
@@ -39,6 +44,11 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     }
     t.after(async () => {
         await stop();
+        if (official && official.exitCode === null && official.signalCode === null) {
+            const exited = once(official, 'exit');
+            official.kill();
+            await exited;
+        }
         await rm(root, { recursive: true, force: true });
     });
 
@@ -60,22 +70,17 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     await skill(projectAgents, 'project-agent', '项目 Agents 技能');
     await skill(path.join(dshHome, 'skills'), 'user-dsh', '用户 DSH 技能');
     await skill(path.join(agentsHome, 'skills'), 'user-agent', '用户 Agents 技能');
-    await skill(customSkills, 'profile-only', 'ACP profile 配置的技能');
+    await skill(customSkills, 'profile-only', '绿天 Web profile 配置的技能');
     await skill(projectDsh, 'user-only', '允许用户直接选择', { 'disable-model-invocation': true });
     await skill(projectDsh, 'model-only', '仅允许模型调用', { 'user-invocable': false });
     await skill(path.join(nextWorkspace, '.dsh', 'skills'), 'other-workspace', '另一个工作区技能');
     await writeFile(path.join(projectAgents, 'invalid.md'), '# 缺少技能元数据\n');
 
     await writeFile(path.join(profile, 'cordis.patch.yml'), yaml.stringify([
-        { id: 'acp', config: { provider: 'lvtian-context-test', model: 'synthetic' } },
         { id: 'agent-default-model', config: { provider: 'lvtian-context-test', model: 'synthetic' } },
         { id: 'skill-filesystem', config: { customSkillDirs: [customSkills] } },
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
-    ]));
-    const webProfile = path.join(dataDir, 'chat-web', 'home', 'profiles', 'web');
-    await mkdir(webProfile, { recursive: true });
-    await writeFile(path.join(webProfile, 'cordis.patch.yml'), yaml.stringify([
         { insert: [{ id: 'local-skill-capture', name: fileURLToPath(new URL('./fixtures/chatSkillCapturePlugin.mjs', import.meta.url)),
             config: { captureFile, nextWorkspace } }] },
     ]));
@@ -85,7 +90,7 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     const { port } = listener.address();
     await new Promise(resolve => listener.close(resolve));
     await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
-        host: '127.0.0.1', port, authorizedKeysPath, dataDir, workspace, dshProfileDir: profile,
+        host: '127.0.0.1', port, authorizedKeysPath, dataDir, workspace,
     }));
     const origin = `http://127.0.0.1:${port}`;
     const packets = [];
@@ -103,7 +108,7 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
         child = spawn(process.execPath, [fileURLToPath(new URL('../dist/index.js', import.meta.url))], {
             cwd: workspace,
             env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
-                HOME: root, USERPROFILE: root, DSH_HOME: dshHome, DSH_AGENTS_HOME: agentsHome, DSH_TELEMETRY_DISABLED: '1' },
+                HOME: root, USERPROFILE: root, DSH_HOME: officialHome, DSH_AGENTS_HOME: officialAgents, DSH_TELEMETRY_DISABLED: '1' },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         child.stdout.on('data', data => { logs += data; });
@@ -132,7 +137,7 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     const management = { name: 'lvtian-management', description: '查询绿天服务端的版本、状态和日志，处理配置、备份恢复、重启与升级。' };
     const expected = [
         management,
-        { name: 'profile-only', description: 'ACP profile 配置的技能' },
+        { name: 'profile-only', description: '绿天 Web profile 配置的技能' },
         { name: 'project-agent', description: '项目 Agents 技能' },
         { name: 'same-name', description: '项目 DSH 获胜\n原生多行简介' },
         { name: 'user-agent', description: '用户 Agents 技能' },
@@ -140,6 +145,33 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
         { name: 'user-only', description: '允许用户直接选择' },
     ];
     assert.deepEqual(await catalog(), expected);
+    await assert.rejects(access(officialHome), { code: 'ENOENT' });
+    await assert.rejects(access(officialAgents), { code: 'ENOENT' });
+
+    await mkdir(officialWorkspace);
+    await skill(path.join(officialHome, 'skills'), 'official-user', '官方用户级技能');
+    await skill(path.join(officialAgents, 'skills'), 'official-agent', '官方 Agents 技能');
+    const officialProfile = path.join(officialHome, 'profiles', 'web');
+    await mkdir(officialProfile, { recursive: true });
+    const officialPatch = path.join(officialProfile, 'cordis.patch.yml');
+    const officialSettings = yaml.stringify([{ id: 'sandbox-policy', config: { mode: 'danger-full-access' } }]);
+    await writeFile(officialPatch, officialSettings);
+    const officialBin = path.join(path.dirname(createRequire(import.meta.url).resolve('@deepseek-ai/dsh/package.json')), 'lib', 'bin.js');
+    official = spawn(process.execPath, [officialBin, 'web', '--port', '0', '--no-open'], {
+        cwd: officialWorkspace,
+        env: { PATH: process.env.PATH, HOME: root, USERPROFILE: root, DSH_TELEMETRY_DISABLED: '1' },
+        stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    let officialReady = false;
+    official.stdout.setEncoding('utf8').on('data', line => {
+        officialReady ||= /http:\/\/127\.0\.0\.1:\d+/.test(line);
+    });
+    await until(() => officialReady);
+    assert.deepEqual(await catalog(), expected);
+    const permit = await fetch(`${origin}/api/permission`, {
+        headers: { Authorization: `Bearer ${sessionToken}` },
+    });
+    assert.equal((await permit.json()).permissionMode, 'workspace-write');
     assert.equal(binding(), undefined);
     await assert.rejects(readFile(captureFile), { code: 'ENOENT' });
 
@@ -198,4 +230,6 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     assert.deepEqual(await catalog(), otherCatalog);
     assert.equal(binding(), originalBinding);
     assert.equal(await readFile(captureFile, 'utf8'), beforeLookup);
+    assert.equal(await readFile(officialPatch, 'utf8'), officialSettings);
+    assert.equal(official.exitCode, null);
 });

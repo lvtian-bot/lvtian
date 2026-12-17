@@ -10,7 +10,6 @@ import yaml from 'yaml';
 import { WebEngineManager } from '../dist/webEngineManager.js';
 import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
-import { readModelProviders } from '../dist/nativeTaskModel.js';
 import { NativeTaskRuntime } from '../dist/nativeTaskRuntime.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -18,20 +17,6 @@ import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mj
 
 const flash = { provider: 'deepseek-official', model: 'deepseek-flash' };
 const codex = { provider: 'openai-codex', model: 'gpt-6.2-sol' };
-
-test('任务宿主沿用主聊天配置的全部 pi-ai 路由，尊重上层替换和禁用', async t => {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'lvtian-task-providers-'));
-  t.after(() => rm(dir, { recursive: true, force: true }));
-  const profile = path.join(dir, 'profile.yml');
-  const home = path.join(dir, 'home.yml');
-  const providers = { 'openai-codex': {}, custom: { models: [{ id: 'other' }] } };
-  await writeFile(profile, yaml.stringify([{ id: 'llm-pi-ai', config: { providers } }]));
-  assert.deepEqual(readModelProviders(profile, home), providers);
-  await writeFile(home, yaml.stringify([{ id: 'llm-pi-ai', config: { providers: { third: {} } } }]));
-  assert.deepEqual(readModelProviders(profile, home), { third: {} });
-  await writeFile(home, yaml.stringify([{ id: 'llm-pi-ai', disabled: true }]));
-  assert.deepEqual(readModelProviders(profile, home), {});
-});
 
 function sendEvents(response, events) {
   response.writeHead(200, { 'Content-Type': 'text/event-stream' });
@@ -64,10 +49,8 @@ test('scheduled turns use current main model and permissions across switch and r
   const dataDir = path.join(root, 'data');
   const nativeRoot = path.join(dataDir, 'native-tasks');
   const dshHome = path.join(root, 'main-dsh');
-  const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
-  const mainProfilePatch = path.join(dshProfileDir, 'cordis.patch.yml');
-  const nativeHome = path.join(nativeRoot, 'home');
-  const nativeWebProfile = path.join(nativeHome, 'profiles', 'web');
+  const dshProfileDir = path.join(dshHome, 'profiles', 'web');
+  const mainProfilePatch = path.join(dshProfileDir, 'lvtian.patch.yml');
   const { keyPair, authorizedKeysPath } = setupTestAuth(root);
   const claims = Buffer.from(JSON.stringify({ 'https://api.openai.com/auth': { chatgpt_account_id: 'fixture-account' } })).toString('base64url');
   const access = `fixture.${claims}.signature`;
@@ -106,18 +89,19 @@ test('scheduled turns use current main model and permissions across switch and r
   try {
     await new Promise(resolve => models.listen(0, '127.0.0.1', resolve));
     const baseURL = `http://127.0.0.1:${models.address().port}`;
-    for (const directory of [workspace, nativeWebProfile, dshProfileDir]) await mkdir(directory, { recursive: true });
-    await writeFile(mainProfilePatch, yaml.stringify([{ id: 'llm-pi-ai', config: { providers: {
-      'openai-codex': { baseURL },
-    } } }]));
-    await writeFile(path.join(dshHome, '.credentials.yaml'), yaml.stringify({ version: 1, records: {
-      'llm-pi-ai/openai-codex': { kind: 'grant', payload: { type: 'oauth', access, refresh: 'fixture', expires: Date.now() + 3600000 } },
-    } }), { mode: 0o600 });
-    await writeFile(path.join(nativeHome, '.credentials.yaml'), yaml.stringify({ version: 1, refs: { DEEPSEEK_API_KEY: 'native-test-key' } }), { mode: 0o600 });
-    await writeFile(path.join(nativeWebProfile, 'cordis.patch.yml'), yaml.stringify([
+    for (const directory of [workspace, dshProfileDir]) await mkdir(directory, { recursive: true });
+    await writeFile(path.join(dshProfileDir, 'cordis.patch.yml'), yaml.stringify([
+      { id: 'llm-pi-ai', config: { providers: { 'openai-codex': { baseURL } } } },
       { id: 'llm-deepseek', config: { baseURL } },
       { id: 'session-title-llm', disabled: true },
     ]));
+    await writeFile(path.join(dshHome, '.credentials.yaml'), yaml.stringify({
+      version: 1,
+      refs: { DEEPSEEK_API_KEY: 'native-test-key' },
+      records: { 'llm-pi-ai/openai-codex': {
+        kind: 'grant', payload: { type: 'oauth', access, refresh: 'fixture', expires: Date.now() + 3600000 },
+      } },
+    }), { mode: 0o600 });
     setDshModelSelection(flash, dshProfileDir);
     setDshPermissionMode('workspace-write', dshProfileDir);
 

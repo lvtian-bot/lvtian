@@ -131,7 +131,7 @@ test('iLink and App share main Web with bidirectional FIFO supplements, durable 
         const sessions = new SessionManager(dataDir);
         const memory = new MemoryManager(workspace);
         const engine = new WebEngineManager(workspace, memory, sessions, {
-            dshProfileDir: path.join(dshHome, 'profiles', 'acp'),
+            dshProfileDir: path.join(dshHome, 'profiles', 'web'),
             privateEnvironment: { DSH_HOME: dshHome, DSH_AGENTS_HOME: path.join(root, '.agents'), LVTIAN_TEST_CHAT_GATE: gate },
             additionalPatches: [model, await prepareAutonomousJobReplyOverlay(dataDir)], autonomousJobReplies: true,
         });

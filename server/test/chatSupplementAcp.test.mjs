@@ -18,7 +18,7 @@ import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mj
 async function openChat(t, nativeWait = false) {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-chat-delivery-'));
     const dshHome = path.join(root, '.dsh');
-    const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
+    const dshProfileDir = path.join(dshHome, 'profiles', 'web');
     const synthetic = path.join(root, 'synthetic.patch.yml');
     await fs.writeFile(synthetic, yaml.stringify([
         { id: 'acp', config: { provider: 'local-chat', model: 'synthetic' } },

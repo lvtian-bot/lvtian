@@ -43,7 +43,7 @@ function connectMockEngine(mockApp) {
     };
 }
 
-test('DshConfigManager: 官方规范 ID 读写、approval 联动、旧配置迁移与原子保护', async () => {
+test('DshConfigManager: 原生权限配置、approval 联动与原子保护', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-dsh-config-test-'));
     try {
         // 1. 空目录默认返回 workspace-write
@@ -51,33 +51,12 @@ test('DshConfigManager: 官方规范 ID 读写、approval 联动、旧配置迁�
         assert.equal(willDshPermissionChange('workspace-write', tmpDir), false);
         assert.equal(willDshPermissionChange('danger-full-access', tmpDir), true);
 
-        // 2. 模拟文件中已存在其它插件 patch 与旧版非标 sandboxPolicy 配置
-        const patchFile = path.join(tmpDir, 'cordis.patch.yml');
-        const initialPatches = [
-            { id: 'custom-logger', config: { level: 'debug' } },
-            { id: 'sandboxPolicy', config: { mode: 'danger-full-access' } },
-        ];
-        fs.writeFileSync(patchFile, yaml.stringify(initialPatches), 'utf8');
+        const patchFile = path.join(tmpDir, 'lvtian.patch.yml');
+        fs.writeFileSync(patchFile, yaml.stringify([{ id: 'custom-logger', config: { level: 'debug' } }]), 'utf8');
+        assert.equal(getDshPermissionMode(tmpDir), 'workspace-write');
 
-        // 验证兼容读取旧版非标 ID，且因待迁移，任何设置都会触发变更
-        assert.equal(getDshPermissionMode(tmpDir), 'danger-full-access');
-        assert.equal(willDshPermissionChange('danger-full-access', tmpDir), true, '存在旧条目时应判定需要变更以触发清理迁移');
-
-        // 2.5 验证两项共存时优先匹配标准项：若旧条目排在前面 (danger)，标准条目在后 (workspace)，必须优先取标准项 (workspace)
-        const mixedPatches = [
-            { id: 'sandboxPolicy', config: { mode: 'danger-full-access' } },
-            { id: 'sandbox-policy', config: { mode: 'workspace-write' } },
-            { id: 'approval', config: { policy: 'ask' } },
-        ];
-        fs.writeFileSync(patchFile, yaml.stringify(mixedPatches), 'utf8');
-        assert.equal(getDshPermissionMode(tmpDir), 'workspace-write', '标准 sandbox-policy 项应拥有更高优先级');
-
-        // 重设回待迁移状态供后续步骤验证
-        fs.writeFileSync(patchFile, yaml.stringify(initialPatches), 'utf8');
-
-        // 3. 设置为 danger-full-access：平滑清理旧版 sandboxPolicy，规范写入 sandbox-policy 与 approval (never)
         const changed = setDshPermissionMode('danger-full-access', tmpDir);
-        assert.equal(changed, true, '清理旧标识并规范写入应判定为发生变更');
+        assert.equal(changed, true, '写入应判定为发生变更');
         assert.equal(getDshPermissionMode(tmpDir), 'danger-full-access');
 
         const afterSet = yaml.parse(fs.readFileSync(patchFile, 'utf8'));
@@ -87,7 +66,6 @@ test('DshConfigManager: 官方规范 ID 读写、approval 联动、旧配置迁�
         assert.equal(afterSet[1].config.mode, 'danger-full-access');
         assert.equal(afterSet[2].id, 'approval');
         assert.equal(afterSet[2].config.policy, 'never');
-        assert.ok(!afterSet.some((item) => item.id === 'sandboxPolicy'), '旧版 sandboxPolicy 应被完全移除');
 
         // 4. 幂等性测试：再次设置相同模式，返回 false 且文件内容保持不变
         assert.equal(willDshPermissionChange('danger-full-access', tmpDir), false, '配置已一致时预测应为无变更');
@@ -120,7 +98,7 @@ test('DshConfigManager: 官方规范 ID 读写、approval 联动、旧配置迁�
     }
 });
 
-test('DshConfigManager: 模型选择读写、双条目同步维护、既有字段保留与原子保护', async () => {
+test('DshConfigManager: 模型选择读写、既有字段保留与原子保护', async () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-dsh-model-test-'));
     try {
         // 1. 空目录：未选择返回 null，任何写入都判定为变更
@@ -128,47 +106,22 @@ test('DshConfigManager: 模型选择读写、双条目同步维护、既有字�
         const gptOption = { provider: 'openai-codex', model: 'gpt-6.1-sol' };
         const flashOption = { provider: 'deepseek-official', model: 'deepseek-flash' };
 
-        // 2. 补丁文件不存在时写入：创建文件并同步写入 acp 与 agent-default-model 两个条目
-        assert.equal(setDshModelSelection(gptOption, tmpDir), true, '补丁文件缺失时首次写入应判定为变更');
+        assert.equal(setDshModelSelection(gptOption, tmpDir), true);
         assert.deepEqual(getDshModelSelection(tmpDir), gptOption);
-        assert.equal(setDshModelSelection(gptOption, tmpDir), false, '相同有效配置再次设置应判定为幂等未变更');
-
-        // 3. 模拟生产形态：已存在其它插件 patch，acp 条目携带额外配置字段，且缺少 agent-default-model 条目
-        const patchFile = path.join(tmpDir, 'cordis.patch.yml');
+        assert.equal(setDshModelSelection(gptOption, tmpDir), false);
+        const patchFile = path.join(tmpDir, 'lvtian.patch.yml');
+        const other = { id: 'sandbox-policy', config: { mode: 'workspace-write' } };
         fs.writeFileSync(patchFile, yaml.stringify([
-            { id: 'custom-logger', config: { level: 'debug' } },
-            { id: 'acp', config: { provider: 'openai-codex', model: 'gpt-6.1-sol', sessionListPageSize: 50 } },
-        ]), 'utf8');
-        assert.deepEqual(getDshModelSelection(tmpDir), gptOption);
-        assert.equal(setDshModelSelection(gptOption, tmpDir), true, '补齐缺失条目应判定为变更');
-
-        // 4. 切换模型：两个条目的 provider/model 同步更新，acp 的既有额外字段与其它插件 patch 原样保留
+            other, { id: 'agent-default-model', config: gptOption },
+        ]));
         assert.equal(setDshModelSelection(flashOption, tmpDir), true);
         assert.deepEqual(getDshModelSelection(tmpDir), flashOption);
-        const afterSwitch = yaml.parse(fs.readFileSync(patchFile, 'utf8'));
-        assert.equal(afterSwitch.length, 3, '应包含 custom-logger, acp, agent-default-model');
-        assert.equal(afterSwitch[0].id, 'custom-logger');
-        assert.equal(afterSwitch[1].id, 'acp');
-        assert.equal(afterSwitch[1].config.provider, 'deepseek-official');
-        assert.equal(afterSwitch[1].config.model, 'deepseek-flash');
-        assert.equal(afterSwitch[1].config.sessionListPageSize, 50, 'acp 条目的非模型字段必须原样保留');
-        assert.equal(afterSwitch[2].id, 'agent-default-model');
-        assert.equal(afterSwitch[2].config.provider, 'deepseek-official');
-        assert.equal(afterSwitch[2].config.model, 'deepseek-flash');
-
-        // 5. 条目 config 缺失或结构异常：整体重建该条目 config，不向非对象展开
-        fs.writeFileSync(patchFile, yaml.stringify([{ id: 'acp' }]), 'utf8');
-        assert.equal(getDshModelSelection(tmpDir), null, '条目缺字段时应视为未选择');
+        assert.deepEqual(yaml.parse(fs.readFileSync(patchFile, 'utf8')), [
+            other, { id: 'agent-default-model', config: flashOption },
+        ]);
+        fs.writeFileSync(patchFile, yaml.stringify([{ id: 'agent-default-model' }]));
+        assert.equal(getDshModelSelection(tmpDir), null);
         assert.equal(setDshModelSelection(flashOption, tmpDir), true);
-        const afterRebuild = yaml.parse(fs.readFileSync(patchFile, 'utf8'));
-        assert.equal(afterRebuild[0].config.provider, 'deepseek-official');
-        assert.equal(afterRebuild[1].id, 'agent-default-model');
-
-        // 5.5 仅配置共享默认条目：读取应回退到 agent-default-model，不再误报未选择
-        fs.writeFileSync(patchFile, yaml.stringify([
-            { id: 'agent-default-model', config: { provider: 'deepseek-official', model: 'deepseek-flash' } },
-        ]), 'utf8');
-        assert.deepEqual(getDshModelSelection(tmpDir), flashOption, '仅共享默认条目时应回退读取');
 
         // 6. 损坏或非法 YAML 保护：抛出异常并保留原始文件内容，禁止静默覆盖清空
         const corruptedContent = ':::invalid:model:yaml:::';
@@ -263,7 +216,7 @@ test('WebEngineManager: triggerHandover 即时提炼、重置底层绑定并无�
 
         const engine = new WebEngineManager(workspaceDir, memoryManager, sessionManager, {
             connectEngine: connectMockEngine(mockApp),
-            dshProfileDir: path.join(tmpDir, 'dsh', 'profiles', 'acp'),
+            dshProfileDir: path.join(tmpDir, 'dsh', 'profiles', 'web'),
             contextConsolidator: mockConsolidator,
         });
 
@@ -311,7 +264,7 @@ test('WebEngineManager: triggerHandover 中断运行中任务并广播 stopped�
     try {
         const workspaceDir = path.join(tmpDir, 'workspace');
         const dataDir = path.join(tmpDir, 'data');
-        const dshProfileDir = path.join(tmpDir, 'dsh', 'profiles', 'acp');
+        const dshProfileDir = path.join(tmpDir, 'dsh', 'profiles', 'web');
         fs.mkdirSync(workspaceDir, { recursive: true });
         fs.mkdirSync(dataDir, { recursive: true });
 
@@ -410,7 +363,7 @@ test('WebEngineManager: 轮换交接首轮 prompt 被中断退出时，绝不擦
     try {
         const workspaceDir = path.join(tmpDir, 'workspace');
         const dataDir = path.join(tmpDir, 'data');
-        const dshProfileDir = path.join(tmpDir, 'dsh', 'profiles', 'acp');
+        const dshProfileDir = path.join(tmpDir, 'dsh', 'profiles', 'web');
         fs.mkdirSync(workspaceDir, { recursive: true });
         fs.mkdirSync(dataDir, { recursive: true });
 
@@ -485,7 +438,7 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
     try {
         const workspaceDir = path.join(tmpDir, 'workspace');
         const dataDir = path.join(tmpDir, 'data');
-        const dshProfileDir = path.join(tmpDir, 'dsh', 'profiles', 'acp');
+        const dshProfileDir = path.join(tmpDir, 'dsh', 'profiles', 'web');
         fs.mkdirSync(workspaceDir, { recursive: true });
         fs.mkdirSync(dataDir, { recursive: true });
         fs.mkdirSync(dshProfileDir, { recursive: true });
@@ -645,25 +598,8 @@ test('Server API: GET/POST /api/permission 接口鉴权、参数校验与联动'
         const updatedData = await getUpdated.json();
         assert.equal(updatedData.permissionMode, 'danger-full-access');
 
-        // 7.5 当存在旧版 sandboxPolicy 待迁移时，即使目标模式与当前一致，运行中任务门禁也应生效拦截
-        const patchFileForMigration = path.join(dshProfileDir, 'cordis.patch.yml');
-        fs.writeFileSync(patchFileForMigration, yaml.stringify([
-            { id: 'sandboxPolicy', config: { mode: 'danger-full-access' } }
-        ]), 'utf8');
-        mockEngine.isRunning = (sid) => sid === 'main';
-        const busyMigrationRes = await fetch(`${baseUrl}/api/permission`, {
-            method: 'POST',
-            headers: {
-                Authorization: `Bearer ${sessionToken}`,
-                'Content-Type': 'application/json',
-            },
-            body: JSON.stringify({ permissionMode: 'danger-full-access' }),
-        });
-        assert.equal(busyMigrationRes.status, 409, '待迁移变更在任务执行中时应被拦截');
-        mockEngine.isRunning = () => false;
-
         // 8. 配置文件损坏时 POST 请求应返回 500，绝不走 changed: false 假阳性误判
-        const patchFile = path.join(dshProfileDir, 'cordis.patch.yml');
+        const patchFile = path.join(dshProfileDir, 'lvtian.patch.yml');
         fs.writeFileSync(patchFile, ':::corrupted:yaml:::', 'utf8');
         const postCorruptRes = await fetch(`${baseUrl}/api/permission`, {
             method: 'POST',
@@ -688,7 +624,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
     try {
         const workspaceDir = path.join(tmpDir, 'workspace');
         const dataDir = path.join(tmpDir, 'data');
-        const dshProfileDir = path.join(tmpDir, 'dsh', 'profiles', 'acp');
+        const dshProfileDir = path.join(tmpDir, 'dsh', 'profiles', 'web');
         fs.mkdirSync(workspaceDir, { recursive: true });
         fs.mkdirSync(dataDir, { recursive: true });
         fs.mkdirSync(dshProfileDir, { recursive: true });
@@ -742,8 +678,8 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
 
         // 2.1 已有 GPT-6.1 会话继续呈现实际配置，直到用户更新模型。
         const previousGptOption = { provider: 'openai-codex', model: 'gpt-6.1-sol' };
-        fs.writeFileSync(path.join(dshProfileDir, 'cordis.patch.yml'), yaml.stringify([
-            { id: 'acp', config: previousGptOption },
+        fs.writeFileSync(path.join(dshProfileDir, 'lvtian.patch.yml'), yaml.stringify([
+            { id: 'agent-default-model', config: previousGptOption },
         ]), 'utf8');
         const existingRes = await fetch(`${baseUrl}/api/model`, {
             headers: { Authorization: `Bearer ${sessionToken}` },
@@ -751,8 +687,8 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         const existingData = await existingRes.json();
         assert.equal(existingData.model, previousGptOption.model);
 
-        // 2.5 仅配置共享默认条目（无 acp 条目）时，GET 应回退读取而非显示默认选项
-        fs.writeFileSync(path.join(dshProfileDir, 'cordis.patch.yml'), yaml.stringify([
+        // 2.5 GET 读取私有补丁中配置的模型
+        fs.writeFileSync(path.join(dshProfileDir, 'lvtian.patch.yml'), yaml.stringify([
             { id: 'agent-default-model', config: flashOption },
         ]), 'utf8');
         const getFallbackRes = await fetch(`${baseUrl}/api/model`, {
@@ -774,7 +710,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         assert.equal(badPostRes.status, 400);
         assert.equal((await badPostRes.json()).code, 'PARAM_INVALID');
 
-        // 4. 保存设置时同步更新两个条目，无须加载聊天会话。
+        // 4. 保存设置时更新原生默认模型条目，无须加载聊天会话。
         const postRes = await fetch(`${baseUrl}/api/model`, {
             method: 'POST',
             headers: {
@@ -791,11 +727,9 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         assert.equal(postData.changed, true);
         assert.equal(engine.connection, null);
 
-        const patchFile = path.join(dshProfileDir, 'cordis.patch.yml');
+        const patchFile = path.join(dshProfileDir, 'lvtian.patch.yml');
         const afterSwitch = yaml.parse(fs.readFileSync(patchFile, 'utf8'));
-        const acpEntry = afterSwitch.find((item) => item.id === 'acp');
         const defaultModelEntry = afterSwitch.find((item) => item.id === 'agent-default-model');
-        assert.deepEqual(acpEntry.config, gptOption);
         assert.deepEqual(defaultModelEntry.config, gptOption);
 
         // 5. 相同选择再次 POST 返回 changed: false。
@@ -826,7 +760,7 @@ test('Server API: GET/POST /api/model 接口鉴权、目录校验与未加载会
         catalog = { options: [{ ...extra, providerName: 'Custom', name: 'New Model' }], failedProviders: [gptOption.provider] };
         assert.equal((await post(gptOption)).status, 503);
         assert.equal((await post(extra)).status, 200);
-        assert.deepEqual(yaml.parse(fs.readFileSync(patchFile, 'utf8')).find(item => item.id === 'acp').config, extra);
+        assert.deepEqual(yaml.parse(fs.readFileSync(patchFile, 'utf8')).find(item => item.id === 'agent-default-model').config, extra);
         catalog = { options: [gptOption], failedProviders: [] };
         assert.equal((await post(extra)).status, 400);
 

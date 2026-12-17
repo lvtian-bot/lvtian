@@ -8,7 +8,7 @@ export interface ReasoningOption {
     name: string;
 }
 
-// ACP 的 profile 只接受 provider/model。只保存每个路由的显式偏好，不复制模型目录或档位。
+// 只保存每个模型路由的显式偏好。
 function preferences(patchPath: string, route: DshModelSelection) {
     const file = path.join(path.dirname(patchPath), 'lvtian-reasoning.json');
     const key = JSON.stringify([route.provider, route.model]);

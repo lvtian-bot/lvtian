@@ -55,9 +55,9 @@ async function until(read, failure, attempts = 400) {
 
 test('生产服务入口仅在正常接力和手动重置时用已选模型提炼，标题固定 Flash', { timeout: 45_000 }, async t => {
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-context-summary-'));
-    const dshHome = path.join(root, '.dsh');
-    const profile = path.join(dshHome, 'profiles', 'acp');
     const configDir = path.join(root, '.config', 'lvtian');
+    const dshHome = path.join(configDir, 'dsh');
+    const profile = path.join(dshHome, 'profiles', 'web');
     const dataDir = path.join(root, 'data');
     const workspace = path.join(root, 'workspace');
     const calls = [];
@@ -131,7 +131,7 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     const { port } = listener.address();
     await new Promise(resolve => listener.close(resolve));
     await writeFile(path.join(configDir, 'config.json'), JSON.stringify({
-        host: '127.0.0.1', port, dataDir, workspace, dshProfileDir: profile,
+        host: '127.0.0.1', port, dataDir, workspace,
     }));
     const { keyPair } = setupTestAuth(configDir);
 

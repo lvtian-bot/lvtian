@@ -122,21 +122,23 @@ test('DeepSeek invalid replacement preserves existing key and saved key invalida
     assert.equal((await service.status()).deepseekConfigured, true);
 });
 
-test('native task resolves the original fallback until the mobile key reaches the shared store', async (t) => {
+test('native task observes credential edits from the app through the private store', async (t) => {
     const { Context } = await import('@deepseek-ai/cordis');
     const { credentialRef } = await import('@deepseek-ai/dsh-credentials');
-    const { apply } = await import('../dist/nativeTaskModelCredentials.js');
+    const { LocalCredentialProvider } = await import('@deepseek-ai/dsh-credentials-local');
+    const { createLaunchEnvironmentSnapshot, DSH_LAUNCH_ENVIRONMENT_KEY } = await import('@deepseek-ai/dsh-launch-environment');
     const { service, file, root } = await fixture(t, { validateDeepSeekKey: async () => 'ok' });
     const fallbackPath = path.join(root, 'old-task-credentials.yml');
     await writeFile(fallbackPath, yaml.stringify({ version: 1, refs: { DEEPSEEK_API_KEY: 'fixture-task-key' } }), { mode: 0o600 });
     const taskContext = new Context();
     t.after(() => taskContext.fiber.dispose());
-    await apply(taskContext, { path: file, fallbackPath });
+    taskContext.provide(DSH_LAUNCH_ENVIRONMENT_KEY, createLaunchEnvironmentSnapshot([]));
+    await taskContext.plugin(LocalCredentialProvider, { path: file });
     const ref = credentialRef('DEEPSEEK_API_KEY');
-    assert.equal((await taskContext.credentials.resolve(ref)).value, 'fixture-task-key');
+    assert.equal(await taskContext.credentials.resolve(ref), undefined);
     assert.equal(await service.saveDeepSeek('fixture-mobile-key'), 'saved');
     for (let i = 0; i < 100; i++) {
-        if ((await taskContext.credentials.resolve(ref)).value === 'fixture-mobile-key') return;
+        if ((await taskContext.credentials.resolve(ref))?.value === 'fixture-mobile-key') return;
         await delay(20);
     }
     assert.fail('native task credential service did not pick up the saved mobile key');

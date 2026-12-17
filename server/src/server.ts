@@ -53,7 +53,7 @@ import {
     getDshModelSelection,
     readDshModelSelection,
     resolveDshProfilePatchPath,
-    resolveMainDshHome,
+    resolveLvtianDshHome,
     DshPermissionMode,
     DshModelSelection,
 } from './dshConfigManager.js';
@@ -330,7 +330,7 @@ export class LvtianServer {
                 return this.webEngine.prepareContextSummary(selection ?? DEFAULT_MODEL_OPTION);
             },
         });
-        const dshHomeDir = resolveMainDshHome(config.dshProfileDir);
+        const dshHomeDir = resolveLvtianDshHome(config.dshProfileDir);
         this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir });
         this.modelCredentials = new ModelCredentialsService(dshHomeDir, this.accountUsage);
         const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();

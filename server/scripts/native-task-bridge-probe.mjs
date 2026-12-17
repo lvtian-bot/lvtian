@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Explicit real-model probe: main ACP -> project tool -> authenticated HTTP -> native root task.
+// Explicit real-model probe: main Web -> project tool -> authenticated HTTP -> native root task.
 import { mkdtemp, mkdir, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -23,7 +23,7 @@ await writeFile(probeOverlay, '- id: session-log-deepseek\n  disabled: true\n- i
 const privateEnvironment = { DSH_HOME: path.join(root, 'main-home'), DSH_AGENTS_HOME: path.join(root, 'main-agents'), HOME: root, LVTIAN_TASK_API_ORIGIN: '', LVTIAN_TASK_API_TOKEN: randomUUID() };
 const sm = new SessionManager(dataDir);
 const mm = new MemoryManager(workspace);
-const engine = new WebEngineManager(workspace, mm, sm, { dshProfileDir: path.join(root, 'main-home', 'profiles', 'acp'), runtime, additionalPatches: [probeOverlay], privateEnvironment, taskTimeoutMs: 120000 });
+const engine = new WebEngineManager(workspace, mm, sm, { dshProfileDir: path.join(root, 'main-home', 'profiles', 'web'), runtime, additionalPatches: [probeOverlay], privateEnvironment, taskTimeoutMs: 120000 });
 const server = new LvtianServer({ host: '127.0.0.1', port: 0, workspace, dataDir, assistantName: 'Probe' }, sm, mm, engine, undefined, undefined, runtime, undefined, undefined, undefined, undefined, { internalTaskToken: privateEnvironment.LVTIAN_TASK_API_TOKEN });
 let serverStarted = false;
 try {
@@ -41,7 +41,7 @@ try {
     onDelta() {}, onToolCall(tool) { toolCalls.push(tool.name); }, onStatusChange(value) { status = value; },
   });
   if (!toolCalls.includes('lvtian_task_create')) throw new Error('Main model did not actually call task creation bridge');
-  if (status !== 'done') throw new Error('Main ACP turn did not complete');
+  if (status !== 'done') throw new Error('Main Web turn did not complete');
   let operation;
   for (let i = 0; i < 90; i++) {
     operation = await runtime.service.getOperationStatus(requestId);

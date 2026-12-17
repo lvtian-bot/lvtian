@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { attributionHeaders } from '@deepseek-ai/dsh-llm';
 import { readUsageCredentials } from './modelCredentials.js';
-import { resolveMainDshHome, type DshModelSelection } from './dshConfigManager.js';
+import { readDshEnvironment, resolveLvtianDshHome, type DshModelSelection } from './dshConfigManager.js';
 
 export interface ChatGptUsageWindow {
     limitWindowSeconds: number;
@@ -219,7 +219,7 @@ export class AccountUsageService {
     private deepSeekInFlight: { keyFingerprint: string; promise: Promise<DeepSeekUsageSection> } | null = null;
 
     constructor(private readonly options: AccountUsageOptions = {}) {
-        this.dshHomeDir = options.dshHomeDir ?? resolveMainDshHome();
+        this.dshHomeDir = options.dshHomeDir ?? resolveLvtianDshHome();
         this.fetchFn = options.fetchFn ?? globalThis.fetch;
         this.now = options.now ?? Date.now;
         this.chatGptCacheTtlMs = options.chatGptCacheTtlMs ?? DEFAULT_CHATGPT_CACHE_TTL_MS;
@@ -482,7 +482,7 @@ export class AccountUsageService {
     }
 
     private async fetchDeepSeekSection(apiKey: string): Promise<DeepSeekUsageSection> {
-        const rawBase = this.options.getDeepSeekBaseUrl?.() ?? process.env.DEEPSEEK_BASE_URL ?? DEFAULT_DEEPSEEK_BASE_URL;
+        const rawBase = this.options.getDeepSeekBaseUrl?.() ?? readDshEnvironment(this.dshHomeDir).DEEPSEEK_BASE_URL ?? DEFAULT_DEEPSEEK_BASE_URL;
         const baseUrl = normalizeDeepSeekBaseUrl(rawBase || DEFAULT_DEEPSEEK_BASE_URL);
         const result = await this.fetchTextWithTimeout(`${baseUrl}/user/balance`, {
             Authorization: `Bearer ${apiKey}`,

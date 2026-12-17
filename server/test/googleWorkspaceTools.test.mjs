@@ -382,7 +382,7 @@ async function createWorkspaceEngine(t, approvalTimeoutMs, withCatalog = false) 
     const root = await mkdtemp(path.join(os.tmpdir(), 'lvtian-workspace-acp-'));
     const dataDir = path.join(root, 'data');
     const dshHome = path.join(root, '.dsh');
-    const dshProfileDir = path.join(dshHome, 'profiles', 'acp');
+    const dshProfileDir = path.join(dshHome, 'profiles', 'web');
     const synthetic = path.join(root, 'synthetic.patch.yml');
     const model = { provider: 'local-workspace-smoke', model: 'synthetic' };
     await writeFile(synthetic, yaml.stringify([
