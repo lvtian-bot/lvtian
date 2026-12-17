@@ -30,6 +30,18 @@ test('starts once for concurrent requests, preserves root and releases lease on 
     assert.match(overlay, /storage-json/);
     assert.match(overlay, /session-persistence-jsonl/);
     const parsed = yaml.parse(overlay);
+    for (const id of ['goal', 'goal-round-driver', 'ui-goal']) {
+      assert.equal(parsed.find(row => row.id === id)?.disabled, true, id);
+    }
+    for (const id of ['standard', 'ptc', 'cordis']) {
+      const { config } = parsed.find(row => row.id === `preset-${id}`);
+      assert.equal(config.id, id);
+      const plugins = config.plugins.map(plugin => plugin.id);
+      for (const removed of ['command-goal', 'tool-goal', 'tool-ask-user', 'tool-schedule']) {
+        assert.ok(!plugins.includes(removed), `${id} 不应加载 ${removed}`);
+      }
+      assert.ok(plugins.includes('agent-instructions') && plugins.includes('tool-jobs'));
+    }
     assert.equal(parsed.find(e => e.id === 'storage-json')?.config?.root, path.join(options.workspace, '.lvtian', 'native-tasks', 'storages'));
     assert.equal(parsed.find(e => e.id === 'session-persistence-jsonl')?.config?.root, path.join(options.workspace, '.lvtian', 'native-tasks', 'sessions'));
     await host.stop();

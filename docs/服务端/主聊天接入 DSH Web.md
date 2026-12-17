@@ -49,12 +49,12 @@
 | 直接调用 Web 的 `schedule_create`，目标为 `new_once` | DSH 目录有 1 条，绿天任务服务在执行前后均返回 0 条。任务继承主聊天测试预设，收到了完整长期记忆的测试标记，未收到聊天原文。 |
 | 在 Web 主聊天挂载绿天已有的 `lvtian_task_create` | 绿天任务列表有 1 条，原有历史和结果接口均可读取。任务单独执行，只收到共享规则、人格和偏好，未自动加载主聊天完整长期记忆。 |
 
-[任务服务](../../server/src/nativeTaskService.ts)按绿天登记的目标会话筛选任务，[结果汇报](../../server/src/nativeTaskReporting.ts)也从该清单发现任务。直接交办会绕过登记。主聊天预设保留[绿天交办工具](../../server/src/nativeTaskToolBridge.ts)，移除重叠的 `tool-schedule`。调度、执行、规则及历史由原生 Schedule 维护。
+[任务服务](../../server/src/nativeTaskService.ts)按绿天登记的目标会话筛选任务，[结果汇报](../../server/src/nativeTaskReporting.ts)也从该清单发现任务。直接交办会绕过登记。主聊天预设保留[绿天交办工具](../../server/src/nativeTaskToolBridge.ts)。主聊天、定时任务和子智能体均移除重叠的 `tool-schedule`。调度、执行、规则及历史由原生 Schedule 维护。
 
 ## 绿天接入约束
 
 - [WebEngineManager](../../server/src/webEngineManager.ts) 复用 [Web 宿主](../../server/src/nativeTaskRuntime.ts)，但主聊天连接（`interactions=answer`）与任务/控制连接（`interactions=none`）各自独立，互不因单侧超时连带断开。主聊天使用从标准预设派生的 `lvtian-chat`，定时任务仍用 `standard`。关闭自动任务时，宿主使用隔离的规则目录，不挂载交办工具。宿主子进程继承宿主机环境变量（剥离服务端私有密钥）并在每次启动时动态读取权限配置。
-- [WebChatSession](../../server/src/webChatSession.ts) 在提交前订阅，按输入编号和轮次接收正式消息、工具结果、附件和上下文占用，忽略被打断的残缺输出并透传错误码分类。审批、停止和撤回经 Web 原生接口处理；非主聊天会话的审批经 `next()` 交回原生 fail-closed 处理链。保留原来的补充消息取件时机、离线回执、目录授权及后台作业最终回复通道。主聊天预设移除 `tool-ask-user`，通过普通消息提问，用户可稍后点选快捷回复或输入答案。[点选回答与快捷回复](服务端架构与协议.md#手机端点选回答与快捷回复)
+- [WebChatSession](../../server/src/webChatSession.ts) 在提交前订阅，按输入编号和轮次接收正式消息、工具结果、附件和上下文占用，忽略被打断的残缺输出并透传错误码分类。审批、停止和撤回经 Web 原生接口处理；非主聊天会话的审批经 `next()` 交回原生 fail-closed 处理链。保留原来的补充消息取件时机、离线回执、目录授权及后台作业最终回复通道。主聊天和任务预设都移除 `tool-ask-user`。主聊天通过普通消息提问，用户可稍后点选快捷回复或输入答案。[点选回答与快捷回复](服务端架构与协议.md#手机端点选回答与快捷回复)
 - 服务端仍保存 App 聊天历史、队列、汇报和去重记录。旧配置目录保留，模型、推理强度和权限继续读写原位置。共享 Web 宿主以根级 `TaskModelCredentials` 统一接入 `~/.dsh/.credentials.yaml`（保留旧宿主 `.credentials.yaml` 与启动环境回退），按 `profile -> home` 顺序通过运行期 `__jsExpr` 动态桥接核心插件（`llm-pi-ai`、`llm-deepseek`、`llm-deepseek-account`、`deepseek-account`、`mcp-manager`）及白名单 `insert` 扩展（`@deepseek-ai/dsh-mcp-manager/server`、`@deepseek-ai/dsh-mcp-client`、`@deepseek-ai/dsh-llm-pi-ai/provider`），不把密钥或自定义端点落盘到受管补丁；`skill-filesystem` 同样按 `profile -> home` 继承；`managed-host-<16位哈希>.patch.yml` 按内容寻址生成。已绑定的主聊天 Web 会话按原编号恢复。旧编号不可用或预设不符时，接力到新会话，不把旧档案当作任务会话接管。
 - 使用真实 Web 宿主、隔离工作区、模拟模型响应和合成数据，验证了聊天和微信互相补充、工具记录与上下文压缩、旧编号接力、工作区档案更新和子代理范围、模型切换、审批允许和拒绝、取消后继续聊天、Google 工具、图片、任务交办与暂停恢复、到点执行和按需汇报、后台作业异常重启对账。旧协议测试替身只在测试目录内用于制造断线、超时和乱序。
 - 发现 Web 主动撤销单次审批回执时，共享连接会被当作故障重建。现在调用方主动中止只结束该请求。`webChatSession.test.mjs` 检查撤销后的连接身份和下一轮回复。另让测试宿主无法应答取消请求，验证停止超时后原进程退出、新进程能继续聊天。
