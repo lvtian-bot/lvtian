@@ -1,4 +1,4 @@
-import { fetch } from 'expo/fetch';
+import { assistantTransport } from './assistantTransport';
 import { randomUUID } from 'expo-crypto';
 import { scheduleHttpDeadline } from './httpDeadline';
 import { validateAssistantServerUrl, type EndpointValidationReason } from '../utils/assistantEndpointPolicy';
@@ -425,7 +425,7 @@ export async function ensureSessionToken(
     }
 
     const endpoint = `${validated.httpUrl}/api/auth/session`;
-    const transport: AuthHttpFetch = options?.transport ?? (fetch as unknown as AuthHttpFetch);
+    const transport: AuthHttpFetch = options?.transport ?? assistantTransport;
     const entry: InFlightExchange = {
         traceId: randomUUID(),
         controller: new AbortController(),
@@ -472,13 +472,13 @@ function waitForExchange(
     const deadline = Date.now() + waitMs;
 
     return new Promise<string>((resolve, reject) => {
-        const release = () => {
+        const release = (timedOut = false) => {
             entry.waiters.delete(waiter);
             clearDeadline();
             signal?.removeEventListener('abort', onAbort);
             if (!entry.waiters.size && inFlightExchange.get(key) === entry) {
                 inFlightExchange.delete(key);
-                entry.controller.abort();
+                entry.controller.abort(timedOut ? 'timeout' : 'cancelled');
             }
         };
         const waiter: ExchangeWaiter = {
@@ -493,7 +493,8 @@ function waitForExchange(
                 options?.onSessionReady?.(source);
             },
             reject(error) {
-                release();
+                release((error instanceof AssistantAuthSessionError && error.code === 'timeout')
+                    || signal?.reason === 'timeout');
                 reject(error);
             },
         };

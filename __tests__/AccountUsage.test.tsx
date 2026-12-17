@@ -139,7 +139,8 @@ describe('AccountUsageService 与纯格式化函数', () => {
 
         jest.useFakeTimers();
         try {
-            mockFetch.mockReturnValueOnce(new Promise(() => undefined));
+            mockFetch.mockReturnValueOnce(new Promise(() => undefined))
+                .mockReturnValueOnce(new Promise(() => undefined));
             const promise = accountUsageService.fetchUsage(connection).catch((err: unknown) => err);
             await jest.advanceTimersByTimeAsync(15_000);
             const err = await promise;

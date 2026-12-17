@@ -1221,6 +1221,7 @@ export class AssistantClient {
         const request = requestAssistantHttp({ serverUrl, keyFingerprint: deviceKeyFingerprint }, {
             path: '/api/skills',
             timeoutMs: 6000,
+            stalledHeadersRetryMs: 3000,
             allowHttp: true,
             diagnostic: startHttpReadDiagnostic('chat_skills', true),
             async read({ ok, status }, readJson) {

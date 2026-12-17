@@ -35,7 +35,7 @@ export async function fetchPermissionMode(
     if (!toAssistantHttpUrl(serverUrl) || !keyFingerprint.trim()) return null;
     try {
         return await requestAssistantHttp({ serverUrl, keyFingerprint }, {
-            path: '/api/permission', timeoutMs: 6000, allowHttp: true,
+            path: '/api/permission', timeoutMs: 6000, stalledHeadersRetryMs: 3000, allowHttp: true,
             diagnostic: startHttpReadDiagnostic('remote_permission_read', true),
             async read({ ok, status }, readJson) {
                 if (status === 401) throw new AssistantHttpError('unauthorized', status);
@@ -80,7 +80,7 @@ export async function fetchModelSelection(
     if (!toAssistantHttpUrl(serverUrl) || !keyFingerprint.trim()) return null;
     try {
         return await requestAssistantHttp({ serverUrl, keyFingerprint }, {
-            path: '/api/model', timeoutMs: 12_000, allowHttp: true,
+            path: '/api/model', timeoutMs: 12_000, stalledHeadersRetryMs: 5000, allowHttp: true,
             diagnostic: startHttpReadDiagnostic('remote_model_read', true),
             async read({ ok, status }, readJson) {
                 if (status === 401) throw new AssistantHttpError('unauthorized', status);

@@ -125,6 +125,7 @@ export const accountUsageService = {
             return await requestAssistantJson(connection, {
                 path: `/api/account-usage${query}`,
                 timeoutMs: REQUEST_TIMEOUT_MS,
+                stalledHeadersRetryMs: 5000,
                 signal: options?.signal,
                 diagnostic,
                 allowHttp: true,
