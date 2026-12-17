@@ -3,8 +3,11 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { splitQuickReplies } from '../dist/quickReplies.js';
 import { LvtianServer } from '../dist/server.js';
 import { SessionManager } from '../dist/sessionManager.js';
+import { WeixinChat } from '../dist/weixinChat.js';
+import { ILINK_ORIGIN, WeixinIlink } from '../dist/weixinIlink.js';
 
 function fixture(t) {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-chat-delivery-'));
@@ -29,6 +32,7 @@ function fixture(t) {
     server.chat = server.createChatExecution();
     server.chat.scheduleProcessQueue = () => {};
     t.after(async () => {
+        await server.weixin?.stop();
         for (const execution of executions) execution.release.resolve();
         await new Promise(resolve => setImmediate(resolve));
         sessions.storage.db.exec("DROP TRIGGER IF EXISTS fault");
@@ -42,7 +46,7 @@ function fixture(t) {
     };
     const reopen = () => new SessionManager(dir).getOrCreateSession('main');
     const send = () => server.handleChat({}, 'main', 'u', '执行一次');
-    return { sessions, server, main, events, notifications, executions, fail, reopen, send };
+    return { dir, sessions, server, main, events, notifications, executions, fail, reopen, send };
 }
 
 test('即时收件与创建回复一同失败，不确认也不执行，原 ID 可以安全重试', t => {
@@ -254,3 +258,78 @@ test('快捷回复跟随成功终态持久化，点选引用原文并开始新�
     executions[1].hooks.onStatusChange('stopped');
     assert.equal(reopen().messages.at(-1).quickReplies, undefined);
 });
+
+test('微信只接收正文，App 同步后可引用原回复点选', { timeout: 5000 }, async t => {
+    const { dir, server, events, executions, reopen } = fixture(t);
+    const accepted = Promise.withResolvers();
+    const delivered = Promise.withResolvers();
+    const binding = { id: 'test', origin: ILINK_ORIGIN, token: 'fake', botId: 'bot', ownerId: 'owner' };
+    const api = new WeixinIlink(async (url, { body }) => {
+        const request = JSON.parse(body);
+        if (url.endsWith('/getupdates') && request.get_updates_buf === '') {
+            return Response.json({ get_updates_buf: 'received', msgs: [{
+                message_id: 1, from_user_id: binding.ownerId, to_user_id: binding.botId,
+                message_type: 1, context_token: 'test-context', item_list: [{ type: 1, text_item: { text: '微信提问' } }],
+            }] });
+        }
+        if (url.endsWith('/sendmessage')) delivered.resolve(request.msg);
+        return Response.json({ ret: 0 });
+    });
+    server.weixin = new WeixinChat(dir, binding, api);
+    server.weixin.start((id, content) => {
+        const received = server.handleChat(undefined, 'main', id, content, undefined, 'weixin');
+        accepted.resolve(received);
+        return received;
+    }, [], () => assert.fail('no history to replay'));
+    assert.equal(await accepted.promise, true);
+    server.chat.processNextQueuedMessage('main');
+    const { hooks, id } = executions[0];
+    const { text, replies } = splitQuickReplies('三种方案\n<!--lvtian-replies:["测算差异"]-->');
+    hooks.onDelta(text);
+    hooks.onQuickReplies(replies);
+    hooks.onStatusChange('done');
+    assert.deepEqual((await delivered.promise).item_list, [{ type: 1, text_item: { text: '三种方案' } }]);
+    assert.deepEqual(events.find(e => e.type === 'task_status' && e.state === 'completed').quickReplies, ['测算差异']);
+
+    const app = { isAuthenticated: true, readyState: 1 };
+    server.wss = { clients: new Set([app]) };
+    server.chatSyncEpoch = 'test-epoch';
+    await server.handleClientMessage(app, { type: 'sync', sessionId: 'main', lastSeq: 0, historyVersion: 1 });
+    const reply = events.find(e => e.type === 'sync_result').messages.find(m => m.id === id);
+    assert.equal(reply.channel, 'weixin');
+    assert.equal(reply.content, '三种方案');
+    assert.deepEqual(reply.quickReplies, ['测算差异']);
+    assert.deepEqual(reopen().messages.find(m => m.id === id).quickReplies, reply.quickReplies);
+    await server.handleClientMessage(app, { type: 'chat_quote', sessionId: 'main', messageId: 'choice',
+        quoteId: id, content: reply.quickReplies[0] });
+    assert.equal(executions[1].content, '测算差异');
+    assert.equal(executions[1].hooks.quote.id, id);
+    assert.equal(executions[1].hooks.quote.preview, '三种方案');
+});
+
+for (const [status, payload, expected] of [
+    ['done', undefined, ['测算差异']],
+    ['done', { stopReason: 'end_turn' }, ['测算差异']],
+    ['done', { stopReason: 'max_tokens' }, undefined],
+    ['error', { code: 'engine_error' }, undefined],
+    ['stopped', { code: 'approval_timeout' }, undefined],
+]) {
+    test(`微信来源的快捷回复只随正常完成同步 (${payload?.stopReason ?? status})`, t => {
+        const { server, main, events, executions, reopen } = fixture(t);
+        server.handleChat({}, 'main', 'wx', '微信提问', undefined, 'weixin');
+        server.chat.processNextQueuedMessage('main');
+        const { hooks, id } = executions[0];
+        hooks.onDelta('三种方案');
+        hooks.onQuickReplies(['测算差异']);
+        hooks.onApprovalRequest({ approvalId: 'wx-approval', prompt: '等待审批', status: 'pending' });
+        assert.equal(main.taskState, 'awaiting_approval');
+        assert.equal(events.at(-1).type, 'approval_request');
+        assert.equal(events.at(-1).quickReplies, undefined);
+        hooks.onStatusChange(status, payload);
+        assert.equal(events.at(-1).type, 'task_status');
+        assert.deepEqual(events.at(-1).quickReplies, expected);
+        const saved = reopen().messages.find(m => m.id === id);
+        assert.equal(saved.channel, 'weixin');
+        assert.deepEqual(saved.quickReplies, expected);
+    });
+}

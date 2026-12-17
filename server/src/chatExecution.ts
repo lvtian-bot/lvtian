@@ -344,7 +344,7 @@ export class ChatExecution {
         const errorMessage = payload?.code ?? (status === 'stopped' ? 'task_stopped' : undefined);
         const message = this.sessionManager.finishChatTurn(sessionId, assistantMessageId, requestedState, {
             ...(completedAt ? { completedAt } : {}),
-            ...(completedAt && !turn.user.channel && turn.quickReplies && (!payload?.stopReason || payload.stopReason === 'end_turn')
+            ...(completedAt && turn.quickReplies && (!payload?.stopReason || payload.stopReason === 'end_turn')
                 ? { quickReplies: turn.quickReplies } : {}),
             ...(completedAt && payload?.nativeReplyReceipt ? { nativeReplyReceipt: payload.nativeReplyReceipt } : {}),
             ...(errorMessage ? { errorMessage } : {}),
