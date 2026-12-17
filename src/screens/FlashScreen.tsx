@@ -25,6 +25,7 @@ import { HeaderSyncStatus } from '../components/HeaderSyncStatus';
 import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 
 type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
+const newestFirst = (a: FlashNote, b: FlashNote) => b.timestamp.localeCompare(a.timestamp);
 
 export const FlashScreen = () => {
     const location = useSettingsStore(getFlashLocationKey);
@@ -35,6 +36,7 @@ const FlashTimeline = () => {
     const colors = useAppColors();
     const listStyle = useTabFeedListStyle();
     const listRef = useRef<FlatList<FlashNote>>(null);
+    const endVisible = useRef(false);
     useScrollToTop(listRef);
     const navigation = useNavigation<FlashScreenNavigationProp>();
     const { t } = useTranslation();
@@ -47,14 +49,13 @@ const FlashTimeline = () => {
         hasMore,
         handleLoadMore,
         handleRefresh,
-        refreshLoadedData,
-        removeLocalItem,
+        retryArchiveAtEnd,
         syncStatus,
         checkSync,
         uploadErrorFiles
     } = useFlashNoteList<FlashNote>({
-        parser: (content, filePath) => flashNoteService.parseNotes(content, filePath),
-        sorter: (a, b) => b.timestamp.localeCompare(a.timestamp)
+        parser: flashNoteService.parseNotes,
+        sorter: newestFirst,
     });
 
     // ActionSheet state
@@ -62,6 +63,7 @@ const FlashTimeline = () => {
     const [selectedNote, setSelectedNote] = useState<FlashNote | null>(null);
 
     const { refreshControl, indicator } = useTabRefreshControl(refreshing, handleRefresh);
+    const shouldLoadArchive = () => endVisible.current && navigation.isFocused();
 
     useFocusEffect(useCallback(() => {
         const onBackPress = () => {
@@ -72,7 +74,7 @@ const FlashTimeline = () => {
 
         const blur = flashNoteService.focus();
 
-        return () => { subscription.remove(); blur(); };
+        return () => { endVisible.current = false; subscription.remove(); blur(); };
     }, []));
 
     // -- Action Handlers --
@@ -94,17 +96,11 @@ const FlashTimeline = () => {
                 {
                     text: t('common.confirm'),
                     onPress: async () => {
-                        removeLocalItem(item =>
-                            item.id === noteToDelete.id &&
-                            item.filePath === noteToDelete.filePath &&
-                            item.content === noteToDelete.content
-                        );
                         try {
                             await flashNoteService.deleteNote(noteToDelete.id, noteToDelete.filePath, noteToDelete.content);
                         } catch (error) {
                             console.error('Failed to delete flash note:', error);
                             Alert.alert(t('common.error'), t('timeline.deleteError'));
-                            refreshLoadedData();
                         }
                     },
                 },
@@ -185,8 +181,15 @@ const FlashTimeline = () => {
                         uploadErrorFiles={uploadErrorFiles}
                     />
                 </View>}
-                onEndReached={handleLoadMore}
-                onEndReachedThreshold={0.5}
+                onEndReached={() => {
+                    endVisible.current = true;
+                    if (shouldLoadArchive()) handleLoadMore(shouldLoadArchive);
+                }}
+                onEndReachedThreshold={0}
+                onScroll={({ nativeEvent: { contentSize, layoutMeasurement, contentOffset } }) => {
+                    endVisible.current = contentSize.height <= layoutMeasurement.height + contentOffset.y;
+                }}
+                onScrollBeginDrag={() => retryArchiveAtEnd(shouldLoadArchive)}
                 ListFooterComponent={<ListFooter loading={loading} hasMore={hasMore} textEnd="-- End of Timeline --" />}
                 refreshControl={refreshControl}
             />

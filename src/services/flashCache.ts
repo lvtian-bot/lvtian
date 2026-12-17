@@ -20,15 +20,25 @@ export async function cacheFlash(settings: Settings, path: string, copy: Display
     } finally { request.close(); }
 }
 
-export async function archivePaths(settings: Settings): Promise<string[]> {
+interface ArchiveEntry { path: string; version: string | undefined }
+
+export async function archiveEntries(settings: Settings): Promise<ArchiveEntry[]> {
     if (!flashPaths(settings).history) return [];
     const copy = await readFlashCache(settings, '');
     if (!copy) return [];
     try {
         const paths: unknown = JSON.parse(copy.content);
-        return Array.isArray(paths) ? paths.filter(path => typeof path === 'string' && isFlashPath(settings, path)) : [];
+        if (!Array.isArray(paths)) return [];
+        return (paths as unknown[]).flatMap(entry => {
+            const path = typeof entry === 'string' ? entry : (entry as Partial<ArchiveEntry> | null)?.path;
+            const version = typeof entry === 'object' ? (entry as Partial<ArchiveEntry> | null)?.version : undefined;
+            return typeof path === 'string' && isFlashPath(settings, path)
+                ? [{ path, version: typeof version === 'string' ? version : undefined }] : [];
+        });
     } catch { return []; }
 }
+
+export const archivePaths = async (settings: Settings) => (await archiveEntries(settings)).map(entry => entry.path);
 
 export async function clearFlashCache(settings: Settings) {
     const paths = [flashPaths(settings).main, ...await archivePaths(settings), ''];
