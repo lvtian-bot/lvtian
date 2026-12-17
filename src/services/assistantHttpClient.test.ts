@@ -239,6 +239,7 @@ test('权限超时不会取消其他等待者，模型兑换 8 秒到期后不�
     await jest.advanceTimersByTimeAsync(2000);
     expect(await update).toMatchObject({ success: false, code: 'NETWORK_ERROR' });
     expect(signal?.aborted).toBe(true);
+    expect(signal?.reason).toBe('timeout');
     expect(mockFetch.mock.calls.map(([url]) => url)).toEqual(['https://example.com:8443/gateway/lvtian/api/auth/session']);
     expect(await reports()).toContainEqual(expect.objectContaining({
         outcome: 'timeout', phase: 'session_auth', request: 'remote_model_update', elapsedMs: 8000,
@@ -354,6 +355,7 @@ test('retries a stalled GET header wait once with a fresh signal, records retrie
     await Promise.resolve();
     expect(mockFetch).toHaveBeenCalledTimes(2);
     expect(mockFetch.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    expect(mockFetch.mock.calls[0][1]?.signal?.reason).toBe('timeout');
     expect(mockFetch.mock.calls[1][1]?.signal?.aborted).toBe(false);
     await expect(pending).resolves.toEqual({ ok: true });
     abortFirst({ status: 200, ok: true, redirected: false, json: async () => ({ stale: true }) } as unknown as Response);
@@ -382,6 +384,7 @@ test('retries a stalled GET header wait once with a fresh signal, records retrie
     await jest.advanceTimersByTimeAsync(800);
     await expect(failed).resolves.toMatchObject({ code: 'timeout' });
     expect(mockFetch.mock.calls[1][1]?.signal?.aborted).toBe(true);
+    expect(mockFetch.mock.calls[1][1]?.signal?.reason).toBe('timeout');
     expect(jest.getTimerCount()).toBe(0);
     expect(await reports()).toEqual(expect.arrayContaining([
         expect.objectContaining({ outcome: 'timeout', phase: 'response_headers', retried: true }),

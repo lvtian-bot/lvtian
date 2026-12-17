@@ -169,7 +169,7 @@ lvtian/
 ├── app.config.js                    # Expo 动态配置与内联自定义插件
 ├── shared/chatProtocol.d.ts         # 手机端与服务端共用的聊天报文类型
 ├── server/                          # 独立常驻服务端 (DSH Web / MCP / 微信 / 文件 / 动态)
-├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures)
+├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures, lvtian-http)
 ├── patches/                         # patch-package 补丁 (expo-audio+58.0.12.patch)
 ├── scripts/                         # Web 编辑器与预览构建脚本 (build-editor.js, build-preview.js)
 ├── .github/                         # CI 检查、Android 正式包/OTA 及服务端自动部署流水线
@@ -194,6 +194,7 @@ lvtian/
 │   ├── services/                    # 业务逻辑服务层 (业务中枢)
 │   │   ├── AssistantClient.ts       # 主聊天 WebSocket 客户端与离线补发
 │   │   ├── assistantAuthSession.ts  # HTTP/WS 会话令牌兑换、CLOCK_SKEW 纠正与并发合并
+│   │   ├── assistantTransport.ts    # Android 服务端 JSON 请求独立连接池，其他平台沿用 Expo Fetch
 │   │   ├── assistantHttpClient.ts   # 共用服务端 HTTP/HTTPS 客户端与 401 会话刷新
 │   │   ├── deviceKeyCrypto.ts       # 纯 JS Ed25519 设备密钥生成与 OpenSSH SSHSIG 签名
 │   │   ├── ServerFileService.ts     # 服务端文件浏览与保存接口

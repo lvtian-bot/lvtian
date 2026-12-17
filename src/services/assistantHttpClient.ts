@@ -1,4 +1,4 @@
-import { fetch } from 'expo/fetch';
+import { assistantTransport } from './assistantTransport';
 import { scheduleHttpDeadline } from './httpDeadline';
 import { type EndpointValidationReason, validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { classifyNetworkError } from '../utils/networkErrorCategory';
@@ -104,7 +104,7 @@ export async function requestAssistantHttp<T>(
         allowHttp = false,
         allowEncodedSeparators = false,
         forceRefreshAuth = false,
-        transport = fetch,
+        transport = assistantTransport,
         read,
     }: HttpRequestOptions & {
         allowEncodedSeparators?: boolean;
@@ -128,8 +128,8 @@ export async function requestAssistantHttp<T>(
             if (interruption) return;
             interruption = new AssistantHttpError(code, status);
             reject(interruption);
-            if (!controller.signal.aborted) controller.abort();
-            if (activeAttemptController && !activeAttemptController.signal.aborted) activeAttemptController.abort();
+            if (!controller.signal.aborted) controller.abort(code);
+            if (activeAttemptController && !activeAttemptController.signal.aborted) activeAttemptController.abort(code);
         };
     });
     const cancel = () => interrupt('cancelled');
@@ -198,6 +198,7 @@ export async function requestAssistantHttp<T>(
                 && stalledHeadersRetryMs < timeoutMs;
 
             let response: AssistantHttpResponse;
+            let retriedStall = false;
             for (let authAttempt = 0; ; authAttempt++) {
                 const attemptToken = !fingerprint
                     ? undefined
@@ -227,7 +228,7 @@ export async function requestAssistantHttp<T>(
                     activeAttemptController = attempt1;
                     const attempt1Promise = sendAttempt(attempt1.signal);
                     const remainingMs = deadline - Date.now();
-                    if (canRetryStalledHeaders && stalledHeadersRetryMs < remainingMs) {
+                    if (canRetryStalledHeaders && !retriedStall && stalledHeadersRetryMs < remainingMs) {
                         const stalledToken = Symbol('stalled');
                         let resolveStalled!: (value: typeof stalledToken) => void;
                         const stalledPromise = new Promise<typeof stalledToken>(resolve => { resolveStalled = resolve; });
@@ -243,8 +244,9 @@ export async function requestAssistantHttp<T>(
                         }
                         if (firstOutcome === stalledToken) {
                             attempt1Promise.catch(() => undefined);
-                            if (!attempt1.signal.aborted) attempt1.abort();
+                            if (!attempt1.signal.aborted) attempt1.abort('timeout');
                             checkActive();
+                            retriedStall = true;
                             diagnostic?.markRetried();
                             const attempt2 = new AbortController();
                             activeAttemptController = attempt2;
