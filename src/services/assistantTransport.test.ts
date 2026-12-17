@@ -6,11 +6,13 @@ const mockStart = jest.fn();
 const mockText = jest.fn();
 const mockCancel = jest.fn();
 const mockRelease = jest.fn();
+const mockTimeout = jest.fn();
 
 jest.mock('expo', () => ({
     ...jest.requireActual('expo'),
     requireOptionalNativeModule: (name: string) => name === 'LvtianHttp' ? {
         Exchange: class {
+            constructor(timeoutMs: number) { mockTimeout(timeoutMs); }
             start = mockStart;
             text = mockText;
             cancel = mockCancel;
@@ -31,6 +33,18 @@ beforeEach(() => {
 });
 
 afterEach(() => { jest.useRealTimers(); });
+
+test('长耗时写请求沿用接口的 190 秒时限', async () => {
+    mockStart.mockImplementationOnce(() => new Promise(resolve => setTimeout(() => resolve(ok), 100_000)));
+    mockText.mockResolvedValueOnce('{}');
+    const write = requestAssistantJson(connection, {
+        ...options, path: '/api/moments/summary', method: 'POST', payload: {}, timeoutMs: 190_000,
+    });
+    await jest.advanceTimersByTimeAsync(100_000);
+    expect(mockTimeout).toHaveBeenCalledWith(190_000);
+    await expect(write).resolves.toEqual({});
+    expect(mockCancel).not.toHaveBeenCalled();
+});
 
 test('权限读取先淘汰停滞连接再重发，迟到的首次响应不会覆盖结果', async () => {
     const order: string[] = [];

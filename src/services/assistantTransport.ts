@@ -12,13 +12,18 @@ interface Exchange {
     release(): void;
 }
 
-const native = requireOptionalNativeModule<{ Exchange: new () => Exchange }>('LvtianHttp');
+const native = requireOptionalNativeModule<{ Exchange: new (timeoutMs: number) => Exchange }>('LvtianHttp');
 
-export const assistantTransport: AssistantHttpFetch = !native?.Exchange ? (url, request) => fetch(url, request) : async (url, request) => {
+export const assistantTransport: AssistantHttpFetch = (url, { timeoutMs, ...request }) => {
+    if (!native?.Exchange) return fetch(url, request);
+    if (request.signal.aborted) return Promise.reject(new Error('cancelled'));
+    // 共享鉴权兑换的期限由各等待者独立管理。
+    return sendNative(new native.Exchange(timeoutMs ?? 0), url, request);
+};
+
+async function sendNative(exchange: Exchange, url: string, request: Parameters<AssistantHttpFetch>[1]) {
     const { signal, method, headers, body } = request;
-    if (signal.aborted) throw new Error('cancelled');
 
-    const exchange = new native.Exchange();
     const abort = () => exchange.cancel(signal.reason === 'timeout');
     const release = () => {
         signal.removeEventListener('abort', abort);

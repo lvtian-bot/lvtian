@@ -37,6 +37,7 @@ interface AssistantHttpRequest {
     method: 'GET' | 'POST';
     headers: Record<string, string>;
     body?: string;
+    timeoutMs?: number;
     redirect: 'error';
     signal: AbortSignal;
 }
@@ -215,6 +216,7 @@ export async function requestAssistantHttp<T>(
                     const traceId = diagnostic?.startAttempt();
                     return transport(endpoint, {
                         method,
+                        timeoutMs,
                         headers: traceId ? { ...headers, 'X-Lvtian-Trace': traceId } : headers,
                         ...(bodyText !== undefined ? { body: bodyText } : {}),
                         redirect: 'error',

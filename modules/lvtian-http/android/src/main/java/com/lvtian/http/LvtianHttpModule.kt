@@ -45,8 +45,6 @@ class LvtianHttpModule : Module() {
       .followSslRedirects(false)
       .pingInterval(25, TimeUnit.SECONDS)
       .connectTimeout(10, TimeUnit.SECONDS)
-      .readTimeout(65, TimeUnit.SECONDS)
-      .writeTimeout(65, TimeUnit.SECONDS)
       .build()
   }
 
@@ -54,7 +52,7 @@ class LvtianHttpModule : Module() {
     Name("LvtianHttp")
 
     Class("Exchange", Exchange::class) {
-      Constructor { -> Exchange(appContext, pools) }
+      Constructor { timeoutMs: Int -> Exchange(appContext, pools, timeoutMs.toLong()) }
       AsyncFunction("start") { exchange: Exchange, url: String, method: String,
                                headers: Map<String, String>, body: String?, promise: Promise ->
         exchange.start(client, url, method, headers, body, promise)
@@ -73,7 +71,8 @@ class LvtianHttpModule : Module() {
 // 每次调用捕获自己的连接池，迟到的超时只能淘汰当时使用的那一代。
 private class Exchange(
   context: AppContext,
-  private val pools: AtomicReference<ConnectionPool>
+  private val pools: AtomicReference<ConnectionPool>,
+  private val timeoutMs: Long
 ) : SharedObject(context) {
   private val pool = pools.get()
   val content = CompletableDeferred<String>()
@@ -87,7 +86,12 @@ private class Exchange(
       .headers(headers.toHeaders())
       .method(method, if (method == "POST") WriteBody(body.orEmpty()) else null)
       .build()
-    val pending = client.newBuilder().connectionPool(pool).build().newCall(request)
+    val pending = client.newBuilder()
+      .connectionPool(pool)
+      .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+      .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+      .build()
+      .newCall(request)
     call = pending
     if (cancelled) pending.cancel()
     pending.enqueue(object : Callback {
