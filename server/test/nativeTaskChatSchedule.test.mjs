@@ -82,7 +82,9 @@ test('main chat schedules an interval and native Schedule delivers after restart
         for (const marker of [...mainOnlyMarkers, codingPersona, '请每 3 小时运行一次例行检查']) assert.ok(!hasMarker(marker), marker);
       };
       if (hasText(last, '请每 3 小时运行一次例行检查')) {
-        assert.ok(!tools.some(tool => tool.name === 'ask_user_question'));
+        for (const name of ['ask_user_question', 'create_goal', 'get_goal', 'update_goal']) {
+          assert.ok(!tools.some(tool => tool.name === name), `主聊天不应提供 ${name}`);
+        }
         assert.ok(hasMarker(replyRule));
         assert.ok(!hasMarker(scheduledRole));
         mainSawProfile = [...sharedMarkers, ...mainOnlyMarkers, rules].every(hasMarker);
