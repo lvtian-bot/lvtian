@@ -311,7 +311,7 @@ lvtian/
 | 场景 | 命令 | 备注 |
 |-----|------|------|
 | **环境安装** | `npx expo install` | 初次安装或更新依赖 |
-| **预构建原生** | `npx expo prebuild --clean` | 修改 app.config.js 或原生插件后需要 |
+| **预构建原生** | `npx expo prebuild --clean` | 本地打包或部署到真机前，如果本地原生工程尚未生成，或尚未包含本次原生配置改动，先执行 `npx expo prebuild --clean`。仅做 JS/TS 检查或交由 CI 打包时，无需在本地执行。 |
 | **启动开发** | `npx expo start` | Metro Bundler (可加 `-c` 清缓存) |
 | **运行 Android（开发）** | `npx expo run:android` | Debug 构建，部署到真机/模拟器本地调试 |
 | **运行 iOS（开发）** | `npx expo run:ios` | Debug 构建，仅用于本地调试 |
