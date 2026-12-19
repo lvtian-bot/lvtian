@@ -1,4 +1,4 @@
-import { copyFile, link, lstat, mkdir, mkdtemp, readFile, rm, unlink } from 'node:fs/promises';
+import { copyFile, link, lstat, mkdir, mkdtemp, readFile, rm, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import MarkdownIt from 'markdown-it';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
@@ -30,7 +30,11 @@ export function summaryName(base: string, title?: string) {
 }
 
 type Kind = 'audio' | 'transcript' | 'summary';
-interface Receipt { name: string; version: string }
+interface Receipt {
+    name: string;
+    version: string;
+    staging?: { directory: string; sourceVersion: string };
+}
 
 async function inspect(file: string) {
     try { return await lstat(file, { bigint: true }); }
@@ -71,18 +75,32 @@ export class RecordingFiles {
         const receipt = this.receipt(kind);
         const stamp = await inspect(receipt);
         if (!stamp?.isFile() || stamp.nlink !== 1n) return;
-        const { name, version: saved }: Receipt = JSON.parse(await readFile(receipt, 'utf8'));
+        const { name, version: saved, staging }: Receipt = JSON.parse(await readFile(receipt, 'utf8'));
         if (typeof name !== 'string' || /[/\\]/.test(name) || name === '.' || name === '..') throw new RecordingError(409);
         const file = path.join(dir, name);
         const info = await inspect(file);
         if (!info?.isFile() || version(info) !== saved) return;
-        // 进程可能在发布成品后、移除工作区临时链接之前退出。
+        // 同盘发布使用工作区文件，跨盘发布使用家目录下的副本。只清理已登记且版本一致的暂存文件。
+        const source = path.join(this.state, kind + '.part');
+        if (staging && !/^\.lvtian-recording-[a-zA-Z0-9]{6}$/.test(staging.directory)) throw new RecordingError(409);
         if (info.nlink === 2n) {
-            const source = path.join(this.state, kind + '.part');
-            const original = await inspect(source);
-            if (original && version(original) === saved) await rm(source, { force: true });
-            else if ((await inspect(file))?.nlink !== 1n) return;
+            const temp = staging && path.join(path.dirname(this.root), staging.directory);
+            const prepared = temp ? path.join(temp, 'data') : source;
+            const original = !temp || (await inspect(temp))?.isDirectory() ? await inspect(prepared) : undefined;
+            if (original?.isFile() && version(original) === saved) {
+                await rm(prepared, { force: true });
+                if (temp) await rmdir(temp).catch((e: NodeJS.ErrnoException) => {
+                    if (e.code !== 'ENOENT' && e.code !== 'ENOTEMPTY') throw e;
+                });
+            } else {
+                const current = await inspect(file);
+                if (current?.nlink !== 1n || version(current) !== saved) return;
+            }
         } else if (info.nlink !== 1n) return;
+        if (staging) {
+            const part = await inspect(source);
+            if (part?.isFile() && version(part) === staging.sourceVersion) await rm(source, { force: true });
+        }
         return file;
     }
 
@@ -122,11 +140,11 @@ export class RecordingFiles {
         if (!dir) throw new RecordingError(409);
         const source = path.join(this.state, kind + '.part');
         const target = path.join(dir, name);
-        const commit = async (prepared: string) => {
+        const commit = async (prepared: string, staging?: Receipt['staging']) => {
             const info = await inspect(prepared);
             if (!info?.isFile() || info.nlink !== 1n) throw new RecordingError(409);
             // 先登记来源版本，再以排他方式发布。即使同名文件刚好由同步工具写入，也不覆盖。
-            await writeFileAtomic(this.receipt(kind), JSON.stringify({ name, version: version(info) }), { mode: 0o600 });
+            await writeFileAtomic(this.receipt(kind), JSON.stringify({ name, version: version(info), staging }), { mode: 0o600 });
             await link(prepared, target);
         };
         try {
@@ -137,8 +155,10 @@ export class RecordingFiles {
                 const temp = await mkdtemp(path.join(path.dirname(this.root), '.lvtian-recording-'));
                 try {
                     const staged = path.join(temp, 'data');
+                    const original = await inspect(source);
+                    if (!original?.isFile() || original.nlink !== 1n) throw new RecordingError(409);
                     await copyFile(source, staged);
-                    await commit(staged);
+                    await commit(staged, { directory: path.basename(temp), sourceVersion: version(original) });
                 } finally { await rm(temp, { recursive: true, force: true }); }
             }
         } catch (error) {

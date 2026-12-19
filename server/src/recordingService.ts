@@ -166,7 +166,7 @@ export class RecordingService {
             return segments ? 0 : 5000;
         } catch (error) {
             const status = error instanceof QwenError ? error.status : 0;
-            if (job.phase === 'transcribing' && (!status || status >= 500 || status === 429)
+            if (job.phase === 'transcribing' && error instanceof QwenError && (!status || status >= 500 || status === 429)
                 && Date.now() - (job.transcribingSince ?? job.checkedAt ?? 0) < 86_400_000) return 15_000;
             const rejected = [400, 401, 403, 404, 413, 415, 422, 429].includes(status);
             job.phase = (job.submitting && !rejected) || (job.phase === 'transcribing' && [404, 410].includes(status))

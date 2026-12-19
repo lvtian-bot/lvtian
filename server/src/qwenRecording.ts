@@ -44,6 +44,10 @@ async function request<T>(url: string, key?: string, payload?: object, asyncTask
         });
         if (!response.ok) throw new QwenError(response.status);
         return await response.json() as T;
+    } catch (error) {
+        // 只有请求中断和传输异常使用状态 0，解析错误与本地保存失败不能按网络异常重试。
+        if (controller.signal.aborted || error instanceof TypeError) throw new QwenError(0);
+        throw error;
     } finally {
         clearTimeout(timer);
     }

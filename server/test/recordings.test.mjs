@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, appendFile, rm, writeFile, readdir, mkdir, symlink, rename } from 'node:fs/promises';
+import { mkdtemp, readFile, appendFile, rm, writeFile, readdir, mkdir, symlink, rename, link, lstat } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -99,6 +99,7 @@ async function worker(t) {
             return Response.json({ output: { task_id: 'job-1' } });
         }
         if (url.endsWith('/tasks/job-1')) {
+            if (state.mode === 'offline') throw new TypeError('fetch failed');
             if (state.mode === 'pending') return Response.json({ output: { task_status: 'RUNNING' } });
             return Response.json({ output: { task_status: 'SUCCEEDED', results: [
                 { subtask_status: 'SUCCEEDED', transcription_url: 'https://result.aliyuncs.com/file' },
@@ -288,4 +289,72 @@ test('工作区与用户目录不同盘时，成品位置和命名仍相同', { 
     assert.deepEqual(await readFile(path.join(month, '跨盘.m4a')), audio);
     assert.equal(await files.note('transcript'), '原文');
     assert.deepEqual((await readdir(month)).sort(), ['讨论.m4a', '跨盘.m4a', '跨盘.md'].sort());
+});
+
+test('原文发布冲突立即进入可重试状态，重试沿用已保存的分段', async t => {
+    const { service, state, wait, id, month } = await worker(t);
+    const file = path.join(month, '讨论.md');
+    await writeFile(file, '已有原文');
+    await service.start(id, { revision: 0 });
+    const failure = await wait('processFailed');
+    assert.equal(state.submitted, 1);
+    assert.equal(state.summarized, 0);
+    assert.equal(await readFile(file, 'utf8'), '已有原文');
+    await rename(file, path.join(month, '移走的原文.md'));
+    await service.start(id, { revision: failure.revision });
+    const result = await wait('ready');
+    assert.match(result.transcript, /周五前给出方案/);
+    assert.equal(state.submitted, 1);
+    assert.equal(state.summarized, 1);
+});
+
+test('查询千问时断网仍可自动恢复，不重发转写请求', async t => {
+    const { service, state, wait, id } = await worker(t);
+    state.mode = 'offline';
+    const schedule = globalThis.setTimeout;
+    let retries = 0;
+    t.mock.method(globalThis, 'setTimeout', (callback, ms, ...args) => {
+        if (ms === 15_000) {
+            retries++;
+            state.mode = 'ok';
+            return schedule(callback, 1, ...args);
+        }
+        return schedule(callback, ms, ...args);
+    });
+    await service.start(id, { revision: 0 });
+    assert.ok((await wait('ready')).summary);
+    assert.equal(retries, 1);
+    assert.equal(state.submitted, 1);
+});
+
+test('跨盘成品发布后清理前退出，重启可恢复登记并清理临时链接', { skip: process.platform !== 'linux' }, async t => {
+    const { outputs, month, dir } = await fixture(t);
+    const root = await mkdtemp(path.join('/dev/shm', 'recording-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new RecordingArchive(root, outputs);
+    const meta = { ...manifest(audio), title: '跨盘恢复' };
+    const { id } = await store.begin(meta);
+    await store.chunk(id, 0, audio.toString('base64'));
+    const { files } = await store.get(id);
+    await files.saveNote('transcript', '原文');
+    const simulateExit = async kind => {
+        const receipt = store.file(id, kind + '.json');
+        const stamp = JSON.parse(await readFile(receipt, 'utf8'));
+        const temp = path.join(dir, stamp.staging.directory);
+        await mkdir(temp);
+        await link(path.join(month, stamp.name), path.join(temp, 'data'));
+        const source = store.file(id, kind + '.part');
+        await writeFile(source, await readFile(path.join(temp, 'data')));
+        const info = await lstat(source, { bigint: true });
+        stamp.staging.sourceVersion = [info.dev, info.ino, info.birthtimeNs, info.size, info.mtimeNs].join(':');
+        await writeFile(receipt, JSON.stringify(stamp));
+        return [temp, source];
+    };
+    const leftovers = [...await simulateExit('audio'), ...await simulateExit('transcript')];
+    const recovered = new RecordingArchive(root, outputs);
+    assert.equal((await recovered.list()).length, 1);
+    assert.equal((await recovered.begin(meta)).offset, audio.length);
+    assert.equal(await (await recovered.get(id)).files.note('transcript'), '原文');
+    for (const file of leftovers) await assert.rejects(lstat(file), { code: 'ENOENT' });
+    await recovered.verify(id);
 });
