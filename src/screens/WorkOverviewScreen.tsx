@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useContext } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import { GestureDetector, useCompetingGestures } from 'react-native-gesture-handler';
 import { useHorizontalAction } from '../hooks/useHorizontalAction';
@@ -7,6 +7,7 @@ import { createMaterialTopTabNavigator, type MaterialTopTabBarProps } from '@rea
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import { ChatAvatar } from '../components/ChatHeader';
+import { WorkOverviewEdgeBackContext, WorkOverviewTransition } from '../navigation/WorkOverviewTransition';
 import type { ChatStackParamList } from '../types/navigation';
 import { themedStyles, useAppColors } from '../utils/appearance';
 import { theme } from '../utils/theme';
@@ -26,8 +27,9 @@ interface WorkPageProps {
 }
 
 function WorkPage({ onPrevious, onNext, children }: WorkPageProps) {
-    const previous = useHorizontalAction('right', onPrevious);
-    const next = useHorizontalAction('left', onNext);
+    const requireToFail = useContext(WorkOverviewEdgeBackContext);
+    const previous = useHorizontalAction('right', onPrevious, { requireToFail });
+    const next = useHorizontalAction('left', onNext, { requireToFail });
     const swipe = useCompetingGestures(previous, next);
     return <GestureDetector gesture={onPrevious && onNext ? swipe : onPrevious ? previous : next} touchAction="pan-y">
         <View style={layout.page}>{children}</View>
@@ -77,20 +79,22 @@ export function WorkOverviewScreen({ navigation }: NativeStackScreenProps<ChatSt
     const styles = getStyles(colors);
     const { t } = useTranslation();
     return (
-        <SafeAreaView edges={['left', 'right']} style={styles.page}>
-            <PageTopBar>
-                <WorkNavigationButton action="back" onPress={navigation.goBack} />
-                <ChatAvatar />
-                <View style={styles.headerBalance} />
-            </PageTopBar>
-            <Tabs.Navigator initialRouteName="Records" backBehavior="none" tabBar={WorkTabs}
-                screenOptions={{ lazy: true, swipeEnabled: false }}
-                screenLayout={workPageLayout}>
-                <Tabs.Screen name="Records" component={WorkRecordsScreen} options={{ title: t('workRecords.title') }} />
-                <Tabs.Screen name="TodoScreen" component={TodoScreen} options={{ title: t('automaticTasks.title') }} />
-                <Tabs.Screen name="Subagents" component={SubagentsScreen} options={{ title: t('subagents.title') }} />
-            </Tabs.Navigator>
-        </SafeAreaView>
+        <WorkOverviewTransition navigation={navigation}>
+            <SafeAreaView edges={['left', 'right']} style={styles.page}>
+                <PageTopBar>
+                    <WorkNavigationButton onPress={navigation.goBack} />
+                    <ChatAvatar />
+                    <View style={styles.headerBalance} />
+                </PageTopBar>
+                <Tabs.Navigator initialRouteName="Records" backBehavior="none" tabBar={WorkTabs}
+                    screenOptions={{ lazy: true, swipeEnabled: false }}
+                    screenLayout={workPageLayout}>
+                    <Tabs.Screen name="Records" component={WorkRecordsScreen} options={{ title: t('workRecords.title') }} />
+                    <Tabs.Screen name="TodoScreen" component={TodoScreen} options={{ title: t('automaticTasks.title') }} />
+                    <Tabs.Screen name="Subagents" component={SubagentsScreen} options={{ title: t('subagents.title') }} />
+                </Tabs.Navigator>
+            </SafeAreaView>
+        </WorkOverviewTransition>
     );
 }
 
