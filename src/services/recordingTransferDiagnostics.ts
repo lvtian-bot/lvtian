@@ -1,13 +1,12 @@
 import { classifyNetworkError } from '../utils/networkErrorCategory';
 import { recordOperation } from './operationDiagnostics';
 
-export type RecordingPhase = 'prepare' | 'check_local' | 'check_remote' | 'create_folder' | 'transfer'
-    | 'verify_remote' | 'save_local' | 'recheck_local' | 'journal' | 'confirm_upload';
+export type RecordingPhase = 'prepare' | 'check_local' | 'check_remote' | 'transfer'
+    | 'verify_remote' | 'save_local' | 'recheck_local' | 'journal';
 
-export type RecordingFailure = 'target_changed' | 'credentials_unavailable' | 'remote_changed' | 'remote_missing'
-    | 'remote_name_taken' | 'local_changed' | 'local_missing' | 'local_empty' | 'local_name_taken' | 'local_unreadable'
-    | 'invalid_recording' | 'local_copy_failed' | 'incomplete_download' | 'saved_size_mismatch' | 'saved_path_mismatch' | 'binding_conflict' | 'busy'
-    | 'upload_unconfirmed' | 'http_error' | 'permission_denied' | 'storage_full' | 'network' | 'unknown'
+export type RecordingFailure = 'local_changed' | 'local_missing' | 'local_empty' | 'local_name_taken' | 'local_unreadable'
+    | 'invalid_recording' | 'local_copy_failed' | 'incomplete_download' | 'saved_size_mismatch' | 'saved_path_mismatch' | 'busy'
+    | 'http_error' | 'permission_denied' | 'storage_full' | 'network' | 'unknown'
     | ReturnType<typeof classifyNetworkError>;
 
 export class RecordingTransferError extends Error {

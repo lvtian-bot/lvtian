@@ -22,8 +22,3 @@ export function parseWebDavFolder(value: string): string | undefined {
     }
     return normalizePath(path);
 }
-
-export function webDavOrigin(server: string): string | undefined {
-    // A DAV base is an HTTP endpoint followed by a path. Credentials are stored separately.
-    return /^(https?:\/\/[^\s/@?#\\]+)(?:\/[^\s?#\\]*)?$/i.exec(server)?.[1].toLowerCase();
-}

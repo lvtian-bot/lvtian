@@ -6,16 +6,13 @@ import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AudioModule, createAudioPlayer, requestRecordingPermissionsAsync, setAudioModeAsync, useAudioPlayer, type AudioPlayer, type AudioStatus } from 'expo-audio';
-import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import * as SecureStore from 'expo-secure-store';
-import { readFileSync } from 'node:fs';
 import type { NativeStackNavigationOptions } from '@react-navigation/native-stack';
 import { request } from 'node:http';
 import { setTimeout as delay } from 'node:timers/promises';
 
-import { recordingMonth } from '../src/utils/recordingTime';
 import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { RecordMeetingScreen } from '../src/screens/RecordMeetingScreen';
@@ -38,7 +35,6 @@ import { localItem } from '../src/services/recordingLibrary';
 import * as settingsApi from '../src/services/recordingSettings';
 import * as recordingServer from '../src/services/recordingServer';
 import * as recordingCloud from '../src/services/recordingCloud';
-import * as recordingWebDav from '../src/services/recordingWebDav';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import type { RootStackParamList } from '../src/types/navigation';
 
@@ -83,7 +79,6 @@ function davRequest(url: string, method: string, headers: Record<string, string>
 }
 
 const testDav = process.env.LVTIAN_TEST_WEBDAV_URL;
-const testM4a = process.env.LVTIAN_TEST_M4A;
 
 function createMockAudioPlayer(): AudioPlayer {
     let status = { isLoaded: false, duration: 0, currentTime: 0, playing: false, error: null } as AudioStatus;
@@ -293,7 +288,8 @@ describe('从底栏开录并管理录音', () => {
         await act(async () => { finish([]); });
         expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
         await press('录音设置');
-        expect(texts()).toEqual(expect.arrayContaining(['云端录音文件夹', '千问 API Key', '转写模型', '总结模型']));
+        expect(texts()).not.toContain('云端录音文件夹');
+        expect(texts()).toEqual(expect.arrayContaining(['千问 API Key', '转写模型', '总结模型']));
         expect(texts()).toContain('qwen3.8-flash');
         expect(texts()).toContain('qwen-audio-3.1-asr-flash-filetrans');
     });
@@ -378,7 +374,9 @@ describe('从底栏开录并管理录音', () => {
     it('切回录音时云端核对尚未结束就能看到缓存，断网保留，重新刷新后更新', async () => {
         const cloud = {
             id: 'cloud', title: '上次的会议', startedAt: 1796138000000,
-            download: { folder: '录音/2026/12', username: 'test', server: 'https://example.test', name: '上次的会议.m4a', size: 20 },
+            download: { server: 'scope', recording: {
+                id: 'a'.repeat(64), title: '上次的会议', startedAt: 1796138000000, size: 20, month: '2026/12',
+            } },
         };
         let offline!: () => void;
         const read = jest.spyOn(recordingCloud, 'recordingLibrary').mockImplementationOnce(async (_list, _signal, preview) => {
@@ -395,13 +393,39 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).not.toContain(cloud.title);
     });
 
+    it('刷新期间保留可见的服务器录音和标题，数据相同不重建分组', async () => {
+        const local = { id: 'local', title: '录音', startedAt: 1796137000000, uri: 'file:///local.m4a' };
+        saved = [local];
+        const row = { id: 'a'.repeat(64), title: local.title, startedAt: local.startedAt, size: 42, month: '2026/12', summaryTitle: '例会安排' };
+        const remote = { ...row, id: 'b'.repeat(64), title: '远程录音' };
+        const items = [{ ...localItem(local), serverRecording: row },
+            { id: 'remote', title: remote.title, startedAt: remote.startedAt, download: { server: 'scope', recording: remote } }];
+        const read = jest.spyOn(recordingCloud, 'recordingLibrary').mockResolvedValueOnce(items);
+        const list = () => renderer.root.findByType(SectionList);
+        await act(async () => { list().props.refreshControl.props.onRefresh(); });
+        const sections = list().props.sections;
+        expect(list().props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
+        let complete!: () => void;
+        read.mockImplementationOnce(async (_locals, _signal, preview, prior) => {
+            preview?.(prior ?? []);
+            await new Promise<void>(resolve => { complete = resolve; });
+            return items.map(item => ({ ...item }));
+        });
+        await act(async () => { list().props.refreshControl.props.onRefresh(); });
+        expect(read.mock.calls.at(-1)?.[3]).toBe(items);
+        expect(texts()).toEqual(expect.arrayContaining(['远程录音', '例会安排']));
+        expect(list().props.sections).toBe(sections);
+        await act(async () => complete());
+        expect(list().props.sections).toBe(sections);
+    });
+
     it('云端录音点击下载后从同一列表进入播放，上传和重试只由点击触发', async () => {
-        const target = { folder: '录音', username: 'test', server: 'https://example.test' };
+        const target = { server: 'scope' };
         const local = { id: 'local', title: '本地', startedAt: 1796137000000, uri: 'file:///local.m4a' };
         const remote = { id: 'cloud', title: '远程会议', startedAt: 1796138000000 };
         saved = [local];
         jest.spyOn(recordingCloud, 'recordingLibrary').mockImplementation(async list => [
-            ...(list.length === 1 ? [{ ...remote, download: { ...target, name: '远程会议.m4a', size: 20 } }] : []),
+            ...(list.length === 1 ? [{ ...remote, download: { ...target, recording: { ...remote, size: 20, month: '2026/12' } } }] : []),
             ...list.map(item => ({ ...localItem(item), upload: item.id === local.id ? target : undefined })),
         ]);
         const transfer = jest.spyOn(recordingCloud, 'transferRecording').mockImplementation(async item => {
@@ -792,10 +816,12 @@ describe('从底栏开录并管理录音', () => {
     it('日期上方文件名保持正文字号，日期下方总结标题与时间同色且各档小 2', async () => {
         const recording = { id: 'style', startedAt: 1, title: '会议录音', uri: 'content://media/42' };
         saved = [recording];
-        jest.spyOn(recordingWebDav, 'watchRecordingSummaryTitle').mockImplementation((_id, update) => {
-            update('项目周会');
-            return () => undefined;
-        });
+        jest.spyOn(recordingCloud, 'recordingLibrary').mockImplementation(async list => list.map((local, index) => ({
+            ...localItem(local), serverRecording: index ? undefined : {
+                id: 'a'.repeat(64), title: local.title, startedAt: local.startedAt, month: '2026/12', size: 12,
+                summaryTitle: '项目周会',
+            },
+        })));
         await selectTab('Flash');
         await selectTab('Recording');
         const original = useSettingsStore.getState().fontSize;
@@ -824,10 +850,12 @@ describe('从底栏开录并管理录音', () => {
         const summary = '项目周会讨论下一季度的重点工作安排和需要各团队共同确认的事项';
         saved = [{ id: 'first', startedAt: 2, title: '会议录音', uri: 'content://media/42' },
             { id: 'second', startedAt: 1, title: '另一段录音', uri: 'content://media/43' }];
-        jest.spyOn(recordingWebDav, 'watchRecordingSummaryTitle').mockImplementation((id, update) => {
-            update(id === 'first' ? summary : null);
-            return () => undefined;
-        });
+        jest.spyOn(recordingCloud, 'recordingLibrary').mockImplementation(async list => list.map((local, index) => ({
+            ...localItem(local), serverRecording: index ? undefined : {
+                id: 'a'.repeat(64), title: local.title, startedAt: local.startedAt, month: '2026/12', size: 12,
+                summaryTitle: summary,
+            },
+        })));
         await selectTab('Flash');
         await selectTab('Recording');
         const title = renderer.root.findAllByType(Text).find(node => node.props.children === summary);
@@ -1083,9 +1111,8 @@ describe('从底栏开录并管理录音', () => {
     });
 
     // Run against the isolated WsgiDAV fixture when native Android is unavailable.
-    (testDav && testM4a ? it : it.skip)('从「绿天」保存连接并分别设置云端目录，新录音不写网盘，历史录音仍可读取和删除', async () => {
+    (testDav ? it : it.skip)('从「绿天」保存连接并设置闪念目录，新录音不写入网盘', async () => {
         jest.useRealTimers();
-        const fixture = readFileSync(testM4a!);
         const username = 'testuser';
         const password = 'testpassword';
         const verificationHeaders = { Authorization: `Basic ${Buffer.from(`${username}:${password}`).toString('base64')}` };
@@ -1093,7 +1120,6 @@ describe('从底栏开录并管理录音', () => {
         const server = `${testDav}/entry-${runId}`;
         expect((await davRequest(server, 'MKCOL', verificationHeaders)).status).toBe(201);
         const flashFolder = `闪念 ${runId}`;
-        const recordingFolder = `录音 ${runId}`;
         const requests: Array<{ method: string; url: string }> = [];
         const send: typeof fetch = async (input, options) => {
             const method = options?.method ?? 'GET';
@@ -1116,20 +1142,6 @@ describe('从底栏开录并管理录音', () => {
         useSettingsStore.setState({
             hasHydrated: true, cloudProvider: 'none', webDavConfig: { server, username: '' },
         });
-        const uri = `file:///documents/recording-test-${runId}.m4a`;
-        const file = new File(uri);
-        file.create({ intermediates: true });
-        await file.write(new Uint8Array(fixture));
-        jest.mocked(fsService.saveRecording).mockImplementation(async (id, _source, title) => {
-            const recording = { id, title, startedAt: Number(id.slice(0, 13)), uri };
-            saved = [recording];
-            return recording;
-        });
-        jest.spyOn(File.prototype, 'upload').mockImplementation(async function (this: File, url, options) {
-            requests.push({ method: 'PUT', url });
-            const result = await davRequest(url, 'PUT', options?.headers ?? {}, Buffer.from(await this.bytes()));
-            return { ...result, body: result.body.toString() };
-        });
         const waitForStatus = async (url: string, expected: number) => {
             for (let attempt = 0; attempt < 100; attempt++) {
                 // A GET racing the DELETE can lose its stream after the server opens the file.
@@ -1142,106 +1154,52 @@ describe('从底栏开录并管理录音', () => {
             throw new Error(`No HTTP ${expected} for ${url}`);
         };
 
-        const stop = recordingWebDav.startRecordingWebDav();
-        try {
-            await selectTab('Me');
-            await press('绿天');
-            expect(navigation.getCurrentRoute()?.name).toBe('ConnectionSettings');
-            const setField = async (label: string, value: string) => {
-                const field = renderer.root.findAllByType(SettingsFieldInput).find(input => input.props.label === label);
-                expect(field).toBeDefined();
-                await act(async () => field!.props.onChangeText(value));
-            };
-            const account = i18n.t('settings.cloudProvider.webdav.username');
-            await press(account);
-            await setField(account, username);
-            await press('确定');
-            const oldFlashPath = `legacy-${runId}#100%.md`;
-            const encodedFlashPath = encodeURIComponent(oldFlashPath);
-            const oldFlashUrl = `${server}/${encodedFlashPath}`;
-            useSettingsStore.getState().setFlashNoteConfig({ filename: oldFlashPath });
-            await flashNoteService.addNote('留空时使用服务器原地址');
-            expect((await waitForStatus(oldFlashUrl, 200)).toString()).toContain('留空时使用服务器原地址');
-            await act(async () => navigation.goBack());
-            await selectTab('Flash');
-            await press('闪念设置');
-            await press('闪念笔记文件夹');
-            await setField('闪念笔记文件夹', flashFolder);
-            await press('确定');
-            await press('确定');
-            await act(async () => navigation.goBack());
-            await selectTab('Recording');
-            await press('录音设置');
-            await press('云端录音文件夹');
-            await setField('云端录音文件夹', recordingFolder);
-            await press('确定');
-            await act(async () => navigation.goBack());
-            expect(useSettingsStore.getState().webDavConfig).toMatchObject({ flashNoteFolder: flashFolder, recordingFolder });
-            const flashUrl = `${server}/${encodeURIComponent(flashFolder)}/${encodedFlashPath}`;
-            expect(await flashNoteService.getSortedFilePaths()).toEqual([`${flashFolder}/${oldFlashPath}`]);
-            await flashNoteService.addNote('测试闪念和录音分别存放');
-            const newNote = (await waitForStatus(flashUrl, 200)).toString();
-            expect(newNote).toContain('测试闪念和录音分别存放');
-            expect(newNote).not.toContain('留空时使用服务器原地址');
-            expect((await davRequest(oldFlashUrl, 'GET', verificationHeaders)).body.toString())
-                .not.toContain('测试闪念和录音分别存放');
+        await selectTab('Me');
+        await press('绿天');
+        expect(navigation.getCurrentRoute()?.name).toBe('ConnectionSettings');
+        const setField = async (label: string, value: string) => {
+            const field = renderer.root.findAllByType(SettingsFieldInput).find(input => input.props.label === label);
+            expect(field).toBeDefined();
+            await act(async () => field!.props.onChangeText(value));
+        };
+        const account = i18n.t('settings.cloudProvider.webdav.username');
+        await press(account);
+        await setField(account, username);
+        await press('确定');
+        const oldFlashPath = `legacy-${runId}#100%.md`;
+        const encodedFlashPath = encodeURIComponent(oldFlashPath);
+        const oldFlashUrl = `${server}/${encodedFlashPath}`;
+        useSettingsStore.getState().setFlashNoteConfig({ filename: oldFlashPath });
+        await flashNoteService.addNote('留空时使用服务器原地址');
+        expect((await waitForStatus(oldFlashUrl, 200)).toString()).toContain('留空时使用服务器原地址');
+        await act(async () => navigation.goBack());
+        await selectTab('Flash');
+        await press('闪念设置');
+        await press('闪念笔记文件夹');
+        await setField('闪念笔记文件夹', flashFolder);
+        await press('确定');
+        await press('确定');
+        await act(async () => navigation.goBack());
+        await selectTab('Recording');
+        await press('录音设置');
+        expect(texts()).not.toContain('云端录音文件夹');
+        await act(async () => navigation.goBack());
+        expect(useSettingsStore.getState().webDavConfig.flashNoteFolder).toBe(flashFolder);
+        const flashUrl = `${server}/${encodeURIComponent(flashFolder)}/${encodedFlashPath}`;
+        expect(await flashNoteService.getSortedFilePaths()).toEqual([`${flashFolder}/${oldFlashPath}`]);
+        await flashNoteService.addNote('测试闪念和录音分别存放');
+        const newNote = (await waitForStatus(flashUrl, 200)).toString();
+        expect(newNote).toContain('测试闪念和录音分别存放');
+        expect(newNote).not.toContain('留空时使用服务器原地址');
+        expect((await davRequest(oldFlashUrl, 'GET', verificationHeaders)).body.toString())
+            .not.toContain('测试闪念和录音分别存放');
 
-            await selectTab('Recording');
-            mockPermission.mockResolvedValueOnce(permission(true));
-            await press('开始录音');
-            await press('结束录音');
-            const recording = saved[0];
-            const remoteName = encodeURIComponent(`${recording.title}.m4a`);
-            const recordingUrl = `${server}/${encodeURIComponent(recordingFolder)}/${recordingMonth(recording.startedAt)}/${remoteName}`;
-            expect(requests.some(item => item.method === 'PUT' && item.url === recordingUrl)).toBe(false);
-            let parent = server;
-            for (const part of [recordingFolder, ...recordingMonth(recording.startedAt).split('/')]) {
-                parent += '/' + encodeURIComponent(part);
-                await davRequest(parent, 'MKCOL', verificationHeaders);
-            }
-            expect((await davRequest(recordingUrl, 'PUT', verificationHeaders, fixture)).status).toBe(201);
-            expect(await waitForStatus(recordingUrl, 200)).toEqual(fixture);
-            expect((await davRequest(`${server}/${remoteName}`, 'GET', verificationHeaders)).status).toBe(404);
-            const stem = recordingUrl.slice(0, -4);
-            const transcript = stem + '.md';
-            const summary = stem + '-' + encodeURIComponent('项目周会') + '.md';
-            expect((await davRequest(transcript, 'PUT', verificationHeaders, '原文内容')).status).toBe(201);
-            expect((await davRequest(summary, 'PUT', verificationHeaders, '# 项目周会')).status).toBe(201);
-            await act(async () => {
-                const items = await recordingWebDav.recordingLibrary([recording]);
-                expect(items).toHaveLength(1);
-                expect(items[0].paired?.name).toBe(recording.title + '.m4a');
-            });
-            expect(await recordingWebDav.readRecordingNote(recording.id, 'transcript')).toBe('原文内容');
-            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary')).toBe('# 项目周会');
-            const cached = jest.fn();
-            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBe('# 项目周会');
-            expect(cached).toHaveBeenCalledWith('# 项目周会');
-            expect((await davRequest(summary, 'PUT', verificationHeaders, '# 更新后的议程')).status).toBe(204);
-            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBe('# 更新后的议程');
-            expect((await davRequest(summary, 'DELETE', verificationHeaders)).status).toBe(204);
-            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBeUndefined();
-            expect(cached).toHaveBeenLastCalledWith('# 更新后的议程');
-            cached.mockClear();
-            expect(await recordingWebDav.readRecordingNote(recording.id, 'summary', cached)).toBeUndefined();
-            expect(cached).not.toHaveBeenCalled();
-
-            const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
-            jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
-            await swipeLeft(recording.title);
-            await press('删除');
-            await act(async () => delay(120));
-            expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
-            expect(requests.filter(item => item.method === 'DELETE')).toHaveLength(0);
-            await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
-            expect(saved).toEqual([]);
-            await waitForStatus(recordingUrl, 404);
-            expect(requests.filter(item => item.method === 'DELETE')).toEqual([{ method: 'DELETE', url: recordingUrl }]);
-            expect(requests.filter(item => item.url === recordingUrl).map(item => item.method))
-                .toEqual(['PROPFIND', 'DELETE']);
-            expect((await davRequest(flashUrl, 'GET', verificationHeaders)).status).toBe(200);
-        } finally {
-            stop();
-        }
+        await selectTab('Recording');
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        await press('结束录音');
+        expect(saved).toHaveLength(1);
+        expect(requests.some(item => item.url.endsWith('.m4a'))).toBe(false);
+        expect((await davRequest(flashUrl, 'GET', verificationHeaders)).status).toBe(200);
     });
 });

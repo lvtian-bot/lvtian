@@ -390,35 +390,7 @@ export class WebDavProvider implements ICloudProvider {
         }
     }
 
-    async readRecordingNote(key: string, cached?: CloudFileSnapshot): Promise<CloudFileSnapshot | undefined> {
-        const etag = strongWebDavEtag(cached?.etag);
-        const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
-        if (etag) headers['If-None-Match'] = etag;
-        return this.requestWithoutRedirect('GET', key, headers, async response => {
-            if (response.status === 404) return;
-            if (response.status === 304 && cached && etag) {
-                const returned = response.headers.get('etag');
-                return !returned || returned === etag ? cached : this.readRecordingNote(key);
-            }
-            const limit = 12 * 1024 * 1024;
-            if (!response.ok || Number(response.headers.get('content-length')) > limit) throw new Error('Unreadable note');
-            const text = await response.text();
-            if (!text || text.length > limit) throw new Error('Invalid note');
-            return { content: text, etag: strongWebDavEtag(response.headers.get('etag') ?? undefined) };
-        });
-    }
-
-    async downloadRecording(key: string, uri: string, etag: string | undefined, onProgress: (bytes: number) => void) {
-        const headers: Record<string, string> = { Authorization: this.authHeader };
-        if (etag) headers['If-Match'] = etag;
-        await downloadToFile(this.getUrl(key), uri, headers, { timeoutMode: 'idle', timeoutMs: 30_000, onProgress });
-    }
-
-    async getRecordingResource(key: string): Promise<{ size: number; etag?: string; isFile: boolean } | null> {
-        return this.readResource(key);
-    }
-
-    private async readResource(key: string, allowRelativeHref = false): Promise<{ size: number; etag?: string; isFile: boolean } | null> {
+    private async readResource(key: string): Promise<{ size: number; etag?: string; isFile: boolean } | null> {
         return this.requestWithoutRedirect('PROPFIND', key, { Depth: '0' }, async response => {
             if (response.status === 404) return null;
             if (response.status !== 207) throw Object.assign(new Error(`WebDAV PROPFIND failed (${response.status})`), { status: response.status });
@@ -428,7 +400,7 @@ export class WebDavProvider implements ICloudProvider {
                 const href = block.match(/<(?:[\w.-]+:)?href\b[^>]*>([^<]+)</i)?.[1];
                 if (!href) return false;
                 if (hrefPath(href).replace(/\/$/, '') === expected) return true;
-                return allowRelativeHref && this.parsePropFindResponse(`<response>${block}`, key, true).length === 1;
+                return this.parsePropFindResponse(`<response>${block}`, key, true).length === 1;
             });
             if (resource && !/<(?:[\w.-]+:)?propstat\b/i.test(resource)
                 && /<(?:[\w.-]+:)?status\b[^>]*>HTTP\/\S+ 404\b/i.test(resource)) return null;
@@ -446,14 +418,6 @@ export class WebDavProvider implements ICloudProvider {
         });
     }
 
-    async deleteRecordingResource(key: string, etag: string): Promise<void> {
-        await this.requestWithoutRedirect('DELETE', key, { 'If-Match': etag }, async response => {
-            if (![200, 204, 404, 412].includes(response.status)) {
-                throw new Error(`WebDAV DELETE failed (${response.status})`);
-            }
-        });
-    }
-
     async deleteFile(key: string): Promise<void> {
         const response = await this.request('DELETE', key);
         if (!response.ok && response.status !== 404) {
@@ -464,7 +428,7 @@ export class WebDavProvider implements ICloudProvider {
     async changeOnlineFile(key: string, listedEtag: string | undefined, destination?: string): Promise<void> {
         const etag = propertyEtag(listedEtag);
         if (!etag) throw Object.assign(new Error('Missing file version'), { code: 'FILE_VERSION_REQUIRED' });
-        const current = await this.readResource(key, true);
+        const current = await this.readResource(key);
         if (!current) throw Object.assign(new Error('File not found'), { code: 'ENOENT' });
         if (!current.isFile) throw Object.assign(new Error('Not a regular file'), { code: 'NOT_REGULAR_FILE' });
         if (current.etag !== etag) throw Object.assign(new Error('File changed'), { code: 'PRECONDITION_FAILED' });
@@ -478,7 +442,7 @@ export class WebDavProvider implements ICloudProvider {
             async response => response.status);
         if (destination ? status === 201 || status === 204 : status === 200 || status === 204) return;
         if (status === 412) {
-            const latest = destination ? await this.readResource(key, true).catch(() => null) : null;
+            const latest = destination ? await this.readResource(key).catch(() => null) : null;
             const code = latest?.isFile && latest.etag === etag ? 'FILE_EXISTS' : 'PRECONDITION_FAILED';
             throw Object.assign(new Error('File change precondition failed'), { code });
         }

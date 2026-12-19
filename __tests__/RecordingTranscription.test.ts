@@ -153,3 +153,24 @@ it('同名冲突保留本机录音，停止自动重传且不登记他人文件'
     expect((await AsyncStorage.getAllKeys()).some(key => key.startsWith('recording-upload:'))).toBe(false);
     expect(api).toHaveBeenCalledTimes(1);
 });
+
+it('只有旧网盘文稿和任务登记时详情不读取它们，转写只提交给当前绿天服务器', async () => {
+    const webDavConfig = { server: 'https://example.org/dav', username: 'user', recordingFolder: '录音' };
+    useSettingsStore.setState({ hasHydrated: true, cloudProvider: 'webdav', webDavConfig });
+    await AsyncStorage.setItem('recording-webdav:' + local.id, JSON.stringify({
+        ...webDavConfig, folder: '录音/2026/12', name: local.title + '.m4a', phase: 'uploaded',
+        notes: { task: 'old-job', summary: { name: 'morning-历史总结.md' }, transcript: { name: 'morning.md' } },
+    }));
+    api.mockImplementation(async (_target, o) => o.decode(o.path.endsWith('/settings') ? settings :
+        { phase: 'ready', revision: 0 }, 200));
+    const state = await run('open');
+    expect(state).toMatchObject({ phase: 'ready', upload: true, hasSummary: false });
+    expect(state.transcript).toBeUndefined();
+    expect(api.mock.calls.map(([, o]) => o.path)).toEqual(['/api/recordings/settings']);
+    await saveBinding(recordingServer()!, local.id, copy);
+    await run('start');
+    const posts = api.mock.calls.filter(([, o]) => o.method === 'POST');
+    expect(posts).toHaveLength(1);
+    expect(posts[0][1].path).toBe('/api/recordings/start');
+    expect(posts[0][1].payload).not.toHaveProperty('previousTask');
+});

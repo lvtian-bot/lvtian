@@ -227,7 +227,7 @@ export const FlashNoteConfigScreen = () => {
                 />
             </SettingsSheet>
 
-            {activeEditor === 'webDavFolder' && <WebDavFolderEditor field="flashNoteFolder" onClose={closeEditor} />}
+            {activeEditor === 'webDavFolder' && <WebDavFolderEditor onClose={closeEditor} />}
             <SettingsToast message={toast} />
         </View>
     );

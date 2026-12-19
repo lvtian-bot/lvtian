@@ -148,7 +148,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
     const busy = phase === 'loading' || processing;
     const active = segments ? activeIndex(segments, currentTime * 1000) : -1;
     const message = phase === 'loading' ? t('common.loading')
-        : phase === 'ready' || phase === 'transcriptOnly' ? '' : t(`recordings.${phase}`);
+        : phase === 'ready' ? '' : t(`recordings.${phase}`);
     const label = phase === 'needSettings' ? t('recordings.settings') : phase === 'ready' ? t('recordings.transcribe')
         : phase === 'uncertain' ? t('recordings.restart') : t('common.retry');
     return (
@@ -185,7 +185,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
                     {busy && !processing && <ActivityIndicator />}
                     {processing && <Steps notes={notes} />}
                     {!processing && !!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
-                    {!busy && phase !== 'transcriptOnly' && (
+                    {!busy && (
                         <>
                             {phase !== 'readFailed' && phase !== 'needSettings' && (
                                 <>

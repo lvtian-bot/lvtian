@@ -29,7 +29,6 @@ import { validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { auxFontSizes } from '../utils/fontSize';
 import { pageCardStyles } from '../components/pageCardStyles';
-import { webDavOrigin } from '../utils/webDavPaths';
 
 interface CloudConnection {
     server: string;
@@ -143,10 +142,6 @@ export function ConnectionSettingsScreen() {
                 const server = edit.field === 'server' ? edit.value.trim() : saved.server;
                 const username = edit.field === 'username' ? edit.value.trim() : saved.username;
                 const addressChanged = !sameAddress(server, saved.server);
-                if (addressChanged && server && saved.recordingFolder && !webDavOrigin(server)) {
-                    setSaveError(t('settings.error.validation'));
-                    return;
-                }
                 const switchingCloud = needsFlashSwitch({ server, username });
                 if (switchingCloud && !switchWarning) {
                     setSwitchWarning(true);
@@ -265,11 +260,6 @@ export function ConnectionSettingsScreen() {
         setVerifying('cloud');
         setGroupError('cloud');
         try {
-            const { webDavConfig: current } = useSettingsStore.getState();
-            if (current.recordingFolder && !webDavOrigin(server)) {
-                setGroupError('cloud', t('settings.error.validation'));
-                return;
-            }
             await new WebDavProvider({ server, username, password }).listFiles('');
             showToast(t('assistant.testSuccess'));
         } catch (err) {
