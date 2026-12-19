@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, appendFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, readFile, appendFile, rm, writeFile, readdir, mkdir, symlink, rename } from 'node:fs/promises';
 import { createServer } from 'node:http';
 import { randomBytes } from 'node:crypto';
 import path from 'node:path';
@@ -19,20 +19,21 @@ function manifest(...blocks) {
 
 async function fixture(t) {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'recording-'));
-    const root = path.join(dir, 'recordings');
+    const root = path.join(dir, 'workspace', '.lvtian', 'recordings');
+    const outputs = path.join(dir, 'Recordings');
     const vault = path.join(dir, 'private');
-    const service = new RecordingService(root, vault);
+    const service = new RecordingService(root, vault, outputs);
     t.after(async () => { service.stop(); await rm(dir, { recursive: true, force: true }); });
     const store = service.archive;
     const { id } = await store.begin(manifest(audio));
     await store.chunk(id, 0, audio.toString('base64'));
-    return { dir, root, vault, service, store, id };
+    return { dir, root, vault, service, store, id, outputs, month: path.join(outputs, '2026', '12') };
 }
 
 test('断网、重启与重复发包后续传，拒绝乱序和内容不符的分块，完整文件才可见', async t => {
-    const { root, store } = await fixture(t);
+    const { root, store, outputs } = await fixture(t);
     const first = randomBytes(chunkSize);
-    const meta = manifest(first, audio);
+    const meta = { ...manifest(first, audio), title: '早会' };
     const { id } = await store.begin(meta);
     assert.equal((await store.list()).length, 1);
     await assert.rejects(store.chunk(id, chunkSize, audio.toString('base64')), { status: 409 });
@@ -40,15 +41,15 @@ test('断网、重启与重复发包后续传，拒绝乱序和内容不符的�
     const send = () => store.chunk(id, 0, first.toString('base64'));
     await Promise.all([send(), send()]);
     await appendFile(store.file(id, 'audio.part'), 'x');
-    const resumed = new RecordingArchive(root);
+    const resumed = new RecordingArchive(root, outputs);
     assert.deepEqual(await resumed.begin(meta), { id, offset: chunkSize });
     await resumed.chunk(id, chunkSize, audio.toString('base64'));
     assert.equal((await resumed.begin(meta)).offset, meta.size);
     assert.equal((await store.list()).length, 2);
-    assert.deepEqual(await readFile(store.file(id, 'audio.m4a')), Buffer.concat([first, audio]));
+    assert.deepEqual(await readFile((await store.get(id)).audioPath), Buffer.concat([first, audio]));
     await resumed.verify(id);
-    await writeFile(store.file(id, 'audio.m4a'), Buffer.alloc(meta.size));
-    await assert.rejects(resumed.verify(id), { status: 409 });
+    await writeFile((await store.get(id)).audioPath, Buffer.alloc(meta.size));
+    await assert.rejects(resumed.verify(id), { status: 404 });
     await assert.rejects(store.begin({ ...meta, title: '../bad' }), { status: 400 });
     await assert.rejects(store.remove('../bad'), { status: 400 });
 });
@@ -144,13 +145,13 @@ test('只有手动启动才付费，服务端自动完成，重复提交和总�
 });
 
 test('服务器重启后接着查询，手机不参与轮询千问', async t => {
-    const { service, state, wait, id, root, vault } = await worker(t);
+    const { service, state, wait, id, root, vault, outputs } = await worker(t);
     state.mode = 'pending';
     await service.start(id, { revision: 0 });
     await wait('transcribing');
     service.stop();
     state.mode = 'ok';
-    const recovered = new RecordingService(root, vault);
+    const recovered = new RecordingService(root, vault, outputs);
     t.after(() => recovered.stop());
     await recovered.recover();
     assert.ok((await wait('ready', recovered)).summary);
@@ -172,4 +173,119 @@ test('回执丢失不自动重发，明确重转才继续，非千问上传地�
     await service.start(id, { revision: 2, restart: true });
     await wait('ready');
     assert.equal(state.submitted, 2);
+});
+
+test('成品沿用原文件名和录制年月，只有音频、原文及以首个顶层一级标题命名的总结进入同步目录', async t => {
+    const { outputs, store, service, id, month, wait } = await worker(t);
+    assert.deepEqual(await readdir(outputs), ['2026']);
+    assert.deepEqual(await readdir(path.join(outputs, '2026')), ['12']);
+    assert.deepEqual(await readdir(month), ['讨论.m4a']);
+    await service.start(id, { revision: 0 });
+    const result = await wait('ready');
+    assert.deepEqual((await readdir(month)).sort(), ['讨论.m4a', '讨论.md', '讨论-项目周会.md'].sort());
+    assert.deepEqual(await readFile(path.join(month, '讨论.m4a')), audio);
+    assert.equal(await readFile(path.join(month, '讨论.md'), 'utf8'), result.transcript);
+    assert.equal(await readFile(path.join(month, '讨论-项目周会.md'), 'utf8'), result.summary);
+    const state = await readdir(store.file(id, ''));
+    assert.ok(state.includes('segments.json') && state.includes('job.json'));
+    assert.ok(state.every(name => name.endsWith('.json')));
+    await service.remove(id);
+    assert.deepEqual(await readdir(month), []);
+});
+
+test('同月同名不覆盖、不加序号，跨月同名分别保存，断点文件只存在工作区', async t => {
+    const { store, month, outputs, id } = await fixture(t);
+    const other = Buffer.from('different');
+    await assert.rejects(store.begin(manifest(other)), { status: 412 });
+    const next = await store.begin({ ...manifest(other), month: '2027/01' });
+    await store.chunk(next.id, 0, other.toString('base64'));
+    assert.deepEqual(await readFile(path.join(outputs, '2027', '01', '讨论.m4a')), other);
+    const block = Buffer.alloc(chunkSize);
+    const meta = { ...manifest(block, audio), title: '2026-12-19_14-30-00' };
+    const partial = await store.begin(meta);
+    await store.chunk(partial.id, 0, block.toString('base64'));
+    assert.deepEqual(await readdir(month), ['讨论.m4a']);
+    assert.deepEqual(await readFile(store.file(partial.id, 'audio.part')), block);
+    await store.chunk(partial.id, chunkSize, audio.toString('base64'));
+    const { files } = await store.get(partial.id);
+    await files.saveNote('transcript', '原文');
+    await files.saveNote('summary', '> # 引用标题\n\n# **项目** / 周会：进度 | 事项 #\n\n# 第二个主题');
+    assert.deepEqual((await readdir(month)).sort(), [
+        '讨论.m4a', '2026-12-19_14-30-00.m4a', '2026-12-19_14-30-00.md', '2026-12-19_14-30-00-项目 周会：进度 事项.md',
+    ].sort());
+    await store.remove(partial.id);
+    assert.deepEqual(await readFile((await store.get(id)).audioPath), audio);
+});
+
+test('无标题用总结，长标题按 UTF-8 字节截断，标题与更长录音名冲突时不写入', async t => {
+    const { store, month, id } = await fixture(t);
+    const { files } = await store.get(id);
+    await writeFile(path.join(month, '讨论-一组.m4a'), 'other');
+    for (const name of ['一组', '一组-周会']) {
+        await assert.rejects(files.saveNote('summary', '# ' + name), { status: 409 });
+    }
+    await files.saveNote('summary', '## 二级标题');
+    assert.equal(await readFile(path.join(month, '讨论-总结.md'), 'utf8'), '## 二级标题');
+    const long = await store.begin({ ...manifest(audio), title: '新-讨论' });
+    await store.chunk(long.id, 0, audio.toString('base64'));
+    const text = '# ' + '天'.repeat(100);
+    await (await store.get(long.id)).files.saveNote('summary', text);
+    const name = (await readdir(month)).find(file => file.startsWith('新-讨论-'));
+    assert.equal(name, '新-讨论-' + '天'.repeat(Math.floor((255 - Buffer.byteLength('新-讨论-.md')) / 3)) + '.md');
+    assert.equal(await readFile(path.join(month, name), 'utf8'), text);
+});
+
+test('同步工具放入的同名文件不被覆盖，替换过的音频和文稿不随原登记删除', async t => {
+    const { month, store, id } = await fixture(t);
+    const { files, audioPath } = await store.get(id);
+    await writeFile(path.join(month, '讨论.md'), '外部文稿');
+    await assert.rejects(files.saveNote('transcript', '内置文稿'), { status: 412 });
+    await files.saveNote('summary', '# 例会');
+    const replacement = path.join(month, 'temporary');
+    await writeFile(replacement, '另一份总结');
+    await rename(replacement, path.join(month, '讨论-例会.md'));
+    await writeFile(replacement, Buffer.alloc(audio.length));
+    await rename(replacement, audioPath);
+    await assert.rejects(store.verify(id), { status: 404 });
+    await store.remove(id);
+    assert.equal(await readFile(path.join(month, '讨论.md'), 'utf8'), '外部文稿');
+    assert.equal(await readFile(path.join(month, '讨论-例会.md'), 'utf8'), '另一份总结');
+    assert.deepEqual(await readFile(audioPath), Buffer.alloc(audio.length));
+});
+
+test('不沿年月目录的符号链接向外写入或删除', async t => {
+    const { store, outputs, dir } = await fixture(t);
+    const elsewhere = path.join(dir, 'elsewhere');
+    await mkdir(elsewhere);
+    await symlink(elsewhere, path.join(outputs, '2027'), 'dir');
+    await assert.rejects(store.begin({ ...manifest(audio), month: '2027/01' }), { status: 409 });
+    assert.deepEqual(await readdir(elsewhere), []);
+});
+
+test('同名总结阻止写入，移走冲突文件后重试不会重复付费', async t => {
+    const { service, state, wait, id, month } = await worker(t);
+    const target = path.join(month, '讨论-项目周会.md');
+    await writeFile(target, '外部总结');
+    await service.start(id, { revision: 0 });
+    await wait('processFailed');
+    assert.equal(await readFile(target, 'utf8'), '外部总结');
+    await rename(target, path.join(month, '另外保存.md'));
+    await service.start(id, { revision: 1 });
+    assert.equal((await wait('ready')).summary, '# 项目周会\n');
+    assert.equal(state.submitted, 1);
+    assert.equal(state.summarized, 1);
+});
+
+test('工作区与用户目录不同盘时，成品位置和命名仍相同', { skip: process.platform !== 'linux' }, async t => {
+    const { outputs, month } = await fixture(t);
+    const root = await mkdtemp(path.join('/dev/shm', 'recording-'));
+    t.after(() => rm(root, { recursive: true, force: true }));
+    const store = new RecordingArchive(root, outputs);
+    const { id } = await store.begin({ ...manifest(audio), title: '跨盘' });
+    await store.chunk(id, 0, audio.toString('base64'));
+    const { files } = await store.get(id);
+    await files.saveNote('transcript', '原文');
+    assert.deepEqual(await readFile(path.join(month, '跨盘.m4a')), audio);
+    assert.equal(await files.note('transcript'), '原文');
+    assert.deepEqual((await readdir(month)).sort(), ['讨论.m4a', '跨盘.m4a', '跨盘.md'].sort());
 });

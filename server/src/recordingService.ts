@@ -1,3 +1,4 @@
+import { summaryTitle } from './recordingFiles.js';
 import { RecordingArchive, RecordingError, optionalText, type Job } from './recordingArchive.js';
 import { RecordingSettings } from './recordingSettings.js';
 import { uploadToQwen, submitTranscription, pollTranscription, summarizeRecording, transcriptMarkdown,
@@ -13,8 +14,8 @@ export class RecordingService {
     private readonly timers = new Map<string, NodeJS.Timeout>();
     private stopped = false;
 
-    constructor(root: string, secrets: string) {
-        this.archive = new RecordingArchive(root);
+    constructor(root: string, secrets: string, outputs: string) {
+        this.archive = new RecordingArchive(root, outputs);
         this.settings = new RecordingSettings(secrets);
     }
 
@@ -32,10 +33,10 @@ export class RecordingService {
     }
 
     async status(id: string): Promise<RecordingSnapshot> {
-        await this.archive.get(id);
+        const { files } = await this.archive.get(id);
         const { phase, transcribingSince, checkedAt, revision } = await this.archive.job(id);
-        const transcript = await optionalText(this.archive.file(id, 'transcript.md'));
-        const summary = await optionalText(this.archive.file(id, 'summary.md'));
+        const transcript = await files.note('transcript');
+        const summary = await files.note('summary');
         return { phase, revision, transcribingSince, checkedAt, transcript, summary };
     }
 
@@ -45,10 +46,10 @@ export class RecordingService {
 
     async start(id: string, body: Record<string, unknown>) {
         await this.archive.locked(id, async () => {
-            await this.archive.get(id);
+            const { files } = await this.archive.get(id);
             const job = await this.archive.job(id);
             // 旧请求重放、重复点击、已生成总结都不产生新任务。
-            if (busy(job) || body.revision !== job.revision || await optionalText(this.archive.file(id, 'summary.md'))) return;
+            if (busy(job) || body.revision !== job.revision || await files.note('summary')) return;
             if (job.phase === 'uncertain' && body.restart !== true) return;
             if (!(await this.settings.read()).apiKey) throw new RecordingError(409);
             if (body.restart === true && job.phase === 'uncertain') {
@@ -93,22 +94,23 @@ export class RecordingService {
 
     private async advance(id: string) {
         const store = this.archive;
-        await store.get(id);
+        const { files, audioPath } = await store.get(id);
         const job = await store.job(id);
         if (!busy(job) || this.stopped) return;
         const settings = await this.settings.read();
         const save = () => this.saveJob(id, job);
         const segmentsFile = store.file(id, 'segments.json');
         const existing = await optionalText(segmentsFile);
-        const summary = await optionalText(store.file(id, 'summary.md'));
+        const summary = await files.note('summary');
         if (summary) {
             job.phase = 'ready';
-            job.summaryTitle = /^#\s+(.+)$/m.exec(summary)?.[1]?.trim();
+            job.summaryTitle = summaryTitle(summary);
             delete job.submitting;
             await save();
             return;
         }
         // 付费请求发送前落盘。进程退出或没有收到回执时，不能自动再发一次。
+        if (job.submitting && existing && await optionalText(store.file(id, 'summary.part'))) delete job.submitting;
         if (job.submitting || !settings.apiKey) {
             job.phase = job.submitting ? 'uncertain' : 'processFailed';
             await save();
@@ -117,13 +119,18 @@ export class RecordingService {
         try {
             if (existing) {
                 const segments: RecordingSegment[] = JSON.parse(existing);
-                await store.save(id, 'transcript.md', transcriptMarkdown(segments, job.lng));
+                await files.saveNote('transcript', transcriptMarkdown(segments, job.lng));
                 job.phase = 'summarizing';
-                job.submitting = true;
-                await save();
-                const text = await summarizeRecording(segments, settings);
-                await store.save(id, 'summary.md', text);
-                job.summaryTitle = /^#\s+(.+)$/m.exec(text)?.[1]?.trim();
+                // 已取得的付费结果先保存在工作区。重名或磁盘故障后重试只重新发布。
+                let text = await optionalText(store.file(id, 'summary.part'));
+                if (!text) {
+                    job.submitting = true;
+                    await save();
+                    text = await summarizeRecording(segments, settings);
+                    delete job.submitting;
+                }
+                await files.saveNote('summary', text);
+                job.summaryTitle = summaryTitle(text);
                 job.phase = 'ready';
                 delete job.submitting;
                 await save();
@@ -131,7 +138,7 @@ export class RecordingService {
             }
             if (!job.task) {
                 await store.verify(id);
-                const file = await uploadToQwen(store.file(id, 'audio.m4a'), settings);
+                const file = await uploadToQwen(audioPath, settings);
                 if (this.stopped) return;
                 job.submitting = true;
                 await save();
@@ -152,7 +159,7 @@ export class RecordingService {
             }
             if (segments) {
                 await store.save(id, 'segments.json', JSON.stringify(segments));
-                await store.save(id, 'transcript.md', transcriptMarkdown(segments, job.lng));
+                await files.saveNote('transcript', transcriptMarkdown(segments, job.lng));
                 job.phase = 'summarizing';
             }
             await save();

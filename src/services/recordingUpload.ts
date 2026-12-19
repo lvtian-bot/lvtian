@@ -92,9 +92,11 @@ export function ensureUpload(target: Destination, local: LocalRecording, automat
     const work = upload(target, local, diagnostic).then(row => {
         finishTransfer(local.id, true);
         return row;
-    }, error => {
+    }, async (error: unknown) => {
         diagnostic.fail(error);
         finishTransfer(local.id, false);
+        // 同月同名的其他文件已经存在，沿用旧网盘规则，不自动覆盖或换名重传。
+        if ((error as { status?: number })?.status === 412) await AsyncStorage.removeItem(key);
         throw error;
     }).finally(() => active.delete(key));
     active.set(key, work);

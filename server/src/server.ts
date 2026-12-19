@@ -336,10 +336,11 @@ export class LvtianServer {
         const dshHomeDir = resolveLvtianDshHome(config.dshProfileDir);
         this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir });
         this.modelCredentials = new ModelCredentialsService(dshHomeDir, this.accountUsage);
-        const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();
+        const { allowedRoot, workspaceDir, homeDir } = this.fileManager.getSystemInfo();
         const recordingSecrets = path.join(config.dataDir, 'recording-secrets');
         this.fileManager.protectDirectory?.(recordingSecrets);
-        this.recordings = new RecordingService(path.join(workspaceDir, '.lvtian', 'recordings'), recordingSecrets);
+        this.recordings = new RecordingService(path.join(workspaceDir, '.lvtian', 'recordings'),
+            recordingSecrets, path.join(homeDir, 'Recordings'));
         void this.recordings.recover().catch(() => console.warn('[recordings] recovery failed'));
         this.weixin ??= createWeixinChat(process.env.LVTIAN_WEIXIN_DIR, [allowedRoot, workspaceDir, config.dataDir]);
         this.googleWorkspace = googleWorkspace ?? new GoogleWorkspaceConnector(loadGoogleWorkspaceConfig(

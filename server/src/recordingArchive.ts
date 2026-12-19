@@ -1,16 +1,14 @@
 import { createHash } from 'node:crypto';
-import { lstat, mkdir, open, readFile, readdir, rename, rm, stat } from 'node:fs/promises';
+import { lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
+import { RecordingFiles, RecordingError } from './recordingFiles.js';
+export { RecordingError } from './recordingFiles.js';
 import type { RecordingManifest, RecordingInfo, RecordingSnapshot } from '../../shared/recordingProtocol.js';
 
 export const chunkSize = 512 * 1024;
 export const digest = (data: Buffer | string) => createHash('sha256').update(data).digest('hex');
 export const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
-export class RecordingError extends Error {
-    constructor(readonly status: number) { super('recording_error'); }
-}
-
 function manifest(value: unknown): RecordingManifest {
     if (!value || typeof value !== 'object') throw new RecordingError(400);
     const { title, month, startedAt, size, hashes } = value as RecordingManifest;
@@ -42,7 +40,11 @@ export async function optionalText(file: string) {
 }
 
 export class RecordingArchive {
-    constructor(readonly root: string) {}
+    constructor(readonly root: string, private readonly outputs: string) {}
+
+    private files(id: string, meta: RecordingManifest) {
+        return new RecordingFiles(this.outputs, this.file(id, ''), meta);
+    }
 
     file(id: string, name: string) {
         if (!validId(id)) throw new RecordingError(400);
@@ -55,23 +57,26 @@ export class RecordingArchive {
         return withFileLock(path.join(this.root, id), operation);
     }
 
-    async get(id: string, complete = true) {
+    private async metadata(id: string) {
         const dir = this.file(id, '');
         const info = await lstat(dir).catch(() => undefined);
         if (!info?.isDirectory()) throw new RecordingError(404);
         const raw = await optionalText(this.file(id, 'manifest.json'));
         if (!raw || digest(raw) !== id) throw new RecordingError(404);
-        const meta = manifest(JSON.parse(raw));
-        if (complete) {
-            const audio = await lstat(this.file(id, 'audio.m4a')).catch(() => undefined);
-            if (!audio?.isFile() || audio.nlink !== 1 || audio.size !== meta.size) throw new RecordingError(404);
-        }
-        return meta;
+        return manifest(JSON.parse(raw));
+    }
+
+    async get(id: string) {
+        const meta = await this.metadata(id);
+        const files = this.files(id, meta);
+        const audioPath = await files.locate('audio');
+        if (!audioPath) throw new RecordingError(404);
+        return { ...meta, audioPath, files };
     }
 
     async verify(id: string) {
         const meta = await this.get(id);
-        const handle = await open(this.file(id, 'audio.m4a'), 'r');
+        const handle = await open(meta.audioPath, 'r');
         try {
             const buffer = Buffer.alloc(chunkSize);
             for (let offset = 0; offset < meta.size; offset += chunkSize) {
@@ -94,12 +99,12 @@ export class RecordingArchive {
             await mkdir(dir, { recursive: true, mode: 0o700 });
             if (!(await lstat(dir)).isDirectory()) throw new RecordingError(409);
             await writeFileAtomic(this.file(id, 'manifest.json'), raw, { mode: 0o600 });
-            const final = this.file(id, 'audio.m4a');
-            const done = await lstat(final).catch(() => undefined);
-            if (done) {
+            const files = this.files(id, meta);
+            if (await files.locate('audio')) {
                 await this.verify(id);
                 return { id, offset: meta.size };
             }
+            await files.checkAudioName();
             // 重启后只承认已完整写入并通过校验的连续分块。未写完的尾部丢弃。
             const partial = this.file(id, 'audio.part');
             const existing = await lstat(partial).catch(() => undefined);
@@ -118,35 +123,38 @@ export class RecordingArchive {
                 await handle.truncate(offset);
                 await handle.sync();
             } finally { await handle.close(); }
-            if (offset === meta.size) await rename(partial, final);
+            if (offset === meta.size) await files.publishAudio();
             return { id, offset };
         });
     }
 
     chunk(id: string, offset: unknown, data: unknown) {
         return this.locked(id, async () => {
-            const meta = await this.get(id, false);
+            const meta = await this.metadata(id);
             if (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0 || offset >= meta.size ||
                 offset % chunkSize !== 0 || typeof data !== 'string') throw new RecordingError(400);
             const bytes = Buffer.from(data, 'base64');
             if (bytes.length !== Math.min(chunkSize, meta.size - offset) ||
                 digest(bytes) !== meta.hashes[offset / chunkSize]) throw new RecordingError(409);
             const partial = this.file(id, 'audio.part');
-            const final = this.file(id, 'audio.m4a');
-            if (await stat(final).catch(() => undefined)) {
-                await this.get(id);
+            const files = this.files(id, meta);
+            if (await files.locate('audio')) {
                 return { id, offset: meta.size };
             }
             const info = await lstat(partial).catch(() => undefined);
             if (info && (!info.isFile() || info.nlink !== 1)) throw new RecordingError(409);
             const size = info?.size ?? 0;
+            if (size === meta.size) {
+                await files.publishAudio();
+                return { id, offset: size };
+            }
             if (size >= offset + bytes.length) return { id, offset: size };
             if (size !== offset) throw new RecordingError(409);
             const handle = await open(partial, info ? 'a' : 'wx', 0o600);
             try { await handle.writeFile(bytes); await handle.sync(); }
             finally { await handle.close(); }
             const next = offset + bytes.length;
-            if (next === meta.size) await rename(partial, final);
+            if (next === meta.size) await files.publishAudio();
             return { id, offset: next };
         });
     }
@@ -172,7 +180,7 @@ export class RecordingArchive {
                 const { title, month, startedAt, size } = await this.get(id);
                 rows.push({ id, title, month, startedAt, size, summaryTitle: (await this.job(id)).summaryTitle });
             } catch (e) {
-                if (!(e instanceof RecordingError && e.status === 404)) throw e;
+                if (!(e instanceof RecordingError && [404, 409].includes(e.status))) throw e;
             }
         }
         return rows;
@@ -180,6 +188,11 @@ export class RecordingArchive {
 
     remove(id: string) {
         return this.locked(id, async () => {
+            const meta = await this.metadata(id).catch(error => {
+                if (!(error instanceof RecordingError && error.status === 404)) throw error;
+            });
+            if (!meta) return;
+            await this.files(id, meta).remove();
             await rm(this.file(id, ''), { recursive: true, force: true });
         });
     }

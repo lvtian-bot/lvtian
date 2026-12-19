@@ -139,3 +139,17 @@ it('列表合并已登记的录音，显示标题，服务器独有的录音可�
     expect(paired[0].serverRecording?.summaryTitle).toBe('周会');
     expect((await recordingLibrary([]))[0].download?.recording?.id).toBe(copy.id);
 });
+
+it('同名冲突保留本机录音，停止自动重传且不登记他人文件', async () => {
+    const target = recordingServer()!;
+    await queueRecordingUpload(local);
+    jest.spyOn(fsService, 'recordingChunks').mockImplementation(async (_uri, _offset, _length, visit) => {
+        await visit(new Uint8Array([5]), 0);
+        return 1;
+    });
+    api.mockRejectedValueOnce(Object.assign(new Error('conflict'), { status: 412 }));
+    await expect(ensureUpload(target, local, true)).rejects.toMatchObject({ status: 412 });
+    expect(await serverCopy(target, local)).toBeUndefined();
+    expect((await AsyncStorage.getAllKeys()).some(key => key.startsWith('recording-upload:'))).toBe(false);
+    expect(api).toHaveBeenCalledTimes(1);
+});

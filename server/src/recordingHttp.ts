@@ -34,9 +34,9 @@ export async function recordingHttp(req: IncomingMessage, res: ServerResponse, u
             return send(200, { removed: true });
         }
         if (route === 'audio' && !post) {
-            const { size } = await service.archive.get(id);
+            const { size, audioPath } = await service.archive.get(id);
             res.writeHead(200, { 'Content-Type': 'audio/mp4', 'Content-Length': size, 'Cache-Control': 'no-store' });
-            await pipeline(createReadStream(service.archive.file(id, 'audio.m4a')), res);
+            await pipeline(createReadStream(audioPath), res);
             return;
         }
         return send(404, { error: 'missing' });
