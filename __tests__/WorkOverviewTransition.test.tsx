@@ -72,7 +72,8 @@ describe('工作总览转场与导航', () => {
 
     async function mount(validAnchor = true, sendLayout = true) {
         readAvatar.mockImplementation(callback => callback(avatar.x, avatar.y, validAnchor ? avatar.width : 0, avatar.height));
-        const avatarRef = { current: { measureInWindow: readAvatar } as unknown as View };
+        type ViewHost = React.ComponentRef<typeof View>;
+        const avatarRef = { current: { measureInWindow: readAvatar } as unknown as ViewHost };
         const Source = () => (
             <WorkOverviewSourceContext.Provider value={{ avatar: avatarRef, motion: useOverviewMotion() }}>
                 <WorkOverviewTransition navigation={navigation as unknown as React.ComponentProps<typeof WorkOverviewTransition>['navigation']}>
@@ -83,7 +84,7 @@ describe('工作总览转场与导航', () => {
         await ReactTestRenderer.act(async () => {
             renderer = ReactTestRenderer.create(
                 <Source />,
-                { createNodeMock: () => ({ measureInWindow: (callback: Parameters<View['measureInWindow']>[0]) =>
+                { createNodeMock: () => ({ measureInWindow: (callback: Parameters<ViewHost['measureInWindow']>[0]) =>
                     callback(scene.x, scene.y, scene.width, scene.height) }) },
             );
         });

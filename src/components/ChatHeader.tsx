@@ -86,7 +86,7 @@ function getHeaderStatusPresentation(
     }
 }
 
-export function ChatAvatar({ viewRef }: { viewRef?: React.Ref<View> } = {}) {
+export function ChatAvatar({ viewRef }: { viewRef?: React.Ref<React.ComponentRef<typeof View>> } = {}) {
     const styles = getStyles(useAppColors());
     const size = useSettingsStore(state => state.chatAvatarSize);
     const filename = useSettingsStore(state => state.userAvatar);
@@ -100,7 +100,7 @@ export function ChatAvatar({ viewRef }: { viewRef?: React.Ref<View> } = {}) {
 
 interface ChatHeaderProps {
     onOpenWorkRecords: () => void;
-    avatarRef?: React.Ref<View>;
+    avatarRef?: React.Ref<React.ComponentRef<typeof View>>;
     onHeightChange?: (height: number) => void;
     onNameCapsuleBottomChange?: (bottom: number) => void;
 }

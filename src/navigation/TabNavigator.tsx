@@ -54,7 +54,7 @@ const getMainChatId = () => 'main-chat';
 const ChatStackScreen = () => {
     const baseStackScreenOptions = { ...usePageHeaderOptions(), headerTitleAlign: 'center' as const };
     const { t } = useTranslation();
-    const avatarRef = useRef<View>(null);
+    const avatarRef = useRef<React.ComponentRef<typeof View>>(null);
     const overviewMotion = useOverviewMotion();
     const overviewSource = useMemo(() => ({ avatar: avatarRef, motion: overviewMotion }), [overviewMotion]);
     return (

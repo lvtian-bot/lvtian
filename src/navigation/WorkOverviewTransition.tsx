@@ -10,7 +10,8 @@ import type { ChatStackParamList } from '../types/navigation';
 import { useAppColors } from '../utils/appearance';
 import { getAvatarClip, getOverviewClip, isOverviewBackAction, type OverviewClip, type WindowRect } from './workOverviewGeometry';
 
-export const WorkOverviewSourceContext = createContext<{ avatar: React.RefObject<View | null>; motion: boolean } | null>(null);
+type ViewHost = React.ComponentRef<typeof View>;
+export const WorkOverviewSourceContext = createContext<{ avatar: React.RefObject<ViewHost | null>; motion: boolean } | null>(null);
 export const WorkOverviewEdgeBackContext = createContext<PanGestureConfig['requireToFail']>(undefined);
 
 const nativeMotion = (Platform.OS === 'ios' || Platform.OS === 'android') && !Platform.isTV;
@@ -37,7 +38,7 @@ export function useOverviewMotion() {
     return nativeMotion && !reduced;
 }
 
-function measureInWindow(view: View | null | undefined): Promise<WindowRect | null> {
+function measureInWindow(view: ViewHost | null | undefined): Promise<WindowRect | null> {
     if (!view) return Promise.resolve(null);
     return new Promise(resolve => {
         // A detached host view may never invoke the measurement callback.
@@ -63,7 +64,7 @@ export function WorkOverviewTransition({ navigation, children }: WorkOverviewTra
     const colors = useAppColors();
     const source = useContext(WorkOverviewSourceContext);
     const avatar = source?.avatar;
-    const scene = useRef<View>(null);
+    const scene = useRef<ViewHost>(null);
     const focused = useIsFocused();
     const motion = source?.motion ?? false;
     const [interactive, setInteractive] = useState(!motion || !avatar);
