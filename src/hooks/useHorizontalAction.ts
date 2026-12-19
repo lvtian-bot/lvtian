@@ -21,7 +21,8 @@ export function completedSwipe(direction: SwipeDirection, dx: number, dy: number
     return distance >= 36 && distance >= 2 * Math.abs(dy);
 }
 
-export function useHorizontalAction(direction: SwipeDirection, action?: () => void) {
+export function useHorizontalAction(direction: SwipeDirection, action?: () => void,
+    { hitSlop, requireToFail }: Pick<PanGestureConfig, 'hitSlop' | 'requireToFail'> = {}) {
     const latest = useRef(action);
     useLayoutEffect(() => { latest.current = action; }, [action]);
     const enabled = !!action;
@@ -29,6 +30,8 @@ export function useHorizontalAction(direction: SwipeDirection, action?: () => vo
     const config = useMemo<PanGestureConfig>(() => ({
         ...horizontalGate(direction),
         enabled,
+        hitSlop,
+        requireToFail,
         disableReanimated: true,
         // Android 激活平移时会重置 translation，使用起点到松手的净位移。
         onBegin: ({ absoluteX, absoluteY }) => { start.current = { x: absoluteX, y: absoluteY }; },
@@ -37,6 +40,6 @@ export function useHorizontalAction(direction: SwipeDirection, action?: () => vo
                 latest.current?.();
             }
         },
-    }), [direction, enabled]);
+    }), [direction, enabled, hitSlop, requireToFail]);
     return usePanGesture(config);
 }

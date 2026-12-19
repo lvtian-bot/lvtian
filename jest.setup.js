@@ -26,6 +26,7 @@ jest.mock('react-native-reanimated', () => {
     useAnimatedStyle: (fn) => fn(),
     useDerivedValue: (fn) => ({ get value() { return fn(); } }),
     useReducedMotion: () => false,
+    ReduceMotion: { Never: 'never' },
     interpolate: (_value, _input, output) => output[0] ?? 0,
     Easing: { bezier: () => (value) => value },
     withTiming: jest.fn((value) => value),

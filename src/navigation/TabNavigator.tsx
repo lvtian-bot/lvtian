@@ -1,7 +1,8 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
+import { useIsFocused } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import Ionicons from '@expo/vector-icons/Ionicons';
 import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
@@ -19,6 +20,7 @@ import { ChatStackParamList, MainTabParamList, RecordingStackParamList } from '.
 
 import { theme } from '../utils/theme';
 import { TabBarHeightContext } from './TabBarHeightContext';
+import { WorkOverviewSourceContext, useOverviewMotion } from './WorkOverviewTransition';
 import { usePageHeaderOptions } from './pageHeaderOptions';
 
 const ChatStack = createNativeStackNavigator<ChatStackParamList>();
@@ -33,13 +35,16 @@ function ChatHome({ route, navigation }: NativeStackScreenProps<ChatStackParamLi
     const styles = getStyles(colors);
     const [identityHeight, setIdentityHeight] = useState(0);
     const [nameCapsuleBottom, setNameCapsuleBottom] = useState<number>();
+    const source = useContext(WorkOverviewSourceContext);
+    const focused = useIsFocused();
     const consumeArticleReference = useCallback(() => navigation.setParams({ articleReference: undefined }), [navigation]);
     return (
-        <View style={styles.home}>
+        <View style={styles.home} pointerEvents={focused ? 'auto' : 'none'} accessibilityElementsHidden={!focused}
+            importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
             <ChatScreen route={route} identityHeight={identityHeight} onArticleReferenceConsumed={consumeArticleReference} />
             <HomeStatusBarShade fadeHeight={nameCapsuleBottom} />
-            <ChatHeader onHeightChange={setIdentityHeight} onNameCapsuleBottomChange={setNameCapsuleBottom}
-                onOpenWorkRecords={() => navigation.navigate('WorkRecords')} />
+            <ChatHeader avatarRef={source?.avatar} onHeightChange={setIdentityHeight} onNameCapsuleBottomChange={setNameCapsuleBottom}
+                onOpenWorkRecords={() => { if (navigation.isFocused()) navigation.navigate('WorkRecords'); }} />
         </View>
     );
 }
@@ -49,20 +54,25 @@ const getMainChatId = () => 'main-chat';
 const ChatStackScreen = () => {
     const baseStackScreenOptions = { ...usePageHeaderOptions(), headerTitleAlign: 'center' as const };
     const { t } = useTranslation();
+    const avatarRef = useRef<React.ComponentRef<typeof View>>(null);
+    const overviewMotion = useOverviewMotion();
+    const overviewSource = useMemo(() => ({ avatar: avatarRef, motion: overviewMotion }), [overviewMotion]);
     return (
-        <ChatStack.Navigator screenOptions={baseStackScreenOptions}>
-            <ChatStack.Screen
-                name="ChatScreen"
-                getId={getMainChatId}
-                component={ChatHome}
-                options={{ title: t('tabs.chat'), headerShown: false }}
-            />
-            <ChatStack.Screen
-                name="WorkRecords"
-                component={WorkOverviewScreen}
-                options={{ headerShown: false, animation: 'slide_from_left' }}
-            />
-        </ChatStack.Navigator>
+        <WorkOverviewSourceContext.Provider value={overviewSource}>
+            <ChatStack.Navigator screenOptions={baseStackScreenOptions}>
+                <ChatStack.Screen
+                    name="ChatScreen"
+                    getId={getMainChatId}
+                    component={ChatHome}
+                    options={{ title: t('tabs.chat'), headerShown: false }}
+                />
+                <ChatStack.Screen
+                    name="WorkRecords"
+                    component={WorkOverviewScreen}
+                    options={{ headerShown: false, presentation: 'containedTransparentModal', animation: 'none', gestureEnabled: false }}
+                />
+            </ChatStack.Navigator>
+        </WorkOverviewSourceContext.Provider>
     );
 };
 

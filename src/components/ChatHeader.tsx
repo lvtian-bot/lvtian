@@ -86,13 +86,13 @@ function getHeaderStatusPresentation(
     }
 }
 
-export function ChatAvatar() {
+export function ChatAvatar({ viewRef }: { viewRef?: React.Ref<React.ComponentRef<typeof View>> } = {}) {
     const styles = getStyles(useAppColors());
     const size = useSettingsStore(state => state.chatAvatarSize);
     const filename = useSettingsStore(state => state.userAvatar);
     const shape = { width: size, height: size, borderRadius: size / 2 };
     return (
-        <View style={[styles.avatarSurface, shape]}>
+        <View ref={viewRef} collapsable={!viewRef} style={[styles.avatarSurface, shape]}>
             <AssistantAvatar filename={filename} style={shape} />
         </View>
     );
@@ -100,11 +100,12 @@ export function ChatAvatar() {
 
 interface ChatHeaderProps {
     onOpenWorkRecords: () => void;
+    avatarRef?: React.Ref<React.ComponentRef<typeof View>>;
     onHeightChange?: (height: number) => void;
     onNameCapsuleBottomChange?: (bottom: number) => void;
 }
 
-export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBottomChange }: ChatHeaderProps) {
+export function ChatHeader({ onOpenWorkRecords, avatarRef, onHeightChange, onNameCapsuleBottomChange }: ChatHeaderProps) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
@@ -168,7 +169,7 @@ export function ChatHeader({ onOpenWorkRecords, onHeightChange, onNameCapsuleBot
                 accessibilityHint={t('workRecords.title', '工作记录')}
                 testID="chat-work-records-entry"
             >
-                <ChatAvatar />
+                <ChatAvatar viewRef={avatarRef} />
                 <View style={styles.capsule} testID="chat-identity-capsule">
                     <Text style={styles.name} numberOfLines={1}
                         onLayout={event => setNameHeight(event.nativeEvent.layout.height)}>{name}</Text>
