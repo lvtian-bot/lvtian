@@ -7,6 +7,8 @@ import { WorkOverviewSourceContext, WorkOverviewTransition, useOverviewMotion } 
 import { getAvatarClip, getOverviewClip, isOverviewBackAction } from '../src/navigation/workOverviewGeometry';
 
 jest.mock('@react-navigation/native', () => ({ useIsFocused: jest.fn(), usePreventRemove: jest.fn() }));
+// Replace the preset's class mock so createNodeMock supplies the measurement methods.
+jest.mock('react-native/Libraries/Components/View/View', () => ({ __esModule: true, default: 'View' }));
 
 const avatar = { x: 176, y: 75, width: 60, height: 60 };
 const scene = { x: 13, y: 24, width: 387, height: 723 };
