@@ -329,11 +329,12 @@ def configure_webdav(port):
     shell('input keyevent 4')
     history()
     find('Recording settings', '录音设置', field='content-desc', click=True)
-    enter_setting('calls/audio', 'Cloud recordings folder', '云端录音文件夹')
+    find('Qwen API key', '千问 API Key', 'Qwen API Key')
+    assert not any(label(node) in ('Cloud recordings folder', '云端录音文件夹') for node in nodes())
     shell('input keyevent 4')
 
 
-def verify_webdav(work, legacy, rpc, metadata, folder, relative):
+def verify_webdav_isolation(work, legacy, rpc, metadata, folder, relative):
     from webdav_fixture import test_server
 
     root = work / 'dav'
@@ -353,23 +354,18 @@ def verify_webdav(work, legacy, rpc, metadata, folder, relative):
             created, title = wait_saved(folder)
             digest = inspect_file(created[0], work, 'webdav-local')
             assert_public(relative, title)
-            expected_remote = remote_folder / f'{title}.m4a'
-            remote = wait_for(lambda: expected_remote if expected_remote.exists()
-                              and hashlib.sha256(expected_remote.read_bytes()).hexdigest() == digest else None,
-                              'WebDAV did not receive the original M4A bytes')
-            assert sorted(remote_folder.glob('*.m4a')) == sorted([retained_audio, remote])
-            print('WebDAV upload matches the original public M4A bytes', flush=True)
+            assert list(remote_folder.glob('*.m4a')) == [retained_audio]
             reveal_delete(title)
             find('Cancel', '取消', click=True)
-            assert remote.exists() and files(folder) == created
+            assert inspect_file(created[0], work, 'after-cancel') == digest
             reveal_delete(title)
-            find('Delete local and cloud files', '删除本地和云端文件', click=True)
+            find('Delete', '删除', click=True)
             find(IMPORTED_TITLE)
-            wait_for(lambda: not remote.exists(), 'The confirmed app delete did not remove its WebDAV file')
             assert not files(folder)
+            assert list(remote_folder.glob('*.m4a')) == [retained_audio]
             assert retained_audio.read_bytes() == legacy.read_bytes()
             assert retained_note.read_text(encoding='utf-8') == 'Existing flash note'
-            print('Confirmed delete removed only the selected local and WebDAV recording', flush=True)
+            print('Recording and local deletion left WebDAV files unchanged', flush=True)
         finally:
             run('adb', 'reverse', '--remove', f'tcp:{port}', check=False)
 
@@ -436,7 +432,7 @@ def main(api, apk, work, rpc, metadata):
     assert inspect_file(legacy_path, work, 'legacy') == hashlib.sha256(legacy.read_bytes()).hexdigest()
 
     if api == 36:
-        verify_webdav(work, legacy, rpc, metadata, folder, relative)
+        verify_webdav_isolation(work, legacy, rpc, metadata, folder, relative)
     record(rpc, metadata, fail_copy=True)
     find('Retry saving', '重试保存')
     assert not any(label(node) in ('Recording saved', '录音已保存') for node in nodes())

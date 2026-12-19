@@ -20,14 +20,12 @@ import { useTabRefreshControl } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings';
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
-import { useSettingsStore } from '../store/useSettingsStore';
 import { useMeetingRecorder } from '../services/meetingRecorder';
-import type { RecordingItem } from '../services/recordingLibrary';
+import { sameRecordingList, type RecordingItem } from '../services/recordingLibrary';
 import { useRecordingTransfers } from '../services/recordingTransfers';
 import { recordingScope } from '../services/recordingServer';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { recordingLibrary, transferRecording } from '../services/recordingCloud';
-import { recordingLibraryIdentity, watchRecordingSummaryTitle } from '../services/recordingWebDav';
 import { getRecordingDuration } from '../services/recordingDuration';
 import type { RecordingStackParamList, RootStackParamList } from '../types/navigation';
 import { auxFontSizes } from '../utils/fontSize';
@@ -36,6 +34,7 @@ import { formatRecordingTime } from '../utils/recordingTime';
 import { theme } from '../utils/theme';
 
 const emptyRecordings: RecordingItem[] = [];
+const listAnchor = { minIndexForVisible: 0 };
 const iconWidth = 32;
 const iconGap = 12;
 const startButtonHeight = 48;
@@ -45,30 +44,6 @@ type Props = CompositeScreenProps<
     NativeStackScreenProps<RecordingStackParamList, 'Recordings'>,
     NativeStackScreenProps<RootStackParamList>
 >;
-
-interface SummaryTitleProps {
-    serverTitle?: string;
-    recording: LocalRecording;
-    disabled: boolean;
-    onPress: () => void;
-}
-
-function RecordingSummaryTitle({ serverTitle, recording, disabled, onPress }: SummaryTitleProps) {
-    const focused = useIsFocused();
-    const [title, setTitle] = useState<string | null>(null);
-    const styles = getStyles(useAppColors());
-    const font = useSettingsFont();
-    useEffect(() => {
-        if (focused) return watchRecordingSummaryTitle(recording.id, setTitle);
-    }, [focused, recording]);
-    if (!serverTitle && !title) return null;
-    return (
-        <TouchableOpacity accessibilityRole="button" style={styles.summaryRow} activeOpacity={0.65}
-            disabled={disabled} onPress={onPress}>
-            <Text style={[styles.summary, { fontSize: font.chatBody - 2 }]} numberOfLines={2}>{serverTitle || title}</Text>
-        </TouchableOpacity>
-    );
-}
 
 function RecordingTransferButton({ item, disabled }: { item: RecordingItem; disabled: boolean }) {
     const colors = useAppColors();
@@ -182,9 +157,10 @@ export function RecordingsScreen({ navigation }: Props) {
     const isFocused = useIsFocused();
     const { operation, confirmDelete } = useRecordingFileActions();
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
-    const identity = useSettingsStore(recordingLibraryIdentity) + ':' + useAssistantStore(recordingScope);
-    const [library, setLibrary] = useState<{ identity: string; items: RecordingItem[] }>({ identity, items: [] });
-    const recordings = library.identity === identity ? library.items : emptyRecordings;
+    const identity = useAssistantStore(recordingScope);
+    const [library, setLibrary] = useState<{ identity: string; items: RecordingItem[] }>();
+    const lastLibrary = useRef<typeof library>(undefined);
+    const recordings = library?.identity === identity ? library.items : emptyRecordings;
     const [listError, setListError] = useState(false);
     const [durations, setDurations] = useState<Record<string, number>>({});
     const durationsRef = useRef<Record<string, number>>({});
@@ -200,12 +176,17 @@ export function RecordingsScreen({ navigation }: Props) {
         const { signal } = controller;
         try {
             const list = await fsService.listRecordings();
-            if (signal.aborted) return;
+            if (signal.aborted || recordingScope(useAssistantStore.getState()) !== identity) return;
             const show = (items: RecordingItem[]) => {
-                if (!signal.aborted) setLibrary({ identity, items });
+                if (signal.aborted) return;
+                const current = lastLibrary.current;
+                if (current?.identity === identity && sameRecordingList(current.items, items)) return;
+                lastLibrary.current = { identity, items };
+                setLibrary(lastLibrary.current);
             };
             setListError(false);
-            show(await recordingLibrary(list, signal, show));
+            const prior = lastLibrary.current;
+            show(await recordingLibrary(list, signal, show, prior?.identity === identity ? prior.items : undefined));
         } catch {
             if (!signal.aborted) setListError(true);
         }
@@ -285,7 +266,11 @@ export function RecordingsScreen({ navigation }: Props) {
                 delete next[recording.id];
                 return next;
             });
-            setLibrary(current => ({ ...current, items: current.items.filter(item => item.id !== recording.id) }));
+            const current = lastLibrary.current;
+            if (current?.identity === identity) {
+                lastLibrary.current = { identity, items: current.items.filter(item => item.id !== recording.id) };
+                setLibrary(lastLibrary.current);
+            }
             if (navigation.isFocused()) reload();
         });
     };
@@ -294,6 +279,7 @@ export function RecordingsScreen({ navigation }: Props) {
         <View style={feedCardStyles(colors).page} onLayout={closeRow}>
             <SectionList
                 ref={listRef}
+                maintainVisibleContentPosition={listAnchor}
                 onScrollBeginDrag={closeRow}
                 sections={sections}
                 automaticallyAdjustContentInsets={false}
@@ -335,8 +321,14 @@ export function RecordingsScreen({ navigation }: Props) {
                             </TouchableOpacity>
                             <RecordingTransferButton item={item} disabled={operation !== null} />
                         </View>
-                        {item.local && <RecordingSummaryTitle serverTitle={item.serverRecording?.summaryTitle} recording={item.local} disabled={operation !== null}
-                            onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })} />}
+                        {item.local && !!item.serverRecording?.summaryTitle && (
+                            <TouchableOpacity accessibilityRole="button" style={styles.summaryRow} activeOpacity={0.65}
+                                disabled={operation !== null} onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}>
+                                <Text style={[styles.summary, { fontSize: font.chatBody - 2 }]} numberOfLines={2}>
+                                    {item.serverRecording.summaryTitle}
+                                </Text>
+                            </TouchableOpacity>
+                        )}
                     </>;
                     return item.local ? (
                         <RecordingCard recording={item.local} disabled={operation !== null}
@@ -351,7 +343,8 @@ export function RecordingsScreen({ navigation }: Props) {
                 }}
                 refreshControl={refreshControl}
                 ListFooterComponent={listError && recordings.length ? <Text style={styles.message}>{t('recordings.readFailed')}</Text> : undefined}
-                ListEmptyComponent={<Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text>}
+                ListEmptyComponent={listError || library?.identity === identity
+                    ? <Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text> : undefined}
             />
             <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
             <View pointerEvents="box-none"

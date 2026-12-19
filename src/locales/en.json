@@ -443,8 +443,7 @@
         "serverAddress": "Server Address",
         "username": "Username",
         "password": "Password",
-        "flashNoteFolder": "Flash notes folder",
-        "recordingFolder": "Cloud recordings folder"
+        "flashNoteFolder": "Flash notes folder"
       }
     },
     "customSuffix": "Custom Suffix",

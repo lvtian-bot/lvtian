@@ -4,12 +4,11 @@ import { ensureSessionToken } from './assistantAuthSession';
 import { buildAssistantHttpEndpoint } from './assistantHttpClient';
 import { downloadToFile } from './NativeDownloadService';
 import { displayKey, invalidateDisplayCopy, readDisplayResource } from './displayCache';
-import { localItem, type RecordingItem } from './recordingLibrary';
+import { localItem, mergeRecordingLibrary, type RecordingItem } from './recordingLibrary';
 import { recordingRequest, recordingServer, requireCurrent, type Destination } from './recordingServer';
 import { cancelQueuedUpload, describeAudio, ensureUpload, manifestId, saveBinding, serverCopy, validServerId } from './recordingUpload';
 import { finishTransfer, isTransferring, reportProgress } from './recordingTransfers';
 import { RecordingDiagnostic } from './recordingTransferDiagnostics';
-import * as legacy from './recordingWebDav';
 
 const listKey = (target: Destination) => displayKey('recording-index', target.scope);
 export const notesKey = (target: Destination, id: string) => displayKey('recording-notes', target.scope, id);
@@ -22,54 +21,35 @@ function decodeList(value: unknown): RecordingInfo[] {
     return value;
 }
 
-export async function recordingLibrary(locals: LocalRecording[], signal?: AbortSignal, preview?: (items: RecordingItem[]) => void) {
+export async function recordingLibrary(locals: LocalRecording[], signal?: AbortSignal,
+    preview?: (items: RecordingItem[]) => void, previous?: RecordingItem[]) {
     const target = recordingServer();
-    let history = locals.map(localItem);
-    let rows: RecordingInfo[] = [];
-    const bindings = new Map<string, RecordingInfo>();
-    const merge = () => {
-        const remaining = new Map(rows.map(row => [row.id, row]));
-        const result: RecordingItem[] = [];
-        for (const item of history) {
-            const { local } = item;
-            if (!local) { result.push(item); continue; }
-            const copy = bindings.get(local.id);
-            const row = copy && remaining.get(copy.id);
-            const upload = target && !row && !item.paired ? { server: target.scope } : undefined;
-            if (row) remaining.delete(row.id);
-            result.push({ ...item, upload, serverRecording: row });
-        }
-        for (const row of remaining.values()) {
-            const id = String(row.startedAt).padStart(13, '0') + '-' + row.id.slice(0, 16);
-            result.push({ id, title: row.title, startedAt: row.startedAt, download: {
-                server: target!.scope, username: '', folder: row.month, name: row.title + '.m4a', size: row.size, recording: row,
-            } });
-        }
-        return result.sort((a, b) => b.startedAt - a.startedAt);
-    };
-    const show = () => { if (!signal?.aborted && target?.scope === recordingServer()?.scope) preview?.(merge()); };
-    show();
-    if (target) {
-        await Promise.all(locals.map(async local => {
-            const copy = await serverCopy(target, local);
-            if (copy) bindings.set(local.id, copy);
-        }));
-    }
-    const historical = legacy.recordingLibrary(locals, signal, items => { history = items; show(); })
-        .then(items => { history = items; show(); });
-    const current = target && readDisplayResource(listKey(target), {
-        current: () => !signal?.aborted && recordingServer()?.scope === target.scope,
+    if (!target) return locals.map(localItem);
+    const bindings = new Map<string, string>();
+    await Promise.all(locals.map(async local => {
+        const copy = await serverCopy(target, local);
+        if (copy) bindings.set(local.id, copy.id);
+    }));
+    const merge = (rows: RecordingInfo[]) => mergeRecordingLibrary(locals, rows, bindings, target.scope);
+    // 返回列表或刷新时沿用当前服务器的完整索引，不用纯本机列表或较早的磁盘副本替换画面。
+    const current = () => !signal?.aborted && recordingServer()?.scope === target.scope;
+    const prior = previous?.flatMap(item => item.serverRecording ?? item.download?.recording ?? []);
+    let initial = prior;
+    const rows = await readDisplayResource(listKey(target), {
+        current,
         preview: copy => {
-            try { rows = decodeList(JSON.parse(copy.content)); show(); } catch { /* 忽略损坏的展示缓存 */ }
+            if (prior) return;
+            try { initial = decodeList(JSON.parse(copy.content)); } catch { /* 忽略损坏的展示缓存 */ }
         },
-        load: () => recordingRequest(target, 'list', decodeList, undefined, signal),
+        load: () => {
+            if (initial) preview?.(merge(initial));
+            else if (locals.length) preview?.(locals.map(localItem));
+            return recordingRequest(target, 'list', decodeList, undefined, signal);
+        },
         encode: items => ({ content: JSON.stringify(items) }),
         missing: () => false,
-    }).then(items => { rows = items; show(); });
-    const [old, latest] = await Promise.allSettled([historical, current]);
-    if (latest.status === 'rejected') throw latest.reason;
-    if (!target && old.status === 'rejected') throw old.reason;
-    return merge();
+    });
+    return merge(rows);
 }
 
 async function verifyAudio(local: LocalRecording, row: RecordingInfo) {
@@ -79,7 +59,6 @@ async function verifyAudio(local: LocalRecording, row: RecordingInfo) {
 
 export async function transferRecording(item: RecordingItem) {
     if (isTransferring(item.id)) return;
-    if (item.download && !item.download.recording) return legacy.transferRecording(item);
     const target = recordingServer();
     if (!target || (item.download ?? item.upload)?.server !== target.scope) return;
     if (item.local && item.upload) {
@@ -95,6 +74,7 @@ export async function transferRecording(item: RecordingItem) {
         const url = buildAssistantHttpEndpoint(serverUrl, '/api/recordings/audio?id=' + row.id, true, false);
         const token = await ensureSessionToken(serverUrl, keyFingerprint, { allowHttp: true });
         requireCurrent(target);
+        diagnostic.phase = 'recheck_local';
         const existing = await fsService.findRecordingForDownload(item.id, row.title, row.month);
         if (existing) {
             await verifyAudio(existing, row);
@@ -110,6 +90,7 @@ export async function transferRecording(item: RecordingItem) {
             diagnostic.phase = 'verify_remote';
             await verifyAudio({ id: item.id, startedAt: row.startedAt, title: row.title, uri }, row);
             requireCurrent(target);
+            diagnostic.phase = 'save_local';
         }, row.month);
         await saveBinding(target, item.id, row);
         finishTransfer(item.id, true);
@@ -121,15 +102,20 @@ export async function transferRecording(item: RecordingItem) {
 
 export async function hasRecordingCopy(local: LocalRecording) {
     const target = recordingServer();
-    return Boolean(target && await serverCopy(target, local)) || legacy.hasRecordingCopy(local);
+    return Boolean(target && await serverCopy(target, local));
 }
 
 async function remove(local: LocalRecording, onlyLocal: boolean) {
     if (isTransferring(local.id)) throw new Error('busy');
     const target = recordingServer();
     const row = target && await serverCopy(target, local);
+    if (!row || !target) {
+        if (onlyLocal) throw new Error('missing_server_copy');
+        await cancelQueuedUpload(local);
+        await fsService.deleteRecording(local);
+        return;
+    }
     await cancelQueuedUpload(local);
-    if (!row || !target) return onlyLocal ? legacy.deleteLocalRecording(local) : legacy.deleteRecordingFromApp(local);
     await verifyAudio(local, row);
     if (onlyLocal) {
         await recordingRequest(target, 'verify?id=' + row.id, value => {

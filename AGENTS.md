@@ -160,7 +160,7 @@
 - **连接配置、鉴权、聊天缓存与待发送队列**：`connectionConfig.ts` 管理 AsyncStorage 中的服务地址和 SecureStore 中的设备 Ed25519 私钥种子（`lvtian_device_key_seed_v1`）；`chatOutbox.ts` 会在清理遗留静态令牌 `lvtian_assistant_token` 前安全迁移旧版尚未送达的待发/待撤销队列及工作区队列至新设备指纹身份；`deviceKeyCrypto.ts` 与 `assistantAuthSession.ts` 计算 OpenSSH 公钥/`SHA256:` 指纹并在端侧完成 `SSHSIG` v1（`lvtian-auth-v1`）签名及 24 小时内存会话令牌兑换、时钟偏差纠正与过期刷新，服务端按 `~/.config/lvtian/authorized_keys` 验签授权；聊天缓存只作可丢弃的首屏快显。服务端由 `SessionManager` 在工作区 `.lvtian/chat/` 保存 SQLite 历史和按内容去重的直接附件。项目交付文件保留链接。待发送与待撤销队列独立持久化，按服务地址、设备公钥指纹与工作区隔离。缓存与队列读取均不阻断连接，旧混存数据不读取或迁移，启动时直接清理。详见 `docs/服务端/服务端架构与协议.md`。
 - **微信 ClawBot**：可选 iLink 入口支持本人绑定的个人微信私聊文字，复用固定 `main` 和 App 审批。所有完成消息用最近入站会话上下文尽力投递微信（仅试一次、不重试排队），并支持“正在输入”状态；App 同步完整聊天并正常通知。详见 [微信 ClawBot 接入](docs/服务端/微信ClawBot接入.md)。
 - **闪念数据链路**：`CloudService` 调用 `WebDavProvider` 读取云端正文。展示副本交给 `displayCache`，待提交操作独立保存在 `flashOutbox`。每次提交在最新正文上按条重放，遇到版本变化重新读取。两端改写同一条时保留两份。详见[闪念业务逻辑](docs/闪念与待办/闪念与待办业务逻辑.md)。
-- **录音云端副本**：新录音分块上传至绿天服务器，按需续传。手机配置千问 API Key 与模型，手动启动转写后读取进度与结果。服务端执行转写和总结。成品按原文件名和年月存入服务账号的 `~/Recordings/YYYY/MM/`，任务状态留在工作区。WebDAV 只保留历史录音兼容。详见[本地录音](docs/录音/本地录音.md)。
+- **录音云端副本**：新录音分块上传至绿天服务器，按需续传。手机配置千问 API Key 与模型，手动启动转写后读取进度与结果。服务端执行转写和总结。成品按原文件名和年月存入服务账号的 `~/Recordings/YYYY/MM/`，任务状态留在工作区。录音列表只合并本机和当前绿天服务器的数据。详见[本地录音](docs/录音/本地录音.md)。
 - **在线网盘与系统文件**：`CloudNoteScreen` 纯在线按需浏览与编辑 WebDAV 文件，`ServerFileScreen` 直连服务端文件系统浏览与下载。
 - **闪念与任务**：`FlashNoteService` 先持久化条目操作，再异步提交给 WebDAV；全屏闪念编辑通过 `EditorScreen` 进入（默认原生富文本输入），原 `TodoParser` 与 `FlashNoteInputModal` 已移除，底部「任务」标签展示服务端原生自动任务。
 - **DSH Web 与原生自动任务**共用 `nativeTaskRuntime` 管理的宿主。仅本人主聊天可直接用原生 Schedule 工具管理排程，由主代理选择复用独立任务会话或逐次新建。宿主使用绿天专用的 `~/.config/lvtian/dsh/` 管理凭据、模型、权限、插件和用户级技能。原生会话和任务数据归工作区对应的服务运行目录 `native-tasks/home/`。禁用任务后聊天宿主隔离规则。绿天在 `<workspace>/.lvtian/tasks/` 保存文本清单、变更和执行档案，App 只读展示。任务向固定 `main` 主代理交付结果，主代理决定是否通知用户。详见[自动任务架构与接口](docs/自动任务/自动任务架构与接口.md)。
@@ -253,7 +253,7 @@ lvtian/
 | `docs/自动任务/` | `自动任务架构与接口.md`（原生 Schedule 宿主、HTTP/工具桥、主代理可靠汇报与按需静默）、`界面交互稿.md`、`原生定时任务验证记录.md` ＋ 问题记录 |
 | `docs/动态/` | `动态剪藏与摘要.md`（Web Clipper 归档浏览、摘要重写与整篇删除契约） |
 | `docs/录音/` | `本地录音.md`（闪念开录、MediaStore 公共存储、波形解码与云端副本）＋ `Android录音回放问题记录.md` |
-| `docs/多云端/` | `多云端架构与实现.md`（ICloudProvider 策略模式、WebDAV 映射、闪念与录音目录）＋ `多云端问题记录.md` |
+| `docs/多云端/` | `多云端架构与实现.md`（ICloudProvider 策略模式、WebDAV 映射、闪念目录）＋ `多云端问题记录.md` |
 | `docs/编辑器/` | `编辑器架构与选型.md`（原生闪念编辑、CodeMirror 6 嵌入、Vite 打包与 Bridge 协议）＋ `编辑器问题记录.md` |
 | `docs/闪念与待办/` | `闪念与待办业务逻辑.md`（时间线格式、缓存、待提交操作、向服务端「任务」演进说明）＋ `闪念与待办问题记录.md`、`闪念键盘避让问题记录.md` |
 | `docs/系统文件/` | `系统文件与在线网盘.md`（直连服务端真实目录、纯在线云盘轻度浏览与编辑统一入口）＋ `系统文件页加载状态问题记录.md` |

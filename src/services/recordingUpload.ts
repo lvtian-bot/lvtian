@@ -95,7 +95,7 @@ export function ensureUpload(target: Destination, local: LocalRecording, automat
     }, async (error: unknown) => {
         diagnostic.fail(error);
         finishTransfer(local.id, false);
-        // 同月同名的其他文件已经存在，沿用旧网盘规则，不自动覆盖或换名重传。
+        // 同月同名的其他文件已经存在，不自动覆盖或换名重传。
         if ((error as { status?: number })?.status === 412) await AsyncStorage.removeItem(key);
         throw error;
     }).finally(() => active.delete(key));
@@ -120,6 +120,11 @@ export async function queueRecordingUpload(local: LocalRecording) {
 }
 
 export function startRecordingUploads() {
+    // 旧网盘登记只在本机丢弃，包含尚未执行的删除意图，不读取内容或重放操作。
+    AsyncStorage.getAllKeys().then(keys => {
+        const retired = keys.filter(key => key.startsWith('recording-webdav:'));
+        if (retired.length) return AsyncStorage.multiRemove(retired);
+    }).catch(() => undefined);
     let stopped = false;
     let running = false;
     let again = false;

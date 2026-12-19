@@ -46,7 +46,6 @@ interface SettingsState {
         server: string;
         username: string;
         flashNoteFolder?: string;
-        recordingFolder?: string;
         // Password is securely stored in expo-secure-store
     };
     setWebDavConfig: (config: Partial<SettingsState['webDavConfig']>) => void;
@@ -109,6 +108,10 @@ export const useSettingsStore = create<SettingsState>()(
                 const language = settings?.appLanguage;
                 const restored = { ...settings } as Partial<SettingsState> & { markdownTheme?: unknown };
                 delete restored.markdownTheme;
+                if (settings?.webDavConfig) {
+                    const { server, username, flashNoteFolder } = settings.webDavConfig;
+                    restored.webDavConfig = { server, username, flashNoteFolder };
+                }
                 return {
                     ...current,
                     ...restored,

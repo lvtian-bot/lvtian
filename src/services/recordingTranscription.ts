@@ -3,7 +3,6 @@ import type { RecordingSnapshot } from '../../shared/recordingProtocol';
 import type { LocalRecording } from './FileSystemService';
 import { getRecordingDuration } from './recordingDuration';
 import { readRecordingSettings } from './recordingSettings';
-import { readRecordingNote, recordingNoteStatus } from './recordingWebDav';
 import { parseTranscript, type RecordingSegment } from './qwenRecording';
 import { recordingRequest, recordingServer, requireCurrent } from './recordingServer';
 import { ensureUpload, saveBinding, serverCopy } from './recordingUpload';
@@ -11,7 +10,7 @@ import { notesKey } from './recordingCloud';
 import { readDisplayResource } from './displayCache';
 
 type Phase = 'loading' | 'ready' | 'needSettings' | 'archiving' | 'uploading' | 'transcribing' | 'summarizing'
-    | 'transcriptOnly' | 'readFailed' | 'processFailed' | 'uncertain';
+    | 'readFailed' | 'processFailed' | 'uncertain';
 
 export interface RecordingNotes {
     phase: Phase;
@@ -39,7 +38,7 @@ function decode(value: unknown): RecordingSnapshot {
 function display(state: RecordingNotes): RecordingNotes {
     let segments: RecordingSegment[] | undefined;
     if (state.transcript) {
-        try { segments = parseTranscript(state.transcript); } catch { /* 历史普通 Markdown 仍可直接阅读。 */ }
+        try { segments = parseTranscript(state.transcript); } catch { /* 无法识别时间戳时仍可直接阅读。 */ }
     }
     return { ...state, segments, hasSummary: Boolean(state.hasSummary || state.summary) };
 }
@@ -58,27 +57,11 @@ export function watchRecordingNotes(recording: LocalRecording, listener: Listene
     const fail = () => update({ ...state, phase: action === 'open' ? 'readFailed' : 'processFailed' });
     const request = async () => {
         let copy = target && await serverCopy(target, recording);
-        const history = await recordingNoteStatus(recording);
-        if (!copy && (history.hasSummary || history.hasTranscript)) {
-            update({ phase: 'loading', hasSummary: history.hasSummary });
-            const [transcript, summary] = await Promise.all([
-                history.hasTranscript ? readRecordingNote(recording.id, 'transcript', text =>
-                    update({ ...state, transcript: text })) : undefined,
-                history.hasSummary ? readRecordingNote(recording.id, 'summary', text =>
-                    update({ ...state, summary: text })) : undefined,
-            ]);
-            if (summary || transcript) {
-                update({ phase: summary ? 'ready' : 'transcriptOnly', transcript, summary });
-                return;
-            }
-        }
         if (!target) return update({ phase: 'needSettings' });
         let upload = !copy;
         if (!copy) {
             if (!(await readRecordingSettings(target)).apiKey) return update({ phase: 'needSettings' });
-            if (action === 'open' || (history.task === 'submission-unknown' && action !== 'restart')) {
-                return update({ phase: history.task === 'submission-unknown' ? 'uncertain' : 'ready', upload });
-            }
+            if (action === 'open') return update({ phase: 'ready', upload });
             update({ phase: 'archiving', upload });
             copy = await ensureUpload(target, recording);
         }
@@ -113,7 +96,7 @@ export function watchRecordingNotes(recording: LocalRecording, listener: Listene
                     const duration = await getRecordingDuration(recording);
                     result = await recordingRequest(target, 'start', decode, {
                         id, duration, revision: result.revision, restart: action === 'restart',
-                        language: i18n.language?.startsWith('en') ? 'en' : 'zh', previousTask: history.task,
+                        language: i18n.language?.startsWith('en') ? 'en' : 'zh',
                     });
                 }
             }
