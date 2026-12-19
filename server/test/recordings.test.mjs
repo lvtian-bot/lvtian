@@ -105,11 +105,13 @@ async function worker(t) {
                 { subtask_status: 'SUCCEEDED', transcription_url: 'https://result.aliyuncs.com/file' },
             ] } });
         }
+        if (url === 'https://result.aliyuncs.com/file') await state.beforeTranscriptResult?.();
         if (url === 'https://result.aliyuncs.com/file') return Response.json({ transcripts: [{ sentences: [
             { begin_time: 1555, end_time: 5700, text: '周五前给出方案', speaker_id: 0 },
         ] }] });
         if (url.endsWith('chat/completions')) {
             state.summarized++;
+            await state.beforeSummaryResult?.();
             assert.deepEqual(JSON.parse(options.body).messages, [
                 { role: 'system', content: recordingSummaryPrompt }, { role: 'user', content: '说话人1　周五前给出方案' },
             ]);
@@ -266,7 +268,7 @@ test('不沿年月目录的符号链接向外写入或删除', async t => {
 test('同名总结阻止写入，移走冲突文件后重试不会重复付费', async t => {
     const { service, state, wait, id, month } = await worker(t);
     const target = path.join(month, '讨论-项目周会.md');
-    await writeFile(target, '外部总结');
+    state.beforeSummaryResult = () => writeFile(target, '外部总结');
     await service.start(id, { revision: 0 });
     await wait('processFailed');
     assert.equal(await readFile(target, 'utf8'), '外部总结');
@@ -294,7 +296,7 @@ test('工作区与用户目录不同盘时，成品位置和命名仍相同', { 
 test('原文发布冲突立即进入可重试状态，重试沿用已保存的分段', async t => {
     const { service, state, wait, id, month } = await worker(t);
     const file = path.join(month, '讨论.md');
-    await writeFile(file, '已有原文');
+    state.beforeTranscriptResult = () => writeFile(file, '已有原文');
     await service.start(id, { revision: 0 });
     const failure = await wait('processFailed');
     assert.equal(state.submitted, 1);
@@ -352,9 +354,106 @@ test('跨盘成品发布后清理前退出，重启可恢复登记并清理临�
     };
     const leftovers = [...await simulateExit('audio'), ...await simulateExit('transcript')];
     const recovered = new RecordingArchive(root, outputs);
-    assert.equal((await recovered.list()).length, 1);
+    const visible = await recovered.list();
+    assert.equal(visible.length, 2);
+    assert.equal(visible.filter(item => item.id === id).length, 1);
     assert.equal((await recovered.begin(meta)).offset, audio.length);
     assert.equal(await (await recovered.get(id)).files.note('transcript'), '原文');
     for (const file of leftovers) await assert.rejects(lstat(file), { code: 'ENOENT' });
     await recovered.verify(id);
+});
+
+test('只扫描实际年月目录下非空 M4A，首次没有工作区记录也可列出和校验', async t => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'recording-discovery-'));
+    t.after(() => rm(dir, { recursive: true, force: true }));
+    const root = path.join(dir, 'state');
+    const outputs = path.join(dir, 'Recordings');
+    const month = path.join(outputs, '2026', '12');
+    const name = '2026-12-19_14-30-00';
+    const store = new RecordingArchive(root, outputs);
+    assert.deepEqual(await store.list(), []);
+    await mkdir(path.join(month, 'sub'), { recursive: true });
+    await mkdir(path.join(outputs, '2026', '13'));
+    await writeFile(path.join(month, name + '.m4a'), audio);
+    for (const candidate of ['top.m4a', '2026/13/a.m4a', '2026/12/old.aac', '2026/12/old.mp3', '2026/12/sub/b.m4a']) {
+        await writeFile(path.join(outputs, candidate), audio);
+    }
+    await writeFile(path.join(month, 'empty.m4a'), '');
+    await symlink(path.join(outputs, 'top.m4a'), path.join(month, 'link.m4a'));
+    const rows = await store.list();
+    assert.equal(rows.length, 1);
+    const [row] = rows;
+    const startedAt = new Date(2026, 11, 19, 14, 30).getTime();
+    assert.deepEqual(row, { id: row.id, title: name, month: '2026/12', startedAt, size: audio.length, external: true });
+    const expected = digest(JSON.stringify({ title: name, month: row.month, startedAt, size: audio.length, hashes: [digest(audio)] }));
+    assert.deepEqual(await store.verify(row.id), { id: row.id, contentId: expected });
+    assert.deepEqual(await store.list(), rows);
+    const restarted = new RecordingArchive(root, outputs);
+    assert.equal((await restarted.get(row.id)).audioPath, path.join(month, name + '.m4a'));
+    await assert.rejects(lstat(root), { code: 'ENOENT' });
+});
+
+test('原文按全名，总结按最长前缀，标题随正文变化，多份候选不猜测，外部文稿不联动删除', async t => {
+    const { month, store, service, id } = await fixture(t);
+    const put = (name, text) => writeFile(path.join(month, name), text);
+    await put('讨论-一组.m4a', audio);
+    await put('讨论-一组.md', '外部原文');
+    await put('讨论-一组-进度.md', '# 项目进度');
+    await put('讨论-进度.md', '# 部门进度');
+    const rows = await store.list();
+    assert.equal(rows.find(r => r.id === id).summaryTitle, '部门进度');
+    const group = rows.find(r => r.title === '讨论-一组');
+    assert.equal(group.summaryTitle, '项目进度');
+    assert.equal((await service.status(group.id)).transcript, '外部原文');
+    assert.equal((await service.status(id)).transcript, undefined);
+    await put('讨论-一组-进度.md', '# 修订后的项目进度');
+    assert.equal((await store.list()).find(r => r.id === group.id).summaryTitle, '修订后的项目进度');
+    await put('讨论-一组-另一份.md', '# 另一份');
+    assert.equal((await service.status(group.id)).summary, undefined);
+    assert.equal((await store.list()).find(r => r.id === group.id).summaryTitle, undefined);
+    await service.remove(group.id);
+    await assert.rejects(lstat(path.join(month, '讨论-一组.m4a')), { code: 'ENOENT' });
+    assert.equal(await readFile(path.join(month, '讨论-一组.md'), 'utf8'), '外部原文');
+    assert.equal(await readFile(path.join(month, '讨论-一组-进度.md'), 'utf8'), '# 修订后的项目进度');
+    assert.deepEqual(await readFile(path.join(month, '讨论.m4a')), audio);
+});
+
+test('同名替换后旧版本不能读取、删除或校验，移动到另一个月后按实际目录分组', async t => {
+    const { outputs, month, store } = await fixture(t);
+    const file = path.join(month, '补录.m4a');
+    await writeFile(file, audio);
+    const old = (await store.list()).find(r => r.external);
+    await writeFile(path.join(month, 'temp'), Buffer.alloc(audio.length));
+    await rename(path.join(month, 'temp'), file);
+    await assert.rejects(store.get(old.id), { status: 404 });
+    await assert.rejects(store.remove(old.id), { status: 409 });
+    const row = (await store.list()).find(r => r.external);
+    assert.notEqual(row.id, old.id);
+    await store.remove(old.id);
+    assert.deepEqual(await readFile(file), Buffer.alloc(audio.length));
+    const next = path.join(outputs, '2025', '01');
+    await mkdir(next, { recursive: true });
+    await rename(file, path.join(next, '补录.m4a'));
+    const moved = (await store.list()).find(r => r.external);
+    assert.equal(moved.month, '2025/01');
+    assert.equal(moved.startedAt, new Date(2025, 0, 1).getTime());
+    await assert.rejects(store.verify(row.id), { status: 404 });
+});
+
+test('外部普通 Markdown 只读，已分段的原文手动生成总结时不再上传或转写', async t => {
+    const { service, store, state, month } = await worker(t);
+    await writeFile(path.join(month, '例会.m4a'), audio);
+    const original = path.join(month, '例会.md');
+    await writeFile(original, '自行整理的原文');
+    const { id } = (await store.list()).find(r => r.external);
+    assert.equal((await service.start(id, { revision: 0 })).phase, 'ready');
+    assert.equal(state.submitted + state.summarized, 0);
+    const text = '# 原文\n\n**[00:00:01.555–00:00:05.700] 说话人 1**　周五前给出方案\n';
+    await writeFile(original, text);
+    await service.start(id, { revision: 0 });
+    for (let i = 0; i < 100 && (await service.status(id)).phase !== 'ready'; i++) await delay(15);
+    assert.equal((await service.status(id)).summary, '# 项目周会\n');
+    assert.equal(state.submitted, 0);
+    assert.equal(state.summarized, 1);
+    assert.equal(await readFile(original, 'utf8'), text);
 });

@@ -2,7 +2,8 @@ import { createHash } from 'node:crypto';
 import { lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
-import { RecordingFiles, RecordingError } from './recordingFiles.js';
+import { directoryRecordings, readDocument, validTitle, type DirectoryRecording } from './recordingDirectory.js';
+import { RecordingFiles, RecordingError, summaryTitle } from './recordingFiles.js';
 export { RecordingError } from './recordingFiles.js';
 import type { RecordingManifest, RecordingInfo, RecordingSnapshot } from '../../shared/recordingProtocol.js';
 
@@ -12,8 +13,7 @@ export const validId = (id: unknown): id is string => typeof id === 'string' && 
 function manifest(value: unknown): RecordingManifest {
     if (!value || typeof value !== 'object') throw new RecordingError(400);
     const { title, month, startedAt, size, hashes } = value as RecordingManifest;
-    if (typeof title !== 'string' || !title || title.length > 80 || /[\/\\:*?"<>|%#\x00-\x1f]/.test(title)
-        || title === '.' || title === '..' || typeof month !== 'string' || !/^\d{4}\/(0[1-9]|1[0-2])$/.test(month)
+    if (!validTitle(title) || typeof month !== 'string' || !/^\d{4}\/(0[1-9]|1[0-2])$/.test(month)
         || !Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt >= 1e13
         || !Number.isSafeInteger(size) || size <= 0 || !Array.isArray(hashes)
         || hashes.length !== Math.ceil(size / chunkSize) || !hashes.every(validId)) throw new RecordingError(400);
@@ -40,9 +40,13 @@ export async function optionalText(file: string) {
 }
 
 export class RecordingArchive {
+    // 外部音频直接从文件夹发现，清单只记在内存，不向同步目录或工作区写入导入记录。
+    private external?: Map<string, DirectoryRecording>;
+    private firstScan?: Promise<RecordingInfo[]>;
+
     constructor(readonly root: string, private readonly outputs: string) {}
 
-    private files(id: string, meta: RecordingManifest) {
+    private files(id: string, meta: RecordingManifest | DirectoryRecording) {
         return new RecordingFiles(this.outputs, this.file(id, ''), meta);
     }
 
@@ -66,8 +70,15 @@ export class RecordingArchive {
         return manifest(JSON.parse(raw));
     }
 
+    private async currentMetadata(id: string) {
+        if (!validId(id)) throw new RecordingError(400);
+        // 重启后手机可能先用上次列表的 ID 请求详情，等首次扫描完成再判断是否缺失。
+        if (!this.external) await this.list();
+        return this.external?.get(id) ?? this.metadata(id);
+    }
+
     async get(id: string) {
-        const meta = await this.metadata(id);
+        const meta = await this.currentMetadata(id);
         const files = this.files(id, meta);
         const audioPath = await files.locate('audio');
         if (!audioPath) throw new RecordingError(404);
@@ -77,17 +88,22 @@ export class RecordingArchive {
     async verify(id: string) {
         const meta = await this.get(id);
         const handle = await open(meta.audioPath, 'r');
+        const hashes: string[] = [];
         try {
             const buffer = Buffer.alloc(chunkSize);
             for (let offset = 0; offset < meta.size; offset += chunkSize) {
                 const length = Math.min(chunkSize, meta.size - offset);
                 const { bytesRead } = await handle.read(buffer, 0, length, offset);
-                if (bytesRead !== length || digest(buffer.subarray(0, length)) !== meta.hashes[offset / chunkSize]) {
+                const hash = digest(buffer.subarray(0, bytesRead));
+                if (bytesRead !== length || ('hashes' in meta && hash !== meta.hashes[offset / chunkSize])) {
                     throw new RecordingError(409);
                 }
+                hashes.push(hash);
             }
         } finally { await handle.close(); }
-        return { id };
+        if (!(await meta.files.locate('audio'))) throw new RecordingError(409);
+        const { title, month, startedAt, size } = meta;
+        return { id, contentId: digest(JSON.stringify({ title, month, startedAt, size, hashes })) };
     }
 
     async begin(body: unknown) {
@@ -165,34 +181,62 @@ export class RecordingArchive {
     }
 
     save(id: string, name: string, text: string) {
-        return writeFileAtomic(this.file(id, name), text, { mode: 0o600 });
+        return writeFileAtomic(this.file(id, name), text, { mode: 0o600, dirMode: 0o700 });
     }
 
-    async list() {
+    list() {
+        if (this.external) return this.scan();
+        this.firstScan ??= this.scan().finally(() => { this.firstScan = undefined; });
+        return this.firstScan;
+    }
+
+    private async scan() {
         const entries = await readdir(this.root, { withFileTypes: true }).catch((e: NodeJS.ErrnoException) => {
             if (e.code !== 'ENOENT') throw e;
             return [];
         });
-        const rows: RecordingInfo[] = [];
-        for (const { name: id } of entries) {
-            if (!validId(id)) continue;
+        const uploaded = new Map<string, RecordingInfo>();
+        for (const entry of entries) {
+            const id = entry.name;
+            if (!entry.isDirectory() || !validId(id)) continue;
             try {
-                const { title, month, startedAt, size } = await this.get(id);
-                rows.push({ id, title, month, startedAt, size, summaryTitle: (await this.job(id)).summaryTitle });
+                const meta = await this.metadata(id);
+                if (await this.files(id, meta).locate('audio')) {
+                    const { title, month, startedAt, size } = meta;
+                    uploaded.set(month + '/' + title, { id, title, month, startedAt, size });
+                }
             } catch (e) {
                 if (!(e instanceof RecordingError && [404, 409].includes(e.status))) throw e;
             }
         }
+        const rows: RecordingInfo[] = [];
+        const external = new Map<string, DirectoryRecording>();
+        for await (const { dir, row } of directoryRecordings(this.outputs)) {
+            const { title, month, startedAt, size } = row;
+            let entry = uploaded.get(month + '/' + title);
+            if (!entry) {
+                const id = digest(JSON.stringify([month, title, row.version]));
+                external.set(id, row);
+                entry = { id, title, month, startedAt, size, external: true };
+            }
+            const summary = await readDocument(dir, row.summary);
+            if (summary) entry.summaryTitle = summaryTitle(summary);
+            rows.push(entry);
+        }
+        this.external = external;
         return rows;
     }
 
     remove(id: string) {
         return this.locked(id, async () => {
-            const meta = await this.metadata(id).catch(error => {
+            const meta = await this.currentMetadata(id).catch(error => {
                 if (!(error instanceof RecordingError && error.status === 404)) throw error;
             });
             if (!meta) return;
-            await this.files(id, meta).remove();
+            const files = this.files(id, meta);
+            if ('version' in meta && !(await files.locate('audio'))) throw new RecordingError(409);
+            await files.remove();
+            this.external?.delete(id);
             await rm(this.file(id, ''), { recursive: true, force: true });
         });
     }

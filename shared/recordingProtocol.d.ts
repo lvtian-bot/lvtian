@@ -9,6 +9,8 @@ export interface RecordingManifest {
 export interface RecordingInfo extends Omit<RecordingManifest, 'hashes'> {
     id: string;
     summaryTitle?: string;
+    /** 手动放入的文件按文件版本定位，内容摘要仅在传输或删除前核验。 */
+    external?: boolean;
 }
 
 export interface RecordingSnapshot {

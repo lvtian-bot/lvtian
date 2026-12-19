@@ -9,7 +9,7 @@ import { displayKey, openDisplayCopy } from '../src/services/displayCache';
 import { deleteLocalRecording, deleteRecordingFromApp, hasRecordingCopy, recordingLibrary, transferRecording } from '../src/services/recordingCloud';
 import { sameRecordingList } from '../src/services/recordingLibrary';
 import { recordingServer } from '../src/services/recordingServer';
-import { saveBinding, startRecordingUploads } from '../src/services/recordingUpload';
+import { saveBinding, serverCopy, startRecordingUploads } from '../src/services/recordingUpload';
 import { useRecordingTransfers } from '../src/services/recordingTransfers';
 import { downloadToFile } from '../src/services/NativeDownloadService';
 
@@ -157,4 +157,39 @@ it('中止的旧请求不会覆盖最新的绿天列表', async () => {
 it('设置恢复不带回已停用的录音目录，保留原闪念目录及登录信息', () => {
     const restored = useSettingsStore.persist.getOptions().merge!({ webDavConfig }, useSettingsStore.getState());
     expect(restored.webDavConfig).toEqual({ server: webDavConfig.server, username: 'test', flashNoteFolder: '闪念' });
+});
+
+it('没有上传登记也按年月和完整文件名配对，同名不同月份分别列出', async () => {
+    const paired = { ...row, external: true, size: 700, startedAt: local.startedAt + 1000 };
+    const other = { ...paired, id: 'c'.repeat(64), month: '2026/11', startedAt: new Date(2026, 10, 3).getTime() };
+    api.mockImplementation(async (_target, options) => options.decode([other, paired], 200));
+    const items = await recordingLibrary([local]);
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({ local, serverRecording: paired });
+    expect(items[0].upload).toBeUndefined();
+    expect(items[1].download?.recording).toEqual(other);
+    expect(await serverCopy(recordingServer()!, local)).toMatchObject({ id: paired.id, external: true });
+    expect(api.mock.calls.map(([, options]) => options.method)).toEqual(['GET']);
+    expect(downloadToFile).not.toHaveBeenCalled();
+});
+
+it('仅缓存配对不登记删除权限，实时刷新不能改写已登记的删除版本', async () => {
+    const target = recordingServer()!;
+    api.mockImplementationOnce(async (_target, options) => options.decode([row], 200));
+    await recordingLibrary([]);
+    api.mockRejectedValueOnce(new Error('offline'));
+    const preview = jest.fn();
+    await expect(recordingLibrary([local], undefined, preview)).rejects.toThrow('offline');
+    expect(preview.mock.calls[0][0][0].serverRecording).toEqual(row);
+    expect(await serverCopy(target, local)).toBeUndefined();
+    await saveBinding(target, local.id, row);
+    const replacement = { ...row, id: 'd'.repeat(64), external: true };
+    api.mockImplementationOnce(async (_target, options) => options.decode([replacement], 200));
+    const [item] = await recordingLibrary([local]);
+    expect(item.serverRecording).toEqual(replacement);
+    const remove = jest.spyOn(fsService, 'deleteRecording');
+    await expect(deleteLocalRecording(local)).rejects.toThrow('audio_changed');
+    await expect(deleteRecordingFromApp(local)).rejects.toThrow('audio_changed');
+    expect(remove).not.toHaveBeenCalled();
+    expect(api.mock.calls.every(([, o]) => o.method === 'GET')).toBe(true);
 });
