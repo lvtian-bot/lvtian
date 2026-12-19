@@ -29,6 +29,7 @@ interface ListedAudio extends CloudFileItem {
 }
 
 export interface RemoteRecording extends RecordingTarget {
+    recording?: import('../../shared/recordingProtocol').RecordingInfo;
     documents?: Documents;
     name: string;
     size: number;
@@ -36,11 +37,12 @@ export interface RemoteRecording extends RecordingTarget {
 }
 
 export interface RecordingItem {
+    serverRecording?: import('../../shared/recordingProtocol').RecordingInfo;
     id: string;
     startedAt: number;
     title: string;
     local?: LocalRecording;
-    upload?: RecordingTarget;
+    upload?: { server: string };
     download?: RemoteRecording;
     paired?: RemoteRecording;
 }
@@ -182,7 +184,7 @@ export function mergeRecordingLibrary(locals: LocalRecording[], target: Recordin
         if (file) {
             item.paired = remoteCopy(target, file);
             files.delete(key);
-        } else if (!copies.get(item.id)?.deletion) item.upload = target;
+        }
     }
     for (const [key, file] of files) {
         const download = remoteCopy(target, file);

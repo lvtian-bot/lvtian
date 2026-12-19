@@ -41,6 +41,21 @@ export class FileManagerError extends Error {
 }
 
 export class FileManager {
+    private protectedDirectories = new Set<string>();
+
+    protectDirectory(dir: string) {
+        this.protectedDirectories.add(this.canonicalizePath(path.resolve(dir)));
+    }
+
+    private checkProtected(target: string) {
+        for (const dir of this.protectedDirectories) {
+            const relative = path.relative(dir, target);
+            if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+                throw new FileManagerError('EACCES', 'EACCES', 403);
+            }
+        }
+    }
+
     private workspaceDir: string;
     private allowedRoot: string;
     /** 家目录的物理真实路径：与 allowedRoot 同一命名空间，`~` 展开与系统信息广播保持一致 */
@@ -93,6 +108,7 @@ export class FileManager {
         // 统一拉入物理命名空间（最近存在祖先物理化 + 剩余段拼接），
         // 与物理 allowedRoot 前缀比较才不会因输入路径含符号链接段而误判
         resolved = this.canonicalizePath(resolved);
+        this.checkProtected(resolved);
 
         const isWindows = process.platform === 'win32';
         const normTarget = isWindows ? resolved.toLowerCase() : resolved;
@@ -135,6 +151,7 @@ export class FileManager {
             resolved = path.resolve(inputPath);
         }
         resolved = this.canonicalizePath(resolved);
+        this.checkProtected(resolved);
 
         const isWindows = process.platform === 'win32';
         const normTarget = isWindows ? resolved.toLowerCase() : resolved;
@@ -327,10 +344,14 @@ export class FileManager {
             : { ...result, version };
     }
 
-    private checkChatArchive(target: string): void {
-        const relative = path.relative(path.join(this.workspaceDir, '.lvtian', 'chat'), this.canonicalizePath(target));
-        if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
-            throw new FileManagerError('EACCES', 'EACCES', 403);
+    private checkManagedArchive(target: string): void {
+        const file = this.canonicalizePath(target);
+        this.checkProtected(file);
+        for (const folder of ['chat', 'recordings']) {
+            const relative = path.relative(path.join(this.workspaceDir, '.lvtian', folder), file);
+            if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+                throw new FileManagerError('EACCES', 'EACCES', 403);
+            }
         }
     }
 
@@ -339,7 +360,7 @@ export class FileManager {
         if (Buffer.byteLength(content, 'utf8') > 5 * 1024 * 1024) {
             throw new FileManagerError('保存内容过大', 'LIMIT_EXCEEDED', 400);
         }
-        this.checkChatArchive(await this.resolveAndValidatePath(targetPath));
+        this.checkManagedArchive(await this.resolveAndValidatePath(targetPath));
         const parent = await this.resolveAndValidatePath(path.dirname(targetPath));
         const { name, ext } = path.parse(targetPath);
         const copy = path.join(parent, `${name}_copy_${Date.now()}${ext}`);
@@ -382,7 +403,7 @@ export class FileManager {
 
         const resolvedPath = await this.resolveAndValidatePath(targetPath, false);
 
-        this.checkChatArchive(resolvedPath);
+        this.checkManagedArchive(resolvedPath);
         return this.withFileLocks([this.canonicalizePath(resolvedPath)],
             () => this.performSave(resolvedPath, content, expectedMtime));
     }
@@ -433,8 +454,8 @@ export class FileManager {
             }
             const source = path.join(parent, path.basename(normalized));
             const destination = newName === undefined ? undefined : path.join(parent, newName);
-            this.checkChatArchive(source);
-            if (destination) this.checkChatArchive(destination);
+            this.checkManagedArchive(source);
+            if (destination) this.checkManagedArchive(destination);
             await this.withFileLocks(destination ? [source, destination] : [source], async () => {
                 if (await fs.promises.realpath(parent) !== parent) {
                     throw new FileManagerError('父目录已变化', 'PRECONDITION_FAILED', 409);

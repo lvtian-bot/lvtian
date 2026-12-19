@@ -39,6 +39,7 @@ jest.mock('../src/store/useSettingsStore', () => ({ useSettingsStore: () => ({ h
 jest.mock('../src/services/CloudService', () => ({ cloudService: { initProvider: jest.fn() } }));
 jest.mock('../src/services/FlashNoteService', () => ({ flashNoteService: { watchConnectivity: jest.fn() } }));
 jest.mock('../src/services/chatBackgroundPush', () => ({ startChatBackgroundPush: jest.fn() }));
+jest.mock('../src/services/recordingUpload', () => ({ startRecordingUploads: jest.fn() }));
 jest.mock('../src/services/recordingWebDav', () => ({ startRecordingWebDav: jest.fn() }));
 jest.mock('../src/services/chatNotifications', () => ({
     clearVisibleChatNotifications: jest.fn().mockResolvedValue(undefined),

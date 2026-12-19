@@ -6,6 +6,8 @@ import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { readRecordingSettings, recordingDefaults, saveRecordingField, summaryModels, type RecordingField } from '../services/recordingSettings';
+import { useAssistantStore } from '../store/useAssistantStore';
+import { recordingScope, recordingServer } from '../services/recordingServer';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { useAppColors, themedStyles } from '../utils/appearance';
 
@@ -14,6 +16,8 @@ export function RecordingSettingsScreen() {
     const styles = getStyles(colors);
     const { t } = useTranslation();
     const { toast, showToast } = useSettingsToast();
+    const scope = useAssistantStore(recordingScope);
+    const [target, setTarget] = useState(recordingServer);
     const folder = useSettingsStore(state => state.webDavConfig.recordingFolder);
     const [values, setValues] = useState(recordingDefaults);
     const [field, setField] = useState<RecordingField | 'folder'>();
@@ -23,8 +27,17 @@ export function RecordingSettingsScreen() {
     const [busy, setBusy] = useState(true);
     const [error, setError] = useState('');
     useEffect(() => {
-        readRecordingSettings().then(setValues, () => showToast(t('settings.failure'))).finally(() => setBusy(false));
-    }, [showToast, t]);
+        let current = true;
+        const server = recordingServer();
+        setTarget(server);
+        setField(undefined);
+        setDraft('');
+        setValues(recordingDefaults);
+        setBusy(true);
+        readRecordingSettings(server).then(value => { if (current) setValues(value); },
+            () => { if (current) showToast(t('settings.failure')); }).finally(() => { if (current) setBusy(false); });
+        return () => { current = false; };
+    }, [showToast, t, scope]);
 
     const close = () => { setField(undefined); setPreset(undefined); setDraft(''); setError(''); };
     const save = async () => {
@@ -35,7 +48,8 @@ export function RecordingSettingsScreen() {
         }
         setBusy(true);
         try {
-            const value = await saveRecordingField(field, input);
+            if (!target || target.scope !== scope) throw new Error('missing_server');
+            const value = await saveRecordingField(field, input, target);
             setValues(previous => ({ ...previous, [field]: value }));
             close();
         } catch {
@@ -54,13 +68,13 @@ export function RecordingSettingsScreen() {
                 {(['apiKey', 'transcriptionModel', 'summaryModel'] as const).map(item => (
                     <SettingsRow key={item} title={t(`recordings.${item}`)}
                         icon={item === 'apiKey' ? 'key-outline' : item === 'summaryModel' ? 'text-box-outline' : 'microphone-outline'}
-                        value={item === 'apiKey' && values[item] ? '••••••••' : values[item]}
+                        value={item === 'apiKey' && values[item] ? t('assistant.valueSet') : values[item]}
                         last={item === 'summaryModel'} onPress={() => {
                             if (busy) return;
                             setField(item);
                             const current = item === 'summaryModel' ? summaryModels.find(model => model.id === values[item]) : undefined;
                             setPreset(current?.id);
-                            setDraft(current ? '' : values[item]);
+                            setDraft(current || item === 'apiKey' ? '' : values[item]);
                         }} />
                 ))}
             </SettingsGroup>

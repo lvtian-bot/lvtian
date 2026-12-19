@@ -4,10 +4,10 @@ import { fetch as expoFetch } from 'expo/fetch';
 import * as Network from 'expo-network';
 import * as SecureStore from 'expo-secure-store';
 import { AppState } from 'react-native';
-import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
+import { resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
 import type { LocalRecording } from '../src/services/FileSystemService';
 import { cachedCopy, openDisplayCopy } from '../src/services/displayCache';
-import { deleteRecordingFromApp, hasRecordingCopy, queueRecordingUpload, recordingLibraryIdentity, startRecordingWebDav } from '../src/services/recordingWebDav';
+import { deleteRecordingFromApp, hasRecordingCopy, recordingLibraryIdentity, startRecordingWebDav } from '../src/services/recordingWebDav';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
@@ -56,7 +56,7 @@ function found({ etag = 'file-etag', collection = false, targetUrl = url } = {})
     } as FetchResponse;
 }
 
-describe('录音的 WebDAV 上传与确认删除', () => {
+describe('历史 WebDAV 录音核对与确认删除', () => {
     let stop: () => void;
     let online: boolean;
     let local: LocalRecording | undefined;
@@ -107,152 +107,20 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         jest.restoreAllMocks();
     });
 
-    it('自动上传被拒时记录传输阶段和 HTTP 状态码，仍按原规则保留队列', async () => {
-        jest.mocked(File.prototype.upload).mockResolvedValueOnce({ status: 403, headers: {}, body: 'private-data' });
-        await queueRecordingUpload(recording);
-        await drain();
-        const [line] = await readOperationReports();
-        expect(JSON.parse(line)).toMatchObject({
-            operation: 'recording_auto_upload', phase: 'transfer', outcome: 'http_error', httpStatus: 403,
-        });
-        expect(line).not.toMatch(/private-data|测试音频|test.example/);
-        expect(await entry()).toMatchObject({ phase: 'queued' });
-    });
+    const seed = (phase = 'uploaded') => AsyncStorage.setItem(storageKey, JSON.stringify({
+        server: base, username: 'testuser', folder, phase, size, name: recording.title + '.m4a',
+        etag: phase === 'uploaded' ? '"file-etag"' : undefined,
+    }));
 
-    it('以保存事件为唯一入口，空目录及已存在的本机录音均不会上传', async () => {
-        useSettingsStore.getState().setWebDavConfig({ recordingFolder: '' });
-        await queueRecordingUpload(recording);
-        useSettingsStore.getState().setWebDavConfig({ recordingFolder: rootFolder });
-        await drain();
-        expect(File.prototype.upload).not.toHaveBeenCalled();
+    it('旧队列不再自动发送到 WebDAV', async () => {
+        await seed('queued');
+        await reconnect();
         expect(transport).not.toHaveBeenCalled();
         expect(await entry()).toBeNull();
-
-        await deleteRecordingFromApp(recording);
-        await drain();
-        expect(local).toBeUndefined();
-        expect(transport).not.toHaveBeenCalled();
-    });
-
-    it('离线保存上线后用原 URI 上传，换目录及本地路径变化都不会改动云端目标', async () => {
-        online = false;
-        await queueRecordingUpload(recording);
-        await drain();
-        expect(await entry()).toMatchObject({ phase: 'queued', folder });
-        expect(transport).not.toHaveBeenCalled();
-        await reconnect();
-        expect(jest.mocked(File.prototype.upload).mock.contexts[0]).toMatchObject({ uri: recording.uri });
-        expect(File.prototype.upload).toHaveBeenCalledWith(url, expect.objectContaining({
-            httpMethod: 'PUT', headers: expect.objectContaining({ 'If-None-Match': '*', 'Content-Type': 'audio/mp4' }),
-        }));
-
-        local = undefined; // System file manager deleted the device copy.
-        useSettingsStore.getState().setWebDavConfig({ server: `${base}/new-base`, recordingFolder: '新录音目录' });
-        await drain();
-        expect(methods()).toEqual(['MKCOL', 'PROPFIND']);
-
-        online = false;
-        await deleteRecordingFromApp({ ...recording, uri: otherUri });
-        await drain();
-        expect(await entry()).toMatchObject({ phase: 'uploaded', folder, deletion: 'remote', server: base });
-        transport.mockResolvedValueOnce(found()).mockResolvedValueOnce(noBody(204));
-        await reconnect();
-        expect(transport).toHaveBeenLastCalledWith(url, expect.objectContaining({
-            method: 'DELETE', headers: expect.objectContaining({ 'If-Match': '"file-etag"' }), redirect: 'error',
-        }));
-        expect(await entry()).toBeNull();
-    });
-
-    it.each([true, false])('按登记的版本删除录音和两份 Markdown，保护被替换的总结 %s', async replaced => {
-        const transcriptUrl = url.replace('.m4a', encodeURIComponent('.md'));
-        const summaryUrl = url.replace('.m4a', encodeURIComponent('-周五安排.md'));
-        const stamp = { digest: 'test', etag: '"file-etag"' };
-        await AsyncStorage.setItem(storageKey, JSON.stringify({
-            server: base, username: 'testuser', folder, phase: 'uploaded', size, etag: stamp.etag,
-            name: recording.title + '.m4a', notes: { transcript: { ...stamp, name: recording.title + '.md' },
-                summary: { ...stamp, name: recording.title + '-周五安排.md' } },
-        }));
-        transport.mockImplementation(async (input, options) => {
-            if (options?.method === 'DELETE') return noBody(204);
-            const targetUrl = String(input);
-            return found({ targetUrl, etag: replaced && targetUrl === summaryUrl ? 'new-file' : 'file-etag' });
-        });
-        await deleteRecordingFromApp(recording);
-        await drain();
-        const removed = transport.mock.calls.filter(([, options]) => options?.method === 'DELETE');
-        expect(removed.map(([path]) => path)).toEqual(replaced ? [transcriptUrl, url] : [transcriptUrl, summaryUrl, url]);
-        for (const [, options] of removed) expect(options?.headers).toMatchObject({ 'If-Match': stamp.etag });
-        expect(await entry()).toBeNull();
-    });
-
-    it('确认删除时若上传尚未开始，取消队列而不访问云端', async () => {
-        online = false;
-        await queueRecordingUpload(recording);
-        await deleteRecordingFromApp(recording);
-        await reconnect();
-        expect(await entry()).toBeNull();
-        expect(File.prototype.upload).not.toHaveBeenCalled();
-        expect(transport).not.toHaveBeenCalled();
-    });
-
-    it('切换到另一非空目录后仍把已登记的录音传到原目标', async () => {
-        online = false;
-        await queueRecordingUpload(recording);
-        useSettingsStore.getState().setWebDavConfig({ recordingFolder: '' });
-        await reconnect();
-        expect(File.prototype.upload).not.toHaveBeenCalled();
-        useSettingsStore.getState().setWebDavConfig({ recordingFolder: '之后的录音' });
-        await drain();
-        expect(File.prototype.upload).toHaveBeenCalledWith(url, expect.any(Object));
-        expect(await entry()).toMatchObject({ phase: 'uploaded', folder });
-    });
-
-    it('云端准备期间改名后，用同一录音的新名称与新 URI 上传', async () => {
-        let finishCollection!: (response: FetchResponse) => void;
-        transport.mockReturnValueOnce(new Promise(resolve => { finishCollection = resolve; }));
-        await queueRecordingUpload(recording);
-        await drain();
-        expect(await entry()).toMatchObject({ phase: 'queued' });
-        local = { ...recording, title: '改名音频', uri: otherUri };
-        finishCollection(noBody(405));
-        await drain();
-        expect(jest.mocked(File.prototype.upload).mock.contexts[0]).toMatchObject({ uri: otherUri });
-        expect(File.prototype.upload).toHaveBeenCalledWith(urlFor('改名音频'), expect.any(Object));
-        expect(await entry()).toMatchObject({ phase: 'uploaded', folder, name: '改名音频.m4a' });
-    });
-
-    it('检查云端重名期间改名后，立即按新名称重新检查并上传', async () => {
-        let finishPropfind!: (response: FetchResponse) => void;
-        transport
-            .mockResolvedValueOnce(noBody(405))
-            .mockReturnValueOnce(new Promise(resolve => { finishPropfind = resolve; }));
-        await queueRecordingUpload(recording);
-        await drain();
-        local = { ...recording, title: '新名字', uri: otherUri };
-        finishPropfind(noBody(404));
-        await drain();
-        expect(methods()).toEqual(['MKCOL', 'PROPFIND', 'PROPFIND']);
-        expect(File.prototype.upload).toHaveBeenCalledWith(urlFor('新名字'), expect.any(Object));
-        expect(await entry()).toMatchObject({ phase: 'uploaded', folder, name: '新名字.m4a' });
-    });
-
-    it('旧名称云端已重名但查重期间本地已改名时，不取消待办并按新名称重检上传', async () => {
-        let finishPropfind!: (response: FetchResponse) => void;
-        transport
-            .mockResolvedValueOnce(noBody(405))
-            .mockReturnValueOnce(new Promise(resolve => { finishPropfind = resolve; }));
-        await queueRecordingUpload(recording);
-        await drain();
-        local = { ...recording, title: '避开重名', uri: otherUri };
-        finishPropfind(found());
-        await drain();
-        expect(methods()).toEqual(['MKCOL', 'PROPFIND', 'PROPFIND']);
-        expect(File.prototype.upload).toHaveBeenCalledWith(urlFor('避开重名'), expect.any(Object));
-        expect(await entry()).toMatchObject({ phase: 'uploaded', folder, name: '避开重名.m4a' });
     });
 
     it('只改本地文件名后删除不会误删旧名称的云端文件', async () => {
-        await queueRecordingUpload(recording);
+        await seed();
         await drain();
         expect(await entry()).toMatchObject({ phase: 'uploaded', name: '测试音频.m4a' });
         expect(await hasRecordingCopy(recording)).toBe(true);
@@ -274,31 +142,8 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         expect(transport).not.toHaveBeenCalled();
     });
 
-    it('原生上传在发包前确认旧路径不存在时重新排队', async () => {
-        jest.mocked(File.prototype.upload).mockImplementationOnce(async () => {
-            local = { ...recording, uri: otherUri };
-            throw new Error('File does not exist');
-        });
-        await queueRecordingUpload(recording);
-        await drain();
-        expect(await entry()).toMatchObject({ phase: 'queued' });
-        await jest.advanceTimersByTimeAsync(60_000);
-        expect(jest.mocked(File.prototype.upload).mock.contexts[1]).toMatchObject({ uri: otherUri });
-        expect(await entry()).toMatchObject({ phase: 'uploaded', folder });
-    });
-
-    it('从未上传过的路径已有同名文件时，不会覆盖或联动删除该文件', async () => {
-        transport.mockResolvedValueOnce(noBody(405)).mockResolvedValueOnce(found());
-        await queueRecordingUpload(recording);
-        await drain();
-        await deleteRecordingFromApp(recording);
-        await drain();
-        expect(File.prototype.upload).not.toHaveBeenCalled();
-        expect(methods()).toEqual(['MKCOL', 'PROPFIND']);
-    });
-
     it('确认联动删除后从磁盘列表移除对应录音，保留其他条目', async () => {
-        await queueRecordingUpload(recording);
+        await seed();
         await drain();
         const cacheKey = recordingLibraryIdentity(useSettingsStore.getState());
         const copy = openDisplayCopy(cacheKey);
@@ -315,13 +160,13 @@ describe('录音的 WebDAV 上传与确认删除', () => {
     });
 
     it('换账号后保留原目标的删除待办，直到原账号可用', async () => {
-        await queueRecordingUpload(recording);
+        await seed();
         await drain();
         useSettingsStore.getState().setWebDavConfig({ username: 'other-user' });
         await deleteRecordingFromApp(recording);
         await drain();
         expect(await entry()).toMatchObject({ username: 'testuser', deletion: 'remote' });
-        expect(methods()).toEqual(['MKCOL', 'PROPFIND']);
+        expect(methods()).toEqual([]);
         transport.mockResolvedValueOnce(found()).mockResolvedValueOnce(noBody(204));
         useSettingsStore.getState().setWebDavConfig({ username: 'testuser' });
         await drain();
@@ -329,27 +174,8 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         expect(transport).toHaveBeenLastCalledWith(url, expect.objectContaining({ method: 'DELETE' }));
     });
 
-    it('上传中确认删除，等传输完成后只删除原文件', async () => {
-        let complete!: (result: typeof successfulPut) => void;
-        jest.mocked(File.prototype.upload).mockReturnValueOnce(new Promise(resolve => { complete = resolve; }));
-        await queueRecordingUpload(recording);
-        await drain();
-        expect(await entry()).toMatchObject({ phase: 'sending' });
-        await deleteRecordingFromApp(recording);
-        await drain();
-        expect(local).toBeUndefined();
-        expect(methods()).toEqual(['MKCOL', 'PROPFIND']);
-        transport.mockResolvedValueOnce(found()).mockResolvedValueOnce(noBody(204));
-        complete(successfulPut);
-        await drain();
-        expect(methods()).toEqual(['MKCOL', 'PROPFIND', 'PROPFIND', 'DELETE']);
-        expect(await entry()).toBeNull();
-    });
-
     it('PUT 响应丢失后保留删除意图，先看到 404 也能清掉稍后才可见的文件', async () => {
-        jest.mocked(File.prototype.upload).mockRejectedValueOnce(new Error('response lost'));
-        await queueRecordingUpload(recording);
-        await drain();
+        await seed('sending');
         transport.mockResolvedValueOnce(noBody(404));
         await deleteRecordingFromApp(recording);
         await drain();
@@ -360,19 +186,19 @@ describe('录音的 WebDAV 上传与确认删除', () => {
         stop = startRecordingWebDav();
         await drain();
         expect(await entry()).toBeNull();
-        expect(File.prototype.upload).toHaveBeenCalledTimes(1);
-        expect(methods()).toEqual(['MKCOL', 'PROPFIND', 'PROPFIND', 'PROPFIND', 'DELETE']);
+        expect(File.prototype.upload).not.toHaveBeenCalled();
+        expect(methods()).toEqual(['PROPFIND', 'PROPFIND', 'DELETE']);
     });
 
     it.each(['missing', 'directory', 'replacement'])('确认删除时保护路径上的 %s', async kind => {
-        await queueRecordingUpload(recording);
+        await seed();
         await drain();
         transport.mockResolvedValueOnce(kind === 'missing' ? noBody(404)
             : found({ collection: kind === 'directory', etag: 'replaced-file' }));
         await deleteRecordingFromApp(recording);
         await drain();
         expect(await entry()).toBeNull();
-        expect(methods()).toEqual(['MKCOL', 'PROPFIND', 'PROPFIND']);
-        expect(File.prototype.upload).toHaveBeenCalledTimes(1);
+        expect(methods()).toEqual(['PROPFIND']);
+        expect(File.prototype.upload).not.toHaveBeenCalled();
     });
 });

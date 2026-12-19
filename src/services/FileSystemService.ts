@@ -554,6 +554,35 @@ class FileSystemService {
         return recordings.sort((a, b) => b.startedAt - a.startedAt);
     }
 
+    async recordingChunks(uri: string, offset: number, chunkSize: number, visit: (bytes: Uint8Array<ArrayBuffer>, position: number) => Promise<void>) {
+        const file = new File(uri);
+        const size = file.size;
+        if (!size || offset > size) throw new RecordingTransferError('local_empty');
+        const source = file.open(FileMode.ReadOnly);
+        try {
+            if (offset) source.offset = offset;
+            for (let position = offset; position < size; position += chunkSize) {
+                const length = Math.min(chunkSize, size - position);
+                let bytes = await source.readBytes(length);
+                if (bytes.length < length) {
+                    const block = new Uint8Array(length);
+                    block.set(bytes);
+                    let read = bytes.length;
+                    while (read < length) {
+                        const more = await source.readBytes(length - read);
+                        if (!more.length) throw new RecordingTransferError('local_changed');
+                        block.set(more, read);
+                        read += more.length;
+                    }
+                    bytes = block;
+                }
+                await visit(bytes, position);
+            }
+            if (size !== file.size) throw new RecordingTransferError('local_changed');
+            return size;
+        } finally { source.close(); }
+    }
+
     async getRecording(id: string): Promise<LocalRecording | undefined> {
         const storage = androidRecordingStorage();
         return storage ? await storage.get(id) ?? undefined : privateRecording(id);

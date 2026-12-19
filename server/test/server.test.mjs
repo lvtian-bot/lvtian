@@ -521,6 +521,13 @@ test('LvtianServer handles /api/files HTTP endpoints with SSH session authentica
 
         const fileLinkUrl = reference => `${baseUrl}/api/chat/file?path=${encodeURIComponent(reference)}`;
         const fileHeaders = { Authorization: `Bearer ${token}` };
+        const recordings = baseUrl + '/api/recordings';
+        assert.equal((await fetch(recordings + '/list')).status, 401);
+        assert.equal((await fetch(recordings + '/settings')).status, 401);
+        assert.deepEqual(await (await fetch(recordings + '/list', { headers: fileHeaders })).json(), []);
+        const settings = await (await fetch(recordings + '/settings', { headers: fileHeaders })).json();
+        assert.equal(settings.configured, false);
+        assert.ok(!Object.hasOwn(settings, 'apiKey'));
         const linkedFile = '项目 报告 #1%20.md';
         fs.writeFileSync(path.join(tmpDir, linkedFile), '报告');
         assert.equal((await fetch(fileLinkUrl(linkedFile))).status, 401);

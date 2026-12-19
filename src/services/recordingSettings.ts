@@ -1,4 +1,5 @@
 import * as SecureStore from 'expo-secure-store';
+import { recordingRequest, recordingServer, requireCurrent } from './recordingServer';
 
 export const summaryModels = [
     { id: 'qwen3.8-flash', title: 'Qwen3.8-Flash' },
@@ -20,18 +21,22 @@ export const recordingDefaults: RecordingSettings = {
 };
 export type RecordingField = keyof typeof recordingDefaults;
 
-export async function readRecordingSettings() {
-    const values = { ...recordingDefaults };
-    for (const field of Object.keys(values) as RecordingField[]) {
-        values[field] = await SecureStore.getItemAsync('recording.' + field) || values[field];
-    }
-    return values;
+function decode(value: unknown): RecordingSettings {
+    const result = value as { configured: boolean; transcriptionModel: string; summaryModel: string };
+    if (!result || typeof result.configured !== 'boolean' || typeof result.transcriptionModel !== 'string'
+        || typeof result.summaryModel !== 'string') throw new Error('invalid_settings');
+    return { apiKey: result.configured ? 'configured' : '', transcriptionModel: result.transcriptionModel, summaryModel: result.summaryModel };
 }
 
-export async function saveRecordingField(field: RecordingField, input: string) {
-    const value = input.trim();
-    const name = 'recording.' + field;
-    if (!value || value === recordingDefaults[field]) await SecureStore.deleteItemAsync(name);
-    else await SecureStore.setItemAsync(name, value);
-    return value || recordingDefaults[field];
+export async function readRecordingSettings(target = recordingServer()) {
+    if (!target) return { ...recordingDefaults };
+    return recordingRequest(target, 'settings', decode);
+}
+
+export async function saveRecordingField(field: RecordingField, input: string, target = recordingServer()) {
+    requireCurrent(target);
+    const result = await recordingRequest(target, 'settings', decode, { field, input: input.trim() });
+    // 旧凭据从不读取或自动转发。明确保存成功后移除对应的旧值。
+    await Promise.resolve(SecureStore.deleteItemAsync('recording.' + field)).catch(() => undefined);
+    return result[field];
 }
