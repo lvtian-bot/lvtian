@@ -24,7 +24,10 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { useMeetingRecorder } from '../services/meetingRecorder';
 import type { RecordingItem } from '../services/recordingLibrary';
 import { useRecordingTransfers } from '../services/recordingTransfers';
-import { recordingLibrary, recordingLibraryIdentity, transferRecording, watchRecordingSummaryTitle } from '../services/recordingWebDav';
+import { recordingScope } from '../services/recordingServer';
+import { useAssistantStore } from '../store/useAssistantStore';
+import { recordingLibrary, transferRecording } from '../services/recordingCloud';
+import { recordingLibraryIdentity, watchRecordingSummaryTitle } from '../services/recordingWebDav';
 import { getRecordingDuration } from '../services/recordingDuration';
 import type { RecordingStackParamList, RootStackParamList } from '../types/navigation';
 import { auxFontSizes } from '../utils/fontSize';
@@ -44,12 +47,13 @@ type Props = CompositeScreenProps<
 >;
 
 interface SummaryTitleProps {
+    serverTitle?: string;
     recording: LocalRecording;
     disabled: boolean;
     onPress: () => void;
 }
 
-function RecordingSummaryTitle({ recording, disabled, onPress }: SummaryTitleProps) {
+function RecordingSummaryTitle({ serverTitle, recording, disabled, onPress }: SummaryTitleProps) {
     const focused = useIsFocused();
     const [title, setTitle] = useState<string | null>(null);
     const styles = getStyles(useAppColors());
@@ -57,11 +61,11 @@ function RecordingSummaryTitle({ recording, disabled, onPress }: SummaryTitlePro
     useEffect(() => {
         if (focused) return watchRecordingSummaryTitle(recording.id, setTitle);
     }, [focused, recording]);
-    if (!title) return null;
+    if (!serverTitle && !title) return null;
     return (
         <TouchableOpacity accessibilityRole="button" style={styles.summaryRow} activeOpacity={0.65}
             disabled={disabled} onPress={onPress}>
-            <Text style={[styles.summary, { fontSize: font.chatBody - 2 }]} numberOfLines={2}>{title}</Text>
+            <Text style={[styles.summary, { fontSize: font.chatBody - 2 }]} numberOfLines={2}>{serverTitle || title}</Text>
         </TouchableOpacity>
     );
 }
@@ -178,7 +182,7 @@ export function RecordingsScreen({ navigation }: Props) {
     const isFocused = useIsFocused();
     const { operation, confirmDelete } = useRecordingFileActions();
     const lastSaved = useMeetingRecorder(state => state.lastSaved);
-    const identity = useSettingsStore(recordingLibraryIdentity);
+    const identity = useSettingsStore(recordingLibraryIdentity) + ':' + useAssistantStore(recordingScope);
     const [library, setLibrary] = useState<{ identity: string; items: RecordingItem[] }>({ identity, items: [] });
     const recordings = library.identity === identity ? library.items : emptyRecordings;
     const [listError, setListError] = useState(false);
@@ -331,7 +335,7 @@ export function RecordingsScreen({ navigation }: Props) {
                             </TouchableOpacity>
                             <RecordingTransferButton item={item} disabled={operation !== null} />
                         </View>
-                        {item.local && <RecordingSummaryTitle recording={item.local} disabled={operation !== null}
+                        {item.local && <RecordingSummaryTitle serverTitle={item.serverRecording?.summaryTitle} recording={item.local} disabled={operation !== null}
                             onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })} />}
                     </>;
                     return item.local ? (

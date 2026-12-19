@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { useNavigation } from '@react-navigation/native';
+import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../types/navigation';
 import type { LocalRecording } from '../services/FileSystemService';
@@ -137,10 +137,10 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
         unsubscribe.current?.();
         unsubscribe.current = watchRecordingNotes(recording, setNotes, action);
     }, [recording]);
-    useEffect(() => {
+    useFocusEffect(useCallback(() => {
         run('open');
         return () => unsubscribe.current?.();
-    }, [run]);
+    }, [run]));
     const { summary, segments, transcript, phase } = notes;
     const resolvingTab = phase === 'loading' && notes.hasSummary === undefined;
     const processing = (stepPhases as readonly string[]).includes(phase);

@@ -4,7 +4,7 @@ import * as SecureStore from 'expo-secure-store';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { WebDavProvider } from '../src/services/WebDavProvider';
 import { useSettingsStore } from '../src/store/useSettingsStore';
-import { deleteLocalRecording, readRecordingNote, recordingLibrary, recordingLibraryIdentity, transferRecording, watchRecordingSummaryTitle, writeRecordingNote } from '../src/services/recordingWebDav';
+import { deleteLocalRecording, readRecordingNote, recordingLibrary, recordingLibraryIdentity, transferRecording, watchRecordingSummaryTitle } from '../src/services/recordingWebDav';
 import { cachedCopy, openDisplayCopy } from '../src/services/displayCache';
 import { useRecordingTransfers } from '../src/services/recordingTransfers';
 import { downloadToFile } from '../src/services/NativeDownloadService';
@@ -47,8 +47,6 @@ beforeEach(async () => {
             : files,
     }));
     jest.spyOn(provider, 'getRecordingResource').mockResolvedValue(resource);
-    jest.spyOn(provider, 'createRecordingFolder').mockResolvedValue();
-    jest.spyOn(provider, 'putRecording').mockResolvedValue({ status: 201, headers: { ETag: '"first"' }, body: '' });
     jest.spyOn(provider, 'deleteRecordingResource').mockResolvedValue();
     const original = new File(local.uri);
     if (!original.exists) original.create();
@@ -85,7 +83,6 @@ it('首次先显示本机，重新打开先合并磁盘列表，再按最新完�
     files = [];
     expect(await recordingLibrary([], undefined, preview)).toEqual([]);
     expect(JSON.parse((await cachedCopy(cacheKey))!.content)).toEqual([]);
-    expect(provider.putRecording).not.toHaveBeenCalled();
     expect(downloadToFile).not.toHaveBeenCalled();
 });
 
@@ -162,7 +159,6 @@ it('只读年、月两层目录，同月同名即配对，无需原有登记、�
     expect(await recordingLibrary([local])).toHaveLength(1);
     expect(JSON.parse((await AsyncStorage.getItem(key))!).etag).toBe(backup.etag);
     expect(await recordingLibrary([{ ...local, title: '改名' }])).toHaveLength(2);
-    expect(provider.putRecording).not.toHaveBeenCalled();
     expect(downloadToFile).not.toHaveBeenCalled();
 });
 
@@ -173,24 +169,7 @@ it('跨月同名分开列出，目录月份优先于修改日期', async () => {
     expect(items).toHaveLength(2);
     expect(items[0].download?.folder).toBe(directory);
     expect(new Date(items[0].startedAt).getMonth()).toBe(11);
-    expect(items[1].upload).toEqual(target);
-});
-
-it('云端已删或历史录音未曾备份，都只在点击后上传，同一条连点只传一次', async () => {
-    files = [];
-    jest.mocked(provider.getRecordingResource).mockResolvedValue(null);
-    jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
-    for (const existing of [false, true]) {
-        if (existing) await AsyncStorage.setItem(key, JSON.stringify(backup));
-        const [item] = await recordingLibrary([local]);
-        expect(item.upload).toEqual(target);
-        expect(provider.putRecording).not.toHaveBeenCalled();
-        await Promise.all([transferRecording(item), transferRecording(item)]);
-        expect(provider.putRecording).toHaveBeenCalledTimes(1);
-        expect(provider.putRecording).toHaveBeenCalledWith(path, expect.any(File), expect.any(Function));
-        expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject(backup);
-        jest.mocked(provider.putRecording).mockClear();
-    }
+    expect(items[1].upload).toBeUndefined();
 });
 
 it('仅云端的文件下载后直接可回放，释放本地空间后恢复为可下载，保留登记的文稿', async () => {
@@ -210,7 +189,6 @@ it('仅云端的文件下载后直接可回放，释放本地空间后恢复为�
     expect((await recordingLibrary([]))[0].download).toBeDefined();
     expect(await AsyncStorage.getItem(key)).toContain('kept');
     expect(provider.deleteRecordingResource).not.toHaveBeenCalled();
-    expect(provider.putRecording).not.toHaveBeenCalled();
 });
 
 it('未登记的云端录音首次下载不完整时不发布文件，手动重试后列表只有一条', async () => {
@@ -244,7 +222,6 @@ it('云端被替换时不释放本机文件，不覆盖同名对象，切换账�
     files = [{ ...audio, etag: '"other"' }];
     const [item] = await recordingLibrary([local]);
     expect(item.upload).toBeUndefined();
-    expect(provider.putRecording).not.toHaveBeenCalled();
     const [remote] = await recordingLibrary([]);
     useSettingsStore.getState().setWebDavConfig({ username: 'other' });
     await transferRecording(remote);
@@ -254,56 +231,6 @@ it('云端被替换时不释放本机文件，不覆盖同名对象，切换账�
 it('目录不完整时不误判为仅本地', async () => {
     jest.mocked(provider.listDirectory).mockResolvedValue({ files: [], truncated: true });
     await expect(recordingLibrary([local])).rejects.toThrow();
-    expect(provider.putRecording).not.toHaveBeenCalled();
-});
-
-it('手动上传丢失回执时按原目标核对，重试不创建第二份', async () => {
-    files = [];
-    jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
-    const [selected] = (await recordingLibrary([local])).filter(item => !!item.upload);
-    const name = '会议.m4a';
-    const lookup = jest.mocked(provider.getRecordingResource);
-    lookup.mockResolvedValueOnce(null).mockRejectedValueOnce(new Error('Offline'));
-    let sending: unknown;
-    jest.mocked(provider.putRecording).mockImplementationOnce(async () => {
-        sending = JSON.parse((await AsyncStorage.getItem(key))!);
-        throw new Error('Response lost');
-    });
-    await transferRecording(selected);
-    expect(sending).toMatchObject({ phase: 'sending', folder: directory, name, size: 3 });
-    expect(useRecordingTransfers.getState().items[local.id]).toEqual({ failed: true });
-    await transferRecording(selected);
-    expect(provider.putRecording).toHaveBeenCalledTimes(1);
-    expect(lookup).toHaveBeenLastCalledWith(directory + '/' + name);
-    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({ ...backup, name });
-    expect(useRecordingTransfers.getState().items[local.id]).toBeUndefined();
-    files.push({ ...audio, key: directory + '/' + name });
-    expect(await recordingLibrary([local])).toHaveLength(1);
-});
-
-it('手动补传后立即核对成功，保留原有文稿并采用新版本', async () => {
-    files = [];
-    const notes = { summary: { digest: 'kept' } };
-    await AsyncStorage.setItem(key, JSON.stringify({ ...backup, notes }));
-    jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
-    jest.mocked(provider.getRecordingResource).mockResolvedValueOnce(null).mockResolvedValueOnce({ ...resource, etag: '"new"' });
-    jest.mocked(provider.putRecording).mockRejectedValueOnce(new Error('Response lost'));
-    await transferRecording((await recordingLibrary([local]))[0]);
-    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toMatchObject({ ...backup, notes, etag: '"new"' });
-    expect(provider.putRecording).toHaveBeenCalledTimes(1);
-});
-
-it('手动上传遭遇条件写入冲突，不登记竞争文件为自己的录音', async () => {
-    files = [];
-    jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
-    jest.mocked(provider.getRecordingResource).mockResolvedValueOnce(null);
-    jest.mocked(provider.putRecording).mockResolvedValueOnce({ status: 412, headers: {}, body: '' });
-    await transferRecording((await recordingLibrary([local]))[0]);
-    expect(JSON.parse((await readOperationReports())[0])).toMatchObject({
-        operation: 'recording_upload', phase: 'transfer', outcome: 'http_error', httpStatus: 412,
-    });
-    expect(await AsyncStorage.getItem(key)).toBeNull();
-    expect(useRecordingTransfers.getState().items[local.id]).toEqual({ failed: true });
 });
 
 it('下载手动整理的录音后可读原文和总结，刷新跟随改名，不猜测多份总结', async () => {
@@ -350,16 +277,6 @@ it('未曾上传的本机录音也能直接按扫描结果配对，无需从网�
     const items = await recordingLibrary([local]);
     expect(items).toEqual([expect.objectContaining({ local, paired: expect.objectContaining({ name: '会议.m4a' }) })]);
     expect(downloadToFile).not.toHaveBeenCalled();
-    expect(provider.putRecording).not.toHaveBeenCalled();
-});
-
-it.each(['会议-一组', '会议-一组-周五'])('避免为会议写入会被 %s 抢占的总结', async name => {
-    await AsyncStorage.setItem(key, JSON.stringify(backup));
-    files.push({ ...audio, key: directory + '/' + name + '.m4a' });
-    const create = jest.spyOn(provider, 'createRecordingNote');
-    await expect(writeRecordingNote(local.id, 'summary', '# 一组-周五')).rejects.toThrow('Ambiguous');
-    expect(create).not.toHaveBeenCalled();
-    expect(JSON.parse((await AsyncStorage.getItem(key))!)).toEqual(backup);
 });
 
 it.each(['下载前', '下载中'])('%s 出现同月同名的其他本地 ID，重新配对且不覆盖原件', async timing => {
@@ -386,7 +303,6 @@ it.each(['下载前', '下载中'])('%s 出现同月同名的其他本地 ID，�
     expect(new File(rows[0].uri).size).toBe(2);
     expect(await recordingLibrary(rows)).toEqual([expect.objectContaining({ local: rows[0], paired: expect.anything() })]);
     expect(await readOperationReports()).toEqual([]);
-    expect(provider.putRecording).not.toHaveBeenCalled();
 });
 
 it('同一 ID 但月份不符时不认作已同步', async () => {

@@ -17,6 +17,7 @@ import { cloudService } from './src/services/CloudService';
 import { useChatShareStore } from './src/store/useChatShareStore';
 import { startAndroidSharing } from './src/services/androidSharing';
 import { startRecordingWebDav } from './src/services/recordingWebDav';
+import { startRecordingUploads } from './src/services/recordingUpload';
 
 import { ChatNotificationTarget, RootStackParamList } from './src/types/navigation';
 import { clearVisibleChatNotifications, startChatNotifications } from './src/services/chatNotifications';
@@ -47,6 +48,7 @@ function App(): React.JSX.Element | null {
   }, []);
   useEffect(startChatBackgroundPush, []);
   useEffect(startRecordingWebDav, []);
+  useEffect(startRecordingUploads, []);
   const pendingReply = useRef<ChatNotificationTarget>(undefined);
   const openPendingReply = useCallback(() => {
     if (!navigationRef.isReady() || !pendingReply.current) return;

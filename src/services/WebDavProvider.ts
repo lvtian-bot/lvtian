@@ -1,5 +1,4 @@
 import type { ICloudProvider, CloudFileItem, CloudFileSnapshot } from './CloudService';
-import { File } from 'expo-file-system';
 import { fetch as expoFetch } from 'expo/fetch';
 import { fsService } from './FileSystemService';
 import { downloadToFile, DownloadTimeoutError } from './NativeDownloadService';
@@ -391,18 +390,6 @@ export class WebDavProvider implements ICloudProvider {
         }
     }
 
-    async createRecordingFolder(folder: string): Promise<void> {
-        await this.ensureCollection(folder, key => this.requestWithoutRedirect('MKCOL', key, {}, async result => result.status));
-    }
-
-    async createRecordingNote(key: string, content: string) {
-        return this.requestWithoutRedirect('PUT', key, {
-            'If-None-Match': '*', 'Content-Type': 'text/markdown; charset=utf-8',
-        }, async response => ({
-            status: response.status, etag: strongWebDavEtag(response.headers.get('etag') ?? undefined),
-        }), content);
-    }
-
     async readRecordingNote(key: string, cached?: CloudFileSnapshot): Promise<CloudFileSnapshot | undefined> {
         const etag = strongWebDavEtag(cached?.etag);
         const headers: Record<string, string> = { 'Cache-Control': 'no-store' };
@@ -425,34 +412,6 @@ export class WebDavProvider implements ICloudProvider {
         const headers: Record<string, string> = { Authorization: this.authHeader };
         if (etag) headers['If-Match'] = etag;
         await downloadToFile(this.getUrl(key), uri, headers, { timeoutMode: 'idle', timeoutMs: 30_000, onProgress });
-    }
-
-    async putRecording(key: string, file: File, onProgress?: (bytes: number) => void) {
-        const controller = new AbortController();
-        let timer: ReturnType<typeof setTimeout> | undefined;
-        const resetTimeout = () => {
-            clearTimeout(timer);
-            timer = setTimeout(() => controller.abort(), 60_000);
-        };
-        resetTimeout();
-        try {
-            return await file.upload(this.getUrl(key), {
-                httpMethod: 'PUT',
-                headers: {
-                    Authorization: this.authHeader,
-                    'Content-Type': 'audio/mp4',
-                    'If-None-Match': '*',
-                },
-                sessionType: 'foreground',
-                signal: controller.signal,
-                onProgress: ({ bytesSent }) => {
-                    resetTimeout();
-                    onProgress?.(bytesSent);
-                },
-            });
-        } finally {
-            clearTimeout(timer);
-        }
     }
 
     async getRecordingResource(key: string): Promise<{ size: number; etag?: string; isFile: boolean } | null> {

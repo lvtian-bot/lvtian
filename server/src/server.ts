@@ -36,6 +36,8 @@ import { ClipperMomentsClient, MomentsArchive } from './moments.js';
 import { handleMomentsHttp } from './momentsHttp.js';
 import { AccountUsageService } from './accountUsage.js';
 import { handleAccountUsageHttp } from './accountUsageHttp.js';
+import { RecordingService } from './recordingService.js';
+import { recordingHttp } from './recordingHttp.js';
 import { ModelCredentialsService } from './modelCredentials.js';
 import { handleModelCredentialsHttp, isModelCredentialsPath } from './modelCredentialsHttp.js';
 import { handleNativeTaskHttp, isNativeTaskPath } from './nativeTaskHttp.js';
@@ -272,6 +274,7 @@ export class LvtianServer {
         process.env.LVTIAN_WEB_CLIPPER_API_URL, process.env.LVTIAN_WEB_CLIPPER_API_TOKEN,
     );
     private readonly accountUsage: AccountUsageService;
+    private readonly recordings: RecordingService;
     private readonly modelCredentials: ModelCredentialsService;
     private readonly sshAuth: SshAuthManager;
     private readonly wsAuthTimeoutMs: number;
@@ -334,6 +337,10 @@ export class LvtianServer {
         this.accountUsage = accountUsage ?? new AccountUsageService({ dshHomeDir });
         this.modelCredentials = new ModelCredentialsService(dshHomeDir, this.accountUsage);
         const { allowedRoot, workspaceDir } = this.fileManager.getSystemInfo();
+        const recordingSecrets = path.join(config.dataDir, 'recording-secrets');
+        this.fileManager.protectDirectory?.(recordingSecrets);
+        this.recordings = new RecordingService(path.join(workspaceDir, '.lvtian', 'recordings'), recordingSecrets);
+        void this.recordings.recover().catch(() => console.warn('[recordings] recovery failed'));
         this.weixin ??= createWeixinChat(process.env.LVTIAN_WEIXIN_DIR, [allowedRoot, workspaceDir, config.dataDir]);
         this.googleWorkspace = googleWorkspace ?? new GoogleWorkspaceConnector(loadGoogleWorkspaceConfig(
             process.env.LVTIAN_GOOGLE_WORKSPACE_DIR, [allowedRoot, workspaceDir, config.workspace, config.dataDir],
@@ -665,6 +672,11 @@ export class LvtianServer {
             }
             authFingerprint = auth.fingerprint;
             trace?.('authorizedMs');
+        }
+
+        if (pathname.startsWith('/api/recordings/')) {
+            if (!authFingerprint) return sendJson(req, res, 403, { error: 'forbidden' });
+            return recordingHttp(req, res, urlObj, this.recordings, limit => this.readJsonBody(req, limit), this.isDraining);
         }
 
         if (isModelCredentialsPath(pathname)) {
@@ -1910,6 +1922,7 @@ export class LvtianServer {
         this.isDraining = true;
         const reportingStopped = this.taskReporting?.stop();
         const weixinStopped = this.weixin?.stop();
+        this.recordings.stop();
         const credentialsStopped = this.modelCredentials.close();
         try { await this.webEngine.stopAll(); }
         finally {

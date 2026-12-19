@@ -4,7 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import { fsService, UserStorageError, type LocalRecording } from '../services/FileSystemService';
 import { forgetRecordingDuration } from '../services/recordingDuration';
-import { deleteLocalRecording, deleteRecordingFromApp, hasRecordingCopy } from '../services/recordingWebDav';
+import { deleteLocalRecording, deleteRecordingFromApp, hasRecordingCopy } from '../services/recordingCloud';
 
 const failureKeys = {
     delete: 'recordings.deleteFailed',
