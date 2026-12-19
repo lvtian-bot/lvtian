@@ -56,7 +56,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const updatedPreference = 'fixture-user-updated';
   const rules = '你是运行在绿天（Lvtian）中的个人助理。';
   const scheduledRole = '你的汇报对象是主 Agent';
-  const replyRule = '默认在同一条消息底部附上可点击的快捷回复';
+  const replyRule = '默认在消息底部附上可点击的快捷回复';
   const codingPersona = 'You are a coding agent powered by the ';
   const plans = new Map();
   let modelError;
