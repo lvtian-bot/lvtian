@@ -1,5 +1,6 @@
-import { copyFile, link, lstat, mkdir, mkdtemp, readFile, rm, rmdir, unlink } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, readFile, rm, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { inspect, readDocument, readMonth, version } from './recordingDirectory.js';
 import MarkdownIt from 'markdown-it';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 
@@ -36,20 +37,9 @@ interface Receipt {
     staging?: { directory: string; sourceVersion: string };
 }
 
-async function inspect(file: string) {
-    try { return await lstat(file, { bigint: true }); }
-    catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-    }
-}
-
-function version(info: NonNullable<Awaited<ReturnType<typeof inspect>>>) {
-    return [info.dev, info.ino, info.birthtimeNs, info.size, info.mtimeNs].join(':');
-}
-
 export class RecordingFiles {
     constructor(private readonly root: string, private readonly state: string,
-        private readonly meta: { title: string; month: string }) {}
+        private readonly meta: { title: string; month: string; version?: string }) {}
 
     private async directory(create: boolean) {
         let dir = this.root;
@@ -72,6 +62,11 @@ export class RecordingFiles {
     async locate(kind: Kind) {
         const dir = await this.directory(false);
         if (!dir) return;
+        if (kind === 'audio' && this.meta.version) {
+            const file = path.join(dir, this.meta.title + '.m4a');
+            const info = await inspect(file);
+            return info?.isFile() && info.nlink === 1n && version(info) === this.meta.version ? file : undefined;
+        }
         const receipt = this.receipt(kind);
         const stamp = await inspect(receipt);
         if (!stamp?.isFile() || stamp.nlink !== 1n) return;
@@ -110,8 +105,12 @@ export class RecordingFiles {
     }
 
     async note(kind: 'transcript' | 'summary') {
-        const file = await this.locate(kind);
-        return file && readFile(file, 'utf8');
+        const dir = await this.directory(false);
+        if (!dir) return;
+        // 先清理发布中断时留下的临时链接。文稿的读取关联不改变原始删除凭据。
+        await this.locate(kind);
+        const row = (await readMonth(dir, this.meta.month)).get(this.meta.title);
+        return readDocument(dir, row?.[kind]);
     }
 
     async saveNote(kind: 'transcript' | 'summary', content: string) {
@@ -169,9 +168,13 @@ export class RecordingFiles {
     }
 
     async remove() {
-        for (const kind of ['transcript', 'summary', 'audio'] as const) {
+        const audio = await this.locate('audio');
+        if (!audio) return;
+        const row = (await readMonth(path.dirname(audio), this.meta.month)).get(this.meta.title);
+        for (const kind of ['transcript', 'summary'] as const) {
             const file = await this.locate(kind);
-            if (file) await unlink(file);
+            if (file && row?.[kind] === path.basename(file)) await unlink(file);
         }
+        if (await this.locate('audio')) await unlink(audio);
     }
 }

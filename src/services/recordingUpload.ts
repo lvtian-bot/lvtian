@@ -17,7 +17,9 @@ const binding = (target: Destination, id: string) => 'recording-copy:' + target.
 const active = new Map<string, Promise<RecordingInfo>>();
 export const validServerId = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 
-export function saveBinding(target: Destination, id: string, value?: RecordingInfo) {
+type RecordingBinding = RecordingInfo & { originalId?: string };
+
+export function saveBinding(target: Destination, id: string, value?: RecordingBinding) {
     requireCurrent(target);
     const key = binding(target, id);
     return value ? AsyncStorage.setItem(key, JSON.stringify(value)) : AsyncStorage.removeItem(key);
@@ -25,7 +27,7 @@ export function saveBinding(target: Destination, id: string, value?: RecordingIn
 
 export async function serverCopy(target: Destination, local: LocalRecording) {
     const raw = await AsyncStorage.getItem(binding(target, local.id));
-    const row: RecordingInfo | null = raw && JSON.parse(raw);
+    const row: RecordingBinding | null = raw && JSON.parse(raw);
     if (row && validServerId(row.id) && row.month === recordingMonth(local.startedAt) && row.title === local.title) return row;
 }
 

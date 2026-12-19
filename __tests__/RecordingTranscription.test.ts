@@ -2,17 +2,23 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import * as SecureStore from 'expo-secure-store';
 import { createHash } from 'node:crypto';
 import { watchRecordingNotes, type RecordingNotes } from '../src/services/recordingTranscription';
-import { parseTranscript } from '../src/services/qwenRecording';
+import { parseTranscript } from '../server/src/recordingTranscript';
 import { readRecordingSettings, saveRecordingField } from '../src/services/recordingSettings';
 import { recordingServer } from '../src/services/recordingServer';
 import { ensureUpload, queueRecordingUpload, saveBinding, serverCopy } from '../src/services/recordingUpload';
 import { fsService } from '../src/services/FileSystemService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
+import { downloadToFile } from '../src/services/NativeDownloadService';
 import { requestAssistantJson } from '../src/services/assistantHttpClient';
-import { recordingLibrary } from '../src/services/recordingCloud';
+import { deleteLocalRecording, recordingLibrary, transferRecording } from '../src/services/recordingCloud';
 
-jest.mock('../src/services/assistantHttpClient', () => ({ requestAssistantJson: jest.fn() }));
+jest.mock('../src/services/assistantHttpClient', () => ({ requestAssistantJson: jest.fn(),
+    buildAssistantHttpEndpoint: (server: string, path: string) => server + path }));
+jest.mock('../src/services/assistantAuthSession', () => ({
+    ...jest.requireActual('../src/services/assistantAuthSession'), ensureSessionToken: jest.fn(async () => 'fixture'),
+}));
+jest.mock('../src/services/NativeDownloadService', () => ({ downloadToFile: jest.fn(async () => '') }));
 jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn(async () => undefined) }));
 jest.mock('../src/services/recordingDuration', () => ({ getRecordingDuration: async () => 60_000 }));
 jest.mock('expo-crypto', () => {
@@ -173,4 +179,64 @@ it('只有旧网盘文稿和任务登记时详情不读取它们，转写只提�
     expect(posts).toHaveLength(1);
     expect(posts[0][1].path).toBe('/api/recordings/start');
     expect(posts[0][1].payload).not.toHaveProperty('previousTask');
+});
+
+it('手动同步的同名录音可直接打开原文和总结，普通原文不会触发付费转写', async () => {
+    const external = { ...copy, external: true, summaryTitle: '周会' };
+    let summary: string | undefined = '# 周会';
+    api.mockImplementation(async (_target, o) => {
+        if (o.path.endsWith('/list')) return o.decode([external], 200);
+        if (o.path.endsWith('/settings')) throw new Error('不需要密钥');
+        return o.decode({ phase: 'ready', revision: 0, transcript: '纪要原文', summary }, 200);
+    });
+    await recordingLibrary([local]);
+    expect(await run('open')).toMatchObject({ phase: 'ready', transcript: '纪要原文', summary });
+    summary = undefined;
+    expect(await run('open')).toMatchObject({ phase: 'transcriptOnly', transcript: '纪要原文' });
+    expect(api.mock.calls.every(([, o]) => o.method === 'GET')).toBe(true);
+});
+
+it('服务器手动放入的录音按实际内容校验后下载，释放本机空间前再次核对', async () => {
+    const external = { ...copy, size: 1, external: true };
+    const bytes = new Uint8Array([42]);
+    const hashes = [createHash('sha256').update(bytes).digest('hex')];
+    const contentId = createHash('sha256').update(JSON.stringify({
+        title: copy.title, month: copy.month, startedAt: copy.startedAt, size: 1, hashes,
+    })).digest('hex');
+    let confirmed = contentId;
+    api.mockImplementation(async (_target, o) => o.decode(o.path.endsWith('/list')
+        ? [external] : { id: copy.id, contentId: confirmed }, 200));
+    const [item] = await recordingLibrary([]);
+    jest.spyOn(fsService, 'findRecordingForDownload').mockResolvedValue(undefined);
+    jest.spyOn(fsService, 'recordingChunks').mockImplementation(async (_uri, _offset, _size, visit) => {
+        await visit(bytes, 0);
+        return 1;
+    });
+    jest.spyOn(fsService, 'importRecording').mockImplementation(async (_id, _title, _size, download) => download('file:///test.m4a'));
+    const remove = jest.spyOn(fsService, 'deleteRecording').mockResolvedValue();
+    await transferRecording(item);
+    expect(downloadToFile).toHaveBeenCalledTimes(1);
+    const saved = { ...local, id: item.id };
+    expect((await serverCopy(recordingServer()!, saved))?.id).toBe(copy.id);
+    confirmed = '0'.repeat(64);
+    await expect(deleteLocalRecording(saved)).rejects.toThrow('audio_changed');
+    expect(remove).not.toHaveBeenCalled();
+    confirmed = contentId;
+    await deleteLocalRecording(saved);
+    expect(remove).toHaveBeenCalledWith(saved);
+});
+
+it.each(['下载前', '下载中'])('%s 出现同月同名本机文件时保留本机原件，采用实际本机编号', async timing => {
+    const external = { ...copy, external: true };
+    api.mockImplementation(async (_target, o) => o.decode(o.path.endsWith('/list') ? [external] : { id: copy.id }, 200));
+    const [item] = await recordingLibrary([]);
+    const find = jest.spyOn(fsService, 'findRecordingForDownload').mockResolvedValue(local);
+    if (timing === '下载中') find.mockResolvedValueOnce(undefined);
+    jest.spyOn(fsService, 'getRecordingPlaybackUri').mockReturnValue(local.uri);
+    const save = jest.spyOn(fsService, 'importRecording').mockRejectedValue(Object.assign(new Error('exists'), { code: 'EEXIST' }));
+    await transferRecording(item);
+    expect(save).toHaveBeenCalledTimes(timing === '下载前' ? 0 : 1);
+    expect((await serverCopy(recordingServer()!, local))?.id).toBe(copy.id);
+    expect(await serverCopy(recordingServer()!, { ...local, id: item.id })).toBeUndefined();
+    expect(await recordingLibrary([local])).toHaveLength(1);
 });

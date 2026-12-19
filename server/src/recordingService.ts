@@ -1,8 +1,9 @@
+import { parseTranscript, type RecordingSegment } from './recordingTranscript.js';
 import { summaryTitle } from './recordingFiles.js';
 import { RecordingArchive, RecordingError, optionalText, type Job } from './recordingArchive.js';
 import { RecordingSettings } from './recordingSettings.js';
 import { uploadToQwen, submitTranscription, pollTranscription, summarizeRecording, transcriptMarkdown,
-    QwenError, type RecordingSegment } from './qwenRecording.js';
+    QwenError } from './qwenRecording.js';
 import type { RecordingSnapshot } from '../../shared/recordingProtocol.js';
 
 const busy = (job: Job) => ['uploading', 'transcribing', 'summarizing'].includes(job.phase);
@@ -48,8 +49,14 @@ export class RecordingService {
         await this.archive.locked(id, async () => {
             const { files } = await this.archive.get(id);
             const job = await this.archive.job(id);
-            // 旧请求重放、重复点击、已生成总结都不产生新任务。
-            if (busy(job) || body.revision !== job.revision || await files.note('summary')) return;
+            // 旧请求重放、重复点击或文稿已齐全时不产生新任务。
+            if (busy(job) || body.revision !== job.revision) return;
+            const transcript = await files.note('transcript');
+            if (transcript !== undefined) {
+                if (await files.note('summary')) return;
+                // 普通文稿只读，有分段的原文可以直接生成总结。
+                try { parseTranscript(transcript); } catch { return; }
+            }
             if (job.phase === 'uncertain' && body.restart !== true) return;
             if (!(await this.settings.read()).apiKey) throw new RecordingError(409);
             if (body.restart === true && job.phase === 'uncertain') {
@@ -59,7 +66,7 @@ export class RecordingService {
             }
             if (!job.revision && typeof body.previousTask === 'string' && /^[\w-]{1,128}$/.test(body.previousTask)
                 && body.previousTask !== 'submission-unknown') job.task = body.previousTask;
-            job.phase = await optionalText(this.archive.file(id, 'segments.json')) ? 'summarizing' : job.task ? 'transcribing' : 'uploading';
+            job.phase = transcript || await optionalText(this.archive.file(id, 'segments.json')) ? 'summarizing' : job.task ? 'transcribing' : 'uploading';
             job.lng = body.language === 'en' ? 'en' : 'zh';
             job.duration = typeof body.duration === 'number' && body.duration > 0 ? body.duration : undefined;
             job.revision++;
@@ -102,7 +109,7 @@ export class RecordingService {
         const segmentsFile = store.file(id, 'segments.json');
         const existing = await optionalText(segmentsFile);
         const summary = await files.note('summary');
-        if (summary) {
+        if (summary && job.phase === 'summarizing') {
             job.phase = 'ready';
             job.summaryTitle = summaryTitle(summary);
             delete job.submitting;
@@ -117,9 +124,16 @@ export class RecordingService {
             return;
         }
         try {
-            if (existing) {
-                const segments: RecordingSegment[] = JSON.parse(existing);
-                await files.saveNote('transcript', transcriptMarkdown(segments, job.lng));
+            if (existing || job.phase === 'summarizing') {
+                const transcript = await files.note('transcript');
+                let segments: RecordingSegment[];
+                if (transcript !== undefined) {
+                    segments = parseTranscript(transcript);
+                } else {
+                    if (!existing) throw new RecordingError(409);
+                    segments = JSON.parse(existing);
+                    await files.saveNote('transcript', transcriptMarkdown(segments, job.lng));
+                }
                 job.phase = 'summarizing';
                 // 已取得的付费结果先保存在工作区。重名或磁盘故障后重试只重新发布。
                 let text = await optionalText(store.file(id, 'summary.part'));

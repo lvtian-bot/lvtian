@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
 import { createInstance } from 'i18next';
 import { recordingSummaryPrompt } from './prompts/recordingSummary.js';
+import type { RecordingSegment } from './recordingTranscript.js';
 import type { Settings } from './recordingSettings.js';
 
 const i18n = createInstance();
@@ -12,8 +13,6 @@ void i18n.init({ lng: 'zh', initAsync: false, resources: {
 
 const host = 'https://maas.qianwenaiapi.com';
 const api = host + '/api/v1/';
-
-export interface RecordingSegment { start: number; end: number; speaker?: number; text: string }
 
 function checkedUrl(value: string, upload = false) {
     const url = new URL(value);

@@ -3,14 +3,14 @@ import type { RecordingSnapshot } from '../../shared/recordingProtocol';
 import type { LocalRecording } from './FileSystemService';
 import { getRecordingDuration } from './recordingDuration';
 import { readRecordingSettings } from './recordingSettings';
-import { parseTranscript, type RecordingSegment } from './qwenRecording';
+import { parseTranscript, type RecordingSegment } from '../../server/src/recordingTranscript';
 import { recordingRequest, recordingServer, requireCurrent } from './recordingServer';
 import { ensureUpload, saveBinding, serverCopy } from './recordingUpload';
 import { notesKey } from './recordingCloud';
 import { readDisplayResource } from './displayCache';
 
 type Phase = 'loading' | 'ready' | 'needSettings' | 'archiving' | 'uploading' | 'transcribing' | 'summarizing'
-    | 'readFailed' | 'processFailed' | 'uncertain';
+    | 'transcriptOnly' | 'readFailed' | 'processFailed' | 'uncertain';
 
 export interface RecordingNotes {
     phase: Phase;
@@ -89,7 +89,10 @@ export function watchRecordingNotes(recording: LocalRecording, listener: Listene
                 return;
             }
             const busy = (snapshot: RecordingSnapshot) => ['uploading', 'transcribing', 'summarizing'].includes(snapshot.phase);
-            if (!busy(result) && !result.summary) {
+            if (!busy(result) && (!result.summary || !result.transcript)) {
+                if (result.transcript !== undefined && !display(result).segments) {
+                    return update({ ...result, phase: 'transcriptOnly' });
+                }
                 if (!(await readRecordingSettings(target)).apiKey) return update({ ...result, phase: 'needSettings' });
                 if (start) {
                     start = false;
