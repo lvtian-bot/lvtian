@@ -215,4 +215,38 @@ describe('子智能体列表的本机快照', () => {
         await act(async () => { jest.advanceTimersByTime(1000); });
         expect(refresh).toHaveBeenCalledTimes(4);
     });
+
+    it('连续工具调用合并为可展开卡片，单次工具调用与非工具记录保持独立', async () => {
+        list.mockResolvedValueOnce([fresh]);
+        jest.mocked(refreshSubagent).mockResolvedValueOnce({
+            agent: fresh,
+            activity: [
+                { seq: 1, type: 'request', text: '排查问题' },
+                { seq: 2, type: 'tool', text: 'read' },
+                { seq: 3, type: 'reply', text: '初步结论' },
+                { seq: 4, type: 'tool', text: 'read' },
+                { seq: 5, type: 'tool', text: 'grep' },
+                { seq: 6, type: 'tool', text: 'read' },
+                { seq: 7, type: 'tool', text: 'bash' },
+                { seq: 8, type: 'tool', text: 'edit' },
+                { seq: 9, type: 'reply', text: '最终回复' },
+            ],
+        });
+        await mount();
+        await press(fresh.title!);
+
+        // 单次工具调用维持独立卡片，不被折叠
+        expect(texts()).toContain('工具调用');
+        // 连续 5 次工具调用默认折叠为 1 张卡片，去重后取前 3 个工具名并加省略号
+        expect(texts()).toContain('5 次工具调用');
+        expect(texts()).toContain('read、grep、bash…');
+        expect(texts()).not.toContain('edit');
+
+        // 点击展开显示完整列表，再次点击收起
+        await press('5 次工具调用 read、grep、bash…');
+        expect(texts()).toContain('edit');
+        expect(texts().filter(text => text === 'read')).toHaveLength(3);
+        await press('5 次工具调用 read、grep、bash…');
+        expect(texts()).not.toContain('edit');
+    });
 });

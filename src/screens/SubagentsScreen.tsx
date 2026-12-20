@@ -65,10 +65,34 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
     return { value, error, retry: () => retry.current?.() };
 }
 
+type SubagentDisplayRow =
+    | { kind: 'item'; key: string; item: SubagentActivity }
+    | { kind: 'tool-group'; key: string; items: SubagentActivity[] };
+
+function groupSubagentActivity(rows: SubagentActivity[]): SubagentDisplayRow[] {
+    const result: SubagentDisplayRow[] = [];
+    for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (row.type !== 'tool') {
+            result.push({ kind: 'item', key: String(row.seq), item: row });
+            continue;
+        }
+        let end = i + 1;
+        while (end < rows.length && rows[end].type === 'tool') end++;
+        if (end - i === 1) {
+            result.push({ kind: 'item', key: String(row.seq), item: row });
+        } else {
+            result.push({ kind: 'tool-group', key: `tools-${row.seq}`, items: rows.slice(i, end) });
+        }
+        i = end - 1;
+    }
+    return result;
+}
+
 function SubagentDetailView({ summary, connection, onClose }: { summary: SubagentSummary; connection: AssistantHttpConnection; onClose: () => void }) {
     const colors = useAppColors();
     const styles = getStyles(colors);
-    const { t } = useTranslation();
+    const { t, i18n } = useTranslation();
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
     const { serverUrl, keyFingerprint } = connection;
@@ -151,15 +175,26 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
             olderRequest.current = undefined;
         }
     };
+    const [expandedGroups, setExpandedGroups] = useState<Set<string>>(() => new Set());
+    const toggleGroup = (key: string) => {
+        setExpandedGroups(previous => {
+            const next = new Set(previous);
+            if (next.has(key)) next.delete(key);
+            else next.add(key);
+            return next;
+        });
+    };
     const activity = new Map<number, SubagentActivity>(older?.activity.map(row => [row.seq, row]));
     value?.activity.forEach(row => activity.set(row.seq, row));
+    const displayRows = groupSubagentActivity([...activity.values()].sort((a, b) => a.seq - b.seq));
+    const separator = i18n.language.startsWith('zh') ? '、' : ', ';
     return <SafeAreaView edges={['bottom', 'left', 'right']} style={feedCardStyles(colors).page}>
         <PageTopBar>
             <WorkNavigationButton onPress={onClose} />
             <Text accessibilityRole="header" style={[styles.title, styles.headerTitle, body]}>{t('subagents.detail')}</Text>
             <View style={styles.headerBalance} />
         </PageTopBar>
-        <FlatList data={[...activity.values()].sort((a, b) => a.seq - b.seq)} keyExtractor={row => String(row.seq)}
+        <FlatList data={displayRows} keyExtractor={row => row.key}
             contentContainerStyle={feedCardStyles(colors).list}
             ListHeaderComponent={<View style={styles.detailHeader}>
                 <Text style={[styles.title, { fontSize: metrics.chatHeading1 }]}>{agent.title || t('subagents.untitled')}</Text>
@@ -186,10 +221,34 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
                         <Text style={[styles.link, body]}>{t('subagents.earlier')}</Text>
                     </Pressable>}
             </View>}
-            renderItem={({ item }) => <View style={feedCardStyles(colors).card}>
-                <Text style={[styles.secondary, body]}>{t(`subagents.activity.${item.type}`)}</Text>
-                <Text selectable style={[styles.text, body]}>{item.text}</Text>
-            </View>} />
+            renderItem={({ item }) => {
+                if (item.kind === 'item') {
+                    return <View style={feedCardStyles(colors).card}>
+                        <Text style={[styles.secondary, body]}>{t(`subagents.activity.${item.item.type}`)}</Text>
+                        <Text selectable style={[styles.text, body]}>{item.item.text}</Text>
+                    </View>;
+                }
+                const expanded = expandedGroups.has(item.key);
+                const uniqueNames = [...new Set(item.items.map(row => row.text))];
+                const summaryText = uniqueNames.slice(0, 3).join(separator) + (uniqueNames.length > 3 ? '…' : '');
+                const label = t('workRecords.toolCount', { count: item.items.length });
+                return <View style={feedCardStyles(colors).card}>
+                    <Pressable accessibilityRole="button"
+                        accessibilityLabel={`${label} ${summaryText}`}
+                        accessibilityState={{ expanded }}
+                        onPress={() => toggleGroup(item.key)}
+                        style={styles.toolGroupHeader}>
+                        <View style={styles.rowBody}>
+                            <Text style={[styles.title, body]}>{label}</Text>
+                            <Text numberOfLines={1} style={[styles.secondary, body]}>{summaryText}</Text>
+                        </View>
+                        <Icon name={expanded ? 'expand-less' : 'expand-more'} size={20} color={colors.textSecondary} />
+                    </Pressable>
+                    {expanded && <View style={styles.toolGroupList}>
+                        {item.items.map(row => <Text key={row.seq} selectable style={[styles.text, body]}>{row.text}</Text>)}
+                    </View>}
+                </View>;
+            }} />
     </SafeAreaView>;
 }
 
@@ -268,5 +327,13 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     stopButtonDisabled: { opacity: 0.6 },
     stopButtonText: { color: colors.dangerText, fontWeight: '600' },
     stopError: { color: colors.dangerText },
+    toolGroupHeader: { flexDirection: 'row', alignItems: 'center', gap: theme.spacing.sm, minHeight: 48 },
+    toolGroupList: {
+        marginTop: theme.spacing.sm,
+        paddingTop: theme.spacing.sm,
+        borderTopWidth: StyleSheet.hairlineWidth,
+        borderTopColor: colors.divider,
+        gap: theme.spacing.xs,
+    },
     action: { alignSelf: 'flex-start', minHeight: 48, justifyContent: 'center' },
 }));
