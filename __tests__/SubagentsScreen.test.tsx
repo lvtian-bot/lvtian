@@ -205,11 +205,14 @@ describe('子智能体列表的本机快照', () => {
         refresh.mockResolvedValueOnce({ agent: runningAgent, activity: [] })
             .mockResolvedValueOnce({ agent: stoppedAgent, activity: [] });
         await act(async () => { stopDeferred.resolve({ accepted: true }); });
-        expect(refresh).toHaveBeenCalledTimes(2);
-        await act(async () => { jest.advanceTimersByTime(1000); });
         expect(refresh).toHaveBeenCalledTimes(3);
+        await act(async () => { jest.advanceTimersByTime(1000); });
+        expect(refresh).toHaveBeenCalledTimes(4);
         expect(texts()).toContain('已中断');
         expect(texts()).not.toContain('停止');
         expect(texts()).not.toContain('正在停止…');
+        // 状态离开 running 后恢复 5 秒轮询
+        await act(async () => { jest.advanceTimersByTime(1000); });
+        expect(refresh).toHaveBeenCalledTimes(4);
     });
 });

@@ -45,7 +45,6 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
             }
         };
         retry.current = load;
-        const timer = setInterval(load, intervalMs);
         const app = AppState.addEventListener('change', state => { if (state === 'active') load(); });
         const stop = useAssistantStore.subscribe((next, previous) => {
             if (next.connectionState === 'connected' && previous.connectionState !== 'connected') load();
@@ -53,12 +52,16 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
         load();
         return () => {
             lifetime.abort();
-            clearInterval(timer);
             app.remove();
             stop();
             retry.current = undefined;
         };
-    }, [enabled, read, intervalMs, readCached]);
+    }, [enabled, read, readCached]);
+    useEffect(() => {
+        if (!enabled) return;
+        const timer = setInterval(() => { retry.current?.(); }, intervalMs);
+        return () => { clearInterval(timer); };
+    }, [enabled, intervalMs]);
     return { value, error, retry: () => retry.current?.() };
 }
 
