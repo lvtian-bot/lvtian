@@ -1,4 +1,4 @@
-import type { SubagentActivity, SubagentDetail, SubagentSummary } from '../../shared/subagentProtocol';
+import type { SubagentActivity, SubagentDetail, SubagentStopResponse, SubagentSummary } from '../../shared/subagentProtocol';
 import { requestAssistantJson, type AssistantHttpConnection } from './assistantHttpClient';
 import { ListSnapshotCache } from './ListSnapshotCache';
 
@@ -82,4 +82,15 @@ export async function refreshSubagent(
         for (const row of page) activity.set(row.seq, row);
     }
     return { ...latest, activity: [...activity.values()], nextBefore: previous.nextBefore };
+}
+
+export function stopSubagent(connection: AssistantHttpConnection, id: string, signal: AbortSignal) {
+    return requestAssistantJson<SubagentStopResponse>(connection, {
+        method: 'POST', path: '/api/subagents/stop', payload: { id },
+        timeoutMs: 15000, allowHttp: true, signal,
+        decode(value): SubagentStopResponse {
+            if (!isRecord(value) || value.accepted !== true) throw new Error('invalid_subagent_stop');
+            return { accepted: true };
+        },
+    });
 }

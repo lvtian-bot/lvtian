@@ -727,6 +727,26 @@ export class LvtianServer {
             return;
         }
 
+        if (pathname === '/api/subagents/stop') {
+            const headers = { 'Cache-Control': 'no-store' };
+            if (req.method !== 'POST') {
+                await sendJson(req, res, 405, { code: 'method_not_allowed' }, { ...headers, Allow: 'POST' });
+                return;
+            }
+            const body = await this.readJsonBody<{ id?: unknown }>(req, 4096).catch(() => null);
+            const id = body?.id;
+            if (typeof id !== 'string' || !id || id.length > 256) {
+                await sendJson(req, res, 400, { code: 'invalid_input' }, headers);
+                return;
+            }
+            const value = this.isDraining ? undefined
+                : await this.webEngine.stopSubagent(id).catch(() => undefined);
+            if (value === undefined) await sendJson(req, res, 503, { code: 'subagent_stop_unavailable' }, headers);
+            else if (value === null) await sendJson(req, res, 404, { code: 'not_found' }, headers);
+            else await sendJson(req, res, 200, value, headers);
+            return;
+        }
+
         if (pathname === '/api/chat/sync' && req.method === 'GET') {
             const epoch = urlObj.searchParams.get('epoch');
             const seq = Number(urlObj.searchParams.get('seq') ?? Number.NaN);

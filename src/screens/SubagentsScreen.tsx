@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useIsFocused } from '@react-navigation/native';
-import { AppState, FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import type { SubagentActivity, SubagentDetail, SubagentSummary } from '../../shared/subagentProtocol';
@@ -10,7 +10,7 @@ import { PageTopBar } from '../components/PageTopBar';
 import { WorkNavigationButton, workNavigationButtonSize } from '../components/WorkNavigationButton';
 import { WorkRefreshError } from '../components/WorkRefreshError';
 import type { AssistantHttpConnection } from '../services/assistantHttpClient';
-import { cacheSubagents, getSubagent, listSubagents, readCachedSubagents, refreshSubagent } from '../services/SubagentService';
+import { cacheSubagents, getSubagent, listSubagents, readCachedSubagents, refreshSubagent, stopSubagent } from '../services/SubagentService';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { themedStyles, useAppColors } from '../utils/appearance';
@@ -45,7 +45,6 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
             }
         };
         retry.current = load;
-        const timer = setInterval(load, intervalMs);
         const app = AppState.addEventListener('change', state => { if (state === 'active') load(); });
         const stop = useAssistantStore.subscribe((next, previous) => {
             if (next.connectionState === 'connected' && previous.connectionState !== 'connected') load();
@@ -53,12 +52,16 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
         load();
         return () => {
             lifetime.abort();
-            clearInterval(timer);
             app.remove();
             stop();
             retry.current = undefined;
         };
-    }, [enabled, read, intervalMs, readCached]);
+    }, [enabled, read, readCached]);
+    useEffect(() => {
+        if (!enabled) return;
+        const timer = setInterval(() => { retry.current?.(); }, intervalMs);
+        return () => { clearInterval(timer); };
+    }, [enabled, intervalMs]);
     return { value, error, retry: () => retry.current?.() };
 }
 
@@ -69,19 +72,69 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
     const { serverUrl, keyFingerprint } = connection;
+    const [stopState, setStopState] = useState<'idle' | 'requesting' | 'waiting' | 'failed' | 'unconfirmed'>('idle');
+    const stopRequest = useRef<AbortController>(undefined);
+    const stopTimeout = useRef<ReturnType<typeof setTimeout>>(undefined);
     const latest = useRef<SubagentDetail>(undefined);
     const read = useCallback(async (signal: AbortSignal) => {
         const detail = await refreshSubagent({ serverUrl, keyFingerprint }, summary.id, signal, latest.current);
         if (!signal.aborted) latest.current = detail;
         return detail;
     }, [serverUrl, keyFingerprint, summary.id]);
-    const { value, error, retry } = useSubagentRefresh(true, read, 5000);
+    const { value, error, retry } = useSubagentRefresh(true, read, stopState === 'waiting' ? 1000 : 5000);
     const agent = value?.agent ?? summary;
+    const isRunning = agent.status === 'running';
+    const stopping = stopState === 'requesting' || stopState === 'waiting';
+    const stopFailed = stopState === 'failed' || stopState === 'unconfirmed';
+    const stopNotice = stopState === 'failed' ? t('subagents.stopFailed')
+        : stopState === 'unconfirmed' ? t('subagents.stopUnconfirmed') : '';
     const endReason = value?.endReason ? t(`subagents.reason.${value.endReason}`, { defaultValue: '' }) : '';
     const [older, setOlder] = useState<SubagentDetail>();
     const [olderError, setOlderError] = useState(false);
     const olderRequest = useRef<AbortController>(undefined);
-    useEffect(() => () => { olderRequest.current?.abort(); }, []);
+    useEffect(() => () => {
+        olderRequest.current?.abort();
+        stopRequest.current?.abort();
+        if (stopTimeout.current) clearTimeout(stopTimeout.current);
+    }, []);
+    useEffect(() => {
+        if (isRunning || stopState === 'idle') return;
+        if (stopTimeout.current) { clearTimeout(stopTimeout.current); stopTimeout.current = undefined; }
+        setStopState('idle');
+    }, [isRunning, stopState]);
+    const runStop = async () => {
+        if (stopRequest.current || stopping) return;
+        const controller = new AbortController();
+        stopRequest.current = controller;
+        setStopState('requesting');
+        try {
+            await stopSubagent({ serverUrl, keyFingerprint }, summary.id, controller.signal);
+            if (controller.signal.aborted) return;
+            setStopState('waiting');
+            retry();
+            if (stopTimeout.current) clearTimeout(stopTimeout.current);
+            stopTimeout.current = setTimeout(() => {
+                stopTimeout.current = undefined;
+                setStopState(current => current === 'waiting' ? 'unconfirmed' : current);
+            }, 30000);
+        } catch {
+            if (!controller.signal.aborted) setStopState('failed');
+        } finally {
+            if (stopRequest.current === controller) stopRequest.current = undefined;
+        }
+    };
+    const onPressStop = () => {
+        if (stopping) return;
+        if (stopFailed) { void runStop(); return; }
+        Alert.alert(
+            t('subagents.stopConfirmTitle'),
+            t('subagents.stopConfirmMessage'),
+            [
+                { text: t('common.cancel'), style: 'cancel' },
+                { text: t('subagents.stopConfirmAction'), style: 'destructive', onPress: () => { void runStop(); } },
+            ],
+        );
+    };
     const nextBefore = older ? older.nextBefore : value?.nextBefore;
     const loadEarlier = async () => {
         if (olderRequest.current || nextBefore === undefined) return;
@@ -110,7 +163,20 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
             contentContainerStyle={feedCardStyles(colors).list}
             ListHeaderComponent={<View style={styles.detailHeader}>
                 <Text style={[styles.title, { fontSize: metrics.chatHeading1 }]}>{agent.title || t('subagents.untitled')}</Text>
-                <Text style={[styles.secondary, body]}>{t(`subagents.status.${agent.status}`)}</Text>
+                <View style={styles.statusRow}>
+                    <Text style={[styles.secondary, body, styles.statusText]}>{t(`subagents.status.${agent.status}`)}</Text>
+                    {isRunning && <Pressable accessibilityRole="button"
+                        accessibilityLabel={stopping ? t('subagents.stopping') : stopFailed ? t('common.retry') : t('subagents.stop')}
+                        accessibilityState={{ disabled: stopping, busy: stopping }}
+                        disabled={stopping}
+                        onPress={onPressStop}
+                        style={[styles.stopButton, stopping && styles.stopButtonDisabled]}>
+                        <Text style={[styles.stopButtonText, body]}>
+                            {stopping ? t('subagents.stopping') : stopFailed ? t('common.retry') : t('subagents.stop')}
+                        </Text>
+                    </Pressable>}
+                </View>
+                {stopNotice ? <Text accessibilityRole="alert" style={[styles.stopError, body]}>{stopNotice}</Text> : null}
                 {endReason ? <Text style={[styles.secondary, body]}>{endReason}</Text> : null}
                 {error && <WorkRefreshError onRetry={retry} />}
                 {(value?.historyUnavailable || (value && !activity.size && nextBefore === undefined)) &&
@@ -190,5 +256,17 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     headerBalance: { width: workNavigationButtonSize },
     headerTitle: { flex: 1, textAlign: 'center' },
     detailHeader: { gap: theme.spacing.sm, marginBottom: theme.spacing.md },
+    statusRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: theme.spacing.sm },
+    statusText: { flex: 1 },
+    stopButton: {
+        minHeight: 48,
+        justifyContent: 'center',
+        paddingHorizontal: theme.spacing.md,
+        borderRadius: theme.radius.lg,
+        backgroundColor: colors.dangerBg,
+    },
+    stopButtonDisabled: { opacity: 0.6 },
+    stopButtonText: { color: colors.dangerText, fontWeight: '600' },
+    stopError: { color: colors.dangerText },
     action: { alignSelf: 'flex-start', minHeight: 48, justifyContent: 'center' },
 }));
