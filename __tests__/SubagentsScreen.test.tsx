@@ -1,17 +1,17 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import React from 'react';
-import { AppState, Text } from 'react-native';
+import { Alert, AppState, Text } from 'react-native';
 import Renderer, { act } from 'react-test-renderer';
 import type { SubagentSummary } from '../shared/subagentProtocol';
 import { SubagentsScreen } from '../src/screens/SubagentsScreen';
-import { cacheSubagents, listSubagents, readCachedSubagents, refreshSubagent } from '../src/services/SubagentService';
+import { cacheSubagents, listSubagents, readCachedSubagents, refreshSubagent, stopSubagent } from '../src/services/SubagentService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('../src/services/SubagentService', () => ({
-    ...jest.requireActual('../src/services/SubagentService'), listSubagents: jest.fn(), refreshSubagent: jest.fn(),
+    ...jest.requireActual('../src/services/SubagentService'), listSubagents: jest.fn(), refreshSubagent: jest.fn(), stopSubagent: jest.fn(),
 }));
 jest.mock('react-i18next', () => {
     const i18n = require('i18next').createInstance();
@@ -160,5 +160,56 @@ describe('子智能体列表的本机快照', () => {
             useAssistantStore.setState({ connectionState: 'connected' });
         });
         expect(list).toHaveBeenCalledTimes(4);
+    });
+
+    it('仅运行中详情显示停止按钮，确认后加快轮询直到结束，失败支持重试', async () => {
+        jest.useFakeTimers();
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+        const stop = jest.mocked(stopSubagent);
+        const refresh = jest.mocked(refreshSubagent);
+        const runningAgent: SubagentSummary = { id: 'run-1', title: '并行任务', status: 'running', updatedAt: 100 };
+        const stoppedAgent: SubagentSummary = { ...runningAgent, status: 'interrupted', updatedAt: 200 };
+
+        // 非运行中状态不显示停止按钮
+        list.mockResolvedValueOnce([fresh]);
+        refresh.mockResolvedValueOnce({ agent: fresh, activity: [] });
+        await mount();
+        await press(fresh.title!);
+        expect(texts()).not.toContain('停止');
+        await unmount();
+
+        // 运行中状态：取消弹窗不调用停止
+        list.mockResolvedValueOnce([runningAgent]);
+        refresh.mockResolvedValueOnce({ agent: runningAgent, activity: [] });
+        await mount();
+        await press(runningAgent.title!);
+        expect(texts()).toContain('停止');
+        await press('停止');
+        expect(alert).toHaveBeenCalledTimes(1);
+        const buttons = alert.mock.calls[0][2]!;
+        await act(async () => { buttons[0].onPress?.(); });
+        expect(stop).not.toHaveBeenCalled();
+
+        // 失败显示提示并支持直接重试
+        stop.mockRejectedValueOnce(new Error('offline'));
+        await act(async () => { buttons[1].onPress?.(); });
+        expect(stop).toHaveBeenCalledTimes(1);
+        expect(texts()).toContain('未能停止，请重试');
+        expect(texts()).toContain('重试');
+
+        // 重试成功：进入「正在停止…」并按 1 秒轮询直到状态离开 running
+        const stopDeferred = deferred<{ accepted: true }>();
+        stop.mockReturnValueOnce(stopDeferred.promise);
+        await press('重试');
+        expect(texts()).toContain('正在停止…');
+        refresh.mockResolvedValueOnce({ agent: runningAgent, activity: [] })
+            .mockResolvedValueOnce({ agent: stoppedAgent, activity: [] });
+        await act(async () => { stopDeferred.resolve({ accepted: true }); });
+        expect(refresh).toHaveBeenCalledTimes(2);
+        await act(async () => { jest.advanceTimersByTime(1000); });
+        expect(refresh).toHaveBeenCalledTimes(3);
+        expect(texts()).toContain('已中断');
+        expect(texts()).not.toContain('停止');
+        expect(texts()).not.toContain('正在停止…');
     });
 });

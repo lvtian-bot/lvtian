@@ -1,4 +1,4 @@
-import { readSubagents, readSubagentDetail } from './subagentHistory.js';
+import { readSubagents, readSubagentDetail, stopSubagent } from './subagentHistory.js';
 import { redact } from './chatRedaction.js';
 import { randomUUID } from 'node:crypto';
 import { answeredQuestions } from './chatQuestions.js';
@@ -766,6 +766,13 @@ export class WebEngineManager {
         if (!runtime) throw new Error('subagent_history_unavailable');
         const client = await runtime.chatClient();
         return id === undefined ? { agents: await readSubagents(client) } : await readSubagentDetail(client, id, beforeSeq);
+    }
+
+    public async stopSubagent(id: string) {
+        const runtime = this.runtime ?? this.managedRuntime;
+        if (!runtime) throw new Error('subagent_stop_unavailable');
+        const client = await runtime.chatClient();
+        return await stopSubagent(client, id);
     }
 
     /** Bound the wait for both frontend execution and durable Web background delivery. */

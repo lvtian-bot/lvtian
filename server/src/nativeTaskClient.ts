@@ -4,6 +4,7 @@ import { installConnection, type ClientTransportHooks, type ConnectionWebSocket 
 import * as gateway from '@deepseek-ai/dsh-api-gateway/client';
 import sessionContribution from '@deepseek-ai/dsh-api-session-controller/remote';
 import scheduleContribution from '@deepseek-ai/dsh-schedule/remote';
+import subagentContribution from '@deepseek-ai/dsh-subagent/remote';
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
 import WebSocket from 'ws';
 import type {} from '@deepseek-ai/dsh-api-remotes/client';
@@ -52,9 +53,11 @@ export function registerInteractions(ctx: Context, approve: WebApproval, ask?: W
 
 type Schedule = Context['remote']['schedule'];
 type Session = Pick<Context['remote']['session'], 'create' | 'prompt' | 'projections' | 'events'> & Partial<Pick<Context['remote']['session'], 'control' | 'list'>>;
+type Subagents = Pick<Context['remote']['subagents'], 'interruptByUser'>;
 export interface NativeTaskRemote {
   readonly schedule: Schedule;
   readonly session: Session;
+  readonly subagents?: Subagents;
   dispose(): Promise<void>;
 }
 export interface NativeTaskClientDependencies {
@@ -101,9 +104,10 @@ async function officialFactory(transport: ClientTransportHooks, signal: AbortSig
     gateway.apply(ctx);
     await ctx.remote.$mount(sessionContribution);
     await ctx.remote.$mount(scheduleContribution);
+    await ctx.remote.$mount(subagentContribution);
     if (approve) registerInteractions(ctx, approve, ask);
     signal.throwIfAborted();
-    return { schedule: ctx.remote.schedule, session: ctx.remote.session, dispose: async () => { await ctx.fiber.dispose(); } };
+    return { schedule: ctx.remote.schedule, session: ctx.remote.session, subagents: ctx.remote.subagents, dispose: async () => { await ctx.fiber.dispose(); } };
   } catch {
     try { await ctx.fiber.dispose(); } catch { /* Never expose transport errors or credentials. */ }
     throw new NativeTaskClientError('connection_failed', 'connect');
@@ -269,6 +273,13 @@ export class NativeTaskClient {
     return this.#call('listSessions', false, (remote, signal) => {
       if (!remote.session.list) throw new NativeTaskClientError('remote_failed', 'listSessions');
       return remote.session.list({}, signal);
+    });
+  }
+
+  interruptSubagent(childSessionId: string) {
+    return this.#call('interruptSubagent', true, remote => {
+      if (!remote.subagents?.interruptByUser) throw new NativeTaskClientError('remote_failed', 'interruptSubagent');
+      return remote.subagents.interruptByUser(childSessionId as SessionId);
     });
   }
 

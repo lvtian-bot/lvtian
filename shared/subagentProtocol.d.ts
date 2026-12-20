@@ -23,3 +23,7 @@ export interface SubagentDetail {
     historyUnavailable?: boolean;
     endReason?: string;
 }
+
+export interface SubagentStopResponse {
+    accepted: true;
+}

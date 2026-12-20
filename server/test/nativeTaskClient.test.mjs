@@ -303,3 +303,23 @@ test('WebSocket close invalidation disposes remote immediately once without wait
   await client.dispose();
   assert.equal(f.disposeCount, 1);
 });
+
+test('interruptSubagent forwards child session id and fails safely when capability is absent', async () => {
+  const f = fixture();
+  const interrupted = [];
+  f.remote.subagents = {
+    interruptByUser: async childSessionId => {
+      interrupted.push(childSessionId);
+      return ok({ accepted: true });
+    },
+  };
+  const client = await NativeTaskClient.connect(options, f.dependencies);
+  assert.deepEqual(await client.interruptSubagent('child-1'), { accepted: true });
+  assert.deepEqual(interrupted, ['child-1']);
+  await client.dispose();
+
+  const withoutSubagents = fixture();
+  const client2 = await NativeTaskClient.connect(options, withoutSubagents.dependencies);
+  await assert.rejects(client2.interruptSubagent('child-1'), safeError('remote_failed', 'interruptSubagent', true));
+  await client2.dispose();
+});

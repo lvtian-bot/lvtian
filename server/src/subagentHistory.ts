@@ -36,12 +36,22 @@ function textContent(value: unknown): string {
     }).join('').trim();
 }
 
+function isTaskRequestMessage(data: Record<string, unknown>): boolean {
+    const source = data.source;
+    if (source === undefined || source === null) return true;
+    if (typeof source !== 'object') return false;
+    const info = record(source);
+    if (info.kind === undefined) return info.form !== 'instructions';
+    return info.kind === 'agent-message' || info.kind === 'user';
+}
+
 function activityOf(event: SessionWireEvent): SubagentActivity[] {
     const data = record(event.data);
     let type: SubagentActivity['type'];
     let text: string;
     switch (event.type) {
         case 'user/message':
+            if (!isTaskRequestMessage(data)) return [];
             type = 'request';
             text = textContent(data.content);
             break;
@@ -92,4 +102,11 @@ export async function readSubagentDetail(client: NativeTaskClient, id: string, b
     return { agent, activity: events.flatMap(activityOf), throughSeq: projection.asOfSeq,
         nextBefore: page.hasMore && first !== undefined && first > identity.seq + 1 ? first : undefined,
         endReason };
+}
+
+export async function stopSubagent(client: NativeTaskClient, id: string): Promise<{ accepted: true } | null> {
+    const { items } = await client.listSessions();
+    const item = items.find(entry => entry.sessionId === id);
+    if (item?.origin !== 'subagent' || !item.parentSessionId) return null;
+    return await client.interruptSubagent(item.sessionId);
 }

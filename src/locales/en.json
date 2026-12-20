@@ -740,6 +740,13 @@
       "empty": "No subagent activity yet",
       "emptyDetail": "No execution history available",
       "earlier": "Show earlier activity",
+      "stop": "Stop",
+      "stopping": "Stopping…",
+      "stopConfirmTitle": "Stop subagent?",
+      "stopConfirmMessage": "This stops only this running subagent. The main chat and other tasks won't be affected.",
+      "stopConfirmAction": "Stop",
+      "stopFailed": "Couldn't stop. Please try again.",
+      "stopUnconfirmed": "Stop status hasn't been confirmed yet. Please try again.",
       "status": {
         "running": "Running",
         "completed": "Completed",
