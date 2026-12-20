@@ -118,7 +118,7 @@ async function createReleaseTarball(root, { version, sha, crashOnStart = false, 
 
     await writeFile(path.join(serverDir, 'dist', 'index.js'), makeStubIndexSource(version, crashOnStart));
     if (chatDatabase) {
-        for (const name of ['chatMaintenance', 'chatDatabase', 'chatRedaction', 'legacyChat', 'chatArchive']) {
+        for (const name of ['chatMaintenance', 'chatDatabase', 'chatRedaction', 'chatArchive']) {
             await copyFile(new URL(`../dist/${name}.js`, import.meta.url), path.join(serverDir, 'dist', name + '.js'));
         }
     }

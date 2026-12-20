@@ -3,8 +3,7 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import * as acp from '@agentclientprotocol/sdk';
-import { WebEngineManager, formatToolDetails, extractToolOutput } from './fixtures/chatContract.mjs';
+import { WebEngineManager, formatToolDetails, extractToolOutput, createMockWebConnection } from './fixtures/chatContract.mjs';
 import { setDshModelSelection } from '../dist/dshConfigManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -19,73 +18,65 @@ function keepEventLoopAlive(t) {
 }
 
 /**
- * 进程内模拟引擎（仅用 SDK 公开 API，不依赖真实 dsh、模型与 API Key）。
- * 行为契约：prompt → chunkCount 个文本增量 →（可选）一次审批请求 → 终态 end_turn；
- * 不注册 session/resume，用于覆盖「旧会话 ID 恢复失败自动新建」路径。
+ * 进程内模拟 Web 会话引擎（不依赖真实 dsh、模型与 API Key）。
+ * 行为契约：prompt → chunkCount 个文本增量 →（可选）一次审批请求 → 终态 end_turn。
  */
 function createMockEngineApp(options = {}) {
-    /** 引擎侧会话登记：跨连接持久（模拟 dsh-acp 会话存储），已知 ID 可 resume */
+    /** 引擎侧会话登记：跨连接持久（模拟会话存储），已知 ID 可 resume */
     const knownSessions = options.sessionStore ?? new Set();
-    /** 本连接内活跃的会话：同一连接 new/resume 过才允许 prompt，模拟真实引擎的会话校验 */
+    /** 本连接内活跃的会话：同一连接 create/resume 过才允许 prompt，模拟真实引擎的会话校验 */
     const activeOnConnection = new Set();
-    return acp.agent({ name: 'mock-engine' })
-        .onRequest(acp.methods.agent.initialize, () => ({
-            protocolVersion: acp.PROTOCOL_VERSION,
-            agentCapabilities: {},
-        }))
-        .onRequest(acp.methods.agent.authenticate, () => ({}))
-        .onRequest(acp.methods.agent.session.new, async () => {
+    return {
+        create: async () => {
             await options.sessionResolutionHook?.('new');
             if (options.sessionNeverEnds) await new Promise(() => {});
             const sessionId = globalThis.crypto.randomUUID();
             knownSessions.add(sessionId);
             activeOnConnection.add(sessionId);
-            return { sessionId };
-        })
-        .onRequest(acp.methods.agent.session.resume, async (c) => {
+            return sessionId;
+        },
+        resume: async (sessionId) => {
             await options.sessionResolutionHook?.('resume');
-            if (!knownSessions.has(c.params.sessionId)) {
-                throw new acp.RequestError(-32002, 'session not found');
+            if (!knownSessions.has(sessionId)) {
+                return undefined;
             }
-            activeOnConnection.add(c.params.sessionId);
-            return { configOptions: [] }; // DSH rc.5 resumes the requested ID without returning it.
-        })
-        .onRequest(acp.methods.agent.session.setConfigOption, ({ params: { sessionId, configId, value } }) => {
+            activeOnConnection.add(sessionId);
+            return sessionId;
+        },
+        select: (sessionId, target, effort) => {
             if (!activeOnConnection.has(sessionId)) {
-                throw new acp.RequestError(-32002, 'session not active on this connection');
+                throw new Error('session not active on this connection');
             }
-            options.configOptionLog?.push({ sessionId, configId, value });
-            return { configOptions: [] };
-        })
-        .onRequest(acp.methods.agent.session.prompt, async (c) => {
-            const sessionId = c.params.sessionId;
+            options.configOptionLog?.push({ sessionId, configId: 'model', value: JSON.stringify([target.provider, target.model]) });
+            if (effort) options.configOptionLog?.push({ sessionId, configId: 'reasoning_effort', value: effort });
+        },
+        prompt: async (c) => {
+            const { sessionId, notify, approve } = c;
             if (!activeOnConnection.has(sessionId)) {
-                throw new acp.RequestError(-32002, 'session not active on this connection');
+                throw new Error('session not active on this connection');
             }
             options.promptLog?.push(sessionId);
-            const notify = (update) =>
-                c.client.notify(acp.methods.client.session.update, { sessionId, update });
             if (options.promptBehavior) return options.promptBehavior(c, notify);
             if (options.emitFailedTool) {
                 await notify({
-                    sessionUpdate: 'tool_call',
+                    kind: 'toolStart',
                     toolCallId: 'tool-fail',
                     title: 'Failing tool',
-                    kind: 'shell',
+                    toolKind: 'shell',
                     status: 'in_progress',
                 });
                 await notify({
-                    sessionUpdate: 'tool_call_update',
+                    kind: 'toolUpdate',
                     toolCallId: 'tool-fail',
                     status: 'failed',
                 });
             }
             if (options.toolThenReject) {
                 await notify({
-                    sessionUpdate: 'tool_call',
+                    kind: 'toolStart',
                     toolCallId: 'tool-crash',
                     title: 'Crashing tool',
-                    kind: 'shell',
+                    toolKind: 'shell',
                     status: 'in_progress',
                 });
                 throw new Error('engine boom');
@@ -93,122 +84,98 @@ function createMockEngineApp(options = {}) {
             if (options.promptNeverEnds) {
                 // 引擎卡死：发出首个增量后永不结束当前轮（对取消通知也无响应）
                 await notify({
-                    sessionUpdate: 'agent_message_chunk',
+                    kind: 'message',
                     content: { type: 'text', text: 'stuck' },
                 });
                 await new Promise(() => {});
             }
             if (options.doublePermission) {
                 // 同一会话并发两个审批请求（模拟重叠工具各自请求审批）
-                const askPermission = (toolCallId) => c.client.request(acp.methods.client.session.requestPermission, {
-                    sessionId,
-                    toolCall: { toolCallId, title: `Permission ${toolCallId}`, kind: 'shell' },
-                    options: [
-                        { kind: 'allow_once', name: 'Allow once', optionId: 'allow' },
-                        { kind: 'reject_once', name: 'Reject once', optionId: 'reject' },
-                    ],
-                });
+                const askPermission = (toolCallId) => approve('shell', `Permission ${toolCallId}`)
+                    .then((accepted) => (accepted === 'cancelled' ? 'cancelled' : 'selected'));
                 const [p1, p2] = await Promise.all([askPermission('perm-a'), askPermission('perm-b')]);
-                options.permissionOutcomeLog?.push(`${p1.outcome.outcome}|${p2.outcome.outcome}`);
+                options.permissionOutcomeLog?.push(`${p1}|${p2}`);
                 await notify({
-                    sessionUpdate: 'agent_message_chunk',
-                    content: { type: 'text', text: `double-${p1.outcome.outcome}-${p2.outcome.outcome}` },
+                    kind: 'message',
+                    content: { type: 'text', text: `double-${p1}-${p2}` },
                 });
-                return { stopReason: 'end_turn' };
+                return 'end_turn';
             }
             if (options.toolInitialFailed) {
                 // 初始通知直接携带失败终态（无后续 update）
                 await notify({
-                    sessionUpdate: 'tool_call',
+                    kind: 'toolStart',
                     toolCallId: 'tool-init-failed',
                     title: 'Initially failed tool',
-                    kind: 'shell',
+                    toolKind: 'shell',
                     status: 'failed',
                 });
             }
             if (options.overlappingTools) {
                 // 协议允许的重叠工具：A 启动后 B 启动，随后 A 才回报失败
                 await notify({
-                    sessionUpdate: 'tool_call',
+                    kind: 'toolStart',
                     toolCallId: 'tool-a',
                     title: 'Tool A',
-                    kind: 'shell',
+                    toolKind: 'shell',
                     status: 'in_progress',
                 });
                 await notify({
-                    sessionUpdate: 'tool_call',
+                    kind: 'toolStart',
                     toolCallId: 'tool-b',
                     title: 'Tool B',
-                    kind: 'shell',
+                    toolKind: 'shell',
                     status: 'in_progress',
                 });
                 await notify({
-                    sessionUpdate: 'tool_call_update',
+                    kind: 'toolUpdate',
                     toolCallId: 'tool-a',
                     status: 'failed',
                 });
-                return { stopReason: 'end_turn' };
+                return 'end_turn';
             }
             if (options.toolRunningMs) {
                 // 工具长时间运行后以正常响应结束当前轮（模拟引擎对 cancel 无感知、正常收尾）
                 await notify({
-                    sessionUpdate: 'tool_call',
+                    kind: 'toolStart',
                     toolCallId: 'tool-running',
                     title: 'Long running tool',
-                    kind: 'shell',
+                    toolKind: 'shell',
                     status: 'in_progress',
                 });
                 await delay(options.toolRunningMs);
-                return { stopReason: 'end_turn' };
+                return 'end_turn';
             }
             for (let i = 0; i < (options.chunkCount ?? 1); i++) {
                 if (options.chunkDelayMs) await delay(options.chunkDelayMs);
                 await notify({
-                    sessionUpdate: 'agent_message_chunk',
+                    kind: 'message',
                     content: { type: 'text', text: `chunk-${i + 1}` },
                 });
             }
             if (options.enablePermission) {
-                // allowAlwaysFirst 模拟引擎把持久授权排在最前的选项顺序
-                const permissionOptions = options.allowAlwaysFirst
-                    ? [
-                        { kind: 'allow_always', name: 'Always allow', optionId: 'allow-always' },
-                        { kind: 'allow_once', name: 'Allow once', optionId: 'allow' },
-                        { kind: 'reject_once', name: 'Reject once', optionId: 'reject' },
-                    ]
-                    : [
-                        { kind: 'allow_once', name: 'Allow once', optionId: 'allow' },
-                        { kind: 'reject_once', name: 'Reject once', optionId: 'reject' },
-                    ];
-                const permission = await c.client.request(acp.methods.client.session.requestPermission, {
-                    sessionId,
-                    toolCall: { toolCallId: 'permission-tool', title: 'Permission tool', kind: 'shell' },
-                    options: permissionOptions,
-                });
-                if (options.hangOnPermissionTimeout && permission.outcome.outcome === 'cancelled') {
+                const accepted = await approve('shell', 'Permission tool');
+                if (options.hangOnPermissionTimeout && accepted === 'cancelled') {
                     // 审批被超时取消后引擎对收尾无响应（病态挂死），验证停止回收兜底
                     await new Promise(() => {});
                 }
-                const text = permission.outcome.outcome === 'selected'
-                    ? `permission-selected-${permission.outcome.optionId}`
-                    : 'permission-cancelled';
-                await c.client.notify(acp.methods.client.session.update, {
-                    sessionId,
-                    update: {
-                        sessionUpdate: 'agent_message_chunk',
-                        content: { type: 'text', text },
-                    },
+                const text = accepted === 'cancelled'
+                    ? 'permission-cancelled'
+                    : `permission-selected-${accepted ? 'allow' : 'reject'}`;
+                await notify({
+                    kind: 'message',
+                    content: { type: 'text', text },
                 });
             }
-            return { stopReason: options.stopReason ?? 'end_turn' };
-        })
-        .onRequest(acp.methods.agent.session.close, async (c) => {
-            if (!options.onCloseSession) throw new acp.RequestError(-32601, 'session/close not available');
-            await options.onCloseSession(c.params.sessionId);
-            activeOnConnection.delete(c.params.sessionId);
-            return {};
-        })
-        .onNotification(acp.methods.agent.session.cancel, (c) => { options.onCancel?.(c.params.sessionId); });
+            return options.stopReason ?? 'end_turn';
+        },
+        closeSession: async (sessionId) => {
+            if (!options.onCloseSession) throw new Error('session/close not available');
+            await options.onCloseSession(sessionId);
+            activeOnConnection.delete(sessionId);
+        },
+        cancel: (sessionId) => { options.onCancel?.(sessionId); },
+    };
 }
 
 /**
@@ -218,43 +185,30 @@ function buildManager(agentOptions = {}, managerOptions = {}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-acp-test-'));
     const memoryManager = new MemoryManager(tmp);
     const sessionManager = new SessionManager(path.join(tmp, 'data'));
-    /** 引擎侧会话存储：跨连接共享，模拟 dsh-acp 的会话持久化 */
+    /** 引擎侧会话存储：跨连接共享，模拟会话持久化 */
     const sessionStore = new Set();
 
     let connectionCount = 0;
-    const connectEngine = async (app) => {
+    const connectEngine = async (hooks) => {
         connectionCount++;
-        if (agentOptions.engineStartDelayMs && (!agentOptions.engineStartDelayOnce || connectionCount === 1)) {
+        const currentConnection = connectionCount;
+        if (agentOptions.engineStartDelayMs && (!agentOptions.engineStartDelayOnce || currentConnection === 1)) {
             await delay(agentOptions.engineStartDelayMs);
         }
         const engineOptions = { ...agentOptions, sessionStore };
         // promptNeverEnds / hangOnPermissionTimeout 只让首个引擎卡死（复现无响应），
         // 懒重启后的新引擎须正常应答（含跳过审批路径）以验证会话可恢复
-        if (connectionCount > 1) {
+        if (currentConnection > 1) {
             delete engineOptions.promptNeverEnds;
             delete engineOptions.hangOnPermissionTimeout;
             delete engineOptions.enablePermission;
         }
-        const engineApp = createMockEngineApp(engineOptions);
-        let resolveContext;
-        let resolveStop;
-        const contextReady = new Promise((resolve) => { resolveContext = resolve; });
-        const stopSignal = new Promise((resolve) => { resolveStop = resolve; });
-        const run = app.connectWith(engineApp, async (ctx) => {
-            resolveContext(ctx);
-            await stopSignal;
-        });
-        const closed = run.catch(() => undefined);
-        return {
-            context: await contextReady,
-            prepareDirectoryDelegation: agentOptions.prepareDirectoryDelegation,
-            closed,
-            close: async () => {
-                agentOptions.closeLog?.push(connectionCount);
-                resolveStop();
-                await closed;
-            },
-        };
+        const handlers = createMockEngineApp(engineOptions);
+        return createMockWebConnection(
+            hooks,
+            { ...handlers, onClose: () => { agentOptions.closeLog?.push(currentConnection); } },
+            { prepareDirectoryDelegation: agentOptions.prepareDirectoryDelegation },
+        );
     };
 
     const manager = new WebEngineManager(tmp, memoryManager, sessionManager, {
@@ -780,12 +734,12 @@ test('项目取消无响应时，优先关闭项目会话，不回收仍健康�
         closeLog: closedConnections,
         onCloseSession: async id => { closedSessions.push(id); finishProject(); closeStarted(); await closeGate; },
         promptBehavior: async (c, notify) => {
-            const update = (text) => notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } });
-            const prompt = c.params.prompt[0]?.text;
+            const update = (text) => notify({ kind: 'message', content: { type: 'text', text } });
+            const prompt = c.blocks[0]?.text;
             if (prompt === 'project work') {
                 signalProject();
                 await projectGate;
-                return { stopReason: 'cancelled' };
+                return 'cancelled';
             }
             if (prompt === 'main work') {
                 await update('main-started');
@@ -793,7 +747,7 @@ test('项目取消无响应时，优先关闭项目会话，不回收仍健康�
                 await mainGate;
                 await update('main-finished');
             }
-            return { stopReason: 'end_turn' };
+            return 'end_turn';
         },
     }, { stopTimeoutMs: 30, taskTimeoutMs: 50 });
     t.after(async () => { finishMain(); finishProject(); finishClose(); await manager.stopAll(); });
@@ -868,19 +822,19 @@ test('实质文本/思考/工具进展允许任务超过原总时长期限', { t
     const closeLog = [];
     const { manager } = buildManager({ closeLog, promptBehavior: async (_c, notify) => {
         const updates = [
-            { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } },
-            { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'reasoning' } },
-            { sessionUpdate: 'tool_call', toolCallId: 'tool', title: 'run', status: 'pending' },
-            { sessionUpdate: 'tool_call_update', toolCallId: 'tool', status: 'in_progress' },
-            { sessionUpdate: 'tool_call_update', toolCallId: 'tool', content: [{ type: 'content', content: { type: 'text', text: 'result' } }] },
-            { sessionUpdate: 'tool_call_update', toolCallId: 'tool', status: 'completed' },
+            { kind: 'message', content: { type: 'text', text: 'working' } },
+            { kind: 'thinking', content: { type: 'text', text: 'reasoning' } },
+            { kind: 'toolStart', toolCallId: 'tool', title: 'run', status: 'pending' },
+            { kind: 'toolUpdate', toolCallId: 'tool', status: 'in_progress' },
+            { kind: 'toolUpdate', toolCallId: 'tool', content: [{ type: 'content', content: { type: 'text', text: 'result' } }] },
+            { kind: 'toolUpdate', toolCallId: 'tool', status: 'completed' },
         ];
         for (const update of updates) {
             t.mock.timers.tick(40);
             await notify(update);
             await new Promise(resolve => setImmediate(resolve));
         }
-        return { stopReason: 'end_turn' };
+        return 'end_turn';
     } }, { taskTimeoutMs: 100, stopTimeoutMs: 50 });
     const events = [];
     await manager.execute('main', 'progress', 'long job', collectCallbacks(events));
@@ -891,7 +845,7 @@ test('实质文本/思考/工具进展允许任务超过原总时长期限', { t
 
 const minute = 60_000;
 const agentWait = (id, minutes) => ({
-    sessionUpdate: 'tool_call', toolCallId: id, title: 'wait_agent', status: 'in_progress',
+    kind: 'toolStart', toolCallId: id, title: 'wait_agent', status: 'in_progress',
     rawInput: { timeout_ms: minutes * minute },
 });
 
@@ -905,9 +859,9 @@ async function checkTimeoutAfter(t, exercise) {
             started.resolve(notify);
             return finished.promise;
         },
-        onCancel: () => finished.resolve({ stopReason: 'cancelled' }),
+        onCancel: () => finished.resolve('cancelled'),
     });
-    t.after(async () => { finished.resolve({ stopReason: 'cancelled' }); await manager.stopAll(); });
+    t.after(async () => { finished.resolve('cancelled'); await manager.stopAll(); });
     const events = [];
     const task = manager.execute('main', 'long-wait', 'wait', collectCallbacks(events));
     const notify = await started.promise;
@@ -927,7 +881,7 @@ test('明确等待 60 分钟保留 1 分钟缓冲，重复通知和其他工具�
         await notify(agentWait('long', 60));
         tick(15 * minute);
         await notify(agentWait('long', 60));
-        await notify({ sessionUpdate: 'tool_call', toolCallId: 'other', title: 'read', status: 'completed' });
+        await notify({ kind: 'toolStart', toolCallId: 'other', title: 'read', status: 'completed' });
         return 46 * minute;
     });
 });
@@ -937,9 +891,9 @@ test('并行等待中最长的一项提前完成，剩余等待仍按原截止�
         await notify(agentWait('long', 60));
         await notify({ ...agentWait('short', 45), status: 'pending' });
         tick(minute);
-        await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'short', status: 'in_progress' });
+        await notify({ kind: 'toolUpdate', toolCallId: 'short', status: 'in_progress' });
         tick(minute);
-        await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'long', status: 'completed' });
+        await notify({ kind: 'toolUpdate', toolCallId: 'long', status: 'completed' });
         return 45 * minute;
     });
 });
@@ -948,7 +902,7 @@ test('等待提前失败后恢复 30 分钟保护，已结束和无效的等待�
     await checkTimeoutAfter(t, async (notify, tick) => {
         await notify(agentWait('long', 60));
         tick(minute);
-        await notify({ sessionUpdate: 'tool_call_update', toolCallId: 'long', status: 'failed' });
+        await notify({ kind: 'toolUpdate', toolCallId: 'long', status: 'failed' });
         await notify({ ...agentWait('done', 60), status: 'completed' });
         await notify({ ...agentWait('queued', 60), status: 'pending' });
         await notify(agentWait('invalid', 61));
@@ -961,7 +915,7 @@ test('长等待将结束时收到实质进展，仍享有完整的 30 分钟保�
     await checkTimeoutAfter(t, async (notify, tick) => {
         await notify(agentWait('long', 60));
         tick(59 * minute);
-        await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'working' } });
+        await notify({ kind: 'message', content: { type: 'text', text: 'working' } });
         return 30 * minute;
     });
 });
@@ -973,17 +927,17 @@ for (const stopReason of ['cancelled', 'end_turn']) {
         const closeLog = [];
         const { manager, sessionManager, tmp } = buildManager({
             closeLog,
-            onCancel: () => finish({ stopReason }),
+            onCancel: () => finish(stopReason),
             promptBehavior: async (_c, notify) => {
                 if (++round === 1) {
-                    await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'preserved' } });
+                    await notify({ kind: 'message', content: { type: 'text', text: 'preserved' } });
                     return new Promise(resolve => { finish = resolve; });
                 }
                 for (let i = 0; i < 8; i++) {
                     await delay(35);
-                    await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'next' } });
+                    await notify({ kind: 'message', content: { type: 'text', text: 'next' } });
                 }
-                return { stopReason: 'end_turn' };
+                return 'end_turn';
             },
         }, { taskTimeoutMs: 100, stopTimeoutMs: 120 });
         sessionManager.addMessage('main', { id: 'timed', role: 'assistant', content: '', timestamp: Date.now(), status: 'processing' });
@@ -1011,17 +965,17 @@ for (const stopReason of ['cancelled', 'end_turn']) {
     });
 }
 
-for (const noise of ['usage_update', 'tool_call_update', 'agent_thought_chunk']) {
+for (const noise of ['usage', 'toolUpdate', 'thinking']) {
     test(`噪声 ${noise} 不刷新期限，工具 pending 不能无限续命`, { timeout: 3000 }, async () => {
         let finish;
         const { manager } = buildManager({
-            onCancel: () => finish({ stopReason: 'cancelled' }),
+            onCancel: () => finish('cancelled'),
             promptBehavior: async (_c, notify) => {
-                await notify({ sessionUpdate: 'tool_call', toolCallId: 'pending', title: 'Waiting for external service', status: 'pending' });
-                const timer = setInterval(() => { void notify(noise === 'tool_call_update'
-                    ? { sessionUpdate: noise, toolCallId: 'pending', status: 'pending' }
-                    : noise === 'usage_update' ? { sessionUpdate: noise, used: 123, size: 1000 }
-                    : { sessionUpdate: noise, content: { type: 'text', text: '' } }).catch(() => {}); }, 20);
+                await notify({ kind: 'toolStart', toolCallId: 'pending', title: 'Waiting for external service', status: 'pending' });
+                const timer = setInterval(() => { void notify(noise === 'toolUpdate'
+                    ? { kind: noise, toolCallId: 'pending', status: 'pending' }
+                    : noise === 'usage' ? { kind: noise, used: 123, size: 1000 }
+                    : { kind: noise, content: { type: 'text', text: '' } }).catch(() => {}); }, 20);
                 try { return await new Promise(resolve => { finish = resolve; }); }
                 finally { clearInterval(timer); }
             },

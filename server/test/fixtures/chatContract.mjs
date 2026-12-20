@@ -1,51 +1,70 @@
-// 旧回归用例用进程内 ACP 测试替身制造乱序、断连和挂起。转换仅用于测试，服务端不加载 ACP。
-import * as acp from '@agentclientprotocol/sdk';
-import { WebEngineManager as Manager } from '../../dist/webEngineManager.js';
-import { TurnFailure } from '../../dist/webChatSession.js';
-export { formatToolDetails, extractToolOutput } from '../../dist/webEngineManager.js';
+export { WebEngineManager, formatToolDetails, extractToolOutput } from '../../dist/webEngineManager.js';
+export { TurnFailure } from '../../dist/webChatSession.js';
 
-export class WebEngineManager extends Manager {
-    constructor(workspace, memory, sessions, options) {
-        if (!options?.connectEngine) {
-            super(workspace, memory, sessions, options);
-            return;
-        }
-        super(workspace, memory, sessions, { ...options, connectEngine: async hooks => {
-            const app = acp.client({ name: 'chat-contract' });
-            const parser = { parse: value => value };
-            app.onNotification('session/update', parser, ({ params: { sessionId, update } }) => {
-                const kind = { agent_message_chunk: 'message', agent_thought_chunk: 'thinking', tool_call: 'toolStart',
-                    tool_call_update: 'toolUpdate', usage_update: 'usage' }[update.sessionUpdate];
-                if (kind) hooks.update(sessionId, { ...update, toolKind: update.kind, kind });
-            });
-            app.onRequest('session/request_permission', parser, async ({ params: { sessionId, toolCall, options } }) => {
-                const accepted = await hooks.approve(sessionId, toolCall.kind, toolCall.title);
-                const option = accepted !== 'cancelled' && options.find(o => o.kind === (accepted ? 'allow_once' : 'reject_once'));
-                return { outcome: option ? { outcome: 'selected', optionId: option.optionId } : { outcome: 'cancelled' } };
-            });
-            const connection = await options.connectEngine(app);
-            const context = connection.context;
-            return { ...connection, transport: {
-                create: async cwd => (await context.request('session/new', { cwd, mcpServers: {} })).sessionId,
-                resume: async sessionId => {
-                    try { return (await context.request('session/resume', { sessionId, cwd: workspace })).sessionId ?? sessionId; }
-                    catch { return undefined; }
-                },
-                select: async (sessionId, target, effort) => {
-                    const set = (configId, value) => context.request('session/set_config_option', { sessionId, configId, value });
-                    await set('model', JSON.stringify([target.provider, target.model]));
-                    if (effort) await set('reasoning_effort', effort);
-                },
-                cancel: sessionId => context.notify('session/cancel', { sessionId }),
-                closeSession: sessionId => context.request('session/close', { sessionId }),
-                prompt: async (sessionId, request, prompt) => {
-                    try { return (await context.request('session/prompt', { sessionId, prompt })).stopReason; }
-                    catch (e) {
-                        if (e instanceof acp.RequestError && e.message.startsWith('Internal error: turn failed:')) throw new TurnFailure(e.message);
-                        throw e;
-                    }
-                },
-            } };
-        } });
-    }
+/**
+ * 进程内 Web 会话测试连接替身：直接对接 WebEngineManager 的 hooks 与 ChatTransport，
+ * 不依赖 ACP SDK，便于测试断线、乱序、超时、审批、接力和后台汇报。
+ */
+export function createMockWebConnection(hooks, handlers, extras = {}) {
+    let resolveStop;
+    let rejectClosed;
+    let isClosed = false;
+    const stopSignal = new Promise(resolve => { resolveStop = resolve; });
+    const disconnected = new Promise((_, reject) => { rejectClosed = reject; });
+    void disconnected.catch(() => undefined);
+    const closed = stopSignal.then(() => undefined);
+    const run = fn => {
+        if (isClosed) return Promise.reject(new Error('connection closed'));
+        return Promise.race([
+            Promise.resolve().then(fn),
+            disconnected,
+        ]);
+    };
+    const notify = (sessionId, event) => Promise.resolve().then(() => {
+        if (isClosed) return;
+        return hooks.update(sessionId, event);
+    });
+    const approve = (sessionId, toolKind, title) => hooks.approve(sessionId, toolKind, title);
+
+    const transport = {
+        create: cwd => run(() => handlers.create(cwd)),
+        resume: async sessionId => {
+            if (!handlers.resume) return undefined;
+            try { return await run(() => handlers.resume(sessionId)); }
+            catch { return undefined; }
+        },
+        select: (sessionId, target, effort) => run(() => handlers.select?.(sessionId, target, effort)),
+        cancel: sessionId => {
+            if (isClosed) return Promise.resolve();
+            return Promise.resolve().then(() => handlers.cancel?.(sessionId));
+        },
+        closeSession: sessionId => {
+            if (!handlers.closeSession) return Promise.reject(new Error('session/close not available'));
+            return run(() => handlers.closeSession(sessionId));
+        },
+        prompt: (sessionId, request, blocks, signal, mode) => run(() => handlers.prompt({
+            sessionId,
+            request,
+            blocks,
+            signal,
+            mode,
+            notify: event => notify(sessionId, event),
+            approve: (toolKind, title) => approve(sessionId, toolKind, title),
+        })),
+    };
+
+    return {
+        transport,
+        ...extras,
+        closed,
+        close: async () => {
+            if (!isClosed) {
+                isClosed = true;
+                rejectClosed(new Error('connection closed'));
+                await handlers.onClose?.();
+                resolveStop();
+            }
+            await closed;
+        },
+    };
 }

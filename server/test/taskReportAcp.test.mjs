@@ -3,9 +3,8 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import * as acp from '@agentclientprotocol/sdk';
 import WebSocket from 'ws';
-import { WebEngineManager } from './fixtures/chatContract.mjs';
+import { WebEngineManager, TurnFailure, createMockWebConnection } from './fixtures/chatContract.mjs';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { LvtianServer } from '../dist/server.js';
@@ -19,24 +18,11 @@ function fixture(t, onPrompt) {
     const store = new TaskReportStore(path.join(root, 'reports.sqlite'), 0);
     let newSessions = 0;
     const engine = new WebEngineManager(root, mm, sm, {
-        connectEngine: async app => {
-            const mock = acp.agent({ name: 'report-contract-test' })
-                .onRequest(acp.methods.agent.initialize, () => ({ protocolVersion: acp.PROTOCOL_VERSION, agentCapabilities: {} }))
-                .onRequest(acp.methods.agent.authenticate, () => ({}))
-                .onRequest(acp.methods.agent.session.new, () => ({ sessionId: `mock-report-session-${++newSessions}` }))
-                .onRequest('session/set_config_option', () => ({ configOptions: [] }))
-                .onRequest(acp.methods.agent.session.resume, c => ({ sessionId: c.params.sessionId }))
-                .onRequest(acp.methods.agent.session.prompt, async c => {
-                    const stopReason = await onPrompt(c, sm);
-                    return { stopReason: stopReason ?? 'end_turn' };
-                });
-            let ready, stop;
-            const contextReady = new Promise(resolve => { ready = resolve; });
-            const stopSignal = new Promise(resolve => { stop = resolve; });
-            const run = app.connectWith(mock, async context => { ready(context); await stopSignal; });
-            const closed = run.catch(() => undefined);
-            return { context: await contextReady, closed, close: async () => { stop(); await closed; } };
-        },
+        connectEngine: async hooks => createMockWebConnection(hooks, {
+            create: () => `mock-report-session-${++newSessions}`,
+            resume: sessionId => sessionId,
+            prompt: async c => (await onPrompt(c, sm)) ?? 'end_turn',
+        }),
     });
     const { keyPair, authorizedKeysPath } = setupTestAuth(root);
     const config = { port: 0, host: '127.0.0.1', authorizedKeysPath, workspace: root, dataDir: path.join(root, 'data'), assistantName: 'Fixture' };
@@ -51,7 +37,7 @@ function enqueue(store, text) {
     return store.next();
 }
 async function emit(c, text) {
-    await c.client.notify(acp.methods.client.session.update, { sessionId: c.params.sessionId, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } } });
+    await c.notify({ kind: 'message', content: { type: 'text', text } });
 }
 
 test('real ACP adapter receives every repository detail and buffers one complete report without refreshing user activity', async t => {
@@ -59,7 +45,7 @@ test('real ACP adapter receives every repository detail and buffers one complete
     let prompts = 0;
     const { sm, store, server } = fixture(t, async (c, sessions) => {
         prompts++;
-        const input = c.params.prompt.filter(p => p.type === 'text').map(p => p.text).join('\n');
+        const input = c.blocks.filter(p => p.type === 'text').map(p => p.text).join('\n');
         assert.ok(input.includes('[后台任务结果交付（非用户指令）]'));
         assert.ok(input.includes('不重新执行业务任务'));
         for (let i = 1; i <= 10; i++) assert.ok(input.includes(`明细尾标-${i}`));
@@ -168,13 +154,13 @@ test('background initialization exceptions release the main ACP reservation for 
 });
 
 function engineError(message) {
-    return acp.RequestError.internalError(undefined, `turn failed: ${message}`);
+    return new TurnFailure(`Internal error: turn failed: ${message}`);
 }
 
 for (const success of [true, false]) test(`confirmed empty turns retry at most three times; final success=${success}`, async t => {
     const sessions = [];
     const { sm, store, server } = fixture(t, async c => {
-        sessions.push(c.params.sessionId);
+        sessions.push(c.sessionId);
         if (sessions.length === 2) await emit(c, '  ');
         if (success && sessions.length === 3) await emit(c, '最终报告');
     });
@@ -210,9 +196,9 @@ for (const success of [true, false]) test(`confirmed empty turns retry at most t
 test('context overflow retires the old report session and delivers once with preserved chat history', async t => {
     const sessions = [];
     const { sm, store, server } = fixture(t, async c => {
-        sessions.push(c.params.sessionId);
+        sessions.push(c.sessionId);
         if (sessions.length === 1) throw engineError('pi-ai detected context overflow for model "gpt-6.1-sol"');
-        assert.match(JSON.stringify(c.params.prompt), /上次聊天原文/);
+        assert.match(JSON.stringify(c.blocks), /上次聊天原文/);
         await emit(c, '收到完整后台结果');
     });
     sm.addMessage('main', { id: 'previous', role: 'user', content: '上次聊天原文', timestamp: Date.now(), status: 'sent' });
@@ -235,7 +221,7 @@ test('context overflow retires the old report session and delivers once with pre
 test('a second context overflow pauses the report and leaves later reports eligible', async t => {
     const sessions = [];
     const { store, server } = fixture(t, c => {
-        sessions.push(c.params.sessionId);
+        sessions.push(c.sessionId);
         throw engineError('pi-ai detected context overflow for model "gpt-6.1-sol"');
     });
     const report = enqueue(store, '过大的结果');
@@ -253,11 +239,11 @@ for (const issue of ['Your authentication token has expired. Please try refreshi
         let userDone;
         const userFinished = new Promise(resolve => { userDone = resolve; });
         const { sm, store, server } = fixture(t, async c => {
-            if (c.params.prompt.some(block => block.text === '检查主聊天')) {
+            if (c.blocks.some(block => block.text === '检查主聊天')) {
                 await emit(c, '主聊天已恢复');
                 return;
             }
-            reportSessions.push(c.params.sessionId);
+            reportSessions.push(c.sessionId);
             if (reportSessions.length === 1) throw engineError(issue);
             await emit(c, '后台报告补送成功');
         });
@@ -281,7 +267,7 @@ for (const issue of ['Your authentication token has expired. Please try refreshi
 test('user overflow prepares a new session without replaying the failed user request', async t => {
     const sessions = [];
     const { sm, engine } = fixture(t, async c => {
-        sessions.push(c.params.sessionId);
+        sessions.push(c.sessionId);
         if (sessions.length === 1) throw engineError('Your input exceeds the context window of this model');
         await emit(c, '新会话成功');
     });

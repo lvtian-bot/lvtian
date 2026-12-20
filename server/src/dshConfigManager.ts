@@ -33,36 +33,91 @@ export function resolveDshProfilePatchPath(customDir?: string): string {
     return path.join(customDir ?? path.join(resolveLvtianDshHome(), 'profiles', 'web'), 'lvtian.patch.yml');
 }
 
+function findPatchEntry(
+    parsed: unknown[],
+    id: string,
+): { id: string; config?: Record<string, unknown> } | undefined {
+    return parsed.find(
+        (item: unknown) => item && typeof item === 'object' && (item as { id?: string }).id === id,
+    ) as { id: string; config?: Record<string, unknown> } | undefined;
+}
+
+function asConfigObject(value: unknown): Record<string, unknown> | undefined {
+    return value && typeof value === 'object' && !Array.isArray(value)
+        ? value as Record<string, unknown>
+        : undefined;
+}
+
+function updatePatchField(
+    parsed: unknown[],
+    id: string,
+    key: string,
+    value: string,
+): boolean {
+    const existing = findPatchEntry(parsed, id);
+    if (existing) {
+        const config = asConfigObject(existing.config);
+        if (config?.[key] === value) return false;
+        existing.config = { ...(config ?? {}), [key]: value };
+        return true;
+    }
+    parsed.push({ id, config: { [key]: value } });
+    return true;
+}
+
+/**
+ * 将目标权限模式与配套审批策略应用到补丁列表（可选择只预判不修改）。
+ * 首次使用默认权限且两项都不存在时保持空配置，返回 false。
+ */
+function applyPermissionPatch(parsed: unknown[], mode: DshPermissionMode, mutate: boolean): boolean {
+    const targetApprovalPolicy = mode === 'danger-full-access' ? 'never' : 'ask';
+    const policyEntry = findPatchEntry(parsed, DSH_PATCH_SANDBOX_POLICY_ID);
+    const approvalEntry = findPatchEntry(parsed, DSH_PATCH_APPROVAL_ID);
+    if (!policyEntry && !approvalEntry && mode === DEFAULT_PERMISSION_MODE) {
+        return false;
+    }
+    if (!mutate) {
+        return asConfigObject(policyEntry?.config)?.mode !== mode
+            || asConfigObject(approvalEntry?.config)?.policy !== targetApprovalPolicy;
+    }
+    const policyChanged = updatePatchField(parsed, DSH_PATCH_SANDBOX_POLICY_ID, 'mode', mode);
+    const approvalChanged = updatePatchField(parsed, DSH_PATCH_APPROVAL_ID, 'policy', targetApprovalPolicy);
+    return policyChanged || approvalChanged;
+}
+
+function writeDshProfilePatches(filePath: string, parsed: unknown[]): void {
+    const parentDir = path.dirname(filePath);
+    if (!fs.existsSync(parentDir)) {
+        fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+    }
+    const newYaml = yaml.stringify(parsed);
+    const tmpFile = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
+    try {
+        fs.writeFileSync(tmpFile, newYaml, { encoding: 'utf8', mode: 0o600 });
+        fs.renameSync(tmpFile, filePath);
+    } catch (err) {
+        try {
+            if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
+        } catch {
+            // ignore
+        }
+        throw new Error(`写入 DSH 配置文件失败: ${err instanceof Error ? err.message : String(err)}`);
+    }
+}
+
 /**
  * 读取当前 DSH profile 的沙箱权限模式
  */
 export function getDshPermissionMode(customDir?: string): DshPermissionMode {
-    const filePath = resolveDshProfilePatchPath(customDir);
-    if (!fs.existsSync(filePath)) {
-        return DEFAULT_PERMISSION_MODE;
-    }
-
     try {
-        const content = fs.readFileSync(filePath, 'utf8');
-        const parsed = yaml.parse(content);
-        if (!Array.isArray(parsed)) {
-            return DEFAULT_PERMISSION_MODE;
-        }
-
-        const patchEntry = parsed.find(
-            (item: unknown) => item && typeof item === 'object'
-                && (item as { id?: string }).id === DSH_PATCH_SANDBOX_POLICY_ID,
-        );
-        if (patchEntry && typeof patchEntry === 'object') {
-            const config = (patchEntry as { config?: { mode?: string } }).config;
-            if (config?.mode === 'danger-full-access' || config?.mode === 'workspace-write') {
-                return config.mode as DshPermissionMode;
-            }
+        const parsed = readDshProfilePatches(resolveDshProfilePatchPath(customDir));
+        const mode = asConfigObject(findPatchEntry(parsed, DSH_PATCH_SANDBOX_POLICY_ID)?.config)?.mode;
+        if (mode === 'danger-full-access' || mode === 'workspace-write') {
+            return mode;
         }
     } catch (err) {
-        console.warn(`[DshConfig] 读取 cordis.patch.yml 失败，回退默认模式: ${err}`);
+        console.warn(`[DshConfig] 读取 lvtian.patch.yml 失败，回退默认模式: ${err}`);
     }
-
     return DEFAULT_PERMISSION_MODE;
 }
 
@@ -70,35 +125,9 @@ export function getDshPermissionMode(customDir?: string): DshPermissionMode {
  * 预测写入目标权限模式是否会导致配置变更（模式变动或审批策略联动）
  */
 export function willDshPermissionChange(mode: DshPermissionMode, customDir?: string): boolean {
-    const filePath = resolveDshProfilePatchPath(customDir);
-    if (!fs.existsSync(filePath)) {
-        return mode !== DEFAULT_PERMISSION_MODE;
-    }
-
     try {
-        const content = fs.readFileSync(filePath, 'utf8');
-        const parsed = yaml.parse(content);
-        if (!Array.isArray(parsed)) {
-            return true;
-        }
-
-        // 检查 sandbox-policy
-        const policyEntry = parsed.find(
-            (item: unknown) =>
-                item &&
-                typeof item === 'object' &&
-                (item as { id?: string }).id === DSH_PATCH_SANDBOX_POLICY_ID
-        ) as { config?: { mode?: string } } | undefined;
-        // 检查 approval
-        const targetApprovalPolicy = mode === 'danger-full-access' ? 'never' : 'ask';
-        const approvalEntry = parsed.find(
-            (item: unknown) =>
-                item &&
-                typeof item === 'object' &&
-                (item as { id?: string }).id === DSH_PATCH_APPROVAL_ID
-        ) as { config?: { policy?: string } } | undefined;
-        if (!policyEntry && !approvalEntry) return mode !== DEFAULT_PERMISSION_MODE;
-        return policyEntry?.config?.mode !== mode || approvalEntry?.config?.policy !== targetApprovalPolicy;
+        const parsed = readDshProfilePatches(resolveDshProfilePatchPath(customDir));
+        return applyPermissionPatch(parsed, mode, false);
     } catch {
         return true;
     }
@@ -114,111 +143,19 @@ export function willDshPermissionChange(mode: DshPermissionMode, customDir?: str
  */
 export function setDshPermissionMode(mode: DshPermissionMode, customDir?: string): boolean {
     const filePath = resolveDshProfilePatchPath(customDir);
-    const parentDir = path.dirname(filePath);
-
-    if (!fs.existsSync(parentDir)) {
-        fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-    }
-
-    let parsed: unknown[] = [];
-    const fileExisted = fs.existsSync(filePath);
-    if (fileExisted) {
-        try {
-            const content = fs.readFileSync(filePath, 'utf8');
-            const data = yaml.parse(content);
-            if (Array.isArray(data)) {
-                parsed = data;
-            } else {
-                throw new Error('DSH 配置文件格式非法（根结构非数组）');
-            }
-        } catch (err) {
-            throw new Error(`读取或解析现有 DSH 配置文件失败，中止更新以保护既有配置: ${err instanceof Error ? err.message : String(err)}`);
-        }
-    }
-
-    const targetApprovalPolicy = mode === 'danger-full-access' ? 'never' : 'ask';
-
-    // 2. 更新或追加官方标准 'sandbox-policy' 项
-    const policyIdx = parsed.findIndex(
-        (item: unknown) =>
-            item &&
-            typeof item === 'object' &&
-            (item as { id?: string }).id === DSH_PATCH_SANDBOX_POLICY_ID
-    );
-
-    let policyChanged = false;
-    if (policyIdx >= 0) {
-        const existing = parsed[policyIdx] as { id: string; config?: Record<string, unknown> };
-        if (existing.config?.mode !== mode) {
-            existing.config = {
-                ...(existing.config || {}),
-                mode,
-            };
-            policyChanged = true;
-        }
-    } else {
-        parsed.push({
-            id: DSH_PATCH_SANDBOX_POLICY_ID,
-            config: {
-                mode,
-            },
-        });
-        policyChanged = true;
-    }
-
-    // 3. 更新或追加官方标准 'approval' 项（联动权限策略）
-    const approvalIdx = parsed.findIndex(
-        (item: unknown) =>
-            item &&
-            typeof item === 'object' &&
-            (item as { id?: string }).id === DSH_PATCH_APPROVAL_ID
-    );
-
-    let approvalChanged = false;
-    if (approvalIdx >= 0) {
-        const existingApproval = parsed[approvalIdx] as { id: string; config?: Record<string, unknown> };
-        if (existingApproval.config?.policy !== targetApprovalPolicy) {
-            existingApproval.config = {
-                ...(existingApproval.config || {}),
-                policy: targetApprovalPolicy,
-            };
-            approvalChanged = true;
-        }
-    } else {
-        parsed.push({
-            id: DSH_PATCH_APPROVAL_ID,
-            config: {
-                policy: targetApprovalPolicy,
-            },
-        });
-        approvalChanged = true;
-    }
-
-    // 4. 首次使用默认权限时保持空配置。
-    if (policyIdx < 0 && approvalIdx < 0 && mode === DEFAULT_PERMISSION_MODE) {
-        return false;
-    }
-
-    // 5. 判定是否发生真正的内容与状态变动
-    if (!policyChanged && !approvalChanged) {
-        return false;
-    }
-
-    const newYaml = yaml.stringify(parsed);
-    const tmpFile = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-
+    let parsed: unknown[];
     try {
-        fs.writeFileSync(tmpFile, newYaml, { encoding: 'utf8', mode: 0o600 });
-        fs.renameSync(tmpFile, filePath);
-        return true;
+        parsed = readDshProfilePatches(filePath);
     } catch (err) {
-        try {
-            if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-        } catch {
-            // ignore
-        }
-        throw new Error(`写入 DSH 配置文件失败: ${err instanceof Error ? err.message : String(err)}`);
+        throw new Error(`读取或解析现有 DSH 配置文件失败，中止更新以保护既有配置: ${err instanceof Error ? err.message : String(err)}`);
     }
+
+    if (!applyPermissionPatch(parsed, mode, true)) {
+        return false;
+    }
+
+    writeDshProfilePatches(filePath, parsed);
+    return true;
 }
 
 // ----------------------------------------------------------------------
@@ -250,10 +187,8 @@ export function readDshProfilePatches(filePath: string): unknown[] {
 }
 
 export function readDshModelSelection(filePath: string): DshModelSelection | null {
-    const row = readDshProfilePatches(filePath).find(item =>
-        item && typeof item === 'object' && (item as { id?: string }).id === DSH_PATCH_AGENT_DEFAULT_MODEL_ID,
-    ) as { config?: { provider?: unknown; model?: unknown } } | undefined;
-    const { provider, model } = row?.config ?? {};
+    const config = asConfigObject(findPatchEntry(readDshProfilePatches(filePath), DSH_PATCH_AGENT_DEFAULT_MODEL_ID)?.config);
+    const { provider, model } = config ?? {};
     if (typeof provider === 'string' && provider && typeof model === 'string' && model) return { provider, model };
     if (provider !== undefined || model !== undefined) throw new Error('incomplete_dsh_model_selection');
     return null;
@@ -271,39 +206,22 @@ export function getDshModelSelection(customDir?: string): DshModelSelection | nu
 /** 原子保存原生默认模型补丁，保留其他设置。 */
 export function setDshModelSelection(target: DshModelSelection, customDir?: string): boolean {
     const filePath = resolveDshProfilePatchPath(customDir);
-    fs.mkdirSync(path.dirname(filePath), { recursive: true, mode: 0o700 });
     let parsed: unknown[];
     try {
         parsed = readDshProfilePatches(filePath);
     } catch (error) {
         throw new Error('读取或解析现有 DSH 配置文件失败', { cause: error });
     }
-    const existing = parsed.find(item => item && typeof item === 'object'
-        && (item as { id?: string }).id === DSH_PATCH_AGENT_DEFAULT_MODEL_ID,
-    ) as { id: string; config?: Record<string, unknown> } | undefined;
+    const existing = findPatchEntry(parsed, DSH_PATCH_AGENT_DEFAULT_MODEL_ID);
 
     if (existing) {
-        const config = existing.config && typeof existing.config === 'object' && !Array.isArray(existing.config)
-            ? existing.config : undefined;
+        const config = asConfigObject(existing.config);
         if (config?.provider === target.provider && config.model === target.model) return false;
         existing.config = { ...config, ...target };
     } else {
         parsed.push({ id: DSH_PATCH_AGENT_DEFAULT_MODEL_ID, config: target });
     }
 
-    const newYaml = yaml.stringify(parsed);
-    const tmpFile = `${filePath}.${Date.now()}.${Math.random().toString(36).slice(2, 6)}.tmp`;
-
-    try {
-        fs.writeFileSync(tmpFile, newYaml, { encoding: 'utf8', mode: 0o600 });
-        fs.renameSync(tmpFile, filePath);
-        return true;
-    } catch (err) {
-        try {
-            if (fs.existsSync(tmpFile)) fs.unlinkSync(tmpFile);
-        } catch {
-            // ignore
-        }
-        throw new Error(`写入 DSH 配置文件失败: ${err instanceof Error ? err.message : String(err)}`);
-    }
+    writeDshProfilePatches(filePath, parsed);
+    return true;
 }

@@ -5,9 +5,8 @@ import os from 'node:os';
 import { test } from 'node:test';
 import { SessionManager } from '../dist/sessionManager.js';
 import { ChatReplyImages } from '../dist/chatReplyImages.js';
-import { backupChat, exportLegacyChat } from '../dist/chatMaintenance.js';
+import { backupChat } from '../dist/chatMaintenance.js';
 import { chatHistoryPage } from '../dist/chatHistory.js';
-import { readLegacyChat } from '../dist/legacyChat.js';
 import { digest } from '../dist/chatArchive.js';
 import { FileManager } from '../dist/fileManager.js';
 
@@ -135,55 +134,22 @@ test('同一项目的临时预览图随聊天归档，反复展示的正式设�
     assert.equal(sessions.getMessage('main', 'again').content, link(design));
 });
 
-test('迁移只读活跃日志，保留旧图、删除回执与待接力内容，导出新增消息并验证可重放', t => {
-    const { open, workspace, log, data, root } = fixture(t);
+test('工作区归属隔离，新建会话与历史回看不再读取旧日志，也不删除历史文件', t => {
+    const { open, log, data, root } = fixture(t);
     fs.mkdirSync(path.dirname(log), { recursive: true });
-    const imageId = digest(png);
-    fs.mkdirSync(path.join(data, 'chat-reply-images'));
-    fs.writeFileSync(path.join(data, 'chat-reply-images', imageId), png);
-    fs.writeFileSync(path.join(path.dirname(log), 'pending_background.txt'), '待接力');
-    fs.writeFileSync(path.join(path.dirname(log), 'seg.000000.jsonl'), 'ignored');
-    const source = [old, { t: 'msg', at: 2, seq: 2, m: { id: 'a', seq: 2, role: 'assistant', status: 'done',
-        content: '答复', timestamp: 1, toolCalls: [{ id: 't', name: 'run', output: 'X'.repeat(1000), status: 'done' }],
-        replyImages: [{ id: imageId, textOffset: 0 }] } }, { t: 'del_msg', at: 3, seq: 3, id: 'missing' }]
-        .map(v => JSON.stringify(v)).join('\n') + '\n{"t":"msg"';
-    fs.writeFileSync(log, source);
-    const sessions = open();
-    assert.ok(JSON.parse(sessions.storage.info('legacy')).tornTail);
-    assert.equal(sessions.getOrCreateSession().currentSeq, 3);
-    assert.equal(sessions.toolDetail('main', 'a', 't').completeness, 'possibly_truncated');
-    assert.equal(sessions.getPendingBackground('main'), '待接力');
-    assert.deepEqual(sessions.storage.archive.read(imageId), png);
-    assert.equal(sessions.addMessage('main', user('new')).seq, 4);
-    sessions.close();
-    assert.equal(fs.readFileSync(log, 'utf8'), source);
-    const exported = path.join(root, 'fallback');
-    exportLegacyChat(workspace, exported);
-    const restored = readLegacyChat(exported, 'main');
-    assert.deepEqual(restored.session.messages.map(m => m.id), ['old', 'a', 'new']);
-    assert.equal(restored.session.deletedMessages[0].id, 'missing');
-    assert.ok(!fs.existsSync(path.join(exported, 'config.json')));
-    const fresh = open(data, path.join(root, 'other'));
+    const rawLog = JSON.stringify(old);
+    fs.writeFileSync(log, rawLog);
+    assert.throws(() => open(), /chat_history_conflict/);
+    assert.equal(fs.readFileSync(log, 'utf8'), rawLog);
+    const otherWork = path.join(root, 'other');
+    const fresh = open(data, otherWork);
     assert.deepEqual(fresh.getOrCreateSession().messages, []);
+    assert.equal(fresh.addMessage('main', user('hello')).seq, 1);
     assert.notEqual(fresh.storage.runtimeDir, data);
     fresh.close();
-    fs.appendFileSync(log, 'x');
-    assert.throws(() => open(), /legacy_chat_changed/);
-});
-
-test('旧日志中段损坏不切换，重试可导入末行缺换行的完整分段', t => {
-    const { open, log } = fixture(t);
-    fs.mkdirSync(path.dirname(log), { recursive: true });
-    const snapshot = JSON.stringify(old);
-    const broken = snapshot + '\ninvalid\n' + '{"t":"seq","at":2,"seq":3}';
-    fs.writeFileSync(log, broken);
-    assert.throws(() => open(), /corrupt_legacy_chat/);
-    assert.equal(fs.readFileSync(log, 'utf8'), broken);
-    fs.unlinkSync(log);
-    fs.writeFileSync(path.join(path.dirname(log), 'seg.000000.jsonl'), snapshot);
-    const sessions = open();
-    assert.equal(sessions.getMessage('main', 'old').content, 'old');
-    sessions.close();
+    const reopened = open(data, otherWork);
+    assert.deepEqual(reopened.getOrCreateSession().messages.map(m => m.id), ['hello']);
+    reopened.close();
 });
 
 test('备份恢复不执行旧队列，正常重启保留队列；中断工具结果未知，历史决定不会恢复为待审批', t => {
@@ -248,22 +214,18 @@ test('旧数据目录不能认领已有的无关会话库，丢失新库也不�
     assert.throws(() => open(path.join(root, 'existing'), workspace), /missing_chat_history/);
 });
 
-test('部署回滚在迁移失败时允许旧版接管，提交新库后拒绝旧版', async t => {
-    const { root, log, workspace, data, open } = fixture(t);
+test('部署回滚在未启用新库时允许旧版接管，启用新库后拒绝旧版', async t => {
+    const { root, workspace, data, open } = fixture(t);
     const { spawnSync } = await import('node:child_process');
     const config = path.join(root, '.config/lvtian');
     fs.mkdirSync(config, { recursive: true });
     fs.writeFileSync(path.join(config, 'config.json'), JSON.stringify({ workspace, dataDir: data }));
-    fs.mkdirSync(path.dirname(log), { recursive: true });
     const check = previous => spawnSync(process.execPath, ['dist/chatMaintenance.js', 'can-rollback', previous],
         { env: { ...process.env, HOME: root, USERPROFILE: root } }).status;
-    fs.writeFileSync(log, '{');
-    assert.throws(() => open(), /corrupt_legacy_chat/);
     assert.equal(check(root), 0);
-    fs.writeFileSync(log, JSON.stringify(old));
-    const migrated = open();
-    migrated.addMessage('main', user('after'));
-    migrated.close();
+    const created = open();
+    created.addMessage('main', user('after'));
+    created.close();
     assert.equal(check(root), 1);
     assert.equal(check(process.cwd()), 0);
 });

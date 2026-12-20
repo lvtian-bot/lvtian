@@ -3,52 +3,16 @@ import { attributionHeaders } from '@deepseek-ai/dsh-llm';
 import { readUsageCredentials } from './modelCredentials.js';
 import { readDshEnvironment, resolveLvtianDshHome, type DshModelSelection } from './dshConfigManager.js';
 
-export interface ChatGptUsageWindow {
-    limitWindowSeconds: number;
-    usedPercent: number;
-    remainingPercent: number;
-    resetAt: number | null;
-    resetAfterSeconds: number | null;
-}
-
-export interface ChatGptCredits {
-    hasCredits: boolean;
-    unlimited: boolean;
-    balance: string | null;
-}
-
-export interface ChatGptUsageSection {
-    status: 'ok' | 'unconfigured' | 'auth_expired' | 'rate_limited' | 'error';
-    planType: string | null;
-    windows: ChatGptUsageWindow[];
-    credits: ChatGptCredits | null;
-    retryAfterAt?: number | null;
-    errorCode?: string;
-}
-
-export interface DeepSeekBalanceItem {
-    currency: string;
-    totalBalance: string;
-    grantedBalance: string;
-    toppedUpBalance: string;
-}
-
-export interface DeepSeekUsageSection {
-    status: 'ok' | 'unconfigured' | 'auth_invalid' | 'error';
-    isAvailable: boolean | null;
-    balances: DeepSeekBalanceItem[];
-    errorCode?: string;
-}
-
-export type AccountUsageScope = 'all' | 'active';
-
-export interface AccountUsageSnapshot {
-    activeProvider: string;
-    activeModel: string;
-    fetchedAt: number;
-    chatgpt: ChatGptUsageSection | null;
-    deepseek: DeepSeekUsageSection | null;
-}
+import type {
+    AccountUsageScope,
+    AccountUsageSnapshot,
+    ChatGptCredits,
+    ChatGptUsageSection,
+    ChatGptUsageWindow,
+    DeepSeekBalanceItem,
+    DeepSeekUsageSection,
+} from '../../shared/accountUsageProtocol.js';
+export type * from '../../shared/accountUsageProtocol.js';
 
 export interface AccountUsageOptions {
     dshHomeDir?: string;
