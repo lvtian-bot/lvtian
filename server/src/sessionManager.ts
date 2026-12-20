@@ -1,5 +1,4 @@
 import { ChatDatabase, sessionState, type SessionState } from './chatDatabase.js';
-import { emptySession } from './legacyChat.js';
 import { safeTool, redact } from './chatRedaction.js';
 import type { ChatHistoryCursor, QuestionRequest } from './protocol.js';
 import { AssistantMessage, TaskExecutionState, ApprovalRequest, ToolCallState, WorkRecordToolGroup } from './protocol.js';
@@ -38,6 +37,24 @@ export interface SessionData {
 
 type StatePatch = Partial<SessionState>;
 const DELTA_FLUSH_MS = 300;
+
+function emptySession(sessionId: string): SessionData {
+    return {
+        schemaVersion: 3,
+        sessionId,
+        currentSeq: 0,
+        messages: [],
+        taskState: 'idle',
+        pendingApprovals: [],
+        updatedAt: Date.now(),
+        lastActiveAt: undefined,
+        contextTokens: undefined,
+        contextWindowSize: undefined,
+        activeSessionStartSeq: 0,
+        handoffPending: false,
+        deletedMessages: [],
+    };
+}
 
 export class SessionManager {
     readonly storage: ChatDatabase;

@@ -6,12 +6,11 @@ import net from 'node:net';
 import path from 'node:path';
 import os from 'node:os';
 import zlib from 'node:zlib';
-import * as acp from '@agentclientprotocol/sdk';
+import { WebEngineManager, createMockWebConnection } from './fixtures/chatContract.mjs';
 import { ChatSyncPush } from '../dist/chatSyncPush.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
-import { WebEngineManager } from './fixtures/chatContract.mjs';
 import { FileManager } from '../dist/fileManager.js';
 import WebSocket from 'ws';
 import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
@@ -768,7 +767,7 @@ test('SessionManager repairs interrupted streaming messages on restart without c
     assert.deepEqual(sm3.getReconcileData('main', seqBefore), recovered);
 });
 
-test('SessionManager handles interrupted rotation and invalid session ID cleanly', () => {
+test('SessionManager rejects invalid session ID and leaves legacy temp snapshots untouched', () => {
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-test-edge-'));
     const sm = new SessionManager(path.join(tmpDir, 'isolated'));
 
@@ -784,15 +783,11 @@ test('SessionManager handles interrupted rotation and invalid session ID cleanly
         /非法会话 ID/
     );
 
-    // 2. 模拟轮换中途崩溃（events.jsonl 已移走为分段，仅留下 events.jsonl.tmp）
+    // 2. 磁盘上残留的旧版轮换临时快照不会被自动导入或删除
     const sessionDir = path.join(tmpDir, 'sessions', 'main');
     fs.mkdirSync(sessionDir, { recursive: true });
     const activePath = path.join(sessionDir, 'events.jsonl');
     const tmpPath = path.join(sessionDir, 'events.jsonl.tmp');
-    const segPath = path.join(sessionDir, 'seg.000000.jsonl');
-
-    fs.writeFileSync(segPath, JSON.stringify({ t: 'snapshot', seq: 0, taskState: 'idle', msgs: [] }));
-    // 写入一个合法的 tmp 快照文件
     const tmpSnapshot = JSON.stringify({
         t: 'snapshot',
         at: Date.now(),
@@ -802,10 +797,8 @@ test('SessionManager handles interrupted rotation and invalid session ID cleanly
     }) + '\n';
     fs.writeFileSync(tmpPath, tmpSnapshot, { encoding: 'utf8' });
 
-    // 升级只读临时快照，不改动旧目录
     const sm2 = new SessionManager(tmpDir);
-    const r2 = sm2.getReconcileData('main', 0);
-    assert.ok(r2.messages.some((m) => m.id === 'u-tmp'));
+    assert.deepEqual(sm2.getReconcileData('main', 0).messages, []);
     assert.ok(!fs.existsSync(activePath));
     assert.equal(fs.readFileSync(tmpPath, 'utf8'), tmpSnapshot);
 
@@ -838,61 +831,46 @@ test('SessionManager commits multiple buffered deltas once per transaction', () 
 // ---------------------------------------------------------------------------
 
 /**
- * 进程内模拟 ACP 引擎（仅覆盖接线测试所需路径）：
+ * 进程内模拟 Web 会话引擎（仅覆盖接线测试所需路径）：
  * prompt → chunkCount 个文本增量 →（可选）一次审批请求 → 终态 end_turn
  */
 function createMockEngine(options = {}) {
-    return acp.agent({ name: 'mock-engine' })
-        .onRequest(acp.methods.agent.initialize, () => ({
-            protocolVersion: acp.PROTOCOL_VERSION,
-            agentCapabilities: {},
-        }))
-        .onRequest(acp.methods.agent.session.new, () => ({ sessionId: globalThis.crypto.randomUUID() }))
-        .onRequest(acp.methods.agent.session.prompt, async (c) => {
-            const sessionId = c.params.sessionId;
-            const notify = (update) =>
-                c.client.notify(acp.methods.client.session.update, { sessionId, update });
+    return {
+        create: () => globalThis.crypto.randomUUID(),
+        prompt: async (c) => {
+            const { notify, approve } = c;
             if (options.promptBehavior) return options.promptBehavior(c, notify);
             for (let i = 0; i < (options.chunkCount ?? 1); i++) {
                 if (options.chunkDelayMs) await delay(options.chunkDelayMs);
                 await notify({
-                    sessionUpdate: 'agent_message_chunk',
+                    kind: 'message',
                     content: { type: 'text', text: `chunk-${i + 1}` },
                 });
             }
             if (options.enablePermission) {
-                const permission = await c.client.request(acp.methods.client.session.requestPermission, {
-                    sessionId,
-                    toolCall: { toolCallId: 'permission-tool', title: 'Permission tool', kind: 'shell' },
-                    options: [
-                        { kind: 'allow_once', name: 'Allow once', optionId: 'allow' },
-                        { kind: 'reject_once', name: 'Reject once', optionId: 'reject' },
-                    ],
-                });
+                const accepted = await approve('shell', 'Permission tool');
+                const label = accepted === 'cancelled'
+                    ? 'cancelled-'
+                    : `selected-${accepted ? 'allow' : 'reject'}`;
                 await notify({
-                    sessionUpdate: 'agent_message_chunk',
-                    content: { type: 'text', text: `permission-${permission.outcome.outcome}-${permission.outcome.optionId ?? ''}` },
+                    kind: 'message',
+                    content: { type: 'text', text: `permission-${label}` },
                 });
             }
             if (options.doublePermission) {
                 // 同一会话并发两个审批请求（模拟重叠工具各自请求审批）
-                const askPermission = (toolCallId) => c.client.request(acp.methods.client.session.requestPermission, {
-                    sessionId,
-                    toolCall: { toolCallId, title: `Permission ${toolCallId}`, kind: 'shell' },
-                    options: [
-                        { kind: 'allow_once', name: 'Allow once', optionId: 'allow' },
-                        { kind: 'reject_once', name: 'Reject once', optionId: 'reject' },
-                    ],
-                });
+                const askPermission = (toolCallId) => approve('shell', `Permission ${toolCallId}`)
+                    .then((accepted) => (accepted === 'cancelled' ? 'cancelled' : 'selected'));
                 const [p1, p2] = await Promise.all([askPermission('perm-a'), askPermission('perm-b')]);
                 await notify({
-                    sessionUpdate: 'agent_message_chunk',
-                    content: { type: 'text', text: `double-${p1.outcome.outcome}-${p2.outcome.outcome}` },
+                    kind: 'message',
+                    content: { type: 'text', text: `double-${p1}-${p2}` },
                 });
             }
-            return { stopReason: 'end_turn' };
-        })
-        .onNotification(acp.methods.agent.session.cancel, () => {});
+            return 'end_turn';
+        },
+        cancel: () => {},
+    };
 }
 
 /** 构造接入模拟引擎的服务端套件 */
@@ -900,22 +878,7 @@ async function buildWiredServer(engineOptions = {}, managerOptions = {}) {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-wire-test-'));
     const memoryManager = new MemoryManager(tmp);
     const sessionManager = new SessionManager(tmp);
-    const connectEngine = async (app) => {
-        let resolveContext;
-        let resolveStop;
-        const contextReady = new Promise((resolve) => { resolveContext = resolve; });
-        const stopSignal = new Promise((resolve) => { resolveStop = resolve; });
-        const run = app.connectWith(createMockEngine(engineOptions), async (ctx) => {
-            resolveContext(ctx);
-            await stopSignal;
-        });
-        const closed = run.catch(() => undefined);
-        return {
-            context: await contextReady,
-            closed,
-            close: async () => { resolveStop(); await closed; },
-        };
-    };
+    const connectEngine = async (hooks) => createMockWebConnection(hooks, createMockEngine(engineOptions));
     const engine = new WebEngineManager(tmp, memoryManager, sessionManager, {
         dshProfileDir: path.join(tmp, '.dsh', 'profiles', 'web'), connectEngine, ...managerOptions,
     });
@@ -1106,7 +1069,7 @@ test('主聊天经接线层发送受理回执、流式增量、完成终态和�
 
 test('超时取消宽限期收到手动 stop：广播和持久化不改写为 task_stopped', { timeout: 4000 }, async (t) => {
     const { server, sessionManager, port, keyPair } = await buildWiredServer({ promptBehavior: async (_c, notify) => {
-        await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'partial' } });
+        await notify({ kind: 'message', content: { type: 'text', text: 'partial' } });
         await new Promise(() => {});
     } }, { taskTimeoutMs: 100, stopTimeoutMs: 200 });
     t.after(async () => { await server.stop(); });
@@ -1127,9 +1090,9 @@ test('超时取消宽限期收到手动 stop：广播和持久化不改写为 ta
 test('任务无进展超时：实时/重连/重启保留原因正文，回收后唤醒既有队列', { timeout: 4000 }, async (t) => {
     let round = 0;
     const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({ promptBehavior: async (_c, notify) => {
-        await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: ++round === 1 ? 'partial work' : 'next reply' } });
+        await notify({ kind: 'message', content: { type: 'text', text: ++round === 1 ? 'partial work' : 'next reply' } });
         if (round === 1) await new Promise(() => {});
-        return { stopReason: 'end_turn' };
+        return 'end_turn';
     } }, { taskTimeoutMs: 100, stopTimeoutMs: 120 });
     t.after(async () => { await server.stop(); });
     const received = [];
@@ -1231,9 +1194,9 @@ test('停止后立即再发，等待原执行退出再出队，迟到的正常�
     const { server, sessionManager, tmp, port, keyPair } = await buildWiredServer({
         promptBehavior: async (_c, notify) => {
             const index = ++runs;
-            await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '回复' + index } });
+            await notify({ kind: 'message', content: { type: 'text', text: '回复' + index } });
             if (index === 1) await release.promise;
-            return { stopReason: 'end_turn' };
+            return 'end_turn';
         },
     });
     const received = [];
@@ -1413,8 +1376,8 @@ test('服务端优雅停机避让：超时保留连接，活跃任务完成后�
         async promptBehavior(_context, notify) {
             started.resolve();
             await finish.promise;
-            await notify({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '正常完成' } });
-            return { stopReason: 'end_turn' };
+            await notify({ kind: 'message', content: { type: 'text', text: '正常完成' } });
+            return 'end_turn';
         },
     });
     const received = [];

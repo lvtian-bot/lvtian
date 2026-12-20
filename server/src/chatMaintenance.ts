@@ -3,10 +3,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
-import { ChatArchive, publishFile, regularFile, syncDirectory, type ArchivedAttachment } from './chatArchive.js';
-import { ChatDatabaseReader } from './chatDatabase.js';
-import { readLegacyChat } from './legacyChat.js';
-import type { SessionData } from './sessionManager.js';
+import { ChatArchive, regularFile, syncDirectory, type ArchivedAttachment } from './chatArchive.js';
 
 function databasePath(workspace: string): string {
     return path.join(workspace, '.lvtian', 'chat', 'history.sqlite');
@@ -64,51 +61,6 @@ export function backupChat(workspace: string, destination: string): void {
     });
 }
 
-/** 仅在停服后执行。导出到空目录，不改动运行配置、原日志或当前库。 */
-export function exportLegacyChat(workspace: string, destination: string): void {
-    regularFile(databasePath(workspace));
-    isolatedDirectory(destination, folder => {
-        const db = new DatabaseSync(databasePath(workspace), { readOnly: true });
-        try {
-            db.exec('BEGIN');
-            verify(db);
-            const archive = new ChatArchive(workspace);
-            // 复用与在线历史完全相同的行解码，不启动服务、恢复队列或触碰引擎会话。
-            const reader = new ChatDatabaseReader(db, archive);
-            for (const row of db.prepare('SELECT * FROM sessions').all()) {
-                const session: SessionData = JSON.parse(String(row.state));
-                const sid = session.sessionId;
-                if (!/^[\w-]+$/.test(sid) || session.pendingApprovals.length
-                    || ['processing', 'awaiting_approval'].includes(session.taskState)) throw new Error('unsafe_legacy_export');
-                const directory = path.join(folder, 'sessions', sid);
-                fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
-                session.schemaVersion = 2;
-                session.deletedMessages = db.prepare('SELECT id,seq FROM deleted WHERE sid=? ORDER BY seq').all(sid)
-                    .map(item => ({ id: String(item.id), seq: Number(item.seq) }));
-                session.messages = [];
-                for (const stored of db.prepare('SELECT * FROM messages WHERE sid=? ORDER BY ordinal').iterate(sid)) {
-                    if (stored.status === 'queued' || stored.status === 'processing') throw new Error('unsafe_legacy_export');
-                    const message = reader.hydrate(stored, false, true);
-                    if (message.attachments?.some(a => a.content === undefined && a.data === undefined)) throw new Error('missing_chat_attachment');
-                    for (const image of message.replyImages ?? []) {
-                        const dir = path.join(folder, 'chat-reply-images');
-                        fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
-                        publishFile(path.join(dir, image.id), archive.read(image.id));
-                    }
-                    session.messages.push(message);
-                }
-                if (row.background) publishFile(path.join(directory, 'pending_background.txt'), String(row.background));
-                publishFile(path.join(directory, 'events.jsonl'), JSON.stringify({
-                    t: 'snapshot', v: 2, at: Date.now(), seq: session.currentSeq, state: session,
-                }) + '\n');
-                const restored = readLegacyChat(folder, sid)?.session;
-                if (!restored || restored.currentSeq !== session.currentSeq
-                    || JSON.stringify(restored.messages) !== JSON.stringify(session.messages)) throw new Error('legacy_export_mismatch');
-            }
-        } finally { db.close(); }
-    });
-}
-
 /** 编排脚本回退前调用，未完成首次事务可回旧版，切换后只准回到能读本库的版本。 */
 export function canRollback(previous: string): boolean {
     if (fs.existsSync(path.join(previous, 'dist', 'chatDatabase.js'))) return true;
@@ -130,6 +82,5 @@ if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) 
     const [, , command, source, destination] = process.argv;
     if (command === 'can-rollback' && source) process.exitCode = canRollback(source) ? 0 : 1;
     else if (command === 'backup' && source && destination) backupChat(path.resolve(source), path.resolve(destination));
-    else if (command === 'export-legacy' && source && destination) exportLegacyChat(path.resolve(source), path.resolve(destination));
     else process.exitCode = 2;
 }

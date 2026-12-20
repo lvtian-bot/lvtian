@@ -3,10 +3,9 @@ import assert from 'node:assert';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import * as acp from '@agentclientprotocol/sdk';
 import { SessionManager } from '../dist/sessionManager.js';
 import { ContextConsolidator } from '../dist/contextConsolidator.js';
-import { WebEngineManager } from './fixtures/chatContract.mjs';
+import { WebEngineManager, createMockWebConnection } from './fixtures/chatContract.mjs';
 import { MemoryManager } from '../dist/memoryManager.js';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -23,7 +22,7 @@ function cleanupTempDir(dir) {
     }
 }
 
-/** 进程内轻量模拟引擎，记录 session/new、session/resume 与 session/prompt 调用 */
+/** 进程内轻量模拟引擎，记录 create、resume 与 prompt 调用 */
 function createMockEngine(tracker = {}) {
     const knownSessions = new Set();
     const activeSessions = new Set();
@@ -31,75 +30,49 @@ function createMockEngine(tracker = {}) {
     tracker.createdSessions = [];
     tracker.resumedSessions = [];
 
-    return acp.agent({ name: 'mock-rotation-engine' })
-        .onRequest('session/set_config_option', () => ({ configOptions: [] }))
-        .onRequest(acp.methods.agent.initialize, () => ({
-            protocolVersion: acp.PROTOCOL_VERSION,
-            agentCapabilities: {},
-        }))
-        .onRequest(acp.methods.agent.authenticate, () => ({}))
-        .onRequest(acp.methods.agent.session.new, () => {
+    return {
+        create: () => {
             const sessionId = `engine-${globalThis.crypto.randomUUID().slice(0, 8)}`;
             knownSessions.add(sessionId);
             activeSessions.add(sessionId);
             tracker.createdSessions.push(sessionId);
-            return { sessionId };
-        })
-        .onRequest(acp.methods.agent.session.resume, (c) => {
-            tracker.resumedSessions.push(c.params.sessionId);
+            return sessionId;
+        },
+        resume: (sessionId) => {
+            tracker.resumedSessions.push(sessionId);
             // 模拟引擎对损坏旧会话的自愈：resume 请求 A，返回的却是全新会话 B
             if (tracker.resumeReplacementId) {
                 const replacementId = tracker.resumeReplacementId;
                 knownSessions.add(replacementId);
                 activeSessions.add(replacementId);
-                return { sessionId: replacementId };
+                return replacementId;
             }
-            if (!knownSessions.has(c.params.sessionId)) {
-                throw new acp.RequestError(-32002, 'session not found');
+            if (!knownSessions.has(sessionId)) {
+                return undefined;
             }
-            activeSessions.add(c.params.sessionId);
-            return { sessionId: c.params.sessionId };
-        })
-        .onRequest(acp.methods.agent.session.prompt, async (c) => {
-            const promptText = c.params.prompt?.[0]?.text ?? '';
+            activeSessions.add(sessionId);
+            return sessionId;
+        },
+        prompt: async (c) => {
+            const promptText = c.blocks?.[0]?.text ?? '';
             tracker.prompts.push({
-                sessionId: c.params.sessionId,
+                sessionId: c.sessionId,
                 text: promptText,
             });
             if (tracker.onPrompt) {
                 await tracker.onPrompt(c);
             }
-            await c.client.notify(acp.methods.client.session.update, {
-                sessionId: c.params.sessionId,
-                update: {
-                    sessionUpdate: 'agent_message_chunk',
-                    content: { type: 'text', text: 'response to prompt' },
-                },
+            await c.notify({
+                kind: 'message',
+                content: { type: 'text', text: 'response to prompt' },
             });
-            return { stopReason: 'end_turn' };
-        });
+            return 'end_turn';
+        },
+    };
 }
 
-function connectMockEngine(mockApp) {
-    return async (clientApp) => {
-        let resolveContext;
-        let resolveStop;
-        const contextReady = new Promise((resolve) => { resolveContext = resolve; });
-        const stopSignal = new Promise((resolve) => { resolveStop = resolve; });
-        const run = clientApp.connectWith(mockApp, async (ctx) => {
-            resolveContext(ctx);
-            await stopSignal;
-        });
-        const closed = run.catch(() => undefined);
-        return {
-            context: await contextReady,
-            closed,
-            close: async () => {
-                resolveStop();
-                await closed;
-            },
-        };
-    };
+function connectMockEngine(handlers) {
+    return async (hooks) => createMockWebConnection(hooks, handlers);
 }
 
 // ------------------------------------------------------------------
@@ -473,13 +446,10 @@ test('WebEngineManager 消费 usage_update 并按双重门禁在唤醒时切新�
         const tracker = {
             onPrompt: async (c) => {
                 // 报告当前已占用 35000 / 128000 tokens (约 27.3% > 20%)
-                await c.client.notify(acp.methods.client.session.update, {
-                    sessionId: c.params.sessionId,
-                    update: {
-                        sessionUpdate: 'usage_update',
-                        used: 35000,
-                        size: 128000,
-                    },
+                await c.notify({
+                    kind: 'usage',
+                    used: 35000,
+                    size: 128000,
                 });
             },
         };
@@ -765,21 +735,16 @@ test('WebEngineManager 轮换首轮请求异常时保留 pendingBackground 支�
         let shouldFailPrompt = true;
 
         const prompts = [];
-        const mockEngine = acp.agent({ name: 'mock-failing-engine' })
-            .onRequest(acp.methods.agent.initialize, () => ({
-                protocolVersion: acp.PROTOCOL_VERSION,
-                agentCapabilities: {},
-            }))
-            .onRequest(acp.methods.agent.authenticate, () => ({}))
-            .onRequest(acp.methods.agent.session.new, () => ({ sessionId: 'engine-new-1' }))
-            .onRequest('session/set_config_option', () => ({ configOptions: [] }))
-            .onRequest(acp.methods.agent.session.prompt, async (c) => {
-                prompts.push(c.params.prompt?.[0]?.text ?? '');
+        const mockEngine = {
+            create: () => 'engine-new-1',
+            prompt: async (c) => {
+                prompts.push(c.blocks?.[0]?.text ?? '');
                 if (shouldFailPrompt) {
                     throw new Error('Connection reset by peer');
                 }
-                return { stopReason: 'end_turn' };
-            });
+                return 'end_turn';
+            },
+        };
 
         const engine = new WebEngineManager(tmpDir, mm, sm, {
             connectEngine: connectMockEngine(mockEngine),

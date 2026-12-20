@@ -3,7 +3,6 @@ import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync, type StatementSync, type SQLOutputValue } from 'node:sqlite';
 import { ChatArchive, digest, privateDirectory, publishFile, regularFile, relocateLinks, workspaceLinks, type ArchivedAttachment } from './chatArchive.js';
-import { readLegacyChat, type LegacyChat } from './legacyChat.js';
 import { redact, safeTool } from './chatRedaction.js';
 import type { AssistantMessage, ToolCallState } from './protocol.js';
 import type { SessionData } from './sessionManager.js';
@@ -115,26 +114,18 @@ export class ChatDatabase extends ChatDatabaseReader {
             const version = this.db.prepare('PRAGMA user_version').get()?.user_version;
             if (version === 0) {
                 if (primary && installation.historyId) throw new Error('missing_chat_history');
-                const legacy = primary ? readLegacyChat(dataDir, 'main') : undefined;
                 this.transaction(() => {
                     this.db.exec(schema);
                     this.putInfo('id', randomUUID());
                     this.putInfo('installation', installation.id);
-                    if (legacy) this.importLegacy(legacy);
                 });
             } else if (version !== 1) throw new Error('incompatible_chat_history');
             const id = this.info('id');
             if (!id || !/^[\da-f-]{36}$/.test(id)) throw new Error('invalid_chat_history');
             this.restored = this.info('installation') !== installation.id || this.info('backup') === '1';
-            const previous = path.join(dataDir, 'sessions', 'main', 'events.jsonl');
             if (primary && installation.historyId && installation.historyId !== id) throw new Error('chat_history_conflict');
-            if (primary && fs.existsSync(previous)) {
-                const manifest = this.info('legacy');
-                if (!manifest) throw new Error('chat_history_conflict');
-                const { source, fingerprint, size, modified } = JSON.parse(manifest);
-                const stat = fs.statSync(previous);
-                if ((!installation.historyId || source !== 'events.jsonl' || stat.size !== size || stat.mtimeMs !== modified)
-                    && digest(fs.readFileSync(previous)) !== fingerprint) throw new Error('legacy_chat_changed');
+            if (primary && fs.existsSync(path.join(dataDir, 'sessions', 'main', 'events.jsonl')) && !this.info('legacy')) {
+                throw new Error('chat_history_conflict');
             }
             if (primary && !installation.historyId) {
                 publishFile(path.join(dataDir, 'chat-installation.json'), JSON.stringify({ ...installation, historyId: id }));
@@ -274,49 +265,5 @@ export class ChatDatabase extends ChatDatabaseReader {
     expire(sid: string): void {
         this.sql('UPDATE decisions SET result=?,decided=? WHERE sid=? AND decided IS NULL')
             .run('{"status":"expired"}', Date.now(), sid);
-    }
-
-    private importLegacy({ session, background, source, fingerprint, tornTail }: LegacyChat): void {
-        const sid = session.sessionId;
-        const missing = [];
-        const original = path.join(this.dataDir, 'sessions', sid, source);
-        const stat = fs.statSync(original);
-        this.saveState({ ...sessionState(session), pendingApprovals: redact(session.pendingApprovals), schemaVersion: 3 });
-        if (background) this.sql('UPDATE sessions SET background=? WHERE sid=?').run(background, sid);
-        for (const message of session.messages) {
-            if (!message.id || typeof message.content !== 'string' || !Number.isSafeInteger(message.seq)
-                || message.seq > session.currentSeq || !Number.isSafeInteger(message.timestamp)) throw new Error('invalid_legacy_message');
-            this.writeMessage(sid, message, true, true);
-            for (const image of message.replyImages ?? []) {
-                this.archive.file(image.id);
-                const old = path.join(this.dataDir, 'chat-reply-images', image.id);
-                if (!fs.existsSync(old)) { missing.push({ mid: message.id, id: image.id }); continue; }
-                regularFile(old);
-                const bytes = fs.readFileSync(old);
-                if (digest(bytes) !== image.id) throw new Error('invalid_legacy_image');
-                this.archive.save(bytes);
-            }
-            for (const [index, att] of (message.attachments ?? []).entries()) {
-                if (att.content === undefined && att.data === undefined) missing.push({ mid: message.id, index });
-            }
-        }
-        for (const item of session.deletedMessages ?? []) this.sql('INSERT INTO deleted VALUES(?,?,?)').run(sid, item.id, item.seq);
-        const active = [...session.messages].reverse().find(m => m.status === 'processing');
-        if (active) for (const request of session.pendingApprovals) this.decision(sid, active.id, 'approval', request.approvalId, request, null);
-        let index = 0;
-        for (const row of this.sql('SELECT * FROM messages WHERE sid=? ORDER BY ordinal').iterate(sid)) {
-            const prior = session.messages[index++];
-            const next = this.hydrate(row);
-            if (prior.id !== next.id || prior.seq !== next.seq || prior.content !== next.content
-                || prior.toolCalls?.length !== next.toolCalls?.length || prior.workRecordTitleSeq !== next.workRecordTitleSeq
-                || prior.attachments?.some((a, i) => a.content !== next.attachments?.[i].content || a.data !== next.attachments?.[i].data)) {
-                throw new Error('chat_migration_mismatch');
-            }
-        }
-        if (index !== session.messages.length || this.db.prepare('PRAGMA integrity_check').get()?.integrity_check !== 'ok') {
-            throw new Error('chat_migration_incomplete');
-        }
-        if (digest(fs.readFileSync(original)) !== fingerprint) throw new Error('legacy_chat_changed');
-        this.putInfo('legacy', JSON.stringify({ source, fingerprint, size: stat.size, modified: stat.mtimeMs, tornTail, missing, messages: index }));
     }
 }

@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import yaml from 'yaml';
-import * as acp from '@agentclientprotocol/sdk';
+import { WebEngineManager, createMockWebConnection } from './fixtures/chatContract.mjs';
 import {
     getDshPermissionMode,
     setDshPermissionMode,
@@ -15,32 +15,13 @@ import {
 } from '../dist/dshConfigManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
-import { WebEngineManager } from './fixtures/chatContract.mjs';
 import { ContextConsolidator } from '../dist/contextConsolidator.js';
 import { FileManager } from '../dist/fileManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 
-function connectMockEngine(mockApp) {
-    return async (clientApp) => {
-        let resolveContext;
-        let resolveStop;
-        const contextReady = new Promise((resolve) => { resolveContext = resolve; });
-        const stopSignal = new Promise((resolve) => { resolveStop = resolve; });
-        const run = clientApp.connectWith(mockApp, async (ctx) => {
-            resolveContext(ctx);
-            await stopSignal;
-        });
-        const closed = run.catch(() => undefined);
-        return {
-            context: await contextReady,
-            closed,
-            close: async () => {
-                resolveStop();
-                await closed;
-            },
-        };
-    };
+function connectMockEngine(handlers) {
+    return async (hooks) => createMockWebConnection(hooks, handlers);
 }
 
 test('DshConfigManager: 原生权限配置、approval 联动与原子保护', async () => {
@@ -183,36 +164,29 @@ test('WebEngineManager: triggerHandover 即时提炼、重置底层绑定并无�
         const knownSessions = new Set();
         const activeSessions = new Set();
 
-        const mockApp = acp.agent({ name: 'mock-engine' })
-            .onRequest(acp.methods.agent.initialize, () => ({
-                protocolVersion: acp.PROTOCOL_VERSION,
-                agentCapabilities: {},
-            }))
-            .onRequest(acp.methods.agent.authenticate, () => ({}))
-            .onRequest(acp.methods.agent.session.new, () => {
+        const mockApp = {
+            create: () => {
                 const sessionId = `engine-new-session-${++engineSessionCounter}`;
                 knownSessions.add(sessionId);
                 activeSessions.add(sessionId);
-                return { sessionId };
-            })
-            .onRequest(acp.methods.agent.session.resume, (c) => {
-                if (!knownSessions.has(c.params.sessionId)) {
-                    throw new acp.RequestError(-32002, 'session not found');
+                return sessionId;
+            },
+            resume: (sessionId) => {
+                if (!knownSessions.has(sessionId)) {
+                    return undefined;
                 }
-                activeSessions.add(c.params.sessionId);
-                return { sessionId: c.params.sessionId };
-            })
-            .onRequest(acp.methods.agent.session.prompt, async (c) => {
-                lastPrompt = c.params.prompt?.[0]?.text ?? '';
-                await c.client.notify(acp.methods.client.session.update, {
-                    sessionId: c.params.sessionId,
-                    update: {
-                        sessionUpdate: 'agent_message_chunk',
-                        content: { type: 'text', text: 'response' },
-                    },
+                activeSessions.add(sessionId);
+                return sessionId;
+            },
+            prompt: async (c) => {
+                lastPrompt = c.blocks?.[0]?.text ?? '';
+                await c.notify({
+                    kind: 'message',
+                    content: { type: 'text', text: 'response' },
                 });
-                return { stopReason: 'end_turn' };
-            });
+                return 'end_turn';
+            },
+        };
 
         const engine = new WebEngineManager(workspaceDir, memoryManager, sessionManager, {
             connectEngine: connectMockEngine(mockApp),
@@ -274,18 +248,14 @@ test('WebEngineManager: triggerHandover 中断运行中任务并广播 stopped�
         let resolvePromptStart;
         const promptStarted = new Promise((resolve) => { resolvePromptStart = resolve; });
 
-        const mockApp = acp.agent({ name: 'mock-engine-hang' })
-            .onRequest(acp.methods.agent.initialize, () => ({
-                protocolVersion: acp.PROTOCOL_VERSION,
-                agentCapabilities: {},
-            }))
-            .onRequest(acp.methods.agent.authenticate, () => ({}))
-            .onRequest(acp.methods.agent.session.new, () => ({ sessionId: crypto.randomUUID() }))
-            .onRequest(acp.methods.agent.session.prompt, async () => {
+        const mockApp = {
+            create: () => crypto.randomUUID(),
+            prompt: async () => {
                 resolvePromptStart();
                 await new Promise(() => {}); // 挂起模拟长任务
-                return { stopReason: 'end_turn' };
-            });
+                return 'end_turn';
+            },
+        };
 
         const engine = new WebEngineManager(workspaceDir, memoryManager, sessionManager, {
             connectEngine: connectMockEngine(mockApp),
@@ -375,18 +345,14 @@ test('WebEngineManager: 轮换交接首轮 prompt 被中断退出时，绝不擦
         let releasePrompt;
         const promptHold = new Promise((resolve) => { releasePrompt = resolve; });
 
-        const mockApp = acp.agent({ name: 'mock-engine-relay' })
-            .onRequest(acp.methods.agent.initialize, () => ({
-                protocolVersion: acp.PROTOCOL_VERSION,
-                agentCapabilities: {},
-            }))
-            .onRequest(acp.methods.agent.authenticate, () => ({}))
-            .onRequest(acp.methods.agent.session.new, () => ({ sessionId: 'engine-sess-relay' }))
-            .onRequest(acp.methods.agent.session.prompt, async () => {
+        const mockApp = {
+            create: () => 'engine-sess-relay',
+            prompt: async () => {
                 resolvePromptArrived();
                 await promptHold;
-                return { stopReason: 'end_turn' };
-            });
+                return 'end_turn';
+            },
+        };
 
         const engine = new WebEngineManager(workspaceDir, memoryManager, sessionManager, {
             connectEngine: connectMockEngine(mockApp),
@@ -799,7 +765,7 @@ test('DSH 引擎真实端到端集成：验证 DshConfigManager 写入的规范�
 
         // 2. 真实启动 DSH 子进程并握手建会话
         const { spawn } = await import('node:child_process');
-        const { Readable, Writable } = await import('node:stream');
+        const readline = await import('node:readline');
         const dshBin = path.resolve('node_modules/@deepseek-ai/dsh/lib/bin.js');
         if (!fs.existsSync(dshBin)) {
             return; // 缺少真实依赖时平滑跳过
@@ -824,28 +790,43 @@ test('DSH 引擎真实端到端集成：验证 DshConfigManager 写入的规范�
         );
         const childClosed = new Promise((resolve) => child.once('close', resolve));
 
-        const app = acp.client({ name: 'test-e2e-client' });
-        const stdinWeb = Writable.toWeb(child.stdin);
-        const stdoutWeb = Readable.toWeb(child.stdout);
-        const stream = acp.ndJsonStream(stdinWeb, stdoutWeb);
-
-        let sessResult = null;
-        const run = app.connectWith(stream, async (context) => {
-            await context.request('initialize', {
-                protocolVersion: acp.PROTOCOL_VERSION,
-                clientInfo: { name: 'test-e2e', version: '1' }
-            });
-            sessResult = await context.request('session/new', { cwd: tmpHome, mcpServers: {} });
+        const rl = readline.createInterface({ input: child.stdout });
+        const pending = new Map();
+        let nextId = 1;
+        rl.on('line', (line) => {
+            try {
+                const msg = JSON.parse(line);
+                if (msg.id !== undefined && pending.has(msg.id)) {
+                    const { resolve, reject } = pending.get(msg.id);
+                    pending.delete(msg.id);
+                    if (msg.error) reject(new Error(msg.error.message || 'JSON-RPC error'));
+                    else resolve(msg.result);
+                }
+            } catch {
+                // ignore non-JSON diagnostic lines
+            }
+        });
+        const rpc = (method, params) => new Promise((resolve, reject) => {
+            const id = nextId++;
+            pending.set(id, { resolve, reject });
+            child.stdin.write(JSON.stringify({ jsonrpc: '2.0', id, method, params }) + '\n');
         });
 
-        const start = Date.now();
-        while (!sessResult && Date.now() - start < 10000) {
-            await new Promise((r) => setTimeout(r, 100));
+        let sessResult = null;
+        try {
+            const timeout = new Promise((_, reject) => setTimeout(() => reject(new Error('ACP E2E handshake timeout')), 10000));
+            sessResult = await Promise.race([
+                (async () => {
+                    await rpc('initialize', { protocolVersion: 1, clientInfo: { name: 'test-e2e', version: '1' } });
+                    return await rpc('session/new', { cwd: tmpHome, mcpServers: {} });
+                })(),
+                timeout,
+            ]);
+        } finally {
+            rl.close();
+            child.kill('SIGTERM');
+            await childClosed;
         }
-
-        child.kill('SIGTERM');
-        // ACP can disconnect before DSH finishes flushing its session files.
-        await Promise.all([run.catch(() => {}), childClosed]);
 
         assert.ok(sessResult && sessResult.sessionId, 'DSH 应成功创建新会话');
 
