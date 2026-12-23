@@ -20,7 +20,15 @@ test('运行中的子智能体置顶，宿主停止后遗留的轮次按中断�
     ]);
 });
 
-test('子智能体详情使用服务端发现的父会话，只返回自身日志并排除继承历史', async () => {
+function childRow(projections) {
+    return { origin: 'subagent', sessionId: 'child', parentSessionId: 'real-parent', projections };
+}
+
+function sequenced(subagent, asOfSeq) {
+    return { kind: 'sequenced', asOfSeq, values: { subagent } };
+}
+
+test('子智能体详情每页复用当次列表的身份和序号，只返回自身日志并排除继承历史', async () => {
     const text = content => [{ type: 'text', text: content }];
     const events = [
         { seq: 11, type: 'user/message', data: { content: text('父会话历史') } },
@@ -30,12 +38,15 @@ test('子智能体详情使用服务端发现的父会话，只返回自身日�
         { seq: 15, type: 'tool/call', data: { name: 'read', arguments: '内部工具参数' } },
         { seq: 16, type: 'assistant/message', data: { message: { content: text('子智能体回复') } } },
     ];
+    let throughSeq = 16;
     const client = {
-        listSessions: async () => ({ items: [{ origin: 'subagent', sessionId: 'child', parentSessionId: 'real-parent' }] }),
-        projections: async () => ({ kind: 'sequenced', asOfSeq: 16, values: { subagent: { seq: 13, mode: 'one-shot' } } }),
+        listSessions: async () => ({ items: [childRow(sequenced({ seq: 13, mode: 'one-shot' }, throughSeq))] }),
+        projections: async () => assert.fail('不应重复查询投影'),
         events: async request => {
             assert.deepEqual(request.address, { kind: 'subagent', childSessionId: 'child', parentSessionId: 'real-parent', mode: 'one-shot' });
-            assert.equal(request.throughSeq, 16);
+            assert.equal(request.throughSeq, throughSeq);
+            assert.equal(request.maxMessages, 40);
+            assert.equal(request.beforeSeq, throughSeq === 16 ? undefined : 15);
             const page = request.beforeSeq === undefined ? events.slice(4) : events.slice(0, 4);
             return { records: page.map(event => ({ event })), hasMore: true };
         },
@@ -44,9 +55,73 @@ test('子智能体详情使用服务端发现的父会话，只返回自身日�
     assert.equal(recent.nextBefore, 15);
     assert.equal(recent.throughSeq, 16);
     assert.deepEqual(recent.activity.map(row => row.text), ['read', '子智能体回复']);
+    throughSeq = 17;
     const older = await readSubagentDetail(client, 'child', recent.nextBefore);
+    assert.equal(older.throughSeq, 17);
     assert.equal(older.nextBefore, undefined);
     assert.deepEqual(older.activity.map(row => row.text), ['子智能体交办']);
+});
+
+test('可继续的子智能体复用零号描述符，不借用其他行或上次请求的身份', async () => {
+    const projection = sequenced({ mode: 'continuable', label: 'worker', seq: 0 }, 0);
+    const items = [
+        { ...childRow(projection), sessionId: 'main', origin: 'session' },
+        { ...childRow(projection), sessionId: 'orphan', parentSessionId: undefined },
+        { ...childRow(sequenced({ mode: 'one-shot', seq: 1 }, 2)), sessionId: 'sibling' },
+        childRow(projection),
+    ];
+    const calls = [];
+    const client = {
+        listSessions: async () => ({ items }),
+        projections: async request => { calls.push(request); return null; },
+        events: async request => {
+            calls.push(request);
+            return { records: [], hasMore: false };
+        },
+    };
+    const detail = await readSubagentDetail(client, 'child');
+    assert.equal(detail.throughSeq, 0);
+    assert.deepEqual(calls, [{
+        address: { kind: 'subagent', childSessionId: 'child', parentSessionId: 'real-parent', mode: 'continuable' },
+        throughSeq: 0, beforeSeq: undefined, maxMessages: 40,
+    }]);
+    calls.length = 0;
+    items.pop();
+    for (const id of ['main', 'orphan', 'child']) assert.equal(await readSubagentDetail(client, id), null);
+    assert.deepEqual(calls, []);
+    items.push(childRow(undefined));
+    assert.equal((await readSubagentDetail(client, 'child')).historyUnavailable, true);
+    assert.deepEqual(calls, [{ sessionId: 'child' }]);
+});
+
+test('缓存、缺失或非法列表投影回退一次查询，使用查询返回的身份和序号', async () => {
+    const identity = { mode: 'one-shot', seq: 1 };
+    for (const projection of [
+        undefined, { ...sequenced(identity, 5), kind: 'cached' }, { kind: 'sequenced', asOfSeq: 5 },
+        sequenced(null, 5), sequenced({}, 5), sequenced({ mode: 'other', seq: 1 }, 5),
+        sequenced({ mode: 'continuable', seq: 1 }, 5), sequenced({ ...identity, label: 42 }, 5),
+        ...[undefined, -1, 1.5, '5', Number.MAX_SAFE_INTEGER + 1].map(seq => sequenced(identity, seq)),
+        ...[undefined, -1, 1.5, '1', 6].map(seq => sequenced({ ...identity, seq }, 5)),
+    ]) {
+        const calls = [];
+        const detail = await readSubagentDetail({
+            listSessions: async () => ({ items: [childRow(projection)] }),
+            projections: async request => {
+                calls.push(request);
+                return sequenced({ mode: 'continuable', label: 'worker', seq: 3 }, 4);
+            },
+            events: async request => {
+                assert.equal(request.address.mode, 'continuable');
+                assert.equal(request.throughSeq, 4);
+                const records = [2, 4].map(seq => ({ event: { seq, type: 'tool/call', data: { name: 'read' } } }));
+                return { records, hasMore: true };
+            },
+        }, 'child');
+        assert.deepEqual(calls, [{ sessionId: 'child' }]);
+        assert.deepEqual(detail.activity.map(row => row.seq), [4]);
+        assert.equal(detail.throughSeq, 4);
+        assert.equal(detail.nextBefore, undefined);
+    }
 });
 
 test('子智能体详情过滤 AGENTS.md 与系统注入消息，保留真实委派、追问及旧记录', async () => {

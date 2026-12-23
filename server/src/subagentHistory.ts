@@ -78,13 +78,23 @@ export async function readSubagents(client: NativeTaskClient): Promise<SubagentS
             || (b.endedAt ?? b.updatedAt) - (a.endedAt ?? a.updatedAt) || a.id.localeCompare(b.id));
 }
 
+function detailProjection(projection: SessionSummary['projections']) {
+    // Cached summaries use a different sequence space from the live event log.
+    if (projection?.kind !== 'sequenced' || !Number.isSafeInteger(projection.asOfSeq)) return;
+    const identity = projection.values?.subagent;
+    if (!identity || !Number.isSafeInteger(identity.seq) || identity.seq < 0 || identity.seq > projection.asOfSeq) return;
+    if (identity.mode !== 'one-shot' && identity.mode !== 'continuable') return;
+    if ((identity.mode === 'continuable' || identity.label !== undefined) && typeof identity.label !== 'string') return;
+    return projection;
+}
+
 export async function readSubagentDetail(client: NativeTaskClient, id: string, beforeSeq?: number): Promise<SubagentDetail | null> {
     const { items } = await client.listSessions();
     const byId = new Map(items.map(item => [item.sessionId, item]));
     const item = items.find(entry => entry.sessionId === id);
     if (item?.origin !== 'subagent' || !item.parentSessionId) return null;
     const agent = summarize(item, byId);
-    const projection = await client.projections({ sessionId: item.sessionId });
+    const projection = detailProjection(item.projections) ?? await client.projections({ sessionId: item.sessionId });
     const identity = projection?.values.subagent;
     if (!identity || projection?.kind !== 'sequenced') return { agent, activity: [], historyUnavailable: true };
     const page = await client.events({
