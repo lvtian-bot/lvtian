@@ -1,6 +1,6 @@
 import type { Readable } from 'node:stream';
 
-export interface AutonomousJobReply { engineSessionId: string; turn: number; text: string }
+export interface AutonomousJobReply { engineSessionId: string; turn: number; step?: number; text: string }
 const MAX_FRAME_BYTES = 2 * 1024 * 1024;
 const ID_LIMIT = 256;
 
@@ -54,15 +54,16 @@ export class AutonomousJobReplyBridge {
         let input: unknown;
         try { input = JSON.parse(line); } catch { this.fail(); return; }
         if (!input || typeof input !== 'object') { this.fail(); return; }
-        const { kind, engineSessionId, turn, text, requestId, ready } = input as Record<string, unknown>;
+        const { kind, engineSessionId, turn, step, text, requestId, ready } = input as Record<string, unknown>;
         if (kind === 'drain-status' && typeof requestId === 'number' && typeof ready === 'boolean') {
             this.probes.get(requestId)?.(ready && !this.deliveryFailed);
             return;
         }
         if (!validId(engineSessionId)) { this.fail(); return; }
-        if (kind === 'reply' && typeof turn === 'number' && Number.isSafeInteger(turn) && turn > 0
+        const validStep = step === undefined || (typeof step === 'number' && Number.isSafeInteger(step) && step > 0);
+        if (kind === 'reply' && typeof turn === 'number' && Number.isSafeInteger(turn) && turn > 0 && validStep
             && typeof text === 'string' && text.trim() && Buffer.byteLength(text) <= MAX_FRAME_BYTES) {
-            try { this.publish({ engineSessionId, turn, text }); }
+            try { this.publish({ engineSessionId, turn, ...(step !== undefined ? { step } : {}), text }); }
             catch {
                 this.deliveryFailed = true;
                 console.error('[AutonomousJobReply] Failed to persist an engine reply');

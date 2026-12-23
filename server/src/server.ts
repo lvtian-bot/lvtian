@@ -8,6 +8,7 @@ import { traceHttpRequest } from './httpDiagnostics.js';
 import { SERVER_VERSION } from './buildVersion.js';
 import { readReasoningEffort, reasoningSetting } from './reasoningSettings.js';
 import { splitQuickReplies } from './quickReplies.js';
+import { isSilentReplyText } from './silentReply.js';
 import { randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import {
@@ -118,9 +119,10 @@ export class LvtianServer {
     private config: ServerConfig;
 
     private publishAutonomousJobReply(sessionId: string, reply: AutonomousJobReply): void {
-        const id = autonomousReplyId(reply.engineSessionId, reply.turn);
+        const id = autonomousReplyId(reply.engineSessionId, reply.turn, reply.step);
         if (this.sessionManager.getMessage(sessionId, id) || this.sessionManager.deleted(sessionId, id)) return;
         const { text, replies } = splitQuickReplies(reply.text);
+        if (!text.trim() || isSilentReplyText(text)) return;
         this.appendPendingReport(sessionId, `[后台作业回复 ${id}]`, text);
         const timestamp = Date.now();
         const message = this.sessionManager.addMessage(sessionId, {
@@ -187,8 +189,10 @@ export class LvtianServer {
                     }
                 }
                 const { known, foregroundReceipts } = this.sessionManager.backgroundReceipts('main');
-                const missing = new Map(jobs.filter(job => !known.has(backgroundRecoveryId(window.sessionId, job.jobId))
+                const missing = new Map(jobs.filter(job => !job.silent
+                    && !known.has(backgroundRecoveryId(window.sessionId, job.jobId))
                     && !job.reportTurns.some(turn => known.has(autonomousReplyId(window.sessionId, turn)))
+                    && !job.finalReply?.extra?.some(item => known.has(autonomousReplyId(window.sessionId, job.finalReply!.turn, item.step)))
                     && !job.foregroundReceipts?.some(receipt => foregroundReceipts.has(receipt))).map(job => [job.jobId, job]));
                 // Recover a joint reply only if every referenced job is missing, never replay a deleted sibling.
                 for (const { finalReply } of missing.values()) {
@@ -196,8 +200,11 @@ export class LvtianServer {
                         const job = missing.get(id);
                         return job?.settled && job.reportTurns.length === 1 && job.reportTurns[0] === finalReply.turn;
                     })) continue;
-                    const { turn, text } = finalReply;
+                    const { turn, text, extra } = finalReply;
                     this.publishAutonomousJobReply('main', { engineSessionId: window.sessionId, turn, text });
+                    for (const item of extra ?? []) {
+                        this.publishAutonomousJobReply('main', { engineSessionId: window.sessionId, turn, step: item.step, text: item.text });
+                    }
                     for (const id of finalReply.jobIds) missing.delete(id);
                 }
                 for (const job of missing.values()) {

@@ -37,8 +37,15 @@ test('a drain acknowledgement cannot overtake a reply or hide a persistence fail
     }
 });
 
-test('损坏或超限的回复不能通过升级检查', async () => {
-    for (const value of ['not a frame\n', 'x'.repeat(2 * 1024 * 1024 + 1)]) {
+test('损坏、非法 step 或超限的回复不能通过升级检查', async () => {
+    for (const value of [
+        'not a frame\n',
+        'x'.repeat(2 * 1024 * 1024 + 1),
+        frame({ kind: 'reply', engineSessionId: 'session', turn: 2, step: 0, text: 'bad' }),
+        frame({ kind: 'reply', engineSessionId: 'session', turn: 2, step: -1, text: 'bad' }),
+        frame({ kind: 'reply', engineSessionId: 'session', turn: 2, step: 1.5, text: 'bad' }),
+        frame({ kind: 'reply', engineSessionId: 'session', turn: 2, step: '2', text: 'bad' }),
+    ]) {
         const stream = new PassThrough();
         const bridge = new AutonomousJobReplyBridge(() => assert.fail('unexpected report'));
         bridge.attach(stream);
@@ -47,4 +54,18 @@ test('损坏或超限的回复不能通过升级检查', async () => {
         assert.equal(await bridge.probeDrain(() => assert.fail('broken'), 1000), false);
         stream.destroy();
     }
+});
+
+test('带合法 step 的多步回复按原字段透传', () => {
+    const stream = new PassThrough();
+    const reports = [];
+    const bridge = new AutonomousJobReplyBridge(report => reports.push(report));
+    bridge.attach(stream);
+    stream.write(frame({ kind: 'reply', engineSessionId: 'session', turn: 2, text: '第一条' }));
+    stream.write(frame({ kind: 'reply', engineSessionId: 'session', turn: 2, step: 3, text: '第二条' }));
+    assert.deepEqual(reports, [
+        { engineSessionId: 'session', turn: 2, text: '第一条' },
+        { engineSessionId: 'session', turn: 2, step: 3, text: '第二条' },
+    ]);
+    stream.destroy();
 });

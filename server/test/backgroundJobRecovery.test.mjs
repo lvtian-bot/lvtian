@@ -272,3 +272,127 @@ for (const readFails of [false, true]) {
         ]);
     });
 }
+
+test('explicitly silent background job turns suppress settled_without_report while incomplete turns keep alerting', async t => {
+    const stepStart = (turn, step) => event('step/start', { turn, step });
+    const stepEnd = (turn, step) => event('step/end', { turn, step });
+    const stoppedMsg = (turn, step, content) => event('assistant/message', {
+        turn, step,
+        stream: [{ type: 'chunk', chunk: { type: 'finish', reason: { kind: 'stop' } } }],
+        message: { id: `m-${turn}-${step}`, role: 'assistant', source: { kind: 'model' }, content },
+    }, 20, 'append');
+    const silentEvents = [
+        register('silent-marker', 12), settled('silent-marker'),
+        register('silent-empty', 13), settled('silent-empty'),
+        register('silent-reasoning', 14), settled('silent-reasoning'),
+        register('no-stop', 15), settled('no-stop'),
+        register('bad-turn', 16), settled('bad-turn'),
+        start(1), ...notice('silent-marker', 'n1'), stepStart(1, 1),
+        stoppedMsg(1, 1, [{ type: 'text', text: '[LVTIAN_SILENT]' }]), stepEnd(1, 1), complete(1),
+        start(2), ...notice('silent-empty', 'n2'), stepStart(2, 1),
+        stoppedMsg(2, 1, [{ type: 'text', text: '   ' }]), stepEnd(2, 1), complete(2),
+        start(3), ...notice('silent-reasoning', 'n3'), stepStart(3, 1),
+        stoppedMsg(3, 1, [{ type: 'reasoning', text: 'nothing to report' }]), stepEnd(3, 1), complete(3),
+        start(4), ...notice('no-stop', 'n4'), stepStart(4, 1),
+        event('assistant/message', {
+            turn: 4, step: 1, stream: [],
+            message: { id: 'm-4-1', role: 'assistant', source: { kind: 'model' }, content: [{ type: 'text', text: '[LVTIAN_SILENT]' }] },
+        }, 20, 'append'), stepEnd(4, 1), complete(4),
+        start(5), ...notice('bad-turn', 'n5'), stepStart(5, 1),
+        stoppedMsg(5, 1, [{ type: 'text', text: '[LVTIAN_SILENT]' }]), stepEnd(5, 1),
+        event('turn/end', { turn: 5, reason: { kind: 'error' } }),
+    ];
+    const collected = collectBackgroundRecovery(session, silentEvents, 10, 30);
+    assert.deepEqual(collected.map(({ jobId, silent }) => [jobId, Boolean(silent)]), [
+        ['silent-marker', true],
+        ['silent-empty', true],
+        ['silent-reasoning', true],
+        ['no-stop', false],
+        ['bad-turn', false],
+    ]);
+
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-silent-recovery-'));
+    const dataDir = path.join(root, 'data');
+    const sessions = new SessionManager(dataDir);
+    sessions.setDshSessionId('main', session);
+    await fs.writeFile(path.join(dataDir, 'background-recovery.json'), '{"since":1,"clean":false}');
+    const server = new LvtianServer(
+        { workspace: root, dataDir, host: '127.0.0.1', port: 0, assistantName: 'test' },
+        sessions, new MemoryManager(root),
+        { supportsBackgroundRecovery: () => true, readBackgroundRecovery: async () => collected, stopAll: async () => {} },
+    );
+    t.after(async () => {
+        if (server.httpServer.listening) await server.stop();
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    await server.start();
+    const notices = new SessionManager(dataDir).getOrCreateSession('main').messages.filter(m => m.backgroundRecovery);
+    assert.deepEqual(notices.map(m => m.backgroundRecovery.jobId), ['no-stop', 'bad-turn']);
+});
+
+test('mixed foreground turn keeps visible receipt when a later background step outputs silent marker', () => {
+    const events = [
+        register('bg', 12), settled('bg'),
+        start(1),
+        event('user/message', { id: 'u1', source: { kind: 'user' } }, 20, 'append'),
+        event('step/start', { turn: 1, step: 1 }),
+        event('assistant/message', { turn: 1, step: 1, message: { id: 'visible-1', content: [{ type: 'text', text: '进度说明' }] } }, 20, 'append'),
+        event('step/end', { turn: 1, step: 1 }),
+        ...notice('bg', 'n-bg'),
+        event('step/start', { turn: 1, step: 2 }),
+        event('assistant/message', { turn: 1, step: 2, message: { id: 'silent-2', content: [{ type: 'text', text: '[LVTIAN_SILENT]' }] } }, 20, 'append'),
+        event('step/end', { turn: 1, step: 2 }),
+        complete(1),
+    ];
+    const [job] = collectBackgroundRecovery(session, events, 10, 30);
+    assert.deepEqual(job.foregroundReceipts, [engineMessageReceipt(session, 'visible-1')]);
+});
+
+test('multi-step replies in recovery publish each step once with distinct stable IDs', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-multistep-recovery-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const dataDir = path.join(root, 'data');
+    const stepEvents = [
+        register('job-a', 12), settled('job-a'),
+        start(1), ...notice('job-a', 'na'),
+        event('step/start', { turn: 1, step: 1 }),
+        event('assistant/message', {
+            turn: 1, step: 1,
+            stream: [{ type: 'chunk', chunk: { type: 'finish', reason: { kind: 'stop' } } }],
+            message: { id: 'a1', role: 'assistant', source: { kind: 'model' }, content: [{ type: 'text', text: '第一条回执' }] },
+        }, 20, 'append'),
+        event('step/end', { turn: 1, step: 1 }),
+        event('step/start', { turn: 1, step: 2 }),
+        event('assistant/message', {
+            turn: 1, step: 2,
+            stream: [{ type: 'chunk', chunk: { type: 'finish', reason: { kind: 'stop' } } }],
+            message: { id: 'a2', role: 'assistant', source: { kind: 'model' }, content: [{ type: 'text', text: '第二条回执' }] },
+        }, 20, 'append'),
+        event('step/end', { turn: 1, step: 2 }),
+        complete(1),
+    ];
+    const entries = collectBackgroundRecovery(session, stepEvents, 10, 30);
+    assert.deepEqual(entries[0].finalReply, {
+        turn: 1, text: '第一条回执', jobIds: ['job-a'], extra: [{ step: 2, text: '第二条回执' }],
+    });
+    const run = async () => {
+        const manager = new SessionManager(dataDir);
+        manager.setDshSessionId('main', session);
+        await fs.writeFile(path.join(dataDir, 'background-recovery.json'), '{"since":1,"clean":false}');
+        const server = new LvtianServer(
+            { workspace: root, dataDir, host: '127.0.0.1', port: 0, assistantName: 'test' },
+            manager, new MemoryManager(root),
+            { supportsBackgroundRecovery: () => true, readBackgroundRecovery: async () => entries, stopAll: async () => {} },
+        );
+        await server.start();
+        await server.stop();
+        return new SessionManager(dataDir).getOrCreateSession('main').messages;
+    };
+    const first = await run();
+    assert.deepEqual(first.map(m => [m.id, m.content]), [
+        [autonomousReplyId(session, 1), '第一条回执'],
+        [autonomousReplyId(session, 1, 2), '第二条回执'],
+    ]);
+    const second = await run();
+    assert.equal(second.length, 2);
+});

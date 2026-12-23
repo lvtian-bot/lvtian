@@ -142,6 +142,8 @@ try {
     const tool = { type: 'tool-call', id: 'another-call', name: 'job_list', arguments: '{}' };
     const silent = [text('')];
     const thinking = [{ type: 'reasoning', text: 'private' }, ...silent];
+    const reasoningOnly = [{ type: 'reasoning', text: 'only thinking' }];
+    const markerSilent = [text('[LVTIAN_SILENT]')];
     const report = [text('summary')];
     for (const steps of [
         [report, thinking, thinking, [text('updated'), text(' summary')], silent],
@@ -152,6 +154,10 @@ try {
         [report, [text('x'.repeat(128 * 1024 + 1))], silent],
         [report, silent, { user: true }],
         [report, silent, { truncated: true }],
+        [report, markerSilent],
+        [report, reasoningOnly],
+        [markerSilent],
+        [[text('静默标记是 [LVTIAN_SILENT]')]],
     ]) {
         steps.forEach((content, i) => adapter.steps.push(async function* () {
             const next = steps[i + 1];
@@ -165,22 +171,45 @@ try {
         await agent.whenIdle();
         assert.equal(adapter.steps.length, 0);
     }
-    // Remove or damage evidence in a copy of the synthetic silent tail, not the live session.
+    // Verify damaging step 1 itself drops step 1, while damaging a trailing silent step preserves step 1.
+    const head = events.findIndex(e => e.type === 'assistant/message' && e.data.turn === 11 && e.data.step === 1);
     const tail = events.findIndex(e => e.type === 'assistant/message' && e.data.turn === 11 && e.data.step === 3);
-    assert.ok(tail > 0);
-    const message = events[tail];
+    assert.ok(head > 0 && tail > head);
+    const headMessage = events[head];
     for (const replacement of [
-        [], [{ ...message, surfaceOp: 'replace' }],
-        [{ ...message, data: { ...message.data, interrupted: true } }],
-        [{ ...message, data: { ...message.data, stream: [] } }],
-        [{ ...message, type: 'assistant/attempt' }, message],
+        [], [{ ...headMessage, surfaceOp: 'replace' }],
+        [{ ...headMessage, data: { ...headMessage.data, interrupted: true } }],
+        [{ ...headMessage, data: { ...headMessage.data, stream: [] } }],
+        [{ ...headMessage, type: 'assistant/attempt' }],
     ]) {
-        const copy = events.toSpliced(tail, 1, ...replacement);
+        const copy = events.toSpliced(head, 1, ...replacement);
         assert.ok(!collectBackgroundRecovery(agent.session.id, copy, 0, Date.now() + 1)
             .some(row => row.standalone?.turn === 11));
     }
+    // A retry attempt before a valid committed message still delivers the committed message.
+    assert.deepEqual(
+        collectBackgroundRecovery(agent.session.id, events.toSpliced(head, 0, { ...headMessage, type: 'assistant/attempt' }), 0, Date.now() + 1)
+            .filter(row => row.standalone?.turn === 11)
+            .map(({ standalone }) => [standalone.turn, standalone.step ?? null, standalone.text]),
+        [[11, null, 'summary']],
+    );
+    const tailMessage = events[tail];
+    for (const replacement of [
+        [], [{ ...tailMessage, surfaceOp: 'replace' }],
+        [{ ...tailMessage, data: { ...tailMessage.data, interrupted: true } }],
+        [{ ...tailMessage, data: { ...tailMessage.data, stream: [] } }],
+        [{ ...tailMessage, type: 'assistant/attempt' }, tailMessage],
+    ]) {
+        const copy = events.toSpliced(tail, 1, ...replacement);
+        assert.deepEqual(
+            collectBackgroundRecovery(agent.session.id, copy, 0, Date.now() + 1)
+                .filter(row => row.standalone?.turn === 11)
+                .map(({ standalone }) => [standalone.turn, standalone.step ?? null, standalone.text]),
+            [[11, null, 'summary']],
+        );
+    }
     const recovery = collectBackgroundRecovery(agent.session.id, events, 0, Date.now() + 1);
-    const recovered = recovery.filter(row => row.standalone).map(({ standalone }) => [standalone.turn, standalone.text]);
+    const recovered = recovery.filter(row => row.standalone).map(({ standalone }) => [standalone.turn, standalone.step ?? null, standalone.text]);
     process.stdout.write(JSON.stringify({ ids, recovered }));
 } finally {
     dispose?.();

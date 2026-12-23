@@ -6,9 +6,12 @@ import type { ChatPromptBlock } from './webEngineManager.js';
 import type { DshModelSelection } from './dshConfigManager.js';
 import type { NativeTaskClient } from './nativeTaskClient.js';
 import { CHAT_PRESET } from './webChatPreset.js';
+import { isAutonomousWake } from './backgroundJobRecovery.js';
+import { isSilentReplyText } from './silentReply.js';
 
 export type ChatUpdate =
     | { kind: 'message'; messageId: string; content: ChatPromptBlock }
+    | { kind: 'silent'; messageId: string; backgroundWake: boolean; raw: string }
     | { kind: 'thinking'; content?: { type: 'text'; text: string } }
     | { kind: 'toolStart' | 'toolUpdate'; toolCallId: string; title?: string; status: string; rawInput?: unknown; content?: unknown; toolKind?: string }
     | { kind: 'progress'; activity?: 'thinking' | 'replying' }
@@ -163,6 +166,8 @@ export class WebChatSession implements ChatTransport {
         const feed = remote.follow({ address: { kind: 'session', sessionId }, maxMessages: 1, assistantStream: true }, lifetime);
         let turn: number | undefined;
         let attempt: string | undefined;
+        let stepUserInput = false;
+        let stepBackgroundWake = false;
         const post = (event: ChatUpdate) => this.update(id, event);
         try {
             for await (const frame of feed) {
@@ -201,18 +206,42 @@ export class WebChatSession implements ChatTransport {
                     continue;
                 }
                 const event = frame.event as unknown as SessionEvent;
-                if (event.type === 'turn/start') { turn = event.data.turn; current.owned = false; attempt = undefined; continue; }
+                if (event.type === 'turn/start') {
+                    turn = event.data.turn; current.owned = false; attempt = undefined;
+                    stepUserInput = false; stepBackgroundWake = false;
+                    continue;
+                }
                 // 订阅时自主轮可能已开始。DSH 在新输入正式追加前必发 step/start；只取轮号，不认领旧输出。
-                if (event.type === 'step/start' && !current.owned) turn = event.data.turn;
+                if (event.type === 'step/start') {
+                    if (!current.owned) turn = event.data.turn;
+                    stepUserInput = false;
+                    stepBackgroundWake = false;
+                }
                 if (event.type === 'user/message' && event.surfaceOp === 'append') {
                     const source = event.data.source;
-                    if (source.kind === 'user' && 'rpcId' in source && source.rpcId === request) current.owned = true;
+                    if (source.kind === 'user') {
+                        stepUserInput = true;
+                        if ('rpcId' in source && source.rpcId === request) current.owned = true;
+                    } else if (isAutonomousWake(event.data)) {
+                        stepBackgroundWake = true;
+                    }
                 }
                 if (!current.owned || turn === undefined || (event.surfaceOp && event.surfaceOp !== 'append')) continue;
                 switch (event.type) {
                     case 'assistant/message': {
                         if (event.data.turn !== turn || event.data.interrupted) break;
                         const { id: messageId, content } = event.data.message;
+                        const textOrReasoningOnly = content.every(block => block.type === 'text' || block.type === 'reasoning');
+                        if (textOrReasoningOnly) {
+                            const combinedText = content.filter(block => block.type === 'text').map(block => block.text).join('');
+                            if (isSilentReplyText(combinedText)) {
+                                for (const block of content) {
+                                    if (block.type === 'reasoning') post({ kind: 'thinking', content: { type: 'text', text: block.text } });
+                                }
+                                post({ kind: 'silent', messageId, backgroundWake: stepBackgroundWake && !stepUserInput, raw: combinedText });
+                                break;
+                            }
+                        }
                         for (const block of content) {
                             if (block.type === 'text') post({ kind: 'message', messageId, content: block });
                             if (block.type === 'reasoning') post({ kind: 'thinking', content: { type: 'text', text: block.text } });

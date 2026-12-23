@@ -120,7 +120,7 @@ export function apply(ctx: Context): void | (() => void) {
 function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () => boolean): () => void {
 
     let replyDropped = false;
-    function send(frame: { kind: 'reply'; engineSessionId: string; turn: number; text: string }
+    function send(frame: { kind: 'reply'; engineSessionId: string; turn: number; step?: number; text: string }
         | { kind: 'drain-status'; requestId: number; ready: boolean }): void {
         const line = `${JSON.stringify(frame)}\n`;
         const bytes = Buffer.byteLength(line, 'utf8');
@@ -199,12 +199,21 @@ function applyWithOutput(ctx: Context, output: fs.WriteStream, isDisabled: () =>
         } else if (event.type === 'turn/end' && event.data.turn === state.turn) {
             turns.delete(session);
             if (event.data.reason.kind !== 'completed' || !state.inputs.eligible) return;
+            state.finish();
             if (state.finalTooLarge) {
                 replyDropped = true;
                 ctx.logger.warn('lvtian autonomous job reply exceeded text limit');
-            } else if (state.finalText?.trim()) {
-                send({ kind: 'reply', engineSessionId: session.id, turn: state.turn, text: state.finalText });
             }
+            state.replies.forEach((item, index) => {
+                if (!item.text.trim()) return;
+                send({
+                    kind: 'reply',
+                    engineSessionId: session.id,
+                    turn: state.turn,
+                    ...(index > 0 ? { step: item.step } : {}),
+                    text: item.text,
+                });
+            });
         } else state.observe(event);
     }, { prepend: true });
     return () => {
