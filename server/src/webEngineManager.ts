@@ -3,6 +3,7 @@ import { redact } from './chatRedaction.js';
 import { randomUUID } from 'node:crypto';
 import { answeredQuestions } from './chatQuestions.js';
 import { splitQuickReplies } from './quickReplies.js';
+import { isSilentReplyText } from './silentReply.js';
 import { chatPrompt } from './chatQuote.js';
 import type { ChatActivity, ChatQuote } from './protocol.js';
 import type { ChildProcess } from 'node:child_process';
@@ -225,6 +226,8 @@ interface SessionRuntime {
     latestAssistantText?: { id?: string; head: string; tail: string; totalLength: number };
     imageDeliveryError?: unknown;
     nativeReplyReceipt?: string;
+    deliveredVisibleOutput?: boolean;
+    unexpectedSilent?: boolean;
 }
 
 /** 挂起中的审批：等待客户端应答或超时；协议允许同一会话并发多个审批，按 approvalId 独立记账 */
@@ -1583,6 +1586,20 @@ export class WebEngineManager {
         };
         switch (update.kind) {
             case 'progress': if (update.activity) phase(update.activity); progress(); break;
+            case 'silent': {
+                if (runtime.source === 'task_report') {
+                    const { text, replies } = splitQuickReplies(update.raw);
+                    if (update.raw.trim()) runtime.callbacks.onQuickReplies?.(replies);
+                    if (text) {
+                        phase('replying');
+                        progress();
+                        runtime.callbacks.onDelta(text);
+                    }
+                } else if (!update.backgroundWake) {
+                    runtime.unexpectedSilent = true;
+                }
+                break;
+            }
             case 'message': {
                 const { content, messageId } = update as {
                     content?: { type?: string; text?: string; data?: string; mimeType?: string }; messageId?: string;
@@ -1591,6 +1608,7 @@ export class WebEngineManager {
                     if (runtime.callbacks.onImage) {
                         try {
                             runtime.callbacks.onImage({ data: content.data, mimeType: content.mimeType });
+                            runtime.deliveredVisibleOutput = true;
                             progress();
                             if (sessionId === 'main' && typeof messageId === 'string') {
                                 runtime.nativeReplyReceipt = engineMessageReceipt(engineSessionId, messageId);
@@ -1602,10 +1620,15 @@ export class WebEngineManager {
                     break;
                 }
                 const raw = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
+                if (runtime.source === 'user' && !update.checkedSilent && isSilentReplyText(raw)) {
+                    runtime.unexpectedSilent = true;
+                    break;
+                }
                 const { text, replies } = splitQuickReplies(raw);
                 if (raw.trim()) runtime.callbacks.onQuickReplies?.(replies);
                 if (text) {
                     if (text.trim()) {
+                        runtime.deliveredVisibleOutput = true;
                         phase('replying');
                         progress();
                         if (sessionId === 'main' && typeof messageId === 'string') {
@@ -1735,6 +1758,11 @@ export class WebEngineManager {
 
         if (stopReason === 'refusal') {
             this.finishExecution(sessionId, 'error', { code: 'engine_refusal' });
+            return;
+        }
+
+        if (source === 'user' && runtime.unexpectedSilent && !runtime.deliveredVisibleOutput) {
+            this.finishExecution(sessionId, 'error', { code: 'engine_error' });
             return;
         }
 

@@ -4,6 +4,9 @@ import { createRequire } from 'node:module';
 import { createHash } from 'node:crypto';
 import type { ScheduleDeliveryReceipt } from '@deepseek-ai/dsh-schedule';
 import { NativeTaskServiceError, type NativeTaskService, type NativeTaskResult } from './nativeTaskService.js';
+import { SILENT_REPORT } from './silentReply.js';
+
+export { SILENT_REPORT };
 
 type Row = {
     id: string; taskId: string; title: string; result: string; state: string;
@@ -201,7 +204,6 @@ export class TaskReportStore {
 }
 
 export function reportMessageId(id: string): string { return `task-report-${createHash('sha256').update(id).digest('hex')}`; }
-export const SILENT_REPORT = '[LVTIAN_SILENT]';
 export function taskReportPrompt(report: TaskReport): string {
     return [
         '根据用户的要求和本次后台任务的实际结果，决定是否需要打扰用户。只作汇报判断，不重新执行业务任务，不调用任何工具。',

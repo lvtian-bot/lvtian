@@ -8,10 +8,12 @@ import { traceHttpRequest } from './httpDiagnostics.js';
 import { SERVER_VERSION } from './buildVersion.js';
 import { readReasoningEffort, reasoningSetting } from './reasoningSettings.js';
 import { splitQuickReplies } from './quickReplies.js';
+import { isSilentReplyText } from './silentReply.js';
 import { randomUUID } from 'node:crypto';
 import type { AutonomousJobReply } from './autonomousJobReplyBridge.js';
 import {
-    addRecoveryWindow, autonomousReplyId, backgroundRecoveryId, readRecoveryCheckpoint, type BackgroundRecoveryCheckpoint,
+    addRecoveryWindow, autonomousReplyId, backgroundRecoveryId, readRecoveryCheckpoint,
+    type BackgroundRecoveryCheckpoint, type BackgroundRecoveryJob,
 } from './backgroundJobRecovery.js';
 import { backgroundRecoveryText, reportPausedText, type BackgroundRecoveryNotice } from './backgroundRecoveryLocale.js';
 import path from 'node:path';
@@ -118,9 +120,10 @@ export class LvtianServer {
     private config: ServerConfig;
 
     private publishAutonomousJobReply(sessionId: string, reply: AutonomousJobReply): void {
-        const id = autonomousReplyId(reply.engineSessionId, reply.turn);
+        const id = autonomousReplyId(reply.engineSessionId, reply.turn, reply.step);
         if (this.sessionManager.getMessage(sessionId, id) || this.sessionManager.deleted(sessionId, id)) return;
         const { text, replies } = splitQuickReplies(reply.text);
+        if (!text.trim() || isSilentReplyText(text)) return;
         this.appendPendingReport(sessionId, `[后台作业回复 ${id}]`, text);
         const timestamp = Date.now();
         const message = this.sessionManager.addMessage(sessionId, {
@@ -172,32 +175,63 @@ export class LvtianServer {
             pending = addRecoveryWindow(pending, { sessionId: nativeId, since: previous.since, before });
         }
         // Freeze the prior binding before startup hands work to the live chat queue.
-        // Never backfill non-job continuations from before this delivery channel existed.
+        // Never backfill non-job continuations from before this delivery channel existed,
+        // and preserve single-reply receipt semantics for windows created before multi-step delivery.
         const autonomousSince = previous?.autonomousSince ?? before;
-        this.writeBackgroundCheckpoint({ since: before, clean: false, pending, autonomousSince });
+        const multiStepSince = previous?.multiStepSince ?? before;
+        this.writeBackgroundCheckpoint({ since: before, clean: false, pending, autonomousSince, multiStepSince });
         for (const window of pending) {
             try {
                 const entries = await this.webEngine.readBackgroundRecovery(window.sessionId, window.since, window.before);
                 if (this.isDraining) return;
-                const jobs = [];
+                const legacyWindow = window.since < multiStepSince;
+                const { known, foregroundReceipts } = this.sessionManager.backgroundReceipts('main');
+                const jobs: BackgroundRecoveryJob[] = [];
                 for (const entry of entries) {
                     if (!('standalone' in entry)) jobs.push(entry);
                     else if (entry.standalone.started >= autonomousSince) {
+                        if (entry.standalone.step !== undefined
+                            && (entry.standalone.started < multiStepSince
+                                || (legacyWindow && known.has(autonomousReplyId(window.sessionId, entry.standalone.turn))))) {
+                            continue;
+                        }
                         this.publishAutonomousJobReply('main', { engineSessionId: window.sessionId, ...entry.standalone });
                     }
                 }
-                const { known, foregroundReceipts } = this.sessionManager.backgroundReceipts('main');
-                const missing = new Map(jobs.filter(job => !known.has(backgroundRecoveryId(window.sessionId, job.jobId))
-                    && !job.reportTurns.some(turn => known.has(autonomousReplyId(window.sessionId, turn)))
-                    && !job.foregroundReceipts?.some(receipt => foregroundReceipts.has(receipt))).map(job => [job.jobId, job]));
-                // Recover a joint reply only if every referenced job is missing, never replay a deleted sibling.
-                for (const { finalReply } of missing.values()) {
+                const jobsById = new Map(jobs.map(job => [job.jobId, job]));
+                const hasAnyReplyReceipt = (job: BackgroundRecoveryJob) =>
+                    job.reportTurns.some(turn => known.has(autonomousReplyId(window.sessionId, turn)))
+                    || (!legacyWindow && job.finalReply?.extra?.some(item => known.has(autonomousReplyId(window.sessionId, job.finalReply!.turn, item.step))) === true);
+                const isCoveredByOtherReceipt = (job: BackgroundRecoveryJob, allowedTurn?: number) =>
+                    Boolean(job.silent)
+                    || known.has(backgroundRecoveryId(window.sessionId, job.jobId))
+                    || job.foregroundReceipts?.some(receipt => foregroundReceipts.has(receipt)) === true
+                    || job.reportTurns.some(turn => turn !== allowedTurn && known.has(autonomousReplyId(window.sessionId, turn)));
+                const missing = new Map(jobs.filter(job => !isCoveredByOtherReceipt(job) && !hasAnyReplyReceipt(job)).map(job => [job.jobId, job]));
+                // Recover each missing step reply independently when all referenced jobs are settled and
+                // belong solely to this turn, without replaying already-saved/deleted replies or bypassing other receipts.
+                for (const { finalReply } of jobs) {
                     if (!finalReply || !finalReply.jobIds.every(id => {
-                        const job = missing.get(id);
-                        return job?.settled && job.reportTurns.length === 1 && job.reportTurns[0] === finalReply.turn;
+                        const job = jobsById.get(id);
+                        return job?.settled && job.reportTurns.length === 1 && job.reportTurns[0] === finalReply.turn
+                            && !isCoveredByOtherReceipt(job, finalReply.turn);
                     })) continue;
-                    const { turn, text } = finalReply;
-                    this.publishAutonomousJobReply('main', { engineSessionId: window.sessionId, turn, text });
+                    const { turn, text, extra } = finalReply;
+                    if (legacyWindow && known.has(autonomousReplyId(window.sessionId, turn))) {
+                        for (const id of finalReply.jobIds) missing.delete(id);
+                        continue;
+                    }
+                    const candidates: Array<{ step?: number; text: string }> = [{ text }, ...(extra ?? [])];
+                    for (const item of candidates) {
+                        if (!known.has(autonomousReplyId(window.sessionId, turn, item.step))) {
+                            this.publishAutonomousJobReply('main', {
+                                engineSessionId: window.sessionId,
+                                turn,
+                                ...(item.step !== undefined ? { step: item.step } : {}),
+                                text: item.text,
+                            });
+                        }
+                    }
                     for (const id of finalReply.jobIds) missing.delete(id);
                 }
                 for (const job of missing.values()) {

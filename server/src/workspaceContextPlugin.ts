@@ -5,6 +5,7 @@ import type { Agent } from '@deepseek-ai/dsh-agent';
 import { loadBaselineInstructions } from '@deepseek-ai/dsh-agent-instructions';
 import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt';
 import { quickReplyInstructions } from './quickReplies.js';
+import { backgroundSilenceInstructions } from './silentReply.js';
 import { CHAT_PRESET } from './webChatPreset.js';
 import { scopedInstructionFiles, SHARED_WORKSPACE_FILES } from './workspaceInstructionsPlugin.js';
 
@@ -65,6 +66,10 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
     ctx.systemPrompt.section({
         name: 'lvtian:chat-replies', order: 10330, interpolate: false,
         text: ({ session }) => isChat(session) ? quickReplyInstructions : '',
+    });
+    ctx.systemPrompt.section({
+        name: 'lvtian:background-silence', order: 10335, interpolate: false,
+        text: ({ session }) => isChat(session) ? backgroundSilenceInstructions : '',
     });
     ctx.on('system-prompt/assemble', async (_presentation, { session, signal }, next) => {
         const presentation = await next();

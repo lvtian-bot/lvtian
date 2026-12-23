@@ -5,6 +5,7 @@ import type { SessionEvent, SessionId } from '@deepseek-ai/dsh-session';
 import type {} from '@deepseek-ai/dsh-session-query';
 import type {} from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-jobs';
+import { isSilentReplyText } from './silentReply.js';
 
 export interface BackgroundRecoveryWindow {
     sessionId: string;
@@ -15,6 +16,7 @@ export interface BackgroundRecoveryWindow {
 export interface BackgroundRecoveryCheckpoint {
     since: number;
     autonomousSince?: number;
+    multiStepSince?: number;
     clean: boolean;
     pending: BackgroundRecoveryWindow[];
 }
@@ -29,11 +31,17 @@ function validWindow(value: unknown): value is BackgroundRecoveryWindow {
 
 export function readRecoveryCheckpoint(value: unknown): BackgroundRecoveryCheckpoint {
     if (!value || typeof value !== 'object') throw new Error('background_recovery_invalid_checkpoint');
-    const { since, clean, pending = [], autonomousSince } = value as Record<string, unknown>;
+    const { since, clean, pending = [], autonomousSince, multiStepSince } = value as Record<string, unknown>;
     if (!validTime(since) || typeof clean !== 'boolean' || !Array.isArray(pending) || !pending.every(validWindow)) {
         throw new Error('background_recovery_invalid_checkpoint');
     }
-    return { since, clean, pending, autonomousSince: validTime(autonomousSince) ? autonomousSince : undefined };
+    return {
+        since,
+        clean,
+        pending,
+        autonomousSince: validTime(autonomousSince) ? autonomousSince : undefined,
+        multiStepSince: validTime(multiStepSince) ? multiStepSince : undefined,
+    };
 }
 
 /** Deduplicate identical or overlapping ranges without discarding an uninspected session. */
@@ -49,6 +57,11 @@ export function addRecoveryWindow(pending: BackgroundRecoveryWindow[], window: B
     }];
 }
 
+export interface AutonomousStepReply {
+    step: number;
+    text: string;
+}
+
 export interface BackgroundRecoveryJob {
     jobId: string;
     settled: boolean;
@@ -56,11 +69,13 @@ export interface BackgroundRecoveryJob {
     reportTurns: number[];
     /** Candidate ordinary reply receipts. A native turn end alone is not delivery. */
     foregroundReceipts?: string[];
+    /** True when the main agent explicitly decided to stay silent on this job's completed autonomous turn. */
+    silent?: boolean;
     /** Once per standalone report, attached to its first job only. */
-    finalReply?: { turn: number; text: string; jobIds: string[] };
+    finalReply?: { turn: number; text: string; jobIds: string[]; extra?: AutonomousStepReply[] };
 }
 
-export type BackgroundRecoveryEntry = BackgroundRecoveryJob | { standalone: { turn: number; text: string; started: number } };
+export type BackgroundRecoveryEntry = BackgroundRecoveryJob | { standalone: { turn: number; step?: number; text: string; started: number } };
 
 interface Input { id: string; source: { kind: string; form?: string } }
 const nativeContext = new Set(['runtime-context', 'time-context', 'agent-instructions', 'skill-catalog']);
@@ -92,45 +107,50 @@ export class AutonomousInputs {
     }
 }
 
-/** Carry a completed model reply only across consecutive, independently woken silent steps. */
+/** Collect every normally completed, tool-free autonomous step reply instead of overwriting earlier ones. */
 export class AutonomousReply {
     readonly inputs = new AutonomousInputs();
-    finalText?: string;
+    readonly replies: AutonomousStepReply[] = [];
     finalTooLarge = false;
     private step = 0;
-    private woke = false;
-    private stopped = false;
-    private completed?: { step: number; text: string };
-    private previous?: string;
-    private silentReply?: string;
+    private stepEnded = false;
+    private pending?: { kind: 'reply'; text: string; stopped: boolean; hasStream: boolean }
+        | { kind: 'silent'; stopped: boolean; hasStream: boolean };
+    private lastCompletedOutcome?: 'reply' | 'silent' | 'other';
 
     constructor(readonly turn: number) {}
 
+    get finalText(): string | undefined { return this.replies.at(-1)?.text; }
+    get silent(): boolean {
+        return this.inputs.eligible && !this.finalTooLarge && this.replies.length === 0 && this.lastCompletedOutcome === 'silent';
+    }
+
     append(input: Input): boolean {
-        if (!this.inputs.append(input)) return false;
-        this.woke = true;
-        this.finalText = undefined;
-        this.stopped = false;
-        this.completed = undefined;
-        return true;
+        return this.inputs.append(input);
     }
 
     observe(event: SessionEvent): void {
         if (event.type === 'step/start' && event.data.turn === this.turn) {
-            this.previous = this.completed && event.data.step === this.completed.step + 1 ? this.completed.text : undefined;
-            this.step = event.data.step;
-            this.woke = false;
-            this.resetMessage();
+            this.step = event.data.step ?? 0;
+            this.stepEnded = false;
+            this.pending = undefined;
         } else if (event.type === 'step/end' && event.data.turn === this.turn) {
-            if (this.stopped && event.data.step === this.step) {
-                this.finalText ??= this.silentReply;
-                if (this.finalText) this.completed = { step: this.step, text: this.finalText };
+            if (event.data.step === this.step) {
+                this.stepEnded = true;
+                if (this.pending?.stopped === true) {
+                    if (this.pending.kind === 'reply') {
+                        this.replies.push({ step: this.step, text: this.pending.text });
+                        this.lastCompletedOutcome = 'reply';
+                    } else {
+                        this.lastCompletedOutcome = 'silent';
+                    }
+                } else {
+                    this.lastCompletedOutcome = 'other';
+                }
+                this.pending = undefined;
             }
-            this.previous = undefined;
         } else if (event.type === 'assistant/message' && event.data.turn === this.turn) {
-            const previous = this.previous;
-            this.previous = undefined;
-            this.resetMessage();
+            this.pending = undefined;
             const { message, interrupted, stream, step } = event.data;
             if (!this.inputs.eligible || !message.id || interrupted || event.surfaceOp !== 'append'
                 || message.role !== 'assistant' || message.source.kind !== 'model'
@@ -146,29 +166,38 @@ export class AutonomousReply {
                 }
                 blocks.push(block.text);
             }
-            this.stopped = step === this.step && stream?.some(item => item.type === 'chunk'
+            const hasStream = Array.isArray(stream);
+            const stopped = step === this.step && stream?.some(item => item.type === 'chunk'
                 && item.chunk.type === 'finish' && item.chunk.reason.kind === 'stop') === true;
             const text = blocks.join('');
-            if (text.trim()) this.finalText = text;
-            else if (this.woke && blocks.length) this.silentReply = previous;
+            if (!text.trim() || isSilentReplyText(text)) {
+                this.pending = { kind: 'silent', stopped, hasStream };
+            } else {
+                this.pending = { kind: 'reply', text, stopped, hasStream };
+            }
         } else if ((event.type === 'tool/call' || event.type === 'tool/result' || event.type === 'assistant/attempt')
             && event.data.turn === this.turn) {
-            this.previous = undefined;
-            this.resetMessage();
+            this.pending = undefined;
         }
     }
 
-    private resetMessage(): void {
-        this.completed = undefined;
-        this.silentReply = undefined;
-        this.finalText = undefined;
-        this.stopped = false;
-        this.finalTooLarge = false;
+    /** Commit a trailing step only for minimal synthetic events without step/end or stream metadata. */
+    finish(): void {
+        if (!this.stepEnded && this.pending && !this.pending.hasStream) {
+            if (this.pending.kind === 'reply') {
+                this.replies.push({ step: this.step, text: this.pending.text });
+                this.lastCompletedOutcome = 'reply';
+            } else {
+                this.lastCompletedOutcome = 'silent';
+            }
+        }
+        this.pending = undefined;
     }
 }
 
-export function autonomousReplyId(sessionId: string, turn: number): string {
-    return 'job-reply-' + createHash('sha256').update(`${sessionId}:${turn}`).digest('hex');
+export function autonomousReplyId(sessionId: string, turn: number, step?: number): string {
+    const key = step === undefined ? `${sessionId}:${turn}` : `${sessionId}:${turn}:${step}`;
+    return 'job-reply-' + createHash('sha256').update(key).digest('hex');
 }
 
 export function engineMessageReceipt(sessionId: string, messageId: string): string {
@@ -184,7 +213,7 @@ export function collectBackgroundRecovery(
     sessionId: string, events: readonly SessionEvent[], since: number, before: number,
 ): BackgroundRecoveryEntry[] {
     const jobs = new Map<string, BackgroundRecoveryJob>();
-    const standalone: { turn: number; text: string; started: number }[] = [];
+    const standalone: { turn: number; step?: number; text: string; started: number }[] = [];
     const attachedBashCalls = new Map<string, { step: number; jobIds: string[] }>();
     const attachedBashResults = new Set<string>();
     const rootBash = new Set<string>();
@@ -194,7 +223,7 @@ export function collectBackgroundRecovery(
     let previous: SessionEvent | undefined;
     let turn: {
         number: number; started: number; reply: AutonomousReply; notices: Set<string>;
-        foregroundReads: Set<string>; finalMessageId?: string;
+        foregroundReads: Set<string>; foregroundMessageIds: Set<string>;
         unsafe: boolean; aborted: Set<string>;
     } | undefined;
     const retainReceiptCandidates = () => {
@@ -225,7 +254,7 @@ export function collectBackgroundRecovery(
             case 'turn/start':
                 turn = {
                     number: event.data.turn, started: event.time, reply: new AutonomousReply(event.data.turn), notices: new Set(),
-                    foregroundReads: new Set(), unsafe: event.time < since, aborted: new Set(),
+                    foregroundReads: new Set(), foregroundMessageIds: new Set(), unsafe: event.time < since, aborted: new Set(),
                 };
                 reads.clear();
                 attachedBashCalls.clear();
@@ -291,37 +320,58 @@ export function collectBackgroundRecovery(
                 if (id && jobs.get(id)?.settled) turn?.foregroundReads.add(id);
                 break;
             }
-            case 'step/start':
-                if (turn?.number === event.data.turn) {
-                    turn.finalMessageId = undefined;
-                }
-                break;
             case 'assistant/message':
-                if (turn?.number === event.data.turn) {
-                    turn.finalMessageId = !event.data.interrupted && event.data.message.content.some(
-                        block => block.type === 'text' && block.text.trim().length > 0,
-                    ) ? event.data.message.id : undefined;
+                if (turn?.number === event.data.turn && !event.data.interrupted) {
+                    const combinedText = event.data.message.content
+                        .filter(block => block.type === 'text')
+                        .map(block => block.text)
+                        .join('');
+                    const hasVisibleText = combinedText.trim().length > 0 && !isSilentReplyText(combinedText);
+                    const hasImage = event.data.message.content.some(block => block.type === 'image');
+                    if (hasVisibleText || hasImage) turn.foregroundMessageIds.add(event.data.message.id);
                 }
                 break;
             case 'turn/end':
                 if (!turn || turn.number !== event.data.turn) break;
                 if (event.data.reason.kind === 'aborted') for (const id of turn.aborted) attachedBashResults.add(id);
                 // A normal response may include these results. The parent must prove it was saved.
-                if (turn.reply.inputs.mixed && event.data.reason.kind === 'completed' && turn.finalMessageId) {
-                    const receipt = engineMessageReceipt(sessionId, turn.finalMessageId);
+                if (turn.reply.inputs.mixed && event.data.reason.kind === 'completed' && turn.foregroundMessageIds.size > 0) {
+                    const receipts = [...turn.foregroundMessageIds].map(id => engineMessageReceipt(sessionId, id));
                     for (const id of new Set([...turn.notices, ...turn.foregroundReads])) {
                         const job = jobs.get(id);
-                        if (job) (job.foregroundReceipts ??= []).push(receipt);
+                        if (job) (job.foregroundReceipts ??= []).push(...receipts);
                     }
                 } else {
+                    if (event.data.reason.kind === 'completed') turn.reply.finish();
                     retainReceiptCandidates();
                     if (event.data.reason.kind === 'completed' && turn.reply.inputs.eligible && !turn.unsafe
-                        && turn.reply.finalText && Number.isSafeInteger(turn.number) && turn.number > 0) {
+                        && Number.isSafeInteger(turn.number) && turn.number > 0) {
                         const jobIds = [...turn.notices];
-                        const first = jobs.get(jobIds[0]!);
-                        if (!jobIds.length) standalone.push({ turn: turn.number, text: turn.reply.finalText, started: turn.started });
-                        else if (first && jobIds.every(id => !attachedBashResults.has(id))) {
-                            first.finalReply = { turn: turn.number, text: turn.reply.finalText, jobIds };
+                        if (turn.reply.replies.length > 0) {
+                            const first = jobs.get(jobIds[0]!);
+                            if (!jobIds.length) {
+                                turn.reply.replies.forEach((item, index) => {
+                                    standalone.push({
+                                        turn: turn!.number,
+                                        ...(index > 0 ? { step: item.step } : {}),
+                                        text: item.text,
+                                        started: turn!.started,
+                                    });
+                                });
+                            } else if (first && jobIds.every(id => !attachedBashResults.has(id))) {
+                                const [head, ...rest] = turn.reply.replies;
+                                first.finalReply = {
+                                    turn: turn.number,
+                                    text: head!.text,
+                                    jobIds,
+                                    ...(rest.length ? { extra: rest } : {}),
+                                };
+                            }
+                        } else if (turn.reply.silent) {
+                            for (const id of jobIds) {
+                                const job = jobs.get(id);
+                                if (job) job.silent = true;
+                            }
                         }
                     }
                 }
