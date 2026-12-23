@@ -1620,7 +1620,7 @@ export class WebEngineManager {
                     break;
                 }
                 const raw = content?.type === 'text' && typeof content.text === 'string' ? content.text : '';
-                if (runtime.source === 'user' && isSilentReplyText(raw)) {
+                if (runtime.source === 'user' && !update.checkedSilent && isSilentReplyText(raw)) {
                     runtime.unexpectedSilent = true;
                     break;
                 }

@@ -10,7 +10,7 @@ import { isAutonomousWake } from './backgroundJobRecovery.js';
 import { isSilentReplyText } from './silentReply.js';
 
 export type ChatUpdate =
-    | { kind: 'message'; messageId: string; content: ChatPromptBlock }
+    | { kind: 'message'; messageId: string; content: ChatPromptBlock; checkedSilent?: boolean }
     | { kind: 'silent'; messageId: string; backgroundWake: boolean; raw: string }
     | { kind: 'thinking'; content?: { type: 'text'; text: string } }
     | { kind: 'toolStart' | 'toolUpdate'; toolCallId: string; title?: string; status: string; rawInput?: unknown; content?: unknown; toolKind?: string }
@@ -243,7 +243,7 @@ export class WebChatSession implements ChatTransport {
                             }
                         }
                         for (const block of content) {
-                            if (block.type === 'text') post({ kind: 'message', messageId, content: block });
+                            if (block.type === 'text') post({ kind: 'message', messageId, content: block, checkedSilent: true });
                             if (block.type === 'reasoning') post({ kind: 'thinking', content: { type: 'text', text: block.text } });
                             if (block.type === 'image') {
                                 const { data, attachment } = await raceAbort(

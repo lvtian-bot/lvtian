@@ -395,4 +395,31 @@ test('multi-step replies in recovery publish each step once with distinct stable
     ]);
     const second = await run();
     assert.equal(second.length, 2);
+
+    // Partial crash after persisting only the first step reply must still recover the remaining step.
+    const partialDataDir = path.join(root, 'partial-data');
+    const partialManager = new SessionManager(partialDataDir);
+    partialManager.setDshSessionId('main', session);
+    partialManager.addMessage('main', {
+        id: autonomousReplyId(session, 1),
+        role: 'assistant',
+        source: 'autonomous_job_reply',
+        content: '第一条回执',
+        status: 'done',
+        timestamp: Date.now(),
+        completedAt: Date.now(),
+    });
+    await fs.writeFile(path.join(partialDataDir, 'background-recovery.json'), '{"since":1,"clean":false}');
+    const partialServer = new LvtianServer(
+        { workspace: root, dataDir: partialDataDir, host: '127.0.0.1', port: 0, assistantName: 'test' },
+        partialManager, new MemoryManager(root),
+        { supportsBackgroundRecovery: () => true, readBackgroundRecovery: async () => entries, stopAll: async () => {} },
+    );
+    await partialServer.start();
+    await partialServer.stop();
+    const partialMessages = new SessionManager(partialDataDir).getOrCreateSession('main').messages;
+    assert.deepEqual(partialMessages.map(m => [m.id, m.content]), [
+        [autonomousReplyId(session, 1), '第一条回执'],
+        [autonomousReplyId(session, 1, 2), '第二条回执'],
+    ]);
 });

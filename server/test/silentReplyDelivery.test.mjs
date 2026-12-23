@@ -137,6 +137,18 @@ test('前台正常对话讨论静默标记原样保留，定时任务报告仍�
     assert.equal(normalResult.text, discussed);
     assert.equal(normalResult.status.next, 'done');
 
+    const splitEvents = [
+        { type: 'turn/start', data: { turn: 1 } },
+        { type: 'step/start', data: { turn: 1, step: 1 } },
+        { type: 'user/message', surfaceOp: 'append', data: { id: 'u1', source: { kind: 'user', rpcId: 'req-1' }, content: [{ type: 'text', text: '解释标记' }] } },
+        { type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step: 1, message: { id: 'm1', content: [{ type: 'text', text: SILENT_REPORT }, { type: 'text', text: ' 是后台静默协议的标记。' }] } } },
+        { type: 'step/end', data: { turn: 1, step: 1 } },
+        { type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } },
+    ];
+    const splitResult = await runWithEvents(splitEvents, 'user', 'req-1');
+    assert.equal(splitResult.text, `${SILENT_REPORT} 是后台静默协议的标记。`);
+    assert.equal(splitResult.status.next, 'done');
+
     const reportEvents = [
         { type: 'turn/start', data: { turn: 1 } },
         { type: 'step/start', data: { turn: 1, step: 1 } },
