@@ -378,7 +378,7 @@ test('multi-step replies in recovery publish each step once with distinct stable
     const run = async () => {
         const manager = new SessionManager(dataDir);
         manager.setDshSessionId('main', session);
-        await fs.writeFile(path.join(dataDir, 'background-recovery.json'), '{"since":1,"clean":false}');
+        await fs.writeFile(path.join(dataDir, 'background-recovery.json'), '{"since":1,"multiStepSince":1,"clean":false}');
         const server = new LvtianServer(
             { workspace: root, dataDir, host: '127.0.0.1', port: 0, assistantName: 'test' },
             manager, new MemoryManager(root),
@@ -396,7 +396,7 @@ test('multi-step replies in recovery publish each step once with distinct stable
     const second = await run();
     assert.equal(second.length, 2);
 
-    // Partial crash after persisting only the first step reply must still recover the remaining step.
+    // Partial crash after persisting only the first step reply in a multi-step window must still recover the remaining step.
     const partialDataDir = path.join(root, 'partial-data');
     const partialManager = new SessionManager(partialDataDir);
     partialManager.setDshSessionId('main', session);
@@ -409,7 +409,7 @@ test('multi-step replies in recovery publish each step once with distinct stable
         timestamp: Date.now(),
         completedAt: Date.now(),
     });
-    await fs.writeFile(path.join(partialDataDir, 'background-recovery.json'), '{"since":1,"clean":false}');
+    await fs.writeFile(path.join(partialDataDir, 'background-recovery.json'), '{"since":1,"multiStepSince":1,"clean":false}');
     const partialServer = new LvtianServer(
         { workspace: root, dataDir: partialDataDir, host: '127.0.0.1', port: 0, assistantName: 'test' },
         partialManager, new MemoryManager(root),
@@ -421,5 +421,46 @@ test('multi-step replies in recovery publish each step once with distinct stable
     assert.deepEqual(partialMessages.map(m => [m.id, m.content]), [
         [autonomousReplyId(session, 1), '第一条回执'],
         [autonomousReplyId(session, 1, 2), '第二条回执'],
+    ]);
+
+    // Legacy window created before multiStepSince treats the turn-level receipt as covering the whole turn.
+    const legacyDataDir = path.join(root, 'legacy-data');
+    const legacyManager = new SessionManager(legacyDataDir);
+    legacyManager.setDshSessionId('main', session);
+    legacyManager.addMessage('main', {
+        id: autonomousReplyId(session, 1),
+        role: 'assistant',
+        source: 'autonomous_job_reply',
+        content: '第二条回执',
+        status: 'done',
+        timestamp: Date.now(),
+        completedAt: Date.now(),
+    });
+    await fs.writeFile(path.join(legacyDataDir, 'background-recovery.json'), '{"since":1,"autonomousSince":1,"clean":false}');
+    const legacyEntries = [
+        ...entries,
+        { standalone: { turn: 2, started: 20, text: '旧版首条' } },
+        { standalone: { turn: 2, step: 2, started: 20, text: '旧版第二条' } },
+    ];
+    legacyManager.addMessage('main', {
+        id: autonomousReplyId(session, 2),
+        role: 'assistant',
+        source: 'autonomous_job_reply',
+        content: '旧版第二条',
+        status: 'done',
+        timestamp: Date.now(),
+        completedAt: Date.now(),
+    });
+    const legacyServer = new LvtianServer(
+        { workspace: root, dataDir: legacyDataDir, host: '127.0.0.1', port: 0, assistantName: 'test' },
+        legacyManager, new MemoryManager(root),
+        { supportsBackgroundRecovery: () => true, readBackgroundRecovery: async () => legacyEntries, stopAll: async () => {} },
+    );
+    await legacyServer.start();
+    await legacyServer.stop();
+    const legacyMessages = new SessionManager(legacyDataDir).getOrCreateSession('main').messages;
+    assert.deepEqual(legacyMessages.map(m => [m.id, m.content]), [
+        [autonomousReplyId(session, 1), '第二条回执'],
+        [autonomousReplyId(session, 2), '旧版第二条'],
     ]);
 });

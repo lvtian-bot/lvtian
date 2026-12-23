@@ -16,6 +16,7 @@ export interface BackgroundRecoveryWindow {
 export interface BackgroundRecoveryCheckpoint {
     since: number;
     autonomousSince?: number;
+    multiStepSince?: number;
     clean: boolean;
     pending: BackgroundRecoveryWindow[];
 }
@@ -30,11 +31,17 @@ function validWindow(value: unknown): value is BackgroundRecoveryWindow {
 
 export function readRecoveryCheckpoint(value: unknown): BackgroundRecoveryCheckpoint {
     if (!value || typeof value !== 'object') throw new Error('background_recovery_invalid_checkpoint');
-    const { since, clean, pending = [], autonomousSince } = value as Record<string, unknown>;
+    const { since, clean, pending = [], autonomousSince, multiStepSince } = value as Record<string, unknown>;
     if (!validTime(since) || typeof clean !== 'boolean' || !Array.isArray(pending) || !pending.every(validWindow)) {
         throw new Error('background_recovery_invalid_checkpoint');
     }
-    return { since, clean, pending, autonomousSince: validTime(autonomousSince) ? autonomousSince : undefined };
+    return {
+        since,
+        clean,
+        pending,
+        autonomousSince: validTime(autonomousSince) ? autonomousSince : undefined,
+        multiStepSince: validTime(multiStepSince) ? multiStepSince : undefined,
+    };
 }
 
 /** Deduplicate identical or overlapping ranges without discarding an uninspected session. */

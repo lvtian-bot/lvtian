@@ -175,25 +175,33 @@ export class LvtianServer {
             pending = addRecoveryWindow(pending, { sessionId: nativeId, since: previous.since, before });
         }
         // Freeze the prior binding before startup hands work to the live chat queue.
-        // Never backfill non-job continuations from before this delivery channel existed.
+        // Never backfill non-job continuations from before this delivery channel existed,
+        // and preserve single-reply receipt semantics for windows created before multi-step delivery.
         const autonomousSince = previous?.autonomousSince ?? before;
-        this.writeBackgroundCheckpoint({ since: before, clean: false, pending, autonomousSince });
+        const multiStepSince = previous?.multiStepSince ?? before;
+        this.writeBackgroundCheckpoint({ since: before, clean: false, pending, autonomousSince, multiStepSince });
         for (const window of pending) {
             try {
                 const entries = await this.webEngine.readBackgroundRecovery(window.sessionId, window.since, window.before);
                 if (this.isDraining) return;
+                const legacyWindow = window.since < multiStepSince;
+                const { known, foregroundReceipts } = this.sessionManager.backgroundReceipts('main');
                 const jobs: BackgroundRecoveryJob[] = [];
                 for (const entry of entries) {
                     if (!('standalone' in entry)) jobs.push(entry);
                     else if (entry.standalone.started >= autonomousSince) {
+                        if (entry.standalone.step !== undefined
+                            && (entry.standalone.started < multiStepSince
+                                || (legacyWindow && known.has(autonomousReplyId(window.sessionId, entry.standalone.turn))))) {
+                            continue;
+                        }
                         this.publishAutonomousJobReply('main', { engineSessionId: window.sessionId, ...entry.standalone });
                     }
                 }
-                const { known, foregroundReceipts } = this.sessionManager.backgroundReceipts('main');
                 const jobsById = new Map(jobs.map(job => [job.jobId, job]));
                 const hasAnyReplyReceipt = (job: BackgroundRecoveryJob) =>
                     job.reportTurns.some(turn => known.has(autonomousReplyId(window.sessionId, turn)))
-                    || job.finalReply?.extra?.some(item => known.has(autonomousReplyId(window.sessionId, job.finalReply!.turn, item.step))) === true;
+                    || (!legacyWindow && job.finalReply?.extra?.some(item => known.has(autonomousReplyId(window.sessionId, job.finalReply!.turn, item.step))) === true);
                 const isCoveredByOtherReceipt = (job: BackgroundRecoveryJob, allowedTurn?: number) =>
                     Boolean(job.silent)
                     || known.has(backgroundRecoveryId(window.sessionId, job.jobId))
@@ -209,6 +217,10 @@ export class LvtianServer {
                             && !isCoveredByOtherReceipt(job, finalReply.turn);
                     })) continue;
                     const { turn, text, extra } = finalReply;
+                    if (legacyWindow && known.has(autonomousReplyId(window.sessionId, turn))) {
+                        for (const id of finalReply.jobIds) missing.delete(id);
+                        continue;
+                    }
                     const candidates: Array<{ step?: number; text: string }> = [{ text }, ...(extra ?? [])];
                     for (const item of candidates) {
                         if (!known.has(autonomousReplyId(window.sessionId, turn, item.step))) {
