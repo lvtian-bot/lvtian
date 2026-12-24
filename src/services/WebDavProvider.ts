@@ -2,7 +2,7 @@ import type { ICloudProvider, CloudFileItem, CloudFileSnapshot } from './CloudSe
 import { fetch as expoFetch } from 'expo/fetch';
 import { fsService } from './FileSystemService';
 import { downloadToFile, DownloadTimeoutError } from './NativeDownloadService';
-import CryptoJS from 'crypto-js';
+import { strictUtf8 } from '../utils/strictUtf8';
 
 export interface WebDavConfig {
     server: string; // e.g., https://dav.jianguoyun.com/dav/
@@ -63,7 +63,8 @@ export class WebDavProvider implements ICloudProvider {
     constructor(config: WebDavConfig) {
         this.server = config.server.replace(/\/+$/, ''); // Remove trailing slash
         this.account = { server: this.server, username: config.username };
-        const encodedAuth = CryptoJS.enc.Base64.stringify(CryptoJS.enc.Utf8.parse(`${config.username}:${config.password}`));
+        const bytes = strictUtf8(`${config.username}:${config.password}`);
+        const encodedAuth = btoa(Array.from(bytes, byte => String.fromCharCode(byte)).join(''));
         this.authHeader = `Basic ${encodedAuth}`;
     }
 

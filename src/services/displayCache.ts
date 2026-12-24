@@ -1,4 +1,4 @@
-import CryptoJS from 'crypto-js';
+import { sha256Hex } from '../utils/identityHash';
 import { File } from 'expo-file-system';
 import { fsService } from './FileSystemService';
 
@@ -21,7 +21,7 @@ export interface DisplayCopy {
 }
 
 export function displayKey(...identity: string[]) {
-    return CryptoJS.SHA256(JSON.stringify(identity)).toString();
+    return sha256Hex(JSON.stringify(identity));
 }
 
 function file(name: string) {

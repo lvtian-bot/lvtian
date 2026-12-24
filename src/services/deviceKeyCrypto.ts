@@ -1,5 +1,5 @@
 import * as ed from '@noble/ed25519';
-import CryptoJS from 'crypto-js';
+import { sha256, sha512 } from '@noble/hashes/sha2.js';
 import * as Crypto from 'expo-crypto';
 
 export const AUTH_NAMESPACE = 'lvtian-auth-v1';
@@ -12,40 +12,7 @@ const ED25519_SEED_BYTES = 32;
 const PEM_LINE_WIDTH = 70;
 const BASE64_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
 
-function uint8ArrayToWordArray(bytes: Uint8Array): CryptoJS.lib.WordArray {
-    const words: number[] = [];
-    for (let i = 0; i < bytes.length; i += 4) {
-        const word =
-            ((bytes[i] ?? 0) << 24)
-            | ((bytes[i + 1] ?? 0) << 16)
-            | ((bytes[i + 2] ?? 0) << 8)
-            | (bytes[i + 3] ?? 0);
-        words.push(word);
-    }
-    return CryptoJS.lib.WordArray.create(words, bytes.length);
-}
-
-function wordArrayToUint8Array(wordArray: CryptoJS.lib.WordArray): Uint8Array<ArrayBuffer> {
-    const length = wordArray.sigBytes;
-    const buffer = new ArrayBuffer(length);
-    const bytes = new Uint8Array(buffer);
-    const words = wordArray.words;
-    for (let i = 0; i < length; i++) {
-        const word = words[i >>> 2] ?? 0;
-        bytes[i] = (word >>> (24 - (i % 4) * 8)) & 0xff;
-    }
-    return bytes;
-}
-
-function sha512Bytes(message: Uint8Array): Uint8Array<ArrayBuffer> {
-    return wordArrayToUint8Array(CryptoJS.SHA512(uint8ArrayToWordArray(message)));
-}
-
-function sha256Bytes(message: Uint8Array): Uint8Array<ArrayBuffer> {
-    return wordArrayToUint8Array(CryptoJS.SHA256(uint8ArrayToWordArray(message)));
-}
-
-ed.hashes.sha512 = sha512Bytes;
+ed.hashes.sha512 = sha512;
 
 function utf8ToBytes(value: string): Uint8Array<ArrayBuffer> {
     const out: number[] = [];
@@ -193,7 +160,7 @@ export function deriveDevicePublicKey(
     const publicKey = sanitizedComment
         ? `${KEY_TYPE_ED25519} ${publicKeyBase64} ${sanitizedComment}`
         : `${KEY_TYPE_ED25519} ${publicKeyBase64}`;
-    const fingerprintDigest = bytesToBase64(sha256Bytes(keyBlob)).replace(/=+$/, '');
+    const fingerprintDigest = bytesToBase64(sha256(keyBlob)).replace(/=+$/, '');
     return {
         publicKey,
         fingerprint: `SHA256:${fingerprintDigest}`,
@@ -256,7 +223,7 @@ export function buildSshSigPayload(
     const rawPublicKey = ed.getPublicKey(seed);
     const keyBlob = buildEd25519KeyBlob(rawPublicKey);
     const messageBytes = buildSshAuthMessageBytes(params.host, params.action, timestamp, nonce);
-    const messageHash = sha512Bytes(messageBytes);
+    const messageHash = sha512(messageBytes);
 
     const signedData = concatBytes(
         utf8ToBytes(SSHSIG_MAGIC),
