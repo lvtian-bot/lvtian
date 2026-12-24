@@ -1,6 +1,6 @@
 import { replaceWithBackup } from './NativeDownloadService';
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import CryptoJS from 'crypto-js';
+import { stableHash } from '../utils/identityHash';
 import { ATTACHMENT_FILE_SIZE_LIMIT } from '../utils/attachmentBudget';
 import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
 import { Platform } from 'react-native';
@@ -543,7 +543,7 @@ class FileSystemService {
                     let id = ids.get(key);
                     if (!id) {
                         const time = recordingDate(title, folder, file.modificationTime ?? NaN);
-                        id = String(time).padStart(13, '0') + '-' + CryptoJS.SHA256(key).toString().slice(0, 16);
+                        id = String(time).padStart(13, '0') + '-' + stableHash(key);
                         await AsyncStorage.setItem(privateIndex + id, key);
                     }
                     const startedAt = privateStart(id, title, folder);

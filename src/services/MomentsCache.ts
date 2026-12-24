@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import Utf8 from 'crypto-js/enc-utf8';
+import { strictUtf8 } from '../utils/strictUtf8';
 import { stableHash } from '../utils/identityHash';
 import { displayKey, invalidateDisplayCopy, readDisplayResource } from './displayCache';
 import { momentsService, isMomentsPage, type MomentsConnection, type MomentsPage } from './MomentsService';
@@ -49,7 +49,7 @@ export const momentsCache = {
     write(identity: string, snapshot: MomentsSnapshot): Promise<void> {
         writes = writes.then(async () => {
             const raw = JSON.stringify({ identity, ...snapshot });
-            if (Utf8.parse(raw).sigBytes > maxBytes) {
+            if (strictUtf8(raw).byteLength > maxBytes) {
                 await AsyncStorage.removeItem(storageKey);
             } else {
                 await AsyncStorage.setItem(storageKey, raw);

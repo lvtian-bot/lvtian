@@ -1,6 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AutomaticTaskCache, TASK_CACHE_MAX_BYTES } from '../src/services/AutomaticTaskCache';
-import SHA256 from 'crypto-js/sha256';
 import type { AutomaticTask } from '../src/types/automaticTasks';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
@@ -29,7 +28,7 @@ describe('AutomaticTaskCache bounded identity-scoped display snapshot', () => {
 
     it('更新后仍能读取原有 SHA-256 身份对应的缓存', async () => {
         const account = '用户-α';
-        const identity = SHA256(JSON.stringify([url, account])).toString();
+        const identity = '1f5cc8d0dc874613f764a620c3ef578d3fd229a7f81195fcbcf9fc5c36a747ca';
         const snapshot = { tasks: [task], fetchedAt: Date.now() };
         await AsyncStorage.setItem('automatic-task-catalog-v1', JSON.stringify({ identity, ...snapshot }));
         expect(await new AutomaticTaskCache().read(url + '/', account)).toEqual(snapshot);

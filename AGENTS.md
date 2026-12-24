@@ -152,7 +152,7 @@
 | **国际化** | i18next | + react-i18next (启动首位加载) |
 | **编辑器** | 原生富文本 + CodeMirror 6 | `react-native-enriched-markdown` + CodeMirror 6 / Vite (WebView 单文件打包) |
 | **闪念存储** | WebDAV、统一展示缓存、独立操作队列 | 按条记录修改，在最新云端正文上应用并按版本提交 |
-| **核心库** | reanimated, gesture-handler<br>expo-file-system<br>expo-secure-store, expo-crypto, crypto-js, @noble/ed25519 | 动画/手势<br>文件系统沙盒<br>安全凭据、Ed25519 设备签名与哈希 |
+| **核心库** | reanimated, gesture-handler<br>expo-file-system<br>expo-secure-store, expo-crypto, @noble/hashes, @noble/ed25519 | 动画/手势<br>文件系统沙盒<br>安全凭据、Ed25519 设备签名与哈希 |
 
 ### 2.2 技术骨架
 

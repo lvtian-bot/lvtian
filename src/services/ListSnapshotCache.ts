@@ -1,6 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { CryptoDigestAlgorithm, digestStringAsync } from 'expo-crypto';
-import Utf8 from 'crypto-js/enc-utf8';
+import { strictUtf8 } from '../utils/strictUtf8';
 
 export const LIST_SNAPSHOT_MAX_BYTES = 256 * 1024;
 
@@ -24,7 +24,7 @@ export class ListSnapshotCache<T> {
             const identity = await this.identity(url, keyFingerprint);
             await this.writes;
             const raw = await AsyncStorage.getItem(this.storageKey);
-            if (!raw || Utf8.parse(raw).sigBytes > LIST_SNAPSHOT_MAX_BYTES) return undefined;
+            if (!raw || strictUtf8(raw).byteLength > LIST_SNAPSHOT_MAX_BYTES) return undefined;
             const value: unknown = JSON.parse(raw);
             if (!value || typeof value !== 'object') return undefined;
             const entry = value as Record<string, unknown>;
@@ -44,7 +44,7 @@ export class ListSnapshotCache<T> {
             if (!url.trim() || !keyFingerprint.trim()) return;
             const identity = await this.identity(url, keyFingerprint);
             const raw = JSON.stringify({ identity, [this.field]: items, fetchedAt });
-            if (Utf8.parse(raw).sigBytes > LIST_SNAPSHOT_MAX_BYTES) {
+            if (strictUtf8(raw).byteLength > LIST_SNAPSHOT_MAX_BYTES) {
                 await AsyncStorage.removeItem(this.storageKey);
             } else {
                 await AsyncStorage.setItem(this.storageKey, raw);

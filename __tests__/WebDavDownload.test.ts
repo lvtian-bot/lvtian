@@ -13,6 +13,19 @@ describe('WebDAV 下载', () => {
   const provider = new WebDavProvider({ server: 'https://example.test/dav', username: 'user', password: 'pass' });
   afterEach(() => jest.restoreAllMocks());
 
+  it('按 UTF-8 字节生成 Basic 认证头，保留特殊字符与 Base64 补位', async () => {
+    const username = '用户🌱';
+    const password = 'é:+/';
+    const dav = new WebDavProvider({ server: 'https://example.test', username, password });
+    const request = jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(null, { status: 404 }));
+    await dav.headFile('file.md');
+    const expected = Buffer.from(`${username}:${password}`).toString('base64');
+    expect(request.mock.calls[0]?.[1]?.headers).toMatchObject({ Authorization: `Basic ${expected}` });
+  });
+
+  it('不会将异常字符替换后发送认证请求', () => {
+    expect(() => new WebDavProvider({ server: 'https://example.test', username: '\uDC00', password: '' })).toThrow(URIError);
+  });
 
   it.each(['token', '&quot;token&quot;', '"token"'])('目录中的版本 %s 与下载、上传回执格式一致', async raw => {
     jest.spyOn(global, 'fetch').mockResolvedValueOnce(new Response(

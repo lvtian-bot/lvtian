@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { requireNativeModule } from 'expo';
 import { File, Paths } from 'expo-file-system';
 import { PermissionsAndroid, Platform } from 'react-native';
-import CryptoJS from 'crypto-js';
+import { stableHash } from '../utils/identityHash';
 import { recordingDate, recordingMonth } from '../utils/recordingTime';
 import { classifyRecordingFailure, RecordingTransferError } from './recordingTransferDiagnostics';
 import type { LocalRecording } from './FileSystemService';
@@ -84,7 +84,7 @@ function localRecording(media: MediaRecording, id?: string): LocalRecording | nu
     const title = name.slice(0, -extension.length);
     const stamp = id ? Number(id.slice(0, 13)) : NaN;
     const startedAt = recordingMonth(stamp) === month ? stamp : recordingDate(title, month, modifiedAt);
-    const key = id ?? String(startedAt).padStart(13, '0') + '-' + CryptoJS.SHA256(uri).toString().slice(0, 16);
+    const key = id ?? String(startedAt).padStart(13, '0') + '-' + stableHash(uri);
     return idPattern.test(key) ? { id: key, title, startedAt, uri } : null;
 }
 
