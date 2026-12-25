@@ -119,11 +119,14 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
 
     for (const [mode, policy] of [['danger-full-access', 'never'], ['workspace-write', 'ask']]) {
         const previous = sessions.getDshSessionId('main');
+        // 这里直接调用引擎，不经过聊天入库；为当前一代补入一条真实交流的样本。
+        sessions.addMessage('main', { role: 'user', content: `切换前-${mode}`, id: mode, timestamp: Date.now(), status: 'sent' });
         assert.ok(setDshPermissionMode(mode, dshProfileDir));
         await engine.triggerHandover('main', 'permission_switch');
         const after = JSON.parse(await ask('检查权限'));
         assert.notEqual(sessions.getDshSessionId('main'), previous);
-        assert.match(after.prompt, /原会话内容/);
+        assert.equal(JSON.parse(after.prompt.split('\n\n')[1]).recentMessages, `用户: 切换前-${mode}`);
+        assert.doesNotMatch(after.prompt, /原会话内容/);
         assert.deepEqual(after.permission, { mode, policy });
     }
     assert.equal(await ask('审批四', false), 'rejected');
