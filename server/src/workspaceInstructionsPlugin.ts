@@ -3,6 +3,8 @@ import type { Context } from '@deepseek-ai/cordis';
 import { interpolate } from '@deepseek-ai/cordis-plugin-loader';
 import * as WorkspaceInstructions from '@deepseek-ai/dsh-agent-instructions';
 import type { FileSystem, FsTarget } from '@deepseek-ai/dsh-fs';
+import { trustedDelegate } from './delegationIdentity.js';
+import { INDEPENDENT_PRESET } from './webChatPreset.js';
 
 export const inject = ['loader'];
 
@@ -60,19 +62,21 @@ export async function scopedInstructionFiles(ctx: Context, cwd: string, setupSig
 
 export function apply(ctx: Context, options?: { preset?: string }): void {
     ctx.on('agent/created', async ({ agent, signal }) => {
-        if (options?.preset && agent.session.header.agentPreset !== options.preset) return;
+        const header = agent.session.header;
+        const independent = header.agentPreset === INDEPENDENT_PRESET;
+        if (options?.preset && header.agentPreset !== options.preset && !independent) return;
         const entry = [...ctx.loader.entries()].find(({ options }) =>
             options.id === 'agent-instructions' && options.name === '@deepseek-ai/dsh-agent-instructions');
         if (!entry) throw new Error('DSH agent-instructions configuration is missing');
         const config = WorkspaceInstructions.Config(interpolate(entry.ctx, entry.options.config));
-        const header = agent.session.header;
         const child = header.origin === 'subagent' || header.parentSession || (header.delegationDepth ?? 0) > 0;
-        if (child || !header.cwd) {
+        if (independent || (child && !trustedDelegate(agent.session)) || !header.cwd) {
             await agent.ctx.plugin(WorkspaceInstructions, config);
             return;
         }
         const instructionFileCandidates = [...new Set([
-            ...(config.instructionFileCandidates ?? ['AGENTS.md', 'CLAUDE.md']), 'AGENTS.md', ...PERSONAL_FILES,
+            ...(config.instructionFileCandidates ?? ['AGENTS.md', 'CLAUDE.md']), 'AGENTS.md',
+            ...(child ? SHARED_WORKSPACE_FILES : PERSONAL_FILES),
         ])];
         const fs = await scopedInstructionFiles(agent.ctx, header.cwd, signal);
         const loaderCtx = fs ? agent.ctx.isolate('fs') : agent.ctx;

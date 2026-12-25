@@ -6,6 +6,7 @@ import yaml from 'yaml';
 import { writeDshOverlay } from './dshOverlay.js';
 
 export const CHAT_PRESET = 'lvtian-chat';
+export const INDEPENDENT_PRESET = 'lvtian-independent';
 
 // 任务管理仅在本人主聊天轮次开启，提问通过消息传递。Schedule 和共享交互服务继续由宿主提供。
 const excludedPlugins = new Set(['command-goal', 'tool-goal', 'tool-ask-user', 'tool-schedule']);
@@ -56,10 +57,14 @@ export async function prepareChatPreset(root: string, taskTools: boolean, dshHom
     preset.id = 'preset-lvtian-chat';
     preset.config.id = CHAT_PRESET;
     preset.config.plugins = preset.config.plugins.filter(p => !excluded.has(p.id));
+    const independent = structuredClone(preset);
+    independent.id = `preset-${INDEPENDENT_PRESET}`;
+    independent.config.id = INDEPENDENT_PRESET;
+    independent.config.plugins = independent.config.plugins.filter(p => p.id !== 'tool-schedule');
     if (taskTools) preset.config.plugins.push({
         id: 'lvtian-task-tool-bridge', config: { web: true }, name: fileURLToPath(new URL('./nativeTaskToolBridge.js', import.meta.url)),
     });
-    return writeDshOverlay(root, 'managed-chat', [...host, { insert: [preset, {
+    return writeDshOverlay(root, 'managed-chat', [...host, { insert: [preset, independent, {
         id: 'lvtian-chat-instructions', name: fileURLToPath(new URL('./workspaceInstructionsPlugin.js', import.meta.url)),
         config: { preset: CHAT_PRESET },
     }, {

@@ -9,13 +9,14 @@ import yaml from 'yaml';
 import { WebEngineManager } from '../dist/webEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
+import { readCaptures } from './fixtures/contextCapturePlugin.mjs';
 
 const text = message => message.content.filter(block => block.type === 'text').map(block => block.text).join('\n');
 const files = request => request.filter(message => message.source?.kind === 'agent-instructions');
 const directInput = request => request.findLast(message => message.source?.kind === 'user');
 const changes = message => message.source.changes.map(({ path: file, action }) => [path.basename(file), action]);
 
-test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复、独立子代理范围', { timeout: 45_000 }, async t => {
+test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复、分身范围', { timeout: 60_000 }, async t => {
     const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-acp-context-'));
     const workspace = path.join(root, 'workspace');
     const dataDir = path.join(root, 'data');
@@ -78,7 +79,7 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
         assert.equal(statuses.at(-1)?.[0], 'done', JSON.stringify(statuses));
     }
     async function captured() {
-        return (await fs.readFile(captureFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        return readCaptures(captureFile);
     }
 
     startEngine();
@@ -140,22 +141,24 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     assert.ok(readRequests[1].every(message => !text(message).includes('按需读取的日记-1')));
     assert.ok(readRequests[1].every(message => !text(message).includes('自定义子目录档案不得自动加载')));
 
-    await ask('启动独立子代理');
-    let child;
-    for (let attempt = 0; attempt < 50 && !child; attempt++) {
-        child = (await captured()).find(request => {
-            return request.some(message => message.source?.kind === 'agent-message'
-                && message.content.some(block => block.type === 'text' && block.text === '独立子代理验证专用输入'));
-        });
-        if (!child) await delay(100);
+    async function childRequest(input) {
+        for (let attempt = 0; attempt < 60; attempt++) {
+            const child = (await captured()).find(request => request.some(message =>
+                message.source?.kind === 'agent-message' && text(message).includes(input)));
+            if (child) return child;
+            await delay(100);
+        }
+        assert.fail(`分身未发出模型请求：${input}`);
     }
-    assert.ok(child, '独立子代理未发出模型请求');
-    assert.ok(child.every(message => !text(message).includes('.lvtian/chat/outbox/')));
-    assert.deepEqual(files(child).flatMap(changes).map(([name]) => name), ['AGENTS.md', 'PROJECT.md']);
-    for (const description of guidance.values()) assert.ok(child.every(message => !text(message).includes(description)));
-    for (const [name, content] of contents) {
-        if (name !== 'AGENTS') assert.ok(child.every(message => !text(message).includes(content)));
-    }
+    await ask('启动分身');
+    const child = await childRequest('分身验证专用输入');
+    const shared = child.map(text).join('\n');
+    assert.ok(shared.includes(localRules.trim()));
+    assert.doesNotMatch(shared, /第一问|\.lvtian\/chat\/outbox\/|先使用 lvtian-management 技能|You are a coding agent/);
+    assert.deepEqual(files(child).flatMap(changes).map(([name]) => name),
+        ['AGENTS.md', 'PROJECT.md', 'SOUL.md', 'IDENTITY.md', 'USER.md', 'MEMORY.md']);
+    for (const description of guidance.values()) assert.equal(shared.split(description).length, 2);
+    assert.ok(shared.includes(updated) && !shared.includes(contents.get('SOUL')));
 
     if (process.platform !== 'win32') {
         const outside = path.join(root, 'outside.md');
@@ -180,4 +183,9 @@ test('真实主聊天 Web：原文、按需读日记、同会话刷新和恢复�
     assert.ok(!text(files(resumed).at(-1)).includes(guidance.get('USER')));
     assert.match(text(files(resumed).at(-1)), /Instructions removed: .*USER\.md/);
     assert.equal(files(resumed).filter(message => message.source.baseline).length, 1);
+    await fs.writeFile(path.join(workspace, 'USER.md'), '分身恢复后的新偏好');
+    await ask('继续分身');
+    const continued = await childRequest('分身冷恢复输入');
+    assert.match(text(files(continued).at(-1)), /分身恢复后的新偏好/);
+    assert.ok(continued.every(message => !text(message).includes('工作区外文件不得自动加载')));
 });

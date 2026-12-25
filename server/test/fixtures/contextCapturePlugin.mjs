@@ -4,6 +4,12 @@ import { setSandboxMode } from '@deepseek-ai/dsh-sandbox-policy';
 
 export const inject = ['llm'];
 
+// Web 宿主可能正在追加下一条大请求，只消费已经完整写入换行符的记录。
+export async function readCaptures(file) {
+    const text = await fs.promises.readFile(file, 'utf8');
+    return text.split('\n').slice(0, -1).map(line => JSON.parse(line));
+}
+
 export function apply(ctx, config) {
     if (config.commands) ctx.on('tools/execute', (exec, next) => {
         if (exec.name === 'lvtian_subagent_at' && exec.arguments.name === 'downgrade') {
@@ -27,8 +33,10 @@ export function apply(ctx, config) {
             const snapshot = config.commands ? { input, messages: request.messages, tools: request.tools.map(t => t.name) } : request.messages;
             fs.appendFileSync(config.captureFile, JSON.stringify(snapshot) + '\n');
             const tool = config.commands?.[input] ?? (input === '按需读取日记' ? { name: 'read', args: { file_path: config.dailyPath } }
-                : input === '启动独立子代理' ? { name: 'subagent', args: {
-                    name: 'context-test', description: '验证独立子代理范围', prompt: '独立子代理验证专用输入',
+                : input === '启动分身' ? { name: 'subagent', args: {
+                    name: 'context-test', description: '验证分身范围', prompt: '分身验证专用输入',
+                } } : input === '继续分身' ? { name: 'send_message', args: {
+                    agent: 'context-test', message: '分身冷恢复输入',
                 } } : undefined);
             if (tool && !this.issuedTools.has(input)) {
                 this.issuedTools.add(input);
