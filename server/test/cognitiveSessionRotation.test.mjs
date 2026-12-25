@@ -9,6 +9,7 @@ import { WebEngineManager, createMockWebConnection } from './fixtures/chatContra
 import { MemoryManager } from '../dist/memoryManager.js';
 
 const delay = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const handoff = (summary, changes = {}) => JSON.stringify({ summary, add: [], update: [], remove: [], ...changes });
 
 function createTempDir(prefix) {
     return fs.mkdtempSync(path.join(os.tmpdir(), prefix));
@@ -225,7 +226,7 @@ test('ContextConsolidator 将模板和对话交给模型服务并原子写入提
             prepareModel: async () => ({
                 summarize: async (system, content) => {
                     capturedRequest = { system, content };
-                    return '### 1. 核心共识与最终盘面\n- 确立 3 小时空闲加 20% 容量双重门禁。';
+                    return handoff('### 1. 核心共识与最终盘面\n- 确立 3 小时空闲加 20% 容量双重门禁。');
                 },
             }),
         });
@@ -236,8 +237,8 @@ test('ContextConsolidator 将模板和对话交给模型服务并原子写入提
         assert.ok(sm.hasPendingBackground('main'));
         assert.strictEqual(sm.getPendingBackground('main'), result);
 
-        assert.match(capturedRequest.system, /为下一次会话写一份交接摘要/);
-        assert.match(capturedRequest.content, /控制在 500 字以内/);
+        assert.match(capturedRequest.system, /把分散在不同位置的同一话题合在一起/);
+        assert.doesNotMatch(capturedRequest.content, /字以内/);
         assert.ok(capturedRequest.content.includes('3 小时空闲加 20%'));
     } finally {
         cleanupTempDir(tmpDir);
@@ -253,7 +254,7 @@ test('缺失和空白的摘要模板共用备用指令', async () => {
         fs.writeFileSync(promptPath, '  \n');
         const blank = await new ContextConsolidator(sm, { promptPath }).loadPromptTemplate();
         assert.equal(blank, missing);
-        assert.match(blank, /不推断偏好或授权/);
+        assert.equal(blank, await new ContextConsolidator(sm).loadPromptTemplate());
     } finally {
         cleanupTempDir(tmpDir);
     }
@@ -306,7 +307,7 @@ test('ContextConsolidator scanAllSessions 扫描多个会话并仅提炼符合�
         const consolidator = new ContextConsolidator(sm, {
             idleTimeoutMs: 100000,
             minCapacityRatio: 0.2,
-            prepareModel: async () => ({ summarize: async () => '新提要' }),
+            prepareModel: async () => ({ summarize: async () => handoff('新提要') }),
         });
 
         const consolidated = await consolidator.scanAllSessions();
@@ -510,7 +511,7 @@ test('ContextConsolidator 在提炼等待期间发生新交互或轮换时丢弃
                 summarize: async () => {
                     markStarted();
                     await modelGate;
-                    return '过时的旧对话提炼备忘录';
+                    return handoff('过时的旧对话提炼备忘录', { add: ['过时事项'] });
                 },
             }),
         });
@@ -612,7 +613,7 @@ test('提炼覆盖整段会话：最早的结论不会因为消息条数被丢�
             prepareModel: async () => ({
                 summarize: async (_system, content) => {
                     captured = content;
-                    return '整段会话提要';
+                    return handoff('整段会话提要');
                 },
             }),
         });
@@ -625,14 +626,13 @@ test('提炼覆盖整段会话：最早的结论不会因为消息条数被丢�
     }
 });
 
-test('提炼读取服务端全部历史：轮换前的对话不会被排除', async () => {
+test('提炼和近期节选都不越过当前底层会话的起点', async () => {
     const tmpDir = createTempDir('lvtian-history-dialogue-');
     try {
         const sm = new SessionManager(tmpDir);
         sm.addMessage('main', { id: 'u-old', role: 'user', content: '很早以前定下的暗号是青竹', timestamp: 1, status: 'sent' });
         sm.addMessage('main', { id: 'a-old', role: 'assistant', content: '记住了', timestamp: 2, status: 'done' });
-        // 模拟发生了一次轮换：之后的提炼若按 activeSessionStartSeq 截断，就会漏掉上面的历史
-        sm.resetSessionUsage('main', 99);
+        sm.resetSessionUsage('main');
         sm.addMessage('main', { id: 'u-new', role: 'user', content: '轮换后的新话题', timestamp: 3, status: 'sent' });
         sm.recordActivity('main', Date.now() - 4 * 60 * 60 * 1000);
         sm.setUsage('main', 40000, 128000);
@@ -642,17 +642,119 @@ test('提炼读取服务端全部历史：轮换前的对话不会被排除', as
             prepareModel: async () => ({
                 summarize: async (_system, content) => {
                     captured = content;
-                    return '完整历史提要';
+                    return handoff('本次交流');
                 },
             }),
         });
 
         await consolidator.consolidate('main');
-        assert.ok(captured.includes('暗号是青竹'), '轮换前的历史必须进入提炼输入');
+        assert.doesNotMatch(captured + sm.getVerbatimExcerpts('main'), /青竹/);
+        assert.match(captured, /1970-01-01T00:00:00.003Z/);
         assert.ok(captured.includes('轮换后的新话题'));
     } finally {
         cleanupTempDir(tmpDir);
     }
+});
+
+test('三代交接只传本代交流，清单按编号增删，未涉及事项逐字保留', async t => {
+    const dir = createTempDir('lvtian-three-generations-');
+    t.after(() => cleanupTempDir(dir));
+    const sm = new SessionManager(dir);
+    const first = ['12 月 1 日：清点样品\n  待到货', '待核对报价', '待安排会议', '待答复', '待交付'];
+    const second = [first[0], '已核对报价，待审批', '暂缓安排会议，等通知', '寄出回执'];
+    const inputs = [];
+    const answers = [handoff('前代摘要', { add: first }), handoff('本代摘要', {
+        update: [{ id: 2, text: second[1] }, { id: 3, text: second[2] }], remove: [4, 5], add: [second[3]],
+    }), handoff('末代摘要')];
+    const cc = new ContextConsolidator(sm, { prepareModel: async () => ({ summarize: async (_, body) => {
+        inputs.push(JSON.parse(body.split('\n\n')[1]));
+        return answers.shift();
+    } }) });
+    const tracker = {};
+    const engine = new WebEngineManager(dir, new MemoryManager(dir), sm, { connectEngine: connectMockEngine(createMockEngine(tracker)) });
+    t.after(() => engine.stopAll());
+    const session = sm.getOrCreateSession('main');
+    sm.addMessage('main', { id: 'u0', role: 'user', content: '旧代独有话题', timestamp: 1, status: 'sent' });
+    sm.addMessage('main', { id: 'report', role: 'assistant', source: 'native_task_report', content: '自动报告', timestamp: 2, status: 'done' });
+    const turn = async (id, content) => {
+        sm.resetBindingForHandoff('main');
+        const { reply } = sm.beginChatTurn('main', { id, role: 'user', content, timestamp: Date.now() }, 'reply-' + id);
+        await engine.execute('main', reply.id, content, { onDelta() {}, onToolCall() {}, onStatusChange() {} });
+        sm.finishChatTurn('main', reply.id, 'completed', {});
+        return JSON.parse(tracker.prompts.at(-1).text.split('\n\n')[1]);
+    };
+    assert.equal(await cc.consolidate('main'), '前代摘要');
+    assert.equal(session.openItems, undefined);
+    const middle = await turn('u1', '报价核对完待审批；会议暂缓；不必答复且已交付；要寄出回执');
+    assert.deepEqual(middle.openItems, first);
+    assert.equal(middle.recentMessages, '用户: 旧代独有话题');
+    assert.doesNotMatch(inputs[0].dialogue, /自动报告/);
+    assert.equal(await cc.consolidateNow('main'), '本代摘要');
+    assert.doesNotMatch(JSON.stringify(inputs[1]), /前代摘要|旧代独有话题/);
+    assert.deepEqual(inputs[1].openItems, first.map((text, i) => ({ id: i + 1, text })));
+    assert.deepEqual(session.openItems, first);
+    const last = await turn('u2', '新话题');
+    assert.deepEqual(last.openItems, second);
+    assert.doesNotMatch(JSON.stringify(last), /前代摘要|旧代独有话题|新话题/);
+    assert.equal(await cc.consolidateNow('main'), '末代摘要');
+    assert.doesNotMatch(inputs[2].dialogue, /报价|旧代独有话题|摘要/);
+    assert.deepEqual(new SessionManager(dir).getOrCreateSession('main').pendingOpenItems, second);
+});
+
+test('清单变更无效、输出过大都不污染已交付事项，空摘要仍可清空清单', async t => {
+    const dir = createTempDir('lvtian-bad-handoff-');
+    t.after(() => cleanupTempDir(dir));
+    const sm = new SessionManager(dir);
+    sm.stageHandoff('main', '旧摘要', ['待处理']);
+    sm.clearPendingBackground('main', 1);
+    sm.addMessage('main', { id: 'u', role: 'user', content: '新讨论', timestamp: 1, status: 'sent' });
+    for (const invalid of ['非 JSON', '{"summary":"缺字段"}', handoff('截断').slice(0, -1), handoff('重号', {
+        update: [{ id: 1, text: '新进展' }], remove: [1],
+    }), handoff('越界', { remove: [2] }), handoff('空事项', { add: [' '] }), handoff('超'.repeat(30_000))]) {
+        const cc = new ContextConsolidator(sm, { prepareModel: async () => ({ summarize: async () => invalid }) });
+        assert.equal(await cc.consolidateNow('main'), null);
+        assert.equal(sm.hasPendingBackground('main'), false);
+        assert.deepEqual(sm.getOrCreateSession('main').openItems, ['待处理']);
+    }
+    const cc = new ContextConsolidator(sm, { prepareModel: async () => ({ summarize: async () => handoff('', { remove: [1] }) }) });
+    await cc.consolidateNow('main');
+    assert.equal(sm.hasPendingBackground('main'), true);
+    assert.deepEqual(sm.getOrCreateSession('main').pendingOpenItems, []);
+    sm.clearPendingBackground('main', 2);
+    assert.deepEqual(new SessionManager(dir).getOrCreateSession('main').openItems, []);
+});
+
+test('交接首轮拒绝后重启重试：冻结上一代的原文范围，保留候选直到成功', async t => {
+    const dir = createTempDir('lvtian-retry-boundary-');
+    t.after(() => cleanupTempDir(dir));
+    const attempt = async (id, reason) => {
+        const sm = new SessionManager(dir);
+        if (reason === 'refusal') {
+            sm.addMessage('main', { id: 'u', role: 'user', content: '之前的消息', timestamp: 1, status: 'sent' });
+            sm.stageHandoff('main', '待用摘要', ['确认时间']);
+            sm.resetBindingForHandoff('main');
+        }
+        const { reply } = sm.beginChatTurn('main', { id, role: 'user', content: id, timestamp: Date.now() }, 'reply-' + id);
+        let history;
+        const engine = new WebEngineManager(dir, new MemoryManager(dir), sm, { connectEngine: connectMockEngine({
+            create: () => 'engine', resume: () => 'engine', prompt: async c => {
+                history = JSON.parse(c.blocks[0].text.split('\n\n')[1]);
+                return reason;
+            },
+        }) });
+        await engine.execute('main', reply.id, id, { onDelta() {}, onToolCall() {}, onStatusChange() {} });
+        sm.finishChatTurn('main', reply.id, reason === 'refusal' ? 'error' : 'completed', {});
+        await engine.stopAll();
+        assert.deepEqual(history, { summary: '待用摘要', openItems: ['确认时间'], recentMessages: '用户: 之前的消息' });
+        return sm.getOrCreateSession('main');
+    };
+    const failed = await attempt('拒绝请求', 'refusal');
+    assert.equal(failed.handoffPending, true);
+    assert.equal(failed.openItems, undefined);
+    const success = await attempt('重试请求', 'end_turn');
+    assert.deepEqual(success.openItems, ['确认时间']);
+    assert.equal(success.pendingOpenItems, undefined);
+    assert.equal(success.handoffEndSeq, undefined);
 });
 
 test('超长会话分段提炼再合并：不截断、不丢中间内容', async () => {
@@ -676,10 +778,11 @@ test('超长会话分段提炼再合并：不截断、不丢中间内容', async
         const consolidator = new ContextConsolidator(sm, {
             promptPath: path.join(tmpDir, 'summary-prompt.md'),
             prepareModel: async () => ({
-                contextWindow: 8192 + 7 + 200,
+                contextWindow: 8192 + 7 + 400,
                 summarize: async (_system, content) => {
                     calls.push(content);
-                    return `局部备忘 ${calls.length}`;
+                    assert.ok(Buffer.byteLength(content) <= 400);
+                    return content.startsWith('以下局部记录') ? handoff('合并结果') : `局部备忘 ${calls.length}`;
                 },
             }),
         });
@@ -691,11 +794,44 @@ test('超长会话分段提炼再合并：不截断、不丢中间内容', async
         for (let i = 1; i <= 6; i++) {
             assert.ok(joined.includes(`第${i}段关键内容`), `第 ${i} 段不能丢`);
         }
-        assert.match(calls[0], /控制在 400 字以内/);
-        assert.match(calls.at(-1), /按时间顺序合并以下局部摘要，控制在 500 字以内/);
+        assert.doesNotMatch(joined, /字以内/);
+        assert.match(calls[0], /只写本段的局部记录/);
+        assert.match(calls.at(-1), /请跨段合并同一话题/);
         assert.strictEqual(sm.getPendingBackground('main'), result);
     } finally {
         cleanupTempDir(tmpDir);
+    }
+});
+
+test('超长局部记录再次归并，最终调用才附清单；无法缩减或中途失败则不落盘', async t => {
+    const dir = createTempDir('lvtian-recursive-merge-');
+    t.after(() => cleanupTempDir(dir));
+    const sm = new SessionManager(dir);
+    sm.stageHandoff('main', '上代', ['未完成事项']);
+    sm.clearPendingBackground('main', 1);
+    sm.addMessage('main', { id: 'long', role: 'user', status: 'sent', timestamp: 1, content: '长话题🧩'.repeat(300) });
+    for (const mode of ['failed', 'stalled', 'ok']) {
+        const calls = [];
+        const cc = new ContextConsolidator(sm, { maxDialogueChars: 300, prepareModel: async () => ({
+            summarize: async (_, input) => {
+                calls.push(input);
+                if (input.includes('请跨段合并同一话题')) return handoff('已归并');
+                if (mode === 'failed' && calls.length === 2) return null;
+                if (mode === 'stalled') return '无'.repeat(300);
+                return input.includes('长话题') ? '归并'.repeat(40) : '局部记录';
+            },
+        }) });
+        const result = await cc.consolidateNow('main');
+        assert.ok(calls.every(c => c.length <= 300 && !/[\ud800-\udfff]/u.test(c)));
+        assert.ok(calls.slice(0, -1).every(c => !c.includes('未完成事项')));
+        if (mode === 'ok') {
+            assert.equal(result, '已归并');
+            assert.ok(calls.some(c => c.includes('---')));
+            assert.match(calls.at(-1), /未完成事项/);
+        } else {
+            assert.equal(result, null);
+            assert.equal(sm.hasPendingBackground('main'), false);
+        }
     }
 });
 
@@ -806,7 +942,7 @@ test('ContextConsolidator 预生成提前量：早于「门禁-提前量」不�
         const consolidator = new ContextConsolidator(sm, {
             idleTimeoutMs: 10_000,
             consolidationLeadMs: 2_000,
-            prepareModel: async () => ({ summarize: async () => '预生成提要内容' }),
+            prepareModel: async () => ({ summarize: async () => handoff('预生成提要内容') }),
         });
 
         sm.recordActivity('main', Date.now() - 7_500);
@@ -845,7 +981,7 @@ test('预生成后主人提前回来：丢弃提要、保持原 DSH 会话，不
         sm.setUsage('main', 40000, 128000); // 容量过线
 
         // 2h58m：提前窗口内已生成提要，但还没满 3h
-        sm.setPendingBackground('main', '预生成但尚未生效的提要');
+        sm.stageHandoff('main', '预生成但尚未生效的提要', ['不应进入正式清单']);
         sm.recordActivity('main', Date.now() - (2 * 60 + 58) * 60 * 1000);
 
         await engine.execute('main', 'asst-2', '我回来了', {
@@ -858,6 +994,8 @@ test('预生成后主人提前回来：丢弃提要、保持原 DSH 会话，不
         assert.strictEqual(sm.getDshSessionId('main'), firstSession, '未满 3h 不应轮换');
         assert.strictEqual(tracker.createdSessions.length, 1);
         assert.strictEqual(sm.hasPendingBackground('main'), false, '提前回来应丢弃预生成提要');
+        assert.equal(sm.getOrCreateSession('main').openItems, undefined);
+        assert.equal(new SessionManager(tmpDir).getOrCreateSession('main').pendingOpenItems, undefined);
         assert.ok(!tracker.prompts[1].text.includes('预生成但尚未生效的提要'));
 
         await engine.stopAll();

@@ -1635,8 +1635,8 @@ export class LvtianServer {
     /** Preserve results that arrived after the handoff summary was prepared. */
     private appendPendingReport(sessionId: string, marker: string, text: string): void {
         const background = this.sessionManager.getPendingBackground(sessionId);
-        if (!background) return;
-        const updated = background.includes(marker) ? background : `${background}\n\n${marker}\n${text}`;
+        if (!background && !this.sessionManager.hasPendingBackground(sessionId)) return;
+        const updated = background?.includes(marker) ? background : `${background ? background + '\n\n' : ''}${marker}\n${text}`;
         this.sessionManager.setPendingBackground(sessionId, updated, true);
     }
 
