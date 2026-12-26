@@ -3,6 +3,12 @@ import type { Desktop, Update } from './bridge';
 import type { UpdateStatus } from './updates';
 
 const desktop: Desktop = {
+    tool: (workspace, messageId, toolId) => ipcRenderer.invoke('tool', workspace, messageId, toolId),
+    preview: (workspace, request, file) => ipcRenderer.invoke('preview', workspace, request, file),
+    save: request => ipcRenderer.invoke('save', request),
+    dismiss: request => ipcRenderer.send('dismiss', request),
+    reveal: request => ipcRenderer.send('reveal', request),
+    browse: url => ipcRenderer.invoke('browse', url),
     version: () => ipcRenderer.invoke('app-version'),
     updateStatus: () => ipcRenderer.invoke('update-status'),
     update: action => ipcRenderer.send('update-action', action),

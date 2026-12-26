@@ -1,5 +1,8 @@
-import { app, BrowserWindow, clipboard, ipcMain, session } from 'electron';
+import { app, BrowserWindow, clipboard, dialog, ipcMain, session, shell } from 'electron';
 import { join } from 'node:path';
+import { Delivery, webAddress } from './delivery';
+import type { Workspace } from './bridge';
+import type { FileReference } from './chatResources';
 import { Connection } from './connection';
 import { formatShortFingerprint } from '../../src/services/deviceKeyCrypto';
 import { readDevice, saveAddress } from './device';
@@ -63,6 +66,40 @@ else {
         });
         ipcMain.on('action', (_event, action) => connection?.send(action));
         ipcMain.handle('history', (_event, cursor) => connection?.history(cursor) ?? null);
+        let delivery: Delivery | undefined;
+        const resources = (target: Workspace) => connection?.chatResources(target?.address, target?.scope);
+        ipcMain.handle('tool', async (_event, target: Workspace, messageId: string, toolId: string) =>
+            resources(target)?.tool(messageId, toolId).catch(() => null) ?? null);
+        ipcMain.handle('preview', async (_event, target: Workspace, request: string, file: FileReference) => {
+            const client = resources(target);
+            if (!client || typeof request !== 'string' || !request) return null;
+            delivery?.close();
+            const current = delivery = new Delivery(request, client);
+            try { return await current.open(file); }
+            catch { current.close(); return null; }
+        });
+        ipcMain.handle('save', (_event, request) => {
+            const win = window;
+            if (!win || !delivery || delivery.request !== request) return 'failed';
+            return delivery.save(async name => {
+                const result = await dialog.showSaveDialog(win, { defaultPath: join(app.getPath('downloads'), name) });
+                return result.canceled ? undefined : result.filePath;
+            });
+        });
+        ipcMain.on('dismiss', (_event, request) => {
+            if (delivery && delivery.request === request) {
+                delivery.close();
+                delivery = undefined;
+            }
+        });
+        ipcMain.on('reveal', (_event, request) => {
+            if (delivery?.savedPath && delivery.request === request) shell.showItemInFolder(delivery.savedPath);
+        });
+        ipcMain.handle('browse', async (_event, href: string) => {
+            const url = webAddress(href);
+            if (!url) return false;
+            try { await shell.openExternal(url); return true; } catch { return false; }
+        });
         createWindow();
         app.on('activate', () => { if (!window) createWindow(); });
     });

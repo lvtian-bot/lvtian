@@ -1,9 +1,10 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import MarkdownIt from 'markdown-it';
+import { ChatContent, FileDialog, type Target } from './ChatContent';
+import { WorkRecords } from './WorkRecords';
 import { getChatTimeline } from '../../src/utils/chatTimeline';
-import { formatChatSeparator, isPlainChatText } from '../../src/utils/chatDate';
+import { formatChatSeparator } from '../../src/utils/chatDate';
 import { colors } from '../../src/utils/theme';
 import { ChatApprovalCard } from '../../src/components/ChatApprovalCard';
 import { ChatQuestionBubble, AnsweredQuestions, QuickReplies, type QuestionDraft } from '../../src/components/ChatReplies';
@@ -16,11 +17,6 @@ import type { Chat, reduce } from './chat';
 
 const api = window.lvtian;
 const styles = chatSurfaceStyles(colors);
-const md = new MarkdownIt({ html: false, breaks: true }).disable(['image', 'link', 'autolink']);
-const TextBody = React.memo(function Body({ content }: { content: string }) {
-    if (isPlainChatText(content)) return <div className="plain">{content}</div>;
-    return <div className="markdown" dangerouslySetInnerHTML={{ __html: md.render(content) }} />;
-});
 
 interface Props {
     state: Chat;
@@ -34,6 +30,9 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
     const { t, i18n } = useTranslation();
     const metrics = useSettingsFont();
     const [draft, setDraft] = useState('');
+    const [records, setRecords] = useState(false);
+    const [target, open] = useState<Target>();
+    const workspace = useMemo(() => ({ address: state.address, scope: state.scope }), [state.address, state.scope]);
     const [loading, setLoading] = useState(false);
     const [historyFailed, setHistoryFailed] = useState(false);
     const input = useRef<HTMLTextAreaElement>(null);
@@ -77,9 +76,13 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
             node.scrollTop = node.scrollHeight - anchor.current;
             anchor.current = null;
         } else if (follow.current) node.scrollTop = node.scrollHeight;
-    }, [rows, questions, pending, approvals, visible, draft, loading]);
+    }, [rows, questions, pending, approvals, visible, draft, loading, records]);
     useEffect(() => {
-        if (visible && online) input.current?.focus();
+        if (visible && online && !records) input.current?.focus();
+    }, [visible, online, records]);
+    useEffect(() => {
+        // 预览和保存只属于打开时的连接，重连时不自动重放保存对话框。
+        if (!visible || !online) open(undefined);
     }, [visible, online]);
     const earlier = async () => {
         if (!online || !before || loading) return;
@@ -93,10 +96,13 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
         }
     };
     const stop = running && (!draft.trim() || questions.length > 0);
-    return <>
+    return <div className="workspace">
+        <div className="thread">
         <header>
-            <img src={avatar} alt=""/>
-            <div className="identity">{t('about.appName')}
+            <button className="avatar" onClick={() => setRecords(!records)} aria-label={t('workRecords.title')}
+                aria-expanded={records} title={t('workRecords.title')}><img src={avatar} alt=""/></button>
+            <div className="identity"><button onClick={() => setRecords(!records)}
+                aria-expanded={records} title={t('workRecords.title')}>{t('about.appName')}</button>
                 {status ? <button onClick={configure}>{status}</button> :
                     cue && <small>{t('assistant.headerActivity.' + cue)}</small>}
             </div>
@@ -125,8 +131,7 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
                             <View style={[styles.bubble, user ? styles.userBubble : styles.assistantBubble]}>
                                 {row.quote && <blockquote>{row.quote.preview}</blockquote>}
                                 {row.attachments?.map((a, i) => <small key={i}>{a.name}</small>)}
-                                {!!row.replyImages?.length && <small>{t('chat.attachedImage')}</small>}
-                                {user ? <div className="plain">{row.content}</div> : <TextBody content={row.content}/>}
+                                {user ? <div className="plain">{row.content}</div> : <ChatContent content={row.content} images={row.replyImages} open={open}/>}
                                 {error && <small className="error">{error}</small>}
                                 {row.status === 'queued' && <small>{t('assistant.statusQueued')}</small>}
                                 {row.stopReason === 'max_tokens' && <small>{t('assistant.replyTruncated')}</small>}
@@ -175,5 +180,10 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
                     onClick={() => send(draft)}><Icon name="arrow-upward" size={18}/></button>}
             </div>
         </footer>
-    </>;
+        </div>
+        {records && <WorkRecords state={state} workspace={workspace} close={() => setRecords(false)}
+            open={open} earlier={earlier} loading={loading} failed={historyFailed}/>}
+        {target && visible && <FileDialog key={JSON.stringify(target)} target={target} workspace={workspace}
+            close={() => open(undefined)} open={open}/>}
+    </div>;
 }

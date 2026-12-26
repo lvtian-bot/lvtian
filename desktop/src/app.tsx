@@ -14,6 +14,7 @@ import Icon from './MaterialCommunityIcons';
 import { useSettingsFont } from './useSettingsFont';
 import { initial, reduce } from './chat';
 import { UpdateSettings, updateText } from './UpdateSettings';
+import { desktopText } from './ChatContent';
 import { Conversation } from './Conversation';
 import type { Desktop, Phase } from './bridge';
 import './style.css';
@@ -135,8 +136,8 @@ function App() {
 i18n.use(initReactI18next).init({
     lng: navigator.language.startsWith('zh') ? 'zh' : 'en', fallbackLng: 'zh',
     resources: {
-        zh: { translation: { ...zh, desktopUpdate: updateText.zh } },
-        en: { translation: { ...en, desktopUpdate: updateText.en } },
+        zh: { translation: { ...zh, desktop: desktopText.zh, desktopUpdate: updateText.zh } },
+        en: { translation: { ...en, desktop: desktopText.en, desktopUpdate: updateText.en } },
     },
     interpolation: { escapeValue: false },
 }).then(() => {

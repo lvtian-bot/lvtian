@@ -104,12 +104,24 @@ export function reduce(state: Chat, event: Change): Chat {
             }
             const message: ChatMessage = {
                 ...previous, id: event.messageId, role: 'assistant', seq: event.seq, status: 'processing',
+                replyTo: event.replyTo ?? previous?.replyTo, channel: event.channel ?? previous?.channel,
                 timestamp: previous?.timestamp ?? event.timestamp ?? Date.now(),
                 content: (previous?.content ?? '') + (event.delta ?? ''), toolCalls, toolCallPositions,
                 supplementBoundaries: event.supplementBoundaries ?? previous?.supplementBoundaries,
                 replyImages: event.replyImages ?? previous?.replyImages,
             };
             return { ...state, messages: previous ? messages.map(m => m === previous ? message : m) : [...messages, message] };
+        }
+        case 'work_record_title': {
+            if (!validId(event.title) || (event.summary !== undefined && typeof event.summary !== 'string')) return state;
+            const groups = event.toolGroups;
+            if (groups && (!Array.isArray(groups) || !groups.every(group => validId(group?.title)
+                && Array.isArray(group.toolCallIds) && group.toolCallIds.every(validId)))) return state;
+            // 标题有独立的事件序号，不能覆盖用于正文去重的 seq。
+            return { ...state, messages: messages.map(message => message.id === event.messageId
+                && message.role === 'assistant' && !message.workRecordTitle
+                ? { ...message, workRecordTitle: event.title, workRecordSummary: event.summary,
+                    workRecordToolGroups: groups } : message) };
         }
         case 'task_status': {
             if (!validTask(event.state, event.pendingApprovals)) return state;

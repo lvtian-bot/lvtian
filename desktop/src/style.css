@@ -51,3 +51,53 @@ footer.column { padding-bottom: 20px }
 textarea { flex: 1; min-height: 32px; field-sizing: content; max-height: 120px; resize: none; outline: none; padding: 4px 0 }
 .composer button { width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: var(--onPrimary) }
 .composer i { width: 12px; height: 12px; border-radius: 2px; background: currentColor }
+
+.workspace { display: flex; flex: 1; min-height: 0 }
+.thread { display: flex; flex-direction: column; position: relative; flex: 1; min-width: 0 }
+.avatar { padding: 0; border-radius: 50%; pointer-events: auto }
+.identity button:first-child { padding: 0; color: inherit }
+.avatar:hover, .identity button:first-child:hover { color: var(--primaryDark); filter: brightness(.93) }
+.markdown a, .image-link, .older, .file-actions button, .tool-body button { color: var(--primaryDark) }
+.markdown a { text-underline-offset: 3px; overflow-wrap: anywhere }
+.image-link { align-self: flex-start; gap: 6px; padding: 5px 0 }
+.work { display: flex; flex-direction: column; width: clamp(355px, 36vw, 540px); border-left: 1px solid var(--border); background: var(--surface); font-size: 14px }
+.panel-head { display: flex; align-items: center; padding: 14px 16px; gap: 8px; border-bottom: 1px solid var(--border); font-size: 16px }
+.panel-head strong { flex: 1; overflow-wrap: anywhere }
+.panel-head button { width: 32px; height: 32px; border-radius: 50%; background: var(--inputBg) }
+.work-list, .work-detail { padding: 0 20px 28px; overflow: auto; overflow-wrap: anywhere; scrollbar-width: thin }
+.work h3 { font-size: 14px; margin: 22px 0 10px }
+.work-list h3 { color: var(--textSecondary); font-weight: 500; font-size: 13px }
+.work-row { display: grid; width: 100%; grid-template-columns: minmax(0,1fr) auto; text-align: left; gap: 5px 14px; padding: 14px 0; border-bottom: 1px solid var(--divider) }
+.work-row :is(strong,span) { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.work-row small { text-align: right }
+.work-row span { color: var(--textSecondary) }
+.work-row:hover, .tool > button:hover { background: var(--bgPressed) }
+.work .running { color: var(--primaryDark) }
+.work .failed { color: var(--dangerText) }
+.work .done { color: var(--successText) }
+.older { margin: 20px auto; display: flex }
+.work-detail h2 { font-size: 17px; margin: 20px 0 4px }
+.work-detail summary { cursor: pointer; padding: 10px 0; font-weight: 600 }
+.tool { margin: 6px 0; border-radius: 10px; background: var(--background); overflow: hidden }
+.tool > button { width: 100%; padding: 10px 12px 10px 6px; gap: 5px; text-align: left }
+.tool > button span:nth-child(2) { min-width: 0; flex: 1; overflow-wrap: anywhere }
+.tool-body { padding: 2px 14px 12px }
+.tool-body small { display: block; margin: 8px 0 4px }
+.tool-body pre, .file-body > pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 14px/1.6 Consolas, monospace }
+.tool-body pre { font-size: 13px; max-height: 40vh; overflow: auto }
+.delivery { padding: 0; border: 0; border-radius: 16px; color: var(--text); width: min(86vw, 960px); max-height: 88vh; background: var(--surface); box-shadow: 0 12px 64px #0003 }
+.delivery[open] { display: flex; flex-direction: column }
+.delivery:not(:has(.file-body)) { max-width: 440px }
+.delivery::backdrop { background: #10182866 }
+.file-body { overflow: auto; padding: 22px; overflow-wrap: anywhere }
+.picture { display: flex; margin: auto; padding: 0; cursor: zoom-in }
+.picture img { max-height: 60vh; max-width: min(calc(86vw - 48px), 910px) }
+.picture.zoom { cursor: zoom-out }
+.picture.zoom img { max-width: none; max-height: none; min-width: min(1100px, 105vw) }
+.file-actions { border-top: 1px solid var(--divider); display: flex; gap: 12px; padding: 14px 18px; align-items: center; justify-content: flex-end; font-size: 14px }
+.file-actions:empty { display: none }
+.file-actions .primary { background: var(--primary); color: var(--onPrimary); padding: 8px 14px; gap: 6px; border-radius: 9px }
+@media (max-width: 940px) {
+    .work { position: absolute; inset: 0; width: 100%; z-index: 3; border: 0 }
+    .workspace:has(.work) .thread { visibility: hidden }
+}

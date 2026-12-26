@@ -99,7 +99,7 @@ jobs:
       - name: 桌面端类型与编译检查
         run: |
           npm ci --prefix desktop --ignore-scripts
-          node --test desktop/scripts/updates.node.mjs
+          node --test desktop/scripts/updates.node.mjs desktop/scripts/chatResources.node.mjs
           npm run typecheck --prefix desktop
           npm run build --prefix desktop
       - name: 服务端部署门禁测试

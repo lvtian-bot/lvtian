@@ -6,7 +6,9 @@ export type AssistantMessagePart =
     | { type: 'image'; key: string; image: AssistantReplyImage };
 
 /** Derive display bubbles without duplicating the canonical text or tool payloads. */
-export function getAssistantMessageParts(message: AssistantMessage): AssistantMessagePart[] {
+export function getAssistantMessageParts(
+    message: Pick<AssistantMessage, 'content' | 'replyImages' | 'toolCalls' | 'toolCallPositions'>,
+): AssistantMessagePart[] {
     const tools = new Map(message.toolCalls?.map((tool) => [tool.id, tool]));
     const positions = message.toolCallPositions ?? [];
     const offsets = new Map(positions.map((position) => [position.toolCallId, position.textOffset]));

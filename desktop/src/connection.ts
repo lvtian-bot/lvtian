@@ -2,6 +2,7 @@ import type { ChatHistoryCursor, ChatHistoryPage, ClientMessage, ServerMessage }
 import { validChatMessage, validChatSync, validId } from '../../shared/chatValidation';
 import { validateAssistantServerUrl } from '../../src/utils/assistantEndpointPolicy';
 import { buildSshSigPayload, normalizeAuthHost } from '../../src/services/deviceKeyCrypto';
+import { ChatResources } from './chatResources';
 import type { Action, Phase, Update } from './bridge';
 
 type Challenge = { timestamp: number; nonce: string };
@@ -13,6 +14,8 @@ export class Connection {
     private attempts = 0;
     private established = false;
     private token?: string;
+    private resources?: ChatResources;
+    private scope?: string;
     private endpoint?: Endpoint;
     private phase: Phase = 'offline';
     private epoch?: string;
@@ -27,6 +30,10 @@ export class Connection {
         this.save = save;
     }
 
+    chatResources(address: string, scope?: string) {
+        if (this.phase === 'online' && address === this.endpoint?.httpUrl && scope === this.scope) return this.resources;
+    }
+
     private status(phase: Phase) {
         this.phase = phase;
         this.notify({ type: 'connection', phase, address: this.endpoint?.httpUrl ?? '' });
@@ -36,6 +43,9 @@ export class Connection {
         clearTimeout(this.timer);
         const old = this.socket;
         this.socket = undefined;
+        this.resources?.close();
+        this.resources = undefined;
+        this.scope = undefined;
         this.token = undefined;
         this.epoch = undefined;
         this.phase = 'offline';
@@ -155,6 +165,13 @@ export class Connection {
             }
             if (msg.type === 'sync_result') {
                 if (!validChatSync(msg)) return fail('failed');
+                if (this.phase === 'syncing' || this.phase === 'online' && msg.workspaceScope && this.scope !== msg.workspaceScope) {
+                    this.resources?.close();
+                    this.scope = msg.workspaceScope;
+                    this.resources = this.token ? new ChatResources(endpoint.httpUrl, this.token, () => {
+                        if (this.socket === ws) this.connect(endpoint.httpUrl);
+                    }) : undefined;
+                }
                 if (this.phase === 'syncing') {
                     try { this.save(endpoint.httpUrl); } catch { return fail('storage'); }
                     this.established = true;
