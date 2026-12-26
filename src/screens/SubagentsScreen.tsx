@@ -8,6 +8,10 @@ import type { SubagentActivity, SubagentDetail, SubagentSummary } from '../../sh
 import { feedCardStyles } from '../components/feedCardStyles';
 import { PageTopBar } from '../components/PageTopBar';
 import { WorkNavigationButton, workNavigationButtonSize } from '../components/WorkNavigationButton';
+import { usePageFeedback } from '../components/TabRefreshIndicator';
+import { PageStatus } from '../components/PageStatusSlot';
+import { usePageNetwork } from '../hooks/usePageRefresh';
+import { needsPageRefresh } from '../services/pageRefresh';
 import { WorkRefreshError } from '../components/WorkRefreshError';
 import type { AssistantHttpConnection } from '../services/assistantHttpClient';
 import { cacheSubagents, getSubagent, listSubagents, readCachedSubagents, refreshSubagent, stopSubagent } from '../services/SubagentService';
@@ -20,15 +24,23 @@ import { theme } from '../utils/theme';
 function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => Promise<T>, intervalMs: number, readCached?: () => Promise<T | undefined>) {
     const [value, setValue] = useState<T>();
     const [error, setError] = useState(false);
+    const [busy, setBusy] = useState(false);
+    const last = useRef<number>(undefined);
     const hydrated = useRef(false);
     const retry = useRef<() => void>(undefined);
+    const offline = usePageNetwork(() => {
+        last.current = undefined;
+        retry.current?.();
+    });
     useEffect(() => {
         if (!enabled) return;
         const lifetime = new AbortController();
         let pending = false;
         const load = async () => {
-            if (pending || lifetime.signal.aborted || AppState.currentState === 'background') return;
+            if (pending || lifetime.signal.aborted || AppState.currentState === 'background' || AppState.currentState === 'inactive') return;
             pending = true;
+            setBusy(true);
+            last.current = undefined;
             try {
                 if (readCached && !hydrated.current) {
                     const cached = await readCached();
@@ -37,20 +49,22 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
                     if (cached !== undefined) setValue(cached);
                 }
                 const result = await read(lifetime.signal);
-                if (!lifetime.signal.aborted) { setValue(result); setError(false); }
+                if (!lifetime.signal.aborted) { last.current = performance.now(); setValue(result); setError(false); }
             } catch {
                 if (!lifetime.signal.aborted) setError(true);
             } finally {
                 pending = false;
+                if (!lifetime.signal.aborted) setBusy(false);
             }
         };
         retry.current = load;
-        const app = AppState.addEventListener('change', state => { if (state === 'active') load(); });
+        const app = AppState.addEventListener('change', state => { if (state === 'active' && needsPageRefresh(last.current)) load(); });
         const stop = useAssistantStore.subscribe((next, previous) => {
             if (next.connectionState === 'connected' && previous.connectionState !== 'connected') load();
         });
-        load();
+        if (needsPageRefresh(last.current)) load();
         return () => {
+            setBusy(false);
             lifetime.abort();
             app.remove();
             stop();
@@ -59,10 +73,11 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
     }, [enabled, read, readCached]);
     useEffect(() => {
         if (!enabled) return;
+        if (error || offline) return;
         const timer = setInterval(() => { retry.current?.(); }, intervalMs);
         return () => { clearInterval(timer); };
-    }, [enabled, intervalMs]);
-    return { value, error, retry: () => retry.current?.() };
+    }, [enabled, intervalMs, error, offline]);
+    return { value, busy, offline, error, retry: () => retry.current?.() };
 }
 
 type SubagentDisplayRow =
@@ -105,7 +120,8 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
         if (!signal.aborted) latest.current = detail;
         return detail;
     }, [serverUrl, keyFingerprint, summary.id]);
-    const { value, error, retry } = useSubagentRefresh(true, read, stopState === 'waiting' ? 1000 : 5000);
+    const { value, busy, offline, error, retry } = useSubagentRefresh(true, read, stopState === 'waiting' ? 1000 : 5000);
+    const feedback = usePageFeedback({ hasData: true, busy, offline, failed: error, onRefresh: retry });
     const agent = value?.agent ?? summary;
     const isRunning = agent.status === 'running';
     const stopping = stopState === 'requesting' || stopState === 'waiting';
@@ -149,13 +165,13 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
     };
     const onPressStop = () => {
         if (stopping) return;
-        if (stopFailed) { void runStop(); return; }
+        if (stopFailed) { runStop(); return; }
         Alert.alert(
             t('subagents.stopConfirmTitle'),
             t('subagents.stopConfirmMessage'),
             [
                 { text: t('common.cancel'), style: 'cancel' },
-                { text: t('subagents.stopConfirmAction'), style: 'destructive', onPress: () => { void runStop(); } },
+                { text: t('subagents.stopConfirmAction'), style: 'destructive', onPress: () => { runStop(); } },
             ],
         );
     };
@@ -192,9 +208,9 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
         <PageTopBar>
             <WorkNavigationButton onPress={onClose} />
             <Text accessibilityRole="header" style={[styles.title, styles.headerTitle, body]}>{t('subagents.detail')}</Text>
-            <View style={styles.headerBalance} />
+            {feedback.indicator ?? <View style={styles.headerBalance} />}
         </PageTopBar>
-        <FlatList data={displayRows} keyExtractor={row => row.key}
+        <FlatList refreshControl={feedback.refreshControl} data={displayRows} keyExtractor={row => row.key}
             contentContainerStyle={feedCardStyles(colors).list}
             ListHeaderComponent={<View style={styles.detailHeader}>
                 <Text style={[styles.title, { fontSize: metrics.chatHeading1 }]}>{agent.title || t('subagents.untitled')}</Text>
@@ -213,7 +229,6 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
                 </View>
                 {stopNotice ? <Text accessibilityRole="alert" style={[styles.stopError, body]}>{stopNotice}</Text> : null}
                 {endReason ? <Text style={[styles.secondary, body]}>{endReason}</Text> : null}
-                {error && <WorkRefreshError onRetry={retry} />}
                 {(value?.historyUnavailable || (value && !activity.size && nextBefore === undefined)) &&
                     <Text style={[styles.secondary, body]}>{t('subagents.emptyDetail')}</Text>}
                 {olderError ? <WorkRefreshError onRetry={loadEarlier} /> : nextBefore !== undefined &&
@@ -270,14 +285,15 @@ function SubagentsView({ serverUrl, keyFingerprint, credentialsLoading }: Assist
             && current.deviceKeyFingerprint === keyFingerprint) cacheSubagents(connection, agents);
         return agents;
     }, [serverUrl, keyFingerprint]);
-    const { value, error, retry } = useSubagentRefresh(focused && configured && !selected, read, 10000, readCached);
-    const emptyState = value !== undefined ? 'subagents.empty'
-        : configured || (serverUrl && credentialsLoading) ? 'subagents.loading' : undefined;
+    const { value, busy, offline, error, retry } = useSubagentRefresh(focused && configured && !selected, read, 10000, readCached);
+    const feedback = usePageFeedback({ hasData: !!value?.length, busy, offline, failed: error, onRefresh: retry });
     const close = () => setSelected(undefined);
     return <View style={feedCardStyles(colors).page}>
-        <FlatList data={value} keyExtractor={item => item.id} contentContainerStyle={feedCardStyles(colors).list}
-            ListHeaderComponent={error ? <WorkRefreshError onRetry={retry} /> : undefined}
-            ListEmptyComponent={!error && emptyState ? <Text style={[styles.empty, styles.secondary, body]}>{t(emptyState)}</Text> : undefined}
+        <PageStatus>{!selected && feedback.indicator}</PageStatus>
+        <FlatList data={value} refreshControl={feedback.refreshControl} keyExtractor={item => item.id}
+            contentContainerStyle={[feedCardStyles(colors).list, styles.list]}
+            ListEmptyComponent={feedback.emptyError ?? (!error && value && !credentialsLoading
+                ? <Text style={[styles.empty, styles.secondary, body]}>{t('subagents.empty')}</Text> : undefined)}
             renderItem={({ item }) => <Pressable accessibilityRole="button"
                 accessibilityLabel={item.title || t('subagents.untitled')} onPress={() => setSelected(item)}
                 style={[feedCardStyles(colors).card, styles.row]}>
@@ -311,6 +327,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     text: { color: colors.text },
     secondary: { color: colors.textSecondary },
     link: { color: colors.primaryDark },
+    list: { flexGrow: 1 },
     empty: { textAlign: 'center', marginTop: theme.spacing.lg },
     headerBalance: { width: workNavigationButtonSize },
     headerTitle: { flex: 1, textAlign: 'center' },

@@ -7,6 +7,8 @@ import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import { useAutomaticTaskCatalog } from '../components/AutomaticTaskCatalogProvider';
 import { feedCardStyles } from '../components/feedCardStyles';
+import { PageStatus } from '../components/PageStatusSlot';
+import { usePageFeedback } from '../components/TabRefreshIndicator';
 import { WorkRefreshError } from '../components/WorkRefreshError';
 import type { RootStackParamList } from '../types/navigation';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -22,17 +24,22 @@ export const TodoScreen = () => {
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.flashBody, lineHeight: metrics.flashLineHeight };
     const metadata = { fontSize: metrics.flashBody - 2, lineHeight: metrics.flashLineHeight - 2 };
-    const { tasks, connectionKey, hasSnapshot, error, refresh } = useAutomaticTaskCatalog();
+    const { tasks, connectionKey, hasSnapshot, error, refresh, busy, offline } = useAutomaticTaskCatalog();
+    const { indicator, emptyError, refreshControl, retry } = usePageFeedback({
+        hasData: tasks.length > 0, busy, offline, failed: error === 'automaticTasks.connectionFailed',
+        onRefresh: () => refresh('force'),
+    });
 
     return <View style={feedCardStyles(colors).page}>
-        <FlatList data={tasks} keyExtractor={task => task.id} contentContainerStyle={[feedCardStyles(colors).list, styles.list]}
+        <PageStatus>{indicator}</PageStatus>
+        <FlatList refreshControl={refreshControl} data={tasks} keyExtractor={task => task.id} contentContainerStyle={[feedCardStyles(colors).list, styles.list]}
             automaticallyAdjustContentInsets={false}
             contentInsetAdjustmentBehavior="never"
-            ListHeaderComponent={error ? <WorkRefreshError message={t(error)} onRetry={() => { refresh('force'); }} /> : undefined}
-            ListEmptyComponent={hasSnapshot && !error ? <View style={styles.empty}>
+            ListHeaderComponent={error && error !== 'automaticTasks.connectionFailed' ? <WorkRefreshError message={t(error)} onRetry={retry} /> : undefined}
+            ListEmptyComponent={emptyError ?? (hasSnapshot && !error ? <View style={styles.empty}>
                 <Text style={[body, styles.title]}>{t('automaticTasks.empty')}</Text>
                 <Text style={[body, styles.secondary, styles.emptyHint]}>{t('automaticTasks.emptyHint')}</Text>
-            </View> : undefined}
+            </View> : undefined)}
             renderItem={({ item }) => <TouchableOpacity accessibilityRole="button" accessibilityLabel={item.title}
                 accessibilityHint={t('automaticTasks.openDetail')} style={[feedCardStyles(colors).card, styles.row]} onPress={() => navigation.navigate('TaskDetail', { taskId: item.id, connectionKey })}>
                 <View style={styles.rowContent}>

@@ -8,7 +8,7 @@ import { displayKey, invalidateDisplayCopy, readDisplayResource } from './displa
 import { localItem, mergeRecordingLibrary, type RecordingDownload, type RecordingItem } from './recordingLibrary';
 import { recordingRequest, recordingServer, requireCurrent, type Destination } from './recordingServer';
 import { cancelQueuedUpload, describeAudio, ensureUpload, manifestId, saveBinding, serverCopy, validServerId } from './recordingUpload';
-import { finishTransfer, isTransferring, reportProgress } from './recordingTransfers';
+import { recordingLibraryChanged, finishTransfer, isTransferring, reportProgress } from './recordingTransfers';
 import { recordingMonth } from '../utils/recordingTime';
 import { classifyRecordingFailure, RecordingDiagnostic } from './recordingTransferDiagnostics';
 
@@ -163,6 +163,7 @@ async function remove(local: LocalRecording, onlyLocal: boolean) {
         if (onlyLocal) throw new Error('missing_server_copy');
         await cancelQueuedUpload(local);
         await fsService.deleteRecording(local);
+        recordingLibraryChanged();
         return;
     }
     if (row.originalId && row.originalId !== row.id) throw new Error('audio_changed');
@@ -177,6 +178,7 @@ async function remove(local: LocalRecording, onlyLocal: boolean) {
     }
     requireCurrent(target);
     await fsService.deleteRecording(local);
+    recordingLibraryChanged();
     await saveBinding(target, local.id);
 }
 

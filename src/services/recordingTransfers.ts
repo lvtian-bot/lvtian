@@ -1,6 +1,6 @@
 import { create } from 'zustand';
 
-type State = { progress: number } | { failed: true };
+type State = { progress: number } | { failed: true; uploadScope?: string };
 interface RecordingTransfers {
     items: Record<string, State>;
     revision: number;
@@ -21,11 +21,15 @@ export function reportProgress(id: string, sent: number, size: number) {
     useRecordingTransfers.setState({ items: { ...items, [id]: { progress } } });
 }
 
-export function finishTransfer(id: string, success: boolean) {
+export function finishTransfer(id: string, success: boolean, uploadScope?: string) {
     useRecordingTransfers.setState(previous => {
         const items = { ...previous.items };
         if (success) delete items[id];
-        else items[id] = { failed: true };
+        else items[id] = { failed: true, uploadScope };
         return { items, revision: success ? previous.revision + 1 : previous.revision };
     });
+}
+
+export function recordingLibraryChanged() {
+    useRecordingTransfers.setState(previous => ({ revision: previous.revision + 1 }));
 }

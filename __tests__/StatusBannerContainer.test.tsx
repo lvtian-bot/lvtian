@@ -35,8 +35,6 @@ describe('StatusBannerContainer 与闪念失败重试', () => {
             renderer = Renderer.create(
                 <StatusBannerContainer
                     syncStatus="not-configured"
-                    uploadErrorFiles={[]}
-                    checkSync={jest.fn()}
                 />
             );
         });
@@ -51,16 +49,10 @@ describe('StatusBannerContainer 与闪念失败重试', () => {
         expect(mockNavigate).toHaveBeenCalledWith('ConnectionSettings');
     });
 
-    it('提交失败仅提供重试，不显示文件覆盖操作', async () => {
-        const retry = jest.fn();
+    it('普通离线和提交失败不再显示横幅', async () => {
         await act(async () => {
-            renderer = Renderer.create(
-                <StatusBannerContainer syncStatus="error" checkSync={retry} uploadErrorFiles={['notes.md']} />
-            );
+            renderer = Renderer.create(<><StatusBannerContainer syncStatus="error" /><StatusBannerContainer syncStatus="offline" /></>);
         });
-        const buttons = renderer!.root.findAllByType(TouchableOpacity);
-        expect(buttons).toHaveLength(1);
-        await act(async () => { buttons[0].props.onPress(); });
-        expect(retry).toHaveBeenCalledTimes(1);
+        expect(renderer!.toJSON()).toBeNull();
     });
 });

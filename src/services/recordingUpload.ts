@@ -10,7 +10,7 @@ import { fsService, type LocalRecording } from './FileSystemService';
 import { bytesToBase64 } from './deviceKeyCrypto';
 import { recordingRequest, recordingScope, recordingServer, requireCurrent, type Destination } from './recordingServer';
 import { RecordingDiagnostic } from './recordingTransferDiagnostics';
-import { finishTransfer, reportProgress } from './recordingTransfers';
+import { finishTransfer, reportProgress, useRecordingTransfers } from './recordingTransfers';
 
 const blockSize = 512 * 1024;
 const prefix = (target: Destination) => 'recording-upload:' + target.scope + ':';
@@ -104,7 +104,7 @@ export function ensureUpload(target: Destination, local: LocalRecording, automat
         return row;
     }, async (error: unknown) => {
         diagnostic.fail(error);
-        finishTransfer(local.id, false);
+        finishTransfer(local.id, false, target.scope);
         // 同月同名的其他文件已经存在，不自动覆盖或换名重传。
         if ((error as { status?: number })?.status === 412) await AsyncStorage.removeItem(key);
         throw error;
@@ -121,12 +121,13 @@ export async function cancelQueuedUpload(local: LocalRecording) {
     await AsyncStorage.removeItem(key);
 }
 
-let wake: (() => void) | undefined;
+let wake: ((reason?: 'changed' | 'manual') => void) | undefined;
+export function resumeRecordingUploads() { wake?.('manual'); }
 export async function queueRecordingUpload(local: LocalRecording) {
     const target = recordingServer();
     if (!target) return;
     await AsyncStorage.setItem(prefix(target) + local.id, 'pending');
-    wake?.();
+    wake?.('changed');
 }
 
 export function startRecordingUploads() {
@@ -138,48 +139,72 @@ export function startRecordingUploads() {
     let stopped = false;
     let running = false;
     let again = false;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    async function drain() {
+    type Retry = { scope: string; ids: Set<string> };
+    let currentManual: Retry | undefined;
+    let nextManual: Retry | undefined;
+    let offline = false;
+    async function drain(manual?: Set<string>) {
         const target = recordingServer();
-        if (!target || (await Network.getNetworkStateAsync()).isConnected === false) return false;
+        if (!target) return;
+        if ((await Network.getNetworkStateAsync()).isConnected === false) { offline = true; return; }
         const start = prefix(target);
-        let retry = false;
-        for (const key of await AsyncStorage.getAllKeys()) {
-            if (!key.startsWith(start) || stopped) continue;
+        const ids = new Set((await AsyncStorage.getAllKeys()).filter(key => key.startsWith(start)).map(key => key.slice(start.length)));
+        manual?.forEach(id => ids.add(id));
+        for (const id of ids) {
+            if (stopped) return;
             requireCurrent(target);
-            const local = await fsService.getRecording(key.slice(start.length)).catch(() => {
-                retry = true;
-                return null;
-            });
+            const key = start + id;
+            const local = await fsService.getRecording(id).catch(() => null);
             if (local === null) continue;
             if (!local) { await AsyncStorage.removeItem(key); continue; }
-            if (await AsyncStorage.getItem(key) !== 'pending' || stopped) continue;
-            try { await ensureUpload(target, local, true); } catch { retry = true; }
+            const pending = await AsyncStorage.getItem(key) === 'pending';
+            const transfer = useRecordingTransfers.getState().items[id];
+            const retry = manual?.has(id) && transfer && 'failed' in transfer && transfer.uploadScope === target.scope;
+            if (stopped || (!pending && !retry)) continue;
+            await ensureUpload(target, local, pending).catch(() => undefined);
         }
-        return retry;
     }
-    function run() {
+    function run(reason?: 'changed' | 'manual') {
         if (stopped) return;
-        if (running) { again = true; return; }
+        const scope = recordingServer()?.scope;
+        // 保留点击时已失败的上传。稍后才失败的在途录音不属于这次重试。
+        if (reason === 'manual' && scope) {
+            const ids = new Set<string>();
+            for (const [id, state] of Object.entries(useRecordingTransfers.getState().items)) {
+                if (currentManual?.scope === scope && currentManual.ids.has(id)) continue;
+                if ('failed' in state && state.uploadScope === scope) ids.add(id);
+            }
+            if (ids.size) nextManual = { scope, ids };
+        }
+        if (running) {
+            if (reason === 'changed') again = true;
+            return;
+        }
         running = true;
-        clearTimeout(timer);
-        drain().catch(() => true).then(retry => {
+        currentManual = nextManual?.scope === scope ? nextManual : undefined;
+        nextManual = undefined;
+        drain(currentManual?.ids).catch(() => undefined).then(() => {
+            currentManual = undefined;
             running = false;
-            if (stopped) return;
-            if (again) { again = false; run(); }
-            else if (retry && AppState.currentState === 'active') timer = setTimeout(run, 30_000);
+            if (again || nextManual) { again = false; run(); }
         });
     }
     wake = run;
     const app = AppState.addEventListener('change', state => { if (state === 'active') run(); });
-    const network = Network.addNetworkStateListener(state => { if (state.isConnected) run(); });
+    const network = Network.addNetworkStateListener(state => {
+        if (state.isConnected === undefined) return;
+        if (offline && state.isConnected) run('changed');
+        offline = !state.isConnected;
+    });
     const unsubscribe = useAssistantStore.subscribe((next, old) => {
-        if (recordingScope(next) !== recordingScope(old)) run();
+        if (recordingScope(next) !== recordingScope(old)) {
+            nextManual = undefined;
+            run('changed');
+        }
     });
     run();
     return () => {
         stopped = true;
-        clearTimeout(timer);
         wake = undefined;
         app.remove();
         network.remove();

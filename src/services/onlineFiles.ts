@@ -90,10 +90,14 @@ function invalidateFile(account: string, path: string) {
     for (const kind of ['text', 'image']) invalidateDisplayCopy(displayKey(account, kind, path));
 }
 
+let savedRevision = 0;
+export function onlineSaveRevision() { return savedRevision; }
+
 export async function saveOnlineFile(source: OnlineSource, path: string, content: string, version: OnlineFileVersion, action: OnlineSaveAction) {
     const account = onlineAccount(source);
     checkAccount(source, account);
     await saveRemote(path, content, version, action);
+    savedRevision++;
     if (action !== 'copy') invalidateFile(account, path);
 }
 

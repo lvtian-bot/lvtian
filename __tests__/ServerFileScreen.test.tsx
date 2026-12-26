@@ -1,16 +1,17 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { ActivityIndicator, Alert, BackHandler, FlatList, Text, TouchableOpacity } from 'react-native';
+import { Alert, BackHandler, FlatList, Text, TouchableOpacity } from 'react-native';
 import { NavigationContext } from '@react-navigation/native';
 import { fsService } from '../src/services/FileSystemService';
 import { ServerFileScreen } from '../src/screens/ServerFileScreen';
 import { serverFileService } from '../src/services/ServerFileService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import type { ServerDirectoryListing, ServerFileItem } from '../src/types/assistantProtocol';
+import { RenameDialog } from '../src/components/RenameDialog';
 import { ActionSheetModal } from '../src/components/ActionSheetModal';
 
 jest.mock('../src/services/ServerFileService', () => ({
-    serverFileService: { getSystemInfo: jest.fn(), listDirectory: jest.fn(), downloadFile: jest.fn(), deleteFile: jest.fn() },
+    serverFileService: { getSystemInfo: jest.fn(), listDirectory: jest.fn(), downloadFile: jest.fn(), deleteFile: jest.fn(), renameFile: jest.fn() },
 }));
 jest.mock('../src/components/settings', () => ({
     useSettingsFont: () => ({ chatBody: 16, chatHeading2: 20 }),
@@ -40,7 +41,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
     const getInfo = jest.mocked(serverFileService.getSystemInfo);
     const list = jest.mocked(serverFileService.listDirectory);
     const texts = () => renderer!.root.findAllByType(Text).map(node => node.props.children);
-    const loading = () => renderer!.root.findAllByType(ActivityIndicator).length;
+    const loading = () => renderer!.root.findAllByType(FlatList).length ? 0 : 1;
     const mount = async (params?: { folder: 'workspace' | 'permanentNotes'; initialPath: string }) => {
         await act(async () => {
             renderer = Renderer.create(<NavigationContext.Provider value={navigation}><ServerFileScreen
@@ -87,6 +88,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
     afterEach(async () => {
         if (renderer) await act(async () => { renderer!.unmount(); });
         renderer = undefined;
+        jest.restoreAllMocks();
     });
 
     it('cold atomic credential initialization starts exactly one HOME request', async () => {
@@ -146,6 +148,40 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         } finally {
             alert.mockRestore();
         }
+    });
+
+    it.each(['delete', 'rename'] as const)('同目录下拉中完成 %s 后重新读取，旧响应不能恢复旧文件名', async action => {
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        const stale = deferred<ServerDirectoryListing>();
+        const fresh = deferred<ServerDirectoryListing>();
+        await mount();
+        list.mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise);
+        await pull();
+        await pull();
+        expect(list).toHaveBeenCalledTimes(2);
+        const row = renderer!.root.findAllByType(TouchableOpacity).find(node => node.props.onLongPress)!;
+        await act(async () => row.props.onLongPress());
+        const menu = renderer!.root.findByType(ActionSheetModal);
+        await act(async () => {
+            menu.props.onCancel();
+            menu.props.actions[action === 'delete' ? 2 : 1].onPress();
+        });
+        if (action === 'delete') {
+            await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
+        } else {
+            const dialog = renderer!.root.findByType(RenameDialog);
+            await act(async () => { dialog.props.onConfirm('new'); dialog.props.onCancel(); });
+        }
+        expect(list).toHaveBeenCalledTimes(3);
+        const after = listing('/home/a', 'new');
+        if (action === 'delete') after.items = [];
+        await act(async () => fresh.resolve(after));
+        await act(async () => stale.resolve(listing('/home/a')));
+        expect(texts()).not.toContain('file');
+        expect(texts()).toContain(action === 'delete' ? 'browser.emptyDirectory' : 'new');
+        await focus(false);
+        await focus(true);
+        expect(list).toHaveBeenCalledTimes(3);
     });
 
     it.each(['key', 'URL'] as const)('%s switch during first HOME request starts the new HOME and ignores stale resolve/finally', async kind => {
@@ -213,7 +249,8 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await mount();
         list.mockRejectedValueOnce(new Error('old error'));
         await pull();
-        expect(texts()).toContain('old error');
+        expect(texts()).toContain('file');
+        expect(texts()).not.toContain('old error');
         await focus(false);
         await switchIdentity({ deviceKeyFingerprint: 'token-b' });
         expect(getInfo).not.toHaveBeenCalled();
@@ -246,7 +283,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         const refresh = deferred<ServerDirectoryListing>();
         list.mockReturnValueOnce(refresh.promise);
         await pull();
-        expect(renderer!.root.findByType(FlatList).props.refreshControl.props.refreshing).toBe(true);
+        expect(renderer!.root.findByType(FlatList).props.refreshControl.props.refreshing).toBe(false);
         await focus(false);
         await switchIdentity({ deviceKeyFingerprint: 'token-c' });
         expect(renderer!.root.findByType(FlatList).props.refreshControl.props.refreshing).toBe(false);
@@ -307,6 +344,10 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await press('subdir');
         await focus(false);
         expect(list).toHaveBeenCalledTimes(2);
+        await focus(true);
+        expect(list).toHaveBeenCalledTimes(2);
+        await focus(false);
+        jest.spyOn(performance, 'now').mockReturnValue(performance.now() + 30_001);
         list.mockResolvedValueOnce(listing('/home/a/subdir', 'externally-added', '/home/a'));
         await focus(true);
         expect(list).toHaveBeenCalledTimes(3);
@@ -319,7 +360,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         await mount();
         list.mockRejectedValueOnce(new Error('new identity error'));
         await switchIdentity({ deviceKeyFingerprint: 'token-b' });
-        expect(texts()).toContain('new identity error');
+        expect(texts()).toContain('browser.loadingFailedTitle');
         expect(loading()).toBe(0);
         expect(texts()).not.toContain('file');
         list.mockResolvedValueOnce(listing('/home/b'));

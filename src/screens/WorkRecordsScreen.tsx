@@ -1,5 +1,7 @@
 import { PageTopBar } from '../components/PageTopBar';
-import { WorkRefreshError } from '../components/WorkRefreshError';
+import { PageStatus } from '../components/PageStatusSlot';
+import { usePageFeedback } from '../components/TabRefreshIndicator';
+import { usePageNetwork } from '../hooks/usePageRefresh';
 import { WorkNavigationButton } from '../components/WorkNavigationButton';
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useMemo, useState } from 'react';
@@ -122,7 +124,10 @@ export const WorkRecordsScreen: React.FC = () => {
     const { t, i18n } = useTranslation();
     const insets = useSafeAreaInsets();
     const messages = useAssistantStore((state) => state.messages);
-    const connectionFailed = useAssistantStore(state => state.connectionState === 'error' || !!state.credentialsError);
+    const connection = useAssistantStore(store => store.connectionState);
+    const credentialsError = useAssistantStore(store => store.credentialsError);
+    const connectionFailed = connection === 'error' || !!credentialsError;
+    const offline = usePageNetwork();
     const metrics = getFontSizeMetrics(useSettingsStore(state => state.fontSize));
     const body = { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight };
     const [selectedId, setSelectedId] = useState<string | null>(null);
@@ -134,6 +139,12 @@ export const WorkRecordsScreen: React.FC = () => {
     }, []);
 
     const sections = useMemo(() => groupTurnsByDay(buildChatTurns(messages)), [messages]);
+    // 工作记录随主聊天实时更新，连接正常时不重建会话。
+    const { indicator, refreshControl, emptyError } = usePageFeedback({
+        busy: connection === 'connecting' || connection === 'reconnecting', offline, failed: connectionFailed,
+        hasData: sections.length > 0,
+        onRefresh: () => { if (connectionFailed || connection === 'disconnected') AssistantClient.getInstance().connect(true); },
+    });
     const selected = useMemo(
         () => sections.flatMap((section) => section.data).find((turn) => turn.id === selectedId) ?? null,
         [sections, selectedId],
@@ -175,7 +186,8 @@ export const WorkRecordsScreen: React.FC = () => {
 
     return (
         <View style={styles.container}>
-            <SectionList
+            <PageStatus>{indicator}</PageStatus>
+            <SectionList refreshControl={refreshControl}
                 sections={sections}
                 keyExtractor={(item) => item.id}
                 onEndReached={() => { AssistantClient.getInstance().loadEarlierChat(); }}
@@ -185,15 +197,13 @@ export const WorkRecordsScreen: React.FC = () => {
                         {formatChatDate(section.date, dateNow, i18n.language, t)}
                     </Text>
                 )}
-                ListHeaderComponent={connectionFailed ?
-                    <WorkRefreshError onRetry={() => { AssistantClient.getInstance().connect(true); }} /> : undefined}
-                ListEmptyComponent={!connectionFailed ? (
+                ListEmptyComponent={emptyError ?? (!connectionFailed ? (
                     <View style={styles.empty}>
                         <Text style={[styles.emptyText, body]}>
                             {t('workRecords.empty', '还没有工作记录')}
                         </Text>
                     </View>
-                ) : undefined}
+                ) : undefined)}
                 contentContainerStyle={[styles.listContent, { paddingBottom: insets.bottom + spacing.xl }]}
                 stickySectionHeadersEnabled={false}
             />

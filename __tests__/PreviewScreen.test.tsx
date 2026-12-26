@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, TouchableOpacity } from 'react-native';
+import { Alert, Text, TouchableOpacity } from 'react-native';
 import * as Linking from 'expo-linking';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
@@ -36,7 +36,7 @@ const mockGoBack = jest.fn();
 const mockNavigate = jest.fn();
 const mockWebPostMessage = jest.fn();
 const mockWebInjectJs = jest.fn();
-let focusCleanup: (() => void) | undefined;
+let mockFocused = true;
 
 jest.mock('@react-navigation/native', () => {
     const ReactModule = require('react');
@@ -44,11 +44,7 @@ jest.mock('@react-navigation/native', () => {
         useNavigation: () => ({ goBack: mockGoBack, navigate: mockNavigate }),
         useRoute: () => ({ name: 'Preview', params: mockParams }),
         useFocusEffect: (effect: () => void | (() => void)) => {
-            ReactModule.useEffect(() => {
-                const cleanup = effect();
-                focusCleanup = typeof cleanup === 'function' ? cleanup : undefined;
-                return cleanup;
-            }, [effect]);
+            ReactModule.useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]);
         },
     };
 });
@@ -98,6 +94,11 @@ describe('PreviewScreen 预览页加固', () => {
         });
     };
 
+    const focus = (value: boolean) => {
+        mockFocused = value;
+        renderer!.update(<SafeAreaProvider initialMetrics={safeAreaMetrics}><PreviewScreen /></SafeAreaProvider>);
+    };
+
     const sendWebMessage = async (type: string, payload?: unknown) => {
         const webView = renderer!.root.findByType(WebView);
         await act(async () => {
@@ -116,7 +117,7 @@ describe('PreviewScreen 预览页加固', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
-        focusCleanup = undefined;
+        mockFocused = true;
         jest.spyOn(Alert, 'alert').mockImplementation(() => {});
         jest.spyOn(fsService, 'getCacheDirectoryUri').mockReturnValue('file:///cache/');
         jest.spyOn(previewImages, 'resolveOnlineMarkdownImages').mockImplementation(
@@ -256,6 +257,25 @@ describe('PreviewScreen 预览页加固', () => {
         expect(Clipboard.setStringAsync).toHaveBeenCalledWith('const x = 1;\n');
     });
 
+    it('已显示的正文核对失败时保留阅读位置且禁止编辑，重试成功后恢复编辑', async () => {
+        const read = jest.spyOn(onlineFiles, 'readOnlineFile').mockImplementationOnce(async (_source, _path, preview) => {
+            preview?.('# 可读');
+            throw new Error('network');
+        }).mockResolvedValueOnce({ content: '# 可读', mtime: 123 });
+        await mount({ filePath: '/notes.md', source: 'server' });
+        const web = renderer!.root.findByType(WebView);
+        const edit = () => renderer!.root.findAllByType(TouchableOpacity)
+            .find(button => button.findAllByType(Text).some(text => text.props.children === 'common.edit'))!;
+        expect(edit().props.disabled).toBe(true);
+        expect(allTexts()).toContain('workRecords.refreshFailed');
+        const retry = renderer!.root.findAllByType(TouchableOpacity)
+            .find(button => button.props.accessibilityLabel === 'workRecords.refreshFailed')!;
+        await act(async () => { retry.props.onPress(); });
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(renderer!.root.findByType(WebView)).toBe(web);
+        expect(edit().props.disabled).toBe(false);
+    });
+
     it('加载失败时展示页内错误与重试按钮、禁用编辑按钮，重试成功后恢复可用', async () => {
         const readSpy = jest.spyOn(onlineFiles, 'readOnlineFile')
             .mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }))
@@ -265,7 +285,7 @@ describe('PreviewScreen 预览页加固', () => {
 
         expect(Alert.alert).not.toHaveBeenCalled();
         expect(renderer!.root.findAllByType(WebView)).toHaveLength(0);
-        expect(allTexts()).toEqual(expect.arrayContaining(['browser.error.ENOENT', 'common.retry']));
+        expect(allTexts()).toEqual(expect.arrayContaining(['browser.loadingFailedTitle', 'common.retry']));
 
         const buttons = renderer!.root.findAllByType(TouchableOpacity);
         const editButton = buttons[1];
@@ -285,6 +305,23 @@ describe('PreviewScreen 预览页加固', () => {
             type: 'SET_CONTENT',
             payload: { content: '# 已恢复' },
         });
+    });
+
+    it('30秒内从编辑器返回不重读正文，重新加载中断的图片并忽略上次结果', async () => {
+        const text = '![pic](a.png)';
+        const read = jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: text, mtime: 1 });
+        const first = Promise.withResolvers<string>();
+        const resolve = jest.mocked(previewImages.resolveOnlineMarkdownImages)
+            .mockReturnValueOnce(first.promise).mockResolvedValueOnce('![pic](file:///new.png)');
+        await mount({ filePath: '/notes.md', source: 'server' });
+        await sendWebMessage('ON_READY');
+        await act(async () => { focus(false); });
+        await act(async () => { focus(true); });
+        await act(async () => { first.resolve('![pic](file:///old.png)'); });
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(resolve).toHaveBeenCalledTimes(2);
+        expect(postedMessages().filter(message => message.type === 'SET_CONTENT').map(message => message.payload))
+            .toEqual([{ content: text }, { content: '![pic](file:///new.png)' }]);
     });
 
     it('后发起的请求先返回时忽略旧请求结果，失焦后取消在途请求与图片二次推送', async () => {
@@ -341,8 +378,8 @@ describe('PreviewScreen 预览页加固', () => {
             );
         });
         await sendWebMessage('ON_READY');
+        await act(async () => { focus(false); });
         await act(async () => {
-            focusCleanup?.();
             resolveImg('![pic](file:///cache/img_server_1.png)');
         });
         const afterBlurPayloads = postedMessages().filter(msg => msg.type === 'SET_CONTENT');
@@ -359,8 +396,8 @@ describe('PreviewScreen 预览页加固', () => {
         );
 
         await mount({ filePath: '/docs/slow.md', source: 'server', title: 'slow.md' });
+        await act(async () => { focus(false); });
         await act(async () => {
-            focusCleanup?.();
             rejectPending(new Error('late network error'));
         });
 

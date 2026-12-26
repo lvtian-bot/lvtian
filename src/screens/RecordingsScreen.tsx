@@ -16,7 +16,9 @@ import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../compo
 import { pageCardStyles } from '../components/pageCardStyles';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { TabFeedHeader } from '../components/TabFeedHeader';
-import { useTabRefreshControl } from '../components/TabRefreshIndicator';
+import { usePageRefresh } from '../hooks/usePageRefresh';
+import { resumeRecordingUploads } from '../services/recordingUpload';
+import { usePageFeedback } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings';
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
@@ -162,36 +164,33 @@ export function RecordingsScreen({ navigation }: Props) {
     const [library, setLibrary] = useState<{ identity: string; items: RecordingItem[] }>();
     const lastLibrary = useRef<typeof library>(undefined);
     const recordings = library?.identity === identity ? library.items : emptyRecordings;
-    const [listError, setListError] = useState(false);
     const [durations, setDurations] = useState<Record<string, number>>({});
     const durationsRef = useRef<Record<string, number>>({});
     const listStyle = useTabFeedListStyle();
     const listRef = useRef<SectionList<RecordingItem>>(null);
     useScrollToTop(listRef);
     const revision = useRecordingTransfers(state => state.revision);
-    const request = useRef<AbortController | undefined>(undefined);
-    const reload = useCallback(async () => {
-        request.current?.abort();
-        const controller = new AbortController();
-        request.current = controller;
-        const { signal } = controller;
-        try {
-            const list = await fsService.listRecordings();
-            if (signal.aborted || recordingScope(useAssistantStore.getState()) !== identity) return;
-            const show = (items: RecordingItem[]) => {
-                if (signal.aborted) return;
-                const current = lastLibrary.current;
-                if (current?.identity === identity && sameRecordingList(current.items, items)) return;
-                lastLibrary.current = { identity, items };
-                setLibrary(lastLibrary.current);
-            };
-            setListError(false);
-            const prior = lastLibrary.current;
-            show(await recordingLibrary(list, signal, show, prior?.identity === identity ? prior.items : undefined));
-        } catch {
-            if (!signal.aborted) setListError(true);
-        }
-    }, [identity]);
+    const page = usePageRefresh(JSON.stringify([identity, lastSaved?.id, revision]), async signal => {
+        const list = await fsService.listRecordings();
+        if (signal.aborted || recordingScope(useAssistantStore.getState()) !== identity) return;
+        const show = (items: RecordingItem[]) => {
+            if (signal.aborted) return;
+            const current = lastLibrary.current;
+            if (current?.identity === identity && sameRecordingList(current.items, items)) return;
+            lastLibrary.current = { identity, items };
+            setLibrary(lastLibrary.current);
+        };
+        const prior = lastLibrary.current;
+        show(await recordingLibrary(list, signal, show, prior?.identity === identity ? prior.items : undefined));
+    });
+    const syncFailed = useRecordingTransfers(state => recordings.some(row => {
+        const transfer = state.items[row.id];
+        return row.upload && transfer && 'failed' in transfer && transfer.uploadScope === identity;
+    }));
+    const { refreshControl, indicator, emptyError } = usePageFeedback({
+        ...page, offline: !!identity && page.offline, syncFailed, hasData: recordings.length > 0,
+        onRefresh: () => { resumeRecordingUploads(); page.refresh(); },
+    });
     const [openId, setOpenId] = useState<string>();
     useEffect(() => {
         if (openId && !recordings.some(item => item.local?.id === openId)) setOpenId(undefined);
@@ -207,16 +206,7 @@ export function RecordingsScreen({ navigation }: Props) {
         return () => back.remove();
     }, [isFocused, closeRow, openId]);
 
-    const { refreshControl } = useTabRefreshControl(false, reload);
-
-    useEffect(() => {
-        if (!isFocused) {
-            closeRow();
-            return;
-        }
-        reload();
-        return () => { request.current?.abort(); };
-    }, [isFocused, lastSaved, reload, closeRow, revision]);
+    useEffect(() => { if (!isFocused) closeRow(); }, [isFocused, closeRow]);
 
     useEffect(() => {
         if (!isFocused) return;
@@ -276,7 +266,6 @@ export function RecordingsScreen({ navigation }: Props) {
                 lastLibrary.current = { identity, items: current.items.filter(item => item.id !== recording.id) };
                 setLibrary(lastLibrary.current);
             }
-            if (navigation.isFocused()) reload();
         });
     };
 
@@ -289,7 +278,7 @@ export function RecordingsScreen({ navigation }: Props) {
                 sections={sections}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
-                ListHeaderComponent={<TabFeedHeader label={t('recordings.title')} />}
+                ListHeaderComponent={<TabFeedHeader label={t('recordings.title')} leading={indicator} />}
                 keyExtractor={item => item.id}
                 contentContainerStyle={[listStyle, { paddingBottom: startButtonBottom + startButtonHeight + theme.spacing.md }]}
                 stickySectionHeadersEnabled={false}
@@ -348,9 +337,8 @@ export function RecordingsScreen({ navigation }: Props) {
                     );
                 }}
                 refreshControl={refreshControl}
-                ListFooterComponent={listError && recordings.length ? <Text style={styles.message}>{t('recordings.readFailed')}</Text> : undefined}
-                ListEmptyComponent={listError || library?.identity === identity
-                    ? <Text style={styles.message}>{t(listError ? 'recordings.listFailed' : 'recordings.empty')}</Text> : undefined}
+                ListEmptyComponent={emptyError ?? (!page.busy && library?.identity === identity
+                    ? <Text style={styles.message}>{t('recordings.empty')}</Text> : undefined)}
             />
             <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />
             <View pointerEvents="box-none"

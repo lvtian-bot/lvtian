@@ -1,6 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, DeviceEventEmitter } from 'react-native';
 import * as Network from 'expo-network';
+import { needsPageRefresh } from './pageRefresh';
 import { stableHash } from '../utils/identityHash';
 import { normalizePath } from '../utils/pathUtils';
 import { useSettingsStore } from '../store/useSettingsStore';
@@ -56,12 +57,12 @@ const parseFlashDraftContent = (raw: string | null): string | null => {
 };
 
 export interface FlashStatus {
-    status: 'checking' | 'synced' | 'offline' | 'error' | 'not-configured';
+    status: 'checking' | 'uploading' | 'synced' | 'offline' | 'error' | 'not-configured';
     failed: string[];
 }
 
 const publish = (path?: string) => DeviceEventEmitter.emit(FLASH_NOTES_UPDATED_EVENT, path);
-const AUTO_READ_INTERVAL_MS = 10_000;
+
 type SyncRequest = 'manual' | 'auto' | 'pending';
 
 export class FlashNoteService {
@@ -69,7 +70,8 @@ export class FlashNoteService {
     private active?: Promise<void>;
     private archiveRead?: Promise<string | null>;
     private requested?: SyncRequest;
-    private lastAutoRead?: { location: string; time: number };
+    private lastSuccess?: { location: string; time: number };
+    private failedRead?: string;
     private status: FlashStatus = { status: 'synced', failed: [] };
     private readonly listeners = new Set<() => void>();
     private writes = Promise.resolve();
@@ -110,6 +112,7 @@ export class FlashNoteService {
             this.switching = false;
         }
         await this.syncAll();
+        return this.status.status === 'synced';
     }
 
     parseNotes = parseNotes;
@@ -224,6 +227,7 @@ export class FlashNoteService {
                     await this.run(request);
                 }
             } catch {
+                this.lastSuccess = undefined;
                 this.report('error');
                 recordOperation('cloud_sync', 'flash_queue_failed');
             } finally {
@@ -239,22 +243,29 @@ export class FlashNoteService {
     private async run(mode: SyncRequest) {
         const settings = flashSettings();
         const location = getFlashLocationKey(settings);
-        const last = this.lastAutoRead;
+        const last = this.lastSuccess;
         const full = this.runningFull = mode === 'manual' || (mode === 'auto'
-            && (last?.location !== location || performance.now() - last.time >= AUTO_READ_INTERVAL_MS));
+            && (last?.location !== location || needsPageRefresh(last.time)));
         if (configured(settings)) {
             await flashOutbox.attach(settings);
         }
         const changes = await flashOutbox.read(settings);
         if (!full && !changes.length) return;
-        this.report('checking');
+        if (full) this.lastSuccess = undefined;
+        this.report(full ? 'checking' : 'uploading', this.status.failed);
         if (!configured(settings)) return this.report('not-configured');
         const network = await Network.getNetworkStateAsync().catch(() => undefined);
         if (network?.isConnected === false) return this.report('offline');
-        const { failed, readFailed } = await refreshFlash(settings, full, publish, mode === 'auto' ? () => {
-            this.lastAutoRead = { location, time: performance.now() };
-        } : undefined);
-        this.report(failed.length || readFailed ? 'error' : 'synced', failed);
+        const { failed, readFailed } = await refreshFlash(settings, full, publish);
+        if (location !== getFlashLocationKey(flashSettings())) return;
+        if (full || readFailed) this.failedRead = readFailed ? location : undefined;
+        if (failed.length || this.failedRead === location) {
+            this.lastSuccess = undefined;
+            this.report('error', failed);
+        } else {
+            if (full) this.lastSuccess = { location, time: performance.now() };
+            this.report('synced');
+        }
         publish();
     }
 
@@ -285,11 +296,21 @@ export class FlashNoteService {
             this.appState = state;
             if (state === 'active') this.resume();
         });
-        const network = Network.addNetworkStateListener(state => { if (state.isConnected) this.resume(); });
+        let connected: boolean | undefined;
+        const network = Network.addNetworkStateListener(state => {
+            if (state.isConnected === undefined) return;
+            const restored = connected === false || this.status.status === 'offline';
+            connected = state.isConnected;
+            if (!connected) this.lastSuccess = undefined;
+            else if (restored) {
+                this.lastSuccess = undefined;
+                this.resume();
+            }
+        });
         const unsubscribe = useAssistantStore.subscribe((state, previous) => {
             if (state.credentialsStatus !== 'ready' || (previous.credentialsStatus === 'ready' &&
                 state.serverUrl === previous.serverUrl && state.deviceKeyFingerprint === previous.deviceKeyFingerprint)) return;
-            this.lastAutoRead = undefined;
+            this.lastSuccess = undefined;
             this.runningFull = false;
             this.resume();
         });

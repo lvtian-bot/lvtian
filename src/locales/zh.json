@@ -1,4 +1,8 @@
 {
+  "pageRefresh": {
+    "offline": "离线",
+    "syncFailed": "同步失败"
+  },
   "tabs": {
     "chat": "聊天",
     "timeline": "闪念",

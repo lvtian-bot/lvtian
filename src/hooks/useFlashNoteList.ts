@@ -33,7 +33,6 @@ export function useFlashNoteList<T extends { id: string }>({
     const changedArchives = useRef(new Set<string>());
     const [hasMore, setHasMore] = useState(true);
 
-    const checkSync = useCallback(() => flashNoteService.syncAll(), []);
     const updateList = useCallback(() => {
         const items = allPaths.current.flatMap(path => loaded.current.get(path) ?? []);
         setData(sorter ? items.sort(sorter) : items);
@@ -121,6 +120,6 @@ export function useFlashNoteList<T extends { id: string }>({
             skipped.current.clear();
             if (stillAtEnd()) handleLoadMore(stillAtEnd);
         },
-        syncStatus, refreshing: refreshing || syncStatus === 'checking', checkSync, uploadErrorFiles: failed,
+        syncStatus, refreshing, uploadErrorFiles: failed,
     };
 }

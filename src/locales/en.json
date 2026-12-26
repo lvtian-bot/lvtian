@@ -1,4 +1,8 @@
 {
+  "pageRefresh": {
+    "offline": "Offline",
+    "syncFailed": "Sync failed"
+  },
   "tabs": {
     "chat": "Chat",
     "timeline": "Flash",

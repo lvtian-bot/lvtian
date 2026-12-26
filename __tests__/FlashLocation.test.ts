@@ -127,7 +127,18 @@ it('启动不读归档正文，分页优先使用有效缓存，搜索只覆盖�
     expect(serverFileService.readFileContent).toHaveBeenLastCalledWith(archive, endpoint);
 });
 
-it('切页、前后台和重连共享主文件的自动读取间隔，下拉和上传不受限', async () => {
+it('切换位置时新主文件读取失败不能报告已同步，重新进入立即重读', async () => {
+    const service = new FlashNoteService();
+    jest.mocked(serverFileService.readFileContent).mockRejectedValueOnce(new Error('network'));
+    expect(await service.changeLocation({ path: '~/nascence', filename: other })).toBe(false);
+    expect(service.getStatus().status).toBe('error');
+    service.focus();
+    await service.syncAll(false);
+    expect(serverFileService.readFileContent).toHaveBeenCalledTimes(2);
+    expect(service.getStatus().status).toBe('synced');
+});
+
+it('切页和前台从最近成功刷新计时30秒，恢复联网、下拉和上传不受限', async () => {
     const service = new FlashNoteService();
     const clock = jest.spyOn(performance, 'now').mockReturnValue(0);
     const app = jest.spyOn(AppState, 'addEventListener').mockReturnValue({ remove: jest.fn() });
@@ -155,16 +166,20 @@ it('切页、前后台和重连共享主文件的自动读取间隔，下拉和�
         await service.addNote('立即上传');
         await service.syncAll(false);
         expect(reads()).toEqual([[main, endpoint], [main, endpoint], [main, endpoint]]);
-        clock.mockReturnValue(10_000);
+        clock.mockReturnValue(39_998);
         state('background');
         reconnect();
         await service.syncAll(false);
         expect(reads()).toHaveLength(3);
         state('active');
-        reconnect();
+        await service.syncAll(false);
+        expect(reads()).toHaveLength(3);
+        clock.mockReturnValue(39_999);
+        state('background');
+        state('active');
         await service.syncAll(false);
         expect(reads()).toHaveLength(4);
-        clock.mockReturnValue(20_000);
+        jest.mocked(Network.addNetworkStateListener).mock.lastCall![0]({ isConnected: false });
         reconnect();
         await service.syncAll(false);
         expect(reads()).toHaveLength(5);

@@ -65,7 +65,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
     const texts = () => renderer.root.findAllByType(Text).map(node => node.props.children).filter(value => typeof value === 'string');
     const press = async (label: string, index = 0) => {
         const action = label === '关闭' ? renderer.root.findByType(WorkNavigationButton).props.onPress
-            : label === '重试' ? renderer.root.findByType(WorkRefreshError).props.onRetry
+            : label === '重试' && renderer.root.findAllByType(WorkRefreshError).length ? renderer.root.findByType(WorkRefreshError).props.onRetry
                 : renderer.root.findAllByType(TouchableOpacity).filter(node => node.props.accessibilityLabel === label)[index].props.onPress;
         await act(async () => { action(); });
     };
@@ -118,7 +118,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(cards.map(node => node.props.accessibilityLabel)).toEqual([task.title]);
         expect(StyleSheet.flatten(renderer.root.findAllByType(FlatList)[0].props.contentContainerStyle)).toMatchObject({ paddingHorizontal: 12 });
         expect(StyleSheet.flatten(cards[0].props.style)).toMatchObject({ borderRadius: 12, paddingHorizontal: 12 });
-        expect(homeRefreshControl()).toBeUndefined();
+        expect(homeRefreshControl().props.refreshing).toBe(false);
         expect(history).not.toHaveBeenCalled(); expect(result).not.toHaveBeenCalled();
         expect(Object.keys(service)).toEqual(expect.arrayContaining(['catalog', 'history', 'getResult']));
     });
@@ -181,7 +181,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         expect(load).toHaveBeenCalledTimes(1);
         expect(catalog).not.toHaveBeenCalled();
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
-        expect(homeRefreshControl()).toBeUndefined();
+        expect(homeRefreshControl().props.refreshing).toBe(false);
         expect(texts()).not.toContain('暂无开启的任务');
         load.mockImplementationOnce(async () => {
             useAssistantStore.setState({ credentialsStatus: 'loading', credentialsError: null });
@@ -219,7 +219,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
     it('连接失败可重试，未启用与空列表区别明确', async () => {
         catalog.mockRejectedValueOnce(new AutomaticTaskError('network'));
         await mount();
-        expect(texts().some(text => text.includes('无法读取服务器任务'))).toBe(true);
+        expect(texts()).toContain('加载失败');
         expect(texts()).not.toContain('暂无开启的任务');
         catalog.mockRejectedValueOnce(new AutomaticTaskError('native_tasks_unavailable'));
         await press('重试');
@@ -234,7 +234,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         catalog.mockRejectedValueOnce(new AutomaticTaskError('network'));
         await reconnect();
         expect(texts()).toContain(task.title);
-        expect(texts().some(text => text.includes('无法读取服务器任务'))).toBe(true);
+        expect(texts()).toContain('刷新失败');
         expect(texts()).not.toContain('暂无开启的任务');
     });
 
@@ -380,7 +380,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         await mount(); await press(task.title);
         catalog.mockResolvedValue({ tasks: [{ ...task, status: 'inactive' }], generation: 0 });
         await reconnect();
-        expect(catalog).toHaveBeenCalledTimes(3);
+        expect(catalog).toHaveBeenCalledTimes(2);
         expect(texts()).not.toContain('任务详情');
         expect(texts()).not.toContain(task.title);
         expect(texts()).toContain('暂无开启的任务');
@@ -394,14 +394,14 @@ describe('TodoScreen 服务器只读自动任务', () => {
         const detailList = renderer.root.findAllByType(FlatList)[1];
         const detailTexts = detailList.findAllByType(Text).map(node => node.props.children);
         expect(detailTexts).toContain(task.prompt);
-        expect(detailTexts).toContain('无法读取服务器任务，请检查连接后重试。已有内容可能不是最新状态。');
-        const retry = detailList.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === '重试')!;
+        expect(texts()).toContain('刷新失败');
+        const retry = renderer.root.findAllByType(TouchableOpacity).find(node => node.props.accessibilityLabel === '刷新失败')!;
         expect(retry).toBeDefined();
         catalog.mockResolvedValueOnce({ tasks: [{ ...task, scheduledAt: '2026-11-04T01:00:00Z' }], generation: 0 });
         await act(async () => { retry.props.onPress({ nativeEvent: { timestamp: 1 } }); });
         expect(catalog).toHaveBeenCalledTimes(3);
         expect(texts()).toContain('下次执行：2026年11月4日 09:00');
-        expect(renderer.root.findAllByType(FlatList)[1].findAllByType(Text).map(node => node.props.children)).not.toContain('无法读取服务器任务，请检查连接后重试。已有内容可能不是最新状态。');
+        expect(texts()).not.toContain('刷新失败');
     });
 
     it('空原生历史保留目录最近投递结果，非空原生历史不混入过期目录投递', async () => {
@@ -516,7 +516,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         const signal = catalog.mock.calls[0][0]!.signal!;
         expect(refreshVisible()).toBe(false);
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
-        expect(homeRefreshControl()).toBeUndefined();
+        expect(homeRefreshControl().props.refreshing).toBe(false);
         await reconnect();
         expect(catalog).toHaveBeenCalledTimes(1);
         expect(signal.aborted).toBe(false);
@@ -530,29 +530,29 @@ describe('TodoScreen 服务器只读自动任务', () => {
         await reconnect();
         expect(catalog).toHaveBeenCalledTimes(2);
         expect(refreshVisible()).toBe(false);
-        expect(homeRefreshControl()).toBeUndefined();
+        expect(homeRefreshControl().props.refreshing).toBe(false);
         await act(async () => { manual.resolve({ tasks: [{ ...task, title: '自动更新任务' }], generation: 0 }); });
         expect(refreshVisible()).toBe(false);
         expect(texts()).toContain('自动更新任务');
     });
 
-    it.each([false, true])('切回页保留%s空列表缓存，每次进入都核对任务', async empty => {
+    it.each([false, true])('切回页保留%s空列表缓存，30 秒内不重复核对', async empty => {
         let now = Date.now();
-        jest.spyOn(Date, 'now').mockImplementation(() => now);
+        jest.spyOn(performance, 'now').mockImplementation(() => now);
         catalog.mockResolvedValue({ tasks: empty ? [] : [task], generation: 0 });
         await mount();
         const content = empty ? '暂无开启的任务' : task.title;
         await leave(); await back();
-        expect(catalog).toHaveBeenCalledTimes(2);
+        expect(catalog).toHaveBeenCalledTimes(1);
         expect(texts()).toContain(content);
         expect(refreshVisible()).toBe(false);
-        now += TASK_CACHE_TTL_MS + 1;
+        now += 30_000;
         const pending = deferred<AutomaticTaskResponse<{ tasks: AutomaticTask[] }>>();
         catalog.mockReturnValueOnce(pending.promise);
         await leave(); await back();
-        expect(catalog).toHaveBeenCalledTimes(3);
+        expect(catalog).toHaveBeenCalledTimes(2);
         expect(texts()).toContain(content);
-        expect(homeRefreshControl()).toBeUndefined();
+        expect(homeRefreshControl().props.refreshing).toBe(false);
         expect(renderer.root.findAllByType(ActivityIndicator)).toHaveLength(0);
         await act(async () => { pending.resolve({ tasks: [task], generation: 0 }); });
     });
@@ -570,7 +570,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
         await mount();
         expect(catalog).toHaveBeenCalledTimes(2);
         expect(texts()).toContain('新列表');
-        expect(texts().some(text => text.includes('已有内容可能不是最新状态'))).toBe(true);
+        expect(texts()).toContain('刷新失败');
         // A previous denial must not be hidden by TTL on the next focus.
         await leave(); await back();
         expect(catalog).toHaveBeenCalledTimes(3);
@@ -617,7 +617,7 @@ describe('TodoScreen 服务器只读自动任务', () => {
             useAssistantStore.setState({ connectionState: 'connected' });
         });
         expect(catalog).toHaveBeenCalledTimes(2);
-        expect(homeRefreshControl()).toBeUndefined();
+        expect(homeRefreshControl().props.refreshing).toBe(false);
         expect(texts()).toContain(task.title);
         await act(async () => { pending.resolve({ tasks: [task], generation: 0 }); });
     });

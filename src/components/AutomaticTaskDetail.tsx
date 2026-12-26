@@ -11,6 +11,7 @@ import { getFontSizeMetrics } from '../utils/fontSize';
 import { taskDateTime, taskFrequency, taskResultStatus, taskTimeZone } from '../utils/automaticTaskPresentation';
 import { theme } from '../utils/theme';
 import { feedCardStyles } from './feedCardStyles';
+import { usePageFeedback } from './TabRefreshIndicator';
 import { PageTopBar } from './PageTopBar';
 import { WorkNavigationButton, workNavigationButtonSize } from './WorkNavigationButton';
 
@@ -97,9 +98,11 @@ interface TaskDetailProps {
     onRefreshCatalog: () => void;
     catalogRevision: number;
     catalogError?: string;
+    catalogBusy?: boolean;
+    offline?: boolean;
 }
 
-export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRevision, catalogError }: TaskDetailProps) {
+export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRevision, catalogError, offline, catalogBusy }: TaskDetailProps) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
@@ -144,19 +147,23 @@ export function AutomaticTaskDetail({ task, onClose, onRefreshCatalog, catalogRe
     // Some retained/legacy catalogs still have a latest receipt after history becomes empty.
     // Nonempty native history remains authoritative: a stale catalog receipt must not be prepended.
     const records = history?.records.length ? history.records : (task.lastDelivery ? [task.lastDelivery] : []);
+    const { indicator, refreshControl, retry } = usePageFeedback({
+        busy: !!catalogBusy || loading, hasData: true, offline,
+        failed: catalogError === 'automaticTasks.connectionFailed', onRefresh: onRefreshCatalog,
+    });
     const zone = taskTimeZone(task);
     return <SafeAreaView edges={['bottom', 'left', 'right']} style={feedCardStyles(colors).page}>
         <PageTopBar>
             <WorkNavigationButton onPress={onClose} />
             <Text accessibilityRole="header" style={[body, styles.headerTitle]}>{t('automaticTasks.detail')}</Text>
-            <View style={styles.headerBalance} />
+            {indicator ?? <View style={styles.headerBalance} />}
         </PageTopBar>
-        <FlatList data={records} keyExtractor={row => row.messageId}
+        <FlatList refreshControl={refreshControl} data={records} keyExtractor={row => row.messageId}
             contentContainerStyle={[feedCardStyles(colors).list, styles.content]}
             ListHeaderComponent={<View>
-                {catalogError && <View style={styles.notice}>
+                {catalogError && catalogError !== 'automaticTasks.connectionFailed' && <View style={styles.notice}>
                     <Text accessibilityRole="alert" style={[body, styles.secondary]}>{t(catalogError)}</Text>
-                    <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.retry')} style={styles.action} onPress={onRefreshCatalog}>
+                    <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('automaticTasks.retry')} style={styles.action} onPress={retry}>
                         <Text style={[body, styles.link]}>{t('automaticTasks.retry')}</Text>
                     </TouchableOpacity>
                 </View>}

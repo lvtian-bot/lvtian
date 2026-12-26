@@ -59,11 +59,11 @@ describe('子智能体列表的本机快照', () => {
     });
     afterEach(async () => { await unmount(); jest.useRealTimers(); jest.restoreAllMocks(); });
 
-    it('无快照时显示加载，成功返回空列表才显示空状态，并保存已确认的空快照', async () => {
+    it('无快照时延迟显示进度，成功返回空列表才显示空状态，并保存已确认的空快照', async () => {
         const response = deferred<SubagentSummary[]>();
         list.mockReturnValueOnce(response.promise);
         await mount();
-        expect(texts()).toContain('正在加载');
+        expect(texts()).not.toContain('正在加载');
         expect(texts()).not.toContain('还没有子智能体记录');
         await act(async () => { response.resolve([]); });
         expect(texts()).not.toContain('正在加载');
@@ -82,7 +82,7 @@ describe('子智能体列表的本机快照', () => {
         await act(async () => { first.reject(new Error('offline')); });
         expect(texts()).toContain(cached.title);
         expect(await readCachedSubagents(connection)).toEqual([cached]);
-        await press('重试');
+        await press('刷新失败');
         expect(texts()).toContain(fresh.title);
         expect(texts()).not.toContain('重试');
         await unmount();
@@ -104,7 +104,7 @@ describe('子智能体列表的本机快照', () => {
         await act(async () => { useAssistantStore.setState({ deviceKeyFingerprint: 'device-b' }); });
         expect(firstSignal.aborted).toBe(true);
         expect(texts()).not.toContain(cached.title);
-        expect(texts()).toContain('正在加载');
+        expect(texts()).not.toContain('正在加载');
         await act(async () => { a.resolve([fresh]); });
         expect(texts()).not.toContain(fresh.title);
         expect(await readCachedSubagents(connection)).toEqual([cached]);
@@ -112,7 +112,7 @@ describe('子智能体列表的本机快照', () => {
         expect(await readCachedSubagents(connection)).toBeUndefined();
         await act(async () => { useAssistantStore.setState({ serverUrl: 'http://server-b' }); });
         expect(texts()).not.toContain('还没有子智能体记录');
-        expect(texts()).toContain('正在加载');
+        expect(texts()).not.toContain('正在加载');
         await act(async () => { c.resolve([cached]); });
         expect(await readCachedSubagents({ serverUrl: 'http://server-b', keyFingerprint: 'device-b' })).toEqual([cached]);
     });
@@ -145,6 +145,19 @@ describe('子智能体列表的本机快照', () => {
         expect(jest.mocked(AsyncStorage.setItem).mock.calls.filter(([key]) => key === storageKey)).toHaveLength(1);
     });
 
+    it('读取失败后停止定时请求，手动重试成功后恢复进度查询', async () => {
+        jest.useFakeTimers();
+        list.mockRejectedValueOnce(new Error('network')).mockResolvedValue([fresh]);
+        await mount();
+        await act(async () => { jest.advanceTimersByTime(60000); });
+        expect(list).toHaveBeenCalledTimes(1);
+        expect(texts()).toContain('加载失败');
+        await press('重试');
+        expect(list).toHaveBeenCalledTimes(2);
+        await act(async () => { jest.advanceTimersByTime(10000); });
+        expect(list).toHaveBeenCalledTimes(3);
+    });
+
     it('保留定时、回前台及重连刷新', async () => {
         jest.useFakeTimers();
         const listeners = jest.spyOn(AppState, 'addEventListener');
@@ -154,12 +167,12 @@ describe('子智能体列表的本机快照', () => {
         await act(async () => { jest.advanceTimersByTime(10000); });
         expect(list).toHaveBeenCalledTimes(2);
         await act(async () => { listeners.mock.calls[0][1]('active'); });
-        expect(list).toHaveBeenCalledTimes(3);
+        expect(list).toHaveBeenCalledTimes(2);
         await act(async () => {
             useAssistantStore.setState({ connectionState: 'disconnected' });
             useAssistantStore.setState({ connectionState: 'connected' });
         });
-        expect(list).toHaveBeenCalledTimes(4);
+        expect(list).toHaveBeenCalledTimes(3);
     });
 
     it('仅运行中详情显示停止按钮，确认后加快轮询直到结束，失败支持重试', async () => {

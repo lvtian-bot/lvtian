@@ -1,6 +1,6 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState, useRef, useCallback } from 'react';
-import { View, Text, StyleSheet, FlatList, RefreshControl, ActivityIndicator, TouchableOpacity, Alert, BackHandler } from 'react-native';
+import { View, Text, StyleSheet, FlatList, AppState, ActivityIndicator, TouchableOpacity, Alert, BackHandler } from 'react-native';
 import { useNavigation, useFocusEffect } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
@@ -8,7 +8,10 @@ import Icon from '@expo/vector-icons/MaterialIcons';
 import { auxFontSizes } from '../utils/fontSize';
 import { RootStackParamList } from '../types/navigation';
 import { useSettingsFont } from './settings';
-import { deleteOnlineFile, downloadOnlineFile, listOnlineDirectory, missingFile, previewMode, renameOnlineFile, type OnlineFileItem, type OnlineSource } from '../services/onlineFiles';
+import { usePageFeedback, useRefreshTitle } from './TabRefreshIndicator';
+import { usePageNetwork } from '../hooks/usePageRefresh';
+import { needsPageRefresh } from '../services/pageRefresh';
+import { onlineSaveRevision, deleteOnlineFile, downloadOnlineFile, listOnlineDirectory, missingFile, previewMode, renameOnlineFile, type OnlineFileItem, type OnlineSource } from '../services/onlineFiles';
 import { ActionSheetModal, type ActionItem } from './ActionSheetModal';
 import { RenameDialog } from './RenameDialog';
 
@@ -37,21 +40,30 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
     const [openingChild, setOpeningChild] = useState<string>();
     const [provisional, setProvisional] = useState(false);
     const [loading, setLoading] = useState(false);
-    const [refreshing, setRefreshing] = useState(false);
-    const [errorMessage, setErrorMessage] = useState<string | null>(null);
+    const lastSuccess = useRef<number>(undefined);
+    const saved = useRef(0);
+    const pending = useRef(false);
+    const [reading, setReading] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const [accessError, setAccessError] = useState<string>();
     const [busyItem, setBusyItem] = useState<string | null>(null);
     const [menuItem, setMenuItem] = useState<OnlineFileItem>();
     const [renameItem, setRenameItem] = useState<OnlineFileItem>();
 
     const loadDirectory = useCallback(async (path?: string, refresh = false) => {
         if (!isConfigured) return;
+        if (pending.current && requestedPath.current === path) return;
+        pending.current = true;
+        lastSuccess.current = undefined;
+        const revision = onlineSaveRevision();
         requestedPath.current = path;
         setOpeningChild(current.current?.items.some(item => item.isDirectory && item.path === path) ? path : undefined);
         const id = ++requestId.current;
         const retain = current.current !== undefined && current.current.currentPath === path;
         setLoading(!refresh && !retain);
-        setRefreshing(refresh);
-        setErrorMessage(null);
+        setReading(true);
+        setFailed(false);
+        setAccessError(undefined);
         const atEntry = path === initialPath || path === entryDirectory.current;
         const show = (next: NonNullable<typeof directory>, cached: boolean) => {
             if (id !== requestId.current) return;
@@ -70,32 +82,50 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
                     if (!refresh && !retain) show(listing, true);
                 },
             });
+            if (id !== requestId.current) return;
             show(result, false);
+            saved.current = revision;
+            lastSuccess.current = performance.now();
         } catch (error) {
             if (id !== requestId.current) return;
-            if (missingFile(error) && (atEntry || path === current.current?.currentPath)) {
+            const code = (error as { code?: string })?.code;
+            const refused = code === 'UNAUTHORIZED' || code === 'EACCES' || code === 'INSECURE_ENDPOINT';
+            if (refused) setAccessError(code);
+            if ((refused || missingFile(error)) && (atEntry || path === current.current?.currentPath)) {
                 current.current = undefined;
                 setDirectory(undefined);
                 setProvisional(false);
             }
-            const err = error as { code?: string; message?: string };
-            const message = err.message || t('browser.error.network');
-            setErrorMessage(err.code ? t(`browser.error.${err.code}`, { defaultValue: message }) : message);
+            setFailed(true);
         } finally {
             if (id === requestId.current) {
                 setOpeningChild(undefined);
                 setLoading(false);
-                setRefreshing(false);
+                setReading(false);
+                pending.current = false;
             }
         }
-    }, [initialPath, isConfigured, source, t, workspace]);
+    }, [initialPath, isConfigured, source, workspace]);
 
     useFocusEffect(useCallback(() => {
         focused.current = true;
         setMenuItem(undefined);
         setRenameItem(undefined);
-        loadDirectory(current.current?.currentPath ?? initialPath);
+        const enter = () => {
+            if (needsPageRefresh(lastSuccess.current) || saved.current !== onlineSaveRevision()) {
+                loadDirectory(current.current?.currentPath ?? initialPath);
+            }
+        };
+        let active = AppState.currentState !== 'background' && AppState.currentState !== 'inactive';
+        if (active) enter();
+        const app = AppState.addEventListener('change', state => {
+            if (!active && state === 'active') enter();
+            active = state === 'active';
+        });
         return () => {
+            app.remove();
+            pending.current = false;
+            setReading(false);
             focused.current = false;
             focusGeneration.current++;
             requestId.current++;
@@ -106,6 +136,8 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
         if (openingChild !== undefined) {
             // 用户已经看到子目录的加载状态。返回应撤销这次进入，并保留原目录。
             requestId.current++;
+            pending.current = false;
+            setReading(false);
             requestedPath.current = current.current?.currentPath;
             setOpeningChild(undefined);
             setLoading(false);
@@ -165,10 +197,12 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
         const generation = focusGeneration.current;
         const folder = current.current?.currentPath;
         const refreshFolder = () => {
-            if (focused.current && current.current?.currentPath === folder
-                && (requestedPath.current === undefined || requestedPath.current === folder)) {
-                loadDirectory(requestedPath.current, true);
-            }
+            if (current.current?.currentPath !== folder) return;
+            // 变更前发出的列表可能仍包含旧文件名。不能复用该请求或其刷新时间。
+            lastSuccess.current = undefined;
+            if (!focused.current || (pending.current && requestedPath.current !== undefined && requestedPath.current !== folder)) return;
+            pending.current = false;
+            loadDirectory(folder, true);
         };
         actionInProgress.current = true;
         setBusyItem(item.path);
@@ -271,6 +305,19 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
         );
     };
 
+    const offline = usePageNetwork(() => {
+        lastSuccess.current = undefined;
+        if (focused.current && AppState.currentState !== 'background' && AppState.currentState !== 'inactive') {
+            loadDirectory(current.current?.currentPath ?? initialPath);
+        }
+    });
+    const { indicator, emptyError, refreshControl } = usePageFeedback({
+        busy: reading, hasData: !!items.length && !loading, offline: isConfigured && offline,
+        failed, message: accessError ? t(`browser.error.${accessError}`) : undefined,
+        onRefresh: () => loadDirectory(failed ? requestedPath.current : currentPath ?? initialPath, true),
+    });
+    useRefreshTitle(navigation, indicator);
+
     // 未配置状态
     if (!isConfigured) {
         return (
@@ -312,46 +359,19 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
                 </View>
             </View>
 
-            {/* 错误提示条 */}
-            {errorMessage && (
-                <View style={styles.errorBanner}>
-                    <Icon name="error-outline" size={18} color={colors.dangerStrong} />
-                    <Text style={styles.errorBannerText} numberOfLines={2}>
-                        {errorMessage}
-                    </Text>
-                    <TouchableOpacity onPress={() => loadDirectory(requestedPath.current)}>
-                        <Text style={styles.retryText}>{t('common.retry', { defaultValue: '重试' })}</Text>
-                    </TouchableOpacity>
-                </View>
-            )}
-
-            {/* 内容列表 */}
-            {loading && !refreshing ? (
-                <View style={styles.centerContainer}>
-                    <ActivityIndicator size="large" color={colors.primary} />
-                    <Text style={[styles.loadingText, { fontSize: font.chatBody }]}>{t('common.loading')}</Text>
-                </View>
-            ) : (
+            {loading ? <View style={styles.centerContainer} /> : (
                 <FlatList
                     data={items}
                     keyExtractor={(item) => item.path}
                     renderItem={renderItem}
                     contentContainerStyle={items.length === 0 ? styles.emptyListContent : styles.listContent}
-                    refreshControl={
-                        <RefreshControl
-                            refreshing={refreshing}
-                            onRefresh={() => loadDirectory(currentPath ?? initialPath, true)}
-                            colors={[colors.primary]}
-                        />
-                    }
-                    ListEmptyComponent={
-                        !errorMessage ? (
+                    refreshControl={refreshControl}
+                    ListEmptyComponent={emptyError ?? (directory && !failed ? (
                             <View style={styles.emptyContainer}>
                                 <Icon name="folder-open" size={48} color={colors.border} />
                                 <Text style={[styles.emptyText, { fontSize: font.chatBody }]}>{t('browser.emptyDirectory', { defaultValue: '此目录下暂无文件' })}</Text>
                             </View>
-                        ) : undefined
-                    }
+                        ) : undefined)}
                     ListFooterComponent={
                         listingTruncated ? (
                             <View style={styles.truncatedFooter}>
@@ -412,26 +432,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         color: colors.textSecondary,
         fontFamily: 'monospace',
     },
-    errorBanner: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        backgroundColor: colors.dangerBg,
-        paddingHorizontal: 16,
-        paddingVertical: 8,
-        gap: 8,
-    },
-    errorBannerText: {
-        flex: 1,
-        fontSize: auxFontSizes.caption,
-        color: colors.dangerStrong,
-    },
-    retryText: {
-        fontSize: auxFontSizes.caption,
-        fontWeight: 'bold',
-        color: colors.dangerStrong,
-        paddingHorizontal: 8,
-        paddingVertical: 4,
-    },
     listContent: {
         paddingVertical: 4,
     },
@@ -486,10 +486,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     },
     truncatedText: {
         fontSize: auxFontSizes.secondary,
-        color: colors.textSecondary,
-    },
-    loadingText: {
-        marginTop: 12,
         color: colors.textSecondary,
     },
     messageTitle: {
