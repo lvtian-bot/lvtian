@@ -193,3 +193,56 @@ it('仅缓存配对不登记删除权限，实时刷新不能改写已登记的�
     expect(remove).not.toHaveBeenCalled();
     expect(api.mock.calls.every(([, o]) => o.method === 'GET')).toBe(true);
 });
+
+it('私有目录支持 AAC/MP3 且保留原始扩展名，不会与含后缀的 M4A 文件名冲突', async () => {
+    const aacSource = new File(Paths.cache, 'clip.aac');
+    aacSource.create();
+    await aacSource.write(bytes);
+    const mp3Source = new File(Paths.cache, 'clip.mp3');
+    mp3Source.create();
+    await mp3Source.write(bytes);
+    const m4aSource = new File(Paths.cache, 'clip.mp3.m4a');
+    m4aSource.create();
+    await m4aSource.write(bytes);
+
+    await fsService.importRecording(local.id, 'clip', bytes.length, async uri => {
+        const tmp = new File(uri);
+        tmp.create();
+        await tmp.write(bytes);
+    }, '2026/12', '.aac');
+    const mp3Id = local.id.slice(0, -1) + '3';
+    await fsService.importRecording(mp3Id, 'clip', bytes.length, async uri => {
+        const tmp = new File(uri);
+        tmp.create();
+        await tmp.write(bytes);
+    }, '2026/12', '.mp3');
+    const trickyId = local.id.slice(0, -1) + '4';
+    await fsService.importRecording(trickyId, 'clip.mp3', bytes.length, async uri => {
+        const tmp = new File(uri);
+        tmp.create();
+        await tmp.write(bytes);
+    }, '2026/12');
+
+    const rows = await fsService.listRecordings();
+    expect(rows).toHaveLength(3);
+    expect(rows.find(r => r.id === local.id)).toMatchObject({ title: 'clip', extension: '.aac' });
+    expect(rows.find(r => r.id === mp3Id)).toMatchObject({ title: 'clip', extension: '.mp3' });
+    expect(rows.find(r => r.id === trickyId)).toMatchObject({ title: 'clip.mp3' });
+    expect(rows.find(r => r.id === trickyId)?.extension).toBeUndefined();
+    expect(await fsService.findRecordingForDownload(mp3Id, 'clip', '2026/12', '.mp3')).toMatchObject({ title: 'clip', extension: '.mp3' });
+    expect(await fsService.findRecordingForDownload(local.id, 'clip', '2026/12', '.mp3')).toMatchObject({ id: mp3Id, title: 'clip', extension: '.mp3' });
+    expect(await fsService.findRecordingForDownload(local.id, 'clip', '2026/12')).toBeUndefined();
+});
+
+it('按完整文件名配对本机与服务端录音，同名不同格式分别展示且识别扩展名变化', async () => {
+    const mp3Local: LocalRecording = { ...local, id: local.id.slice(0, -1) + '9', extension: '.mp3', uri: 'file:///mock/document/test.mp3' };
+    const mp3Row = { ...row, id: 'e'.repeat(64), extension: '.mp3' };
+    api.mockImplementationOnce(async (_target, options) => options.decode([mp3Row], 200));
+    const items = await recordingLibrary([local, mp3Local]);
+    expect(items).toHaveLength(2);
+    expect(items.find(i => i.id === local.id)?.upload).toBeDefined();
+    expect(items.find(i => i.id === local.id)?.serverRecording).toBeUndefined();
+    expect(items.find(i => i.id === mp3Local.id)?.serverRecording).toEqual(mp3Row);
+    const altered = items.map(i => i.id === mp3Local.id ? { ...i, serverRecording: { ...mp3Row, extension: '.aac' } } : i);
+    expect(sameRecordingList(items, altered)).toBe(false);
+});

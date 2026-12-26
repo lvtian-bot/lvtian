@@ -363,7 +363,7 @@ test('跨盘成品发布后清理前退出，重启可恢复登记并清理临�
     await recovered.verify(id);
 });
 
-test('只扫描实际年月目录下非空 M4A，首次没有工作区记录也可列出和校验', async t => {
+test('只扫描实际年月目录下非空 M4A/AAC/MP3，保留原始扩展名且忽略其他格式', async t => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'recording-discovery-'));
     t.after(() => rm(dir, { recursive: true, force: true }));
     const root = path.join(dir, 'state');
@@ -375,21 +375,32 @@ test('只扫描实际年月目录下非空 M4A，首次没有工作区记录也�
     await mkdir(path.join(month, 'sub'), { recursive: true });
     await mkdir(path.join(outputs, '2026', '13'));
     await writeFile(path.join(month, name + '.m4a'), audio);
-    for (const candidate of ['top.m4a', '2026/13/a.m4a', '2026/12/old.aac', '2026/12/old.mp3', '2026/12/sub/b.m4a']) {
+    await writeFile(path.join(month, 'voice.aac'), audio);
+    await writeFile(path.join(month, 'podcast.MP3'), audio);
+    for (const candidate of ['top.m4a', '2026/13/a.m4a', '2026/12/old.wav', '2026/12/notes.txt', '2026/12/sub/b.m4a']) {
         await writeFile(path.join(outputs, candidate), audio);
     }
     await writeFile(path.join(month, 'empty.m4a'), '');
+    await writeFile(path.join(month, 'empty.mp3'), '');
     await symlink(path.join(outputs, 'top.m4a'), path.join(month, 'link.m4a'));
     const rows = await store.list();
-    assert.equal(rows.length, 1);
-    const [row] = rows;
+    assert.equal(rows.length, 3);
+    const m4a = rows.find(item => item.title === name);
+    const aac = rows.find(item => item.title === 'voice');
+    const mp3 = rows.find(item => item.title === 'podcast');
     const startedAt = new Date(2026, 11, 19, 14, 30).getTime();
-    assert.deepEqual(row, { id: row.id, title: name, month: '2026/12', startedAt, size: audio.length, external: true });
-    const expected = digest(JSON.stringify({ title: name, month: row.month, startedAt, size: audio.length, hashes: [digest(audio)] }));
-    assert.deepEqual(await store.verify(row.id), { id: row.id, contentId: expected });
+    assert.deepEqual(m4a, { id: m4a.id, title: name, month: '2026/12', startedAt, size: audio.length, external: true });
+    assert.equal(aac.extension, '.aac');
+    assert.equal(mp3.extension, '.MP3');
+    const expected = digest(JSON.stringify({ title: name, month: m4a.month, startedAt, size: audio.length, hashes: [digest(audio)] }));
+    assert.deepEqual(await store.verify(m4a.id), { id: m4a.id, contentId: expected });
+    const expectedAac = digest(JSON.stringify({ title: 'voice', month: '2026/12', startedAt: aac.startedAt, size: audio.length, hashes: [digest(audio)], extension: '.aac' }));
+    assert.deepEqual(await store.verify(aac.id), { id: aac.id, contentId: expectedAac });
     assert.deepEqual(await store.list(), rows);
     const restarted = new RecordingArchive(root, outputs);
-    assert.equal((await restarted.get(row.id)).audioPath, path.join(month, name + '.m4a'));
+    assert.equal((await restarted.get(m4a.id)).audioPath, path.join(month, name + '.m4a'));
+    assert.equal((await restarted.get(aac.id)).audioPath, path.join(month, 'voice.aac'));
+    assert.equal((await restarted.get(mp3.id)).audioPath, path.join(month, 'podcast.MP3'));
     await assert.rejects(lstat(root), { code: 'ENOENT' });
 });
 
@@ -456,4 +467,73 @@ test('外部普通 Markdown 只读，已分段的原文手动生成总结时不�
     assert.equal(state.submitted, 0);
     assert.equal(state.summarized, 1);
     assert.equal(await readFile(original, 'utf8'), text);
+});
+
+test('AAC 与 MP3 支持上传、下载 MIME 类型、千问真实格式及默认 M4A 兼容', async t => {
+    const { service, store, month } = await fixture(t);
+    const aacMeta = { ...manifest(audio), title: '语音', extension: '.aac' };
+    const mp3Meta = { ...manifest(audio), title: '语音', extension: '.mp3' };
+    const aac = await store.begin(aacMeta);
+    await store.chunk(aac.id, 0, audio.toString('base64'));
+    const mp3 = await store.begin(mp3Meta);
+    await store.chunk(mp3.id, 0, audio.toString('base64'));
+    assert.equal(await readFile(store.file(aac.id, 'manifest.json'), 'utf8'), JSON.stringify(aacMeta));
+    assert.equal(await readFile(store.file(mp3.id, 'manifest.json'), 'utf8'), JSON.stringify(mp3Meta));
+
+    const m4aRaw = await readFile(store.file((await store.list()).find(r => r.title === '讨论').id, 'manifest.json'), 'utf8');
+    assert.equal(m4aRaw.includes('extension'), false);
+    await assert.rejects(store.begin({ ...manifest(audio), title: '坏格式', extension: '.wav' }), { status: 400 });
+
+    const server = createServer((req, res) => recordingHttp(req, res, new URL(req.url, 'http://localhost'), service, async () => {
+        let raw = '';
+        for await (const chunk of req) raw += chunk;
+        return JSON.parse(raw);
+    }, false));
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => server.close());
+    const base = 'http://127.0.0.1:' + server.address().port + '/api/recordings/audio?id=';
+    assert.equal((await fetch(base + aac.id)).headers.get('content-type'), 'audio/aac');
+    assert.equal((await fetch(base + mp3.id)).headers.get('content-type'), 'audio/mpeg');
+
+    await writeFile(path.join(month, '语音.md'), '共享原文');
+    await writeFile(path.join(month, '语音-纪要.md'), '# 纪要');
+    assert.equal((await service.status(aac.id)).transcript, undefined);
+    assert.equal((await service.status(mp3.id)).summary, undefined);
+    await assert.rejects((await store.get(aac.id)).files.saveNote('transcript', '新原文'), { status: 409 });
+
+    await writeFile(path.join(month, '单独.aac'), audio);
+    const { files } = await store.get((await store.list()).find(r => r.title === '单独').id);
+    await writeFile(path.join(month, '单独-一组.mp3'), audio);
+    await assert.rejects(files.saveNote('summary', '# 一组'), { status: 409 });
+
+    await service.settings.update('apiKey', randomBytes(16).toString('hex'));
+    const uploaded = [];
+    t.mock.method(globalThis, 'fetch', async (url, options) => {
+        if (url.includes('uploads?')) return Response.json({ data: {
+            upload_host: 'https://media.aliyuncs.com', upload_dir: 'uploads', x_oss_object_acl: 'private',
+        } });
+        if (url.startsWith('https://media.aliyuncs.com')) {
+            const file = options.body.get('file');
+            uploaded.push({ key: options.body.get('key'), name: file.name, type: file.type });
+            return new Response('');
+        }
+        if (url.endsWith('/asr/transcription')) return Response.json({ output: { task_id: 'job-mp3' } });
+        if (url.endsWith('/tasks/job-mp3')) return Response.json({ output: { task_status: 'SUCCEEDED', results: [
+            { subtask_status: 'SUCCEEDED', transcription_url: 'https://result.aliyuncs.com/file' },
+        ] } });
+        if (url === 'https://result.aliyuncs.com/file') return Response.json({ transcripts: [{ sentences: [
+            { begin_time: 0, end_time: 1000, text: '测试' },
+        ] }] });
+        if (url.endsWith('chat/completions')) return Response.json({ choices: [{ finish_reason: 'stop', message: { content: '# 语音总结' } }] });
+        throw new Error('unexpected request');
+    });
+    const solo = await store.begin({ ...manifest(audio), title: '独奏', extension: '.MP3' });
+    await store.chunk(solo.id, 0, audio.toString('base64'));
+    await service.start(solo.id, { revision: 0 });
+    for (let i = 0; i < 100 && (await service.status(solo.id)).phase !== 'ready'; i++) await delay(15);
+    assert.equal(uploaded.length, 1);
+    assert.match(uploaded[0].key, /\.mp3$/);
+    assert.equal(uploaded[0].name, 'recording.mp3');
+    assert.equal(uploaded[0].type, 'audio/mpeg');
+    assert.equal((await service.status(solo.id)).summary, '# 语音总结\n');
 });

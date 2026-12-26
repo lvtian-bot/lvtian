@@ -1,6 +1,7 @@
 import { lstat, open, readdir } from 'node:fs/promises';
 import { constants } from 'node:fs';
 import path from 'node:path';
+import { optionalRecordingExtension, recordingFileName, splitRecordingFileName } from './recordingFormat.js';
 
 export async function inspect(file: string) {
     try { return await lstat(file, { bigint: true }); }
@@ -19,6 +20,7 @@ export interface DirectoryRecording {
     startedAt: number;
     size: number;
     version: string;
+    extension?: string;
     transcript?: string;
     summary?: string;
 }
@@ -36,6 +38,7 @@ function recordingDate(title: string, month: string, modifiedAt: number) {
 // 原文优先按全名匹配。再从末尾逐个去掉连字符后缀，最长的录音名优先。
 export async function readMonth(dir: string, month: string) {
     const rows = new Map<string, DirectoryRecording>();
+    const byStem = new Map<string, DirectoryRecording[]>();
     const notes: string[] = [];
     for (const entry of await readdir(dir, { withFileTypes: true })) {
         if (!entry.isFile()) continue;
@@ -43,28 +46,38 @@ export async function readMonth(dir: string, month: string) {
             notes.push(entry.name);
             continue;
         }
-        if (!entry.name.endsWith('.m4a')) continue;
-        const title = entry.name.slice(0, -4);
-        if (!validTitle(title)) continue;
+        const parsed = splitRecordingFileName(entry.name);
+        if (!parsed || !validTitle(parsed.title)) continue;
         const info = await inspect(path.join(dir, entry.name));
         if (!info?.isFile() || info.nlink !== 1n || info.size <= 0n) continue;
-        const startedAt = recordingDate(title, month, Number(info.mtimeMs));
+        const startedAt = recordingDate(parsed.title, month, Number(info.mtimeMs));
         if (startedAt <= 0 || startedAt >= 1e13) continue;
-        rows.set(title, { title, month, size: Number(info.size), startedAt, version: version(info) });
+        const extension = optionalRecordingExtension(parsed.extension);
+        const row: DirectoryRecording = {
+            title: parsed.title, month, size: Number(info.size), startedAt, version: version(info),
+            ...(extension ? { extension } : {}),
+        };
+        rows.set(entry.name, row);
+        const owners = byStem.get(parsed.title);
+        if (owners) owners.push(row);
+        else byStem.set(parsed.title, [row]);
     }
     const ambiguous = new Set<string>();
     for (const name of notes) {
         const stem = name.slice(0, -3);
         for (let end = stem.length; end > 0; end = stem.lastIndexOf('-', end - 1)) {
-            const owner = rows.get(stem.slice(0, end));
-            if (!owner) continue;
+            const owners = byStem.get(stem.slice(0, end));
+            if (!owners) continue;
+            // 同月存在同名但不同格式的录音时，不猜选共享文稿归属。
+            if (owners.length > 1) break;
+            const owner = owners[0];
             if (end === stem.length) owner.transcript = name;
-            else if (owner.summary) ambiguous.add(owner.title);
+            else if (owner.summary) ambiguous.add(recordingFileName(owner));
             else owner.summary = name;
             break;
         }
     }
-    for (const title of ambiguous) delete rows.get(title)!.summary;
+    for (const fileName of ambiguous) delete rows.get(fileName)!.summary;
     return rows;
 }
 

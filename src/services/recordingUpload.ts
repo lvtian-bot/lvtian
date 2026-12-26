@@ -3,6 +3,7 @@ import * as Crypto from 'expo-crypto';
 import { AppState } from 'react-native';
 import * as Network from 'expo-network';
 import type { RecordingInfo, RecordingManifest } from '../../shared/recordingProtocol';
+import { canonicalRecordingManifest, recordingExtension } from '../../server/src/recordingFormat';
 import { recordingMonth } from '../utils/recordingTime';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { fsService, type LocalRecording } from './FileSystemService';
@@ -28,7 +29,8 @@ export function saveBinding(target: Destination, id: string, value?: RecordingBi
 export async function serverCopy(target: Destination, local: LocalRecording) {
     const raw = await AsyncStorage.getItem(binding(target, local.id));
     const row: RecordingBinding | null = raw && JSON.parse(raw);
-    if (row && validServerId(row.id) && row.month === recordingMonth(local.startedAt) && row.title === local.title) return row;
+    if (row && validServerId(row.id) && row.month === recordingMonth(local.startedAt)
+        && row.title === local.title && recordingExtension(row.extension) === recordingExtension(local.extension)) return row;
 }
 
 async function hash(bytes: Uint8Array<ArrayBuffer>) {
@@ -39,11 +41,13 @@ async function hash(bytes: Uint8Array<ArrayBuffer>) {
 export async function describeAudio(local: LocalRecording): Promise<RecordingManifest> {
     const hashes: string[] = [];
     const size = await fsService.recordingChunks(local.uri, 0, blockSize, async bytes => { hashes.push(await hash(bytes)); });
-    return { title: local.title, month: recordingMonth(local.startedAt), startedAt: local.startedAt, size, hashes };
+    return canonicalRecordingManifest({
+        title: local.title, month: recordingMonth(local.startedAt), startedAt: local.startedAt, size, hashes, extension: local.extension,
+    });
 }
 
 export function manifestId(meta: RecordingManifest) {
-    return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify(meta));
+    return Crypto.digestStringAsync(Crypto.CryptoDigestAlgorithm.SHA256, JSON.stringify(canonicalRecordingManifest(meta)));
 }
 
 function receipt(value: unknown) {
@@ -75,8 +79,12 @@ async function upload(target: Destination, local: LocalRecording, diagnostic: Re
     }
     if (confirmed !== meta.size) throw new Error('incomplete_upload');
     const current = await fsService.getRecording(local.id);
-    if (!current || current.title !== meta.title || current.uri !== local.uri) throw new Error('local_changed');
-    const result = { id, title: meta.title, startedAt: meta.startedAt, month: meta.month, size: meta.size };
+    if (!current || current.title !== meta.title || recordingExtension(current.extension) !== recordingExtension(meta.extension)
+        || current.uri !== local.uri) throw new Error('local_changed');
+    const result: RecordingInfo = {
+        id, title: meta.title, startedAt: meta.startedAt, month: meta.month, size: meta.size,
+        ...(meta.extension ? { extension: meta.extension } : {}),
+    };
     diagnostic.phase = 'journal';
     await saveBinding(target, local.id, result);
     await AsyncStorage.removeItem(prefix(target) + local.id);

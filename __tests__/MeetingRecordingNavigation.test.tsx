@@ -961,7 +961,7 @@ describe('从底栏开录并管理录音', () => {
         expect(player.seekTo).toHaveBeenLastCalledWith(72);
         await press('导出原文件');
         expect(exportFile).toHaveBeenCalledWith(recording);
-        expect(alert).toHaveBeenCalledWith('已导出 M4A 文件');
+        expect(alert).toHaveBeenCalledWith('已导出原文件');
     });
 
     it('保存失败时显示重试，重试沿用同一录音和原始文件', async () => {

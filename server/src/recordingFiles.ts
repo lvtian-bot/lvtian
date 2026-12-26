@@ -1,6 +1,7 @@
-import { copyFile, link, mkdir, mkdtemp, readFile, rm, rmdir, unlink } from 'node:fs/promises';
+import { copyFile, link, mkdir, mkdtemp, readdir, readFile, rm, rmdir, unlink } from 'node:fs/promises';
 import path from 'node:path';
 import { inspect, readDocument, readMonth, version } from './recordingDirectory.js';
+import { recordingFileName, splitRecordingFileName } from './recordingFormat.js';
 import MarkdownIt from 'markdown-it';
 import { writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 
@@ -39,7 +40,9 @@ interface Receipt {
 
 export class RecordingFiles {
     constructor(private readonly root: string, private readonly state: string,
-        private readonly meta: { title: string; month: string; version?: string }) {}
+        private readonly meta: { title: string; month: string; extension?: string; version?: string }) {}
+
+    private get audioName() { return recordingFileName(this.meta); }
 
     private async directory(create: boolean) {
         let dir = this.root;
@@ -63,7 +66,7 @@ export class RecordingFiles {
         const dir = await this.directory(false);
         if (!dir) return;
         if (kind === 'audio' && this.meta.version) {
-            const file = path.join(dir, this.meta.title + '.m4a');
+            const file = path.join(dir, this.audioName);
             const info = await inspect(file);
             return info?.isFile() && info.nlink === 1n && version(info) === this.meta.version ? file : undefined;
         }
@@ -101,7 +104,7 @@ export class RecordingFiles {
 
     async checkAudioName() {
         const dir = await this.directory(false);
-        if (dir && await inspect(path.join(dir, this.meta.title + '.m4a'))) throw new RecordingError(412);
+        if (dir && await inspect(path.join(dir, this.audioName))) throw new RecordingError(412);
     }
 
     async note(kind: 'transcript' | 'summary') {
@@ -109,7 +112,7 @@ export class RecordingFiles {
         if (!dir) return;
         // 先清理发布中断时留下的临时链接。文稿的读取关联不改变原始删除凭据。
         await this.locate(kind);
-        const row = (await readMonth(dir, this.meta.month)).get(this.meta.title);
+        const row = (await readMonth(dir, this.meta.month)).get(this.audioName);
         return readDocument(dir, row?.[kind]);
     }
 
@@ -120,18 +123,27 @@ export class RecordingFiles {
         const name = kind === 'transcript' ? base + '.md' : summaryName(base, summaryTitle(content));
         const dir = await this.directory(true);
         if (!dir) throw new RecordingError(409);
+        const entries = await readdir(dir);
+        const stems = new Set<string>();
+        for (const entry of entries) {
+            const parsed = splitRecordingFileName(entry);
+            if (!parsed) continue;
+            // 同月存在同名但不同格式的录音时，拒绝写入可能产生歧义的共享文稿。
+            if (entry !== this.audioName && parsed.title === base) throw new RecordingError(409);
+            stems.add(parsed.title);
+        }
         if (kind === 'summary') {
             // 另一条录音的同名原文或更长前缀的总结，不能归到本条录音下。
             const stem = name.slice(0, -3);
             for (let end = stem.length; end > base.length; end = stem.lastIndexOf('-', end - 1)) {
-                if (await inspect(path.join(dir, stem.slice(0, end) + '.m4a'))) throw new RecordingError(409);
+                if (stems.has(stem.slice(0, end))) throw new RecordingError(409);
             }
         }
         await this.publish(kind, name);
     }
 
     async publishAudio() {
-        await this.publish('audio', this.meta.title + '.m4a');
+        await this.publish('audio', this.audioName);
     }
 
     private async publish(kind: Kind, name: string) {
@@ -170,7 +182,7 @@ export class RecordingFiles {
     async remove() {
         const audio = await this.locate('audio');
         if (!audio) return;
-        const row = (await readMonth(path.dirname(audio), this.meta.month)).get(this.meta.title);
+        const row = (await readMonth(path.dirname(audio), this.meta.month)).get(this.audioName);
         for (const kind of ['transcript', 'summary'] as const) {
             const file = await this.locate(kind);
             if (file && row?.[kind] === path.basename(file)) await unlink(file);

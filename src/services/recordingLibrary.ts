@@ -1,4 +1,5 @@
 import type { RecordingInfo } from '../../shared/recordingProtocol';
+import { recordingFileName } from '../../server/src/recordingFormat';
 import { recordingMonth } from '../utils/recordingTime';
 import type { LocalRecording } from './FileSystemService';
 
@@ -18,11 +19,11 @@ export function localItem(local: LocalRecording): RecordingItem {
 
 export function mergeRecordingLibrary(locals: LocalRecording[], rows: RecordingInfo[], scope: string): RecordingItem[] {
     // 原有列表以年月和完整文件名配对。内容及版本在实际下载、释放本机空间和删除时单独核验。
-    const remaining = new Map(rows.map(row => [row.month + '/' + row.title, row]));
+    const remaining = new Map(rows.map(row => [row.month + '/' + recordingFileName(row), row]));
     const ids = new Set(locals.map(local => local.id));
     const result = locals.map(local => {
         const item = localItem(local);
-        const key = recordingMonth(local.startedAt) + '/' + local.title;
+        const key = recordingMonth(local.startedAt) + '/' + recordingFileName(local);
         const row = remaining.get(key);
         if (row) {
             item.serverRecording = row;
@@ -47,10 +48,13 @@ export function sameRecordingList(before: RecordingItem[], after: RecordingItem[
     return before.length === after.length && before.every((item, index) => {
         const next = after[index];
         return item.id === next.id && item.startedAt === next.startedAt && item.title === next.title
-            && item.local?.uri === next.local?.uri && item.upload?.server === next.upload?.server
+            && item.local?.uri === next.local?.uri && item.local?.extension === next.local?.extension
+            && item.upload?.server === next.upload?.server
             && item.serverRecording?.id === next.serverRecording?.id
+            && item.serverRecording?.extension === next.serverRecording?.extension
             && item.serverRecording?.summaryTitle === next.serverRecording?.summaryTitle
             && item.download?.recording.id === next.download?.recording.id
+            && item.download?.recording.extension === next.download?.recording.extension
             && item.download?.recording.summaryTitle === next.download?.recording.summaryTitle;
     });
 }
