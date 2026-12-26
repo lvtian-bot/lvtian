@@ -13,6 +13,8 @@ export interface RecordingItem {
     download?: { server: string; recording: RecordingInfo };
 }
 
+export type RecordingDownload = NonNullable<RecordingItem['download']>;
+
 export function localItem(local: LocalRecording): RecordingItem {
     return { id: local.id, title: local.title, startedAt: local.startedAt, local };
 }

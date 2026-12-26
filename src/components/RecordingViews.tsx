@@ -5,6 +5,9 @@ import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import type { RootStackParamList } from '../types/navigation';
 import type { LocalRecording } from '../services/FileSystemService';
+import type { RecordingDownload } from '../services/recordingLibrary';
+import { transferRecording } from '../services/recordingCloud';
+import { useRecordingTransfers } from '../services/recordingTransfers';
 import type { RecordingSegment } from '../../server/src/recordingTranscript';
 import { watchRecordingNotes, type RecordingNotes } from '../services/recordingTranscription';
 import { themedStyles, useAppColors } from '../utils/appearance';
@@ -16,13 +19,35 @@ import { ChatMarkdownBubble, ChatTableViewport } from './ChatMarkdownBubble';
 import { useSettingsFont } from './settings';
 
 interface Props {
-    recording: LocalRecording;
-    currentTime: number;
+    recording: LocalRecording | RecordingDownload;
+    currentTime?: number;
     playFrom?: (seconds: number) => void;
+    initialTab?: RecordingTab;
+    onSelect?: (tab: RecordingTab) => void;
     children: React.ReactNode;
 }
 const tabs = ['waveform', 'summary', 'transcript'] as const;
-type Tab = typeof tabs[number];
+export type RecordingTab = typeof tabs[number];
+
+export function DownloadWaveform({ id, download }: { id: string; download: RecordingDownload }) {
+    const styles = getStyles(useAppColors());
+    const { t } = useTranslation();
+    const transfer = useRecordingTransfers(state => state.items[id]);
+    const { title, startedAt } = download.recording;
+    return (
+        <View style={styles.empty}>
+            <Text style={styles.notice}>{t('recordings.downloadToPlay')}</Text>
+            {transfer && 'progress' in transfer ? <ActivityIndicator accessibilityRole="progressbar"
+                accessibilityValue={{ min: 0, max: 100, now: transfer.progress }} /> : <>
+                {transfer && <Text accessibilityRole="alert" style={styles.notice}>{t('browser.error.downloadFailed')}</Text>}
+                <Pressable accessibilityRole="button" style={styles.button}
+                    onPress={() => transferRecording({ id, title, startedAt, download })}>
+                    <Text style={styles.buttonText}>{t('recordings.downloadRecording')}</Text>
+                </Pressable>
+            </>}
+        </View>
+    );
+}
 
 function activeIndex(items: readonly Pick<RecordingSegment, 'start' | 'end'>[], position: number) {
     let low = 0;
@@ -57,14 +82,14 @@ const NoteDocument = React.memo(function ScrollableNote({ text }: { text: string
 
 const ImportedTranscript = React.memo(function TranscriptWithTimestamps({ text, currentTime, playFrom }: {
     text: string;
-    currentTime: number;
+    currentTime?: number;
     playFrom?: Props['playFrom'];
 }) {
     const styles = getStyles(useAppColors());
     const font = useSettingsFont();
     const blocks = useMemo(() => recordingTranscriptBlocks(text), [text]);
     const segments = useMemo(() => blocks.filter(block => 'start' in block).sort((a, b) => a.start - b.start), [blocks]);
-    const active = segments[activeIndex(segments, currentTime * 1000)];
+    const active = currentTime === undefined ? undefined : segments[activeIndex(segments, currentTime * 1000)];
     if (blocks.length === 1 && 'markdown' in blocks[0]) return <NoteDocument text={text} />;
 
     return (
@@ -125,12 +150,13 @@ function Steps({ notes }: { notes: RecordingNotes }) {
     );
 }
 
-export function RecordingViews({ recording, currentTime, playFrom, children }: Props) {
+export function RecordingViews({ recording, currentTime, playFrom, initialTab, onSelect, children }: Props) {
     const styles = getStyles(useAppColors());
     const font = useSettingsFont();
     const { t } = useTranslation();
     const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
-    const [selection, select] = useState<Tab>();
+    const remote = 'server' in recording;
+    const [selection, select] = useState(initialTab);
     const [notes, setNotes] = useState<RecordingNotes>({ phase: 'loading' });
     const unsubscribe = useRef<() => void>(undefined);
     const run = useCallback((action: 'open' | 'start' | 'restart') => {
@@ -144,10 +170,12 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
     const { summary, segments, transcript, phase } = notes;
     const resolvingTab = phase === 'loading' && notes.hasSummary === undefined;
     const processing = (stepPhases as readonly string[]).includes(phase);
-    const selected = selection ?? (summary || notes.hasSummary || processing ? 'summary' : resolvingTab ? undefined : 'waveform');
+    const selected = selection ?? (summary || notes.hasSummary ? 'summary' : transcript || segments ? 'transcript'
+        : processing || (remote && phase === 'readFailed') ? 'summary' : resolvingTab ? undefined : 'waveform');
     const busy = phase === 'loading' || processing;
-    const active = segments ? activeIndex(segments, currentTime * 1000) : -1;
+    const active = segments && currentTime !== undefined ? activeIndex(segments, currentTime * 1000) : -1;
     const message = phase === 'loading' ? t('common.loading')
+        : remote && phase === 'transcriptOnly' ? t('browser.emptyTitle')
         : phase === 'ready' || phase === 'transcriptOnly' ? '' : t(`recordings.${phase}`);
     const label = phase === 'needSettings' ? t('recordings.settings') : phase === 'ready' ? t('recordings.transcribe')
         : phase === 'uncertain' ? t('recordings.restart') : t('common.retry');
@@ -156,7 +184,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
             <View style={styles.tabs} accessibilityRole="tablist">
                 {tabs.map(tab => (
                     <Pressable key={tab} accessibilityRole="tab" accessibilityLabel={t(`recordings.${tab}`)}
-                        accessibilityState={{ selected: selected === tab }} onPress={() => select(tab)}
+                        accessibilityState={{ selected: selected === tab }} onPress={() => { select(tab); onSelect?.(tab); }}
                         style={[styles.tab, tab === selected && styles.selected]}>
                         <Text style={[styles.label, tab === selected && styles.active]}>{t(`recordings.${tab}`)}</Text>
                     </Pressable>
@@ -164,7 +192,7 @@ export function RecordingViews({ recording, currentTime, playFrom, children }: P
             </View>
             {selected === 'waveform' ? (
                 <ScrollView contentContainerStyle={styles.waveform}>{children}</ScrollView>
-            ) : selected === 'summary' && summary && !processing ? (
+            ) : selected === 'summary' && summary && (remote || !processing) ? (
                 <NoteDocument text={summary} />
             ) : selected === 'transcript' && segments ? (
                 <FlatList data={segments} style={styles.page} contentContainerStyle={styles.list}

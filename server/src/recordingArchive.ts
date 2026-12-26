@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
+import { constants } from 'node:fs';
 import { lstat, mkdir, open, readFile, readdir, rm } from 'node:fs/promises';
 import path from 'node:path';
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
-import { directoryRecordings, readDocument, validTitle, type DirectoryRecording } from './recordingDirectory.js';
+import { directoryRecordings, inspect, readDocument, validTitle, version, type DirectoryRecording } from './recordingDirectory.js';
 import { RecordingFiles, RecordingError, summaryTitle } from './recordingFiles.js';
 import { canonicalRecordingManifest, isSupportedRecordingExtension, recordingFileName } from './recordingFormat.js';
 export { RecordingError } from './recordingFiles.js';
@@ -25,7 +26,6 @@ function manifest(value: unknown): RecordingManifest {
 export interface Job extends Pick<RecordingSnapshot, 'phase' | 'transcribingSince' | 'checkedAt'> {
     revision: number;
     task?: string;
-    duration?: number;
     lng: 'zh' | 'en';
     summaryTitle?: string;
     submitting?: boolean;
@@ -85,6 +85,46 @@ export class RecordingArchive {
         const audioPath = await files.locate('audio');
         if (!audioPath) throw new RecordingError(404);
         return { ...meta, audioPath, files };
+    }
+
+    private readonly durations = new Map<string, Promise<number>>();
+
+    async duration(id: string) {
+        const { audioPath, files, size } = await this.get(id);
+        const cached = this.durations.get(id);
+        if (cached) return cached;
+        // 按版本合并请求，只从已核对的文件句柄读取，不允许播放列表或网络来源。
+        const probe = async () => {
+            const { Input, CustomSource, MP4, MP3, ADTS } = await import('mediabunny');
+            // eslint-disable-next-line no-bitwise -- 只读打开，不跟随软链，也不等待被替换进来的管道。
+            await using handle = await open(audioPath, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+            const info = await handle.stat({ bigint: true });
+            const current = await inspect(audioPath);
+            if (!info.isFile() || info.nlink !== 1n || !current || version(current) !== version(info)
+                || !(await files.locate('audio'))) throw new RecordingError(404);
+            const signal = AbortSignal.timeout(20_000);
+            using input = new Input({ formats: [MP4, MP3, ADTS], source: new CustomSource({
+                getSize: () => size, prefetchProfile: 'fileSystem',
+                handleUnhandledError: () => undefined, // 结束后在途预读失败不影响服务进程。
+                read: async (start, end) => {
+                    signal.throwIfAborted();
+                    if (end - start > 8 * 1024 * 1024) throw new RecordingError(413);
+                    const { buffer, bytesRead } = await handle.read(Buffer.alloc(end - start), 0, end - start, start);
+                    if (bytesRead !== buffer.length) throw new RecordingError(409);
+                    return buffer;
+                },
+            }) });
+            const ms = Math.round((await input.getDurationFromMetadata() ?? await input.computeDuration()) * 1000);
+            if (!Number.isSafeInteger(ms) || ms <= 0 || !(await files.locate('audio'))) throw new RecordingError(409);
+            return ms;
+        };
+        const pending = probe().catch(error => {
+            if (this.durations.get(id) === pending) this.durations.delete(id);
+            throw error;
+        });
+        if (this.durations.size >= 2048) this.durations.delete(this.durations.keys().next().value!);
+        this.durations.set(id, pending);
+        return pending;
     }
 
     async verify(id: string) {

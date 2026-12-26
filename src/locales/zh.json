@@ -912,6 +912,8 @@
     "customModel": "自定义",
     "summaryModel": "总结模型",
     "waveform": "波形",
+    "downloadToPlay": "下载录音后即可播放",
+    "downloadRecording": "下载录音",
     "summary": "总结",
     "transcript": "原文",
     "speaker": "说话人 {{number}}",

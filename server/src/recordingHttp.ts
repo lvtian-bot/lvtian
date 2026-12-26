@@ -29,6 +29,7 @@ export async function recordingHttp(req: IncomingMessage, res: ServerResponse, u
         if (route === 'chunk' && post) return send(200, await service.archive.chunk(id, payload.offset, payload.data));
         if (route === 'start' && post) return send(200, await service.start(id, payload));
         if (route === 'verify' && !post) return send(200, await service.archive.verify(id));
+        if (route === 'duration' && !post) return send(200, { id, duration: await service.archive.duration(id) });
         if (route === 'status' && !post) return send(200, await service.status(id));
         if (route === 'remove' && post) {
             await service.remove(id);

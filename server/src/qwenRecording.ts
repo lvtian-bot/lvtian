@@ -84,11 +84,11 @@ export async function uploadToQwen(uri: string, settings: Settings) {
     }
 }
 
-export async function submitTranscription(file: string, settings: Settings, duration?: number) {
+export async function submitTranscription(file: string, settings: Settings) {
     const { output } = await request<{ output: { task_id: string } }>(api + 'services/audio/asr/transcription',
         settings.apiKey, {
             model: settings.transcriptionModel, input: { file_urls: [file] },
-            parameters: { diarization_enabled: Boolean(duration && duration <= 7_200_000) },
+            parameters: { diarization_enabled: true },
         }, true);
     if (!output?.task_id || !/^[\w-]{1,128}$/.test(output.task_id)) throw new Error('Missing task ID');
     return output.task_id;

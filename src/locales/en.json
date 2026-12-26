@@ -917,6 +917,8 @@
     "customModel": "Custom",
     "summaryModel": "Summary model",
     "waveform": "Waveform",
+    "downloadToPlay": "Download the recording to play it",
+    "downloadRecording": "Download recording",
     "summary": "Summary",
     "transcript": "Transcript",
     "speaker": "Speaker {{number}}",

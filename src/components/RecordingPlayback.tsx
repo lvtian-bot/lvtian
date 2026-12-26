@@ -7,7 +7,7 @@ import { useTranslation } from 'react-i18next';
 
 import { PlaybackWaveform } from './PlaybackWaveform';
 import { RecordingClock } from './RecordingClock';
-import { RecordingViews } from './RecordingViews';
+import { RecordingViews, type RecordingTab } from './RecordingViews';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { recordingVerticalSpacing } from '../utils/recordingPresentation';
 import { theme } from '../utils/theme';
@@ -21,9 +21,10 @@ type Props = {
     uri: string;
     enabled?: boolean;
     recording?: LocalRecording;
+    initialTab?: RecordingTab;
 };
 
-export function RecordingPlayback({ uri, enabled = true, recording }: Props) {
+export function RecordingPlayback({ uri, enabled = true, recording, initialTab }: Props) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
@@ -181,7 +182,7 @@ export function RecordingPlayback({ uri, enabled = true, recording }: Props) {
         };
         return (
             <View style={styles.screen}>
-                <RecordingViews recording={recording} currentTime={currentTime} playFrom={canSeek ? playFrom : undefined}>
+                <RecordingViews recording={recording} initialTab={initialTab} currentTime={currentTime} playFrom={canSeek ? playFrom : undefined}>
                     <RecordingClock
                         milliseconds={currentTime * 1000}
                         status={t(status.playing ? 'recordings.playbackActive' : 'recordings.playbackReady')}

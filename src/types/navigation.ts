@@ -1,4 +1,5 @@
 import { NavigatorScreenParams } from '@react-navigation/native';
+import type { RecordingDownload } from '../services/recordingLibrary';
 
 export interface ChatNotificationTarget {
     messageId: string;
@@ -34,7 +35,7 @@ export type RootStackParamList = {
     TaskDetail: { taskId: string; connectionKey: string };
     RecordMeeting: { autoStart: boolean };
     RecordingSettings: undefined;
-    RecordingDetail: { recordingId: string };
+    RecordingDetail: { recordingId: string; download?: RecordingDownload };
     Preview: { filePath: string; source: 'server' | 'webdav'; title?: string;
         workspace?: boolean;
         initialLine?: number;
