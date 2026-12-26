@@ -347,7 +347,7 @@ export class FileManager {
     private checkManagedArchive(target: string): void {
         const file = this.canonicalizePath(target);
         this.checkProtected(file);
-        for (const folder of ['chat', 'recordings']) {
+        for (const folder of ['chat', 'recordings', 'context']) {
             const relative = path.relative(path.join(this.workspaceDir, '.lvtian', folder), file);
             if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
                 throw new FileManagerError('EACCES', 'EACCES', 403);

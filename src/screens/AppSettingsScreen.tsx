@@ -1,8 +1,10 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { chatNotificationsAvailable, setChatNotificationPermission } from '../services/chatNotifications';
+import { useAssistantStore } from '../store/useAssistantStore';
+import { isLocationEnabled, locationAvailable, locationSettingsKey, setLocationEnabled } from '../services/locationSync';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { useSettingsStore, chatAvatarSizes, type AppLanguagePreference, type FontSizePreference } from '../store/useSettingsStore';
 import { markdownHeadings } from '../utils/markdownTypography';
@@ -17,6 +19,41 @@ import {
 
 const appLanguageOptions: AppLanguagePreference[] = ['system', 'zh', 'en'];
 
+function LocationSetting() {
+    const { t } = useTranslation();
+    const [enabled, setEnabled] = useState<boolean>();
+    const [busy, setBusy] = useState(false);
+    useEffect(() => {
+        let mounted = true;
+        isLocationEnabled().then(value => { if (mounted) setEnabled(value); })
+            .catch(() => { if (mounted) setEnabled(false); });
+        return () => { mounted = false; };
+    }, []);
+
+    async function change(value: boolean) {
+        setBusy(true);
+        try {
+            await setLocationEnabled(value);
+        } catch {
+            // 授权取消或系统设置不可用时，以持久化的选择为准。
+        } finally {
+            setEnabled(await isLocationEnabled().catch(() => enabled));
+            setBusy(false);
+        }
+    }
+
+    return (
+        <SettingsRow
+            icon="map-marker-outline"
+            title={t('phoneContext.location')}
+            subtitle={t('phoneContext.locationHint')}
+            toggle={{ value: enabled === true, onChange: change }}
+            busy={busy || enabled === undefined}
+            last
+        />
+    );
+}
+
 export const AppSettingsScreen = () => {
     const colors = useAppColors();
     const styles = getStyles(colors);
@@ -28,6 +65,7 @@ export const AppSettingsScreen = () => {
     } = useSettingsStore();
 
     const [openSheet, setOpenSheet] = useState<'language' | 'font' | 'theme' | 'avatar' | null>(null);
+    const locationKey = useAssistantStore(locationSettingsKey);
     const [notificationBusy, setNotificationBusy] = useState(false);
 
     async function changeNotifications(enabled: boolean): Promise<void> {
@@ -109,6 +147,15 @@ export const AppSettingsScreen = () => {
                                 toggle={{ value: chatNotificationPreview, onChange: setChatNotificationPreview }}
                                 last
                             />
+                        </SettingsGroup>
+                    </View>
+                )}
+
+                {locationAvailable && locationKey && (
+                    <View style={styles.section}>
+                        <SettingsGroupLabel plain>{t('phoneContext.title')}</SettingsGroupLabel>
+                        <SettingsGroup>
+                            <LocationSetting key={locationKey} />
                         </SettingsGroup>
                     </View>
                 )}

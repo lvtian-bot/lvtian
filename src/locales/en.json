@@ -19,6 +19,11 @@
     "identity": "Agent identity",
     "persona": "Agent persona"
   },
+  "phoneContext": {
+    "title": "Phone context",
+    "location": "Sync location",
+    "locationHint": "Location history is kept on the Lvtian server indefinitely. Location is collected every 10 minutes while the app is open and every 4 hours in the background. Background collection pauses from midnight to 8 AM."
+  },
   "chatNotifications": {
     "settings": "Notifications",
     "title": "Lvtian",

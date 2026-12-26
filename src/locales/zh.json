@@ -19,6 +19,11 @@
     "identity": "智能体身份",
     "persona": "智能体人设"
   },
+  "phoneContext": {
+    "title": "手机上下文",
+    "location": "同步位置",
+    "locationHint": "位置记录将长期保存在绿天服务器。前台每 10 分钟采集一次，后台每 4 小时一次，00:00 至 08:00 暂停后台定位。"
+  },
   "chatNotifications": {
     "settings": "通知",
     "title": "绿天",

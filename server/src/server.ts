@@ -40,6 +40,7 @@ import { handleMomentsHttp } from './momentsHttp.js';
 import { AccountUsageService } from './accountUsage.js';
 import { handleAccountUsageHttp } from './accountUsageHttp.js';
 import { RecordingService } from './recordingService.js';
+import { appendLocations } from './locationHistory.js';
 import { recordingHttp } from './recordingHttp.js';
 import { ModelCredentialsService } from './modelCredentials.js';
 import { handleModelCredentialsHttp, isModelCredentialsPath } from './modelCredentialsHttp.js';
@@ -709,6 +710,20 @@ export class LvtianServer {
             }
             authFingerprint = auth.fingerprint;
             trace?.('authorizedMs');
+        }
+
+        if (pathname === '/api/context/locations') {
+            const reply = (status: number) => sendJson(req, res, status, { accepted: status === 200 }, { 'Cache-Control': 'no-store' });
+            if (!authFingerprint) return reply(403);
+            if (req.method !== 'POST') return reply(405);
+            const batch = await this.readJsonBody<unknown>(req, 32 * 1024).catch(() => null);
+            if (this.isDraining) return reply(503);
+            try {
+                return reply(appendLocations(this.fileManager.getSystemInfo().workspaceDir,
+                    this.sessionManager.storage.workspaceScope, authFingerprint, batch));
+            } catch {
+                return reply(503);
+            }
         }
 
         if (pathname.startsWith('/api/recordings/')) {

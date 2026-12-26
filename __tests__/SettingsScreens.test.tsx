@@ -22,6 +22,15 @@ import { useAssistantStore } from '../src/store/useAssistantStore';
 import { theme } from '../src/utils/theme';
 
 const mockNavigate = jest.fn();
+let mockLocationAvailable = false;
+const mockLocationChange = jest.fn();
+const mockLocationRead = jest.fn();
+jest.mock('../src/services/locationSync', () => ({
+    get locationAvailable() { return mockLocationAvailable; },
+    locationSettingsKey: (state: { workspaceScope?: string }) => state.workspaceScope,
+    isLocationEnabled: () => mockLocationRead(),
+    setLocationEnabled: (enabled: boolean) => mockLocationChange(enabled),
+}));
 let mockChatNotificationsAvailable = true;
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
@@ -63,6 +72,7 @@ describe('设置页面', () => {
     beforeEach(async () => {
         jest.clearAllMocks();
         mockChatNotificationsAvailable = true;
+        mockLocationAvailable = false;
         currentRenderer = undefined;
         await i18n.changeLanguage('zh');
         await ReactTestRenderer.act(async () => {
@@ -222,6 +232,27 @@ describe('设置页面', () => {
         expect(allTexts).not.toContain('缓存管理');
     });
 
+    it('位置开关按工作区恢复，授权拒绝后保持关闭，切换工作区不沿用原开关', async () => {
+        mockLocationAvailable = true;
+        mockLocationRead.mockResolvedValue(false);
+        useAssistantStore.setState({ workspaceScope: 'main' });
+        await ReactTestRenderer.act(async () => { currentRenderer = ReactTestRenderer.create(<AppSettingsScreen />); });
+        const toggle = () => currentRenderer!.root.findAllByType(Switch)
+            .find(row => row.props.accessibilityLabel === '同步位置')!.props;
+        expect(toggle().value).toBe(false);
+        expect(mockLocationChange).not.toHaveBeenCalled();
+        await ReactTestRenderer.act(async () => toggle().onValueChange(true));
+        expect(mockLocationChange).toHaveBeenCalledWith(true);
+        expect(toggle().value).toBe(false);
+        mockLocationRead.mockResolvedValueOnce(true);
+        await ReactTestRenderer.act(async () => toggle().onValueChange(true));
+        expect(toggle().value).toBe(true);
+        await ReactTestRenderer.act(async () => { useAssistantStore.setState({ workspaceScope: 'other' }); });
+        expect(toggle().value).toBe(false);
+        await ReactTestRenderer.act(async () => { useAssistantStore.setState({ workspaceScope: undefined }); });
+        expect(currentRenderer!.root.findAllByType(SettingsRow).some(row => row.props.title === '同步位置')).toBe(false);
+    });
+
     it('头像大小只提供 50、60、70 dp，点选任意档位后立刻收起弹窗', async () => {
         await ReactTestRenderer.act(async () => { currentRenderer = ReactTestRenderer.create(<AppSettingsScreen />); });
         const root = currentRenderer!.root;
@@ -316,7 +347,8 @@ describe('设置页面', () => {
     it.each([
         { language: 'zh', titles: ['网络访问', '本地文件', '麦克风', '通知'], retired: /缓存管理/ },
         { language: 'en', titles: ['Network access', 'Local files', 'Microphone', 'Notifications'], retired: /Cache Manager/ },
-    ])('权限说明以 $language 显示四项现有用途，不再指向缓存管理', async ({ language, titles, retired }) => {
+    ])('权限说明以 $language 显示现有用途和 Android 定位频率', async ({ language, titles, retired }) => {
+        mockLocationAvailable = true;
         await i18n.changeLanguage(language);
         await ReactTestRenderer.act(async () => {
             currentRenderer = ReactTestRenderer.create(<PermissionInfoScreen />);
@@ -324,6 +356,8 @@ describe('设置页面', () => {
 
         const texts = currentRenderer!.root.findAllByType(Text).map(node => node.props.children);
         expect(texts.filter(text => titles.includes(text))).toEqual(titles);
+        expect(texts).toContain(i18n.t('phoneContext.location'));
+        expect(texts).toContain(i18n.t('phoneContext.locationHint'));
         for (const key of ['network', 'files', 'microphone', 'notifications']) {
             const descriptionKey = `about.permissions.${key}.description`;
             expect(i18n.exists(descriptionKey, { lng: language, fallbackLng: false })).toBe(true);

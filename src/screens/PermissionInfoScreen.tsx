@@ -4,6 +4,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 
+import { locationAvailable } from '../services/locationSync';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { useSettingsFont } from '../components/settings';
@@ -52,6 +53,13 @@ export const PermissionInfoScreen = () => {
                         />
                     </React.Fragment>
                 ))}
+                {locationAvailable && (
+                    <>
+                        <View style={styles.separator} />
+                        <PermissionItem icon="map-marker-outline" title={t('phoneContext.location')}
+                            description={t('phoneContext.locationHint')} />
+                    </>
+                )}
             </View>
         </ScrollView>
     );

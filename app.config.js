@@ -142,6 +142,7 @@ module.exports = {
         android: {
             package: "com.lvtian",
             predictiveBackGestureEnabled: false,
+            permissions: ['android.permission.ACCESS_BACKGROUND_LOCATION'],
             ...(process.env.LVTIAN_GOOGLE_SERVICES_FILE && {
                 googleServicesFile: process.env.LVTIAN_GOOGLE_SERVICES_FILE,
             }),
