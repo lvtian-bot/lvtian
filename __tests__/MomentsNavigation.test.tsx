@@ -146,8 +146,8 @@ describe('从绿天底栏进入动态', () => {
         if (!tab) throw new Error(`缺少标签：${name}`);
         await act(async () => { tab.props.onPress(); });
     };
-    const openRow = async (title: string) => {
-        const row = renderer.root.findByType(SpaceScreen).findAllByType(SettingsRow).find(node => node.props.title === title);
+    const openRow = async (title: string, screen = SpaceScreen) => {
+        const row = renderer.root.findByType(screen).findAllByType(SettingsRow).find(node => node.props.title === title);
         if (!row) throw new Error(`缺少入口：${title}`);
         await act(async () => { row.props.onPress(); });
     };
@@ -262,7 +262,7 @@ describe('从绿天底栏进入动态', () => {
     });
 
     it('底栏五项向内留白且录音居中，主聊天显示助理形象，「我」恢复头像区留白', async () => {
-        await mount();
+        await mount({ ...metrics, insets: { ...metrics.insets, bottom: 24 } });
         const names = ['Chat', 'Space', 'Recording', 'Flash', 'Me'];
         const tabButtons = renderer.root.findAll(node => typeof node.props.onPress === 'function' &&
             node.props.testID?.startsWith('tab-'));
@@ -275,7 +275,8 @@ describe('从绿天底栏进入动态', () => {
         expect(StyleSheet.flatten(selection().parent?.props.style)).toMatchObject({
             paddingHorizontal: 2, paddingVertical: 4,
         });
-        expect(StyleSheet.flatten(selection().props.style).borderRadius).toBe(999);
+        const track = tabBar.findAllByProps({ pointerEvents: 'none', accessible: false })[0];
+        expect(StyleSheet.flatten(track.props.style)).toMatchObject({ top: 0, bottom: 24 });
         const identity = renderer.root.findAllByProps({ testID: 'chat-work-records-entry' })
             .filter(node => typeof node.props.onPress === 'function');
         expect(identity).toHaveLength(1);
@@ -315,8 +316,12 @@ describe('从绿天底栏进入动态', () => {
                 const label = tab.findAllByProps({ testID: `tab-label-${name}` })[0];
                 expect(StyleSheet.flatten(label.props.style).color).toBe(color);
                 const pill = renderer.root.findAllByProps({ testID: `main-tab-selected-${name}` })[0];
-                if (focused) expect(StyleSheet.flatten(pill.props.style).backgroundColor).toBe(`${theme.colors.primary}29`);
-                else expect(pill).toBeUndefined();
+                if (focused) {
+                    expect(StyleSheet.flatten(pill.props.style)).toMatchObject({
+                        flex: 1, borderRadius: 999, backgroundColor: `${theme.colors.primary}29`,
+                        transform: [{ translateY: 2 }],
+                    });
+                } else expect(pill).toBeUndefined();
             }
             if (selected === 'Flash') {
                 expect(renderer.root.findByType(FlashScreen).findAllByType(Ionicons).some(icon => icon.props.name === 'flash-outline')).toBe(true);
@@ -869,33 +874,43 @@ describe('从绿天底栏进入动态', () => {
         expect(mockFetch).toHaveBeenCalledTimes(4);
     });
 
-    it('空间按需打开系统、工作区、云盘和永久笔记，返回后不发起请求', async () => {
+    it('空间按需打开系统、工作区和永久笔记，返回后不发起请求', async () => {
         const list = { currentPath: '/home/test', parentPath: null, items: [] };
-        const cloud = jest.spyOn(cloudService, 'listDirectory').mockResolvedValue({ files: [], truncated: false });
-        jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
         await mount();
         await tapTab('Space');
         const rows = (screen: Renderer.ReactTestInstance) => screen.findAllByType(SettingsRow).map(row => row.props.title);
         expect(rows(renderer.root.findByType(SpaceScreen))).toEqual([
-            '动态', '系统文件', '工作区文件', '云盘文件', '永久笔记', '工作区指令', '用户档案', '长期记忆', '智能体身份', '智能体人设',
+            '动态', '系统文件', '工作区文件', '永久笔记', '工作区指令', '用户档案', '长期记忆', '智能体身份', '智能体人设',
         ]);
         expect(rows(renderer.root.findByType(MeScreen))).not.toContain('系统文件');
-        expect(rows(renderer.root.findByType(MeScreen))).not.toContain('云盘文件');
-        expect(cloud).not.toHaveBeenCalled();
         expect(mockFetch).not.toHaveBeenCalled();
         mockFetch.mockResolvedValueOnce(response(list))
             .mockResolvedValueOnce(response({ workspaceDir: '/custom/work', separator: '/' }))
             .mockResolvedValueOnce(response({ ...list, currentPath: '/custom/work' }))
             .mockResolvedValueOnce(response({ ...list, currentPath: '/home/test/nascence/8-永久笔记' }));
-        for (const label of ['系统文件', '工作区文件', '永久笔记', '云盘文件']) {
+        for (const label of ['系统文件', '工作区文件', '永久笔记']) {
             await openRow(label);
-            expect(navigation.getCurrentRoute()?.name).toBe(label === '云盘文件' ? 'CloudFileList' : 'ServerFileList');
+            expect(navigation.getCurrentRoute()?.name).toBe('ServerFileList');
             await act(async () => navigation.goBack());
             expect(navigation.getCurrentRoute()?.name).toBe('Space');
         }
         expect(mockFetch.mock.calls.map(([url]) => decodeURIComponent(String(url).split('/api/files/')[1]))).toEqual([
             'list', 'info', 'list?path=/custom/work', 'list?path=~/nascence/8-永久笔记',
         ]);
+    });
+
+    it('在「我」点击云盘文件才请求目录，返回「我」不重复读取', async () => {
+        const cloud = jest.spyOn(cloudService, 'listDirectory').mockResolvedValue({ files: [], truncated: false });
+        jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
+        await mount();
+        await tapTab('Space');
+        await tapTab('Me');
+        expect(cloud).not.toHaveBeenCalled();
+        await openRow('云盘文件', MeScreen);
+        expect(navigation.getCurrentRoute()?.name).toBe('CloudFileList');
+        expect(cloud).toHaveBeenCalledTimes(1);
+        await act(async () => navigation.goBack());
+        expect(navigation.getCurrentRoute()?.name).toBe('MeScreen');
         expect(cloud).toHaveBeenCalledTimes(1);
     });
 
