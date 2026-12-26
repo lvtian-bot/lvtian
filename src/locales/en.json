@@ -26,7 +26,6 @@
     "emptySources": "Apps appear here after you receive a notification.",
     "usage": "Sync app usage",
     "usageHint": "App usage and screen activity are synced daily and kept on the Lvtian server indefinitely.",
-    "title": "Phone context",
     "location": "Sync location",
     "locationHint": "Location history is kept on the Lvtian server indefinitely. Location is collected every 10 minutes while the app is open and every 4 hours in the background. Background collection pauses from midnight to 8 AM."
   },
@@ -386,6 +385,11 @@
     "title": "Connectors",
     "connect": "Connect",
     "reauthorize": "Reauthorize",
+    "phone": {
+      "location": "Location",
+      "usage": "App usage",
+      "notification": "Phone notifications"
+    },
     "workspace": {
       "authorized": "Authorized",
       "disconnect": "Disconnect",

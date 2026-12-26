@@ -25,6 +25,10 @@ function serialize(change: () => Promise<void>) {
     return result;
 }
 
+export async function usageAccessGranted(): Promise<boolean> {
+    return !!usage && await usage.checkForPermission() === true;
+}
+
 export async function usageEnabled() {
     const target = phoneDestination();
     return !!usage && !!target && !!await AsyncStorage.getItem(storageKey(target.scope));

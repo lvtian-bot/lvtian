@@ -44,6 +44,10 @@ function cancelUpload() {
     upload?.abort();
 }
 
+export function notificationAccessGranted(): boolean {
+    return listener?.permitted() === true;
+}
+
 export async function notificationSyncEnabled() {
     const target = phoneDestination();
     return !!target && !!listener && await listener.enabled(target.scope);
