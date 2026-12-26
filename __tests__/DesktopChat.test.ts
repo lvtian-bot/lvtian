@@ -9,26 +9,33 @@ const snapshot: Extract<ServerMessage, { type: 'sync_result' }> = {
     syncEpoch: 'epoch', replaceCache: true, workspaceScope: 'home',
     historyBefore: { epoch: 'epoch', timestamp: 1000, order: 1 },
 };
-const sending: Chat = reduce({ ...initial, phase: 'online', address: 'https://example.com', scope: 'home' }, {
-    type: 'sending', message: { type: 'chat', sessionId: 'main', messageId: user.id, content: user.content },
+const sending: Chat = reduce({
+    ...initial, phase: 'online', address: 'https://example.com', scope: 'home', loaded: true, synced: true,
+}, {
+    type: 'queued', item: { attempted: true, message: { type: 'chat', sessionId: 'main', messageId: user.id, content: user.content } },
 });
+const timedOut = { type: 'queueAction', action: 'failed', id: user.id } as const;
 
 test('连接恢复后按服务端快照确认已送达的消息，不重复显示', () => {
     const interrupted = reduce(sending, { type: 'connection', phase: 'retrying', address: sending.address });
-    expect(interrupted.interrupted).toBe(true);
+    expect(interrupted.synced).toBe(false);
+    expect(interrupted.outbox).toEqual(sending.outbox);
     const synced = reduce(interrupted, snapshot);
-    expect(synced.pending).toBeUndefined();
+    expect(synced.outbox).toEqual([]);
     const repeated = reduce(synced, { type: 'message_ack', messageId: user.id, seq: 1, content: user.content, timestamp: 1000 });
     expect(repeated.messages).toHaveLength(1);
-    expect(reduce(repeated, { type: 'timeout', id: user.id }).interrupted).toBe(false);
+    expect(reduce(repeated, timedOut).outbox).toEqual([]);
 });
 
 test('同一工作区的未确认消息可按原编号重试，切换地址或工作区后隔离', () => {
-    const lost = reduce(sending, { type: 'timeout', id: user.id });
-    expect(reduce(lost, { ...snapshot, messages: [] }).pending?.messageId).toBe(user.id);
-    expect(reduce(lost, { ...snapshot, workspaceScope: 'away', messages: [] }).pending).toBeUndefined();
+    const lost = reduce(sending, timedOut);
+    expect(lost.outbox[0].failed).toBe(true);
+    const synced = reduce(lost, { ...snapshot, messages: [] });
+    const retry = reduce(synced, { type: 'queueAction', id: user.id, action: 'retry' });
+    expect(retry.outbox[0]).toMatchObject({ message: { messageId: user.id }, failed: false });
+    expect(reduce(lost, { ...snapshot, workspaceScope: 'away', messages: [] }).outbox).toEqual([]);
     const next = reduce(lost, { type: 'connection', phase: 'connecting', address: 'https://other.example.com' });
-    expect(next.pending).toBeUndefined();
+    expect(next.outbox).toEqual([]);
     expect(next.messages).toEqual([]);
 });
 
@@ -55,10 +62,10 @@ test('接收手机端消息、增量回复和后台单条广播，重复片段�
 
 test('停止任务会结清已排队的补充消息，未受理的请求仍可重试', () => {
     const rejected = reduce(sending, { type: 'message_ack', messageId: 'u', seq: 0, status: 'error' });
-    expect(rejected.pending).toBe(sending.pending);
-    expect(rejected.interrupted).toBe(true);
+    expect(rejected.outbox[0].message).toBe(sending.outbox[0].message);
+    expect(rejected.outbox[0].failed).toBe(true);
     const queued = reduce(sending, { type: 'message_ack', messageId: 'u', seq: 1, status: 'queued', timestamp: 1000 });
-    expect(queued.pending).toBeUndefined();
+    expect(queued.outbox).toEqual([]);
     const stopped = reduce(queued, { type: 'message_ack', messageId: 'u', seq: 2, status: 'error', error: 'task_stopped' });
     expect(stopped.messages).toMatchObject([{ status: 'error', errorMessage: 'task_stopped', timestamp: 1000 }]);
 });
