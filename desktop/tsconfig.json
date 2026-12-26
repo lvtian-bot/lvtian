@@ -1,0 +1,17 @@
+{
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node", "vite/client"],
+    "jsx": "react-jsx",
+    "customConditions": [],
+    "paths": {
+      "i18next": ["./node_modules/i18next/index.d.ts"],
+      "react-i18next": ["./node_modules/react-i18next/index.d.ts"],
+      "@noble/ed25519": ["./node_modules/@noble/ed25519/index.d.ts"],
+      "@noble/hashes/*": ["./node_modules/@noble/hashes/*"],
+      "expo-crypto": ["./src/random.ts"]
+    }
+  },
+  "include": ["src"],
+  "exclude": ["node_modules", "dist"]
+}

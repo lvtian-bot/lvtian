@@ -1,0 +1,53 @@
+@font-face { font-family: MaterialIcons; src: url('../../node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/MaterialIcons.ttf') }
+@font-face { font-family: MaterialCommunityIcons; src: url('../../node_modules/@expo/vector-icons/build/vendor/react-native-vector-icons/Fonts/MaterialCommunityIcons.ttf') }
+* { box-sizing: border-box }
+body { margin: 0; font: 16px/1.5 system-ui, "Microsoft YaHei", sans-serif; background: var(--background); color: var(--text) }
+#root { display: flex; height: 100vh }
+button, textarea { font: inherit; background: none; border: 0; color: inherit }
+button { cursor: pointer; display: inline-flex; align-items: center; justify-content: center }
+button:hover { filter: brightness(.93) }
+button:disabled { opacity: .45; cursor: default }
+[aria-hidden=true] { line-height: 1 }
+nav { flex: 0 0 76px; border-right: 1px solid var(--border); display: flex; flex-direction: column; align-items: center; gap: 12px; padding-top: 88px; background: var(--surface) }
+nav button { width: 44px; height: 44px; border-radius: 50% }
+nav button:hover { background: var(--inputBg) }
+nav button[aria-pressed=true] { background: var(--primaryLight); color: var(--primaryDark) }
+main { flex: 1; min-width: 0; overflow: auto; position: relative }
+.chat:not([hidden]) { display: flex; flex-direction: column; height: 100%; position: relative }
+.settings { max-width: 640px; padding: 44px 24px; margin: auto }
+.settings h1 { font-size: 24px; margin: 0 0 28px }
+.settings p, .notice, small, time, .history { color: var(--textSecondary); font-size: 13px }
+.field { padding: 18px 18px 12px }
+.key { font-size: 13px; padding: 10px 18px; overflow-wrap: anywhere }
+.notice { text-align: center; margin: auto }
+.notice button, .identity button { color: var(--primaryDark); pointer-events: auto }
+header { position: absolute; top: 0; width: 100%; z-index: 2; display: flex; flex-direction: column; align-items: center; padding: 12px 0 20px; background: linear-gradient(var(--background) 0, transparent); pointer-events: none }
+header img { width: 54px; height: 54px; border-radius: 50%; box-shadow: 0 2px 8px #0f172a1f }
+.identity { margin-top: 4px; font-size: 14px; padding: 3px 10px; border-radius: 20px; background: var(--surface); box-shadow: 0 2px 8px #0f172a20; display: flex; gap: 6px; align-items: center }
+.scroll { flex: 1; overflow: auto; overflow-anchor: none; scrollbar-width: thin }
+.column { width: min(820px, 100% - 48px); margin: 0 auto }
+.timeline { display: flex; flex-direction: column; gap: 12px; padding: 110px 14px 20px; overflow-wrap: anywhere }
+.history, time { align-self: center }
+article { display: flex; flex-direction: column; min-width: 0; max-width: 100%; gap: 6px }
+.user { align-self: flex-end; max-width: 85% }
+.reply { align-self: flex-start }
+.plain { white-space: pre-wrap }
+.pending { opacity: .75 }
+.retry { text-align: right }
+.error, .pending button { color: var(--dangerText); font-size: 13px }
+.markdown { max-width: 100%; overflow-x: auto }
+.markdown > :first-child { margin-top: 0 }
+.markdown > :last-child { margin-bottom: 0 }
+.markdown :is(h1,h2,h3) { font-size: 1.13em }
+.markdown pre, .markdown code { background: var(--code); padding: .1em .28em; border-radius: 5px; font-size: 14px }
+.markdown pre { padding: 12px; overflow: auto }
+.markdown pre code { background: none }
+.markdown table { border-collapse: collapse }
+.markdown :is(td,th) { border: 1px solid var(--border); padding: 6px 10px }
+blockquote { margin: 0 0 8px; padding-left: 10px; border-left: 3px solid var(--chevron); color: var(--textSecondary) }
+footer.column { padding-bottom: 20px }
+.approval { overflow-y: auto; max-height: 46vh; padding: 8px }
+.composer { display: flex; align-items: flex-end; gap: 8px; padding: 10px 12px 10px 22px; border-radius: 28px; background: var(--surface); box-shadow: 0 2px 14px #0f172a14 }
+textarea { flex: 1; min-height: 32px; field-sizing: content; max-height: 120px; resize: none; outline: none; padding: 4px 0 }
+.composer button { width: 32px; height: 32px; border-radius: 50%; background: var(--primary); color: var(--onPrimary) }
+.composer i { width: 12px; height: 12px; border-radius: 2px; background: currentColor }

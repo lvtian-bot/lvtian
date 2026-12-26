@@ -1,4 +1,4 @@
-// 只定义手机与服务端之间传输的数据。两端独立发布，新增字段应允许接收方缺省。
+// 只定义各客户端与服务端之间传输的数据。各端独立发布，新增字段应允许接收方缺省。
 export type TaskExecutionState = 'idle' | 'processing' | 'awaiting_approval' | 'stopped' | 'completed' | 'error';
 
 export interface ChatQuestion {

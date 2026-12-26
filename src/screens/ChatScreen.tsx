@@ -1,3 +1,4 @@
+import { ChatConnectionGuide, chatSurfaceStyles, ERROR_CODE_I18N_KEYS } from '../components/ChatSurfaces';
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useState, useEffect, useLayoutEffect, useRef, useCallback, useContext, useMemo, forwardRef, type ComponentRef } from 'react';
 import {
@@ -102,19 +103,6 @@ function hasStandaloneBubble(item: ChatTimelineMessage) {
     return item.role === 'user' || Boolean(item.attachments?.length || (item.status === 'error' && item.errorMessage)
         || (item.status === 'done' && item.stopReason && item.stopReason !== 'end_turn'));
 }
-
-/** 服务端稳定错误码 → i18n 键：按码本地化渲染，未知码与历史中文文案按原文兜底显示 */
-const ERROR_CODE_I18N_KEYS: Record<string, string> = {
-    task_stopped: 'assistant.errorTaskStopped',
-    approval_timeout: 'assistant.errorApprovalTimeout',
-    engine_refusal: 'assistant.errorEngineRefusal',
-    engine_error: 'assistant.errorEngineError',
-    chatgpt_auth_expired: 'assistant.errorChatGptAuthExpired',
-    task_timeout: 'assistant.errorTaskTimeout',
-    service_upgrading: 'assistant.errorServiceUpgrading',
-    task_cancelled: 'assistant.errorTaskCancelled',
-    service_restarted: 'assistant.errorServiceRestarted',
-};
 
 const translateErrorMessage = (message: string): string => {
     const key = ERROR_CODE_I18N_KEYS[message];
@@ -947,28 +935,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
     // 1. 未配置连接时的引导界面
     if ((!serverUrl || !deviceKeyFingerprint) && credentialsStatus === 'ready') {
-        return (
-            <View style={styles.centerContainer}>
-                <View style={styles.guideCard}>
-                    <View style={styles.iconWrapper}>
-                        <Icon name="smart-toy" size={44} color={colors.primary} />
-                    </View>
-                    <Text style={[styles.guideTitle, { fontSize: metrics.chatHeading2 }]}>{t('assistant.notConnectedTitle', '尚未连接绿天助理服务')}</Text>
-                    <Text style={[styles.guideDesc, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]}>
-                        {t('assistant.notConnectedDesc', '助理服务运行在您的电脑或 VPS 上，提供常驻后台任务、记忆系统与长连接对话。')}
-                    </Text>
-
-                    <TouchableOpacity
-                        style={styles.primaryBtn}
-                        onPress={() => navigation.navigate('ConnectionSettings')}
-                        activeOpacity={0.8}
-                    >
-                        <Icon name="settings" size={20} color={colors.onPrimary} />
-                        <Text style={[styles.primaryBtnText, { fontSize: metrics.chatBody }]}>{t('assistant.goToConfig', '前往配置服务')}</Text>
-                    </TouchableOpacity>
-                </View>
-            </View>
-        );
+        return <ChatConnectionGuide metrics={metrics} onConfigure={() => navigation.navigate('ConnectionSettings')} />;
     }
 
     // 2. 正常聊天界面
@@ -1501,57 +1468,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
 const getStyles = themedStyles(colors => StyleSheet.create({
     chatViewport: { flex: 1 },
-    centerContainer: {
-        flex: 1,
-        backgroundColor: colors.background,
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: 24,
-    },
-    guideCard: {
-        backgroundColor: colors.surface,
-        borderRadius: 16,
-        padding: 24,
-        alignItems: 'center',
-        width: '100%',
-        maxWidth: 360,
-        elevation: 2,
-    },
-    iconWrapper: {
-        width: 72,
-        height: 72,
-        borderRadius: 36,
-        backgroundColor: colors.primaryLight,
-        justifyContent: 'center',
-        alignItems: 'center',
-        marginBottom: 16,
-    },
-    guideTitle: {
-        fontWeight: 'bold',
-        color: colors.text,
-        marginBottom: 8,
-        textAlign: 'center',
-    },
-    guideDesc: {
-        color: colors.textSecondary,
-        textAlign: 'center',
-        marginBottom: 20,
-    },
-    primaryBtn: {
-        flexDirection: 'row',
-        alignItems: 'center',
-        justifyContent: 'center',
-        backgroundColor: colors.primary,
-        borderRadius: 10,
-        paddingVertical: 12,
-        width: '100%',
-        marginBottom: 12,
-    },
-    primaryBtnText: {
-        color: colors.onPrimary,
-        fontWeight: '600',
-        marginLeft: 8,
-    },
+    ...chatSurfaceStyles(colors),
     secondaryBtn: {
         flexDirection: 'row',
         alignItems: 'center',
@@ -1609,11 +1526,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         alignSelf: 'flex-end',
         gap: 6,
     },
-    bubble: {
-        borderRadius: 20,
-        paddingHorizontal: 16,
-        paddingVertical: 12,
-    },
     pendingBubble: { opacity: 0.5 },
     userMessageGroup: {
         maxWidth: '85%',
@@ -1650,15 +1562,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         flexShrink: 1,
         alignItems: 'flex-start',
         gap: 6,
-    },
-    userBubble: {
-        backgroundColor: colors.userBubble,
-    },
-    assistantBubble: {
-        alignSelf: 'flex-start',
-        backgroundColor: colors.surface,
-        maxWidth: '100%',
-        minWidth: 48,
     },
     replyImageBubble: { width: '100%' },
     assistantContentContainer: {

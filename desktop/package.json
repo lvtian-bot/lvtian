@@ -1,0 +1,25 @@
+{
+  "name": "lvtian-desktop",
+  "productName": "绿天",
+  "version": "0.1.0",
+  "private": true,
+  "main": "dist/main.cjs",
+  "scripts": {
+    "start": "npm run build && electron .",
+    "build": "node build.mjs",
+    "typecheck": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "@noble/ed25519": "^3.3.0",
+    "@noble/hashes": "^2.5.1",
+    "@types/react-dom": "^19.2.0",
+    "electron": "45.8.2",
+    "i18next": "^27.2.17",
+    "markdown-it": "^15.2.1",
+    "react": "19.3.0",
+    "react-dom": "19.3.0",
+    "react-i18next": "^18.0.5",
+    "react-native-web": "0.22.0",
+    "vite": "^8.4.6"
+  }
+}
