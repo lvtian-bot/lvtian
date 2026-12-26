@@ -171,3 +171,32 @@ test('无效上传回执不能清除待传记录，关闭同步时清空本地�
     await setLocationEnabled(false);
     expect(await AsyncStorage.getItem(key)).toBeNull();
 });
+
+test('定位不返回时立即关闭并清空待传数据，迟到结果不能重新开启同步', async () => {
+    await setLocationEnabled(true);
+    const key = locationSettingsKey()!;
+    send.mockRejectedValueOnce(new Error('offline'));
+    stop = startLocationSync();
+    await jest.advanceTimersByTimeAsync(1);
+    expect(await AsyncStorage.getItem(key)).toContain('latitude');
+    let finish!: (value: object) => void;
+    locate.mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
+    await jest.advanceTimersByTimeAsync(600_000);
+    expect(locate).toHaveBeenCalledTimes(2);
+    // 不推进时间，也不先完成定位。
+    await setLocationEnabled(false);
+    expect(await AsyncStorage.getItem(key)).toBeNull();
+    finish({ timestamp: Date.now(), coords: { latitude: 2, longitude: 3, accuracy: null } });
+    await jest.advanceTimersByTimeAsync(600_000);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await isLocationEnabled()).toBe(false);
+});
+
+test('长时间没有定位结果时释放等待，下一周期仍会采集', async () => {
+    await setLocationEnabled(true);
+    locate.mockImplementationOnce(() => new Promise(() => undefined));
+    stop = startLocationSync();
+    await jest.advanceTimersByTimeAsync(630_001);
+    expect(locate).toHaveBeenCalledTimes(2);
+    expect(send).toHaveBeenCalledTimes(1);
+});

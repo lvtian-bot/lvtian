@@ -47,6 +47,7 @@ export async function isLocationEnabled(): Promise<boolean> {
 
 let generation = 0;
 let currentUpload: AbortController | undefined;
+let cancelFix: (() => void) | undefined;
 let restart: (() => void) | undefined;
 let operations = Promise.resolve();
 
@@ -54,6 +55,28 @@ function serialize<T>(work: () => Promise<T>): Promise<T> {
     const result = operations.then(work);
     operations = result.then(() => undefined, () => undefined);
     return result;
+}
+
+function invalidateSync() {
+    generation++;
+    cancelFix?.();
+    currentUpload?.abort();
+}
+
+// Expo 单次定位没有取消接口。中断等待后，原生端即便迟到返回也没有写入路径。
+async function acquirePosition(location: typeof import('expo-location')) {
+    let endWait!: () => void;
+    const cancelled = new Promise<null>(resolve => { endWait = () => resolve(null); });
+    cancelFix = endWait;
+    const timer = setTimeout(endWait, 30_000);
+    try {
+        return await Promise.race([cancelled, location.getCurrentPositionAsync({
+            accuracy: location.Accuracy.Balanced, mayShowUserSettingsDialog: false,
+        }).catch(() => null)]);
+    } finally {
+        clearTimeout(timer);
+        cancelFix = undefined;
+    }
 }
 
 export async function setLocationEnabled(enabled: boolean): Promise<void> {
@@ -73,8 +96,7 @@ export async function setLocationEnabled(enabled: boolean): Promise<void> {
         await location.requestBackgroundPermissionsAsync().catch(() => undefined);
         if (key !== locationSettingsKey()) return;
     }
-    generation++;
-    currentUpload?.abort();
+    invalidateSync();
     await serialize(async () => {
         if (!enabled) {
             await AsyncStorage.removeItem(key);
@@ -86,7 +108,13 @@ export async function setLocationEnabled(enabled: boolean): Promise<void> {
     restart?.();
 }
 
-async function sync(foreground: boolean, register = false): Promise<number | undefined> {
+function scheduleSync(foreground: boolean, register = false) {
+    // 关闭前已排队、但尚未开始的采集同样失效。
+    const version = generation;
+    return serialize(async () => version === generation ? sync(foreground, register) : undefined);
+}
+
+async function sync(foreground: boolean, register: boolean): Promise<number | undefined> {
     const target = destination();
     if (!modules || !target) return;
     const { location, background } = modules;
@@ -114,9 +142,7 @@ async function sync(foreground: boolean, register = false): Promise<number | und
     const delay = () => locationDelayMs(Date.now(), state.lastSampleAt, foreground);
     if (!active() || (!foreground && !backgroundLocationAllowed(Date.now()))) return;
     if (delay() === 0) {
-        const point = await location.getCurrentPositionAsync({
-            accuracy: location.Accuracy.Balanced, mayShowUserSettingsDialog: false,
-        }).catch(() => null);
+        const point = await acquirePosition(location);
         // 请求可能跨过午夜，或在等待期间退到后台、关闭开关、切换账号。
         if (!active() || delay() > 0) return;
         if (point && (foreground || backgroundLocationAllowed(point.timestamp))) {
@@ -152,7 +178,7 @@ if (modules) {
     tasks.defineTask(TASK, async () => {
         try {
             await waitForChatCache();
-            await serialize(() => sync(false));
+            await scheduleSync(false);
             return background.BackgroundTaskResult.Success;
         } catch { return background.BackgroundTaskResult.Failed; }
     });
@@ -166,17 +192,19 @@ export function startLocationSync(): (() => void) | undefined {
         const id = ++ticket;
         clearTimeout(timer);
         if (AppState.currentState !== 'active') return;
-        serialize(() => sync(true, register)).catch(() => FOREGROUND_LOCATION_MS).then(delay => {
+        scheduleSync(true, register).catch(() => FOREGROUND_LOCATION_MS).then(delay => {
             if (id === ticket && delay !== undefined) timer = setTimeout(() => run(false), delay);
         });
     };
     restart = () => run(true);
-    const change = AppState.addEventListener('change', restart);
+    const change = AppState.addEventListener('change', () => {
+        cancelFix?.();
+        run(true);
+    });
     const unsubscribe = useAssistantStore.subscribe((state, previous) => {
         if (state.serverUrl !== previous.serverUrl || state.deviceKeyFingerprint !== previous.deviceKeyFingerprint
             || state.workspaceScope !== previous.workspaceScope || state.credentialsStatus !== previous.credentialsStatus) {
-            generation++;
-            currentUpload?.abort();
+            invalidateSync();
             run(true);
         }
     });
@@ -184,7 +212,7 @@ export function startLocationSync(): (() => void) | undefined {
     return () => {
         restart = undefined;
         ticket++;
-        generation++;
+        invalidateSync();
         clearTimeout(timer);
         change.remove();
         unsubscribe();
