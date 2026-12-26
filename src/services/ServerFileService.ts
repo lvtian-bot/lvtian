@@ -171,9 +171,9 @@ export class ServerFileService {
     /**
      * 列出目录内容
      */
-    public async listDirectory(targetPath?: string): Promise<ServerDirectoryListing> {
+    public async listDirectory(targetPath?: string, endpoint?: FileEndpoint): Promise<ServerDirectoryListing> {
         const query = targetPath ? `?path=${encodeURIComponent(targetPath)}` : '';
-        return this.request<ServerDirectoryListing>(`/api/files/list${query}`, 'server_file_list');
+        return this.request<ServerDirectoryListing>(`/api/files/list${query}`, 'server_file_list', { endpoint });
     }
 
     public async getLinkedFile(targetPath: string): Promise<{ path: string; name: string; size: number }> {
@@ -217,6 +217,13 @@ export class ServerFileService {
             body: { path: targetPath, content, expectedMtime },
             endpoint,
         });
+    }
+
+    public async saveVersion(path: string, content: string, version: string | null, endpoint: FileEndpoint) {
+        const result = await this.request<{ success: boolean }>('/api/files/conditional', 'server_file_save', {
+            body: { path, content, version }, endpoint,
+        });
+        if (result.success !== true) throw new ServerFileError('Invalid save response', 'INVALID_RESPONSE');
     }
 
     public async overwriteContent(path: string, content: string): Promise<void> {

@@ -78,9 +78,6 @@ emulator -avd lvtian-recording -accel on -no-window -no-boot-anim -gpu swiftshad
 python3 -m venv "$RUNNER_TEMP/lvtian-python"
 python="$RUNNER_TEMP/lvtian-python/bin/python"
 "$python" -m pip install grpcio==1.76.0 grpcio-tools==1.76.0
-if [ "$api" = 36 ]; then
-    "$python" -m pip install wsgidav==4.3.3 cheroot==10.0.1
-fi
 mkdir -p "$RUNNER_TEMP/lvtian-grpc" "$RUNNER_TEMP/lvtian-java" "$RUNNER_TEMP/lvtian-dex"
 "$python" -m grpc_tools.protoc -I"$sdk/emulator/lib" --python_out="$RUNNER_TEMP/lvtian-grpc" \
     --grpc_python_out="$RUNNER_TEMP/lvtian-grpc" "$sdk/emulator/lib/emulator_controller.proto"

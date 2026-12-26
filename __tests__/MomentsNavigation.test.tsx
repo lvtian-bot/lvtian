@@ -32,7 +32,7 @@ import { MeScreen } from '../src/screens/MeScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
 import { automaticTaskService } from '../src/services/AutomaticTaskService';
-import { cloudService } from '../src/services/CloudService';
+import { serverFileService } from '../src/services/ServerFileService';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { flashOutbox } from '../src/services/flashOutbox';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -598,12 +598,11 @@ describe('从绿天底栏进入动态', () => {
         jest.spyOn(Network, 'getNetworkStateAsync').mockResolvedValue({ isConnected: true });
         jest.spyOn(flashOutbox, 'read').mockResolvedValue([]);
         const previous = useSettingsStore.getState();
-        const account = { server: 'https://example.test', username: 'A' };
-        useSettingsStore.setState({ cloudProvider: 'webdav', webDavConfig: account });
-        jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
-        jest.spyOn(cloudService, 'getAccount').mockReturnValue(account);
-        const firstRead = Promise.withResolvers<null>();
-        const read = jest.spyOn(cloudService, 'readFlashFile').mockResolvedValue(null).mockReturnValueOnce(firstRead.promise);
+        useAssistantStore.setState({ serverUrl: 'https://flash.example.test' });
+        const empty = { content: '', size: 0, mtime: 1 };
+        const firstRead = Promise.withResolvers<typeof empty>();
+        const read = jest.spyOn(serverFileService, 'readFileContent').mockResolvedValue(empty).mockReturnValueOnce(firstRead.promise);
+        jest.spyOn(serverFileService, 'listDirectory').mockResolvedValue({ currentPath: '/', parentPath: null, items: [], truncated: false });
         try {
             await mount();
             jest.mocked(flashNoteService.syncAll).mockRestore();
@@ -613,7 +612,7 @@ describe('从绿天底栏进入动态', () => {
             await onPull('Flash');
             await onPull('Flash');
             expect(read).toHaveBeenCalledTimes(1);
-            await act(async () => { firstRead.resolve(null); });
+            await act(async () => { firstRead.resolve(empty); });
             expect(refreshIndicators('Flash')).toHaveLength(0);
             await tapTab('Chat');
             await tapTab('Flash');
@@ -897,21 +896,6 @@ describe('从绿天底栏进入动态', () => {
         expect(mockFetch.mock.calls.map(([url]) => decodeURIComponent(String(url).split('/api/files/')[1]))).toEqual([
             'list', 'info', 'list?path=/custom/work', 'list?path=~/nascence/8-永久笔记',
         ]);
-    });
-
-    it('在「我」点击云盘文件才请求目录，返回「我」不重复读取', async () => {
-        const cloud = jest.spyOn(cloudService, 'listDirectory').mockResolvedValue({ files: [], truncated: false });
-        jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
-        await mount();
-        await tapTab('Space');
-        await tapTab('Me');
-        expect(cloud).not.toHaveBeenCalled();
-        await openRow('云盘文件', MeScreen);
-        expect(navigation.getCurrentRoute()?.name).toBe('CloudFileList');
-        expect(cloud).toHaveBeenCalledTimes(1);
-        await act(async () => navigation.goBack());
-        expect(navigation.getCurrentRoute()?.name).toBe('MeScreen');
-        expect(cloud).toHaveBeenCalledTimes(1);
     });
 
     it('核心文档每次从当前工作区读取正文，支持 Windows 目录', async () => {

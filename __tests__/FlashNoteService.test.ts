@@ -1,7 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { fsService } from '../src/services/FileSystemService';
 import { flashNoteService } from '../src/services/FlashNoteService';
-import { useSettingsStore } from '../src/store/useSettingsStore';
+
 import { applyChanges, enqueue, planChanges, type FlashChange } from '../src/services/flashEntries';
 
 beforeEach(async () => {
@@ -9,22 +9,6 @@ beforeEach(async () => {
     jest.spyOn(fsService, 'exists').mockResolvedValue(false);
 });
 afterEach(() => jest.restoreAllMocks());
-
-it('闪念文件夹保留已有文件名并拒绝上级路径', async () => {
-    const current = useSettingsStore.getState();
-    const settings = {
-        ...current,
-        webDavConfig: { ...current.webDavConfig, flashNoteFolder: 'notes' },
-        flashNoteConfig: { ...current.flashNoteConfig, path: '', historyFolderPath: '', filename: '闪念#100%.md' },
-    };
-    await expect(flashNoteService.getSortedFilePaths(settings)).resolves.toEqual(['notes/闪念#100%.md']);
-    await expect(flashNoteService.getSortedFilePaths({
-        ...settings, flashNoteConfig: { ...settings.flashNoteConfig, filename: '../outside.md' },
-    })).rejects.toThrow('Invalid path inside the flash notes folder');
-    await expect(flashNoteService.getSortedFilePaths({
-        ...settings, flashNoteConfig: { ...settings.flashNoteConfig, filename: '%2e%2e/outside.md' },
-    })).rejects.toThrow('Invalid path inside the flash notes folder');
-});
 
 const id = '2026-12-03 10:00:00';
 const path = 'history/dec.md';
@@ -95,9 +79,6 @@ describe('闪念草稿键与恢复判定', () => {
             })
         ).resolves.toEqual({
             content: '历史未保存草稿',
-            sourceKey: historyKey,
-            targetKey: historyKey,
-            shouldMigrate: false,
         });
     });
 
@@ -148,68 +129,6 @@ describe('闪念草稿键与恢复判定', () => {
         expect(key1).toBe(key2);
     });
 
-    it('兼容恢复历史旧版草稿键，并区分精准命中与系统分享', async () => {
-        const timestamp = '2026-12-03 15:00:00';
-        const exactKey = flashNoteService.getDraftKey({
-            flashNoteId: timestamp,
-            noteFilePath: 'flash_notes.md',
-            initialContent: '原文',
-        });
-        await AsyncStorage.setItem(exactKey, JSON.stringify({ c: '精准草稿', m: 123 }));
-        await expect(
-            flashNoteService.findRecoverableDraft({
-                flashNoteId: timestamp,
-                noteFilePath: 'flash_notes.md',
-                initialContent: '原文',
-            })
-        ).resolves.toEqual({
-            content: '精准草稿',
-            sourceKey: exactKey,
-            targetKey: exactKey,
-            shouldMigrate: false,
-        });
-
-        await AsyncStorage.clear();
-        const legacyEditorKey = `editor_draft_flash_${timestamp}`;
-        await AsyncStorage.setItem(legacyEditorKey, JSON.stringify({ c: '旧版未隔离草稿', m: 0 }));
-        await expect(
-            flashNoteService.findRecoverableDraft({
-                flashNoteId: timestamp,
-                noteFilePath: 'flash_notes.md',
-                initialContent: '原文',
-            })
-        ).resolves.toEqual({
-            content: '旧版未隔离草稿',
-            sourceKey: legacyEditorKey,
-            targetKey: exactKey,
-            shouldMigrate: true,
-        });
-
-        await AsyncStorage.clear();
-        await AsyncStorage.setItem(`flash_note_draft_edit_${timestamp}`, '旧弹窗草稿');
-        await expect(
-            flashNoteService.findRecoverableDraft({
-                flashNoteId: timestamp,
-                noteFilePath: 'flash_notes.md',
-                initialContent: '原文',
-            })
-        ).resolves.toEqual({
-            content: '旧弹窗草稿',
-            sourceKey: `flash_note_draft_edit_${timestamp}`,
-            targetKey: exactKey,
-            shouldMigrate: true,
-        });
-
-        await AsyncStorage.setItem('flash_note_draft_new', '旧新建弹窗草稿');
-        await expect(
-            flashNoteService.findRecoverableDraft({ flashNoteId: 'new' })
-        ).resolves.toEqual({
-            content: '旧新建弹窗草稿',
-            sourceKey: 'flash_note_draft_new',
-            targetKey: flashNoteService.getDraftKey({ flashNoteId: 'new' }),
-            shouldMigrate: true,
-        });
-    });
 });
 
 it.each(['## 2026-12-15 10:00:00', '# 2026/12/15 10:00'])('正文内有日期标题 %s，再次提交不重复，也可单独编辑和删除', heading => {

@@ -275,17 +275,17 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
     if (!isConfigured) {
         return (
             <View style={styles.centerContainer}>
-                <Icon name={source === 'server' ? 'dns' : 'cloud-off'} size={48} color={colors.textSecondary} />
-                <Text style={[styles.messageTitle, { fontSize: font.chatHeading2 }]}>{t(source === 'server' ? 'assistant.unconfiguredTitle' : 'browser.unconfiguredTitle')}</Text>
+                <Icon name={'dns'} size={48} color={colors.textSecondary} />
+                <Text style={[styles.messageTitle, { fontSize: font.chatHeading2 }]}>{t('assistant.unconfiguredTitle')}</Text>
                 <Text style={[styles.messageText, { fontSize: font.chatBody }]}>
-                    {t(source === 'server' ? 'assistant.unconfiguredDesc' : 'browser.unconfiguredDesc')}
+                    {t('assistant.unconfiguredDesc')}
                 </Text>
                 <TouchableOpacity
                     style={styles.primaryButton}
                     onPress={() => navigation.navigate('ConnectionSettings')}
                     activeOpacity={0.7}
                 >
-                    <Text style={[styles.primaryButtonText, { fontSize: font.chatBody }]}>{t(source === 'server' ? 'assistant.goToConfig' : 'browser.goToConfig')}</Text>
+                    <Text style={[styles.primaryButtonText, { fontSize: font.chatBody }]}>{t('assistant.goToConfig')}</Text>
                 </TouchableOpacity>
             </View>
         );
@@ -307,7 +307,7 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
                 </TouchableOpacity>
                 <View style={styles.pathTextWrapper}>
                     <Text style={styles.pathText} numberOfLines={1} ellipsizeMode="middle">
-                        {source === 'webdav' ? '/' + (visiblePath ?? '') : visiblePath || '/'}
+                        {visiblePath || '/'}
                     </Text>
                 </View>
             </View>

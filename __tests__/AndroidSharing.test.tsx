@@ -36,7 +36,6 @@ jest.mock('expo-sharing', () => ({
 jest.mock('../src/i18n', () => ({ refreshAppLanguage: jest.fn() }));
 jest.mock('../src/navigation/AppNavigator', () => ({ AppNavigator: () => null }));
 jest.mock('../src/store/useSettingsStore', () => ({ useSettingsStore: () => ({ hasHydrated: true, themeMode: 'light' }) }));
-jest.mock('../src/services/CloudService', () => ({ cloudService: { initProvider: jest.fn() } }));
 jest.mock('../src/services/FlashNoteService', () => ({ flashNoteService: { watchConnectivity: jest.fn() } }));
 jest.mock('../src/services/chatBackgroundPush', () => ({ startChatBackgroundPush: jest.fn() }));
 jest.mock('../src/services/recordingUpload', () => ({ startRecordingUploads: jest.fn() }));

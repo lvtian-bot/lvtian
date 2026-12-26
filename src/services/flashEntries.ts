@@ -145,7 +145,7 @@ export function planChanges(text: string, changes: FlashChange[], { recordOutcom
     return { content: result, prepared };
 }
 
-// 只折叠还没有发出的连续编辑。已经在途的操作必须等网盘确认。
+// 只折叠还没有发出的连续编辑。已经在途的操作必须等服务器确认。
 export function enqueue(pending: FlashChange[], change: FlashChange) {
     for (const part of entryChanges(change)) enqueueEntry(pending, part);
 }

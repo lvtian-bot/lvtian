@@ -82,8 +82,6 @@ describe('设置页面', () => {
                 chatAvatarSize: 60,
                 assistantDisplayName: undefined,
                 themeMode: 'system',
-                cloudProvider: 'none',
-                webDavConfig: { server: '', username: '' },
             });
             useAssistantStore.setState({
                 serverUrl: 'http://192.168.1.100:3000',
@@ -108,12 +106,11 @@ describe('设置页面', () => {
     it('闪念设置将三个存储项放在同一组，格式单独成组', async () => {
         await ReactTestRenderer.act(async () => {
             useSettingsStore.getState().setFlashNoteConfig({
-                path: 'notes',
+                path: '~/notes',
                 filename: 'flash_notes.md',
-                historyFolderPath: 'archive',
+                historyFolderPath: '~/archive',
                 suffix: '',
             });
-            useSettingsStore.getState().setWebDavConfig({ flashNoteFolder: 'cloud/flash' });
             currentRenderer = ReactTestRenderer.create(<FlashNoteConfigScreen />);
         });
 
@@ -127,22 +124,17 @@ describe('设置页面', () => {
         const firstSetting = storageGroup.findAllByType(SettingsRow)[0];
         expect(StyleSheet.flatten(firstSetting.findAllByType(View)[0].props.style)).toMatchObject({ paddingHorizontal: 12 });
         expect(storageGroup.findAllByType(SettingsRow).map(row => [row.props.title, row.props.value])).toEqual([
-            ['存储位置', 'notes/flash_notes.md'],
-            ['归档目录', 'archive'],
-            ['闪念笔记文件夹', 'cloud/flash'],
+            ['存储位置', '~/notes/flash_notes.md'],
+            ['归档目录', '~/archive'],
         ]);
         expect(formatGroup.findByType(SettingsRow).props.title).toBe('结尾后缀');
         expect(root.findAllByType(SettingsFieldInput)).toHaveLength(0);
     });
 
     it.each([
-        ['闪念笔记文件夹', 'next'],
-        ['归档目录', 'another-history'],
-        ['存储位置', 'next.md'],
-    ])('已有网盘修改%s需确认，切换失败仍保留原设置', async (title, next) => {
-        useSettingsStore.setState({
-            cloudProvider: 'webdav', webDavConfig: { server: 'https://cloud.example.test/', username: 'A' },
-        });
+        ['归档目录', '~/another-history'],
+        ['存储位置', '~/next.md'],
+    ])('修改%s需确认，切换失败仍保留原设置', async (title, next) => {
         const original = useSettingsStore.getState();
         const change = jest.spyOn(flashNoteService, 'changeLocation').mockRejectedValue(new FlashSyncPendingError());
         await ReactTestRenderer.act(async () => {
@@ -162,7 +154,6 @@ describe('设置页面', () => {
         change.mockRejectedValueOnce(new Error('storage'));
         await ReactTestRenderer.act(async () => sheet().props.onConfirm());
         expect(sheet().props.error).toBe(i18n.t('settings.switchFailed'));
-        expect(useSettingsStore.getState().webDavConfig).toEqual(original.webDavConfig);
         expect(useSettingsStore.getState().flashNoteConfig).toEqual(original.flashNoteConfig);
     });
 
@@ -170,9 +161,9 @@ describe('设置页面', () => {
         const sync = jest.spyOn(flashNoteService, 'syncAll').mockResolvedValue(undefined);
         await ReactTestRenderer.act(async () => {
             useSettingsStore.getState().setFlashNoteConfig({
-                path: 'notes',
+                path: '~/notes',
                 filename: 'flash_notes.md',
-                historyFolderPath: 'archive',
+                historyFolderPath: '~/archive',
                 suffix: 'ending',
             });
             currentRenderer = ReactTestRenderer.create(<FlashNoteConfigScreen />);
@@ -183,31 +174,33 @@ describe('设置页面', () => {
         const editor = () => root.findByType(SettingsEditSheet);
         const input = () => editor().findByType(SettingsFieldInput);
         await ReactTestRenderer.act(async () => row('存储位置').props.onPress());
-        expect(input().props.value).toBe('notes/flash_notes.md');
+        expect(input().props.value).toBe('~/notes/flash_notes.md');
         await ReactTestRenderer.act(async () => input().props.onChangeText('discarded.md'));
         await ReactTestRenderer.act(async () => editor().props.onClose());
-        expect(row('存储位置').props.value).toBe('notes/flash_notes.md');
+        expect(row('存储位置').props.value).toBe('~/notes/flash_notes.md');
         expect(sync).not.toHaveBeenCalled();
 
         await ReactTestRenderer.act(async () => row('存储位置').props.onPress());
-        expect(input().props.value).toBe('notes/flash_notes.md');
-        await ReactTestRenderer.act(async () => input().props.onChangeText('new/main.md'));
+        expect(input().props.value).toBe('~/notes/flash_notes.md');
+        await ReactTestRenderer.act(async () => input().props.onChangeText('~/new/main.md'));
+        await ReactTestRenderer.act(async () => editor().props.onConfirm());
         await ReactTestRenderer.act(async () => editor().props.onConfirm());
         expect(root.findAllByType(SettingsEditSheet)).toHaveLength(0);
-        expect(row('存储位置').props.value).toBe('new/main.md');
-        expect(row('归档目录').props.value).toBe('archive');
+        expect(row('存储位置').props.value).toBe('~/new/main.md');
+        expect(row('归档目录').props.value).toBe('~/archive');
 
         await ReactTestRenderer.act(async () => row('归档目录').props.onPress());
-        expect(input().props.value).toBe('archive');
-        await ReactTestRenderer.act(async () => input().props.onChangeText('/old//notes/'));
+        expect(input().props.value).toBe('~/archive');
+        await ReactTestRenderer.act(async () => input().props.onChangeText('~/old//notes/'));
         await ReactTestRenderer.act(async () => editor().props.onConfirm());
-        expect(row('归档目录').props.value).toBe('old/notes');
-        expect(row('存储位置').props.value).toBe('new/main.md');
+        await ReactTestRenderer.act(async () => editor().props.onConfirm());
+        expect(row('归档目录').props.value).toBe('~/old/notes');
+        expect(row('存储位置').props.value).toBe('~/new/main.md');
         expect(row('结尾后缀').props.value).toBe('ending');
         expect(sync).toHaveBeenCalledTimes(2);
     });
 
-    it('「我」页在头像下方展示三组卡片，云盘文件独立居中，不渲染缓存管理', async () => {
+    it('「我」页在头像下方展示两组卡片，不渲染缓存管理', async () => {
         await ReactTestRenderer.act(async () => {
             currentRenderer = renderMeScreen();
         });
@@ -219,9 +212,8 @@ describe('设置页面', () => {
         expect(allTexts).toContain('绿天');
         const groups = root.findAllByType(SettingsGroup);
         expect(groups.map(group => group.findAllByType(SettingsRow).map(row => row.props.title))).toEqual([
-            ['AI 智能体', '连接器'], ['云盘文件'], ['App 设置', '关于'],
+            ['AI 智能体', '连接器'], ['App 设置', '关于'],
         ]);
-        expect(groups[1].findByType(SettingsRow).props).toMatchObject({ icon: 'cloud-outline', last: true });
         for (const group of groups) {
             expect(StyleSheet.flatten(group.parent?.props.style).marginBottom).toBe(theme.spacing.s);
         }

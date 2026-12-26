@@ -18,11 +18,10 @@ import { theme } from '../utils/theme';
 import { useSettingsFont } from '../components/settings';
 import { normalizePath } from '../utils/pathUtils';
 import { stableHash } from '../utils/identityHash';
-import { getFlashLocationKey } from '../services/flashNoteLocation';
+import { getFlashLocationKey, flashSettings } from '../services/flashNoteLocation';
 import { flashNoteService } from '../services/FlashNoteService';
 import { readOnlineFile, saveOnlineFile, type OnlineSaveAction } from '../services/onlineFiles';
 import { useAssistantStore } from '../store/useAssistantStore';
-import { useSettingsStore } from '../store/useSettingsStore';
 import { markdownAppearance } from '../utils/markdownTypography';
 
 type EditorScreenRouteProp = RouteProp<RootStackParamList, 'Editor' | 'FlashNoteEditor'>;
@@ -32,10 +31,9 @@ type FlashEditorMode = 'checking' | 'rich' | 'source';
 interface DraftPayload {
     c: string;
     m: number;
-    e?: string;
 }
 
-const parseDraft = (raw: string | null): { content: string; baselineMtime: number; baselineEtag?: string } | null => {
+const parseDraft = (raw: string | null): { content: string; baselineMtime: number } | null => {
     if (raw === null) return null;
     try {
         const parsed = JSON.parse(raw) as DraftPayload;
@@ -44,7 +42,6 @@ const parseDraft = (raw: string | null): { content: string; baselineMtime: numbe
             return {
                 content: parsed.c,
                 baselineMtime: parsed.m > 0 ? parsed.m : 0,
-                baselineEtag: typeof parsed.e === 'string' ? parsed.e : undefined,
             };
         }
     } catch {
@@ -74,12 +71,11 @@ export const EditorScreen = () => {
     const { t } = useTranslation();
     const flashParams = 'flashNoteId' in route.params ? route.params : undefined;
     const { flashNoteId, noteFilePath } = flashParams ?? {};
-    const { filePath: rawFilePath = '', source = 'local', title, expectedMtime: paramExpectedMtime, expectedEtag: paramExpectedEtag } =
+    const { filePath: rawFilePath = '', source = 'local', title, expectedMtime: paramExpectedMtime } =
         'filePath' in route.params ? route.params : {};
     const { initialContent: paramInitialContent } = route.params;
     const filePath = source === 'server' ? rawFilePath : normalizePath(rawFilePath);
     const currentMtimeRef = useRef<number | undefined>(paramExpectedMtime);
-    const currentEtagRef = useRef(paramExpectedEtag);
     const onlineContentRef = useRef('');
     const serverUrl = useAssistantStore(state => source === 'server' ? state.serverUrl : undefined);
     const [content, setContent] = useState('');
@@ -95,7 +91,6 @@ export const EditorScreen = () => {
     const [sourceReady, setSourceReady] = useState(false);
     const [flashExitApproved, setFlashExitApproved] = useState(false);
     const draftWrite = useRef<Promise<void>>(Promise.resolve());
-    const restoredLegacyDraftKey = useRef<string | null>(null);
     const saveCommittedRef = useRef(false);
     const isDraftLoaded = useRef(false);
     const initialContentRef = useRef<string>('');
@@ -117,11 +112,7 @@ export const EditorScreen = () => {
     const { deviceKeyFingerprint } = useAssistantStore.getState();
     // 服务前缀含地址与设备密钥指纹：同地址换密钥（重装、切换设备或反代按身份区分）视为不同服务，草稿互不串用
     const serverPrefix = source === 'server' ? (serverUrl ? stableHash(`${serverUrl}|${deviceKeyFingerprint || ''}`) : 'default') : '';
-    const { webDavConfig } = useSettingsStore.getState();
-    const webdavPrefix = source === 'webdav'
-        ? stableHash(`${webDavConfig?.server || ''}|${webDavConfig?.username || ''}`)
-        : '';
-    const [flashLocation] = useState(() => isFlashMode ? getFlashLocationKey(useSettingsStore.getState()) : '');
+    const [flashLocation] = useState(() => isFlashMode ? getFlashLocationKey(flashSettings()) : '');
     const [flashDraftKey] = useState(() => isFlashMode ? flashNoteService.getDraftKey({
         flashNoteId: flashNoteId ?? '',
         noteFilePath,
@@ -130,28 +121,22 @@ export const EditorScreen = () => {
     const DRAFT_KEY = isFlashMode ? flashDraftKey
         : source === 'server'
             ? `editor_draft_server_${serverPrefix}_${filePath}`
-            : source === 'webdav'
-                ? `editor_draft_webdav_${webdavPrefix}_${filePath}`
-                : `editor_draft_${source}_${filePath}`;
+            : `editor_draft_${source}_${filePath}`;
 
     const queueDraftOperation = useCallback((operation: () => Promise<void>) => {
         const result = draftWrite.current.then(operation);
         draftWrite.current = result.catch(() => {});
         return result;
     }, []);
-    const clearFlashDraft = useCallback(() => queueDraftOperation(async () => {
-        const legacy = restoredLegacyDraftKey.current;
-        await AsyncStorage.multiRemove(legacy ? [DRAFT_KEY, legacy] : [DRAFT_KEY]);
-        restoredLegacyDraftKey.current = null;
-    }), [DRAFT_KEY, queueDraftOperation]);
+    const clearFlashDraft = useCallback(() => queueDraftOperation(() => AsyncStorage.removeItem(DRAFT_KEY)), [DRAFT_KEY, queueDraftOperation]);
 
     const writeOnlineDraft = useCallback((value: string) => {
-        const draft = JSON.stringify({ c: value, m: currentMtimeRef.current ?? 0, e: currentEtagRef.current } satisfies DraftPayload);
+        const draft = JSON.stringify({ c: value, m: currentMtimeRef.current ?? 0 } satisfies DraftPayload);
         return queueDraftOperation(() => AsyncStorage.setItem(DRAFT_KEY, draft));
     }, [DRAFT_KEY, queueDraftOperation]);
     const clearOnlineDraft = useCallback(() => queueDraftOperation(() =>
-        source === 'webdav' ? AsyncStorage.multiRemove([DRAFT_KEY, `editor_draft_webdav_${filePath}`]) : AsyncStorage.removeItem(DRAFT_KEY)
-    ), [DRAFT_KEY, filePath, queueDraftOperation, source]);
+        AsyncStorage.removeItem(DRAFT_KEY)
+    ), [DRAFT_KEY, queueDraftOperation]);
 
     const loadFile = useCallback(async () => {
         const openFlashEditor = (original: string, draft?: string) => {
@@ -177,16 +162,9 @@ export const EditorScreen = () => {
                     initialContent: original,
                 });
                 if (recovered === null || recovered.content === original) {
-                    if (recovered !== null && recovered.sourceKey !== DRAFT_KEY) {
-                        restoredLegacyDraftKey.current = recovered.sourceKey;
-                        await clearFlashDraft().catch(() => undefined);
-                    }
                     openFlashEditor(original);
                 } else {
                     const restoredDraft = recovered.content;
-                    const legacyKey = recovered.sourceKey !== DRAFT_KEY ? recovered.sourceKey : null;
-                    const shouldMigrate = recovered.shouldMigrate;
-                    restoredLegacyDraftKey.current = legacyKey;
                     Alert.alert(t('common.draftFound'), t('common.restoreDraftPrompt'), [
                         {
                             text: t('common.discard'),
@@ -201,19 +179,6 @@ export const EditorScreen = () => {
                         {
                             text: t('common.restore'),
                             onPress: () => {
-                                if (legacyKey !== null && shouldMigrate) {
-                                    const migratedPayload = JSON.stringify({
-                                        c: restoredDraft,
-                                        m: currentMtimeRef.current ?? 0,
-                                    } as DraftPayload);
-                                    void queueDraftOperation(async () => {
-                                        await AsyncStorage.setItem(DRAFT_KEY, migratedPayload);
-                                        await AsyncStorage.removeItem(legacyKey);
-                                        if (restoredLegacyDraftKey.current === legacyKey) {
-                                            restoredLegacyDraftKey.current = null;
-                                        }
-                                    }).catch(() => undefined);
-                                }
                                 openFlashEditor(original, restoredDraft);
                             },
                         },
@@ -223,10 +188,9 @@ export const EditorScreen = () => {
             }
             if (source !== 'local') {
                 const snapshot = paramInitialContent !== undefined
-                    ? { content: paramInitialContent, etag: paramExpectedEtag, mtime: paramExpectedMtime }
+                    ? { content: paramInitialContent, mtime: paramExpectedMtime }
                     : await readOnlineFile(source, filePath);
                 fileContent = snapshot.content;
-                currentEtagRef.current = snapshot.etag;
                 currentMtimeRef.current = snapshot.mtime;
             } else {
                 // 本地文件模式：始终从手机本地沙盒重新读取最新内容
@@ -241,7 +205,7 @@ export const EditorScreen = () => {
             if (draft === null) {
                 const legacyKey = source === 'server'
                     ? (serverUrl ? `editor_draft_server_${stableHash(serverUrl)}_${filePath}` : null)
-                    : source === 'webdav' ? `editor_draft_webdav_${filePath}` : `editor_draft_${filePath}`;
+                    : `editor_draft_${filePath}`;
                 if (legacyKey) {
                     const legacyDraft = parseDraft(await AsyncStorage.getItem(legacyKey));
                     if (legacyDraft !== null) {
@@ -258,9 +222,6 @@ export const EditorScreen = () => {
                     await AsyncStorage.removeItem(DRAFT_KEY);
                     if (source === 'local') {
                         await AsyncStorage.removeItem(`editor_draft_${filePath}`);
-                    }
-                    if (source === 'webdav') {
-                        await AsyncStorage.removeItem(`editor_draft_webdav_${filePath}`);
                     }
                     setContent(fileContent);
                     initialContentRef.current = fileContent;
@@ -285,7 +246,6 @@ export const EditorScreen = () => {
                             text: t('common.restore'),
                             onPress: () => {
                                 currentMtimeRef.current = recovered.baselineMtime || undefined;
-                                currentEtagRef.current = recovered.baselineEtag;
                                 onlineContentRef.current = recovered.content;
                                 setContent(recovered.content);
                                 initialContentRef.current = fileContent; // Initial is still origin content
@@ -311,7 +271,6 @@ export const EditorScreen = () => {
             if (isFlashMode) {
                 openFlashEditor(paramInitialContent ?? '');
             } else {
-                currentEtagRef.current = undefined;
                 currentMtimeRef.current = undefined;
                 setContent('');
                 initialContentRef.current = '';
@@ -320,7 +279,7 @@ export const EditorScreen = () => {
         } finally {
             if (!isFlashMode) setLoading(false);
         }
-    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, noteFilePath, paramInitialContent, paramExpectedEtag, paramExpectedMtime, source, clearFlashDraft, queueDraftOperation]);
+    }, [filePath, DRAFT_KEY, serverUrl, t, isFlashMode, flashNoteId, noteFilePath, paramInitialContent, paramExpectedMtime, source, clearFlashDraft]);
 
     useEffect(() => {
         loadFile();
@@ -352,7 +311,6 @@ export const EditorScreen = () => {
                 const draft = JSON.stringify({
                     c: content,
                     m: currentMtimeRef.current ?? 0,
-                    e: currentEtagRef.current,
                 } satisfies DraftPayload);
                 if (isFlashMode) {
                     if (saveInFlightRef.current || saveCommittedRef.current) return;
@@ -390,7 +348,7 @@ export const EditorScreen = () => {
         setIsSaving(true);
         try {
             if (isFlashMode && flashNoteId) {
-                if (flashLocation !== getFlashLocationKey(useSettingsStore.getState())) {
+                if (flashLocation !== getFlashLocationKey(flashSettings())) {
                     throw new Error('Flash location changed');
                 }
                 if (flashNoteId === 'new') {
@@ -407,7 +365,7 @@ export const EditorScreen = () => {
                 onlineContentRef.current = contentToSave;
                 await writeOnlineDraft(contentToSave).catch(error => console.error('Failed to save online draft:', error));
                 await saveOnlineFile(source, filePath, contentToSave, {
-                    mtime: currentMtimeRef.current, etag: currentEtagRef.current,
+                    mtime: currentMtimeRef.current,
                 }, action);
                 saveCommittedRef.current = true;
                 const latestContent = onlineContentRef.current;
@@ -452,7 +410,7 @@ export const EditorScreen = () => {
                         onPress: () => save(onlineContentRef.current, 'copy'),
                     },
                 ]);
-            } else if (source !== 'local' && (serverErr.code === 'WEBDAV_ETAG_REQUIRED' || serverErr.code === 'FILE_VERSION_REQUIRED')) {
+            } else if (source !== 'local' && serverErr.code === 'FILE_VERSION_REQUIRED') {
                 Alert.alert(t('editor.cloudVersionUnavailableTitle'), t('editor.cloudVersionUnavailableMessage'), [
                     { text: t('common.cancel'), style: 'cancel' },
                     { text: t('sync.resolveSaveCopy'), onPress: () => save(onlineContentRef.current, 'copy') },

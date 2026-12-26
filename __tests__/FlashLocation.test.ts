@@ -1,8 +1,8 @@
-import { WebDavProvider } from '../src/services/WebDavProvider';
+import { useAssistantStore } from '../src/store/useAssistantStore';
+import { serverFileService } from '../src/services/ServerFileService';
+import { flashSettings, validFlashPath } from '../src/services/flashNoteLocation';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { AppState, type AppStateStatus } from 'react-native';
-import * as SecureStore from 'expo-secure-store';
-import { cloudService } from '../src/services/CloudService';
 import { fsService } from '../src/services/FileSystemService';
 import { flashNoteService, FlashNoteService } from '../src/services/FlashNoteService';
 import { FlashSyncPendingError, needsFlashSwitch } from '../src/services/flashNoteLocation';
@@ -10,28 +10,28 @@ import * as Network from 'expo-network';
 import * as display from '../src/services/displayCache';
 import type { DisplayCopy } from '../src/services/displayCache';
 import { flashOutbox } from '../src/services/flashOutbox';
-import { stableHash } from '../src/utils/identityHash';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 
 jest.mock('expo-network', () => ({
     getNetworkStateAsync: jest.fn().mockResolvedValue({ isConnected: true }),
     addNetworkStateListener: jest.fn(() => ({ remove: jest.fn() })),
 }));
-jest.mock('expo-secure-store', () => ({
-    getItemAsync: jest.fn().mockResolvedValue(''),
-    setItemAsync: jest.fn().mockResolvedValue(undefined),
-}));
-
-const account = { server: 'https://cloud.example.test/dav/', username: 'A' };
-const other = { ...account, username: 'B' };
-const main = 'flash_notes.md';
-const archive = 'history/nov.md';
+const account = '闪念笔记.md';
+const other = '其他.md';
+const main = '~/nascence/' + account;
+const archive = '~/nascence/7-闪念笔记/nov.md';
+const endpoint = { baseUrl: 'https://cloud.example.test', keyFingerprint: 'A' };
+const missing = { status: 404, code: 'ENOENT' };
+const listing = (mtime = 1) => ({
+    currentPath: '/home/user/history', parentPath: '/home/user', truncated: false,
+    items: remote.has(archive) ? [{ path: '/home/user/history/nov.md', name: 'nov.md', isDirectory: false, size: 1, extension: '.md', mtime }] : [],
+});
 const docs = new Map<string, string>();
 const remote = new Map<string, string>();
 const cache = new Map<string, DisplayCopy>();
 const uploads: Array<[string, string, string | null]> = [];
-const settings = useSettingsStore.getState;
-const current = () => settings().webDavConfig;
+const settings = flashSettings;
+const current = () => settings().flashNoteConfig.filename;
 const changes = () => flashOutbox.read(settings());
 const sync = () => flashNoteService.syncAll();
 const visible = () => flashNoteService.readVisibleFile(main);
@@ -40,8 +40,8 @@ const note = (body: string) => '## ' + id + '\n' + body;
 const offline = () => jest.mocked(Network.getNetworkStateAsync).mockResolvedValue({ isConnected: false });
 const online = () => jest.mocked(Network.getNetworkStateAsync).mockResolvedValue({ isConnected: true });
 
-async function switchUser() {
-    await flashNoteService.changeLocation(other, '');
+async function switchFile() {
+    await flashNoteService.changeLocation({ path: '~/nascence', filename: other });
     await sync();
 }
 
@@ -52,35 +52,29 @@ beforeEach(async () => {
     remote.clear();
     uploads.length = 0;
     online();
+    useAssistantStore.setState({ serverUrl: endpoint.baseUrl, deviceKeyFingerprint: 'A', credentialsStatus: 'ready' });
     useSettingsStore.setState({
-        hasHydrated: true, cloudProvider: 'webdav', webDavConfig: account,
-        flashNoteConfig: { path: '', filename: main, historyFolderPath: 'history', suffix: '' },
+        hasHydrated: true, flashCleanupDone: true,
+        flashNoteConfig: { path: '~/nascence', filename: account, historyFolderPath: '~/nascence/7-闪念笔记', suffix: '' },
     });
-    jest.spyOn(fsService, 'exists').mockImplementation(async path => docs.has(path) || path === 'history');
-    jest.spyOn(fsService, 'listFiles').mockImplementation(async () => docs.has(archive)
-        ? [{ path: archive, name: 'nov.md', size: 1, mtime: new Date(), isDirectory: false }] : []);
     jest.spyOn(fsService, 'readFile').mockImplementation(async path => docs.get(path)!);
     jest.spyOn(fsService, 'writeFile').mockImplementation(async (path, content) => { docs.set(path, content); });
     jest.spyOn(fsService, 'deleteFile').mockImplementation(async path => { docs.delete(path); });
-    jest.spyOn(fsService, 'legacyFlashShadow').mockReturnValue({ read: async () => null, remove: jest.fn() });
     jest.spyOn(display, 'cachedCopy').mockImplementation(async key => cache.get(key));
     jest.spyOn(display, 'openDisplayCopy').mockImplementation(key => ({
         save: async copy => { cache.set(key, copy); return true; },
         current: () => true, close: jest.fn(), remove: jest.fn(),
     }));
     jest.spyOn(display, 'invalidateDisplayCopy').mockImplementation(key => { cache.delete(key); });
-    jest.spyOn(cloudService, 'getAccount').mockImplementation(current);
-    jest.spyOn(cloudService, 'isConfigured').mockImplementation(() => !!current().username && !!current().server);
-    jest.spyOn(cloudService, 'initProvider').mockResolvedValue(undefined);
-    jest.spyOn(cloudService, 'readFlashFile').mockImplementation(async path => remote.has(path)
-        ? { content: remote.get(path)!, etag: '"v' + uploads.length + '"' } : null);
-    jest.spyOn(cloudService, 'writeFlashFile').mockImplementation(async (path, text, version) => {
-        uploads.push([current().username, path, version]);
+    jest.spyOn(serverFileService, 'readFileContent').mockImplementation(async path => {
+        if (!remote.has(path)) throw missing;
+        return { content: remote.get(path)!, version: '"v' + uploads.length + '"', mtime: 1, size: 1 };
+    });
+    jest.spyOn(serverFileService, 'saveVersion').mockImplementation(async (path, text, version, target) => {
+        uploads.push([target.keyFingerprint, path, version]);
         remote.set(path, text);
     });
-    jest.spyOn(cloudService, 'listDirectory').mockImplementation(async () => ({
-        truncated: false, files: remote.has(archive) ? [{ key: archive, size: 1, lastModified: '', etag: '"v0"' }] : [],
-    }));
+    jest.spyOn(serverFileService, 'listDirectory').mockImplementation(async () => listing());
 });
 
 afterEach(async () => {
@@ -95,12 +89,12 @@ it('刷新时先显示展示缓存并重新取主文件和历史目录，远端�
     await sync();
     expect(await visible()).toBe(note('原文'));
     expect(await flashNoteService.getSortedFilePaths()).toEqual([main, archive]);
-    const next = Promise.withResolvers<null>();
-    jest.mocked(cloudService.readFlashFile).mockReturnValueOnce(next.promise);
+    const next = Promise.withResolvers<never>();
+    jest.mocked(serverFileService.readFileContent).mockReturnValueOnce(next.promise);
     remote.clear();
     const loading = sync();
     expect(await visible()).toBe(note('原文'));
-    next.resolve(null);
+    next.reject(missing);
     await loading;
     expect(await visible()).toBe('');
     expect(await flashNoteService.getSortedFilePaths()).toEqual([main]);
@@ -115,23 +109,22 @@ it('启动不读归档正文，分页优先使用有效缓存，搜索只覆盖�
     await sync();
     expect(await flashNoteService.getSortedFilePaths()).toEqual([main, archive]);
     expect(await search()).toEqual([[main, '主文件']]);
-    expect(cloudService.readFlashFile).toHaveBeenCalledTimes(1);
+    expect(serverFileService.readFileContent).toHaveBeenCalledTimes(1);
     expect(await flashNoteService.loadArchive(archive)).toBe(note('历史'));
     expect(await search()).toEqual([[main, '主文件'], [archive, '历史']]);
     expect(await flashNoteService.loadArchive(archive)).toBe(note('历史'));
-    expect(jest.mocked(cloudService.readFlashFile).mock.calls).toEqual([[main, false], [archive, false]]);
+    expect(jest.mocked(serverFileService.readFileContent).mock.calls).toEqual([[main, endpoint], [archive, endpoint]]);
 
     remote.set(archive, note('新版历史'));
-    jest.mocked(cloudService.listDirectory).mockResolvedValueOnce({ truncated: false,
-        files: [{ key: archive, size: 1, lastModified: '', etag: '"v1"' }] });
+    jest.mocked(serverFileService.listDirectory).mockResolvedValueOnce(listing(2));
     await sync();
     expect(await search()).toEqual([[main, '主文件'], [archive, '历史']]);
-    expect(cloudService.readFlashFile).toHaveBeenCalledTimes(3);
+    expect(serverFileService.readFileContent).toHaveBeenCalledTimes(3);
     offline();
     expect(await flashNoteService.loadArchive(archive)).toBe(note('历史'));
     online();
     expect(await flashNoteService.loadArchive(archive)).toBe(note('新版历史'));
-    expect(cloudService.readFlashFile).toHaveBeenLastCalledWith(archive, false);
+    expect(serverFileService.readFileContent).toHaveBeenLastCalledWith(archive, endpoint);
 });
 
 it('切页、前后台和重连共享主文件的自动读取间隔，下拉和上传不受限', async () => {
@@ -141,7 +134,7 @@ it('切页、前后台和重连共享主文件的自动读取间隔，下拉和�
     const stop = service.watchConnectivity();
     const state = (status: AppStateStatus) => app.mock.lastCall![1](status);
     const reconnect = () => jest.mocked(Network.addNetworkStateListener).mock.lastCall![0]({ isConnected: true });
-    const reads = () => jest.mocked(cloudService.readFlashFile).mock.calls;
+    const reads = () => jest.mocked(serverFileService.readFileContent).mock.calls;
     try {
         offline();
         service.focus()();
@@ -157,11 +150,11 @@ it('切页、前后台和重连共享主文件的自动读取间隔，下拉和�
         reconnect();
         state('active');
         await service.syncAll(false);
-        expect(reads()).toEqual([[main, false]]);
+        expect(reads()).toEqual([[main, endpoint]]);
         await service.syncAll();
         await service.addNote('立即上传');
         await service.syncAll(false);
-        expect(reads()).toEqual([[main, false], [main, false], [main, true]]);
+        expect(reads()).toEqual([[main, endpoint], [main, endpoint], [main, endpoint]]);
         clock.mockReturnValue(10_000);
         state('background');
         reconnect();
@@ -214,7 +207,7 @@ it('删除时只操作原文，不会删除另一端改写后的归档闪念', a
 it('上传时新增不等网络，第一批回执不清除后来的操作', async () => {
     const started = Promise.withResolvers<void>();
     const resume = Promise.withResolvers<void>();
-    jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async (path, text) => {
+    jest.mocked(serverFileService.saveVersion).mockImplementationOnce(async (path, text) => {
         started.resolve();
         await resume.promise;
         remote.set(path, text);
@@ -229,13 +222,13 @@ it('上传时新增不等网络，第一批回执不清除后来的操作', asyn
     expect(await changes()).toEqual([]);
     expect(remote.get(main)).toContain('第一条');
     expect(remote.get(main)).toContain('第二条');
-    expect(cloudService.writeFlashFile).toHaveBeenCalledTimes(2);
+    expect(serverFileService.saveVersion).toHaveBeenCalledTimes(2);
 });
 
 it('版本变化时重新取回最新正文再写，回执丢失后不重复新增', async () => {
-    jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async () => {
+    jest.mocked(serverFileService.saveVersion).mockImplementationOnce(async () => {
         remote.set(main, note('电脑抢先创建'));
-        throw { status: 412 };
+        throw { status: 409, code: 'PRECONDITION_FAILED' };
     }).mockImplementationOnce(async (path, text) => {
         remote.set(path, text);
         throw new Error('timeout');
@@ -243,83 +236,47 @@ it('版本变化时重新取回最新正文再写，回执丢失后不重复新�
     await flashNoteService.addNote('手机新增');
     await flashNoteService.syncAll(false);
     expect(remote.get(main)).toContain('电脑抢先创建');
-    expect(cloudService.writeFlashFile).toHaveBeenNthCalledWith(1, main, expect.any(String), null);
-    expect(cloudService.writeFlashFile).toHaveBeenNthCalledWith(2, main, expect.any(String), '"v0"');
+    expect(serverFileService.saveVersion).toHaveBeenNthCalledWith(1, main, expect.any(String), null, endpoint);
+    expect(serverFileService.saveVersion).toHaveBeenNthCalledWith(2, main, expect.any(String), '"v0"', endpoint);
     await sync();
-    expect(cloudService.writeFlashFile).toHaveBeenCalledTimes(2);
+    expect(serverFileService.saveVersion).toHaveBeenCalledTimes(2);
     expect(await changes()).toHaveLength(0);
     expect(remote.get(main)?.match(/手机新增/g)).toHaveLength(1);
 });
 
 it('连续被拒只做有限次条件提交，保留操作并阻止切换，不弹文件冲突', async () => {
-    jest.mocked(cloudService.writeFlashFile).mockRejectedValue({ status: 412 });
+    jest.mocked(serverFileService.saveVersion).mockRejectedValue({ status: 409, code: 'PRECONDITION_FAILED' });
     offline();
     await flashNoteService.addNote('重要');
     await sync();
     online();
     await sync();
-    expect(cloudService.writeFlashFile).toHaveBeenCalledTimes(3);
+    expect(serverFileService.saveVersion).toHaveBeenCalledTimes(3);
     expect(flashNoteService.getStatus()).toEqual({ status: 'error', failed: [main] });
-    await expect(switchUser()).rejects.toBeInstanceOf(FlashSyncPendingError);
+    await expect(switchFile()).rejects.toBeInstanceOf(FlashSyncPendingError);
     expect(current()).toEqual(account);
     expect(await changes()).toHaveLength(1);
 });
 
-it('切换后不会将甲的内容写给乙，也不复用之前的缓存', async () => {
+it('切换主文件不会将原文件的内容写给新文件，也不复用之前的缓存', async () => {
     offline();
     await flashNoteService.addNote('甲');
     await sync();
     online();
-    jest.mocked(cloudService.initProvider).mockImplementation(async () => { remote.clear(); });
-    await switchUser();
+    await switchFile();
     expect(uploads).toEqual([['A', main, null]]);
     expect(current()).toEqual(other);
     expect(await visible()).toBe('');
     expect(await changes()).toEqual([]);
 });
 
-it('首次配置网盘时把尚未绑定账号的操作交给首个账号', async () => {
-    useSettingsStore.setState({ cloudProvider: 'none', webDavConfig: { server: '', username: '' } });
+it('首次配置服务端时把尚未绑定账号的操作交给首个账号', async () => {
+    useAssistantStore.setState({ serverUrl: '' });
     await flashNoteService.addNote('未配置时保存');
-    await flashNoteService.changeLocation({ server: account.server, username: '' }, '');
-    await flashNoteService.changeLocation(account, '');
+    useAssistantStore.setState({ serverUrl: endpoint.baseUrl });
     await sync();
     expect(remote.get(main)).toContain('未配置时保存');
     expect(uploads).toEqual([['A', main, null]]);
-});
-
-it('升级时根据可靠旧基准接管编辑、删除及新增，不带回另一端已删的旧条目', async () => {
-    const deleted = '\n\n## 2026-12-15 10:01:00\n待删除';
-    const unchanged = '\n\n## 2026-12-15 10:02:00\n远端已删除';
-    const base = note('原文') + deleted + unchanged;
-    docs.set(main, note('本机修订') + unchanged + '\n\n## 2026-12-15 10:03:00\n手机新建');
-    jest.mocked(fsService.legacyFlashShadow).mockReturnValue({ read: async () => base, remove: jest.fn() });
-    await AsyncStorage.setItem('file-metadata-storage', JSON.stringify({
-        state: { metadata: { [main]: { baseDigest: stableHash(base), uploadState: 'conflict-failed' } } },
-    }));
-    remote.set(main, note('电脑修订') + deleted);
-    await sync();
-    expect(docs.has(main)).toBe(false);
-    expect(remote.get(main)).toContain('手机新建');
-    expect(remote.get(main)).toContain('本机修订');
-    expect(remote.get(main)).toContain('电脑修订');
-    expect(remote.get(main)).not.toContain('待删除');
-    expect(remote.get(main)).not.toContain('远端已删除');
-    await sync();
-    expect(uploads).toHaveLength(1);
-});
-
-it('旧版基准未知时只补缺少的条目，迁移写入失败不清理原件', async () => {
-    docs.set(main, note('离线内容'));
-    remote.set(main, note('电脑内容'));
-    jest.mocked(fsService.writeFile).mockRejectedValueOnce(new Error('full'));
-    await sync();
-    expect(docs.has(main)).toBe(true);
-    expect(uploads).toHaveLength(0);
-    await sync();
-    expect(docs.has(main)).toBe(true);
-    expect(remote.get(main)).toContain('离线内容');
-    expect(remote.get(main)).toContain('电脑内容');
 });
 
 it('本地队列写入失败不清除已有操作，不上传未持久化的新条目', async () => {
@@ -333,54 +290,6 @@ it('本地队列写入失败不清除已有操作，不上传未持久化的新�
     expect(uploads).toHaveLength(0);
 });
 
-it('只改密码或地址尾斜杠不切换，清空账号、改挂载路径、改主文件或归档均需切换', () => {
-    expect(needsFlashSwitch(account)).toBe(false);
-    expect(needsFlashSwitch({ ...account, server: account.server.slice(0, -1) })).toBe(false);
-    expect(needsFlashSwitch({ ...account, username: '' })).toBe(true);
-    expect(needsFlashSwitch({ ...account, server: account.server + 'mount' })).toBe(true);
-    expect(needsFlashSwitch({ path: '', filename: 'new.md' })).toBe(true);
-    expect(needsFlashSwitch({ historyFolderPath: 'new' })).toBe(true);
-    useSettingsStore.setState({ webDavConfig: { ...account, username: '' } });
-    expect(needsFlashSwitch(other)).toBe(false);
-});
-
-it('首次分步配置网盘保留本机的新建和编辑草稿，随后更换账号不带走草稿', async () => {
-    useSettingsStore.setState({ cloudProvider: 'none', webDavConfig: { server: '', username: '' } });
-    const draft = { flashNoteId: 'new' };
-    const edit = { flashNoteId: '2026-12-14 11:00:00', noteFilePath: main, initialContent: '原文' };
-    await AsyncStorage.setItem(flashNoteService.getDraftKey(draft), '初次配置前');
-    await flashNoteService.changeLocation({ server: account.server, username: '' }, '');
-    await AsyncStorage.setItem(flashNoteService.getDraftKey(edit), '分步配置中');
-    await flashNoteService.changeLocation(account, '');
-    await sync();
-    expect(await flashNoteService.findRecoverableDraft(draft)).toMatchObject({ content: '初次配置前' });
-    expect(await flashNoteService.findRecoverableDraft(edit)).toMatchObject({ content: '分步配置中' });
-    await switchUser();
-    expect(await flashNoteService.findRecoverableDraft(draft)).toBeNull();
-    expect(await flashNoteService.findRecoverableDraft(edit)).toBeNull();
-    expect(uploads).toEqual([]);
-});
-
-it('首次配置时草稿写入失败，原配置和本机草稿仍可用', async () => {
-    useSettingsStore.setState({ cloudProvider: 'none', webDavConfig: { server: '', username: '' } });
-    await changes();
-    const draft = { flashNoteId: 'new' };
-    await AsyncStorage.setItem(flashNoteService.getDraftKey(draft), '待恢复');
-    jest.mocked(AsyncStorage.multiSet).mockRejectedValueOnce(new Error('storage'));
-    await expect(flashNoteService.changeLocation(account, '')).rejects.toThrow('storage');
-    expect(useSettingsStore.getState().cloudProvider).toBe('none');
-    expect(await flashNoteService.findRecoverableDraft(draft)).toMatchObject({ content: '待恢复' });
-});
-
-it('切换账号时保存凭据失败不清理当前缓存', async () => {
-    remote.set(main, note('当前账号'));
-    await sync();
-    jest.mocked(SecureStore.setItemAsync).mockRejectedValueOnce(new Error('storage'));
-    await expect(switchUser()).rejects.toThrow('storage');
-    expect(current()).toEqual(account);
-    expect(await visible()).toBe(note('当前账号'));
-});
-
 it('切网后自动提交待办，即便没有打开时间线', async () => {
     offline();
     await flashNoteService.addNote('手机离线');
@@ -388,7 +297,7 @@ it('切网后自动提交待办，即便没有打开时间线', async () => {
     const stop = flashNoteService.watchConnectivity();
     try {
         const request = Promise.withResolvers<void>();
-        jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async () => { request.resolve(); });
+        jest.mocked(serverFileService.saveVersion).mockImplementationOnce(async () => { request.resolve(); });
         online();
         jest.mocked(Network.addNetworkStateListener).mock.lastCall![0]({ isConnected: true });
         await request.promise;
@@ -397,76 +306,22 @@ it('切网后自动提交待办，即便没有打开时间线', async () => {
     } finally { stop(); }
 });
 
-it('等旧账号请求结束再切换，拒绝切换期间的新保存', async () => {
+it('等原文件请求结束再切换，拒绝切换期间的新保存', async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
-    jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async () => {
+    jest.mocked(serverFileService.saveVersion).mockImplementationOnce(async () => {
         started.resolve();
         await release.promise;
         expect(current()).toEqual(account);
     });
     await flashNoteService.addNote('甲');
     await started.promise;
-    const switching = switchUser();
+    const switching = switchFile();
     await expect(flashNoteService.addNote('乙')).rejects.toThrow('change in progress');
     release.resolve();
     await switching;
     expect(current()).toEqual(other);
     expect(await visible()).toBe('');
-});
-
-it('坚果云只在属性返回版本，连续新增遇到外部改写时先重读再提交，后续不依赖 PUT 回执', async () => {
-    const configured = { ...account, server: 'https://dav.jianguoyun.com/dav/' };
-    useSettingsStore.setState({ webDavConfig: configured, flashNoteConfig: { ...settings().flashNoteConfig, historyFolderPath: '' } });
-    jest.mocked(cloudService.getAccount).mockRestore();
-    jest.mocked(cloudService.isConfigured).mockRestore();
-    jest.mocked(cloudService.readFlashFile).mockRestore();
-    jest.mocked(cloudService.writeFlashFile).mockRestore();
-    cloudService.setProvider(new WebDavProvider({ ...configured, password: '' }));
-    let body = note('初始正文');
-    let version = 1;
-    const writes: Array<string | null> = [];
-    jest.spyOn(global, 'fetch').mockImplementation(async (_url, request) => {
-        const condition = new Headers(request?.headers).get('If-Match');
-        if (request?.method === 'PROPFIND') {
-            return new Response(`<d:response><d:href>/dav/${main}</d:href><d:getetag>v${version}</d:getetag></d:response>`,
-                { status: 207 });
-        }
-        if (request?.method === 'GET') {
-            return !condition || condition === 'v' + version ? new Response(body) : new Response(null, { status: 412 });
-        }
-        if (request?.method !== 'PUT') throw new Error('Unexpected request');
-        writes.push(condition);
-        if (writes.length === 1) {
-            body += '\n\n## 2026-12-15 11:00:00\n电脑新增';
-            version++;
-        }
-        if (condition !== 'v' + version) return new Response(null, { status: 412 });
-        version++;
-        body = String(request.body);
-        return new Response(null, { status: 204 });
-    });
-    try {
-        await sync();
-        await flashNoteService.addNote('手机第一条');
-        await sync();
-        await flashNoteService.addNote('手机第二条');
-        await sync();
-        expect(writes).toEqual(['v1', 'v2', 'v3']);
-        expect(flashNoteService.parseNotes(body).map(n => n.content).sort()).toEqual(
-            ['初始正文', '电脑新增', '手机第一条', '手机第二条'].sort());
-        expect(await changes()).toEqual([]);
-        expect(await visible()).toBe(body);
-    } finally { cloudService.setProvider(null); }
-});
-
-it('旧版无法识别的正文保留原件，不能视为删除全部闪念', async () => {
-    docs.set(main, '未分条的文稿');
-    remote.set(main, note('云端原件'));
-    await sync();
-    expect(docs.get(main)).toBe('未分条的文稿');
-    expect(await visible()).toBe(note('云端原件'));
-    expect(uploads).toEqual([]);
 });
 
 it.each(['删除', '修改'])('%s两份完全相同的闪念之一，回执丢失后重启重试不能再动另一份', async action => {
@@ -477,7 +332,7 @@ it.each(['删除', '修改'])('%s两份完全相同的闪念之一，回执丢�
     else await flashNoteService.updateNote(id, '新版本', main, '相同');
     await sync();
     online();
-    jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async (path, content) => {
+    jest.mocked(serverFileService.saveVersion).mockImplementationOnce(async (path, content) => {
         remote.set(path, content);
         throw new Error('回执丢失');
     });
@@ -486,7 +341,7 @@ it.each(['删除', '修改'])('%s两份完全相同的闪念之一，回执丢�
     const restarted = new FlashNoteService();
     await restarted.syncAll();
     expect(await changes()).toHaveLength(0);
-    expect(cloudService.writeFlashFile).toHaveBeenCalledTimes(1);
+    expect(serverFileService.saveVersion).toHaveBeenCalledTimes(1);
     expect(restarted.parseNotes(remote.get(main)!).map(n => n.content).sort())
         .toEqual((action === '删除' ? ['相同'] : ['相同', '新版本']).sort());
 });
@@ -496,7 +351,7 @@ it('正文中的日期标题按条持久化，写入后回执丢失，再打开�
     await flashNoteService.addNote('原文\n\n## 2026-12-15 10:00:00\n粘贴内容');
     await sync();
     online();
-    jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async (path, content) => {
+    jest.mocked(serverFileService.saveVersion).mockImplementationOnce(async (path, content) => {
         remote.set(path, content);
         throw new Error('回执丢失');
     });
@@ -504,7 +359,7 @@ it('正文中的日期标题按条持久化，写入后回执丢失，再打开�
     expect(await changes()).toHaveLength(2);
     const restarted = new FlashNoteService();
     await restarted.syncAll();
-    expect(cloudService.writeFlashFile).toHaveBeenCalledTimes(1);
+    expect(serverFileService.saveVersion).toHaveBeenCalledTimes(1);
     expect(restarted.parseNotes(remote.get(main)!)).toHaveLength(2);
     expect(await changes()).toHaveLength(0);
 });
@@ -518,7 +373,7 @@ it('整批写入成功但回执丢失，重启后保留云端新增和下一批�
     await flashNoteService.updateNote(id, 'A', main, 'B');
     await sync();
     online();
-    jest.mocked(cloudService.writeFlashFile).mockImplementationOnce(async (path, text) => {
+    jest.mocked(serverFileService.saveVersion).mockImplementationOnce(async (path, text) => {
         remote.set(path, text + '\n\n' + note('电脑新内容'));
         throw new Error('回执丢失');
     });
@@ -532,6 +387,99 @@ it('整批写入成功但回执丢失，重启后保留云端新增和下一批�
     const restarted = new FlashNoteService();
     await restarted.syncAll();
     expect(remote.get(main)).toBe(note('C') + '\n\n' + note('下一批') + '\n\n' + note('电脑新内容'));
-    expect(cloudService.writeFlashFile).toHaveBeenCalledTimes(2);
+    expect(serverFileService.saveVersion).toHaveBeenCalledTimes(2);
+    expect(await changes()).toEqual([]);
+});
+
+it('旧位置仅用于清理，首次打开后只读服务器。再次打开保留新版草稿和离线操作', async () => {
+    const state = useSettingsStore.getState();
+    const legacy = {
+        cloudProvider: 'webdav', webDavConfig: { server: 'https://example.test/', username: 'a', flashNoteFolder: 'old' },
+        flashNoteConfig: { path: '', filename: 'main.md', historyFolderPath: 'history', suffix: '!' },
+    };
+    const upgraded = useSettingsStore.persist.getOptions().merge!(legacy, state);
+    useSettingsStore.setState(upgraded);
+    expect(upgraded.flashNoteConfig).toEqual({ ...state.flashNoteConfig, suffix: '!' });
+    expect(upgraded).not.toHaveProperty('webDavConfig');
+    const oldLocation = JSON.stringify(['webdav', 'https://example.test', 'a', 'old', 'main.md', 'history']);
+    const key = (path: string) => display.displayKey('flash', oldLocation, path);
+    cache.set(key('old/main.md'), { content: note('旧主文件') });
+    cache.set(key(''), { content: JSON.stringify([{ path: 'old/history/a.md' }]) });
+    cache.set(key('old/history/a.md'), { content: note('旧归档') });
+    const oldKeys = ['flash-outbox:previous', 'flash_note_draft_new', 'editor_draft_flash_note_123', 'editor_draft_flash_new_123'];
+    for (const k of oldKeys) await AsyncStorage.setItem(k, '旧版');
+    await AsyncStorage.setItem('editor_draft_server_other', '保留');
+    remote.set(main, note('服务端'));
+    const service = new FlashNoteService();
+    service.focus()();
+    await service.syncAll(false);
+    expect(await visible()).toBe(note('服务端'));
+    expect(serverFileService.saveVersion).not.toHaveBeenCalled();
+    expect(fsService.deleteFile).toHaveBeenCalledWith('.flash-outbox');
+    expect(cache.has(key('old/main.md')) || cache.has(key('')) || cache.has(key('old/history/a.md'))).toBe(false);
+    for (const k of oldKeys) expect(await AsyncStorage.getItem(k)).toBeNull();
+    expect(await AsyncStorage.getItem('editor_draft_server_other')).toBe('保留');
+    expect(useSettingsStore.getState().flashCleanupDone).toBe(true);
+    offline();
+    const draft = service.getDraftKey({ flashNoteId: 'new' });
+    await AsyncStorage.setItem(draft, '新草稿');
+    await service.addNote('离线');
+    await service.syncAll(false);
+    const reopened = new FlashNoteService();
+    reopened.focus()();
+    await reopened.syncAll(false);
+    expect(await AsyncStorage.getItem(draft)).toBe('新草稿');
+    expect(await visible()).toContain('离线!');
+    expect(fsService.deleteFile).toHaveBeenCalledTimes(1);
+});
+
+it('只展示直接归档，跳过旧备份、子目录和非 Markdown 文件', async () => {
+    remote.set(archive, note('原文'));
+    const dir = listing();
+    for (const name of ['nov_legacy_1792935137015.md', 'nested/a.md', 'other.txt', '../outside.md']) {
+        dir.items.push({ ...dir.items[0], name });
+    }
+    jest.mocked(serverFileService.listDirectory).mockResolvedValueOnce(dir);
+    await sync();
+    expect(await flashNoteService.getSortedFilePaths()).toEqual([main, archive]);
+    expect(validFlashPath('~/notes/../outside')).toBe(false);
+    expect(validFlashPath('/etc/notes')).toBe(false);
+    expect(needsFlashSwitch({ historyFolderPath: '~/other' })).toBe(true);
+});
+
+it('切换服务器后，迟到的读取结果不能用于向新服务器写入', async () => {
+    jest.mocked(serverFileService.readFileContent).mockImplementationOnce(async () => {
+        useAssistantStore.setState({ serverUrl: 'https://another.example.test' });
+        return { content: note('原位置'), version: 'v1', size: 1, mtime: 1 };
+    });
+    await flashNoteService.addNote('只属于原位置');
+    await sync();
+    expect(await changes()).toHaveLength(0);
+    expect(serverFileService.saveVersion).not.toHaveBeenCalled();
+    useAssistantStore.setState({ serverUrl: endpoint.baseUrl });
+    expect(await changes()).toHaveLength(1);
+    offline();
+});
+
+it('旧服务端返回无错误码的 404 不能视为文件缺失，待提交内容保留', async () => {
+    jest.mocked(serverFileService.readFileContent).mockRejectedValue({ status: 404 });
+    await flashNoteService.addNote('保留');
+    await sync();
+    expect(await changes()).toHaveLength(1);
+    expect(serverFileService.saveVersion).not.toHaveBeenCalled();
+});
+
+it('清空地址后新增的闪念与原服务器已有离线操作都能提交', async () => {
+    offline();
+    await flashNoteService.addNote('原位置待提交');
+    await sync();
+    useAssistantStore.setState({ serverUrl: '' });
+    await flashNoteService.addNote('未配置时保存');
+    await sync();
+    useAssistantStore.setState({ serverUrl: endpoint.baseUrl });
+    online();
+    await sync();
+    expect(remote.get(main)).toContain('原位置待提交');
+    expect(remote.get(main)).toContain('未配置时保存');
     expect(await changes()).toEqual([]);
 });

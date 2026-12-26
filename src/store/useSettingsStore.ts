@@ -1,3 +1,4 @@
+import { normalizePath } from '../utils/pathUtils';
 import { create } from 'zustand';
 import { persist, createJSONStorage } from 'zustand/middleware';
 import AsyncStorage from '@react-native-async-storage/async-storage';
@@ -13,6 +14,24 @@ function restoreChatAvatarSize(size: unknown): ChatAvatarSize {
     if (size === 48 || size === 50) return 50;
     if (size === 56 || size === 70) return 70;
     return defaultChatAvatarSize;
+}
+
+interface LegacySettings {
+    cloudProvider?: string;
+    webDavConfig?: { server?: string; username?: string; flashNoteFolder?: string };
+    flashNoteConfig?: { path?: string; filename?: string; historyFolderPath?: string };
+}
+
+// 只用于定位旧展示副本。升级后不再读取旧正文、凭据或待提交内容。
+export function legacyFlashCache(settings: LegacySettings) {
+    const { webDavConfig: dav, flashNoteConfig: config } = settings;
+    const folder = normalizePath(dav?.flashNoteFolder?.trim() ?? '');
+    const main = normalizePath((config?.path ?? '') + '/' + (config?.filename ?? 'flash_notes.md'));
+    const location = JSON.stringify([
+        settings.cloudProvider ?? 'none', dav?.server?.trim().replace(/\/+$/, '') ?? '', dav?.username?.trim() ?? '',
+        folder, main, normalizePath(config?.historyFolderPath ?? ''),
+    ]);
+    return { location, main: folder ? folder + '/' + main : main };
 }
 
 interface SettingsState {
@@ -32,23 +51,13 @@ interface SettingsState {
         path: string;
         filename: string;
         suffix: string;
-        historyPattern?: 'none' | 'dash-yyyymm' | 'underscore-yyyymm' | 'dash-yyyy' | 'chinese-yyyymm';
-        historyFolderPath: string; // New field for separate history folder
+        historyFolderPath: string;
     };
     setFlashNoteConfig: (config: Partial<SettingsState['flashNoteConfig']>) => void;
 
-    // Cloud Provider Selection (WebDAV for flash notes)
-    cloudProvider: 'webdav' | 'none';
-    setCloudProvider: (provider: 'webdav' | 'none') => void;
-
-    // WebDAV Config
-    webDavConfig: {
-        server: string;
-        username: string;
-        flashNoteFolder?: string;
-        // Password is securely stored in expo-secure-store
-    };
-    setWebDavConfig: (config: Partial<SettingsState['webDavConfig']>) => void;
+    flashStorage?: 'server';
+    legacyFlash?: ReturnType<typeof legacyFlashCache>;
+    flashCleanupDone?: boolean;
 
     chatNotificationsEnabled: boolean;
     setChatNotificationsEnabled: (enabled: boolean) => void;
@@ -74,24 +83,14 @@ export const useSettingsStore = create<SettingsState>()(
             userAvatar: undefined,
             setUserAvatar: (avatar) => set({ userAvatar: avatar }),
             flashNoteConfig: {
-                path: '',
-                filename: 'flash_notes.md',
+                path: '~/nascence',
+                filename: '闪念笔记.md',
                 suffix: '',
-                historyPattern: 'none',
-                historyFolderPath: '', // Default to empty, meaning same as main path
+                historyFolderPath: '~/nascence/7-闪念笔记',
             },
+            flashStorage: 'server',
             setFlashNoteConfig: (config) =>
                 set((state) => ({ flashNoteConfig: { ...state.flashNoteConfig, ...config } })),
-
-            cloudProvider: 'none',
-            setCloudProvider: (provider) => set({ cloudProvider: provider }),
-
-            webDavConfig: {
-                server: 'https://dav.jianguoyun.com/dav/', // Default suggestion
-                username: '',
-            },
-            setWebDavConfig: (config) =>
-                set((state) => ({ webDavConfig: { ...state.webDavConfig, ...config } })),
 
             chatNotificationsEnabled: false,
             setChatNotificationsEnabled: (enabled) => set({ chatNotificationsEnabled: enabled }),
@@ -106,12 +105,16 @@ export const useSettingsStore = create<SettingsState>()(
             merge: (persisted, current) => {
                 const settings = persisted as Partial<Omit<SettingsState, 'chatAvatarSize'>> & { chatAvatarSize?: unknown } | undefined;
                 const language = settings?.appLanguage;
-                const restored = { ...settings } as Partial<SettingsState> & { markdownTheme?: unknown };
+                const restored = { ...settings } as Partial<SettingsState> & { markdownTheme?: unknown; webDavConfig?: unknown; cloudProvider?: unknown };
                 delete restored.markdownTheme;
-                if (settings?.webDavConfig) {
-                    const { server, username, flashNoteFolder } = settings.webDavConfig;
-                    restored.webDavConfig = { server, username, flashNoteFolder };
+                if (settings && settings.flashStorage !== 'server') {
+                    restored.legacyFlash = legacyFlashCache(settings);
+                    restored.flashNoteConfig = { ...current.flashNoteConfig, suffix: settings.flashNoteConfig?.suffix ?? '' };
+                    restored.flashStorage = 'server';
+                    restored.flashCleanupDone = false;
                 }
+                delete restored.webDavConfig;
+                delete restored.cloudProvider;
                 return {
                     ...current,
                     ...restored,
@@ -120,13 +123,7 @@ export const useSettingsStore = create<SettingsState>()(
                     appLanguage: language === 'zh' || language === 'en' ? language : 'system',
                 };
             },
-            onRehydrateStorage: () => (state) => {
-                const { setHasHydrated, setCloudProvider } = useSettingsStore.getState();
-                setHasHydrated(true);
-                if (state && (state.cloudProvider as string) !== 'webdav') {
-                    setCloudProvider('none');
-                }
-            },
+            onRehydrateStorage: () => () => useSettingsStore.getState().setHasHydrated(true),
         }
     )
 );

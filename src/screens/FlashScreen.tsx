@@ -10,8 +10,7 @@ import { TabFeedHeader } from '../components/TabFeedHeader';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
-import { getFlashLocationKey } from '../services/flashNoteLocation';
-import { useSettingsStore } from '../store/useSettingsStore';
+import { flashSettings, getFlashLocationKey, useFlashLocation } from '../services/flashNoteLocation';
 import { flashNoteService, FlashNote } from '../services/FlashNoteService';
 import { ActionSheetModal, ActionItem } from '../components/ActionSheetModal';
 
@@ -28,11 +27,11 @@ type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 const newestFirst = (a: FlashNote, b: FlashNote) => b.timestamp.localeCompare(a.timestamp);
 
 export const FlashScreen = () => {
-    const location = useSettingsStore(getFlashLocationKey);
-    return <FlashTimeline key={location} />;
+    const location = useFlashLocation();
+    return <FlashTimeline key={location} location={location} />;
 };
 
-const FlashTimeline = () => {
+const FlashTimeline = ({ location }: { location: string }) => {
     const colors = useAppColors();
     const listStyle = useTabFeedListStyle();
     const listRef = useRef<FlatList<FlashNote>>(null);
@@ -97,6 +96,7 @@ const FlashTimeline = () => {
                     text: t('common.confirm'),
                     onPress: async () => {
                         try {
+                            if (location !== getFlashLocationKey(flashSettings())) throw new Error('Flash location changed');
                             await flashNoteService.deleteNote(noteToDelete.id, noteToDelete.filePath, noteToDelete.content);
                         } catch (error) {
                             console.error('Failed to delete flash note:', error);
