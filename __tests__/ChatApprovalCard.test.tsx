@@ -8,7 +8,7 @@ import { getFontSizeMetrics } from '../src/utils/fontSize';
 import { theme } from '../src/utils/theme';
 import i18n from '../src/i18n';
 
-describe('ChatApprovalCard 人工审批浮卡', () => {
+describe('ChatApprovalCard Muse 风格人工审批浮卡', () => {
     const defaultLanguage = i18n.language;
     const metrics = getFontSizeMetrics('standard');
     let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
@@ -17,6 +17,8 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
         renderer!.root.findAllByType(Text).map((node) => node.props.children);
     const findText = (testID: string) =>
         renderer!.root.findAllByType(Text).find((node) => node.props.testID === testID);
+    const findView = (testID: string) =>
+        renderer!.root.findAllByProps({ testID }).find((node) => node.type === View);
     const findButton = (testID: string) =>
         renderer!.root.findAllByType(TouchableOpacity).find((node) => node.props.testID === testID);
 
@@ -49,44 +51,68 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
         expect(renderer!.root.findAllByProps({ testID: 'chat-approval-card' })).toHaveLength(0);
     });
 
-    it('普通单条审批展示白色浮卡、工具标签与拒绝/允许按钮', async () => {
+    it('普通单条审批隐藏英文工具标签，展示圆角白卡、问句标题与上下全宽药丸按钮', async () => {
         const approval: ApprovalRequest = {
             approvalId: 'apr-1',
             prompt: '允许读取 workspace/notes.md',
             toolName: 'read_file',
+            params: { path: 'workspace/notes.md' },
             status: 'pending',
         };
         const onRespond = await mount([approval]);
 
-        const card = renderer!.root.findAllByProps({ testID: 'chat-approval-card' })[0];
+        const card = findView('chat-approval-card')!;
         expect(StyleSheet.flatten(card.props.style)).toMatchObject({
             backgroundColor: theme.colors.surface,
+            borderRadius: 24,
             ...floatingSurfaceShadow,
         });
         expect(findText('approval-queue-counter')).toBeUndefined();
+        expect(findText('approval-tool-badge')).toBeUndefined();
+        expect(findText('approval-title')?.props.children).toBe('允许读取文件？');
         expect(findText('approval-prompt-text')?.props.children).toBe(approval.prompt);
-        expect(allTexts()).toEqual(expect.arrayContaining(['请求确认', 'read_file', '拒绝', '允许']));
-        expect(allTexts().some((t) => typeof t === 'string' && t.includes('请求调用的工具'))).toBe(false);
+        expect(findView('approval-fields')).toBeDefined();
+        expect(allTexts()).toEqual(expect.arrayContaining(['允许读取文件？', '路径', 'workspace/notes.md', '允许', '拒绝']));
+        expect(allTexts()).not.toContain('read_file');
+
+        const approveBtn = findButton('approval-approve-btn')!;
+        const rejectBtn = findButton('approval-reject-btn')!;
+        expect(StyleSheet.flatten(approveBtn.props.style)).toMatchObject({
+            width: '100%',
+            minHeight: 46,
+            borderRadius: 23,
+            backgroundColor: theme.colors.primaryDark,
+        });
+        expect(StyleSheet.flatten(rejectBtn.props.style)).toMatchObject({
+            width: '100%',
+            minHeight: 46,
+            borderRadius: 23,
+            backgroundColor: theme.colors.inputBg,
+        });
 
         await act(async () => {
-            findButton('approval-reject-btn')!.props.onPress();
+            rejectBtn.props.onPress();
         });
         expect(onRespond).toHaveBeenNthCalledWith(1, 'apr-1', false);
 
         await act(async () => {
-            findButton('approval-approve-btn')!.props.onPress();
+            approveBtn.props.onPress();
         });
         expect(onRespond).toHaveBeenNthCalledWith(2, 'apr-1', true);
     });
 
-    it('带长期授权选项时主按钮显示允许本次，长期选项以显著全宽按钮展示', async () => {
+    it('带长期授权选项时默认折叠在次按钮下方，点击展开后再触发选择', async () => {
         const approval: ApprovalRequest = {
             approvalId: 'apr-gmail',
-            prompt: 'Send email via Gmail',
+            toolName: 'google_gmail:search_threads',
+            prompt: 'Gmail · Google\nSend email via Gmail',
             choices: [{ id: 'ALLOW_TOOL_ALWAYS', label: '始终允许此工具' }],
             status: 'pending',
         };
         const onRespond = await mount([approval]);
+
+        expect(findText('approval-title')?.props.children).toBe('允许访问 Gmail？');
+        expect(findText('approval-prompt-text')?.props.children).toBe('Send email via Gmail');
 
         const approveTexts = findButton('approval-approve-btn')!
             .findAllByType(Text)
@@ -94,18 +120,23 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
         expect(approveTexts).toEqual(['允许本次']);
         expect(allTexts()).not.toContain('允许');
 
+        // 默认折叠，不直接铺出长期授权大按钮
+        expect(findButton('approval-choice-ALLOW_TOOL_ALWAYS')).toBeUndefined();
+        const toggleBtn = findButton('approval-choices-toggle')!;
+        expect(toggleBtn).toBeDefined();
+
+        await act(async () => {
+            toggleBtn.props.onPress();
+        });
+
         const choiceBtn = findButton('approval-choice-ALLOW_TOOL_ALWAYS')!;
         expect(choiceBtn).toBeDefined();
         expect(StyleSheet.flatten(choiceBtn.props.style)).toMatchObject({
             minHeight: 42,
+            borderRadius: 14,
             backgroundColor: theme.colors.primaryLight,
-            borderWidth: 1,
-            borderColor: theme.colors.primary,
         });
-        expect(choiceBtn.findAllByType(Text).map((node) => node.props.children)).toEqual([
-            'done-all',
-            '始终允许此工具',
-        ]);
+        expect(choiceBtn.findAllByType(Text).map((node) => node.props.children)).toEqual(['始终允许此工具']);
 
         await act(async () => {
             choiceBtn.props.onPress();
@@ -118,19 +149,54 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
         expect(onRespond).toHaveBeenNthCalledWith(2, 'apr-gmail', true);
     });
 
-    it('多条并发审批按 1 / N 单卡切换并在前置项移除时锚定原审批，当前项移除时回退首项', async () => {
-        const apr1: ApprovalRequest = { approvalId: 'apr-1', prompt: 'Prompt 1', status: 'pending' };
-        const apr2: ApprovalRequest = { approvalId: 'apr-2', prompt: 'Prompt 2', status: 'pending' };
+    it('长说明正文默认折叠为 4 行并提供查看详情/收起切换', async () => {
+        const longPrompt = '这是一段很长的操作说明。'.repeat(15);
+        await mount([{ approvalId: 'apr-long', prompt: longPrompt, status: 'pending' }]);
+
+        expect(findText('approval-prompt-text')?.props.numberOfLines).toBe(4);
+        expect(findButton('approval-detail-toggle')).toBeDefined();
+        expect(allTexts()).toContain('查看详情');
+
+        await act(async () => {
+            findButton('approval-detail-toggle')!.props.onPress();
+        });
+        expect(findText('approval-prompt-text')?.props.numberOfLines).toBeUndefined();
+        expect(allTexts()).toContain('收起');
+
+        await act(async () => {
+            findButton('approval-detail-toggle')!.props.onPress();
+        });
+        expect(findText('approval-prompt-text')?.props.numberOfLines).toBe(4);
+    });
+
+    it('多条并发审批按 1 / N 单卡切换并在前置项移除时锚定原审批，展开状态不串扰', async () => {
+        const apr1: ApprovalRequest = {
+            approvalId: 'apr-1',
+            prompt: 'Prompt 1',
+            choices: [{ id: 'ALLOW_TOOL_ALWAYS', label: '始终允许' }],
+            status: 'pending',
+        };
+        const apr2: ApprovalRequest = {
+            approvalId: 'apr-2',
+            prompt: 'Prompt 2',
+            choices: [{ id: 'ALLOW_TOOL_ALWAYS', label: '始终允许' }],
+            status: 'pending',
+        };
         const apr3: ApprovalRequest = { approvalId: 'apr-3', prompt: 'Prompt 3', status: 'pending' };
         const onRespond = await mount([apr1, apr2, apr3]);
 
-        // 每次仅展示 1 张卡片
         expect(renderer!.root.findAllByType(View).filter((v) => v.props.testID === 'chat-approval-card')).toHaveLength(1);
         const promptScroll1 = renderer!.root.findByType(ScrollView);
         expect(findText('approval-queue-counter')?.props.children).toBe('1 / 3');
         expect(findText('approval-prompt-text')?.props.children).toBe('Prompt 1');
         expect(findButton('approval-prev-btn')!.props.disabled).toBe(true);
         expect(findButton('approval-next-btn')!.props.disabled).toBe(false);
+
+        // 展开第 1 条的长期授权，切换到第 2 条应自动保持折叠
+        await act(async () => {
+            findButton('approval-choices-toggle')!.props.onPress();
+        });
+        expect(findButton('approval-choice-ALLOW_TOOL_ALWAYS')).toBeDefined();
 
         await act(async () => {
             findButton('approval-next-btn')!.props.onPress();
@@ -139,6 +205,7 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
         expect(promptScroll2).not.toBe(promptScroll1);
         expect(findText('approval-queue-counter')?.props.children).toBe('2 / 3');
         expect(findText('approval-prompt-text')?.props.children).toBe('Prompt 2');
+        expect(findButton('approval-choice-ALLOW_TOOL_ALWAYS')).toBeUndefined();
         expect(findButton('approval-prev-btn')!.props.disabled).toBe(false);
         expect(findButton('approval-next-btn')!.props.disabled).toBe(false);
 
@@ -177,7 +244,7 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
         expect(findText('approval-prompt-text')?.props.children).toBe('Prompt 3');
     });
 
-    it('英文环境下使用对应英文确认与按钮文案', async () => {
+    it('英文环境下使用对应英文问句标题、语义按钮和长期授权入口文案', async () => {
         await act(async () => {
             await i18n.changeLanguage('en');
         });
@@ -189,13 +256,21 @@ describe('ChatApprovalCard 人工审批浮卡', () => {
             status: 'pending',
         };
         const onRespond = await mount([plain]);
-        expect(allTexts()).toEqual(expect.arrayContaining(['Permission Request', 'Deny', 'Allow']));
+        expect(allTexts()).toEqual(expect.arrayContaining(['Allow this action?', 'Deny', 'Allow']));
 
         await act(async () => {
             renderer!.update(
                 <ChatApprovalCard approvals={[withChoice]} metrics={metrics} onRespond={onRespond} />,
             );
         });
-        expect(allTexts()).toEqual(expect.arrayContaining(['Permission Request', 'Deny', 'Allow Once', 'Always allow']));
+        expect(allTexts()).toEqual(
+            expect.arrayContaining(['Allow this action?', 'Deny', 'Allow Once', 'Always allow options']),
+        );
+        expect(findButton('approval-choice-ALLOW_TOOL_ALWAYS')).toBeUndefined();
+
+        await act(async () => {
+            findButton('approval-choices-toggle')!.props.onPress();
+        });
+        expect(allTexts()).toContain('Always allow');
     });
 });

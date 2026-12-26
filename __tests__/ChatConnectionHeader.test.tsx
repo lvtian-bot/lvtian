@@ -192,10 +192,13 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         expect(headerStatusTexts()).toEqual(['服务端升级中…']);
         await act(async () => { useAssistantStore.setState({ isServerUpgrading: false }); });
         expect(headerStatusTexts()).toEqual(['等待你确认']);
+        expect(headerStatusTextColor()).toBe(theme.colors.primaryDark);
         await act(async () => { useAssistantStore.setState({ pendingApprovals: [] }); });
         expect(headerStatusTexts()).toEqual(['等待你回答']);
+        expect(headerStatusTextColor()).toBe(theme.colors.textSecondary);
         await act(async () => { useAssistantStore.setState({ pendingQuestions: [] }); });
         expect(headerStatusTexts()).toEqual(['正在工作…']);
+        expect(headerStatusTextColor()).toBe(theme.colors.textSecondary);
         await act(async () => { useAssistantStore.getState().setConnectionState('reconnecting'); });
         expect(headerStatusTexts()).toEqual([]);
     });
