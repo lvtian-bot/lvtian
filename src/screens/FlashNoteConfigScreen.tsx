@@ -95,10 +95,14 @@ export const FlashNoteConfigScreen = () => {
         }
         setSaving(true);
         try {
-            await flashNoteService.changeLocation(change);
+            const synced = await flashNoteService.changeLocation(change);
             setWarning(false);
             setSwitchError('');
             closeEditor();
+            if (!synced) {
+                showToast(t('workRecords.refreshFailed'));
+                return;
+            }
             showToast(editingMainPath
                 ? t('flashNoteConfigScreen.mainSavedToast', '已保存，主文件已同步')
                 : t('flashNoteConfigScreen.historySavedToast', '已保存，历史归档已扫描'));

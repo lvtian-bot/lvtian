@@ -16,13 +16,12 @@ interface AccountUsageGroupsProps {
     loading: boolean;
     errorCode: string | null;
     onRetry?: () => void;
-    pendingRefresh?: boolean;
     connection?: AssistantHttpConnection;
     onCredentialsSaved: () => void;
 }
 
 export function AccountUsageGroups({
-    snapshot, loading, errorCode, onRetry, pendingRefresh, connection, onCredentialsSaved,
+    snapshot, loading, errorCode, onRetry, connection, onCredentialsSaved,
 }: AccountUsageGroupsProps) {
     const colors = useAppColors();
     const styles = getStyles(colors);
@@ -120,9 +119,6 @@ export function AccountUsageGroups({
             </View>
             {loading && !snapshot ? (
                 <Text style={styles.note} accessibilityLiveRegion="polite">{t('modelCredentials.loadingUsage')}</Text>
-            ) : null}
-            {pendingRefresh && snapshot && !usageFailed && !chatExpired ? (
-                <Text style={styles.note}>{t('accountUsage.badgePendingRefresh')}</Text>
             ) : null}
             {usageFailed ? (
                 <SettingsGroup>

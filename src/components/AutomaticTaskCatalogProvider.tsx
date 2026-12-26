@@ -1,7 +1,8 @@
 import React, { createContext, useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { AppState } from 'react-native';
 import { useFocusEffect } from '@react-navigation/native';
-import * as Network from 'expo-network';
+import { usePageNetwork } from '../hooks/usePageRefresh';
+import { needsPageRefresh } from '../services/pageRefresh';
 
 import { automaticTaskService as service, AutomaticTaskError } from '../services/AutomaticTaskService';
 import { automaticTaskCache, TASK_CACHE_TTL_MS, type TaskCatalogSnapshot } from '../services/AutomaticTaskCache';
@@ -18,13 +19,14 @@ type RefreshMode = 'normal' | 'open' | 'force' | 'detail';
 type CatalogRequest = {
     controller: AbortController;
     identity: string;
-    force: boolean;
 };
 
 interface TaskCatalogView {
     tasks: AutomaticTask[];
     connectionKey: string;
     hasSnapshot: boolean;
+    busy: boolean;
+    offline: boolean;
     catalogRevision: number;
     error: string | undefined;
     refresh: (mode?: RefreshMode) => Promise<void>;
@@ -41,6 +43,8 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
     const renderIdentity = useAssistantStore(state => JSON.stringify([state.serverUrl, state.deviceKeyFingerprint, state.credentialsStatus]));
     const [tasks, setTasks] = useState<AutomaticTask[]>([]);
     const [viewIdentity, setViewIdentity] = useState(renderIdentity);
+    const last = useRef<number>(undefined);
+    const [busy, setBusy] = useState(false);
     const [loaded, setLoaded] = useState(false);
     const [error, setError] = useState<string>();
     const [catalogRevision, setCatalogRevision] = useState(0);
@@ -50,13 +54,13 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
     const refresh = useCallback(async (mode: RefreshMode = 'normal') => {
         const identity = connectionIdentity();
         const inFlight = request.current;
-        if (inFlight?.identity === identity && mode !== 'detail') {
-            if (mode !== 'normal') inFlight.force = true;
-            return;
-        }
+        if (inFlight?.identity === identity) return;
+        if (mode === 'normal' && snapshot.current?.identity === identity && !needsPageRefresh(last.current)) return;
+        last.current = undefined;
+        setBusy(true);
         request.current?.controller.abort();
         const controller = new AbortController();
-        const current = { controller, identity, force: mode !== 'normal' };
+        const current = { controller, identity };
         request.current = current;
         const valid = () => !controller.signal.aborted && focusOwner.current !== undefined && connectionIdentity() === identity;
         if (snapshot.current?.identity !== identity) {
@@ -66,7 +70,7 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
         setError(undefined);
         try {
             const state = useAssistantStore.getState();
-            if (state.credentialsStatus === 'error' && mode !== 'normal' && mode !== 'open') {
+            if (state.credentialsStatus === 'error' && (mode === 'force' || mode === 'detail')) {
                 await state.loadSavedCredentials();
                 // A successful retry changes identity and the subscription starts a
                 // new request. Never apply data fetched under the failed identity.
@@ -82,13 +86,12 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
                     setTasks(cached.tasks); setLoaded(true);
                 }
             }
-            const cachedAt = snapshot.current?.fetchedAt;
-            if (!current.force && cachedAt !== undefined && cachedAt > 0 && Date.now() >= cachedAt && Date.now() - cachedAt < TASK_CACHE_TTL_MS) return;
             const response = await service.catalog({ signal: controller.signal });
             if (!valid()) return;
             if (response.generation !== service.generation) throw new AutomaticTaskError('connection_changed');
             const active = response.tasks.filter(task => task.status === 'active');
             const next = { tasks: active, fetchedAt: Date.now() };
+            last.current = performance.now();
             snapshot.current = { ...next, identity };
             setTasks(active);
             setCatalogRevision(value => value + 1);
@@ -111,6 +114,7 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
         } finally {
             if (valid() && request.current === current) {
                 request.current = undefined;
+                setBusy(false);
             }
         }
     }, []);
@@ -118,38 +122,42 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
     const focus = useCallback((detail: boolean) => {
         const owner = Symbol();
         focusOwner.current = owner;
-        refresh(detail ? 'normal' : 'open');
+        let appState = AppState.currentState;
+        const foreground = () => appState !== 'background' && appState !== 'inactive';
+        if (foreground()) refresh('normal');
         const stop = useAssistantStore.subscribe((next, previous) => {
             const changed = next.serverUrl !== previous.serverUrl || next.deviceKeyFingerprint !== previous.deviceKeyFingerprint
                 || next.credentialsStatus !== previous.credentialsStatus;
+            if (!foreground()) {
+                if (changed || next.connectionState !== previous.connectionState) last.current = undefined;
+                return;
+            }
             if (changed) refresh(detail ? 'normal' : 'open');
             else if (next.connectionState === 'connected' && previous.connectionState !== 'connected') refresh('force');
         });
-        let appState = AppState.currentState;
         const app = AppState.addEventListener('change', next => {
             if (next === 'active' && appState !== 'active') refresh(detail ? 'force' : 'normal');
             appState = next;
         });
-        let wasOnline: boolean | undefined;
-        const network = Network.addNetworkStateListener(state => {
-            const online = state.isConnected === true && state.isInternetReachable !== false;
-            if (online && wasOnline === false) refresh('force');
-            wasOnline = online;
-        });
         // Reopening or reconnecting updates details without resetting history pagination on a timer.
         const timer = detail ? undefined : setInterval(() => {
-            if (AppState.currentState === 'active') refresh();
+            if (foreground() && last.current !== undefined) refresh();
         }, TASK_CACHE_TTL_MS);
         return () => {
             if (timer !== undefined) clearInterval(timer);
-            stop(); app.remove(); network.remove();
+            stop(); app.remove();
             if (focusOwner.current !== owner) return;
             focusOwner.current = undefined;
+            setBusy(false);
             request.current?.controller.abort();
             request.current = undefined;
         };
     }, [refresh]);
 
+    const offline = usePageNetwork(() => {
+        last.current = undefined;
+        if (focusOwner.current && AppState.currentState !== 'background' && AppState.currentState !== 'inactive') refresh('force');
+    });
     const connectionKey = useMemo(() => stableHash(renderIdentity), [renderIdentity]);
     const value = useMemo(() => {
         // Hide the old catalog immediately, including when the task pages are unfocused.
@@ -157,13 +165,13 @@ export function AutomaticTaskCatalogProvider({ children }: AutomaticTaskCatalogP
         return {
             tasks: current ? tasks : [],
             connectionKey,
-            hasSnapshot: current && loaded,
+            hasSnapshot: current && loaded, busy, offline,
             catalogRevision,
             error: current ? error : undefined,
             refresh,
             focus,
         };
-    }, [tasks, connectionKey, loaded, catalogRevision, viewIdentity, renderIdentity, error, refresh, focus]);
+    }, [tasks, connectionKey, busy, offline, loaded, catalogRevision, viewIdentity, renderIdentity, error, refresh, focus]);
 
     return <TaskCatalogContext.Provider value={value}>{children}</TaskCatalogContext.Provider>;
 }

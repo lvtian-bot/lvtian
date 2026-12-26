@@ -209,7 +209,7 @@ describe('AccountUsageGroups 渲染', () => {
         mockFetchResponse({ chatgptConfigured: true, deepseekConfigured: true });
         const texts = await render({
             snapshot: makeSnapshot({ chatgpt: { status: 'auth_expired', planType: 'prolite', windows: [], credits: null } }),
-            connection, loading: false, errorCode: null, pendingRefresh: true,
+            connection, loading: false, errorCode: null,
         });
         expect(texts).toEqual(expect.arrayContaining(['授权已失效', '需重新登录', '¥29.73']));
         expect(texts).not.toContain('已登录 · Pro Lite');
@@ -344,12 +344,12 @@ describe('AI 智能体页离线快照', () => {
         expect(accountUsageRequests()).toHaveLength(1);
 
         await act(async () => { useAssistantStore.setState({ connectionState: 'disconnected' }); });
-        expect(texts()).toEqual(expect.arrayContaining(['剩余 63%', '¥29.73', '待刷新']));
+        expect(texts()).toEqual(expect.arrayContaining(['剩余 63%', '¥29.73']));
 
         await act(async () => { renderer!.unmount(); });
         usage.clear(); // 模拟 App 重启后内存快照丢失。
         await mount();
-        expect(texts()).toEqual(expect.arrayContaining(['剩余 63%', '¥29.73', '待刷新']));
+        expect(texts()).toEqual(expect.arrayContaining(['剩余 63%', '¥29.73']));
         expect(accountUsageRequests()).toHaveLength(1);
 
         response = makeSnapshot({ deepseek: { status: 'ok', isAvailable: true, balances: [

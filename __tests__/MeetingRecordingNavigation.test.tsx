@@ -258,7 +258,7 @@ describe('从底栏开录并管理录音', () => {
         let finish!: (items: LocalRecording[]) => void;
         jest.mocked(fsService.listRecordings).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
         await act(async () => { list.props.refreshControl.props.onRefresh(); });
-        expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
+        expect(title.findAll(node => String(node.type) === 'View' && node.props.testID === 'tab-refresh-indicator')).toHaveLength(1);
         await act(async () => { finish([]); });
         expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
     });
@@ -298,6 +298,17 @@ describe('从底栏开录并管理录音', () => {
         jest.spyOn(settingsApi, 'readRecordingSettings').mockResolvedValue({ ...settingsApi.recordingDefaults, summaryModel });
         return jest.spyOn(settingsApi, 'saveRecordingField').mockImplementation(async (_field, value) => value);
     }
+
+    it('读取录音设置失败时不显示默认模型或保存失败，允许手动重试', async () => {
+        fakeSettings();
+        jest.mocked(settingsApi.readRecordingSettings).mockRejectedValueOnce(new Error('network'));
+        await openRecordingSettings();
+        expect(texts()).toContain('加载失败');
+        expect(texts()).not.toContain('保存失败');
+        expect(texts()).not.toContain('qwen3.8-flash');
+        await press('重试');
+        expect(texts()).toContain('qwen3.8-flash');
+    });
 
     it('总结模型默认选中 Flash，确认后保存预设，取消不修改，转写模型仍独立编辑', async () => {
         const save = fakeSettings();
@@ -889,7 +900,7 @@ describe('从底栏开录并管理录音', () => {
         expect(renderer.root.findAllByType(RecordingClock)).toHaveLength(0);
         await act(async () => publish({ phase: 'loading', hasSummary: true }));
         expect(selected('总结')).toBe(true);
-        expect(texts()).toContain(i18n.t('common.loading'));
+        expect(texts()).not.toContain(i18n.t('common.loading'));
         await press('波形');
         await act(async () => publish({ phase: 'ready', summary: '# 已加载' }));
         expect(selected('波形')).toBe(true);

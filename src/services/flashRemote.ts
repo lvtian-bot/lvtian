@@ -78,7 +78,7 @@ export async function fetchArchive(settings: Settings, path: string) {
     await fetchText(settings, path);
 }
 
-export async function refreshFlash(settings: Settings, full: boolean, publish: (path?: string) => void, startMain?: () => void) {
+export async function refreshFlash(settings: Settings, full: boolean, publish: (path?: string) => void) {
     const { main, history } = flashPaths(settings);
     const paths = new Set((await flashOutbox.read(settings)).map(change => change.path));
     const failed: string[] = [];
@@ -103,7 +103,6 @@ export async function refreshFlash(settings: Settings, full: boolean, publish: (
 
     if (full && !paths.has(main)) {
         try {
-            startMain?.();
             await fetchText(settings, main);
             publish(main);
         } catch (error) {

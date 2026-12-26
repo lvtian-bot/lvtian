@@ -138,7 +138,7 @@ export function useGoogleConnector(): GoogleConnectorView {
                     }
                     publish(scope);
                     if (active && reconcile) run(scope, { operation: 'refresh' });
-                    else if (active && scope.snapshot?.status === 'authorizing') {
+                    else if (active && !scope.failure && scope.snapshot?.status === 'authorizing') {
                         scope.timer = setTimeout(() => { run(scope, { operation: 'refresh' }); }, AUTHORIZATION_REFRESH_MS);
                     }
                 }
@@ -147,20 +147,19 @@ export function useGoogleConnector(): GoogleConnectorView {
 
         const updateConnection = (state: ReturnType<typeof useAssistantStore.getState>) => {
             invalidate();
-            const { serverUrl, deviceKeyFingerprint, credentialsStatus, connectionState } = state;
-            const identity = credentialsStatus === 'ready' ? displayCacheIdentity(serverUrl, deviceKeyFingerprint) : '';
-            if (!identity) {
-                setView(credentialsStatus === 'loading' ? loading : { availability: 'offline' });
+            const key = state.credentialsStatus === 'ready' ? displayCacheIdentity(state.serverUrl, state.deviceKeyFingerprint) : '';
+            if (!key) {
+                setView(state.credentialsStatus === 'loading' ? loading : { availability: 'offline' });
                 return;
             }
             const scope = {
-                identity,
-                online: connectionState === 'connected',
-                connection: { serverUrl, keyFingerprint: deviceKeyFingerprint },
+                identity: key,
+                online: state.connectionState === 'connected',
+                connection: { serverUrl: state.serverUrl, keyFingerprint: state.deviceKeyFingerprint },
             };
             current = scope;
             publish(scope);
-            googleConnectorDisplayCache.read(identity).then(() => {
+            googleConnectorDisplayCache.read(key).then(() => {
                 if (scope === current) publish(scope);
             });
             run(scope, { operation: 'refresh' });

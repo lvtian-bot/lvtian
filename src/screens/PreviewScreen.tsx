@@ -1,6 +1,6 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useEffect, useState, useCallback, useRef, type ComponentRef } from 'react';
-import { View, Text, StyleSheet, ActivityIndicator, Alert, TouchableOpacity } from 'react-native';
+import { View, Text, StyleSheet, Alert, TouchableOpacity } from 'react-native';
 import * as Linking from 'expo-linking';
 import type { ImageSource } from 'expo-image';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,7 +9,8 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import { WebView } from 'react-native-webview';
 import * as Clipboard from 'expo-clipboard';
-import Icon from '@expo/vector-icons/MaterialIcons';
+import { usePageRefresh } from '../hooks/usePageRefresh';
+import { usePageFeedback } from '../components/TabRefreshIndicator';
 import { PageTopBar } from '../components/PageTopBar';
 import { ImageViewerModal } from '../components/ImageViewerModal';
 import { confirmChatFileDownload } from '../components/chatFileAlerts';
@@ -17,7 +18,7 @@ import { useSettingsFont } from '../components/settings';
 import i18n from '../i18n';
 import { RootStackParamList } from '../types/navigation';
 import { fsService } from '../services/FileSystemService';
-import { serverAccount, previewMode, readOnlineFile, resolvePreviewTarget, type OnlineFileSnapshot } from '../services/onlineFiles';
+import { onlineSaveRevision, missingFile, serverAccount, previewMode, readOnlineFile, resolvePreviewTarget, type OnlineFileSnapshot } from '../services/onlineFiles';
 import { getChatReplyImageSource, isChatImageName, serverFileService } from '../services/ServerFileService';
 import { ensureSessionToken } from '../services/assistantAuthSession';
 import { chatServerIdentity } from '../services/chatNotifications';
@@ -108,23 +109,31 @@ export const PreviewScreen = () => {
         show(resolved);
     }, [filePath, source, resolvingPath, initialLine]);
 
-    const loadFile = useCallback(async () => {
+    const loadFile = async (signal: AbortSignal) => {
+        if (currentLoad?.status === 'download' || currentLoad?.status === 'image') return;
         const requestId = ++loadRequestIdRef.current;
-        const isCurrent = () => requestId === loadRequestIdRef.current;
+        const isCurrent = () => !signal.aborted && requestId === loadRequestIdRef.current;
         const isLinkedServerCurrent = () => {
             const state = useAssistantStore.getState();
             return state.credentialsStatus === 'ready' && chatServerIdentity(state.serverUrl, state.deviceKeyFingerprint) === linkedServerIdentity;
         };
-        renderRequestIdRef.current += 1;
-        setLoadState({ status: 'loading', targetKey: currentTargetKey, errorMessage: null });
-        setIsWebViewReady(false);
-        lastDisplay.current = undefined;
-
+        const retained = currentLoad?.status === 'ready' && source === 'server';
+        if (retained) {
+            setLoadState({ ...currentLoad, pending: true, errorMessage: null });
+        } else {
+            renderRequestIdRef.current += 1;
+            setLoadState({ status: 'loading', targetKey: currentTargetKey, errorMessage: null });
+            setIsWebViewReady(false);
+            lastDisplay.current = undefined;
+        }
+        let visible = retained;
         try {
-            let file: LoadState['file'];
+            let file: LoadState['file'] = retained ? currentLoad.file : undefined;
             let snapshot: OnlineFileSnapshot;
             const preview = (text: string, fromAlias = false) => {
                 if (!isCurrent() || (linkedServerIdentity && !isLinkedServerCurrent())) return;
+                if (visible) return;
+                visible = true;
                 setSnapshot({ content: text });
                 setLoadState({ status: 'ready', targetKey: currentTargetKey, errorMessage: null, file, pending: true, resolvingPath: fromAlias });
             };
@@ -134,6 +143,7 @@ export const PreviewScreen = () => {
             };
             const confirmPath = (path: string, name: string) => {
                 if (file && file.path !== path) {
+                    visible = false;
                     renderRequestIdRef.current++;
                     releaseImages();
                     lastDisplay.current = undefined;
@@ -200,22 +210,30 @@ export const PreviewScreen = () => {
             setLoadState({ status: 'ready', targetKey: currentTargetKey, errorMessage: null, file });
         } catch (err: unknown) {
             if (!isCurrent()) return;
+            const status = (err as { status?: number })?.status;
+            const reason = (err as { code?: string })?.code;
+            if (visible && !missingFile(err) && ![401, 403, 404].includes(status ?? 0)
+                && !['EACCES', 'UNAUTHORIZED', 'UNCONFIGURED', 'OUT_OF_BOUNDS', 'SYMLINK_ESCAPE'].includes(reason ?? '')) {
+                setLoadState(state => ({ ...state, pending: true }));
+                return false;
+            }
             renderRequestIdRef.current += 1;
             releaseImages();
             setSnapshot({ content: '' });
-            const serverErr = err as { code?: string; message?: string };
-            const code = serverErr.code;
-            let message = (err as Error).message || t('editor.loadFileFailed');
-            if (code) {
-                message = t(`browser.error.${code}`, { defaultValue: message });
-            }
+            const message = reason === 'EACCES' || reason === 'UNAUTHORIZED' || reason === 'INSECURE_ENDPOINT'
+                ? t(`browser.error.${reason}`) : null;
             setLoadState({ status: 'error', targetKey: currentTargetKey, errorMessage: message });
+            return false;
         }
-    }, [requestedPath, source, title, workspace, messageText, t, momentId, momentServerIdentity, linkedServerIdentity, currentTargetKey, goBack]);
+    };
+    const page = usePageRefresh(currentTargetKey, loadFile, true, onlineSaveRevision);
 
     const effectiveStatus: LoadStatus = currentLoad?.status ?? 'loading';
     const isReadyForCurrentTarget = effectiveStatus === 'ready';
-    const loadErrorMessage = currentLoad?.errorMessage;
+    const { indicator, emptyError } = usePageFeedback({
+        ...page, message: currentLoad?.errorMessage ?? undefined, hasData: isReadyForCurrentTarget, failed: page.failed || effectiveStatus === 'error',
+        offline: source === 'server' && page.offline, onRefresh: () => page.refresh(),
+    });
 
     // 只更新样式，保留滚动位置和已经解析的图片。
     useEffect(() => {
@@ -233,16 +251,15 @@ export const PreviewScreen = () => {
         }
     }, [isWebViewReady, isReadyForCurrentTarget, content, sendContentToWebView]);
 
-    useFocusEffect(
-        useCallback(() => {
-            loadFile();
-            return () => {
-                loadRequestIdRef.current += 1;
-                renderRequestIdRef.current += 1;
-                releaseImages();
-            };
-        }, [loadFile])
-    );
+    useFocusEffect(useCallback(() => {
+        // 每个目标持有独立的图片引用。短时间返回仍沿用当前 WebView。
+        const releases = imageReleases.current;
+        return () => {
+            loadRequestIdRef.current += 1;
+            renderRequestIdRef.current += 1;
+            releases.splice(0).forEach(release => release());
+        };
+    }, []));
 
     const handleLinkClick = async (url: string) => {
         const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url);
@@ -309,6 +326,7 @@ export const PreviewScreen = () => {
                     <Text style={[styles.title, { fontSize: font.chatBody }]} numberOfLines={2}>
                         {fileTitle}
                     </Text>
+                    {source !== 'message' && indicator}
                 </View>
                 {moment || source === 'message' ? <View style={styles.headerButton} /> : <TouchableOpacity
                     onPress={() => navigation.navigate('Editor', {
@@ -337,27 +355,7 @@ export const PreviewScreen = () => {
                 />
             )}
 
-            {(effectiveStatus === 'loading' || effectiveStatus === 'download') && (
-                <View style={styles.centerContainer}>
-                    <ActivityIndicator size="large" color={colors.primary} />
-                </View>
-            )}
-
-            {effectiveStatus === 'error' && (
-                <View style={styles.centerContainer}>
-                    <Icon name="error-outline" size={48} color={colors.dangerStrong} />
-                    <Text style={[styles.errorText, { fontSize: font.chatBody }]}>
-                        {loadErrorMessage || t('editor.loadFileFailed')}
-                    </Text>
-                    <TouchableOpacity
-                        style={styles.retryButton}
-                        onPress={() => { loadFile(); }}
-                        activeOpacity={0.7}
-                    >
-                        <Text style={[styles.retryButtonText, { fontSize: font.chatBody }]}>{t('common.retry')}</Text>
-                    </TouchableOpacity>
-                </View>
-            )}
+            {emptyError}
 
             {isReadyForCurrentTarget && (
                 <WebView
@@ -383,30 +381,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         flex: 1,
         backgroundColor: colors.surface,
     },
-    centerContainer: {
-        flex: 1,
-        justifyContent: 'center',
-        alignItems: 'center',
-        padding: theme.spacing.lg,
-        backgroundColor: colors.surface,
-    },
-    errorText: {
-        color: colors.textSecondary,
-        textAlign: 'center',
-        lineHeight: 22,
-        marginTop: theme.spacing.md,
-        marginBottom: theme.spacing.lg,
-    },
-    retryButton: {
-        backgroundColor: colors.primary,
-        paddingHorizontal: 20,
-        paddingVertical: 10,
-        borderRadius: theme.radius.sm,
-    },
-    retryButtonText: {
-        color: colors.onPrimary,
-        fontWeight: '600',
-    },
     headerButton: {
         minHeight: 48,
         justifyContent: 'center',
@@ -430,6 +404,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         gap: 8,
     },
     title: {
+        flexShrink: 1,
         fontWeight: '600',
         color: colors.text,
         textAlign: 'center',

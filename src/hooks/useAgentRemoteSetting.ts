@@ -57,7 +57,7 @@ export interface AgentRemoteSetting<T> {
     switching: boolean;
     readState: 'idle' | 'loading' | 'ready' | 'error';
     /** 手动重查入口（如首次核对失败后的重试） */
-    refresh: () => void;
+    refresh: () => Promise<boolean>;
     /**
      * 发起切换：负责任务运行门禁、凭据检查、二次确认、请求与超时核对，
      * 并以 Alert 反馈结果；页面只管调用，不再各自实现状态机。
@@ -72,7 +72,7 @@ export interface AgentRemoteSetting<T> {
  * - 切换请求超时不判失败：服务端可能已写入，立即重查核对实际生效值并对齐本地。
  * 两个设置项通过传入各自 definition 复用同一实现，页面层不写平行逻辑。
  */
-export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>): AgentRemoteSetting<T> {
+export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>, automatic = true): AgentRemoteSetting<T> {
     const { serverUrl, deviceKeyFingerprint, connectionState } = useAssistantStore();
     const { cache } = definition;
     const identity = displayCacheIdentity(serverUrl, deviceKeyFingerprint);
@@ -109,25 +109,25 @@ export function useAgentRemoteSetting<T>(definition: RemoteSettingDefinition<T>)
         setDisplay({ identity: confirmedIdentity, value: remote });
     }, []);
 
-    const refresh = useCallback(() => {
+    const refresh = useCallback(async () => {
         const { serverUrl: url, deviceKeyFingerprint: keyFingerprint } = useAssistantStore.getState();
-        if (!url || !keyFingerprint) return;
+        if (!url || !keyFingerprint) return false;
         const revision = ++readRevision.current;
         setReadState('loading');
-        definitionRef.current.fetchRemote(url, keyFingerprint).then(remote => {
-            if (revision !== readRevision.current) return;
-            if (remote !== null) acceptConfirmed(url, keyFingerprint, remote);
-            else setReadState('error');
-        });
+        const remote = await definitionRef.current.fetchRemote(url, keyFingerprint).catch(() => null);
+        if (revision !== readRevision.current) return false;
+        if (remote !== null) acceptConfirmed(url, keyFingerprint, remote);
+        else setReadState('error');
+        return remote !== null;
     }, [acceptConfirmed]);
 
     const isConnected = connectionState === 'connected';
     useEffect(() => {
         confirmed.current = undefined;
-        if (isConnected) refresh();
+        if (isConnected && automatic) refresh();
         else setReadState('idle');
         return () => { readRevision.current += 1; };
-    }, [isConnected, serverUrl, deviceKeyFingerprint, refresh]);
+    }, [isConnected, serverUrl, deviceKeyFingerprint, refresh, automatic]);
 
     const applyNow = useCallback(
         async (url: string, keyFingerprint: string, target: T) => {

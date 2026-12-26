@@ -20,8 +20,8 @@ import { NoteListContainer, ListFooter } from '../components/NoteListContainer';
 import { feedCardStyles, tabFeedTopSpacing, useTabFeedListStyle } from '../components/feedCardStyles';
 import { StatusBannerContainer } from '../components/StatusBannerContainer';
 import { FabButton } from '../components/FabButton';
-import { HeaderSyncStatus } from '../components/HeaderSyncStatus';
-import { useTabRefreshControl } from '../components/TabRefreshIndicator';
+import { usePageNetwork } from '../hooks/usePageRefresh';
+import { usePageFeedback } from '../components/TabRefreshIndicator';
 
 type FlashScreenNavigationProp = NativeStackNavigationProp<RootStackParamList>;
 const newestFirst = (a: FlashNote, b: FlashNote) => b.timestamp.localeCompare(a.timestamp);
@@ -50,7 +50,6 @@ const FlashTimeline = ({ location }: { location: string }) => {
         handleRefresh,
         retryArchiveAtEnd,
         syncStatus,
-        checkSync,
         uploadErrorFiles
     } = useFlashNoteList<FlashNote>({
         parser: flashNoteService.parseNotes,
@@ -61,7 +60,12 @@ const FlashTimeline = ({ location }: { location: string }) => {
     const [isActionSheetVisible, setIsActionSheetVisible] = useState(false);
     const [selectedNote, setSelectedNote] = useState<FlashNote | null>(null);
 
-    const { refreshControl, indicator } = useTabRefreshControl(refreshing, handleRefresh);
+    const offline = usePageNetwork();
+    const { refreshControl, indicator, emptyError } = usePageFeedback({
+        busy: refreshing || syncStatus === 'checking', manual: refreshing, hasData: notes.length > 0 || uploadErrorFiles.length > 0,
+        failed: syncStatus === 'error' || syncStatus === 'offline', syncFailed: uploadErrorFiles.length > 0,
+        offline: syncStatus !== 'not-configured' && (offline || syncStatus === 'offline'), onRefresh: handleRefresh,
+    });
     const shouldLoadArchive = () => endVisible.current && navigation.isFocused();
 
     useFocusEffect(useCallback(() => {
@@ -156,6 +160,7 @@ const FlashTimeline = ({ location }: { location: string }) => {
             <FlatList
                 ref={listRef}
                 style={feedCardStyles(colors).page}
+                maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
                 data={notes}
                 renderItem={renderItem}
                 keyExtractor={(item, index) => `${item.id}-${index}`}
@@ -164,13 +169,9 @@ const FlashTimeline = ({ location }: { location: string }) => {
                 contentInsetAdjustmentBehavior="never"
                 ListHeaderComponent={<View>
                     <TabFeedHeader label={t('tabs.timeline')}
-                        leading={<>{indicator}<HeaderSyncStatus syncStatus={syncStatus} /></>}
+                        leading={indicator}
                         onSearch={() => navigation.navigate('FlashSearch')} />
-                    <StatusBannerContainer
-                        syncStatus={syncStatus}
-                        checkSync={checkSync}
-                        uploadErrorFiles={uploadErrorFiles}
-                    />
+                    <StatusBannerContainer syncStatus={syncStatus} />
                 </View>}
                 onEndReached={() => {
                     endVisible.current = true;
@@ -181,7 +182,8 @@ const FlashTimeline = ({ location }: { location: string }) => {
                     endVisible.current = contentSize.height <= layoutMeasurement.height + contentOffset.y;
                 }}
                 onScrollBeginDrag={() => retryArchiveAtEnd(shouldLoadArchive)}
-                ListFooterComponent={<ListFooter loading={loading} hasMore={hasMore} textEnd="-- End of Timeline --" />}
+                ListEmptyComponent={emptyError ?? undefined}
+                ListFooterComponent={notes.length > 0 ? <ListFooter loading={loading} hasMore={hasMore} textEnd="-- End of Timeline --" /> : undefined}
                 refreshControl={refreshControl}
             />
             <HomeStatusBarShade fadeHeight={tabFeedTopSpacing} />

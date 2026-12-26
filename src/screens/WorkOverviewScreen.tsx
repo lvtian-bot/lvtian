@@ -6,6 +6,7 @@ import { SafeAreaView } from 'react-native-safe-area-context';
 import { createMaterialTopTabNavigator, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
+import { PageStatusProvider, PageStatusSlot } from '../components/PageStatusSlot';
 import { ChatAvatar } from '../components/ChatHeader';
 import { WorkOverviewEdgeBackContext, WorkOverviewTransition } from '../navigation/WorkOverviewTransition';
 import type { ChatStackParamList } from '../types/navigation';
@@ -80,10 +81,10 @@ export function WorkOverviewScreen({ navigation }: NativeStackScreenProps<ChatSt
     const { t } = useTranslation();
     return (
         <WorkOverviewTransition navigation={navigation}>
-            <SafeAreaView edges={['left', 'right']} style={styles.page}>
+            <PageStatusProvider><SafeAreaView edges={['left', 'right']} style={styles.page}>
                 <PageTopBar>
                     <WorkNavigationButton onPress={navigation.goBack} />
-                    <ChatAvatar />
+                    <View style={styles.heading}><ChatAvatar /><PageStatusSlot /></View>
                     <View style={styles.headerBalance} />
                 </PageTopBar>
                 <Tabs.Navigator initialRouteName="Records" backBehavior="none" tabBar={WorkTabs}
@@ -93,13 +94,14 @@ export function WorkOverviewScreen({ navigation }: NativeStackScreenProps<ChatSt
                     <Tabs.Screen name="TodoScreen" component={TodoScreen} options={{ title: t('automaticTasks.title') }} />
                     <Tabs.Screen name="Subagents" component={SubagentsScreen} options={{ title: t('subagents.title') }} />
                 </Tabs.Navigator>
-            </SafeAreaView>
+            </SafeAreaView></PageStatusProvider>
         </WorkOverviewTransition>
     );
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
     page: { flex: 1, backgroundColor: colors.background },
+    heading: { flexDirection: 'row', alignItems: 'center' },
     headerBalance: { width: workNavigationButtonSize },
     tabs: {
         alignSelf: 'center', flexDirection: 'row', width: '94%', maxWidth: 480, padding: 3, borderRadius: 28,

@@ -629,10 +629,10 @@ describe('从绿天底栏进入动态', () => {
         await press('关闭', renderer.root.findByType(TaskDetailScreen));
         expect(navigation.getCurrentRoute()?.name).toBe('TodoScreen');
         expect(navigation.getRootState()?.routes.map(route => route.name)).toEqual(['MainTabs']);
-        expect(catalog).toHaveBeenCalledTimes(2);
+        expect(catalog).toHaveBeenCalledTimes(1);
     });
 
-    it('闪念自动和手动刷新共用标题进度，短时间切页不重复读取', async () => {
+    it('闪念自动刷新静默，手动刷新显示进度，短时间切页不重复读取', async () => {
         const clock = jest.spyOn(performance, 'now').mockReturnValue(1000);
         jest.spyOn(Network, 'getNetworkStateAsync').mockResolvedValue({ isConnected: true });
         jest.spyOn(flashOutbox, 'read').mockResolvedValue([]);
@@ -647,8 +647,9 @@ describe('从绿天底栏进入动态', () => {
             jest.mocked(flashNoteService.syncAll).mockRestore();
             await tapTab('Flash');
             expect(read).toHaveBeenCalledTimes(1);
-            expect(refreshIndicators('Flash')).toHaveLength(1);
+            expect(refreshIndicators('Flash')).toHaveLength(0);
             await onPull('Flash');
+            expect(refreshIndicators('Flash')).toHaveLength(1);
             await onPull('Flash');
             expect(read).toHaveBeenCalledTimes(1);
             await act(async () => { firstRead.resolve(empty); });
@@ -658,7 +659,7 @@ describe('从绿天底栏进入动态', () => {
             expect(read).toHaveBeenCalledTimes(1);
             await onPull('Flash');
             expect(read).toHaveBeenCalledTimes(2);
-            clock.mockReturnValue(11_000);
+            clock.mockReturnValue(31_000);
             await tapTab('Chat');
             await tapTab('Flash');
             expect(read).toHaveBeenCalledTimes(3);
@@ -881,7 +882,7 @@ describe('从绿天底栏进入动态', () => {
         await openMoments();
         expect(mockFetch).toHaveBeenCalledTimes(2);
         expect(texts()).toContain('摘要标题');
-        expect(refreshIndicators('Moments')).toHaveLength(1);
+        expect(refreshIndicators('Moments')).toHaveLength(0);
         expect(feed().props.refreshControl.props.refreshing).toBe(false);
 
         await onPull();
@@ -889,7 +890,7 @@ describe('从绿天底栏进入动态', () => {
         expect(refreshIndicators('Moments')).toHaveLength(1);
         await act(async () => { failRefresh(new Error('offline')); });
         expect(texts()).toContain('摘要标题');
-        expect(texts()).toContain('加载失败');
+        expect(texts()).toContain('刷新失败');
         expect(refreshIndicators('Moments')).toHaveLength(0);
 
         let finishPull!: (value: Awaited<ReturnType<typeof fetch>>) => void;

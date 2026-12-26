@@ -1,40 +1,44 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { ScrollView, StyleSheet } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsRow, SettingsToast, useSettingsToast } from '../components/settings';
+import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsRow } from '../components/settings';
 import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { readRecordingSettings, recordingDefaults, saveRecordingField, summaryModels, type RecordingField } from '../services/recordingSettings';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { recordingScope, recordingServer } from '../services/recordingServer';
 import { useAppColors, themedStyles } from '../utils/appearance';
+import { usePageRefresh } from '../hooks/usePageRefresh';
+import { usePageFeedback, useRefreshTitle } from '../components/TabRefreshIndicator';
+import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import type { RootStackParamList } from '../types/navigation';
 
-export function RecordingSettingsScreen() {
+interface Props { navigation: NativeStackNavigationProp<RootStackParamList, 'RecordingSettings'> }
+
+export function RecordingSettingsScreen({ navigation }: Props) {
+    const scope = useAssistantStore(recordingScope);
+    return <Settings key={scope} navigation={navigation} />;
+}
+
+function Settings({ navigation }: Props) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t } = useTranslation();
-    const { toast, showToast } = useSettingsToast();
-    const scope = useAssistantStore(recordingScope);
-    const [target, setTarget] = useState(recordingServer);
-    const [values, setValues] = useState(recordingDefaults);
+    const [target] = useState(recordingServer);
+    const [values, setValues] = useState<typeof recordingDefaults>();
     const [field, setField] = useState<RecordingField>();
     const [draft, setDraft] = useState('');
     const [preset, setPreset] = useState<string>();
     const input = field === 'summaryModel' && preset ? preset : draft;
-    const [busy, setBusy] = useState(true);
+    const [saving, setSaving] = useState(false);
     const [error, setError] = useState('');
-    useEffect(() => {
-        let current = true;
-        const server = recordingServer();
-        setTarget(server);
-        setField(undefined);
-        setDraft('');
-        setValues(recordingDefaults);
-        setBusy(true);
-        readRecordingSettings(server).then(value => { if (current) setValues(value); },
-            () => { if (current) showToast(t('settings.failure')); }).finally(() => { if (current) setBusy(false); });
-        return () => { current = false; };
-    }, [showToast, t, scope]);
+    const page = usePageRefresh(target?.scope ?? '', async signal => {
+        const next = await readRecordingSettings(target);
+        if (!signal.aborted) setValues(next);
+    }, !saving);
+    const busy = saving || page.busy;
+    const feedback = usePageFeedback({ ...page, offline: !!target && page.offline, hasData: !!values, onRefresh: () => page.refresh() });
+    useRefreshTitle(navigation, feedback.indicator);
 
     const close = () => { setField(undefined); setPreset(undefined); setDraft(''); setError(''); };
     const save = async () => {
@@ -43,18 +47,19 @@ export function RecordingSettingsScreen() {
             setError(t('settings.error.validation'));
             return;
         }
-        setBusy(true);
+        setSaving(true);
         try {
-            if (!target || target.scope !== scope) throw new Error('missing_server');
+            if (!target || target.scope !== recordingServer()?.scope) throw new Error('missing_server');
             const value = await saveRecordingField(field, input, target);
-            setValues(previous => ({ ...previous, [field]: value }));
+            setValues(previous => previous && ({ ...previous, [field]: value }));
             close();
         } catch {
             setError(t('settings.failure'));
         } finally {
-            setBusy(false);
+            setSaving(false);
         }
     };
+    if (!values) return feedback.emptyError;
     return (
         <ScrollView style={styles.screen} contentContainerStyle={[pageCardStyles(colors).pageInset, styles.content]}>
             <SettingsGroup>
@@ -92,7 +97,6 @@ export function RecordingSettingsScreen() {
                     )}
                 </SettingsEditSheet>
             )}
-            <SettingsToast message={toast} />
         </ScrollView>
     );
 }

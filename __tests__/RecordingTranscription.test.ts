@@ -5,13 +5,19 @@ import { watchRecordingNotes, type RecordingNotes } from '../src/services/record
 import { parseTranscript } from '../server/src/recordingTranscript';
 import { readRecordingSettings, saveRecordingField } from '../src/services/recordingSettings';
 import { recordingServer } from '../src/services/recordingServer';
-import { ensureUpload, queueRecordingUpload, saveBinding, serverCopy } from '../src/services/recordingUpload';
+import { AppState } from 'react-native';
+import * as Network from 'expo-network';
+import { startRecordingUploads, resumeRecordingUploads, ensureUpload, queueRecordingUpload, saveBinding, serverCopy } from '../src/services/recordingUpload';
 import { fsService } from '../src/services/FileSystemService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { downloadToFile } from '../src/services/NativeDownloadService';
 import { requestAssistantJson } from '../src/services/assistantHttpClient';
 import { deleteLocalRecording, downloadedRecording, recordingLibrary, transferRecording } from '../src/services/recordingCloud';
 
+jest.mock('expo-network', () => ({
+    getNetworkStateAsync: async () => ({ isConnected: true }),
+    addNetworkStateListener: jest.fn(() => ({ remove: jest.fn() })),
+}));
 jest.mock('../src/services/assistantHttpClient', () => ({ requestAssistantJson: jest.fn(),
     buildAssistantHttpEndpoint: (server: string, path: string) => server + path }));
 jest.mock('../src/services/assistantAuthSession', () => ({
@@ -157,6 +163,37 @@ it('重开详情先显示缓存，服务端未确认的付费任务不会自动�
     expect(api.mock.calls.every(([, opts]) => opts.method === 'GET')).toBe(true);
     api.mockRejectedValueOnce(new Error('offline'));
     expect((await run('open')).transcript).toBe(transcript);
+});
+
+it('自动上传失败不定时重试，手动刷新和网络恢复才补传，切换设备不重放', async () => {
+    jest.useFakeTimers();
+    AppState.currentState = 'active';
+    jest.spyOn(fsService, 'getRecording').mockResolvedValue(local);
+    jest.spyOn(fsService, 'recordingChunks').mockImplementation(async (_uri, _offset, _size, visit) => {
+        await visit(new Uint8Array([42]), 0);
+        return 1;
+    });
+    api.mockRejectedValue(new Error('network'));
+    await queueRecordingUpload(local);
+    const stop = startRecordingUploads();
+    try {
+        await jest.advanceTimersByTimeAsync(120000);
+        expect(api).toHaveBeenCalledTimes(1);
+        resumeRecordingUploads();
+        resumeRecordingUploads();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(api).toHaveBeenCalledTimes(2);
+        const notify = jest.mocked(Network.addNetworkStateListener).mock.lastCall![0];
+        notify({ isConnected: false });
+        notify({ isConnected: true });
+        await jest.advanceTimersByTimeAsync(0);
+        expect(api).toHaveBeenCalledTimes(3);
+        useAssistantStore.setState({ deviceKeyFingerprint: 'other-device' });
+        await jest.advanceTimersByTimeAsync(0);
+        resumeRecordingUploads();
+        await jest.advanceTimersByTimeAsync(0);
+        expect(api).toHaveBeenCalledTimes(3);
+    } finally { stop(); jest.useRealTimers(); }
 });
 
 it('上传中断后按服务端已确认位置继续，不重发第一块，切换服务器隔离副本和队列', async () => {

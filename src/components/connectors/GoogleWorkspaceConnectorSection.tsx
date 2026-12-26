@@ -34,7 +34,7 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
             { text: t('connectors.workspace.disconnect'), style: 'destructive', onPress: () => disconnect(product) },
         ]);
     };
-    const errorText = failure ? t(failure === 'unavailable'
+    const errorText = failure && failure !== 'statusFailed' ? t(failure === 'unavailable'
         ? 'connectors.workspace.errors.unavailable'
         : failure === 'browserFailed' || failure === 'disconnectFailed'
             ? `connectors.errors.${failure}`

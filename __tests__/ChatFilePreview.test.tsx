@@ -50,21 +50,21 @@ describe('聊天文本预览', () => {
         jest.restoreAllMocks();
     });
 
-    it('立即显示加载状态，并以服务端解析后的路径读取和编辑', async () => {
+    it('首次加载不立即转圈，并以服务端解析后的路径读取和编辑', async () => {
         let finishMetadata: (file: { path: string; name: string; size: number }) => void = () => {};
         let finishContent: (file: { content: string; mtime: number; size: number }) => void = () => {};
         const lookup = jest.spyOn(serverFileService, 'getLinkedFile').mockReturnValue(new Promise(resolve => { finishMetadata = resolve; }));
         const read = jest.spyOn(serverFileService, 'readFileContent').mockReturnValue(new Promise(resolve => { finishContent = resolve; }));
         await renderPreview();
         const root = renderer!.root;
-        expect(root.findByType(ActivityIndicator)).toBeDefined();
+        expect(root.findAllByType(ActivityIndicator)).toHaveLength(0);
         expect(lookup).toHaveBeenCalledWith('成果/报告.md');
         expect(read).not.toHaveBeenCalled();
 
         const path = '/workspace/成果/报告.md';
         await act(async () => finishMetadata({ path, name: '报告.md', size: 50 }));
         expect(read).toHaveBeenCalledWith(path);
-        expect(root.findByType(ActivityIndicator)).toBeDefined();
+        expect(root.findAllByType(ActivityIndicator)).toHaveLength(0);
 
         await act(async () => finishContent({ content: '报告正文', mtime: 123, size: 50 }));
         expect(root.findAllByType(ActivityIndicator)).toHaveLength(0);
@@ -89,7 +89,7 @@ describe('聊天文本预览', () => {
         await renderPreview();
         expect(read).not.toHaveBeenCalled();
         expect(Alert.alert).toHaveBeenCalledWith('报告.md', i18n.t('browser.oversizedPreviewPrompt'), expect.any(Array));
-        expect(renderer!.root.findByType(ActivityIndicator)).toBeDefined();
+        expect(renderer!.root.findAllByType(ActivityIndicator)).toHaveLength(0);
 
         const buttons = jest.mocked(Alert.alert).mock.calls[0][2]!;
         await act(async () => { await buttons[outcome === 'cancel' ? 0 : 1].onPress?.(); });

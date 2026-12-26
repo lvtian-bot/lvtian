@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ActivityIndicator, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, AppState, FlatList, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import type { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -16,6 +16,10 @@ import { recordingTranscriptBlocks } from '../utils/recordingTranscript';
 import { getFontSizeMetrics } from '../utils/fontSize';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { ChatMarkdownBubble, ChatTableViewport } from './ChatMarkdownBubble';
+import { PageStatus } from './PageStatusSlot';
+import { usePageFeedback } from './TabRefreshIndicator';
+import { usePageNetwork } from '../hooks/usePageRefresh';
+import { needsPageRefresh } from '../services/pageRefresh';
 import { useSettingsFont } from './settings';
 
 interface Props {
@@ -159,13 +163,41 @@ export function RecordingViews({ recording, currentTime, playFrom, initialTab, o
     const [selection, select] = useState(initialTab);
     const [notes, setNotes] = useState<RecordingNotes>({ phase: 'loading' });
     const unsubscribe = useRef<() => void>(undefined);
+    const last = useRef<number>(undefined);
+    const visible = useRef(false);
+    const running = useRef(false);
     const run = useCallback((action: 'open' | 'start' | 'restart') => {
+        if (action === 'open' && running.current) return;
         unsubscribe.current?.();
-        unsubscribe.current = watchRecordingNotes(recording, setNotes, action);
+        running.current = true;
+        last.current = undefined;
+        unsubscribe.current = watchRecordingNotes(recording, next => {
+            running.current = next.phase === 'loading' || (stepPhases as readonly string[]).includes(next.phase);
+            if (!running.current && next.phase !== 'readFailed' && next.phase !== 'needSettings') last.current = performance.now();
+            setNotes(previous => next.phase === 'loading' && !next.summary && !next.transcript
+                ? { ...previous, ...next } : next);
+        }, action);
     }, [recording]);
+    const offline = usePageNetwork(() => {
+        last.current = undefined;
+        if (visible.current) run('open');
+    });
     useFocusEffect(useCallback(() => {
-        run('open');
-        return () => unsubscribe.current?.();
+        const enter = () => {
+            visible.current = true;
+            if (needsPageRefresh(last.current)) run('open');
+        };
+        if (AppState.currentState !== 'background' && AppState.currentState !== 'inactive') enter();
+        const app = AppState.addEventListener('change', state => {
+            if (state === 'active') enter();
+            else visible.current = false;
+        });
+        return () => {
+            app.remove();
+            visible.current = false;
+            running.current = false;
+            unsubscribe.current?.();
+        };
     }, [run]));
     const { summary, segments, transcript, phase } = notes;
     const resolvingTab = phase === 'loading' && notes.hasSummary === undefined;
@@ -173,6 +205,10 @@ export function RecordingViews({ recording, currentTime, playFrom, initialTab, o
     const selected = selection ?? (summary || notes.hasSummary ? 'summary' : transcript || segments ? 'transcript'
         : processing || (remote && phase === 'readFailed') ? 'summary' : resolvingTab ? undefined : 'waveform');
     const busy = phase === 'loading' || processing;
+    const feedback = usePageFeedback({
+        hasData: !!(summary || transcript || segments), offline, failed: phase === 'readFailed',
+        busy: phase === 'loading', onRefresh: () => run('open'),
+    });
     const active = segments && currentTime !== undefined ? activeIndex(segments, currentTime * 1000) : -1;
     const message = phase === 'loading' ? t('common.loading')
         : remote && phase === 'transcriptOnly' ? t('browser.emptyTitle')
@@ -181,6 +217,7 @@ export function RecordingViews({ recording, currentTime, playFrom, initialTab, o
         : phase === 'uncertain' ? t('recordings.restart') : t('common.retry');
     return (
         <View style={styles.page}>
+            <PageStatus>{feedback.indicator}</PageStatus>
             <View style={styles.tabs} accessibilityRole="tablist">
                 {tabs.map(tab => (
                     <Pressable key={tab} accessibilityRole="tab" accessibilityLabel={t(`recordings.${tab}`)}
@@ -192,7 +229,7 @@ export function RecordingViews({ recording, currentTime, playFrom, initialTab, o
             </View>
             {selected === 'waveform' ? (
                 <ScrollView contentContainerStyle={styles.waveform}>{children}</ScrollView>
-            ) : selected === 'summary' && summary && (remote || !processing) ? (
+            ) : feedback.emptyError ?? (selected === 'summary' && summary && (remote || !processing) ? (
                 <NoteDocument text={summary} />
             ) : selected === 'transcript' && segments ? (
                 <FlatList data={segments} style={styles.page} contentContainerStyle={styles.list}
@@ -210,9 +247,8 @@ export function RecordingViews({ recording, currentTime, playFrom, initialTab, o
                 <ImportedTranscript text={transcript} currentTime={currentTime} playFrom={playFrom} />
             ) : (
                 <ScrollView contentContainerStyle={styles.empty}>
-                    {busy && !processing && <ActivityIndicator />}
                     {processing && <Steps notes={notes} />}
-                    {!processing && !!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
+                    {!busy && !!message && <Text style={styles.notice} accessibilityLiveRegion="polite">{message}</Text>}
                     {!busy && phase !== 'transcriptOnly' && (
                         <>
                             {phase !== 'readFailed' && phase !== 'needSettings' && (
@@ -231,7 +267,7 @@ export function RecordingViews({ recording, currentTime, playFrom, initialTab, o
                         </>
                     )}
                 </ScrollView>
-            )}
+            ))}
         </View>
     );
 }

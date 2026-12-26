@@ -12,7 +12,9 @@ import { ChatMarkdownBubble, ChatTableViewport } from '../components/ChatMarkdow
 import { PageTopBar } from '../components/PageTopBar';
 import { EmptyState } from '../components/EmptyState';
 import { feedCardStyles } from '../components/feedCardStyles';
-import { useTabRefreshControl } from '../components/TabRefreshIndicator';
+import { needsPageRefresh } from '../services/pageRefresh';
+import { usePageNetwork } from '../hooks/usePageRefresh';
+import { usePageFeedback } from '../components/TabRefreshIndicator';
 import { useSettingsFont } from '../components/settings/useSettingsFont';
 import { invalidateMoment, momentsCache, momentsIdentity, type MomentsSnapshot } from '../services/MomentsCache';
 import { momentsService, type Moment, type MomentsConnection, type MomentsPage, type RatingDirection } from '../services/MomentsService';
@@ -75,8 +77,11 @@ function MomentsHeader({ indicator }: { indicator?: React.ReactNode }) {
                 style={styles.headerSlot} onPress={navigation.goBack}>
                 <Icon name="arrow-back" size={24} color={colors.text} />
             </Pressable>
-            <Text accessibilityRole="header" style={styles.heading}>{t('tabs.moments')}</Text>
-            <View style={styles.headerSlot}>{indicator}</View>
+            <View style={styles.headingRow}>
+                <Text accessibilityRole="header" style={styles.heading}>{t('tabs.moments')}</Text>
+                {indicator}
+            </View>
+            <View style={styles.headerSlot} />
         </PageTopBar>
     );
 }
@@ -87,7 +92,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const { t } = useTranslation();
     const navigation = useNavigation<NativeStackNavigationProp<RootStackParamList>>();
     const metrics = useSettingsFont();
-    const needsInitialRefresh = useRef(true);
+    const lastSuccess = useRef<number>(undefined);
     const [page, setPage] = useState<MomentsPage>();
     const [loading, setLoading] = useState<'refresh' | 'more'>();
     const [failure, setFailure] = useState<{ cursor: string | null }>();
@@ -126,7 +131,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             if (cursor || !activeRead.current.cursor) return;
             activeRead.current.controller.abort();
         }
-        if (!cursor) needsInitialRefresh.current = false;
+        if (!cursor) lastSuccess.current = undefined;
         const controller = new AbortController();
         const request = { cursor, controller };
         activeRead.current = request;
@@ -143,7 +148,15 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                 });
             } else {
                 const refreshedAt = Date.now();
-                setPage(next);
+                lastSuccess.current = performance.now();
+                setPage(previous => {
+                    if (!previous || !next.nextCursor) return next;
+                    const boundary = previous.items.findIndex(item => item.id === next.items.at(-1)?.id);
+                    if (boundary < 0 || boundary === previous.items.length - 1) return next;
+                    const ids = new Set(next.items.map(item => item.id));
+                    const tail = previous.items.slice(boundary + 1).filter(item => !ids.has(item.id));
+                    return { ...next, items: [...next.items, ...tail], nextCursor: previous.nextCursor };
+                });
                 setNow(refreshedAt);
                 saveSnapshot({ page: next, refreshedAt });
             }
@@ -157,17 +170,25 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         }
     }, [connection, isForeground, saveSnapshot]);
 
-    const { refreshControl, indicator } = useTabRefreshControl(loading === 'refresh', () => { load(null); });
+    const offline = usePageNetwork(() => {
+        lastSuccess.current = undefined;
+        if (isForeground()) load(null);
+    });
+    const { refreshControl, indicator, emptyError } = usePageFeedback({
+        busy: loading === 'refresh', hasData: !!page?.items.length, offline,
+        failed: failure?.cursor === null, onRefresh: () => load(null),
+    });
 
     const enter = useCallback(async () => {
-        // 只在新打开列表时刷新。预览返回保留分页和滚动位置。
-        if (!isForeground() || !needsInitialRefresh.current) return;
-        cacheRead.current ??= momentsCache.read(identity);
-        const cached = await cacheRead.current;
-        if (!isForeground() || !needsInitialRefresh.current) return;
-        if (cached && !snapshot.current) {
-            snapshot.current = cached;
-            setPage(cached.page);
+        if (!isForeground() || !needsPageRefresh(lastSuccess.current)) return;
+        if (!snapshot.current) {
+            cacheRead.current ??= momentsCache.read(identity);
+            const cached = await cacheRead.current;
+            if (!isForeground() || !needsPageRefresh(lastSuccess.current)) return;
+            if (cached && !snapshot.current) {
+                snapshot.current = cached;
+                setPage(cached.page);
+            }
         }
         load(null);
     }, [identity, isForeground, load]);
@@ -176,7 +197,6 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         focused.current = true;
         appState.current = AppState.currentState;
         const stopReading = () => {
-            if (activeRead.current && !snapshot.current) needsInitialRefresh.current = true;
             activeRead.current?.controller.abort();
             activeRead.current = null;
             queuedRefresh.current = false;
@@ -344,8 +364,9 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             <MomentsHeader indicator={indicator} />
             <ChatTableViewport style={styles.markdownViewport}>
                 <FlatList
+                    maintainVisibleContentPosition={{ minIndexForVisible: 0 }}
                     testID="moments-feed"
-                    contentContainerStyle={feedCardStyles(colors).list}
+                    contentContainerStyle={[feedCardStyles(colors).list, styles.feed]}
                     automaticallyAdjustContentInsets={false}
                     contentInsetAdjustmentBehavior="never"
                     data={page?.items ?? []}
@@ -356,9 +377,9 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                     onEndReachedThreshold={0.3}
                     ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0
                         ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('moments.actionsUnavailable')}</Text> : undefined}
-                    ListEmptyComponent={page && !failure
-                        ? <EmptyState text={t('browser.emptyTitle')} /> : undefined}
-                    ListFooterComponent={failure
+                    ListEmptyComponent={emptyError ?? (page && !failure
+                        ? <EmptyState text={t('browser.emptyTitle')} /> : undefined)}
+                    ListFooterComponent={failure?.cursor
                         ? <View style={styles.listStatus}>
                             <Text style={styles.status}>{t('browser.loadingFailedTitle')}</Text>
                             <Action label={t('common.retry')} metrics={metrics} onPress={() => { load(failure.cursor); }} />
@@ -389,8 +410,10 @@ export function MomentsScreen() {
 }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
+    feed: { flexGrow: 1 },
     markdownViewport: { flex: 1 },
     headerSlot: { width: 48, height: 48, alignItems: 'center', justifyContent: 'center' },
+    headingRow: { flexDirection: 'row', alignItems: 'center' },
     heading: { color: colors.text, fontSize: 18, fontWeight: '600' },
     cardContent: { gap: spacing.sm },
     notice: { marginBottom: spacing.sm },

@@ -7,6 +7,7 @@ import type { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
+import { PageStatusProvider, PageStatusSlot } from '../components/PageStatusSlot';
 import { RecordingPlayback } from '../components/RecordingPlayback';
 import { DownloadWaveform, RecordingViews, type RecordingTab } from '../components/RecordingViews';
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
@@ -26,7 +27,7 @@ export function RecordingDetailScreen(props: Props) {
     const scope = useAssistantStore(recordingScope);
     const { recordingId, download } = props.route.params;
     const key = JSON.stringify([scope, recordingId, download?.server, download?.recording.id]);
-    return <RecordingDetail key={key} {...props} scope={scope} />;
+    return <PageStatusProvider key={key}><RecordingDetail {...props} scope={scope} /></PageStatusProvider>;
 }
 
 function RecordingDetail({ navigation, route, scope }: Props & { scope: string }) {
@@ -76,7 +77,10 @@ function RecordingDetail({ navigation, route, scope }: Props & { scope: string }
                         <Icon name="arrow-back" size={24} color={colors.text} />
                     </Pressable>
                     <View style={styles.heading}>
-                        <Text numberOfLines={1} style={styles.title}>{heading?.title ?? t('recordings.play')}</Text>
+                        <View style={styles.titleRow}>
+                            <Text numberOfLines={1} style={styles.title}>{heading?.title ?? t('recordings.play')}</Text>
+                            <PageStatusSlot />
+                        </View>
                         {heading && (
                             <Text numberOfLines={1} style={styles.date}>
                                 {new Date(heading.startedAt).toLocaleString(
@@ -145,7 +149,8 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     },
     toolbarButton: { width: 48, height: 48, justifyContent: 'center', alignItems: 'center', borderRadius: 24 },
     heading: { flex: 1, paddingLeft: 4 },
-    title: { ...recordingToolbarTitle, color: colors.text },
+    titleRow: { flexDirection: 'row', alignItems: 'center' },
+    title: { ...recordingToolbarTitle, flexShrink: 1, color: colors.text },
     date: { fontSize: 11, color: colors.textSecondary },
     exportButton: {
         position: 'absolute', right: theme.spacing.md,
