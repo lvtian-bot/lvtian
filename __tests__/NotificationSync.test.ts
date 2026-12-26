@@ -100,3 +100,23 @@ test('取消选中、关闭同步和切换工作区会拦住迟到的批次', as
     expect(send).not.toHaveBeenCalled();
     expect(mockNative.acknowledge).not.toHaveBeenCalled();
 });
+
+test('通知使用权未授予或从系统设置返回时工作区已切换，不能开启采集', async () => {
+    let resume: ((state: 'active') => void) | undefined;
+    const subscription = jest.spyOn(AppState, 'addEventListener').mockImplementation((_event, handler) => {
+        resume = handler as (state: 'active') => void;
+        return { remove: jest.fn() };
+    });
+    try {
+        for (const granted of [false, true]) {
+            mockNative.permitted.mockReturnValueOnce(false).mockReturnValueOnce(granted);
+            const enabling = setNotificationSyncEnabled(true);
+            await jest.advanceTimersByTimeAsync(1);
+            if (granted) mockTarget.workspaceScope = 'other';
+            resume?.('active');
+            await enabling;
+        }
+        expect(mockNative.openSettings).toHaveBeenCalledTimes(2);
+        expect(mockNative.enable).not.toHaveBeenCalled();
+    } finally { subscription.mockRestore(); }
+});

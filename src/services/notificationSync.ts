@@ -49,10 +49,17 @@ export async function notificationSyncEnabled() {
     return !!target && !!listener && await listener.enabled(target.scope);
 }
 
+export async function ensureNotificationAccess() {
+    if (!listener) return false;
+    const scope = phoneDestination()?.scope;
+    if (!scope || !await requestSpecialAccess(() => listener.permitted(), () => listener.openSettings())) return false;
+    return scope === phoneDestination()?.scope;
+}
+
 export async function setNotificationSyncEnabled(enabled: boolean) {
     const target = phoneDestination();
     if (!listener || !target) return;
-    if (enabled && !await requestSpecialAccess(() => listener.permitted(), () => listener.openSettings())) return;
+    if (enabled && !await ensureNotificationAccess()) return;
     if (phoneDestination()?.scope !== target.scope) return;
     cancelUpload();
     await listener.enable(target.scope, enabled);

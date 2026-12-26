@@ -20,6 +20,10 @@
     "persona": "智能体人设"
   },
   "phoneContext": {
+    "notification": "同步通知",
+    "notificationHint": "仅同步选中应用的通知，前台及时上传，后台每小时尝试一次。通知将长期保存在绿天服务器。",
+    "selectApps": "选择应用",
+    "emptySources": "收到通知后，对应应用会出现在这里。",
     "usage": "同步 App 使用记录",
     "usageHint": "每天同步一次应用使用时段和屏幕交互记录，长期保存在绿天服务器。",
     "title": "手机上下文",

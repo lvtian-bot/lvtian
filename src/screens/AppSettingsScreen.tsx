@@ -4,6 +4,10 @@ import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { chatNotificationsAvailable, setChatNotificationPermission } from '../services/chatNotifications';
 import { useAssistantStore } from '../store/useAssistantStore';
+import {
+    ensureNotificationAccess, notificationSyncAvailable, notificationSyncEnabled, setNotificationSyncEnabled,
+} from '../services/notificationSync';
+import { NotificationSourceSheet } from '../components/settings/NotificationSourceSheet';
 import { usageAvailable, usageEnabled, setUsageEnabled } from '../services/usageSync';
 import { isLocationEnabled, locationAvailable, locationSettingsKey, setLocationEnabled } from '../services/locationSync';
 import { pageCardStyles } from '../components/pageCardStyles';
@@ -21,7 +25,7 @@ import {
 const appLanguageOptions: AppLanguagePreference[] = ['system', 'zh', 'en'];
 
 interface PhoneSettingProps {
-    kind: 'location' | 'usage';
+    kind: 'location' | 'usage' | 'notification';
     read: () => Promise<boolean>;
     changeEnabled: (enabled: boolean) => Promise<void>;
     last?: boolean;
@@ -30,6 +34,8 @@ interface PhoneSettingProps {
 function PhoneSetting({ kind, read, changeEnabled, last }: PhoneSettingProps) {
     const { t } = useTranslation();
     const [enabled, setEnabled] = useState<boolean>();
+    const [choosing, setChoosing] = useState(false);
+    const hasSources = kind === 'notification' && enabled === true;
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         let mounted = true;
@@ -45,20 +51,40 @@ function PhoneSetting({ kind, read, changeEnabled, last }: PhoneSettingProps) {
         } catch {
             // 授权取消或系统设置不可用时，以持久化的选择为准。
         } finally {
-            setEnabled(await read().catch(() => enabled));
+            const saved = await read().catch(() => enabled);
+            setEnabled(saved);
+            if (kind === 'notification') setChoosing(value && saved === true);
+            setBusy(false);
+        }
+    }
+
+    async function openSources() {
+        if (busy) return;
+        setBusy(true);
+        try {
+            setChoosing(await ensureNotificationAccess());
+        } catch {
+            setChoosing(false);
+        } finally {
             setBusy(false);
         }
     }
 
     return (
-        <SettingsRow
-            icon={kind === 'location' ? 'map-marker-outline' : 'chart-timeline-variant'}
-            title={t(`phoneContext.${kind}`)}
-            subtitle={t(`phoneContext.${kind}Hint`)}
-            toggle={{ value: enabled === true, onChange: change }}
-            busy={busy || enabled === undefined}
-            last={last}
-        />
+        <>
+            <SettingsRow
+                icon={kind === 'location' ? 'map-marker-outline' : kind === 'notification' ? 'bell-outline' : 'chart-timeline-variant'}
+                title={t(`phoneContext.${kind}`)}
+                subtitle={t(`phoneContext.${kind}Hint`)}
+                toggle={{ value: enabled === true, onChange: change }}
+                busy={busy || enabled === undefined}
+                last={last && !hasSources}
+            />
+            {hasSources && (
+                <SettingsRow icon="apps" title={t('phoneContext.selectApps')} onPress={openSources} last={last} />
+            )}
+            {hasSources && choosing && <NotificationSourceSheet onClose={() => setChoosing(false)} />}
+        </>
     );
 }
 
@@ -73,7 +99,7 @@ export const AppSettingsScreen = () => {
     } = useSettingsStore();
 
     const [openSheet, setOpenSheet] = useState<'language' | 'font' | 'theme' | 'avatar' | null>(null);
-    const locationKey = useAssistantStore(locationSettingsKey);
+    const phoneKey = useAssistantStore(locationSettingsKey);
     const [notificationBusy, setNotificationBusy] = useState(false);
 
     async function changeNotifications(enabled: boolean): Promise<void> {
@@ -159,14 +185,16 @@ export const AppSettingsScreen = () => {
                     </View>
                 )}
 
-                {(locationAvailable || usageAvailable) && locationKey && (
+                {(locationAvailable || usageAvailable || notificationSyncAvailable) && phoneKey && (
                     <View style={styles.section}>
                         <SettingsGroupLabel plain>{t('phoneContext.title')}</SettingsGroupLabel>
-                        <SettingsGroup key={locationKey}>
+                        <SettingsGroup key={phoneKey}>
                             {locationAvailable && <PhoneSetting kind="location" read={isLocationEnabled}
-                                changeEnabled={setLocationEnabled} last={!usageAvailable} />}
+                                changeEnabled={setLocationEnabled} last={!usageAvailable && !notificationSyncAvailable} />}
                             {usageAvailable && <PhoneSetting kind="usage" read={usageEnabled}
-                                changeEnabled={setUsageEnabled} last />}
+                                changeEnabled={setUsageEnabled} last={!notificationSyncAvailable} />}
+                            {notificationSyncAvailable && <PhoneSetting kind="notification" read={notificationSyncEnabled}
+                                changeEnabled={setNotificationSyncEnabled} last />}
                         </SettingsGroup>
                     </View>
                 )}
