@@ -54,7 +54,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
   const sharedMarkers = [...sharedFiles, 'SOUL.md：人格与语气', 'USER.md：长期有效的用户偏好', 'MEMORY.md：长期有效的非个人档案类事实和决策'];
   const mainOnlyMarkers = [...mainOnlyFiles];
   const updatedPreference = 'fixture-user-updated';
-  const rules = '你是运行在绿天（Lvtian）中的个人助理。';
+  const rules = '你是运行在绿天（Lvtian）中的自主智能体，是用户的思考伙伴和工作协作者。';
   const scheduledRole = '你的汇报对象是主 Agent';
   const replyRule = '默认在消息底部附上可点击的快捷回复';
   const codingPersona = 'You are a coding agent powered by the ';
