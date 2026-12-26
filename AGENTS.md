@@ -314,8 +314,8 @@ lvtian/
 | **启动开发** | `npx expo start` | Metro Bundler (可加 `-c` 清缓存) |
 | **运行 Android（开发）** | `npx expo run:android` | Debug 构建，部署到真机/模拟器本地调试 |
 | **运行 iOS（开发）** | `npx expo run:ios` | Debug 构建，仅用于本地调试 |
-| **正式整包发版（云端 CI）** | 打 tag `v*` 推送 | **发版首选**：GitHub Actions 将 Android APK、服务端包、Windows 安装程序和更新文件一同发布到 GitHub Release（操作见用户级技能 `expo-app-release`） |
-| **构建 Android APK（本地备用）** | prebuild ＋ gradle 直构 | Windows 上 `eas build --local` 不可用（仅 Linux/macOS），操作与坑位见用户级技能 `expo-app-release` |
+| **正式整包发版（云端 CI）** | 打 tag `v*` 推送 | **发版首选**：GitHub Actions 将 Android APK、服务端包、Windows 安装程序和更新文件一同发布到 GitHub Release（操作见用户级技能 `app-release`） |
+| **构建 Android APK（本地备用）** | prebuild ＋ gradle 直构 | Windows 上 `eas build --local` 不可用（仅 Linux/macOS），操作与坑位见用户级技能 `app-release` |
 | **构建 Android 正式包（云端 EAS）** | `eas build --platform android --profile production` | 对应 `eas.json` 当前为 `internal` 分发配置，默认输出 APK（用于内测/直装，若需 Play Store AAB 须另设 `app-bundle`） |
 | **构建 iOS（云端）** | `eas build --platform ios --profile production` | App Store 用，须在 EAS 云端构建 |
 | **编辑器构建** | `npm run build:editor` | 修改 `src/editor-web/` 后必须执行（Vite 打包 + HTML 注入） |
@@ -330,4 +330,4 @@ lvtian/
 
 ## 5. 版本与发布
 
-- 整包发版与 OTA 热更新按用户级技能 expo-app-release 执行。
+- 整包发版与 OTA 热更新按用户级技能 `app-release` 执行。正式发版统一发布 Android、Windows 和服务端，桌面端沿用根目录产品版本。
