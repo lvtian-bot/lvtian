@@ -165,9 +165,7 @@ const FlashTimeline = ({ location }: { location: string }) => {
                 ListHeaderComponent={<View>
                     <TabFeedHeader label={t('tabs.timeline')}
                         leading={<>{indicator}<HeaderSyncStatus syncStatus={syncStatus} /></>}
-                        onSearch={() => navigation.navigate('FlashSearch')}
-                        settingsLabel={t('settings.flashNoteConfig')}
-                        onSettings={() => navigation.navigate('FlashNoteConfig')} />
+                        onSearch={() => navigation.navigate('FlashSearch')} />
                     <StatusBannerContainer
                         syncStatus={syncStatus}
                         checkSync={checkSync}

@@ -9,12 +9,10 @@ import { TabHomeTitle } from './TabHomeTitle';
 interface TabFeedHeaderProps {
     label: string;
     leading?: React.ReactNode;
-    settingsLabel: string;
-    onSettings: () => void;
     onSearch?: () => void;
 }
 
-export function TabFeedHeader({ label, leading, settingsLabel, onSettings, onSearch }: TabFeedHeaderProps) {
+export function TabFeedHeader({ label, leading, onSearch }: TabFeedHeaderProps) {
     const colors = useAppColors();
     const { t } = useTranslation();
     return (
@@ -28,10 +26,6 @@ export function TabFeedHeader({ label, leading, settingsLabel, onSettings, onSea
                     <Icon name="search" size={24} color={colors.textSecondary} />
                 </Pressable>
             )}
-            <Pressable accessibilityRole="button" accessibilityLabel={settingsLabel}
-                style={styles.button} onPress={onSettings}>
-                <Icon name="settings" size={24} color={colors.textSecondary} />
-            </Pressable>
         </View>
     );
 }

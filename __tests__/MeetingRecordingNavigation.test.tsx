@@ -246,7 +246,7 @@ describe('从底栏开录并管理录音', () => {
         jest.useRealTimers();
     });
 
-    it('录音标题和设置随列表滚动，渐隐下缘对齐标题，刷新结束收起进度', async () => {
+    it('录音标题随列表滚动，渐隐下缘对齐标题，刷新结束收起进度', async () => {
         const list = renderer.root.findByType(SectionList);
         expect(list.props.automaticallyAdjustContentInsets).toBe(false);
         expect(list.props.contentInsetAdjustmentBehavior).toBe('never');
@@ -254,18 +254,43 @@ describe('从底栏开录并管理录音', () => {
         expect(renderer.root.findByType(HomeStatusBarShade).props.fadeHeight).toBe(20);
         const title = list.findByType(TabHomeTitle);
         expect(title.props.label).toBe('录音');
-        expect(list.findAllByProps({ accessibilityLabel: '录音设置' }).length).toBeGreaterThan(0);
+        expect(list.findAllByProps({ accessibilityLabel: '录音设置' })).toHaveLength(0);
         let finish!: (items: LocalRecording[]) => void;
         jest.mocked(fsService.listRecordings).mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));
         await act(async () => { list.props.refreshControl.props.onRefresh(); });
         expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
         await act(async () => { finish([]); });
         expect(title.findAllByProps({ testID: 'tab-refresh-indicator' })).toHaveLength(0);
+    });
+
+    const openRecordingSettings = async () => {
+        await selectTab('Me');
         await press('录音设置');
+        expect(navigation.getCurrentRoute()?.name).toBe('RecordingSettings');
+    };
+
+    it('从「我」进入录音设置，返回时回到「我」', async () => {
+        await openRecordingSettings();
         expect(texts()).not.toContain('云端录音文件夹');
         expect(texts()).toEqual(expect.arrayContaining(['千问 API Key', '转写模型', '总结模型']));
         expect(texts()).toContain('qwen3.8-flash');
         expect(texts()).toContain('qwen-audio-3.1-asr-flash-filetrans');
+        await act(async () => navigation.goBack());
+        expect(navigation.getCurrentRoute()?.name).toBe('MeScreen');
+    });
+
+    it('转写缺少配置时可直达录音设置，返回时回到录音详情', async () => {
+        saved = [{ id: 'local', title: '会议', startedAt: 1796137000000, uri: 'file:///local.m4a' }];
+        jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_source, listener) => {
+            listener({ phase: 'needSettings' });
+            return () => undefined;
+        });
+        await act(async () => navigation.navigate('RecordingDetail', { recordingId: 'local' }));
+        await press('总结');
+        await press('录音设置');
+        expect(navigation.getCurrentRoute()?.name).toBe('RecordingSettings');
+        await act(async () => navigation.goBack());
+        expect(navigation.getCurrentRoute()?.name).toBe('RecordingDetail');
     });
 
     function fakeSettings(summaryModel = 'qwen3.8-flash') {
@@ -276,7 +301,7 @@ describe('从底栏开录并管理录音', () => {
 
     it('总结模型默认选中 Flash，确认后保存预设，取消不修改，转写模型仍独立编辑', async () => {
         const save = fakeSettings();
-        await press('录音设置');
+        await openRecordingSettings();
         await press('总结模型');
         const choices = () => renderer.root.findAllByType(SettingsChoice).map(node => node.props);
         expect(choices().map(item => item.title)).toEqual([
@@ -304,7 +329,7 @@ describe('从底栏开录并管理录音', () => {
     it('已保存的自定义模型可回显，切换预设时保留草稿，确认后保存新值', async () => {
         const save = fakeSettings('qwen-custom');
         try {
-            await press('录音设置');
+            await openRecordingSettings();
             await press('总结模型');
             const input = () => renderer.root.findByType(SettingsFieldInput).props;
             expect(input().value).toBe('qwen-custom');
@@ -696,7 +721,7 @@ describe('从底栏开录并管理录音', () => {
         await selectTab('Me');
         const groups = renderer.root.findByType(MeScreen).findAllByType(SettingsGroup);
         expect(groups.map(group => group.findAllByType(SettingsRow).map(row => row.props.title))).toEqual([
-            ['AI 智能体', '连接器'], ['App 设置', '关于'],
+            ['AI 智能体', '连接器'], ['闪念设置', '录音设置'], ['App 设置', '关于'],
         ]);
         await selectTab('Recording');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');

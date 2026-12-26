@@ -1,7 +1,7 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import React from 'react';
-import { View, Text, StyleSheet, Pressable, ScrollView, Alert } from 'react-native';
+import { View, Text, StyleSheet, Pressable, ScrollView, Alert, Platform } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
 import { SafeAreaView } from 'react-native-safe-area-context';
@@ -31,6 +31,7 @@ export const MeScreen = () => {
     const { userAvatar, setUserAvatar } = useSettingsStore();
     const { serverUrl, connectionState } = useAssistantStore();
 
+    const showRecordingSettings = Platform.OS === 'android';
     const isConnected = connectionState === 'connected';
 
     const pickAvatarAsync = async (): Promise<void> => {
@@ -156,6 +157,26 @@ export const MeScreen = () => {
                             onPress={() => navigation.navigate('Connectors')}
                             last
                         />
+                    </SettingsGroup>
+                </View>
+
+                {/* 闪念与录音 */}
+                <View style={styles.cardWrapper}>
+                    <SettingsGroup>
+                        <SettingsRow
+                            title={t('settings.flashNoteConfig')}
+                            icon="flash-outline"
+                            onPress={() => navigation.navigate('FlashNoteConfig')}
+                            last={!showRecordingSettings}
+                        />
+                        {showRecordingSettings && (
+                            <SettingsRow
+                                title={t('recordings.settings')}
+                                icon="microphone-outline"
+                                onPress={() => navigation.navigate('RecordingSettings')}
+                                last
+                            />
+                        )}
                     </SettingsGroup>
                 </View>
 
