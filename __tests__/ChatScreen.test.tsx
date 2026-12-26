@@ -96,7 +96,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
-    it('仅在正文超过窗口高度的 75% 时折叠，流式回复结束后才折叠，展开、收起和预览保留完整 Markdown', async () => {
+    it('正文超过一屏才折叠并保留一屏，流式回复结束后才折叠，展开、收起和预览保留完整 Markdown', async () => {
         const outgoing = { id: 'outgoing', role: 'user', status: 'done', content: '短行\n'.repeat(60), seq: 1, timestamp: 1 } as const;
         const content = '**' + '长'.repeat(520) + '** [文档](</folder/a.md>)';
         const reply = { id: 'reply', role: 'assistant', status: 'processing', content, seq: 2, timestamp: 2 } as const;
@@ -107,7 +107,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const root = currentRenderer!.root;
         const user = () => root.findByProps({ testID: 'user-bubble-outgoing' });
         const assistant = () => root.findByProps({ testID: 'assistant-prose-reply-text-0' });
-        const limit = Dimensions.get('window').height * 0.75;
+        const limit = Dimensions.get('window').height;
         const measure = async (bubble: ReactTestRenderer.ReactTestInstance, height: number) =>
             ReactTestRenderer.act(async () => bubble.findByProps({ testID: 'chat-text-measure' }).props.onLayout({ nativeEvent: { layout: { height } } }));
         const cap = (bubble: ReactTestRenderer.ReactTestInstance) =>
@@ -136,7 +136,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(cap(assistant())).toBe(limit);
     });
 
-    it('超过 500 字的 Markdown 仍按完整排版高度判断，重新排版后低于折叠高度就显示全文', async () => {
+    it('超过 500 字的 Markdown 仍按完整排版高度判断，重新排版后不超过一屏就显示全文', async () => {
         const content = '字'.repeat(499) + '\n===\n下一段';
         const reply = { id: 'long', role: 'assistant', status: 'done', content, seq: 1, timestamp: 1 } as const;
         await ReactTestRenderer.act(async () => {
@@ -148,13 +148,15 @@ describe('ChatScreen 输入区与操作菜单', () => {
         const measure = (height: number) => ReactTestRenderer.act(async () => {
             body.props.onLayout({ nativeEvent: { layout: { height } } });
         });
-        const limit = Dimensions.get('window').height * 0.75;
+        const limit = Dimensions.get('window').height;
         expect(bubble.findByType(EnrichedMarkdownText).props.markdown).toBe(content);
-        await measure(limit + 10);
+        await measure(limit + 1);
         expect(bubble.findByProps({ testID: 'chat-toggle-text' }).props.accessibilityState.expanded).toBe(false);
-        await measure(limit - 10);
-        expect(bubble.findAllByProps({ testID: 'chat-toggle-text' })).toHaveLength(0);
-        expect(bubble.findAllByProps({ testID: 'chat-read-full' })).toHaveLength(0);
+        for (const height of [limit, limit - 1]) {
+            await measure(height);
+            expect(bubble.findAllByProps({ testID: 'chat-toggle-text' })).toHaveLength(0);
+            expect(bubble.findAllByProps({ testID: 'chat-read-full' })).toHaveLength(0);
+        }
     });
 
     it('聊天输入框上移时保留原有输入区总高，使用较浅的居中柔影且不加边框', async () => {

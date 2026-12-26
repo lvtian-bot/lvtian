@@ -1,6 +1,6 @@
 import { useAppColors } from '../utils/appearance';
 import React, { useState, useCallback, useRef } from 'react';
-import { View, StyleSheet, FlatList, Alert, BackHandler, Share } from 'react-native';
+import { View, StyleSheet, FlatList, Alert, Share } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useNavigation, useFocusEffect, useScrollToTop } from '@react-navigation/native';
 import Ionicons from '@expo/vector-icons/Ionicons';
@@ -65,15 +65,8 @@ const FlashTimeline = ({ location }: { location: string }) => {
     const shouldLoadArchive = () => endVisible.current && navigation.isFocused();
 
     useFocusEffect(useCallback(() => {
-        const onBackPress = () => {
-            BackHandler.exitApp();
-            return true;
-        };
-        const subscription = BackHandler.addEventListener('hardwareBackPress', onBackPress);
-
         const blur = flashNoteService.focus();
-
-        return () => { endVisible.current = false; subscription.remove(); blur(); };
+        return () => { endVisible.current = false; blur(); };
     }, []));
 
     // -- Action Handlers --

@@ -19,7 +19,7 @@ export function ChatLongText({ user, streaming, open, expanded, toggle, shift, c
     const { t } = useTranslation();
     const colors = useAppColors();
     const styles = getStyles(colors);
-    const collapsedHeight = useWindowDimensions().height * 0.75;
+    const collapsedHeight = useWindowDimensions().height;
     const [bodyHeight, setBodyHeight] = useState(0);
     const body = useRef<ComponentRef<typeof View>>(null);
     const anchor = useRef<number | undefined>(undefined);
