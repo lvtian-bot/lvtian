@@ -24,7 +24,17 @@ export interface WorkspaceToolCall {
     arguments: Record<string, unknown>;
 }
 
-export type WorkspaceApproval = (prompt: string, signal: AbortSignal, choices?: ApprovalChoice[]) => Promise<ApprovalDecision>;
+export interface WorkspaceApprovalMeta {
+    toolName: string;
+    params: Record<string, unknown>;
+}
+
+export type WorkspaceApproval = (
+    prompt: string,
+    signal: AbortSignal,
+    choices?: ApprovalChoice[],
+    meta?: WorkspaceApprovalMeta,
+) => Promise<ApprovalDecision>;
 
 interface CachedDescription {
     authorization: AbortSignal;
@@ -139,7 +149,12 @@ export class GoogleWorkspaceTools {
                     && offered.indexOf(id) === index && typeof label === 'string'
                     && label.trim() && Buffer.byteLength(label) <= 512 ? [{ id, label }] : [];
             });
-            const decision = await approve(`${definition.label} · Google\n${params.message}`, signal, choices.length ? choices : undefined);
+            const decision = await approve(
+                `${definition.label} · Google\n${params.message}`,
+                signal,
+                choices.length ? choices : undefined,
+                { toolName: `google_${product}:${name}`, params: args },
+            );
             const selected = typeof decision === 'object' ? choices.find(choice => choice.id === decision.choiceId)?.id : 'ALLOW_ONCE';
             if (decision === false || !selected || signal.aborted) {
                 approvalError = 'workspace_action_declined';

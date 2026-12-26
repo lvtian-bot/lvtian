@@ -204,6 +204,11 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(buttonById('approval-approve-btn')?.findAllByType(Text).map(label => label.props.children))
             .toEqual([i18n.t('assistant.approveOnce')]);
 
+        expect(buttonById(`approval-choice-${choice.id}`)).toBeUndefined();
+        const choicesToggle = buttonById('approval-choices-toggle');
+        expect(choicesToggle).toBeDefined();
+        await ReactTestRenderer.act(async () => choicesToggle!.props.onPress());
+
         const choiceButton = buttonById(`approval-choice-${choice.id}`);
         expect(choiceButton).toBeDefined();
         expect(choiceButton!.findAllByType(Text).some(label => label.props.children === choice.label)).toBe(true);

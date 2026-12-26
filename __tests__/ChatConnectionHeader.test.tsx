@@ -160,7 +160,7 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         }
     });
 
-    it('不从任务状态猜测工作，滤掉短暂工具切换，短回复仍可见', async () => {
+    it('不从任务状态猜测工作，工作状态立即显示，短回复仍保持可见', async () => {
         await act(async () => {
             useAssistantStore.setState({ connectionState: 'connected', taskState: 'processing' });
             headerRenderer = ReactTestRenderer.create(<ChatHeader onOpenWorkRecords={jest.fn()} />);
@@ -171,8 +171,14 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         expect(headerStatusTexts()).toEqual(['正在思考…']);
         expect(hasHeaderSpinner()).toBe(false);
         expect(headerStatusIcons()).toEqual([]);
-        await act(async () => { showChatActivity('working'); jest.advanceTimersByTime(100); });
-        expect(headerStatusTexts()).toEqual(['正在思考…']);
+        await act(async () => { showChatActivity('working'); });
+        expect(headerStatusTexts()).toEqual(['正在工作…']);
+        await act(async () => { showChatActivity('replying'); });
+        expect(headerStatusTexts()).toEqual(['正在回复…']);
+        await act(async () => { showChatActivity('working'); jest.advanceTimersByTime(449); });
+        expect(headerStatusTexts()).toEqual(['正在回复…']);
+        await act(async () => { jest.advanceTimersByTime(1); });
+        expect(headerStatusTexts()).toEqual(['正在工作…']);
         await act(async () => { showChatActivity('replying'); showChatActivity('idle'); });
         expect(headerStatusTexts()).toEqual(['正在回复…']);
         await act(async () => { jest.advanceTimersByTime(450); });
@@ -192,10 +198,13 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
         expect(headerStatusTexts()).toEqual(['服务端升级中…']);
         await act(async () => { useAssistantStore.setState({ isServerUpgrading: false }); });
         expect(headerStatusTexts()).toEqual(['等待你确认']);
+        expect(headerStatusTextColor()).toBe(theme.colors.primaryDark);
         await act(async () => { useAssistantStore.setState({ pendingApprovals: [] }); });
         expect(headerStatusTexts()).toEqual(['等待你回答']);
+        expect(headerStatusTextColor()).toBe(theme.colors.textSecondary);
         await act(async () => { useAssistantStore.setState({ pendingQuestions: [] }); });
         expect(headerStatusTexts()).toEqual(['正在工作…']);
+        expect(headerStatusTextColor()).toBe(theme.colors.textSecondary);
         await act(async () => { useAssistantStore.getState().setConnectionState('reconnecting'); });
         expect(headerStatusTexts()).toEqual([]);
     });

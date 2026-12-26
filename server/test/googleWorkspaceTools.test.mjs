@@ -180,13 +180,16 @@ test('calendar writes preserve attendees and Meet and set notificationLevel to N
 test('Google approval uses a one-time choice bound to the same task ID', async () => {
     const f = fixture({ 'tools/call': params => params.requestState ? completed : challenge });
     const prompts = [];
-    const result = await f.call('tasks', 'delete_task', { taskId: 'fixture-task' }, async prompt => {
+    const metas = [];
+    const result = await f.call('tasks', 'delete_task', { taskId: 'fixture-task' }, async (prompt, _signal, _choices, meta) => {
         prompts.push(prompt);
+        metas.push(meta);
         return true;
     });
     assert.deepEqual(result.data, completed.content);
     assert.equal(prompts.length, 1);
     assert.match(prompts[0], /Fixture Google preview/);
+    assert.deepEqual(metas, [{ toolName: 'google_tasks:delete_task', params: { taskId: 'fixture-task' } }]);
     assert.deepEqual(f.calls.map(call => call.method), ['server/discover', 'tools/call', 'tools/call']);
     assert.deepEqual(f.calls[2].params.arguments, f.calls[1].params.arguments);
     assert.equal(f.calls[2].params.requestState, 'fixture-binding');
@@ -447,6 +450,8 @@ test('Workspace routes a selected Google approval through private IPC without th
     assert.equal(status, 'done');
     assert.equal(text, 'Fixture turn finished');
     assert.match(approval.prompt, /Fixture Google preview/);
+    assert.equal(approval.toolName, 'google_gmail:search_threads');
+    assert.deepEqual(approval.params, { query: 'is:unread' });
     assert.equal(remoteCalls.length, 2);
     assert.equal(remoteCalls[0].name, 'search_threads');
     assert.deepEqual(remoteCalls[0].arguments, { query: 'is:unread' });

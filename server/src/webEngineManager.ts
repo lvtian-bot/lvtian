@@ -219,6 +219,7 @@ interface SessionRuntime {
     callbacks: EngineCallbacks;
     /** 进行中的工具（按 toolCallId 追踪）：协议允许工具重叠执行，各自从自己的终态更新收尾 */
     outstandingTools: Map<string, ToolCallState>;
+    workedInTurn: boolean;
     toolSeq: number;
     toolProgress: Map<string, Record<string, unknown>>;
     /** 每个正在执行的长等待只登记一次截止时间，其他工具的进展不能重启这段等待。 */
@@ -1146,6 +1147,7 @@ export class WebEngineManager {
                 engineSessionId,
                 callbacks,
                 outstandingTools: new Map(),
+                workedInTurn: false,
                 toolSeq: 0,
                 toolProgress: new Map(),
                 waitDeadlines: new Map(),
@@ -1374,9 +1376,14 @@ export class WebEngineManager {
                 const active = this.runtimes.get('main');
                 if (!this.googleWorkspace || active?.source !== 'user' || active.engineSessionId !== engineId
                     || this.activeSessions.get('main')?.finished) return JSON.stringify({ error: 'workspace_unavailable' });
-                return this.googleWorkspace.tools.call(call, async (prompt, opSignal, choices) => {
+                return this.googleWorkspace.tools.call(call, async (prompt, opSignal, choices, meta) => {
                     if (this.runtimes.get('main') !== active || this.activeSessions.get('main')?.finished) return false;
-                    return this.waitForApproval('main', active, { prompt, choices }, opSignal);
+                    return this.waitForApproval('main', active, {
+                        prompt,
+                        toolName: meta?.toolName,
+                        params: meta?.params,
+                        choices,
+                    }, opSignal);
                 }, AbortSignal.any([signal, active.workspaceLifetime.signal]));
             },
         });
@@ -1538,7 +1545,10 @@ export class WebEngineManager {
         const phase = (value: 'thinking' | 'working' | 'replying') => {
             const active = this.activeSessions.get(sessionId);
             if (!active?.activity || active.finished) return;
-            active.activity = runtime.outstandingTools.size ? 'working' : value;
+            if (value === 'working') runtime.workedInTurn = true;
+            active.activity = runtime.outstandingTools.size || (value === 'thinking' && runtime.workedInTurn)
+                ? 'working'
+                : value;
             this.refreshActivity();
         };
         const toolProgress = (id: string, value: object) => {
@@ -1655,10 +1665,14 @@ export class WebEngineManager {
                     ...(initialOutput ? { output: initialOutput } : {}),
                 };
                 runtime.callbacks.onToolCall({ ...toolCall });
-                if (!terminal && !this.activeSessions.get(sessionId)?.finished) {
-                    runtime.outstandingTools.set(toolCall.id, toolCall);
-                    phase('working');
-                    runtime.callbacks.onStatusChange('running_tool');
+                if (!this.activeSessions.get(sessionId)?.finished) {
+                    if (!terminal) {
+                        runtime.outstandingTools.set(toolCall.id, toolCall);
+                        phase('working');
+                        runtime.callbacks.onStatusChange('running_tool');
+                    } else {
+                        phase('working');
+                    }
                 }
                 break;
             }
