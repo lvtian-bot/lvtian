@@ -39,7 +39,7 @@ describe('buildApprovalPresentation 审批展示模型', () => {
         expect(view.rejectLabel).toBe('不更新');
         expect(view.fields).toEqual([
             { label: '标题', value: '新远汇报材料整理' },
-            { label: '时间', value: '2026-12-26 14:00 - 15:30' },
+            { label: '时间', value: '2026-12-26 14:00 - 15:30 (+08:00)' },
             { label: '日历', value: '主日历' },
             { label: '地点', value: '三楼会议室' },
             { label: '参与人', value: 'alice@example.com, bob@example.com' },
@@ -108,7 +108,7 @@ describe('buildApprovalPresentation 审批展示模型', () => {
         expect(task.rejectLabel).toBe('不删除');
         expect(task.fields).toEqual([
             { label: '待办', value: '交报销单' },
-            { label: '截止', value: '2026-12-30 18:00' },
+            { label: '截止', value: '2026-12-30 18:00 (UTC)' },
         ]);
 
         const driveLegacy = buildApprovalPresentation(
@@ -170,6 +170,70 @@ describe('buildApprovalPresentation 审批展示模型', () => {
         expect(fallback.title).toBe('允许继续这项操作？');
         expect(fallback.approveLabel).toBe('允许');
         expect(fallback.rejectLabel).toBe('拒绝');
+    });
+
+    it('保留 UTC、显式偏移、独立 timeZone 与起止不同时区信息，避免误批错误时段', () => {
+        const utc = buildApprovalPresentation(
+            {
+                approvalId: 'apr-cal-utc',
+                toolName: 'google_calendar:create_event',
+                prompt: 'Google Calendar · Google\n新建日程。',
+                params: {
+                    startTime: '2026-12-26T14:00:00Z',
+                    endTime: '2026-12-26T15:00:00Z',
+                },
+                status: 'pending',
+            },
+            i18n.t.bind(i18n),
+        );
+        expect(utc.fields).toEqual([{ label: '时间', value: '2026-12-26 14:00 - 15:00 (UTC)' }]);
+
+        const withTimeZone = buildApprovalPresentation(
+            {
+                approvalId: 'apr-cal-tz',
+                toolName: 'google_calendar:create_event',
+                prompt: 'Google Calendar · Google\n新建日程。',
+                params: {
+                    startTime: '2026-12-26T14:00:00',
+                    endTime: '2026-12-26T15:00:00',
+                    timeZone: 'Asia/Shanghai',
+                },
+                status: 'pending',
+            },
+            i18n.t.bind(i18n),
+        );
+        expect(withTimeZone.fields).toEqual([{ label: '时间', value: '2026-12-26 14:00 - 15:00 (Asia/Shanghai)' }]);
+
+        const mixed = buildApprovalPresentation(
+            {
+                approvalId: 'apr-cal-mixed',
+                toolName: 'google_calendar:update_event',
+                prompt: 'Google Calendar · Google\n调整时段。',
+                params: {
+                    startTime: '2026-12-26T14:00:00Z',
+                    endTime: '2026-12-26T23:00:00+08:00',
+                },
+                status: 'pending',
+            },
+            i18n.t.bind(i18n),
+        );
+        expect(mixed.fields).toEqual([
+            { label: '时间', value: '2026-12-26 14:00 (UTC) - 2026-12-26 23:00 (+08:00)' },
+        ]);
+
+        const compactOffset = buildApprovalPresentation(
+            {
+                approvalId: 'apr-cal-compact-offset',
+                toolName: 'google_calendar:create_event',
+                prompt: 'Google Calendar · Google\n新建日程。',
+                params: {
+                    startTime: '2026-12-26T14:00:00+0800',
+                },
+                status: 'pending',
+            },
+            i18n.t.bind(i18n),
+        );
+        expect(compactOffset.fields).toEqual([{ label: '时间', value: '2026-12-26 14:00 (+08:00)' }]);
     });
 
     it('英文环境下输出对应英文标题、按钮和字段标签', async () => {

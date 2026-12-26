@@ -143,27 +143,54 @@ function truncateText(text: string, maxLength: number): string {
     return `${normalized.slice(0, maxLength - 1)}…`;
 }
 
-function formatDateTime(value: string): string {
-    const isoMatch = value.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})/);
-    if (isoMatch) return `${isoMatch[1]} ${isoMatch[2]}`;
-    return value;
+interface ParsedDateTime {
+    date: string;
+    hm: string;
+    tz?: string;
 }
 
-function formatTimeRange(startRaw: unknown, endRaw: unknown): string | undefined {
+function normalizeOffset(raw: string | undefined): string | undefined {
+    if (!raw) return undefined;
+    if (raw.toUpperCase() === 'Z') return 'UTC';
+    if (/^[+-]\d{4}$/.test(raw)) return `${raw.slice(0, 3)}:${raw.slice(3)}`;
+    return raw;
+}
+
+function parseIsoDateTime(value: string, fallbackTimeZone?: string): ParsedDateTime | undefined {
+    const match = value.match(/^(\d{4}-\d{2}-\d{2})T(\d{2}:\d{2})(?::\d{2}(?:\.\d+)?)?(Z|[+-]\d{2}:\d{2}|[+-]\d{4})?$/i);
+    if (!match) return undefined;
+    return {
+        date: match[1],
+        hm: match[2],
+        tz: normalizeOffset(match[3]) ?? fallbackTimeZone,
+    };
+}
+
+function formatParsedDateTime(parsed: ParsedDateTime): string {
+    return parsed.tz ? `${parsed.date} ${parsed.hm} (${parsed.tz})` : `${parsed.date} ${parsed.hm}`;
+}
+
+function formatDateTime(value: string, fallbackTimeZone?: string): string {
+    const parsed = parseIsoDateTime(value, fallbackTimeZone);
+    if (parsed) return formatParsedDateTime(parsed);
+    return fallbackTimeZone ? `${value} (${fallbackTimeZone})` : value;
+}
+
+function formatTimeRange(startRaw: unknown, endRaw: unknown, timeZoneRaw?: unknown): string | undefined {
     const start = readNonEmptyString(startRaw);
     const end = readNonEmptyString(endRaw);
+    const fallbackTz = readNonEmptyString(timeZoneRaw);
     if (!start && !end) return undefined;
     if (start && end) {
-        const startFormatted = formatDateTime(start);
-        const endFormatted = formatDateTime(end);
-        const startDate = startFormatted.slice(0, 10);
-        const endDate = endFormatted.slice(0, 10);
-        if (startDate.length === 10 && startDate === endDate && endFormatted.length > 11) {
-            return `${startFormatted} - ${endFormatted.slice(11)}`;
+        const parsedStart = parseIsoDateTime(start, fallbackTz);
+        const parsedEnd = parseIsoDateTime(end, fallbackTz);
+        if (parsedStart && parsedEnd && parsedStart.date === parsedEnd.date && parsedStart.tz === parsedEnd.tz) {
+            const suffix = parsedStart.tz ? ` (${parsedStart.tz})` : '';
+            return `${parsedStart.date} ${parsedStart.hm} - ${parsedEnd.hm}${suffix}`;
         }
-        return `${startFormatted} - ${endFormatted}`;
+        return `${formatDateTime(start, fallbackTz)} - ${formatDateTime(end, fallbackTz)}`;
     }
-    return formatDateTime((start ?? end)!);
+    return formatDateTime((start ?? end)!, fallbackTz);
 }
 
 function extractAttendeeEmails(params: Record<string, unknown>): string | undefined {
@@ -224,7 +251,11 @@ function extractGoogleFields(
 
     if (product === 'calendar') {
         pushField(fields, t('assistant.approvalField.title', '标题'), readNonEmptyString(params.summary));
-        pushField(fields, t('assistant.approvalField.time', '时间'), formatTimeRange(params.startTime, params.endTime));
+        pushField(
+            fields,
+            t('assistant.approvalField.time', '时间'),
+            formatTimeRange(params.startTime, params.endTime, params.timeZone),
+        );
         const calendarId = readNonEmptyString(params.calendarId);
         if (calendarId) {
             pushField(
