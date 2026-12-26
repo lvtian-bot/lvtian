@@ -205,14 +205,19 @@ describe('从绿天底栏进入动态', () => {
         });
     };
 
-    it('从闪念标题进入设置并原路返回，再点闪念标签只滚回顶部', async () => {
+    it('从「我」进入闪念设置，返回时回到「我」', async () => {
+        await mount();
+        await tapTab('Me');
+        await openRow('闪念设置', MeScreen);
+        expect(navigation.getCurrentRoute()?.name).toBe('FlashNoteConfig');
+        await act(async () => navigation.goBack());
+        expect(navigation.getCurrentRoute()?.name).toBe('MeScreen');
+    });
+
+    it('再次点闪念标签只滚回顶部', async () => {
         const scroll = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
         await mount();
         await tapTab('Flash');
-        await press('闪念设置');
-        expect(navigation.getCurrentRoute()?.name).toBe('FlashNoteConfig');
-        await act(async () => navigation.goBack());
-        expect(navigation.getCurrentRoute()?.name).toBe('FlashScreen');
         const syncCount = jest.mocked(flashNoteService.syncAll).mock.calls.length;
         await tapTab('Flash');
         await act(async () => { await new Promise(requestAnimationFrame); });
@@ -384,7 +389,7 @@ describe('从绿天底栏进入动态', () => {
         const flashShade = overlay(flash, 20);
         expect(flashList.findByType(TabHomeTitle).props.label).toBe('闪念');
         expect(flashList.findAllByProps({ accessibilityLabel: '搜索闪念' }).length).toBeGreaterThan(0);
-        expect(flashList.findAllByProps({ accessibilityLabel: '闪念设置' }).length).toBeGreaterThan(0);
+        expect(flashList.findAllByProps({ accessibilityLabel: '闪念设置' })).toHaveLength(0);
         expectScrollInsets(flashList);
         expect(StyleSheet.flatten(flashList.props.contentContainerStyle).paddingTop).toBe(flashShade.height);
 
@@ -402,10 +407,14 @@ describe('从绿天底栏进入动态', () => {
         expect(meScroll.findByType(SafeAreaView).props.edges).toEqual(['top']);
     });
 
-    it('非 Android 底栏省略录音，保留其他四个入口', async () => {
+    it('非 Android 隐藏录音标签和录音设置，保留闪念设置', async () => {
         Platform.OS = 'ios';
         await mount();
         expect(navigation.getRootState()?.routes[0].state?.routeNames).toEqual(['Chat', 'Space', 'Flash', 'Me']);
+        await tapTab('Me');
+        const rows = renderer.root.findByType(MeScreen).findAllByType(SettingsRow);
+        expect(rows.some(row => row.props.title === '录音设置')).toBe(false);
+        expect(rows.find(row => row.props.title === '闪念设置')?.props.last).toBe(true);
     });
 
     it('头像入口默认显示工作记录，切换任务时保留头像、列表和返回路径', async () => {

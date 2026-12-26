@@ -289,8 +289,7 @@ export function RecordingsScreen({ navigation }: Props) {
                 sections={sections}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
-                ListHeaderComponent={<TabFeedHeader label={t('recordings.title')}
-                    settingsLabel={t('recordings.settings')} onSettings={() => navigation.navigate('RecordingSettings')} />}
+                ListHeaderComponent={<TabFeedHeader label={t('recordings.title')} />}
                 keyExtractor={item => item.id}
                 contentContainerStyle={[listStyle, { paddingBottom: startButtonBottom + startButtonHeight + theme.spacing.md }]}
                 stickySectionHeadersEnabled={false}

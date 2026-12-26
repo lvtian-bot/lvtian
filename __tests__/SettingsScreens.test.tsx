@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Alert, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Platform, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getLocales } from 'expo-localization';
@@ -200,7 +200,7 @@ describe('设置页面', () => {
         expect(sync).toHaveBeenCalledTimes(2);
     });
 
-    it('「我」页在头像下方展示两组卡片，不渲染缓存管理', async () => {
+    it('「我」页在头像下方展示三组卡片，不渲染缓存管理', async () => {
         await ReactTestRenderer.act(async () => {
             currentRenderer = renderMeScreen();
         });
@@ -212,7 +212,9 @@ describe('设置页面', () => {
         expect(allTexts).toContain('绿天');
         const groups = root.findAllByType(SettingsGroup);
         expect(groups.map(group => group.findAllByType(SettingsRow).map(row => row.props.title))).toEqual([
-            ['AI 智能体', '连接器'], ['App 设置', '关于'],
+            ['AI 智能体', '连接器'],
+            Platform.OS === 'android' ? ['闪念设置', '录音设置'] : ['闪念设置'],
+            ['App 设置', '关于'],
         ]);
         for (const group of groups) {
             expect(StyleSheet.flatten(group.parent?.props.style).marginBottom).toBe(theme.spacing.s);
