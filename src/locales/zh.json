@@ -877,18 +877,14 @@
     "unavailable": "此服务端暂时无法管理模型凭据。",
     "httpsRequired": "请使用 HTTPS 连接绿天服务端。",
     "requestFailed": "请求未完成，请检查服务连接后重试。",
-    "loadingUsage": "正在读取订阅与余额…",
-    "usageFailed": "订阅与余额读取失败",
     "chatGptSaved": "ChatGPT 账号已授权",
     "deepSeekSaved": "DeepSeek API Key 已验证并保存"
   },
   "accountUsage": {
     "title": "订阅与余额",
-    "refresh": "刷新",
     "chatgptTitle": "ChatGPT 订阅",
     "deepseekTitle": "DeepSeek API",
     "insufficientBalance": "余额不足",
-    "badgePendingRefresh": "待刷新",
     "badgePaused": "已暂停",
     "badgeAuthInvalid": "密钥无效",
     "windowHours": "{{count}} 小时额度",

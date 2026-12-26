@@ -1,7 +1,6 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useMemo, useRef, useState } from 'react';
 import { View, Text, StyleSheet, TouchableOpacity, ActivityIndicator, ScrollView } from 'react-native';
-import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
 import { useFocusEffect, useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -14,7 +13,7 @@ import {
     heartbeatMinutes,
     fetchModelSelection, fetchPermissionMode, updateModelSelection, updatePermissionMode, type PermissionMode,
 } from '../services/agentRemoteSettings';
-import { modelDisplayCache, permissionDisplayCache } from '../services/agentSettingsDisplayCache';
+import { heartbeatDisplayCache, modelDisplayCache, permissionDisplayCache } from '../services/agentSettingsDisplayCache';
 import { displayCacheIdentity } from '../services/serverDisplayCache';
 import { groupModels } from '../utils/modelCatalog';
 import type { AgentModelOption, ModelSelectionSnapshot } from '../types/assistantProtocol';
@@ -114,10 +113,6 @@ export const AgentConfigScreen = () => {
         useAccountUsageStore.getState().invalidate();
         refreshUsage(credentialsConnection, { forceRefresh: true, scope: 'all' }).catch(() => undefined);
     }, [credentialsConnection, refreshUsage]);
-
-    useFocusEffect(useCallback(() => {
-        loadCachedUsage(expectedUsageIdentity);
-    }, [expectedUsageIdentity, loadCachedUsage]));
 
     const permissionLabel = (mode: PermissionMode): string =>
         mode === 'danger-full-access'
@@ -237,40 +232,64 @@ export const AgentConfigScreen = () => {
     }, false);
 
     const [heartbeat, setHeartbeat] = useState<{ identity: string; minutes: number }>();
+    const [heartbeatFailure, setHeartbeatFailure] = useState<string>();
     const heartbeatRevision = useRef(0);
-    const [heartbeatFailed, setHeartbeatFailed] = useState(false);
-    const page = usePageRefresh(expectedUsageIdentity, async (signal, trigger) => {
+    const minutes = heartbeat?.identity === expectedUsageIdentity
+        ? heartbeat.minutes : heartbeatDisplayCache.peek(expectedUsageIdentity);
+
+    useFocusEffect(useCallback(() => {
+        loadCachedUsage(expectedUsageIdentity);
         const revision = heartbeatRevision.current;
-        const [model, permission, minutes] = await Promise.all([
-            modelSetting.refresh(), permissionSetting.refresh(),
-            heartbeatMinutes(serverUrl, deviceKeyFingerprint).catch(() => undefined),
+        let active = true;
+        heartbeatDisplayCache.read(expectedUsageIdentity).then(cached => {
+            if (active && cached !== undefined && revision === heartbeatRevision.current) {
+                setHeartbeat({ identity: expectedUsageIdentity, minutes: cached });
+            }
+        });
+        return () => { active = false; };
+    }, [expectedUsageIdentity, loadCachedUsage]));
+
+    const rememberHeartbeat = (value: number) => {
+        const current = useAssistantStore.getState();
+        if (current.serverUrl !== serverUrl || current.deviceKeyFingerprint !== deviceKeyFingerprint) return;
+        heartbeatRevision.current++;
+        heartbeatDisplayCache.write(expectedUsageIdentity, value);
+        setHeartbeat({ identity: expectedUsageIdentity, minutes: value });
+        setHeartbeatFailure(undefined);
+    };
+
+    const refreshHeartbeat = async (signal: AbortSignal) => {
+        const revision = heartbeatRevision.current;
+        const value = await heartbeatMinutes(serverUrl, deviceKeyFingerprint).catch(() => undefined);
+        if (signal.aborted) return false;
+        // 本次读取期间保存的新值优先，旧回执不能撤销保存或制造失败提示。
+        if (revision !== heartbeatRevision.current) return true;
+        if (value === undefined) {
+            setHeartbeatFailure(expectedUsageIdentity);
+            return false;
+        }
+        rememberHeartbeat(value);
+        return true;
+    };
+
+    const page = usePageRefresh(expectedUsageIdentity, async (signal, trigger) => {
+        // 各项就绪即展示，整页进度才需要等待所有请求结束。
+        const [model, permission, heartbeatReady] = await Promise.all([
+            modelSetting.refresh(), permissionSetting.refresh(), refreshHeartbeat(signal),
             refreshUsage({ serverUrl, keyFingerprint: deviceKeyFingerprint }, { forceRefresh: trigger === 'manual', scope: 'all' }),
         ]);
-        if (signal.aborted) return false;
-        if (revision === heartbeatRevision.current) {
-            setHeartbeatFailed(minutes === undefined);
-            if (minutes !== undefined) setHeartbeat({ identity: expectedUsageIdentity, minutes });
-        }
-        return model && permission && minutes !== undefined && !useAccountUsageStore.getState().errorCode;
+        return model && permission && heartbeatReady && !useAccountUsageStore.getState().errorCode;
     }, isConnected);
     const feedback = usePageFeedback({
         busy: page.busy || usageLoading, manual: usageManualRefreshing,
         hasData: !!((usageMatches && usageSnapshot) || modelSetting.value || permissionSetting.value
-            || heartbeat?.identity === expectedUsageIdentity),
+            || minutes !== undefined),
         offline: !!expectedUsageIdentity && (page.offline || !isConnected),
-        failed: isConnected && (heartbeatFailed || permissionSetting.readState === 'error' || modelSetting.readState === 'error'
+        failed: isConnected && (heartbeatFailure === expectedUsageIdentity || permissionSetting.readState === 'error' || modelSetting.readState === 'error'
             || !!modelSetting.value?.failedProviders?.length || (usageMatches && !!usageErrorCode)),
         onRefresh: () => page.refresh(),
     });
     useRefreshTitle(navigation, feedback.indicator);
-    const retry = feedback.retry;
-    const headerRight = useCallback(() => (
-        <TouchableOpacity accessibilityRole="button" accessibilityLabel={t('accountUsage.refresh')}
-            disabled={!isConnected || usageLoading || page.busy} onPress={retry} hitSlop={8} style={styles.headerButton}>
-            <MaterialCommunityIcons name="refresh" size={22} color={isConnected ? colors.text : colors.textTertiary} />
-        </TouchableOpacity>
-    ), [t, isConnected, usageLoading, page.busy, retry, styles, colors]);
-    useLayoutEffect(() => { navigation.setOptions({ headerRight }); }, [navigation, headerRight]);
 
     const [activePicker, setActivePicker] = useState<'permission' | 'model' | 'reasoning' | null>(null);
 
@@ -298,7 +317,8 @@ export const AgentConfigScreen = () => {
     const reasoning = current?.reasoning;
     const effortFailed = reasoning === null || modelSetting.readState === 'error';
     const content = feedback.emptyError ?? (
-        <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+        <ScrollView style={styles.container} contentContainerStyle={styles.content}
+            refreshControl={isConnected ? feedback.refreshControl : undefined}>
             <View style={styles.section}>
                 <SettingsGroupLabel plain>{t('settings.agentExecGroup')}</SettingsGroupLabel>
                 <SettingsGroup>
@@ -328,12 +348,7 @@ export const AgentConfigScreen = () => {
                         />
                     )}
                     <HeartbeatSetting key={expectedUsageIdentity} connection={isConnected ? credentialsConnection : undefined}
-                        minutes={heartbeat?.identity === expectedUsageIdentity ? heartbeat.minutes : undefined}
-                        onSave={minutes => {
-                            heartbeatRevision.current++;
-                            setHeartbeatFailed(false);
-                            setHeartbeat({ identity: expectedUsageIdentity, minutes });
-                        }} />
+                        minutes={minutes} onSave={rememberHeartbeat} />
                 </SettingsGroup>
             </View>
 
@@ -342,9 +357,6 @@ export const AgentConfigScreen = () => {
                 connection={credentialsConnection}
                 onCredentialsSaved={onCredentialsSaved}
                 snapshot={usageMatches ? usageSnapshot : null}
-                loading={usageLoading}
-                errorCode={usageMatches ? usageErrorCode : null}
-                onRetry={isConnected ? retry : undefined}
             />
 
             <SettingsSheet
@@ -459,12 +471,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     },
     content: { ...pageCardStyles(colors).pageInset, paddingVertical: 20, gap: 20 },
     section: { gap: 8 },
-    headerButton: {
-        width: 34,
-        height: 32,
-        alignItems: 'center',
-        justifyContent: 'center',
-    },
     choices: {
         paddingHorizontal: 12,
         paddingBottom: 8,
