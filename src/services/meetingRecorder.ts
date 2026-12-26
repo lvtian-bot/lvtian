@@ -11,12 +11,11 @@ import { queueRecordingUpload } from './recordingUpload';
 type Phase = 'idle' | 'starting' | 'recording' | 'paused' | 'saving' | 'saveFailed' | 'discarding' | 'discardFailed';
 type Notice = 'microphoneDenied' | 'startFailed' | 'recordingFailed' | 'interrupted' | 'interruptedWithoutFile';
 
-export const waveformWindowMillis = 12_000;
-const meterIntervalMillis = 125;
+const meterIntervalMillis = 100;
 
-export interface MeterReading {
-    at: number;
+export interface LiveMeter {
     decibels: number;
+    seq: number;
 }
 
 interface RecordingViewState {
@@ -24,7 +23,7 @@ interface RecordingViewState {
     durationMillis: number;
     notice: Notice | null;
     notificationDenied: boolean;
-    waveform: MeterReading[];
+    meter: LiveMeter | null;
     lastSaved: LocalRecording | null;
 }
 
@@ -46,7 +45,7 @@ export const useMeetingRecorder = create<RecordingViewState>(() => ({
     durationMillis: 0,
     notice: null,
     notificationDenied: false,
-    waveform: [],
+    meter: null,
     lastSaved: null,
 }));
 
@@ -75,7 +74,7 @@ function stopWatching() {
 
 function reset(notice: Notice | null) {
     session = undefined;
-    useMeetingRecorder.setState({ phase: 'idle', durationMillis: 0, notice });
+    useMeetingRecorder.setState({ phase: 'idle', durationMillis: 0, notice, meter: null });
 }
 
 async function save(active: Session) {
@@ -106,7 +105,7 @@ async function complete(result: StopResult) {
         || !result.recordingUri?.endsWith('/meeting-' + active.id + '.m4a')) return;
     active.result = { ...result, wasInterrupted: result.wasInterrupted || active.wasInterrupted };
     stopWatching();
-    useMeetingRecorder.setState({ phase: 'saving' });
+    useMeetingRecorder.setState({ phase: 'saving', meter: null });
     if (result.url) {
         await save(active);
     } else {
@@ -136,21 +135,20 @@ function refreshStatus() {
         const durationMillis = status.durationMillis;
         if (phase !== 'recording' || AppState.currentState !== 'active'
             || status.metering === undefined || !Number.isFinite(status.metering)) {
-            return { durationMillis };
+            if (state.durationMillis === durationMillis && state.meter === null) return state;
+            return { durationMillis, meter: null };
         }
-        const waveform = state.waveform.filter(reading => reading.at >= durationMillis - waveformWindowMillis);
-        const last = waveform.at(-1);
-        if (!last || durationMillis - last.at >= meterIntervalMillis / 2) {
-            waveform.push({ at: durationMillis, decibels: status.metering });
-        }
-        return { durationMillis, waveform };
+        return {
+            durationMillis,
+            meter: { decibels: status.metering, seq: (state.meter?.seq ?? 0) + 1 },
+        };
     });
 }
 
 async function start(isScreenActive: () => boolean) {
     if (useMeetingRecorder.getState().phase !== 'idle' || AppState.currentState !== 'active') return;
     useMeetingRecorder.setState({
-        phase: 'starting', durationMillis: 0, notice: null, waveform: [], lastSaved: null,
+        phase: 'starting', durationMillis: 0, notice: null, meter: null, lastSaved: null,
     });
     try {
         const pending = await fsService.getPendingRecording();
@@ -203,7 +201,11 @@ async function start(isScreenActive: () => boolean) {
         useMeetingRecorder.setState({ phase: 'recording' });
         timer = setInterval(refreshStatus, meterIntervalMillis);
         appStateSubscription = AppState.addEventListener('change', state => {
-            if (state === 'active') refreshStatus();
+            if (state === 'active') {
+                refreshStatus();
+            } else {
+                useMeetingRecorder.setState(current => (current.meter === null ? current : { meter: null }));
+            }
         });
         refreshStatus();
     } catch (error) {
@@ -219,7 +221,7 @@ function pause() {
     if (!recorder || useMeetingRecorder.getState().phase !== 'recording') return;
     try {
         recorder.pause();
-        useMeetingRecorder.setState({ phase: 'paused' });
+        useMeetingRecorder.setState({ phase: 'paused', meter: null });
         refreshStatus();
     } catch (error) {
         console.warn('[recording pause]', error);
@@ -244,7 +246,7 @@ async function stop(wasInterrupted = false) {
     if (!recorder || (phase !== 'recording' && phase !== 'paused')) return;
     const active = session;
     if (!active) return;
-    useMeetingRecorder.setState({ phase: 'saving' });
+    useMeetingRecorder.setState({ phase: 'saving', meter: null });
     active.wasInterrupted = wasInterrupted;
     try {
         await recorder.stop();
@@ -267,7 +269,7 @@ async function discard(): Promise<boolean> {
     if (!recorder || !active || active.result
         || (phase !== 'recording' && phase !== 'paused' && phase !== 'discardFailed')) return false;
     // Claim the session before native stop can emit its normal save event.
-    useMeetingRecorder.setState({ phase: 'discarding' });
+    useMeetingRecorder.setState({ phase: 'discarding', meter: null });
     stopWatching();
     try {
         await recorder.stop();
