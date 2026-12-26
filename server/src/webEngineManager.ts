@@ -1374,9 +1374,14 @@ export class WebEngineManager {
                 const active = this.runtimes.get('main');
                 if (!this.googleWorkspace || active?.source !== 'user' || active.engineSessionId !== engineId
                     || this.activeSessions.get('main')?.finished) return JSON.stringify({ error: 'workspace_unavailable' });
-                return this.googleWorkspace.tools.call(call, async (prompt, opSignal, choices) => {
+                return this.googleWorkspace.tools.call(call, async (prompt, opSignal, choices, meta) => {
                     if (this.runtimes.get('main') !== active || this.activeSessions.get('main')?.finished) return false;
-                    return this.waitForApproval('main', active, { prompt, choices }, opSignal);
+                    return this.waitForApproval('main', active, {
+                        prompt,
+                        toolName: meta?.toolName,
+                        params: meta?.params,
+                        choices,
+                    }, opSignal);
                 }, AbortSignal.any([signal, active.workspaceLifetime.signal]));
             },
         });

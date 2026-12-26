@@ -26,7 +26,7 @@ const identityLayout = {
     nameLineHeight: 20,
 };
 
-type HeaderStatusTone = 'neutral' | 'warn' | 'danger';
+type HeaderStatusTone = 'neutral' | 'accent' | 'warn' | 'danger';
 type HeaderStatusIndicator = 'spinner' | 'cloud-off' | 'error-outline';
 
 interface HeaderStatusPresentation {
@@ -155,7 +155,10 @@ export function ChatHeader({ onOpenWorkRecords, avatarRef, onHeightChange, onNam
     const name = displayName ?? t('about.appName');
     const status: HeaderStatusPresentation | undefined = headerMode !== 'title'
         ? getHeaderStatusPresentation(headerMode, t)
-        : activity && { text: t(`assistant.headerActivity.${activity}`), tone: 'neutral' };
+        : activity && {
+            text: t(`assistant.headerActivity.${activity}`),
+            tone: activity === 'approval' ? 'accent' : 'neutral',
+        };
 
     return (
         <SafeAreaView edges={['top', 'left', 'right']} style={styles.container} pointerEvents="box-none"
@@ -191,6 +194,7 @@ export function ChatHeader({ onOpenWorkRecords, avatarRef, onHeightChange, onNam
                                 testID="chat-header-status-text"
                                 style={[
                                     styles.statusText,
+                                    status.tone === 'accent' && styles.statusTextAccent,
                                     status.tone === 'warn' && styles.statusTextWarn,
                                     status.tone === 'danger' && styles.statusTextDanger,
                                 ]}
@@ -256,6 +260,10 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         lineHeight: 16,
         includeFontPadding: false,
         flexShrink: 1,
+    },
+    statusTextAccent: {
+        color: colors.primaryDark,
+        fontWeight: '500',
     },
     statusTextWarn: {
         color: colors.warnText,

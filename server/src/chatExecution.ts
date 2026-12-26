@@ -3,6 +3,7 @@ import type { WebEngineManager, EngineCallbacks, EngineStatusPayload } from './w
 import { ChatQuestions } from './chatQuestions.js';
 import { chatAttachments } from './chatHistory.js';
 import { resolveQuote } from './chatQuote.js';
+import { redact } from './chatRedaction.js';
 import type { ChatReplyImages } from './chatReplyImages.js';
 import type { TaskReportStore } from './nativeTaskReporting.js';
 import type { AssistantMessage, ChatAttachment, ClientMessage, ServerMessage } from './protocol.js';
@@ -280,16 +281,17 @@ export class ChatExecution {
             },
             onApprovalRequest: (request) => {
                 if (turn.finished) return;
-                const seq = this.sessionManager.setTaskState(sessionId, 'awaiting_approval', request, assistantMessageId);
+                const safeRequest = redact(request);
+                const seq = this.sessionManager.setTaskState(sessionId, 'awaiting_approval', safeRequest, assistantMessageId);
                 this.services.broadcast(sessionId, {
                     type: 'approval_request',
                     seq,
                     sessionId,
-                    approvalId: request.approvalId,
-                    prompt: request.prompt,
-                    toolName: request.toolName,
-                    params: request.params,
-                    choices: request.choices,
+                    approvalId: safeRequest.approvalId,
+                    prompt: safeRequest.prompt,
+                    toolName: safeRequest.toolName,
+                    params: safeRequest.params,
+                    choices: safeRequest.choices,
                 });
             },
             onStatusChange: (status, payload) => {
