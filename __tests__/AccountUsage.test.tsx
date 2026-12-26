@@ -1,6 +1,6 @@
 import React from 'react';
 import ReactTestRenderer, { act } from 'react-test-renderer';
-import { Alert, Text, TextInput } from 'react-native';
+import { Alert, ScrollView, Text, TextInput } from 'react-native';
 import { fetch } from 'expo/fetch';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import i18n from '../src/i18n';
@@ -18,6 +18,7 @@ import * as agentRemoteSettings from '../src/services/agentRemoteSettings';
 import { accountUsageIdentity, useAccountUsageStore } from '../src/store/useAccountUsageStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { cacheSessionToken, clearAllAuthSessions } from '../src/services/assistantAuthSession';
+import { heartbeatDisplayCache } from '../src/services/agentSettingsDisplayCache';
 import { displayCacheIdentity } from '../src/services/serverDisplayCache';
 import { readOperationReports, resetOperationDiagnosticsState } from '../src/services/operationDiagnostics';
 
@@ -193,7 +194,7 @@ describe('AccountUsageGroups 渲染', () => {
     };
 
     it('正常数据按分组展示额度与余额，不含说明文字', async () => {
-        const texts = await render({ snapshot: makeSnapshot(), loading: false, errorCode: null, onRetry: jest.fn() });
+        const texts = await render({ snapshot: makeSnapshot() });
         expect(texts).toContain('ChatGPT');
         expect(texts).toContain('ChatGPT 账号');
         expect(texts).toContain('已登录 · Pro Lite');
@@ -209,7 +210,7 @@ describe('AccountUsageGroups 渲染', () => {
         mockFetchResponse({ chatgptConfigured: true, deepseekConfigured: true });
         const texts = await render({
             snapshot: makeSnapshot({ chatgpt: { status: 'auth_expired', planType: 'prolite', windows: [], credits: null } }),
-            connection, loading: false, errorCode: null,
+            connection,
         });
         expect(texts).toEqual(expect.arrayContaining(['授权已失效', '需重新登录', '¥29.73']));
         expect(texts).not.toContain('已登录 · Pro Lite');
@@ -228,34 +229,27 @@ describe('AccountUsageGroups 渲染', () => {
                 chatgpt: { status: 'rate_limited', planType: 'prolite', windows: [], credits: null },
                 deepseek: { status: 'ok', isAvailable: false, balances: [] },
             }),
-            loading: false,
-            errorCode: null,
-            onRetry: jest.fn(),
         });
         expect(texts).toContain('已暂停');
         expect(texts).toContain('余额不足');
     });
 
-    it('已有快照后刷新失败，仍保留数据并显示可重试的错误行', async () => {
-        const onRetry = jest.fn();
-        const texts = await render({ snapshot: makeSnapshot(), loading: false, errorCode: 'timeout', onRetry });
-        expect(texts).toContain('¥29.73');
-        expect(texts).toContain('订阅与余额读取失败');
-        const rows = renderer!.root.findAllByType(SettingsRow);
-        rows[rows.length - 1].props.onPress();
-        expect(onRetry).toHaveBeenCalled();
+    it('密钥无效仍保留业务提示', async () => {
+        const texts = await render({ snapshot: makeSnapshot({ deepseek: { status: 'auth_invalid', isAvailable: null, balances: [] } }) });
+        expect(texts).toContain('密钥无效');
     });
 
     it('英文下额度窗口有译文', async () => {
         await i18n.changeLanguage('en');
-        const texts = await render({ snapshot: makeSnapshot(), loading: false, errorCode: null, onRetry: jest.fn() });
+        const texts = await render({ snapshot: makeSnapshot() });
         expect(texts).toContain('7 days quota');
     });
 
     it('余额未加载时可以填写密钥，居中表单验证保存后清除输入', async () => {
         const onSaved = jest.fn();
         mockFetchResponse({ chatgptConfigured: false, deepseekConfigured: false });
-        const texts = await render({ snapshot: null, loading: true, errorCode: null, onRetry: jest.fn(), connection }, onSaved);
+        const texts = await render({ snapshot: null, connection }, onSaved);
+        expect(texts).not.toContain('正在读取订阅与余额…');
         expect(texts).toContain('未登录');
         expect(texts).toContain('未配置');
         await act(async () => {
@@ -277,16 +271,7 @@ describe('AccountUsageGroups 渲染', () => {
         expect(renderer!.root.findAllByType(SettingsFieldInput)).toHaveLength(0);
         expect(onSaved).toHaveBeenCalledTimes(1);
     });
-
-    it('无快照时失败可点击重试', async () => {
-        const onRetry = jest.fn();
-        await render({ snapshot: null, loading: false, errorCode: 'timeout', onRetry });
-        const row = renderer!.root.findAllByType(SettingsRow).find(item => item.props.value === '重试')!;
-        row.props.onPress();
-        expect(onRetry).toHaveBeenCalled();
-    });
 });
-
 
 describe('AI 智能体页离线快照', () => {
     const usage = useAccountUsageStore.getState();
@@ -295,6 +280,7 @@ describe('AI 智能体页离线快照', () => {
     let renderer: ReactTestRenderer.ReactTestRenderer | undefined;
 
     beforeEach(async () => {
+        mockNavigation.setOptions.mockClear();
         usage.invalidate();
         await usage.loadCached(accountUsageIdentity(connection));
         usage.clear();
@@ -316,6 +302,101 @@ describe('AI 智能体页离线快照', () => {
             connectionState: initialConnection.connectionState,
         });
         jest.restoreAllMocks();
+    });
+
+    const mountSettings = async (fingerprint: string, online = true) => {
+        useAssistantStore.setState({ serverUrl: connection.serverUrl, deviceKeyFingerprint: fingerprint,
+            connectionState: online ? 'connected' : 'disconnected' });
+        await act(async () => {
+            renderer = ReactTestRenderer.create(<SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                <AgentConfigScreen />
+            </SafeAreaInsetsContext.Provider>);
+        });
+    };
+    const heartbeatRow = () => renderer!.root.findAllByType(SettingsRow).find(item => item.props.title === '心跳间隔（分钟）')!;
+    const pull = () => act(async () => { renderer!.root.findByType(ScrollView).props.refreshControl.props.onRefresh(); });
+    const headerIndicator = () => mockNavigation.setOptions.mock.lastCall?.[0].headerTitle?.({ children: 'AI 智能体' }).props.children[1];
+
+    it('心跳先显示本机值，联网确认后立即更新，不等订阅与余额', async () => {
+        const fingerprint = 'fast-heartbeat';
+        const identity = displayCacheIdentity(connection.serverUrl, fingerprint);
+        await AsyncStorage.setItem('lvtian-agent-heartbeat-display-v1', JSON.stringify({ identity, value: 15 }));
+        const heartbeat = Promise.withResolvers<number>();
+        const balance = Promise.withResolvers<AccountUsageSnapshot>();
+        jest.spyOn(agentRemoteSettings, 'heartbeatMinutes').mockReturnValue(heartbeat.promise);
+        jest.spyOn(accountUsageService, 'fetchUsage').mockReturnValue(balance.promise);
+        await mountSettings(fingerprint);
+        expect(heartbeatRow().props.value).toBe('15');
+        await act(async () => { heartbeat.resolve(45); });
+        expect(heartbeatRow().props.value).toBe('45');
+        expect(heartbeatDisplayCache.peek(identity)).toBe(45);
+        expect(renderer!.root.findAllByType(Text).map(n => n.props.children)).not.toContain('正在读取订阅与余额…');
+        await act(async () => { balance.resolve(makeSnapshot()); });
+        expect(heartbeatRow().props.value).toBe('45');
+    });
+
+    it('下拉刷新所有设置并合并在途请求，余额失败只在标题旁重试', async () => {
+        jest.mocked(agentRemoteSettings.fetchPermissionMode).mockResolvedValue('workspace-write');
+        jest.mocked(agentRemoteSettings.fetchModelSelection).mockResolvedValue({ provider: 'custom', model: 'model' });
+        const heartbeat = jest.spyOn(agentRemoteSettings, 'heartbeatMinutes').mockResolvedValue(12);
+        const balance = jest.spyOn(accountUsageService, 'fetchUsage').mockResolvedValue(makeSnapshot());
+        await mountSettings('pull-settings');
+        expect(mockNavigation.setOptions.mock.calls.some(([options]) => 'headerRight' in options)).toBe(false);
+        const deferred = Promise.withResolvers<AccountUsageSnapshot>();
+        balance.mockReturnValueOnce(deferred.promise);
+        await pull();
+        await pull();
+        expect(heartbeat).toHaveBeenCalledTimes(2);
+        expect(agentRemoteSettings.fetchPermissionMode).toHaveBeenCalledTimes(2);
+        expect(agentRemoteSettings.fetchModelSelection).toHaveBeenCalledTimes(2);
+        expect(balance).toHaveBeenCalledTimes(2);
+        expect(balance.mock.lastCall?.[1]?.forceRefresh).toBe(true);
+        expect(headerIndicator().props.label).toBe('读取中…');
+        await act(async () => { deferred.reject(new Error('offline')); });
+        const labels = renderer!.root.findAllByType(Text).flatMap(n => n.props.children);
+        expect(labels).toContain('¥29.73');
+        expect(labels).not.toContain('订阅与余额读取失败');
+        expect(labels).not.toContain('重试');
+        expect(headerIndicator().props.accessibilityLabel).toBe('刷新失败');
+        await act(async () => { headerIndicator().props.onPress(); });
+        expect(balance).toHaveBeenCalledTimes(3);
+        expect(headerIndicator()).toBeUndefined();
+    });
+
+    it('离线重开可直接显示零值，换设备或服务地址不能串用旧缓存', async () => {
+        const identity = displayCacheIdentity(connection.serverUrl, 'offline-heartbeat');
+        await AsyncStorage.setItem('lvtian-agent-heartbeat-display-v1', JSON.stringify({ identity, value: 0 }));
+        const read = jest.spyOn(agentRemoteSettings, 'heartbeatMinutes');
+        await mountSettings('offline-heartbeat', false);
+        expect(heartbeatRow().props.value).toBe('0');
+        expect(heartbeatRow().props.onPress).toBeUndefined();
+        await act(async () => { useAssistantStore.setState({ deviceKeyFingerprint: 'new-device' }); });
+        expect(heartbeatRow().props.value).toBeUndefined();
+        await act(async () => { useAssistantStore.setState({ deviceKeyFingerprint: 'offline-heartbeat', serverUrl: 'https://other.example.com' }); });
+        expect(heartbeatRow().props.value).toBeUndefined();
+        expect(read).not.toHaveBeenCalled();
+    });
+
+    it('尚无任何设置时读取失败可在页面重试，成功后显示心跳间隔', async () => {
+        const read = jest.spyOn(agentRemoteSettings, 'heartbeatMinutes').mockRejectedValueOnce(new Error('offline')).mockResolvedValue(20);
+        jest.spyOn(accountUsageService, 'fetchUsage').mockRejectedValueOnce(new Error('offline')).mockResolvedValue(makeSnapshot());
+        await mountSettings('empty-settings');
+        expect(renderer!.root.findAllByType(Text).map(n => n.props.children)).toContain('加载失败');
+        const button = renderer!.root.findAllByProps({ accessibilityLabel: '重试' }).find(node => node.props.onPress);
+        await act(async () => { button!.props.onPress(); });
+        expect(read).toHaveBeenCalledTimes(2);
+        expect(heartbeatRow().props.value).toBe('20');
+    });
+
+    it('旧设备迟到的心跳结果不能覆盖新设备的数值或缓存', async () => {
+        const old = Promise.withResolvers<number>();
+        jest.spyOn(agentRemoteSettings, 'heartbeatMinutes').mockReturnValueOnce(old.promise).mockResolvedValue(10);
+        jest.spyOn(accountUsageService, 'fetchUsage').mockResolvedValue(makeSnapshot());
+        await mountSettings('old-heartbeat');
+        await act(async () => { useAssistantStore.setState({ deviceKeyFingerprint: 'new-heartbeat' }); });
+        await act(async () => { old.resolve(99); });
+        expect(heartbeatRow().props.value).toBe('10');
+        expect(heartbeatDisplayCache.peek(displayCacheIdentity(connection.serverUrl, 'new-heartbeat'))).toBe(10);
     });
 
     it('连接断开、离线重新进入以及恢复连接时保留可用结果', async () => {
@@ -362,7 +443,9 @@ describe('AI 智能体页离线快照', () => {
     });
 
     it('心跳读服务端分钟数，拒绝非法输入，允许保存 0', async () => {
-        const remote = jest.spyOn(agentRemoteSettings, 'heartbeatMinutes').mockResolvedValueOnce(30).mockResolvedValueOnce(0);
+        const stale = Promise.withResolvers<number>();
+        const remote = jest.spyOn(agentRemoteSettings, 'heartbeatMinutes').mockResolvedValueOnce(30)
+            .mockReturnValueOnce(stale.promise).mockResolvedValueOnce(0);
         mockFetchResponse(makeSnapshot());
         useAssistantStore.setState({ serverUrl: connection.serverUrl, deviceKeyFingerprint: connection.keyFingerprint, connectionState: 'connected' });
         await act(async () => {
@@ -372,6 +455,7 @@ describe('AI 智能体页离线快照', () => {
         });
         const row = () => renderer!.root.findAllByType(SettingsRow).find(item => item.props.title === '心跳间隔（分钟）')!;
         expect(row().props.value).toBe('30');
+        await pull();
         await act(async () => row().props.onPress());
         const save = () => renderer!.root.findAllByType(SettingsPrimaryButton).find(item => item.props.label === '保存')!;
         const edit = (value: string) => act(async () => renderer!.root.findByType(SettingsFieldInput).props.onChangeText(value));
@@ -381,6 +465,13 @@ describe('AI 智能体页离线快照', () => {
         await act(async () => save().props.onPress());
         expect(remote).toHaveBeenLastCalledWith(connection.serverUrl, connection.keyFingerprint, 0);
         expect(row().props.value).toBe('0');
+        await act(async () => { stale.resolve(30); });
+        expect(row().props.value).toBe('0');
+        expect(heartbeatDisplayCache.peek(accountUsageIdentity(connection))).toBe(0);
+        await act(async () => { renderer!.unmount(); });
+        await mountSettings(connection.keyFingerprint, false);
+        expect(heartbeatRow().props.value).toBe('0');
+        expect(remote).toHaveBeenCalledTimes(3);
     });
 
     it('模型列表居中显示，点选一次即切换，成功后只给轻提示', async () => {

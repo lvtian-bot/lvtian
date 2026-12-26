@@ -13,15 +13,12 @@ import { auxFontSizes } from '../../utils/fontSize';
 
 interface AccountUsageGroupsProps {
     snapshot: AccountUsageSnapshot | null;
-    loading: boolean;
-    errorCode: string | null;
-    onRetry?: () => void;
     connection?: AssistantHttpConnection;
     onCredentialsSaved: () => void;
 }
 
 export function AccountUsageGroups({
-    snapshot, loading, errorCode, onRetry, connection, onCredentialsSaved,
+    snapshot, connection, onCredentialsSaved,
 }: AccountUsageGroupsProps) {
     const colors = useAppColors();
     const styles = getStyles(colors);
@@ -43,8 +40,6 @@ export function AccountUsageGroups({
     const credits = chat?.status === 'ok' ? chat.credits : null;
     const balances = deepSeek?.status === 'ok' ? deepSeek.balances : [];
     const needsBalance = deepSeek?.status === 'ok' && !deepSeek.isAvailable;
-    const usageFailed = errorCode || chat?.status === 'error' || deepSeek?.status === 'error';
-    const retry = errorCode === 'unsupported' ? undefined : onRetry;
 
     return (
         <>
@@ -117,16 +112,6 @@ export function AccountUsageGroups({
                     ))}
                 </SettingsGroup>
             </View>
-            {loading && !snapshot ? (
-                <Text style={styles.note} accessibilityLiveRegion="polite">{t('modelCredentials.loadingUsage')}</Text>
-            ) : null}
-            {usageFailed ? (
-                <SettingsGroup>
-                    <SettingsRow icon="alert-circle-outline" title={t('modelCredentials.usageFailed')}
-                        value={retry ? t('common.retry') : undefined}
-                        onPress={retry} last />
-                </SettingsGroup>
-            ) : null}
             {controls.result ? (
                 <Text style={styles.result} accessibilityLiveRegion="polite">{t('modelCredentials.' + controls.result)}</Text>
             ) : null}
@@ -140,6 +125,5 @@ export function AccountUsageGroups({
 
 const getStyles = themedStyles(colors => StyleSheet.create({
     section: { gap: 8 },
-    note: { fontSize: auxFontSizes.secondary, color: colors.textSecondary },
     result: { fontSize: auxFontSizes.secondary, color: colors.text },
 }));
