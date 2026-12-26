@@ -117,7 +117,7 @@ test('真实 Web：只有完全权限的本人主聊天能指定目录，独立�
     const instructions = child.messages.filter(m => m.source?.kind === 'agent-instructions');
     assert.equal(instructions.length, 1);
     assert.match(body(instructions[0]), /仅供目标子代理的规则/);
-    assert.doesNotMatch(child.messages.map(body).join('\n'), /主聊天私有历史|父会话私有内容|个人工作区专用规则|不可自动加载的档案|不记录或复述密码/);
+    assert.doesNotMatch(child.messages.map(body).join('\n'), /主聊天私有历史|父会话私有内容|个人工作区专用规则|不可自动加载的档案|不向用户未指定的人或服务分享私人资料/);
     assert.match(body(read.messages.find(m => m.role === 'tool')), /已使用目标相对路径/);
     assert.equal(notice?.source.stopReason, 'completed');
     assert.match(body(notice), /本地测试完成/);
@@ -159,7 +159,7 @@ test('真实 Web：同目录独立与 fork 分身的后代身份分开，普通�
         assert.ok(!text.includes('带历史分身'));
         const trusted = input === 'forked' || input === 'trusted-child';
         assert.equal(text.includes('父会话私有内容'), trusted);
-        assert.equal(text.includes('不记录或复述密码'), trusted);
+        assert.equal(text.includes('不向用户未指定的人或服务分享私人资料'), trusted);
         assert.ok(!request.tools.some(name => /^(?:lvtian_subagent_at|lvtian_task_|lvtian_google_|schedule_)/.test(name)));
     }
 });
