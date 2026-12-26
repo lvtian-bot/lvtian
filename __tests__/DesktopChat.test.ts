@@ -1,5 +1,6 @@
 import { initial, reduce, type Chat } from '../desktop/src/chat';
 import type { ChatMessage, ServerMessage } from '../shared/chatProtocol';
+import { getChatTimeline } from '../src/utils/chatTimeline';
 import { validChatSync } from '../shared/chatValidation';
 
 const user: ChatMessage = { id: 'u', role: 'user', seq: 1, timestamp: 1000, status: 'sent', content: '整理周报' };
@@ -50,6 +51,41 @@ test('接收手机端消息、增量回复和后台单条广播，重复片段�
         messages: [{ ...user, id: 'report', role: 'assistant', timestamp: 1002, seq: 5, content: '后台汇报' }] });
     expect(report.messages.map(m => m.content)).toEqual([user.content, '周报完成', '后台汇报']);
     expect(report.messages[1].quickReplies).toEqual(['查看']);
+});
+
+test('停止任务会结清已排队的补充消息，未受理的请求仍可重试', () => {
+    const rejected = reduce(sending, { type: 'message_ack', messageId: 'u', seq: 0, status: 'error' });
+    expect(rejected.pending).toBe(sending.pending);
+    expect(rejected.interrupted).toBe(true);
+    const queued = reduce(sending, { type: 'message_ack', messageId: 'u', seq: 1, status: 'queued', timestamp: 1000 });
+    expect(queued.pending).toBeUndefined();
+    const stopped = reduce(queued, { type: 'message_ack', messageId: 'u', seq: 2, status: 'error', error: 'task_stopped' });
+    expect(stopped.messages).toMatchObject([{ status: 'error', errorMessage: 'task_stopped', timestamp: 1000 }]);
+});
+
+test('手机补充消息被接收后仍显示随首次回执发来的附件', () => {
+    const attachments = [{ type: 'file' as const, name: '周报.md' }];
+    const queued = reduce(initial, { type: 'message_ack', messageId: 'mobile', seq: 1, status: 'queued',
+        content: '', timestamp: 2000, attachments });
+    const sent = reduce(queued, { type: 'message_ack', messageId: 'mobile', seq: 2, content: '', status: 'sent' });
+    expect(sent.messages).toMatchObject([{ attachments, status: 'sent', timestamp: 2000 }]);
+});
+
+test('工具状态更新保留首次正文位置，已回答的问题排在补充指令之后', () => {
+    const reply = { type: 'event_chunk' as const, sessionId: 'main', messageId: 'reply' };
+    const first = reduce(initial, { ...reply, timestamp: 100, seq: 1, delta: '初稿' });
+    const added = reduce(first, { type: 'message_ack', messageId: 'u', seq: 2, timestamp: 200, content: '加上日期' });
+    const boundary = reduce(added, { ...reply, seq: 3, supplementBoundaries: [{ messageId: 'u', timestamp: 200, textOffset: 2 }] });
+    const tool = { id: 'q', name: 'ask' };
+    const started = reduce(boundary, { ...reply, seq: 4, toolCall: { ...tool, status: 'running' } });
+    const more = reduce(started, { ...reply, seq: 5, delta: '已加上日期' });
+    const answered = reduce(more, { ...reply, seq: 6, toolCall: { ...tool, status: 'done',
+        answeredQuestions: [{ question: '日期', answers: ['今天'] }] } });
+    expect(answered.messages[0].toolCallPositions).toEqual([{ toolCallId: 'q', textOffset: 2 }]);
+    const timeline = getChatTimeline(answered.messages);
+    expect(timeline.map(row => row.content)).toEqual(['初稿', '加上日期', '已加上日期']);
+    expect(timeline[0].toolCalls).toEqual([]);
+    expect(timeline[2].toolCalls?.[0].id).toBe('q');
 });
 
 test('同步校验拒绝错误会话和失配游标，任务终态清除问答与审批', () => {

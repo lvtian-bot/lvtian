@@ -69,25 +69,43 @@ export function reduce(state: Chat, event: Change): Chat {
                 ...(pending?.messageId === event.messageId && { pending: undefined, interrupted: false }) };
         case 'message_ack': {
             const own = pending?.messageId === event.messageId;
-            if (event.status === 'error') return own ? { ...state, interrupted: true } : state;
-            const content = event.content ?? (own ? pending?.content : undefined);
-            if (!validId(event.messageId) || typeof content !== 'string' || !(event.seq > 0)) return state;
+            if (!validId(event.messageId) || !Number.isSafeInteger(event.seq) || event.seq < 0) return state;
+            // 未受理的请求没有服务端序号。已入队后被停止的消息仍须合并最终回执。
+            if (event.seq === 0) return own && event.status === 'error' ? { ...state, interrupted: true } : state;
+            const old = messages.find(m => m.id === event.messageId);
+            const content = event.content ?? old?.content ?? (own ? pending?.content : undefined);
+            if (typeof content !== 'string' || (old && old.role !== 'user')) return state;
+            const message: ChatMessage = {
+                ...old, id: event.messageId, role: 'user', content, seq: event.seq,
+                quote: event.quote ?? old?.quote, attachments: event.attachments ?? old?.attachments,
+                channel: event.channel ?? old?.channel, replyTo: event.replyTo ?? old?.replyTo,
+                status: event.status ?? 'sent', errorMessage: event.error,
+                timestamp: event.timestamp ?? old?.timestamp ?? Date.now(),
+            };
             return { ...state, ...(own && { pending: undefined, interrupted: false }),
-                messages: merge(messages, [{ id: event.messageId, role: 'user', content,
-                    quote: event.quote, attachments: event.attachments, seq: event.seq,
-                    status: event.status ?? 'sent', timestamp: event.timestamp ?? Date.now() }], deleted) };
+                messages: merge(messages, [message], deleted) };
         }
         case 'event_chunk': {
             if (!validId(event.messageId) || !Number.isSafeInteger(event.seq) || event.seq <= 0 || deleted.has(event.messageId)
                 || (event.delta !== undefined && typeof event.delta !== 'string')) return state;
             const previous = messages.find(m => m.id === event.messageId);
             if (previous && (previous.seq >= event.seq || previous.role !== 'assistant')) return state;
-            const tools = new Map(previous?.toolCalls?.map(tool => [tool.id, tool]));
-            if (event.toolCall) tools.set(event.toolCall.id, event.toolCall);
+            let toolCalls = previous?.toolCalls;
+            let toolCallPositions = previous?.toolCallPositions;
+            const tool = event.toolCall;
+            if (tool) {
+                const tools = new Map(toolCalls?.map(item => [item.id, item]));
+                toolCallPositions ??= (toolCalls ?? []).map(item => ({ toolCallId: item.id, textOffset: 0 }));
+                if (!tools.has(tool.id)) toolCallPositions = [
+                    ...toolCallPositions, { toolCallId: tool.id, textOffset: previous?.content.length ?? 0 },
+                ];
+                tools.set(tool.id, tool);
+                toolCalls = [...tools.values()];
+            }
             const message: ChatMessage = {
                 ...previous, id: event.messageId, role: 'assistant', seq: event.seq, status: 'processing',
                 timestamp: previous?.timestamp ?? event.timestamp ?? Date.now(),
-                content: (previous?.content ?? '') + (event.delta ?? ''), toolCalls: [...tools.values()],
+                content: (previous?.content ?? '') + (event.delta ?? ''), toolCalls, toolCallPositions,
                 supplementBoundaries: event.supplementBoundaries ?? previous?.supplementBoundaries,
                 replyImages: event.replyImages ?? previous?.replyImages,
             };
