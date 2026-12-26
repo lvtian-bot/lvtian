@@ -13,6 +13,7 @@ import { SettingsFieldInput } from '../../src/components/settings/SettingsFieldI
 import Icon from './MaterialCommunityIcons';
 import { useSettingsFont } from './useSettingsFont';
 import { initial, reduce } from './chat';
+import { UpdateSettings, updateText } from './UpdateSettings';
 import { Conversation } from './Conversation';
 import type { Desktop, Phase } from './bridge';
 import './style.css';
@@ -67,6 +68,7 @@ function Settings({ info, phase, verify }: { info: Info; phase: Phase; verify: (
         </SettingsGroup>
         <p>{t('assistant.publicKeyHint')}</p>
         <p role="status">{t(notice || error || statusKeys[phase])}</p>
+        <UpdateSettings/>
     </section>;
 }
 
@@ -132,7 +134,10 @@ function App() {
 
 i18n.use(initReactI18next).init({
     lng: navigator.language.startsWith('zh') ? 'zh' : 'en', fallbackLng: 'zh',
-    resources: { zh: { translation: zh }, en: { translation: en } },
+    resources: {
+        zh: { translation: { ...zh, desktopUpdate: updateText.zh } },
+        en: { translation: { ...en, desktopUpdate: updateText.en } },
+    },
     interpolation: { escapeValue: false },
 }).then(() => {
     document.documentElement.lang = i18n.language;

@@ -1,20 +1,29 @@
 {
   "name": "lvtian-desktop",
   "productName": "绿天",
-  "version": "0.1.0",
+  "description": "绿天桌面客户端",
+  "author": "lvtian-bot",
   "private": true,
+  "type": "module",
   "main": "dist/main.cjs",
   "scripts": {
     "start": "npm run build && electron .",
     "build": "node build.mjs",
+    "build:win": "node ../.github/scripts/check-product-version.mjs && npm run build && electron-builder --config electron-builder.cjs --win --x64 --publish never",
     "typecheck": "tsc -p tsconfig.json"
+  },
+  "dependencies": {
+    "electron-updater": "6.8.12"
   },
   "devDependencies": {
     "@noble/ed25519": "^3.3.0",
     "@noble/hashes": "^2.5.1",
     "@types/react-dom": "^19.2.0",
     "electron": "45.8.2",
+    "electron-builder": "26.18.1",
     "i18next": "^27.2.17",
+    "js-yaml": "4.3.2",
+    "playwright-core": "1.66.1",
     "markdown-it": "^15.2.1",
     "react": "19.3.0",
     "react-dom": "19.3.0",

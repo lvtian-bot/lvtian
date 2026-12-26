@@ -314,7 +314,7 @@ lvtian/
 | **启动开发** | `npx expo start` | Metro Bundler (可加 `-c` 清缓存) |
 | **运行 Android（开发）** | `npx expo run:android` | Debug 构建，部署到真机/模拟器本地调试 |
 | **运行 iOS（开发）** | `npx expo run:ios` | Debug 构建，仅用于本地调试 |
-| **正式整包发版（云端 CI）** | 打 tag `v*` 推送 | **发版首选**：GitHub Actions 自动构建 APK 并发布 Release（操作见用户级技能 `expo-app-release`） |
+| **正式整包发版（云端 CI）** | 打 tag `v*` 推送 | **发版首选**：GitHub Actions 将 Android APK、服务端包、Windows 安装程序和更新文件一同发布到 GitHub Release（操作见用户级技能 `expo-app-release`） |
 | **构建 Android APK（本地备用）** | prebuild ＋ gradle 直构 | Windows 上 `eas build --local` 不可用（仅 Linux/macOS），操作与坑位见用户级技能 `expo-app-release` |
 | **构建 Android 正式包（云端 EAS）** | `eas build --platform android --profile production` | 对应 `eas.json` 当前为 `internal` 分发配置，默认输出 APK（用于内测/直装，若需 Play Store AAB 须另设 `app-bundle`） |
 | **构建 iOS（云端）** | `eas build --platform ios --profile production` | App Store 用，须在 EAS 云端构建 |
@@ -323,7 +323,7 @@ lvtian/
 | **Web 资源全量构建** | `npm run build:web` | 依次执行编辑器与预览两个构建 |
 | **OTA 热更新（生产通道）** | `npm run update:prod` | 核对当前原生配置已随同版本正式 Android APK 发布，再构建 Web 资源并推送 Android 更新 |
 | **OTA 热更新（预览通道）** | `npm run update:preview` | build:web 后执行 `eas update --channel preview` |
-| **桌面端** | `npm run typecheck --prefix desktop`、`npm start --prefix desktop` | [桌面主聊天](docs/桌面端/桌面主聊天.md)，按独立配置检查和启动 |
+| **桌面端** | `npm run typecheck --prefix desktop`、`npm start --prefix desktop` | [桌面主聊天](docs/桌面端/桌面主聊天.md)，Windows 云端打包使用 `npm run build:win --prefix desktop`，从根目录读取产品版本，桌面清单不单独设置版本号 |
 | **类型检查** | `npx tsc --noEmit` | 静态类型检查，修改代码后推荐运行 |
 | **代码检查** | `npx eslint .` | 代码风格检查 |
 | **运行测试** | `npx jest` | 单元测试 |

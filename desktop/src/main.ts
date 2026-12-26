@@ -3,6 +3,9 @@ import { join } from 'node:path';
 import { Connection } from './connection';
 import { formatShortFingerprint } from '../../src/services/deviceKeyCrypto';
 import { readDevice, saveAddress } from './device';
+import { version } from '../../package.json';
+import { DesktopUpdates } from './updates';
+import { windowsUpdate } from './windowsUpdate';
 
 let window: BrowserWindow | undefined;
 let connection: Connection | undefined;
@@ -33,6 +36,10 @@ else {
     });
     app.whenReady().then(() => {
         session.defaultSession.setPermissionRequestHandler((_wc, _permission, done) => done(false));
+        const updates = new DesktopUpdates(windowsUpdate, status => window?.webContents.send('update-status', status));
+        ipcMain.handle('app-version', () => app.isPackaged ? app.getVersion() : version);
+        ipcMain.handle('update-status', () => updates.current);
+        ipcMain.on('update-action', (_event, action) => { updates.run(action); });
         ipcMain.handle('info', async () => {
             if (!device) {
                 reading ??= readDevice().finally(() => { reading = undefined; });
