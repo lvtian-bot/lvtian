@@ -1,2 +1,3 @@
 import { getFontSizeMetrics } from '../../src/utils/fontSize';
-export const useSettingsFont = () => getFontSizeMetrics();
+import { usePreferences } from './preferences';
+export const useSettingsFont = () => getFontSizeMetrics(usePreferences().size);

@@ -9,9 +9,9 @@ import type { FileReference } from './chatResources';
 import Icon from './MaterialIcons';
 
 export const desktopText = {
-    zh: { earlier: '加载更早记录', save: '另存为', reveal: '打开所在文件夹', saved: '已保存',
+    zh: { renewWarning: '新设备身份无法读取旧身份的离线消息、闪念队列和本机录音。请先完成同步和导出。', earlier: '加载更早记录', save: '另存为', reveal: '打开所在文件夹', saved: '已保存',
         saving: '正在保存…', failed: '无法打开文件', saveFailed: '保存失败' },
-    en: { earlier: 'Load earlier records', save: 'Save as', reveal: 'Show in folder', saved: 'Saved',
+    en: { renewWarning: 'Sync pending chats and notes and export local recordings first. The new device identity cannot access the previous data.', earlier: 'Load earlier records', save: 'Save as', reveal: 'Show in folder', saved: 'Saved',
         saving: 'Saving…', failed: 'Unable to open file', saveFailed: 'Save failed' },
 };
 

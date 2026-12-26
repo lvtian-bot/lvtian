@@ -2,6 +2,8 @@ import type { ChatHistoryCursor, ChatHistoryPage, ClientMessage, ServerMessage }
 import { validChatMessage, validChatSync, validId } from '../../shared/chatValidation';
 import { validateAssistantServerUrl } from '../../src/utils/assistantEndpointPolicy';
 import { buildSshSigPayload, normalizeAuthHost } from '../../src/services/deviceKeyCrypto';
+import { isAttachmentBudgetExceeded, ATTACHMENT_FILE_SIZE_LIMIT } from '../../src/utils/attachmentBudget';
+import { requestRoute } from './routes';
 import { ChatResources } from './chatResources';
 import type { Action, Phase, Update } from './bridge';
 
@@ -29,6 +31,8 @@ export class Connection {
         this.notify = notify;
         this.save = save;
     }
+
+    get online() { return this.phase === 'online'; }
 
     chatResources(address: string, scope?: string) {
         if (this.phase === 'online' && address === this.endpoint?.httpUrl && scope === this.scope) return this.resources;
@@ -97,7 +101,15 @@ export class Connection {
             case 'chat_quote':
                 if (action.sessionId !== 'main' || !validId(action.messageId)
                     || typeof action.content !== 'string' || !action.content.trim()
-                    || action.content.length > 5000 || action.attachments !== undefined) return;
+                    || action.content.length > 5000 || (action.type === 'chat_quote' && !validId(action.quoteId))) return;
+                if (action.attachments && (!Array.isArray(action.attachments) || isAttachmentBudgetExceeded(action.attachments)
+                    || action.attachments.some(file => !validId(file?.name) || 'uri' in file || !['image','file'].includes(file.type)
+                        || (typeof file.data === 'string' ? Buffer.byteLength(file.data, 'base64')
+                            : typeof file.content === 'string' ? Buffer.byteLength(file.content) : Infinity) > ATTACHMENT_FILE_SIZE_LIMIT))) return;
+                break;
+            case 'withdraw_unreceived':
+            case 'cancel_queued':
+                if (action.sessionId !== 'main' || !validId(action.messageId)) return;
                 break;
             case 'stop':
                 if (action.sessionId !== 'main') return;
@@ -184,6 +196,25 @@ export class Connection {
             }
             if (this.phase === 'online' && msg.type !== 'pong') this.notify(msg);
         };
+    }
+
+    async request(target: { address: string; scope?: string }, path: string, body: unknown) {
+        const active = this.chatResources(target?.address, target?.scope);
+        const url = this.endpoint?.httpUrl;
+        if (!active || !url || !this.token) return { status: 0, data: null };
+        const route = requestRoute(path, body !== undefined, url.startsWith('https://'));
+        if (!route) return { status: 403, data: { code: 'FORBIDDEN' } };
+        try {
+            const response = await fetch(url + route.path, {
+                method: body === undefined ? 'GET' : 'POST', body: JSON.stringify(body),
+                headers: { Authorization: 'Bearer ' + this.token, 'Content-Type': 'application/json' },
+                redirect: 'error', signal: AbortSignal.any([active.signal, AbortSignal.timeout(route.timeout)]),
+            });
+            const data: unknown = await response.json().catch(() => null);
+            active.signal.throwIfAborted();
+            if (response.status === 401) this.connect(url);
+            return { status: response.status, data };
+        } catch { return { status: 0, data: null }; }
     }
 
     async history(cursor: ChatHistoryCursor): Promise<ChatHistoryPage | null> {

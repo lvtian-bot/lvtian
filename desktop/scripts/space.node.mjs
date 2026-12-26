@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { registerHooks } from 'node:module';
+import test from 'node:test';
+
+const hooks = registerHooks({ resolve(name, context, next) {
+    return next(/\/(model|flashEntries|pathUtils)$/.test(name) ? name + '.ts' : name, context);
+} });
+const { FlashStore, visibleNotes } = await import('../src/space/flashStore.ts');
+const { changeFile, save, workspacePath, defaults, validConfig, belongs } = await import('../src/space/model.ts');
+hooks.deregister();
+
+function backend() {
+    const disk = new Map();
+    const files = new Map();
+    const calls = [];
+    const api = {
+        get: async key => globalThis.structuredClone(disk.get(key) ?? null),
+        set: async (key, value) => disk.set(key, globalThis.structuredClone(value)),
+        request: async (path, body) => {
+            calls.push([path, body]);
+            const url = new URL(path, 'https://example.org');
+            if (url.pathname === '/api/files/list') return { items: Array.from(files.keys()).map(name => ({
+                name: name.slice(defaults.history.length + 1), mtime: 1, isDirectory: false,
+            })) };
+            if (url.pathname === '/api/files/content') {
+                const content = files.get(url.searchParams.get('path'));
+                if (content === undefined) throw Object.assign(new Error(), { status: 404, code: 'ENOENT' });
+                return { content, mtime: 1, version: 'v' + content };
+            }
+            if (url.pathname === '/api/files/conditional') {
+                const previous = files.get(body.path);
+                assert.equal(body.version, previous === undefined ? null : 'v' + previous);
+                files.set(body.path, body.content);
+                return { success: true };
+            }
+            throw new Error(path);
+        },
+    };
+    return { api, calls, files };
+}
+
+test('离线新增与编辑持久化，重启后在最新正文上按条同步，待发时禁止切换位置', async () => {
+    const { api, calls, files } = backend();
+    const first = new FlashStore(api);
+    await first.connect(false);
+    await first.configure({ ...defaults, suffix: '\n>' });
+    await first.change(undefined, '第一条');
+    const [note] = visibleNotes(first.snapshot());
+    assert.equal(note.content, '第一条\n>');
+    await first.change(note, '修订版');
+    await assert.rejects(first.configure({ ...defaults, main: '~/改名.md' }), /pending/);
+    assert.equal(calls.length, 0);
+    const second = new FlashStore(api);
+    await second.connect(false);
+    assert.equal(visibleNotes(second.snapshot())[0].content, '修订版');
+    files.set(defaults.main, '## 2026-01-01 12:00:00\n手机端');
+    await second.connect(true);
+    assert.match(files.get(defaults.main), /手机端[\s\S]*修订版/);
+    assert.equal(second.snapshot().sending.length + second.snapshot().pending.length, 0);
+    assert.equal(second.snapshot().failed, false);
+    await second.configure({ ...defaults, main: '~/另一个文件.md' });
+    assert.deepEqual(visibleNotes(second.snapshot()), []);
+});
+
+test('两端同时编辑且提交回执丢失，重试保留两份且不重复', async () => {
+    const { api, files } = backend();
+    const title = '## 2026-01-01 12:00:00\n';
+    files.set(defaults.main, title + '原版');
+    const first = new FlashStore(api);
+    await first.connect(true);
+    await first.connect(false);
+    await first.change(visibleNotes(first.snapshot())[0], '桌面端');
+    const request = api.request;
+    let attempts = 0;
+    api.request = async (path, body) => {
+        if (!path.endsWith('/conditional')) return request(path, body);
+        if (++attempts === 1) {
+            files.set(defaults.main, title + '手机端');
+            throw Object.assign(new Error(), { status: 409, code: 'PRECONDITION_FAILED' });
+        }
+        await request(path, body);
+        throw new Error('lost reply');
+    };
+    await first.connect(true);
+    assert.equal(first.snapshot().sending.length, 1);
+    assert.equal(attempts, 2);
+    const second = new FlashStore(api);
+    await second.connect(true);
+    assert.equal(attempts, 2);
+    assert.deepEqual(visibleNotes(second.snapshot()).map(n => n.content).sort(), ['手机端', '桌面端'].sort());
+    assert.equal(second.snapshot().sending.length, 0);
+});
+
+test('归档按需加载，删除归档条目不改主文件，路径禁止越级和旧备份', async () => {
+    const { api, files } = backend();
+    const archive = defaults.history + '/2025-01.md';
+    assert.equal(validConfig({ ...defaults, main: '~/../notes.md' }), false);
+    assert.equal(belongs(defaults, defaults.history + '/x_legacy_3.md'), false);
+    const store = new FlashStore(api);
+    files.set(archive, '## 2025-01-01 00:00:00\n归档');
+    await store.connect(true);
+    assert.equal(visibleNotes(store.snapshot()).length, 0);
+    await store.loadArchive(archive);
+    const [note] = visibleNotes(store.snapshot());
+    assert.equal(note.filePath, archive);
+    await store.change(note, undefined);
+    await store.refresh();
+    assert.equal(files.get(archive), '');
+    assert.equal(files.has(defaults.main), false);
+});
+
+test('工作区沿用服务端路径分隔符，文件操作要求版本，另存副本不覆盖原文', async () => {
+    const calls = [];
+    const api = { request: async (path, body) => {
+        calls.push([path, body]);
+        if (path.endsWith('/info')) return { separator: '\\', workspaceDir: 'D:\\工作区' };
+        return { content: '最新', mtime: 7 };
+    } };
+    assert.equal(await workspacePath(api, 'USER.md'), 'D:\\工作区\\USER.md');
+    const item = { path: 'a.md', name: 'a.md', mtime: 2, isDirectory: false };
+    await assert.rejects(changeFile(api, item, '../b.md'));
+    await assert.rejects(changeFile(api, { ...item, isDirectory: true }));
+    await assert.rejects(changeFile(api, { ...item, mtime: 0 }));
+    await assert.rejects(save(api, item.path, '', { mtime: 0 }, 'save'));
+    assert.equal(calls.length, 1);
+    await changeFile(api, item, 'b.md');
+    await changeFile(api, item);
+    await save(api, item.path, '修订', item, 'save');
+    await save(api, item.path, '修订', item, 'overwrite');
+    await save(api, item.path, '修订', item, 'copy');
+    assert.deepEqual(calls.slice(1).map(([path, body]) => [path, body?.expectedMtime]), [
+        ['/api/files/rename', 2], ['/api/files/delete', 2], ['/api/files/content', 2],
+        ['/api/files/content?path=a.md', undefined], ['/api/files/content', 7], ['/api/files/copy', undefined],
+    ]);
+});

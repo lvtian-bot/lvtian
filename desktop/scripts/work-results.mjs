@@ -101,7 +101,7 @@ try {
     await page.locator('dialog img').waitFor();
     await page.evaluate(() => window.emit({ type: 'connection', phase: 'retrying', address: 'https://example.org' }));
     await page.locator('dialog').waitFor({ state: 'detached' });
-    await page.evaluate(() => window.emit({ type: 'connection', phase: 'online', address: 'https://example.org' }));
+    await page.evaluate(() => window.lvtian.connect('https://example.org'));
     await page.locator('textarea:focus').waitFor();
     assert.equal(await page.locator('dialog').count(), 0);
     await click('.identity button');

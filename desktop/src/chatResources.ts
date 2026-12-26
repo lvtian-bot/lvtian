@@ -23,7 +23,7 @@ export class ImageTooLarge extends Error {
     }
 }
 
-type Resource = '/api/chat/tool-detail' | '/api/chat/file' | '/api/chat/image' | '/api/files/download';
+type Resource = '/api/recordings/audio' | '/api/chat/tool-detail' | '/api/chat/file' | '/api/chat/image' | '/api/files/download';
 const imageTypes = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['image/webp', 'webp'], ['image/gif', 'gif']]);
 
 function validText(value: unknown): value is string {
@@ -73,6 +73,20 @@ export class ChatResources {
             throw new Error('resource unavailable');
         }
         return response;
+    }
+
+    async audio(id: string, size: number) {
+        if (typeof id !== 'string' || !/^[a-f0-9]{64}$/.test(id) || !Number.isSafeInteger(size)
+            || size <= 0 || size > 256 * 1024 * 1024) throw new Error('invalid audio');
+        const response = await this.get('/api/recordings/audio', { id }, AbortSignal.timeout(300000));
+        if (contentLength(response) !== size) {
+            await response.body?.cancel();
+            throw new Error('audio changed');
+        }
+        const bytes = new Uint8Array(await response.arrayBuffer());
+        this.signal.throwIfAborted();
+        if (bytes.length !== size) throw new Error('incomplete audio');
+        return bytes;
     }
 
     async tool(messageId: string, toolId: string): Promise<ToolDetail> {
@@ -145,16 +159,24 @@ export class ChatResources {
         const signal = AbortSignal.any([this.signal, cancel, AbortSignal.timeout(10 * 60_000)]);
         const size = Buffer.isBuffer(file) ? file.length : file.size;
         const source = Buffer.isBuffer(file) ? Readable.from([file]) : (await this.read(file, signal)).body!;
-        // 只有完整写入后才替换用户选定的文件，失败或取消不触碰原件。
-        const part = join(dirname(destination), '.lvtian-' + randomUUID() + '.part');
-        try {
-            const output = createWriteStream(part, { flags: 'wx', mode: 0o600 });
-            await pipeline(source, output, { signal });
-            signal.throwIfAborted();
-            if (output.bytesWritten !== size) throw new Error('incomplete file');
-            await rename(part, destination);
-        } finally {
-            await rm(part, { force: true });
-        }
+        await saveStream(destination, source, size, signal);
+    }
+}
+
+export function saveBytes(destination: string, bytes: Buffer) {
+    return saveStream(destination, Readable.from([bytes]), bytes.length, AbortSignal.timeout(60000));
+}
+
+async function saveStream(destination: string, source: Readable | NonNullable<Response['body']>, size: number, signal: AbortSignal) {
+    // 只有完整写入后才替换用户选定的文件，失败或取消不触碰原件。
+    const part = join(dirname(destination), '.lvtian-' + randomUUID() + '.part');
+    try {
+        const output = createWriteStream(part, { flags: 'wx', mode: 0o600 });
+        await pipeline(source, output, { signal });
+        signal.throwIfAborted();
+        if (output.bytesWritten !== size) throw new Error('incomplete file');
+        await rename(part, destination);
+    } finally {
+        await rm(part, { force: true });
     }
 }

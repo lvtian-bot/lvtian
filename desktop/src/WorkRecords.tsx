@@ -9,6 +9,7 @@ import type { Chat } from './chat';
 import type { ToolDetail } from './chatResources';
 import { ChatContent, type OpenFile } from './ChatContent';
 import Icon from './MaterialIcons';
+import { Tasks, Subagents } from './agent';
 
 function Tool({ tool, workspace }: { tool: ToolCallState; workspace: Workspace }) {
     const { t } = useTranslation();
@@ -58,6 +59,8 @@ interface Props {
 
 export function WorkRecords({ state, workspace, close, open, earlier, loading, failed }: Props) {
     const { t, i18n } = useTranslation();
+    const [tab, switchTo] = useState(0);
+    const labels = ['workRecords.title', 'automaticTasks.title', 'subagents.title'];
     const [selected, select] = useState<string>();
     const turns = useMemo(() => buildChatTurns(state.messages), [state.messages]);
     const groups = useMemo(() => groupTurnsByDay(turns), [turns]);
@@ -74,10 +77,18 @@ export function WorkRecords({ state, workspace, close, open, earlier, loading, f
         <div className="panel-head">
             {turn && <button onClick={() => select(undefined)} aria-label={t('common.back')}>
                 <Icon name="arrow-back" size={20}/></button>}
-            <strong>{t('workRecords.title')}</strong>
+            <strong>{t(labels[tab])}</strong>
             <button ref={bar} onClick={close} aria-label={t('common.close')}><Icon name="close" size={21}/></button>
         </div>
-        <div className="work-list" hidden={!!turn}>
+        {!turn && <div className="work-tabs">
+            {labels.map((label, index) => <button key={label} aria-pressed={index === tab}
+                onClick={() => { select(undefined); switchTo(index); }}>{t(label)}</button>)}
+        </div>}
+        {tab !== 0 && <div className="work-module">
+            {tab === 1 ? <Tasks workspace={workspace} online={state.phase === 'online'}/>
+                : <Subagents workspace={workspace} online={state.phase === 'online'}/>}
+        </div>}
+        <div className="work-list" hidden={!!turn || tab !== 0}>
             {groups.length === 0 && <p>{t('workRecords.empty')}</p>}
             {groups.map(group => <section key={group.key}>
                 <h3>{formatChatDate(group.date, Date.now(), i18n.language, t)}</h3>

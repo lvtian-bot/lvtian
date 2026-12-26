@@ -1,0 +1,15 @@
+.pref-page { font-size: 1rem; padding-bottom: 24px }
+.pref-page h3 { font-size: 0.9rem; margin: 16px 4px 6px; color: var(--textSecondary); font-weight: 500 }
+.pref-page .pref-group { background: var(--surface); border-radius: 14px; padding: 0 16px; margin: 10px 0 18px }
+.pref-page .pref-line, .pref-page .pref-label { display: flex; align-items: center; gap: 12px; min-width: 0 }
+.pref-page .pref-line { width: 100%; justify-content: space-between; min-height: 52px; padding: 9px 0; flex-wrap: wrap; text-align: left }
+.pref-page .pref-group > * + * { border-top: 1px solid var(--divider) }
+.pref-page .pref-label { color: var(--text); flex: 1 }
+.pref-page select, .pref-page input[type=text] { font: inherit; border: 1px solid var(--border); background: var(--inputBg); color: var(--text); min-width: 0; max-width: 60%; padding: 6px 10px; border-radius: 8px }
+.pref-page input[type=text] { flex: 1 }
+.pref-page .pref-group button, .pref-page summary { color: var(--primaryDark); cursor: pointer }
+.pref-page .pref-group img { border-radius: 50% }
+.pref-page input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--primary) }
+.pref-page .pref-group p { padding: 0 0 12px; margin: 0; border: none; color: var(--textSecondary); font-size: 0.85rem }
+.pref-page summary { padding: 12px 0 }
+.pref-page [role=alert] { color: var(--dangerText) }

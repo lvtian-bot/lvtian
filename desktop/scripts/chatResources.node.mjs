@@ -11,7 +11,7 @@ import { ChatResources } from '../src/chatResources.ts';
 import { buildChatTurns } from '../../src/utils/chatTurns.ts';
 
 const hooks = registerHooks({ resolve(name, context, next) {
-    return next(/\/(chatValidation|filePreview|chatResources)$/.test(name) ? name + '.ts' : name, context);
+    return next(/\/(chatValidation|filePreview|chatResources|queue)$/.test(name) ? name + '.ts' : name, context);
 } });
 const { initial, reduce } = await import('../src/chat.ts');
 const { Delivery, downloadName, webAddress } = await import('../src/delivery.ts');

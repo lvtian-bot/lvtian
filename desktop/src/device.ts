@@ -32,3 +32,11 @@ export async function readDevice() {
     const address = existsSync(addressFile) ? readFileSync(addressFile, 'utf8').trim() : '';
     return { seed, info: { ...deriveDevicePublicKey(seed, 'lvtian-desktop'), address } };
 }
+
+export async function regenerateDevice() {
+    if (!await safeStorage.isAsyncEncryptionAvailable() ||
+        (process.platform === 'linux' && safeStorage.getSelectedStorageBackend() === 'basic_text')) return false;
+    const next = generateDeviceKeyPair('lvtian-desktop').seedBase64;
+    save('desktop-device', await safeStorage.encryptStringAsync(next));
+    return true;
+}

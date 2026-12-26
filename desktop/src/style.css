@@ -101,3 +101,22 @@ textarea { flex: 1; min-height: 32px; field-sizing: content; max-height: 120px; 
     .work { position: absolute; inset: 0; width: 100%; z-index: 3; border: 0 }
     .workspace:has(.work) .thread { visibility: hidden }
 }
+
+body { font-size: var(--body-size, 16px) }
+nav { gap: 14px; padding: clamp(24px, 9vh, 86px) 0 12px; overflow: auto }
+nav button { flex-direction: column; gap: 3px; width: 64px; min-height: 56px; border-radius: 14px }
+nav button > span:last-child { font-size: 11px; line-height: 15px }
+header img { height: var(--avatar-size,54px); width: var(--avatar-size,54px); object-fit: cover }
+.timeline { padding-top: calc(var(--avatar-size,54px) + 56px) }
+.tab-page { height: 100%; overflow: auto }
+.tab-page[hidden], .chat[hidden] { display: none !important }
+.tab-page > .notice { padding-top: 18vh }
+.settings-heading { display: flex; gap: 14px; align-items: center; margin-bottom: 22px }
+.settings-heading button { border-radius: 50%; padding: 7px; background: var(--surface) }
+.settings-heading h1 { margin: 0; font-size: 25px }
+.update-block { margin-top: 22px }
+.renew { color: var(--dangerText); font-size: 14px }
+.work-tabs { display: flex; gap: 2px; margin: 12px 12px 0; background: var(--background); border-radius: 12px; padding: 4px }
+.work-tabs button { flex: 1; padding: 6px 0; font-size: 13px; color: var(--textSecondary); border-radius: 9px }
+.work-tabs button[aria-pressed=true] { background: var(--surface); color: var(--primaryDark); box-shadow: 0 1px 4px #0001 }
+.work-module { overflow: auto; padding: 14px; flex: 1; min-height: 0 }
