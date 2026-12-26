@@ -15,7 +15,11 @@ foreach ($path in $folder, $desktop, $menu) {
 # NSIS /D 必须为最后一个参数，包含空格时也不加引号。
 $process = Start-Process -FilePath $installer -ArgumentList "/S /currentuser /D=$folder" -WindowStyle Hidden -Wait -PassThru
 if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe)) { throw '安装失败' }
-if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $version) { throw '可执行文件版本不一致' }
+# Windows PE 的第四段为构建号，产品版本由前三段组成。
+$info = (Get-Item -LiteralPath $exe).VersionInfo
+$product = "$($info.ProductMajorPart).$($info.ProductMinorPart).$($info.ProductBuildPart)"
+Write-Output "Windows 文件版本 $($info.ProductVersion)，绿天版本 $version"
+if ($product -ne $version) { throw "可执行文件版本不一致 $product" }
 $shell = New-Object -ComObject WScript.Shell
 foreach ($link in $desktop, $menu) {
     if (!(Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) {
