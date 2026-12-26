@@ -8,9 +8,12 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
+  windows:
+    uses: ./.github/workflows/desktop-windows.yml
+
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -27,7 +30,7 @@ jobs:
           distribution: temurin
           java-version: 17
 
-      - name: 校验 App、服务端和发版 tag 版本一致
+      - name: 校验统一产品版本与发版标签
         run: |
           args=()
           if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
@@ -128,8 +131,23 @@ jobs:
             lvtian-server-*.tar.gz.sha256
           if-no-files-found: error
 
-      - name: 创建 GitHub Release
-        if: github.ref_type == 'tag'
+  publish:
+    needs: [build, windows]
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: Lvtian-*
+          merge-multiple: true
+      - name: 一起发布 Android、Windows 和服务端
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" "Lvtian-${PKG_VERSION}.apk" "lvtian-server-${PKG_VERSION}.tar.gz" "lvtian-server-${PKG_VERSION}.tar.gz.sha256" --title "$GITHUB_REF_NAME" --generate-notes
+        run: |
+          version="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            "Lvtian-${version}.apk" "lvtian-server-${version}.tar.gz" "lvtian-server-${version}.tar.gz.sha256" \
+            "Lvtian-Setup-${version}.exe" "Lvtian-Setup-${version}.exe.blockmap" latest.yml \
+            --title "$GITHUB_REF_NAME" --generate-notes

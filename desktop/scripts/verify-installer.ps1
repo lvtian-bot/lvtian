@@ -1,0 +1,38 @@
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_OS -ne 'Windows') {
+    throw '仅在 Windows 云端临时构建机运行安装测试'
+}
+$version = (Get-Content -LiteralPath ../package.json -Raw | ConvertFrom-Json).version
+$installer = (Resolve-Path -LiteralPath "release/Lvtian-Setup-$version.exe").Path
+$folder = Join-Path $env:RUNNER_TEMP 'Lvtian Install Test'
+$exe = Join-Path $folder 'lvtian.exe'
+$desktop = Join-Path ([Environment]::GetFolderPath('DesktopDirectory')) '绿天.lnk'
+$menu = Join-Path ([Environment]::GetFolderPath('Programs')) '绿天.lnk'
+foreach ($path in $folder, $desktop, $menu) {
+    if (Test-Path -LiteralPath $path) { throw "已有安装或快捷方式，停止测试 $path" }
+}
+
+# NSIS /D 必须为最后一个参数，包含空格时也不加引号。
+$process = Start-Process -FilePath $installer -ArgumentList "/S /currentuser /D=$folder" -WindowStyle Hidden -Wait -PassThru
+if ($process.ExitCode -ne 0 -or !(Test-Path -LiteralPath $exe)) { throw '安装失败' }
+if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -ne $version) { throw '可执行文件版本不一致' }
+$shell = New-Object -ComObject WScript.Shell
+foreach ($link in $desktop, $menu) {
+    if (!(Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) {
+        throw "快捷方式未指向安装目录 $link"
+    }
+}
+$entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
+    Where-Object { $_.DisplayName -like '绿天*' -and $_.DisplayVersion -eq $version }
+if (@($entry).Count -ne 1 -or $entry.UninstallString -notmatch '^"([^"]+)"') { throw '未找到对应的卸载记录' }
+$uninstall = (Resolve-Path -LiteralPath $Matches[1]).Path
+if ((Split-Path -Parent $uninstall) -ne $folder) { throw '卸载程序路径错误' }
+
+node scripts/verify-desktop.mjs $exe $installer
+if ($LASTEXITCODE -ne 0) { throw '安装后的启动检查失败' }
+$process = Start-Process -FilePath $uninstall -ArgumentList '/currentuser /S' -WindowStyle Hidden -Wait -PassThru
+if ($process.ExitCode -ne 0) { throw '卸载失败' }
+foreach ($path in $exe, $desktop, $menu, $entry.PSPath) {
+    if (Test-Path -LiteralPath $path) { throw "卸载后仍有残留 $path" }
+}
+Write-Output "绿天 $version 安装、快捷方式、启动和卸载通过"

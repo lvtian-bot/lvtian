@@ -13,7 +13,7 @@ for (const name of ['main', 'preload']) {
         build: {
             target: 'node24', emptyOutDir: name === 'main',
             lib: { entry: resolve(root, 'src', name + '.ts'), formats: ['cjs'], fileName: () => name + '.cjs' },
-            rolldownOptions: { external: id => id === 'electron' || isBuiltin(id) },
+            rolldownOptions: { external: id => id === 'electron' || id === 'electron-updater' || isBuiltin(id) },
         },
     });
 }
