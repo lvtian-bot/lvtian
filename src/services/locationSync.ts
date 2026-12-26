@@ -1,48 +1,34 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { requireOptionalNativeModule } from 'expo';
 import { AppState, Linking, Platform } from 'react-native';
-import type { LocationBatch, LocationSample } from '../../shared/locationContext';
-import { useAssistantStore, waitForChatCache } from '../store/useAssistantStore';
-import { stableHash } from '../utils/identityHash';
-import { requestAssistantJson } from './assistantHttpClient';
+import type { LocationSample } from '../../shared/locationContext';
+import { useAssistantStore } from '../store/useAssistantStore';
+import { addPhoneJob, phoneDestination, phoneSchedulerAvailable, refreshPhoneSchedule, sendPhoneBatch } from './phoneContextSync';
 import {
     BACKGROUND_LOCATION_MINUTES, FOREGROUND_LOCATION_MS, backgroundLocationAllowed, locationDelayMs,
 } from './locationSchedule';
 
-const TASK = 'lvtian-location-sync';
-
 // 兼容尚未包含定位模块的安装包。没有显式开启时不申请权限、不注册任务。
 function loadModules() {
-    if (Platform.OS !== 'android' || !requireOptionalNativeModule('ExpoLocation')
-        || !requireOptionalNativeModule('ExpoBackgroundTask') || !requireOptionalNativeModule('ExpoTaskManager')) return;
-    return {
-        location: require('expo-location') as typeof import('expo-location'),
-        background: require('expo-background-task') as typeof import('expo-background-task'),
-        tasks: require('expo-task-manager') as typeof import('expo-task-manager'),
-    };
+    if (!phoneSchedulerAvailable || Platform.OS !== 'android' || !requireOptionalNativeModule('ExpoLocation')) return;
+    return require('expo-location') as typeof import('expo-location');
 }
-const modules = loadModules();
-export const locationAvailable = Boolean(modules);
+const location = loadModules();
+export const locationAvailable = Boolean(location);
 
 interface LocalHistory {
     lastSampleAt: number | null;
     pending: LocationSample[];
 }
 
-function destination(state = useAssistantStore.getState()) {
-    const { serverUrl, deviceKeyFingerprint: keyFingerprint, workspaceScope, credentialsStatus } = state;
-    if (credentialsStatus !== 'ready' || !serverUrl || !keyFingerprint || !workspaceScope) return;
-    const key = 'lvtian-location-v1:' + stableHash(JSON.stringify([serverUrl, keyFingerprint, workspaceScope]));
-    return { serverUrl, keyFingerprint, workspaceScope, key };
-}
-
 export function locationSettingsKey(state = useAssistantStore.getState()) {
-    return destination(state)?.key;
+    const target = phoneDestination(state);
+    return target && 'lvtian-location-v1:' + target.scope;
 }
 
 export async function isLocationEnabled(): Promise<boolean> {
     const key = locationSettingsKey();
-    return !!key && !!modules && (await AsyncStorage.getItem(key)) !== null;
+    return !!key && !!location && (await AsyncStorage.getItem(key)) !== null;
 }
 
 let generation = 0;
@@ -64,14 +50,14 @@ function invalidateSync() {
 }
 
 // Expo 单次定位没有取消接口。中断等待后，原生端即便迟到返回也没有写入路径。
-async function acquirePosition(location: typeof import('expo-location')) {
+async function acquirePosition(provider: typeof import('expo-location')) {
     let endWait!: () => void;
     const cancelled = new Promise<null>(resolve => { endWait = () => resolve(null); });
     cancelFix = endWait;
     const timer = setTimeout(endWait, 30_000);
     try {
-        return await Promise.race([cancelled, location.getCurrentPositionAsync({
-            accuracy: location.Accuracy.Balanced, mayShowUserSettingsDialog: false,
+        return await Promise.race([cancelled, provider.getCurrentPositionAsync({
+            accuracy: provider.Accuracy.Balanced, mayShowUserSettingsDialog: false,
         }).catch(() => null)]);
     } finally {
         clearTimeout(timer);
@@ -81,8 +67,7 @@ async function acquirePosition(location: typeof import('expo-location')) {
 
 export async function setLocationEnabled(enabled: boolean): Promise<void> {
     const key = locationSettingsKey();
-    if (!modules || !key) return;
-    const { location, background } = modules;
+    if (!location || !key) return;
     if (enabled) {
         const permission = await location.getForegroundPermissionsAsync();
         if (key !== locationSettingsKey()) return;
@@ -100,7 +85,6 @@ export async function setLocationEnabled(enabled: boolean): Promise<void> {
     await serialize(async () => {
         if (!enabled) {
             await AsyncStorage.removeItem(key);
-            await background.unregisterTaskAsync(TASK);
         } else if (key === locationSettingsKey() && !await isLocationEnabled()) {
             await AsyncStorage.setItem(key, JSON.stringify({ lastSampleAt: null, pending: [] }));
         }
@@ -115,30 +99,19 @@ function scheduleSync(foreground: boolean, register = false) {
 }
 
 async function sync(foreground: boolean, register: boolean): Promise<number | undefined> {
-    const target = destination();
-    if (!modules || !target) return;
-    const { location, background } = modules;
+    const target = phoneDestination();
+    const key = locationSettingsKey();
+    if (!location || !target || !key) return;
     const version = generation;
-    const active = () => version === generation && locationSettingsKey() === target.key
+    if (register) refreshPhoneSchedule();
+    const active = () => version === generation && locationSettingsKey() === key
         && (AppState.currentState === 'active') === foreground;
-    const raw = await AsyncStorage.getItem(target.key);
+    const raw = await AsyncStorage.getItem(key);
     if (!active()) return;
-    if (!raw || !(await location.getForegroundPermissionsAsync()).granted) {
-        if (register && active()) await background.unregisterTaskAsync(TASK);
-        return;
-    }
+    if (!raw || !(await location.getForegroundPermissionsAsync()).granted) return;
     const state: LocalHistory = JSON.parse(raw);
-    const save = () => AsyncStorage.setItem(target.key, JSON.stringify(state));
-    if (register || !foreground) {
-        const allowed = await location.getBackgroundPermissionsAsync().then(result => result.granted, () => false);
-        if (!foreground && !allowed) return;
-        if (register && active()) {
-            // 后台调度不可用时，仍允许前台定位。下次回到前台重新尝试注册。
-            const setup = allowed ? background.registerTaskAsync(TASK, { minimumInterval: BACKGROUND_LOCATION_MINUTES })
-                : background.unregisterTaskAsync(TASK);
-            await setup.catch(() => undefined);
-        }
-    }
+    const save = () => AsyncStorage.setItem(key, JSON.stringify(state));
+    if (!foreground && !(await location.getBackgroundPermissionsAsync()).granted) return;
     const delay = () => locationDelayMs(Date.now(), state.lastSampleAt, foreground);
     if (!active() || (!foreground && !backgroundLocationAllowed(Date.now()))) return;
     if (delay() === 0) {
@@ -154,38 +127,25 @@ async function sync(foreground: boolean, register: boolean): Promise<number | un
         }
     }
     while (active() && state.pending.length) {
-        const payload: LocationBatch = { workspaceScope: target.workspaceScope, samples: state.pending.slice(0, 100) };
+        const samples = state.pending.slice(0, 100);
         currentUpload = new AbortController();
         try {
-            await requestAssistantJson(target, {
-                path: '/api/context/locations', method: 'POST', timeoutMs: 15_000, signal: currentUpload.signal,
-                allowHttp: true, payload,
-                decode: value => {
-                    if (!value || typeof value !== 'object' || !('accepted' in value) || value.accepted !== true) {
-                        throw new Error('invalid_location_receipt');
-                    }
-                },
-            });
+            await sendPhoneBatch(target, 'locations', samples, currentUpload.signal);
         } finally { currentUpload = undefined; }
-        state.pending.splice(0, payload.samples.length);
+        state.pending.splice(0, samples.length);
         await save();
     }
     return delay() || FOREGROUND_LOCATION_MS;
 }
 
-if (modules) {
-    const { tasks, background } = modules;
-    tasks.defineTask(TASK, async () => {
-        try {
-            await waitForChatCache();
-            await scheduleSync(false);
-            return background.BackgroundTaskResult.Success;
-        } catch { return background.BackgroundTaskResult.Failed; }
-    });
-}
+if (location) addPhoneJob({
+    interval: async () => await isLocationEnabled() && (await location.getBackgroundPermissionsAsync()).granted
+        ? BACKGROUND_LOCATION_MINUTES : undefined,
+    run: () => scheduleSync(false),
+});
 
 export function startLocationSync(): (() => void) | undefined {
-    if (!modules) return;
+    if (!location) return;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let ticket = 0;
     const run = (register: boolean) => {

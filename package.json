@@ -19,7 +19,11 @@
   "expo": {
     "autolinking": {
       "ios": {
-        "exclude": ["expo-location", "expo-background-task"]
+        "exclude": [
+          "expo-location",
+          "expo-background-task",
+          "@justdice/react-native-usage-stats"
+        ]
       },
       "android": {
         "buildFromSource": [
@@ -35,6 +39,7 @@
   },
   "dependencies": {
     "@expo/vector-icons": "^15.1.1",
+    "@justdice/react-native-usage-stats": "0.1.11",
     "@noble/ed25519": "^3.3.0",
     "@noble/hashes": "^2.5.1",
     "@react-native-async-storage/async-storage": "^2.2.0",

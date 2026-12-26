@@ -19,7 +19,8 @@
 - [ ] 暂时保留聊天键盘补丁，跟进 react-native-keyboard-controller [#1557](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1557) 和 [#1824](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1824)。待正式版聊天列表支持按固定底栏高度逐帧避让，真机验证动画同步和历史消息阅读位置后移除。[聊天键盘避让](分享与原生插件/原生定制替代方案.md#聊天键盘避让)
 - [ ] [个人 Agent 记忆机制研究](TODO/个人%20Agent%20记忆机制研究.md)：研究 Harness 如何从原始会话形成情景记忆，再选择、修正和遗忘。已有研究稿，下一步用脱敏样本比较漏记和误记，尚未实施。
 - [x] Android 位置同步与主聊天查询。✅ 2026-12-26 可在「我 → App 设置」开启，按前后台时段采集并在服务端长期保留。已通过模拟采样和服务端存储测试，未做真机验证。[设备位置历史](服务端/上下文与记忆.md#设备位置历史)
-- [ ] [Android 手机上下文](TODO/Android%20手机上下文.md)。手机通知和每日 App 使用记录待接入。下一步确定通知范围和依赖选型。
+- [x] Android App 使用记录同步。✅ 2026-12-26 授权后每日上传应用前后台与屏幕交互事件，按设备和工作区去重。已通过模拟事件与服务端接口测试。[应用使用记录](服务端/上下文与记忆.md#应用使用记录)
+- [ ] [Android 手机上下文](TODO/Android%20手机上下文.md)。通知过滤和服务端历史读写已有测试，监听库与当前 Android 接口存在兼容性问题，待确认监听方式和查询入口。
 
 ## 暂不考虑
 

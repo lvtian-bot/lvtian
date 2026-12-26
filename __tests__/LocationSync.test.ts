@@ -20,7 +20,7 @@ jest.mock('expo-background-task', () => ({
     registerTaskAsync: jest.fn().mockResolvedValue(undefined), unregisterTaskAsync: jest.fn().mockResolvedValue(undefined),
     BackgroundTaskResult: { Success: 1, Failed: 2 },
 }));
-jest.mock('expo-task-manager', () => ({ defineTask: jest.fn() }));
+jest.mock('expo-task-manager', () => ({ defineTask: jest.fn(), isTaskRegisteredAsync: jest.fn().mockResolvedValue(false) }));
 jest.mock('../src/services/assistantHttpClient', () => ({ requestAssistantJson: jest.fn() }));
 
 Object.defineProperty(Platform, 'OS', { configurable: true, value: 'android' });

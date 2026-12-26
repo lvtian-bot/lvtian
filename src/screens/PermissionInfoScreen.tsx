@@ -4,6 +4,7 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 
+import { usageAvailable } from '../services/usageSync';
 import { locationAvailable } from '../services/locationSync';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
@@ -53,6 +54,13 @@ export const PermissionInfoScreen = () => {
                         />
                     </React.Fragment>
                 ))}
+                {usageAvailable && (
+                    <>
+                        <View style={styles.separator} />
+                        <PermissionItem icon="chart-timeline-variant" title={t('phoneContext.usage')}
+                            description={t('phoneContext.usageHint')} />
+                    </>
+                )}
                 {locationAvailable && (
                     <>
                         <View style={styles.separator} />

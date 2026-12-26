@@ -4,6 +4,7 @@ import { View, Text, StyleSheet, ScrollView } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { chatNotificationsAvailable, setChatNotificationPermission } from '../services/chatNotifications';
 import { useAssistantStore } from '../store/useAssistantStore';
+import { usageAvailable, usageEnabled, setUsageEnabled } from '../services/usageSync';
 import { isLocationEnabled, locationAvailable, locationSettingsKey, setLocationEnabled } from '../services/locationSync';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { useSettingsStore, chatAvatarSizes, type AppLanguagePreference, type FontSizePreference } from '../store/useSettingsStore';
@@ -19,37 +20,44 @@ import {
 
 const appLanguageOptions: AppLanguagePreference[] = ['system', 'zh', 'en'];
 
-function LocationSetting() {
+interface PhoneSettingProps {
+    kind: 'location' | 'usage';
+    read: () => Promise<boolean>;
+    changeEnabled: (enabled: boolean) => Promise<void>;
+    last?: boolean;
+}
+
+function PhoneSetting({ kind, read, changeEnabled, last }: PhoneSettingProps) {
     const { t } = useTranslation();
     const [enabled, setEnabled] = useState<boolean>();
     const [busy, setBusy] = useState(false);
     useEffect(() => {
         let mounted = true;
-        isLocationEnabled().then(value => { if (mounted) setEnabled(value); })
+        read().then(value => { if (mounted) setEnabled(value); })
             .catch(() => { if (mounted) setEnabled(false); });
         return () => { mounted = false; };
-    }, []);
+    }, [read]);
 
     async function change(value: boolean) {
         setBusy(true);
         try {
-            await setLocationEnabled(value);
+            await changeEnabled(value);
         } catch {
             // 授权取消或系统设置不可用时，以持久化的选择为准。
         } finally {
-            setEnabled(await isLocationEnabled().catch(() => enabled));
+            setEnabled(await read().catch(() => enabled));
             setBusy(false);
         }
     }
 
     return (
         <SettingsRow
-            icon="map-marker-outline"
-            title={t('phoneContext.location')}
-            subtitle={t('phoneContext.locationHint')}
+            icon={kind === 'location' ? 'map-marker-outline' : 'chart-timeline-variant'}
+            title={t(`phoneContext.${kind}`)}
+            subtitle={t(`phoneContext.${kind}Hint`)}
             toggle={{ value: enabled === true, onChange: change }}
             busy={busy || enabled === undefined}
-            last
+            last={last}
         />
     );
 }
@@ -151,11 +159,14 @@ export const AppSettingsScreen = () => {
                     </View>
                 )}
 
-                {locationAvailable && locationKey && (
+                {(locationAvailable || usageAvailable) && locationKey && (
                     <View style={styles.section}>
                         <SettingsGroupLabel plain>{t('phoneContext.title')}</SettingsGroupLabel>
-                        <SettingsGroup>
-                            <LocationSetting key={locationKey} />
+                        <SettingsGroup key={locationKey}>
+                            {locationAvailable && <PhoneSetting kind="location" read={isLocationEnabled}
+                                changeEnabled={setLocationEnabled} last={!usageAvailable} />}
+                            {usageAvailable && <PhoneSetting kind="usage" read={usageEnabled}
+                                changeEnabled={setUsageEnabled} last />}
                         </SettingsGroup>
                     </View>
                 )}

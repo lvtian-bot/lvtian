@@ -2,7 +2,7 @@
 
 ## 首版范围
 
-计划在本人授权后，为主 Agent 提供以下三类上下文。[位置同步](../服务端/上下文与记忆.md#设备位置历史)已实现。通知与 App 使用记录尚未实施。
+计划在本人授权后，为主 Agent 提供以下三类上下文。[位置同步](../服务端/上下文与记忆.md#设备位置历史)已实现。[应用使用记录](../服务端/上下文与记忆.md#应用使用记录)已接入，通知尚未完成。
 
 | 来源 | 用途 | 授权与采集限制 |
 | --- | --- | --- |
@@ -12,13 +12,12 @@
 
 首版不单独采集设备状态，不自动读取截图。日历、邮件等继续使用已有服务端连接器。
 
-## 候选依赖
+## 通知依赖核对
 
-- 通知可评估 [expo-notification-listener](https://github.com/Amie-dev/expo-notification-listener) 0.1.3。它在前台分发事件，后台尝试启动 Headless JS。应用列表和内容过滤应在手机端持久化之前完成。需实测锁屏后进程重启、通知撤回和重复回调。另一个候选 `@lund133369/expo-notification-listener` 0.2.1 开启采集时会先缓存所有来源，无法在缓存前按选中应用过滤。
-- 使用记录可评估 [@justdice/react-native-usage-stats](https://github.com/justdice/react-native-usage-stats) 0.1.11。其 `queryEvents` 返回事件类型、时间和应用包名。需要验证 React Native 0.88 新架构编译和锁屏查询。
+- [expo-notification-listener](https://github.com/Amie-dev/expo-notification-listener) 的 0.1.0、0.1.2 和 0.1.3 均以非空 Intent 覆盖 React Native 0.88.2 的可空后台回调。源码签名不兼容，未做原生编译验证。禁止直接修改第三方源码。
+- `@lund133369/expo-notification-listener` 0.2.1 在通知进入 JS 前缓存所有来源，无法在写入前按所选应用过滤。`expo-android-notification-listener-service` 1.1.0 在模块未初始化时丢弃通知，不能独立补收。
 
 ## 待确定
 
-- 通知的采集与同步频率。
-- 哪些应用的通知和使用记录纳入采集，哪些内容应在手机端过滤。
-- 通知和 App 使用记录的存储与保留期限，以及主 Agent 在什么情况下读取各类数据。
+- 通知的原生接收方式、按应用选择的入口及锁屏验证。
+- 本人主聊天查询的手机数据类型。

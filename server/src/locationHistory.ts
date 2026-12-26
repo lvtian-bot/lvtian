@@ -20,25 +20,31 @@ export function appendLocations(workspace: string, scope: string, fingerprint: s
     if (body.workspaceScope !== scope) return 409;
     if (!('samples' in body) || !Array.isArray(body.samples) || !body.samples.length || body.samples.length > 100
         || !body.samples.every(validSample)) return 400;
+    const samples = body.samples;
+    return writePhoneHistory(workspace, db => {
+        db.exec(`CREATE TABLE IF NOT EXISTS locations (
+            captured_at INTEGER NOT NULL, device TEXT NOT NULL, latitude REAL NOT NULL,
+            longitude REAL NOT NULL, accuracy REAL, utc_offset_minutes INTEGER NOT NULL,
+            PRIMARY KEY (captured_at, device)
+        ) STRICT, WITHOUT ROWID;`);
+        const insert = db.prepare(`INSERT INTO locations
+            (captured_at, device, latitude, longitude, accuracy, utc_offset_minutes)
+            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(captured_at, device) DO NOTHING`);
+        for (const sample of samples) {
+            insert.run(sample.capturedAt, fingerprint, sample.latitude, sample.longitude, sample.accuracy, sample.utcOffsetMinutes);
+        }
+    });
+}
+
+export function writePhoneHistory(workspace: string, write: (db: DatabaseSync) => void): number {
     const directory = privateDirectory(privateDirectory(workspace, '.lvtian'), 'context');
     const file = path.join(directory, 'context.sqlite');
     if (!fs.existsSync(file)) fs.closeSync(fs.openSync(file, 'wx', 0o600));
     regularFile(file);
     const db = new DatabaseSync(file);
     try {
-        db.exec(`PRAGMA trusted_schema=OFF;
-            BEGIN IMMEDIATE;
-            CREATE TABLE IF NOT EXISTS locations (
-                captured_at INTEGER NOT NULL, device TEXT NOT NULL, latitude REAL NOT NULL,
-                longitude REAL NOT NULL, accuracy REAL, utc_offset_minutes INTEGER NOT NULL,
-                PRIMARY KEY (captured_at, device)
-            ) STRICT, WITHOUT ROWID;`);
-        const insert = db.prepare(`INSERT INTO locations
-            (captured_at, device, latitude, longitude, accuracy, utc_offset_minutes)
-            VALUES (?, ?, ?, ?, ?, ?) ON CONFLICT(captured_at, device) DO NOTHING`);
-        for (const sample of body.samples) {
-            insert.run(sample.capturedAt, fingerprint, sample.latitude, sample.longitude, sample.accuracy, sample.utcOffsetMinutes);
-        }
+        db.exec('PRAGMA trusted_schema=OFF; BEGIN IMMEDIATE;');
+        write(db);
         db.exec('COMMIT');
         return 200;
     } finally {
@@ -64,7 +70,9 @@ function parseTime(value: string): number {
 }
 
 // 限定当前工作区，结果不暴露设备公钥指纹。半开时间范围便于按天连续查询。
-export function readLocations(workspace: string, { start, end, limit = 1 }: LocationQuery) {
+export function readPhoneHistory<T>(workspace: string, table: 'locations' | 'phone_events',
+    { start, end, limit = 1 }: LocationQuery,
+    read: (db: DatabaseSync, from: number, until: number, limit: number) => T[]): T[] {
     const from = start === undefined ? 0 : parseTime(start);
     const until = end === undefined ? Number.MAX_SAFE_INTEGER : parseTime(end);
     if (from >= until || !Number.isInteger(limit) || limit < 1 || limit > 100) throw new RangeError('invalid_range');
@@ -77,6 +85,13 @@ export function readLocations(workspace: string, { start, end, limit = 1 }: Loca
     const db = new DatabaseSync(file, { readOnly: true });
     try {
         db.exec('PRAGMA trusted_schema=OFF');
+        if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name=?").get(table)) return [];
+        return read(db, from, until, limit);
+    } finally { db.close(); }
+}
+
+export function readLocations(workspace: string, query: LocationQuery) {
+    return readPhoneHistory(workspace, 'locations', query, (db, from, until, limit) => {
         const rows = db.prepare(`SELECT captured_at, latitude, longitude, accuracy, utc_offset_minutes
             FROM locations WHERE captured_at >= ? AND captured_at < ?
             ORDER BY captured_at DESC, device DESC LIMIT ?`).all(from, until, limit);
@@ -84,5 +99,5 @@ export function readLocations(workspace: string, { start, end, limit = 1 }: Loca
             capturedAt: new Date(Number(row.captured_at)).toISOString(), utcOffsetMinutes: row.utc_offset_minutes,
             latitude: row.latitude, longitude: row.longitude, accuracyMeters: row.accuracy,
         }));
-    } finally { db.close(); }
+    });
 }

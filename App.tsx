@@ -16,6 +16,7 @@ import { flashNoteService } from './src/services/FlashNoteService';
 import { cloudService } from './src/services/CloudService';
 import { useChatShareStore } from './src/store/useChatShareStore';
 import { startAndroidSharing } from './src/services/androidSharing';
+import { startUsageSync } from './src/services/usageSync';
 import { startLocationSync } from './src/services/locationSync';
 import { startRecordingUploads } from './src/services/recordingUpload';
 
@@ -49,6 +50,7 @@ function App(): React.JSX.Element | null {
   useEffect(startChatBackgroundPush, []);
   useEffect(startRecordingUploads, []);
   useEffect(startLocationSync, []);
+  useEffect(startUsageSync, []);
   const pendingReply = useRef<ChatNotificationTarget>(undefined);
   const openPendingReply = useCallback(() => {
     if (!navigationRef.isReady() || !pendingReply.current) return;

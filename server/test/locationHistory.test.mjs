@@ -9,6 +9,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { WebEngineManager } from '../dist/webEngineManager.js';
 import { LvtianServer } from '../dist/server.js';
 import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
+import { appendPhoneEvents, readPhoneEvents } from '../dist/phoneEvents.js';
 import { appendLocations, readLocations } from '../dist/locationHistory.js';
 
 const point = { capturedAt: Date.UTC(2020, 1, 1), latitude: 0, longitude: -1, accuracy: 10, utcOffsetMinutes: 480 };
@@ -44,6 +45,24 @@ test('位置接口要求设备认证和匹配的工作区，拒绝整批无效�
     }
     assert.equal(fs.existsSync(dbFile), false);
     assert.deepEqual(await (await send(batch)).json(), { accepted: true });
+    for (const [path, kind, sample] of [
+        ['notifications', 'notification', { packageName: 'org.calendar', appName: 'Calendar', keyHash: 'a'.repeat(64),
+            title: 'Meeting', text: '10:00', capturedAt: point.capturedAt }],
+        ['usage', 'usage', { packageName: 'org.calendar', event: 'resumed', capturedAt: point.capturedAt }],
+    ]) {
+        const url = origin + '/api/context/' + path;
+        assert.equal((await fetch(url, { method: 'POST' })).status, 401);
+        assert.deepEqual(readPhoneEvents(root, kind, {}), []);
+        const body = JSON.stringify({ workspaceScope: 'main', samples: [sample] });
+        for (let i = 0; i < 2; i++) {
+            const result = await fetch(url, { method: 'POST', headers, body });
+            assert.deepEqual(await result.json(), { accepted: true });
+        }
+        const data = readPhoneEvents(root, kind, { limit: 2 });
+        assert.equal(data.length, 1);
+        assert.equal(data[0].packageName, 'org.calendar');
+        assert.ok(!Object.hasOwn(data[0], 'device') && !Object.hasOwn(data[0], 'keyHash'));
+    }
     const latest = { ...point, capturedAt: Date.now(), accuracy: null };
     assert.equal((await send({ ...batch, samples: [latest, point] })).status, 200);
     const db = new DatabaseSync(dbFile, { readOnly: true });
@@ -82,4 +101,23 @@ test('按本地时间范围查询历史，默认仅返回最新位置，过滤�
         { start: '2020-02-31T08:00Z' }, { start: '2020-02-02T00:00Z', end: '2020-02-01T00:00Z' }]) {
         assert.throws(() => readLocations(root, args), RangeError);
     }
+});
+
+test('手机事件独立于位置库，分设备去重并整批校验，不持久化额外字段', t => {
+    const { root } = fixture(t);
+    const item = { packageName: 'android', capturedAt: point.capturedAt, event: 'screen_on', extra: 'ignored' };
+    const send = (samples, device = 'one', scope = 'main') =>
+        appendPhoneEvents(root, 'main', device, 'usage', { samples, workspaceScope: scope });
+    assert.equal(send([item], 'one', 'other'), 409);
+    assert.equal(send([item, { ...item, event: 'unknown' }]), 400);
+    assert.equal(send(Array(201).fill(item)), 400);
+    assert.deepEqual(readPhoneEvents(root, 'usage', {}), []);
+    assert.equal(send([item]), 200);
+    assert.equal(send([item], 'two'), 200);
+    assert.deepEqual(readLocations(root, {}), []);
+    assert.deepEqual(readPhoneEvents(root, 'usage', { limit: 3 }), Array(2).fill({
+        capturedAt: new Date(item.capturedAt).toISOString(), event: 'screen_on', packageName: 'android',
+    }));
+    assert.equal(appendPhoneEvents(root, 'main', 'one', 'notification',
+        { ...batch, samples: [{ ...item, packageName: 'com.lvtian', keyHash: 'b'.repeat(64), appName: '绿天', title: 'test', text: '' }] }), 400);
 });
