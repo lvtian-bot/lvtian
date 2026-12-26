@@ -8,7 +8,7 @@ export interface PhoneNotification {
     timestamp: number;
     title: string | null;
     text: string | null;
-    bigText: string | null;
+    bigText?: string | null;
 }
 
 export function notificationSample(item: PhoneNotification, selectedAt: number | undefined): NotificationSample | undefined {
