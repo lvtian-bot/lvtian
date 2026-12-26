@@ -4,7 +4,7 @@ import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
 import { createGestureController } from 'react-native-gesture-handler/jest-utils';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, FlatList, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
+import { Alert, AppState, BackHandler, FlatList, Modal, Platform, ScrollView, StyleSheet, Text, TextInput, View, type AppStateStatus } from 'react-native';
 import * as Linking from 'expo-linking';
 import * as Clipboard from 'expo-clipboard';
 import { ActionSheetModal } from '../src/components/ActionSheetModal';
@@ -259,6 +259,36 @@ describe('从绿天底栏进入动态', () => {
         expect(input.props.value).toBe('');
         await press('关闭');
         expect(renderer.root.findByType(FlashScreen).findByType(FlatList)).toBe(list);
+    });
+
+    it('Android 系统返回从搜索回到闪念，各底栏首页回到聊天，仅聊天根页交由系统退出', async () => {
+        const handlers = new Set<Parameters<typeof BackHandler.addEventListener>[1]>();
+        jest.spyOn(BackHandler, 'addEventListener').mockImplementation((_, handler) => {
+            handlers.add(handler);
+            return { remove: () => handlers.delete(handler) };
+        });
+        const exit = jest.spyOn(BackHandler, 'exitApp').mockImplementation(() => {});
+        const back = (handled = true) => act(async () => {
+            // Android 逆序分发返回事件，未被消费时交由系统处理。
+            const event = { type: 'hardwareBackPress', timeStamp: 1 };
+            expect([...handlers].reverse().some(handle => handle(event))).toBe(handled);
+        });
+        await mount();
+        await tapTab('Space');
+        await tapTab('Flash');
+        await press('搜索闪念');
+        expect(navigation.getCurrentRoute()?.name).toBe('FlashSearch');
+        await back();
+        expect(navigation.getCurrentRoute()?.name).toBe('FlashScreen');
+        await back();
+        expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
+        for (const tab of ['Space', 'Recording', 'Me']) {
+            await tapTab(tab);
+            await back();
+            expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
+        }
+        await back(false);
+        expect(exit).not.toHaveBeenCalled();
     });
 
     it('底栏五项向内留白且录音居中，主聊天显示助理形象，「我」恢复头像区留白', async () => {
