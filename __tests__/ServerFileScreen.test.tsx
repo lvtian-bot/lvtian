@@ -7,10 +7,11 @@ import { ServerFileScreen } from '../src/screens/ServerFileScreen';
 import { serverFileService } from '../src/services/ServerFileService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import type { ServerDirectoryListing, ServerFileItem } from '../src/types/assistantProtocol';
+import { RenameDialog } from '../src/components/RenameDialog';
 import { ActionSheetModal } from '../src/components/ActionSheetModal';
 
 jest.mock('../src/services/ServerFileService', () => ({
-    serverFileService: { getSystemInfo: jest.fn(), listDirectory: jest.fn(), downloadFile: jest.fn(), deleteFile: jest.fn() },
+    serverFileService: { getSystemInfo: jest.fn(), listDirectory: jest.fn(), downloadFile: jest.fn(), deleteFile: jest.fn(), renameFile: jest.fn() },
 }));
 jest.mock('../src/components/settings', () => ({
     useSettingsFont: () => ({ chatBody: 16, chatHeading2: 20 }),
@@ -147,6 +148,40 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
         } finally {
             alert.mockRestore();
         }
+    });
+
+    it.each(['delete', 'rename'] as const)('同目录下拉中完成 %s 后重新读取，旧响应不能恢复旧文件名', async action => {
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        const stale = deferred<ServerDirectoryListing>();
+        const fresh = deferred<ServerDirectoryListing>();
+        await mount();
+        list.mockReturnValueOnce(stale.promise).mockReturnValueOnce(fresh.promise);
+        await pull();
+        await pull();
+        expect(list).toHaveBeenCalledTimes(2);
+        const row = renderer!.root.findAllByType(TouchableOpacity).find(node => node.props.onLongPress)!;
+        await act(async () => row.props.onLongPress());
+        const menu = renderer!.root.findByType(ActionSheetModal);
+        await act(async () => {
+            menu.props.onCancel();
+            menu.props.actions[action === 'delete' ? 2 : 1].onPress();
+        });
+        if (action === 'delete') {
+            await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
+        } else {
+            const dialog = renderer!.root.findByType(RenameDialog);
+            await act(async () => { dialog.props.onConfirm('new'); dialog.props.onCancel(); });
+        }
+        expect(list).toHaveBeenCalledTimes(3);
+        const after = listing('/home/a', 'new');
+        if (action === 'delete') after.items = [];
+        await act(async () => fresh.resolve(after));
+        await act(async () => stale.resolve(listing('/home/a')));
+        expect(texts()).not.toContain('file');
+        expect(texts()).toContain(action === 'delete' ? 'browser.emptyDirectory' : 'new');
+        await focus(false);
+        await focus(true);
+        expect(list).toHaveBeenCalledTimes(3);
     });
 
     it.each(['key', 'URL'] as const)('%s switch during first HOME request starts the new HOME and ignores stale resolve/finally', async kind => {

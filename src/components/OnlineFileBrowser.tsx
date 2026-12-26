@@ -197,10 +197,12 @@ export function OnlineFileBrowser({ source, isConfigured, initialPath, workspace
         const generation = focusGeneration.current;
         const folder = current.current?.currentPath;
         const refreshFolder = () => {
-            if (focused.current && current.current?.currentPath === folder
-                && (requestedPath.current === undefined || requestedPath.current === folder)) {
-                loadDirectory(requestedPath.current, true);
-            }
+            if (current.current?.currentPath !== folder) return;
+            // 变更前发出的列表可能仍包含旧文件名。不能复用该请求或其刷新时间。
+            lastSuccess.current = undefined;
+            if (!focused.current || (pending.current && requestedPath.current !== undefined && requestedPath.current !== folder)) return;
+            pending.current = false;
+            loadDirectory(folder, true);
         };
         actionInProgress.current = true;
         setBusyItem(item.path);
