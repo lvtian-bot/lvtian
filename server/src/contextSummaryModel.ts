@@ -24,7 +24,7 @@ async function requestModel(llm: Context['llm'], request: Request, signal: Abort
         return { contextWindow: info.context?.contextWindow };
     }
 
-    // The prompt sets the memo length. Sampling and output controls come from the DSH route.
+    // Sampling and output controls come from the DSH route.
     const call = await llm.prepareCall(request.route, signal,
         (controls, model) => ({ ...controls, reasoningEffort: model.reasoning?.efforts[0]?.id }));
     signal.throwIfAborted();
@@ -40,7 +40,7 @@ async function requestModel(llm: Context['llm'], request: Request, signal: Abort
     }
     signal.throwIfAborted();
     const { kind } = assembler.finish;
-    if (kind !== 'stop' && kind !== 'max-tokens') throw new Error('context_summary_model_failed');
+    if (kind !== 'stop') throw new Error('context_summary_model_failed');
     return { summary: assembler.blocks().flatMap(block => block.type === 'text' ? [block.text] : []).join('').trim() };
 }
 

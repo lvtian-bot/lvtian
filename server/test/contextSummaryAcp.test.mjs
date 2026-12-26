@@ -75,7 +75,7 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
             const body = json.messages ?? json.input;
             const system = JSON.stringify([json.system, json.instructions,
                 ...body.filter(message => message.role === 'system' || message.role === 'developer')]);
-            const kind = system.includes('为下一次会话写一份交接摘要') ? 'summary'
+            const kind = system.includes('为下一次会话整理这次个人助理与用户的交流') ? 'summary'
                 : system.includes('用本轮请求或回复的语言生成工作记录') ? 'work-title'
                     : system.includes('title for an AI coding-assistant session') ? 'session-title' : 'chat';
             calls.push({ isFlash, model: json.model, kind, body, tools: json.tools,
@@ -86,7 +86,8 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
                 response.end(JSON.stringify({ error: { message: 'fixture rejected summary', type: 'invalid_request_error' } }));
                 return;
             }
-            streamResponse(response, isFlash, kind === 'summary' ? summary : kind === 'chat' ? '主聊天正常回复' : '核对绿竹定案');
+            streamResponse(response, isFlash, kind === 'summary' ? JSON.stringify({ summary, add: ['跟进核对'], update: [], remove: [] })
+                : kind === 'chat' ? '主聊天正常回复' : '核对绿竹定案');
         } catch {
             response.writeHead(400).end();
         }
@@ -213,6 +214,7 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     const resumed = calls.filter(call => call.kind === 'chat')[2];
     assert.equal(resumed.model, codex.model);
     assert.match(JSON.stringify(resumed.body), new RegExp(summary));
+    assert.match(JSON.stringify(resumed.body), /跟进核对/);
     assert.notEqual(new SessionManager(dataDir, workspace).getDshSessionId('main'), originalSessionId);
     assert.equal(await memo('main'), undefined);
 
@@ -220,11 +222,14 @@ test('生产服务入口仅在正常接力和手动重置时用已选模型提�
     assert.equal((await api('/api/session/reset', {})).success, true);
     assert.equal(callsForSummary().length, 3);
     assert.equal(callsForSummary()[2].model, codex.model);
+    assert.doesNotMatch(JSON.stringify(callsForSummary()[2].body), /定案绿竹|接力备忘/);
+    assert.match(JSON.stringify(callsForSummary()[2].body), /跟进核对/);
     assert.equal(await memo('main'), undefined);
     await chat('fourth', 'CHAT_MARKER 摘要失败后继续', 4);
     const fallback = calls.filter(call => call.kind === 'chat')[3];
     assert.equal(fallback.model, codex.model);
     assert.match(JSON.stringify(fallback.body), /重置后继续/);
+    assert.match(JSON.stringify(fallback.body), /跟进核对/);
     assert.equal(callsForSummary().length, 3);
     assert.ok(callsForSummary().every(call =>
         call.body.filter(message => message.role === 'user').length === 1 && !call.tools?.length));

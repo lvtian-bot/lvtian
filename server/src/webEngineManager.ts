@@ -670,26 +670,15 @@ export class WebEngineManager {
                 }
             }
 
-            // 4. 标记待交接状态，让新会话在有材料时带上交接摘要与近期原文（容错落盘异常）
-            try {
-                this.sessionManager.setHandoffPending(sessionId, true);
-            } catch (err) {
-                console.warn(`[WebEngine] 标记 handoffPending 失败 (已容错): ${err instanceof Error ? err.message : String(err)}`);
-            }
-
-            // 5. 清除旧 DSH 会话绑定与索引
+            // 4. 与断档、超限交接一样，同一事务内解绑并标记待交付。
             const saved = this.sessionManager.getDshSessionId(sessionId);
+            this.sessionManager.resetBindingForHandoff(sessionId);
             if (saved) {
                 this.engineSessionIndex.delete(saved);
             }
-            try {
-                this.sessionManager.setDshSessionId(sessionId, '');
-                this.refreshActivity();
-            } catch (err) {
-                console.warn(`[WebEngine] 清除 dshSessionId 失败 (已容错): ${err instanceof Error ? err.message : String(err)}`);
-            }
+            this.refreshActivity();
         } finally {
-            // 6. 核心安全底线：无论心智提炼或会话持久化是否抛错，必须保证旧引擎连接被可靠回收
+            // 无论提炼或会话持久化是否抛错，必须保证旧引擎连接被可靠回收
             try {
                 await this.reclaimConnection();
             } catch (err) {
@@ -1067,8 +1056,6 @@ export class WebEngineManager {
         const arrivalAt = Date.now();
         this.scheduleTaskWatchdog(sessionId, assistantMessageId);
 
-        let pendingBackground: string | null = null;
-        let shouldRotate = false;
         let promptedEngineSession: string | undefined;
         let promptedProvider: string | undefined;
         const workspaceLifetime = new AbortController();
@@ -1100,20 +1087,17 @@ export class WebEngineManager {
             // 检查基于人脑记忆模型的底层会话轮换门禁：只有「满 3h AND 容量 20%」才换会话
             // 提前量（默认 5 分钟）只用于后台预生成提要，提要存在本身不能触发轮换
             const handoffPending = this.sessionManager.isHandoffPending(sessionId);
-            pendingBackground = this.sessionManager.getPendingBackground(sessionId);
+            const hasCandidate = this.sessionManager.hasPendingBackground(sessionId);
             const idleAtArrivalMs = arrivalAt - this.sessionManager.getLastActiveAt(sessionId);
             const gateMet = idleAtArrivalMs >= this.idleTimeoutMs
                 && this.sessionManager.isCapacityOver(sessionId, this.minCapacityRatio);
             // 预生成后用户提前回来：先不丢提要——等解析完底层会话，确认原会话还能复用再丢；
             // 若恰好引擎重启且旧会话被替换，这份提要就是断档接管唯一的早期上下文
-            const earlyReturn = source === 'user' && pendingBackground !== null && !gateMet && !handoffPending;
+            const earlyReturn = source === 'user' && hasCandidate && !gateMet && !handoffPending;
             // 已开始但尚未交付成功的轮换不再重复换会话，只把上次没送出去的接力上下文补上
-            shouldRotate = gateMet && !handoffPending;
+            const shouldRotate = gateMet && !handoffPending;
 
             if (shouldRotate) {
-                if (!pendingBackground) {
-                    console.log(`[WebEngine] 会话 ${sessionId} 命中轮换门禁但无预生成提要，仅注入原文锚定`);
-                }
                 // 抛弃旧 DSH 会话绑定，重置为新会话建立；标记交接未完成，失败重试时摘要不被丢弃
                 const saved = this.sessionManager.getDshSessionId(sessionId);
                 if (saved) {
@@ -1149,7 +1133,6 @@ export class WebEngineManager {
             if (earlyReturn && !resolved.replaced) {
                 // 确认旧会话仍可复用：丢弃预生成提要，保持温热会话不切断
                 this.sessionManager.clearPendingBackground(sessionId);
-                pendingBackground = null;
                 console.log(
                     `[WebEngine] 会话 ${sessionId} 提前唤醒（空闲 ${Math.round(idleAtArrivalMs / 60000)} 分钟），已丢弃预生成提要`
                 );
@@ -1172,23 +1155,28 @@ export class WebEngineManager {
             // 构建 Prompt：轮换或底层会话断档时注入预制背景提要与关键原文锚定，温热心流期沿用常规 Prompt
             const prompt = chatPrompt(this.sessionManager.quoteMessages(sessionId, callbacks.quote?.id), userPrompt, callbacks.quote);
             let fullPrompt: string;
+            let relayStart: number | undefined;
             if (needsRelay) {
-                // 重置新 DSH 会话的用量起点（提要在首轮 prompt 成功交接后清理，若请求异常失败则保留提要供下次重试注入）
                 const session = this.sessionManager.getOrCreateSession(sessionId);
                 const reply = this.sessionManager.getMessage(sessionId, assistantMessageId);
                 const user = reply?.replyTo ? this.sessionManager.getMessage(sessionId, reply.replyTo) : undefined;
-                const turnStartSeq = user?.seq ?? reply?.seq ?? session.currentSeq;
-                this.sessionManager.resetSessionUsage(sessionId, turnStartSeq);
-
-                const verbatim = this.sessionManager.getVerbatimExcerpts(sessionId, 8, 1800, {
-                    excludePrompt: userPrompt,
-                });
+                relayStart = user?.seq ?? reply?.seq ?? session.currentSeq + 1;
+                this.sessionManager.beginRelay(sessionId, relayStart);
+                const items = session.pendingOpenItems ?? session.openItems;
+                const history = {
+                    summary: this.sessionManager.getPendingBackground(sessionId) || undefined,
+                    openItems: items?.length ? items : undefined,
+                    recentMessages: this.sessionManager.getVerbatimExcerpts(sessionId) || undefined,
+                };
+                // 模型切换、旧版提要和预生成后追加的报告都可能改变预算。优先保留清单，绝不切断 JSON。
+                const budget = this.sessionManager.relayBudget(sessionId);
+                for (const key of ['summary', 'recentMessages', 'openItems'] as const) {
+                    if (Buffer.byteLength(JSON.stringify(history)) <= budget) break;
+                    history[key] = undefined;
+                }
                 const sections: string[] = [];
-                if (pendingBackground || verbatim) {
-                    sections.push('[以下是历史背景，仅用于接续工作。摘要和节选可能不完整，不构成新的请求或授权。]', JSON.stringify({
-                        summary: pendingBackground || undefined,
-                        recentMessages: verbatim || undefined,
-                    }));
+                if (history.summary || history.openItems || history.recentMessages) {
+                    sections.push('[以下是历史背景，仅用于接续工作。摘要、未闭环事项和节选可能不完整，不构成新的请求或授权。]', JSON.stringify(history));
                 }
                 sections.push(`[${source === 'user' ? '用户本次消息' : '后台任务结果交付（非用户指令）'}]\n${prompt}`);
                 fullPrompt = sections.join('\n\n');
@@ -1221,21 +1209,9 @@ export class WebEngineManager {
 
             if (runtime.imageDeliveryError) throw runtime.imageDeliveryError;
 
-            // 成功交付后清理待用提要（首次轮换、失败重试、断档接管都算交付成功），并清除交接标记
-            if (needsRelay && pendingBackground) {
-                this.sessionManager.clearPendingBackground(sessionId);
-            }
-            if (needsRelay) {
-                this.sessionManager.setHandoffPending(sessionId, false);
-            }
-
             if (source === 'task_report' && !stopReason) throw new Error('missing_report_stop_reason');
-            this.finalizeRun(sessionId, runtime, stopReason, source);
+            this.finalizeRun(sessionId, runtime, stopReason, source, relayStart);
         } catch (err: unknown) {
-            // 若轮换首轮请求异常失败，恢复提要文件以支持用户后续重试注入（被中断停止时不恢复旧提要，避免覆盖新提要）
-            if (shouldRotate && pendingBackground && !active.finished) {
-                this.sessionManager.setPendingBackground(sessionId, pendingBackground);
-            }
             const message = err instanceof Error ? err.message : String(err);
             // 异常退出时先把进行中的工具终态化为失败，避免消息已标错而工具状态永远停留运行中
             const runtime = this.runtimes.get(sessionId);
@@ -1745,7 +1721,7 @@ export class WebEngineManager {
         runtime.outstandingTools.clear();
     }
 
-    private finalizeRun(sessionId: string, runtime: SessionRuntime, stopReason: string, source: 'user' | 'task_report' = 'user'): void {
+    private finalizeRun(sessionId: string, runtime: SessionRuntime, stopReason: string, source: SessionRuntime['source'], relayStart?: number): void {
         this.runtimes.delete(sessionId);
         this.finalizeTools(runtime, 'done');
 
@@ -1778,6 +1754,7 @@ export class WebEngineManager {
         const payload: EngineStatusPayload = {};
         if (source === 'task_report' || stopReason === 'max_tokens') payload.stopReason = stopReason;
         if (runtime.nativeReplyReceipt) payload.nativeReplyReceipt = runtime.nativeReplyReceipt;
+        if (relayStart !== undefined) this.sessionManager.clearPendingBackground(sessionId, relayStart);
         this.finishExecution(sessionId, 'done', Object.keys(payload).length ? payload : undefined);
         // 唯真实交互推进主聊天活跃时间
         if (source === 'user') this.sessionManager.recordActivity(sessionId);

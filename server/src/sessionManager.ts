@@ -29,6 +29,11 @@ export interface SessionData {
     activeSessionStartSeq?: number;
     /** 轮换已开始但接力上下文尚未成功交付（用于失败重试时保留摘要，不被提前唤醒逻辑丢弃） */
     handoffPending?: boolean;
+    /** 仅在首轮交付成功后提升候选清单；空数组也表示有效候选（全部闭环）。 */
+    openItems?: string[];
+    pendingOpenItems?: string[];
+    /** 交接首轮之前的最后一个序号，重试时不要将新请求混入旧代原文。 */
+    handoffEndSeq?: number;
     /** 换机恢复的档案在下一次真实交互前不自动发起提炼。 */
     archiveRestored?: boolean;
     /** 被删除的消息历史与序列号记录，用于断线重连增量对账剔除 */
@@ -81,6 +86,8 @@ export class SessionManager {
 
     private register(state: SessionState): SessionData {
         const sid = state.sessionId;
+        // 新会话明确从 0 开始；旧快照若连用量起点也缺失，不能假定全部历史都属于本代。
+        state.activeSessionStartSeq ??= state.currentSeq + 1;
         const session = Object.defineProperties(state, {
             // 只为需要完整记录的调用方物化；收件、回看和重连各走独立索引。
             messages: { enumerable: true, configurable: true, get: () => Array.from(
@@ -500,11 +507,13 @@ export class SessionManager {
             WHERE t.sid=m.sid AND t.mid=m.id),0)) AS total FROM messages m WHERE sid=? AND seq>=?`).get(sid, session.activeSessionStartSeq ?? 0);
         return Math.ceil(Number(row?.total) / 2);
     }
+    private windowSize(session: SessionData): number {
+        return session.contextWindowSize && session.contextWindowSize > 0 ? session.contextWindowSize : 128_000;
+    }
+
     public getUsage(sessionId: string): { tokens: number; windowSize: number; ratio: number } {
         const session = this.getOrCreateSession(sessionId);
-        const windowSize = session.contextWindowSize && session.contextWindowSize > 0
-            ? session.contextWindowSize
-            : 128_000;
+        const windowSize = this.windowSize(session);
         const tokens = session.contextTokens !== undefined
             ? session.contextTokens
             : this.estimateTokens(sessionId);
@@ -532,7 +541,9 @@ export class SessionManager {
     }
 
 
-    public hasPendingBackground(sid: string): boolean { return !!this.getPendingBackground(sid); }
+    public hasPendingBackground(sid: string): boolean {
+        return !!this.sessions.get(sid)?.pendingOpenItems || !!this.getPendingBackground(sid);
+    }
 
     public getPendingBackground(sid: string): string | null {
         const memo = this.storage.sql('SELECT background FROM sessions WHERE sid=?').get(sid)?.background;
@@ -544,8 +555,30 @@ export class SessionManager {
         this.storage.sql('UPDATE sessions SET background=? WHERE sid=?').run(content, sid);
     }
 
-    public clearPendingBackground(sid: string): void {
-        this.storage.sql('UPDATE sessions SET background=NULL WHERE sid=?').run(sid);
+    public relayBudget(sid: string): number {
+        return Math.floor(this.windowSize(this.getOrCreateSession(sid)) / 2);
+    }
+
+    public stageHandoff(sid: string, summary: string, pendingOpenItems: string[]): void {
+        const session = this.getOrCreateSession(sid);
+        this.commit(session, { pendingOpenItems, updatedAt: session.updatedAt }, () => this.setPendingBackground(sid, summary));
+    }
+
+    public beginRelay(sid: string, startSeq: number): void {
+        const session = this.getOrCreateSession(sid);
+        this.commit(session, { contextTokens: undefined, handoffEndSeq: session.handoffEndSeq ?? startSeq - 1 });
+    }
+
+    /** 提前回来只丢弃候选；交付成功才在同一个事务里切代、确认清单、消费提要。 */
+    public clearPendingBackground(sid: string, deliveredStartSeq?: number): void {
+        const session = this.getOrCreateSession(sid);
+        this.commit(session, {
+            pendingOpenItems: undefined,
+            ...(deliveredStartSeq === undefined ? { updatedAt: session.updatedAt } : {
+                activeSessionStartSeq: deliveredStartSeq, handoffPending: false, handoffEndSeq: undefined,
+                openItems: session.pendingOpenItems ?? session.openItems,
+            }),
+        }, () => this.storage.sql('UPDATE sessions SET background=NULL WHERE sid=?').run(sid));
     }
 
     public setHandoffPending(sid: string, pending: boolean, at = Date.now()): void {
@@ -556,11 +589,6 @@ export class SessionManager {
         return this.getOrCreateSession(sessionId).handoffPending === true;
     }
 
-    /**
-     * 取服务端保存的全部对话历史，供后台提炼。
-     * 提要是对会话的压缩，只取最近 N 条（或只取当前 DSH 周期）会让早期共识直接丢失；
-     * 输入过长时由调用方分段提炼再合并，而不是在这里截断。
-     */
     private formatMessageWithAttachments(m: AssistantMessage): string {
         let text = m.content ? m.content.trim() : '';
         if (m.quote) {
@@ -582,8 +610,12 @@ export class SessionManager {
     }
 
     private *dialogue(sid: string, reverse = false) {
-        const rows = this.storage.sql(`SELECT * FROM messages WHERE sid=? AND status NOT IN ('queued','error')
-            ORDER BY ordinal ${reverse ? 'DESC' : 'ASC'}`).iterate(sid);
+        const session = this.getOrCreateSession(sid);
+        // 以实际送达序号划界；排队消息可能先于轮换入库，送达时才分配新的 seq。
+        const rows = this.storage.sql(`SELECT * FROM messages WHERE sid=? AND seq BETWEEN ? AND ?
+            AND status IN ('sent','done') AND json_extract(body,'$.source') IS NULL
+            ORDER BY seq ${reverse ? 'DESC' : 'ASC'}`).iterate(sid, session.activeSessionStartSeq ?? 0,
+                session.handoffEndSeq ?? session.currentSeq);
         for (const row of rows) {
             const message = this.dirty.get(sid)?.get(String(row.id)) ?? this.storage.hydrate(row, true, true, true);
             if ((message.role === 'user' || message.role === 'assistant') && (message.content.trim() || message.attachments?.length || message.quote)) yield message;
@@ -595,7 +627,7 @@ export class SessionManager {
         for (const m of this.dialogue(sessionId)) {
             const text = this.formatMessageWithAttachments(m);
             if (!text) continue;
-            lines.push(`${m.role === 'user' ? '用户' : '助理'}: ${text}`);
+            lines.push(`[${new Date(m.timestamp).toISOString()}] ${m.role === 'user' ? '用户' : '助理'}: ${text}`);
         }
         return lines.join('\n\n');
     }
