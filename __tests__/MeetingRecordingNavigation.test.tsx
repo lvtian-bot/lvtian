@@ -15,6 +15,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 
 import i18n from '../src/i18n';
 import { AppNavigator } from '../src/navigation/AppNavigator';
+import { MeScreen } from '../src/screens/MeScreen';
 import { RecordMeetingScreen } from '../src/screens/RecordMeetingScreen';
 import { RecordingDetailScreen } from '../src/screens/RecordingDetailScreen';
 import { TabNavigator } from '../src/navigation/TabNavigator';
@@ -642,12 +643,9 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).toContain('00:02');
 
         await selectTab('Me');
-        const groups = renderer.root.findAllByType(SettingsGroup);
-        expect(groups.at(-2)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            'AI 智能体', '连接器',
-        ]);
-        expect(groups.at(-1)?.findAllByType(SettingsRow).map(row => row.props.title)).toEqual([
-            'App 设置', '关于',
+        const groups = renderer.root.findByType(MeScreen).findAllByType(SettingsGroup);
+        expect(groups.map(group => group.findAllByType(SettingsRow).map(row => row.props.title))).toEqual([
+            ['AI 智能体', '连接器'], ['云盘文件'], ['App 设置', '关于'],
         ]);
         await selectTab('Recording');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
