@@ -96,6 +96,11 @@ jobs:
         run: npx eslint .
       - name: 测试
         run: npx jest
+      - name: 桌面端类型与编译检查
+        run: |
+          npm ci --prefix desktop --ignore-scripts
+          npm run typecheck --prefix desktop
+          npm run build --prefix desktop
       - name: 服务端部署门禁测试
         run: node --test .github/scripts/verify-server-deploy.node.mjs .github/scripts/check-product-version.node.mjs
       - name: Android OTA 门禁测试

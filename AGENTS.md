@@ -156,6 +156,8 @@
 
 ### 2.2 技术骨架
 
+- **桌面端主聊天**：`desktop/` 使用 Electron、React Native Web 与 Vite。主进程管理本机独立设备身份、连接和历史分页，界面复用手机端组件和语言包。与手机共用主聊天和报文校验。详见[桌面主聊天](docs/桌面端/桌面主聊天.md)。
+
 - **分层协作**：`App.tsx` 为应用主入口（Provider 初始化与状态挂载）；`navigation/` 与 `screens/` 构成 UI 层；核心业务逻辑下沉 `services/`（业务中枢）；全局状态由 `store/`（Zustand）管理。
 - **连接配置、鉴权、聊天缓存与待发送队列**：`connectionConfig.ts` 管理 AsyncStorage 中的服务地址和 SecureStore 中的设备 Ed25519 私钥种子（`lvtian_device_key_seed_v1`）；`chatOutbox.ts` 会在清理遗留静态令牌 `lvtian_assistant_token` 前安全迁移旧版尚未送达的待发/待撤销队列及工作区队列至新设备指纹身份；`deviceKeyCrypto.ts` 与 `assistantAuthSession.ts` 计算 OpenSSH 公钥/`SHA256:` 指纹并在端侧完成 `SSHSIG` v1（`lvtian-auth-v1`）签名及 24 小时内存会话令牌兑换、时钟偏差纠正与过期刷新，服务端按 `~/.config/lvtian/authorized_keys` 验签授权；聊天缓存只作可丢弃的首屏快显。服务端由 `SessionManager` 在工作区 `.lvtian/chat/` 保存 SQLite 历史和按内容去重的直接附件。项目交付文件保留链接。待发送与待撤销队列独立持久化，按服务地址、设备公钥指纹与工作区隔离。缓存与队列读取均不阻断连接，旧混存数据不读取或迁移，启动时直接清理。详见 `docs/服务端/服务端架构与协议.md`。
 - **微信 ClawBot**：可选 iLink 入口支持本人绑定的个人微信私聊文字，复用固定 `main` 和 App 审批。所有完成消息用最近入站会话上下文尽力投递微信（仅试一次、不重试排队），并支持“正在输入”状态；App 同步完整聊天并正常通知。详见 [微信 ClawBot 接入](docs/服务端/微信ClawBot接入.md)。
@@ -174,7 +176,8 @@
 lvtian/
 ├── App.tsx                          # 应用主入口 (Provider 初始化与状态挂载)
 ├── app.config.js                    # Expo 动态配置与内联自定义插件
-├── shared/chatProtocol.d.ts         # 手机端与服务端共用的聊天报文类型
+├── desktop/                         # Electron 桌面客户端（独立依赖与构建）
+├── shared/                          # 聊天报文类型及客户端共用校验
 ├── server/                          # 独立常驻服务端 (DSH Web / MCP / 微信 / 文件 / 动态)
 ├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures, lvtian-http)
 ├── patches/                         # patch-package 补丁 (expo-audio+58.0.12.patch)
@@ -324,6 +327,7 @@ lvtian/
 | **Web 资源全量构建** | `npm run build:web` | 依次执行编辑器与预览两个构建 |
 | **OTA 热更新（生产通道）** | `npm run update:prod` | 核对当前原生配置已随同版本正式 Android APK 发布，再构建 Web 资源并推送 Android 更新 |
 | **OTA 热更新（预览通道）** | `npm run update:preview` | build:web 后执行 `eas update --channel preview` |
+| **桌面端** | `npm run typecheck --prefix desktop`、`npm start --prefix desktop` | [桌面主聊天](docs/桌面端/桌面主聊天.md)，按独立配置检查和启动 |
 | **类型检查** | `npx tsc --noEmit` | 静态类型检查，修改代码后推荐运行 |
 | **代码检查** | `npx eslint .` | 代码风格检查 |
 | **运行测试** | `npx jest` | 单元测试 |

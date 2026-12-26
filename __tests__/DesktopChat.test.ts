@@ -1,0 +1,67 @@
+import { initial, reduce, type Chat } from '../desktop/src/chat';
+import type { ChatMessage, ServerMessage } from '../shared/chatProtocol';
+import { validChatSync } from '../shared/chatValidation';
+
+const user: ChatMessage = { id: 'u', role: 'user', seq: 1, timestamp: 1000, status: 'sent', content: '整理周报' };
+const snapshot: Extract<ServerMessage, { type: 'sync_result' }> = {
+    type: 'sync_result', sessionId: 'main', currentSeq: 1, taskState: 'idle', messages: [user],
+    syncEpoch: 'epoch', replaceCache: true, workspaceScope: 'home',
+    historyBefore: { epoch: 'epoch', timestamp: 1000, order: 1 },
+};
+const sending: Chat = reduce({ ...initial, phase: 'online', address: 'https://example.com', scope: 'home' }, {
+    type: 'sending', message: { type: 'chat', sessionId: 'main', messageId: user.id, content: user.content },
+});
+
+test('连接恢复后按服务端快照确认已送达的消息，不重复显示', () => {
+    const interrupted = reduce(sending, { type: 'connection', phase: 'retrying', address: sending.address });
+    expect(interrupted.interrupted).toBe(true);
+    const synced = reduce(interrupted, snapshot);
+    expect(synced.pending).toBeUndefined();
+    const repeated = reduce(synced, { type: 'message_ack', messageId: user.id, seq: 1, content: user.content, timestamp: 1000 });
+    expect(repeated.messages).toHaveLength(1);
+    expect(reduce(repeated, { type: 'timeout', id: user.id }).interrupted).toBe(false);
+});
+
+test('同一工作区的未确认消息可按原编号重试，切换地址或工作区后隔离', () => {
+    const lost = reduce(sending, { type: 'timeout', id: user.id });
+    expect(reduce(lost, { ...snapshot, messages: [] }).pending?.messageId).toBe(user.id);
+    expect(reduce(lost, { ...snapshot, workspaceScope: 'away', messages: [] }).pending).toBeUndefined();
+    const next = reduce(lost, { type: 'connection', phase: 'connecting', address: 'https://other.example.com' });
+    expect(next.pending).toBeUndefined();
+    expect(next.messages).toEqual([]);
+});
+
+test('历史上翻不会覆盖新回复，撤销的排队消息不会被旧分页回填', () => {
+    const synced = reduce(initial, snapshot);
+    const removed = reduce(synced, { type: 'message_deleted', sessionId: 'main', messageId: user.id });
+    const earlier = { type: 'earlier' as const, cursor: snapshot.historyBefore!,
+        page: { messages: [user], historyBefore: null } };
+    expect(reduce(removed, earlier).messages).toEqual([]);
+    expect(reduce(synced, { ...earlier, cursor: { ...earlier.cursor } })).toBe(synced);
+});
+
+test('接收手机端消息、增量回复和后台单条广播，重复片段只计一次', () => {
+    const mobile = reduce(initial, { type: 'message_ack', messageId: user.id, seq: 1, content: user.content, timestamp: 1000 });
+    const delta = { type: 'event_chunk' as const, sessionId: 'main', messageId: 'reply', seq: 2, timestamp: 1001, delta: '周报' };
+    const first = reduce(mobile, delta);
+    const next = reduce(reduce(first, delta), { ...delta, seq: 3, delta: '完成' });
+    const done = reduce(next, { type: 'task_status', sessionId: 'main', state: 'completed', seq: 4, quickReplies: ['查看'] });
+    const report = reduce(done, { type: 'sync_result', sessionId: 'main', taskState: 'idle', currentSeq: 5,
+        messages: [{ ...user, id: 'report', role: 'assistant', timestamp: 1002, seq: 5, content: '后台汇报' }] });
+    expect(report.messages.map(m => m.content)).toEqual([user.content, '周报完成', '后台汇报']);
+    expect(report.messages[1].quickReplies).toEqual(['查看']);
+});
+
+test('同步校验拒绝错误会话和失配游标，任务终态清除问答与审批', () => {
+    expect(validChatSync(snapshot)).toBe(true);
+    expect(validChatSync({ ...snapshot, sessionId: 'elsewhere' })).toBe(false);
+    expect(validChatSync({ ...snapshot, syncEpoch: 'changed' })).toBe(false);
+    const state = reduce(initial, { ...snapshot, taskState: 'awaiting_approval',
+        pendingApprovals: [{ approvalId: 'a', prompt: '确认', status: 'pending' }],
+        pendingQuestions: [{ messageId: 'r', requestId: 'q', questions: [{ id: '1', question: '日期' }] }] });
+    expect(state.questions).toHaveLength(1);
+    expect(state.approvals).toHaveLength(1);
+    const finished = reduce(state, { type: 'task_status', sessionId: 'main', seq: 3, state: 'stopped' });
+    expect(finished.questions).toEqual([]);
+    expect(finished.approvals).toEqual([]);
+});
