@@ -1,17 +1,14 @@
-import { cloudService, type CloudFileItem } from './CloudService';
 import { serverFileService } from './ServerFileService';
 import { fsService } from './FileSystemService';
 import { useAssistantStore } from '../store/useAssistantStore';
-import { useSettingsStore } from '../store/useSettingsStore';
 import { cachedCopy, displayKey, invalidateDisplayCopy, readDisplayResource } from './displayCache';
 import { stableHash } from '../utils/identityHash';
 
-export type OnlineSource = 'server' | 'webdav';
+export type OnlineSource = 'server';
 export type OnlineSaveAction = 'save' | 'overwrite' | 'copy';
 
 export interface OnlineFileVersion {
     mtime?: number;
-    etag?: string;
 }
 
 export interface OnlineFileSnapshot extends OnlineFileVersion {
@@ -24,7 +21,6 @@ export interface OnlineFileItem {
     isDirectory: boolean;
     size: number;
     mtime: number;
-    etag?: string;
 }
 
 interface OnlineDirectory {
@@ -34,33 +30,17 @@ interface OnlineDirectory {
     truncated?: boolean;
 }
 
-function configuredCloud() {
-    if (!cloudService.isConfigured()) {
-        throw Object.assign(new Error('WebDAV is not configured'), { code: 'UNCONFIGURED' });
-    }
-    return cloudService;
-}
-
-export function davAccount({ server, username }: { server: string; username: string }) {
-    return server && username ? displayKey('webdav', server.replace(/\/+$/, ''), username) : '';
-}
-
 export function serverAccount(url: string, keyFingerprint: string) {
     return url ? displayKey('server', url, keyFingerprint) : '';
 }
 
 export function onlineAccount(source: OnlineSource): string {
-    if (source === 'server') {
-        const { serverUrl, deviceKeyFingerprint, credentialsStatus } = useAssistantStore.getState();
-        return credentialsStatus === 'ready' ? serverAccount(serverUrl, deviceKeyFingerprint) : '';
-    }
-    const { webDavConfig, cloudProvider, hasHydrated } = useSettingsStore.getState();
-    return hasHydrated && cloudProvider === 'webdav' ? davAccount(webDavConfig) : '';
+    const { serverUrl, deviceKeyFingerprint, credentialsStatus } = useAssistantStore.getState();
+    return source === 'server' && credentialsStatus === 'ready' ? serverAccount(serverUrl, deviceKeyFingerprint) : '';
 }
 
 export function checkAccount(source: OnlineSource, account: string) {
-    const provider = source === 'webdav' && configuredCloud().getAccount();
-    if (onlineAccount(source) !== account || (provider && davAccount(provider) !== account)) {
+    if (onlineAccount(source) !== account) {
         throw Object.assign(new Error('Account changed'), { code: 'UNCONFIGURED' });
     }
 }
@@ -73,22 +53,15 @@ export function missingFile(error: unknown) {
 export async function readOnlineFile(source: OnlineSource, path: string, preview?: (content: string) => void): Promise<OnlineFileSnapshot> {
     const account = onlineAccount(source);
     checkAccount(source, account);
-    if (!account) return source === 'server' ? serverFileService.readFileContent(path) : configuredCloud().getCloudFileContent(path);
+    if (!account) return serverFileService.readFileContent(path);
     return readDisplayResource<OnlineFileSnapshot & { version?: string }>(displayKey(account, 'text', path), {
         current: () => { checkAccount(source, account); return true; },
         missing: missingFile,
         preview: copy => preview?.(copy.content),
-        load: cached => {
-            if (source === 'server') {
-                return cached?.version
-                    ? serverFileService.readFileContent(path, undefined, { content: cached.content, version: cached.version })
-                    : serverFileService.readFileContent(path);
-            }
-            return cached?.version
-                ? configuredCloud().getCloudFileContent(path, { content: cached.content, etag: cached.version })
-                : configuredCloud().getCloudFileContent(path);
-        },
-        encode: result => ({ content: result.content, version: 'mtime' in result ? result.version : result.etag }),
+        load: cached => cached?.version
+            ? serverFileService.readFileContent(path, undefined, { content: cached.content, version: cached.version })
+            : serverFileService.readFileContent(path),
+        encode: result => ({ content: result.content, version: result.version }),
     });
 }
 
@@ -120,17 +93,11 @@ function invalidateFile(account: string, path: string) {
 export async function saveOnlineFile(source: OnlineSource, path: string, content: string, version: OnlineFileVersion, action: OnlineSaveAction) {
     const account = onlineAccount(source);
     checkAccount(source, account);
-    await saveRemote(source, path, content, version, action);
+    await saveRemote(path, content, version, action);
     if (action !== 'copy') invalidateFile(account, path);
 }
 
-async function saveRemote(source: OnlineSource, path: string, content: string, version: OnlineFileVersion, action: OnlineSaveAction) {
-    if (source === 'webdav') {
-        const cloud = configuredCloud();
-        if (action === 'copy') return cloud.uploadContentCopy(path, content);
-        if (action === 'overwrite') return cloud.overwriteContent(path, content);
-        return cloud.uploadContent(path, content, version.etag);
-    }
+async function saveRemote(path: string, content: string, version: OnlineFileVersion, action: OnlineSaveAction) {
     if (action === 'copy') return serverFileService.saveContentCopy(path, content);
     if (action === 'overwrite') return serverFileService.overwriteContent(path, content);
     const { mtime } = version;
@@ -159,8 +126,7 @@ export async function downloadOnlineFile(source: OnlineSource, item: Pick<Online
     const extension = dot < 0 ? '' : item.name.slice(dot).replace(/[^a-zA-Z0-9._-]/g, '');
     const localUri = fsService.getCacheFileUri(`${source}_${Date.now()}_${++downloadSequence}_${stableHash(item.path)}${extension}`);
     try {
-        if (source === 'server') await serverFileService.downloadFile(item.path, localUri);
-        else await configuredCloud().downloadFileBytes(item.path, localUri);
+        await serverFileService.downloadFile(item.path, localUri);
         return await fsService.saveDownload(localUri, item.name);
     } finally {
         try {
@@ -181,8 +147,7 @@ export async function renameOnlineFile(source: OnlineSource, item: OnlineFileIte
     const account = onlineAccount(source);
     checkAccount(source, account);
     const destination = item.path.slice(0, item.path.lastIndexOf('/') + 1) + name;
-    if (source === 'server') await serverFileService.renameFile(item.path, name, item.mtime);
-    else await configuredCloud().changeOnlineFile(item.path, item.etag, destination);
+    await serverFileService.renameFile(item.path, name, item.mtime);
     invalidateFile(account, item.path);
     invalidateFile(account, destination);
 }
@@ -191,39 +156,8 @@ export async function deleteOnlineFile(source: OnlineSource, item: OnlineFileIte
     if (item.isDirectory) throw Object.assign(new Error('Not a regular file'), { code: 'NOT_REGULAR_FILE' });
     const account = onlineAccount(source);
     checkAccount(source, account);
-    if (source === 'server') await serverFileService.deleteFile(item.path, item.mtime);
-    else await configuredCloud().changeOnlineFile(item.path, item.etag);
+    await serverFileService.deleteFile(item.path, item.mtime);
     invalidateFile(account, item.path);
-}
-
-function cloudDirectoryItems(files: CloudFileItem[], prefix: string): OnlineFileItem[] {
-    const items = new Map<string, OnlineFileItem>();
-    for (const file of files) {
-        if (!file.key.startsWith(prefix)) continue;
-        const relative = file.key.slice(prefix.length);
-        const [name, ...rest] = relative.split('/');
-        if (!name || name === '.' || name === '..') continue;
-        const isDirectory = rest.length > 0 || !!file.isDirectory;
-        if (items.has(name) && rest.length > 0) continue;
-        items.set(name, {
-            name, isDirectory, path: prefix + name + (isDirectory ? '/' : ''),
-            size: isDirectory ? 0 : file.size, mtime: Date.parse(file.lastModified),
-            ...(file.etag && !isDirectory ? { etag: file.etag } : {}),
-        });
-    }
-    return [...items.values()].sort((a, b) => Number(b.isDirectory) - Number(a.isDirectory)
-        || a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' }));
-}
-
-async function fetchDirectory(source: OnlineSource, path: string): Promise<OnlineDirectory> {
-    if (source === 'server') return serverFileService.listDirectory(path || undefined);
-    const clean = path.replace(/\/+$/, '');
-    const prefix = clean ? clean + '/' : '';
-    const { files, truncated } = await configuredCloud().listDirectory(prefix);
-    return {
-        currentPath: prefix, parentPath: clean ? clean.slice(0, clean.lastIndexOf('/') + 1) : null,
-        items: cloudDirectoryItems(files, prefix), truncated,
-    };
 }
 
 function decodeDirectory(content: string): OnlineDirectory | undefined {
@@ -247,7 +181,7 @@ export async function listOnlineDirectory(source: OnlineSource, path: string, op
     const load = async () => {
         const target = workspace ? await serverFileService.getWorkspacePath() : path;
         if (options && !current()) throw new Error('Request superseded');
-        return fetchDirectory(source, target);
+        return serverFileService.listDirectory(target || undefined);
     };
     if (!options || !account) return load();
     checkAccount(source, account);

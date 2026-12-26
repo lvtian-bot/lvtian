@@ -6,7 +6,6 @@ import { TabNavigator } from './TabNavigator';
 import { PreviewScreen } from '../screens/PreviewScreen';
 import { EditorScreen } from '../screens/EditorScreen';
 import { ServerFileScreen } from '../screens/ServerFileScreen';
-import { CloudNoteScreen } from '../screens/CloudNoteScreen';
 import { FlashSearchScreen } from '../screens/FlashSearchScreen';
 import { FlashNoteConfigScreen } from '../screens/FlashNoteConfigScreen';
 import { AboutScreen } from '../screens/AboutScreen';
@@ -98,15 +97,6 @@ export const AppNavigator = () => {
                 options={({ route }) => ({
                     title: route.params ? t(`space.${route.params.folder}`) : t('tabs.files'),
                 })}
-            />
-            {/* 云盘文件页面 */}
-            <Stack.Screen
-                name="CloudFileList"
-                component={CloudNoteScreen}
-                options={{
-                    headerShown: true,
-                    title: t('browser.cloudFiles', { defaultValue: '云盘文件' })
-                }}
             />
             <Stack.Screen
                 name="ConnectionSettings"

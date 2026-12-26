@@ -1,102 +1,54 @@
-import AsyncStorage from '@react-native-async-storage/async-storage';
 import { useSettingsStore } from '../store/useSettingsStore';
-import { stableHash } from '../utils/identityHash';
+import { useAssistantStore } from '../store/useAssistantStore';
 import { normalizePath } from '../utils/pathUtils';
-import { isSafeWebDavPath, parseWebDavFolder } from '../utils/webDavPaths';
 
-export type Settings = ReturnType<typeof useSettingsStore.getState>;
+export type Settings = ReturnType<typeof flashSettings>;
 export type FlashLocationChange =
-    | { server: string; username: string }
-    | { flashNoteFolder: string }
     | { path: string; filename: string }
     | { historyFolderPath: string };
 
 export class FlashSyncPendingError extends Error {}
 
-const serverKey = (server: string) => server.trim().replace(/\/+$/, '');
-
-function getFlashNoteFolder(state: Settings): string {
-    return parseWebDavFolder(state.webDavConfig.flashNoteFolder ?? '') ?? '';
+export function flashSettings() {
+    const { flashNoteConfig } = useSettingsStore.getState();
+    const { serverUrl, deviceKeyFingerprint } = useAssistantStore.getState();
+    return { flashNoteConfig, server: serverUrl.trim().replace(/\/+$/, ''), fingerprint: deviceKeyFingerprint };
 }
 
-export function getFlashLocationKey({ webDavConfig, flashNoteConfig, cloudProvider }: Settings): string {
-    return JSON.stringify([
-        cloudProvider, serverKey(webDavConfig.server), webDavConfig.username.trim(),
-        parseWebDavFolder(webDavConfig.flashNoteFolder ?? ''),
-        normalizePath(`${flashNoteConfig.path}/${flashNoteConfig.filename}`),
-        normalizePath(flashNoteConfig.historyFolderPath ?? ''),
-    ]);
+export function useFlashLocation() {
+    const flashNoteConfig = useSettingsStore(state => state.flashNoteConfig);
+    const server = useAssistantStore(state => state.serverUrl.trim().replace(/\/+$/, ''));
+    const fingerprint = useAssistantStore(state => state.deviceKeyFingerprint);
+    return getFlashLocationKey({ flashNoteConfig, server, fingerprint });
 }
 
-export function nextFlashLocation(state: Settings, change: FlashLocationChange): Settings {
-    if ('server' in change || 'flashNoteFolder' in change) {
-        const cloudProvider = 'server' in change ? 'webdav' : state.cloudProvider;
-        return { ...state, cloudProvider, webDavConfig: { ...state.webDavConfig, ...change } };
-    }
-    return { ...state, flashNoteConfig: { ...state.flashNoteConfig, ...change } };
+export function getFlashLocationKey({ server, fingerprint, flashNoteConfig }: Settings): string {
+    return JSON.stringify(['server', server, server ? fingerprint : '', flashNoteConfig.path,
+        flashNoteConfig.filename, flashNoteConfig.historyFolderPath]);
 }
 
-export function needsFlashSwitch(change: FlashLocationChange, state = useSettingsStore.getState()): boolean {
-    const { cloudProvider, webDavConfig } = state;
-    return cloudProvider === 'webdav' && !!serverKey(webDavConfig.server) && !!webDavConfig.username.trim()
-        && getFlashLocationKey(state) !== getFlashLocationKey(nextFlashLocation(state, change));
+export function needsFlashSwitch(change: FlashLocationChange, state = flashSettings()): boolean {
+    const next = { ...state, flashNoteConfig: { ...state.flashNoteConfig, ...change } };
+    return getFlashLocationKey(state) !== getFlashLocationKey(next);
 }
 
-function inFlashNoteFolder(folder: string, path: string): string {
-    const key = normalizePath(path);
-    if (!isSafeWebDavPath(key)) throw new Error('Invalid path inside the flash notes folder');
-    return folder ? `${folder}/${key}` : key;
+export function validFlashPath(path: string) {
+    return path.startsWith('~/') && path.length > 2 && normalizePath(path) === path &&
+        !path.includes('\\') && !path.split('/').some(segment => segment === '.' || segment === '..') &&
+        !Array.from(path).some(c => c.charCodeAt(0) < 32 || c.charCodeAt(0) === 127);
 }
 
-export function flashPaths(state: Settings) {
-    const folder = getFlashNoteFolder(state);
-    const { path, filename, historyFolderPath } = state.flashNoteConfig;
-    return {
-        main: inFlashNoteFolder(folder, `${path}/${filename}`),
-        history: historyFolderPath && inFlashNoteFolder(folder, historyFolderPath),
-    };
+export function flashPaths({ flashNoteConfig: config }: Settings) {
+    const main = config.path + '/' + config.filename;
+    const history = config.historyFolderPath;
+    if (!validFlashPath(main) || (history && !validFlashPath(history))) throw new Error('Invalid flash note location');
+    return { main, history };
 }
 
 export function isFlashPath(state: Settings, path: string) {
     const { main, history } = flashPaths(state);
-    return !!path && normalizePath(path) === path && isSafeWebDavPath(path)
-        && (path === main || (!!history && path.startsWith(history + '/') && /\.md$/i.test(path)));
-}
-
-// 首次配置可分多次填写地址和账号。每次只把当前本机草稿关联到下一步配置，不上传正文。
-export async function prepareInitialFlashDrafts(before: Settings, after: Settings) {
-    const from = '_' + stableHash(getFlashLocationKey(before));
-    const to = '_' + stableHash(getFlashLocationKey(after));
-    if (from === to) return;
-    const keys = new Set(await AsyncStorage.getAllKeys());
-    const drafts = [...keys].filter(key => key.startsWith('editor_draft_flash_') && key.endsWith(from));
-    if (!drafts.length) return;
-
-    return async () => {
-        const copies: [string, string][] = [];
-        const originals: string[] = [];
-        for (const [key, content] of await AsyncStorage.multiGet(drafts)) {
-            const target = key.slice(0, -from.length) + to;
-            if (content === null || keys.has(target)) continue;
-            copies.push([target, content]);
-            originals.push(key);
-        }
-        if (copies.length) {
-            await AsyncStorage.multiSet(copies);
-            await AsyncStorage.multiRemove(originals);
-        }
-    };
-}
-
-const legacyDraftOwner = 'flash_draft_original_location';
-
-export async function canReadLegacyDraft(location: string) {
-    const owner = await AsyncStorage.getItem(legacyDraftOwner);
-    return !owner || owner === stableHash(location);
-}
-
-export async function bindLegacyDrafts(before: Settings) {
-    if (!await AsyncStorage.getItem(legacyDraftOwner)) {
-        await AsyncStorage.setItem(legacyDraftOwner, stableHash(getFlashLocationKey(before)));
-    }
+    if (path === main) return true;
+    if (!history || !path.startsWith(history + '/') || !validFlashPath(path)) return false;
+    const name = path.slice(history.length + 1);
+    return !name.includes('/') && /\.md$/i.test(name) && !/_legacy_\d+\.md$/i.test(name);
 }

@@ -4,7 +4,7 @@ import { Alert, TextInput, TouchableOpacity } from 'react-native';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { WebView } from 'react-native-webview';
 import { EditorScreen } from '../src/screens/EditorScreen';
-import { useSettingsStore } from '../src/store/useSettingsStore';
+import { useAssistantStore } from '../src/store/useAssistantStore';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import type { RootStackParamList } from '../src/types/navigation';
 
@@ -103,18 +103,18 @@ describe('闪念编辑器', () => {
         expect(mockGoBack).toHaveBeenCalledTimes(1);
     });
 
-    it('网盘切换后旧编辑页的保存回调不会把闪念提交到新账号', async () => {
-        const original = useSettingsStore.getState().webDavConfig;
+    it('服务器切换后旧编辑页的保存回调不会把闪念提交到新账号', async () => {
+        const original = useAssistantStore.getState().serverUrl;
         try {
             await mount({ flashNoteId: 'new' });
             await act(async () => { input().props.onChangeMarkdown('旧位置的文字'); });
             mockGetMarkdown.mockResolvedValue('旧位置的文字');
-            useSettingsStore.getState().setWebDavConfig({ username: 'another-account' });
+            useAssistantStore.setState({ serverUrl: 'https://another.example' });
             await act(async () => { saveButton().props.onPress(); });
             expect(flashNoteService.addNote).not.toHaveBeenCalled();
             expect(mockGoBack).not.toHaveBeenCalled();
         } finally {
-            useSettingsStore.setState({ webDavConfig: original });
+            useAssistantStore.setState({ serverUrl: original });
         }
     });
 
@@ -170,21 +170,6 @@ describe('闪念编辑器', () => {
         expect(flashNoteService.updateNote).toHaveBeenCalledWith('2026-11-26 09:00:00', edited, 'history/nov.md', initial);
     });
 
-    it('恢复旧弹窗草稿，保存后清理草稿键', async () => {
-        await AsyncStorage.setItem('flash_note_draft_new', '旧草稿');
-        mockGetMarkdown.mockResolvedValue('旧草稿');
-        await mount({ flashNoteId: 'new' });
-        const restore = jest.mocked(Alert.alert).mock.lastCall?.[2]?.find(choice => choice.text === 'common.restore');
-        expect(restore).toBeDefined();
-        await act(async () => { restore?.onPress?.(); });
-        await tick();
-        expect(input().props.defaultValue).toBe('旧草稿');
-        await act(async () => { saveButton().props.onPress(); });
-        expect(flashNoteService.addNote).toHaveBeenCalledWith('旧草稿');
-        expect(await AsyncStorage.getItem('flash_note_draft_new')).toBeNull();
-        expect(await AsyncStorage.getItem('editor_draft_flash_new')).toBeNull();
-    });
-
     it('同时间戳两份闪念副本的编辑草稿相互隔离', async () => {
         const timestamp = '2026-12-03 10:00:00';
         mockGetMarkdown.mockResolvedValue('手机副本正文');
@@ -208,32 +193,6 @@ describe('闪念编辑器', () => {
         mockGetMarkdown.mockResolvedValue('手机副本正文');
         await mount({ flashNoteId: timestamp, noteFilePath: 'flash_notes.md', initialContent: '手机副本正文' });
         expect(Alert.alert).toHaveBeenCalledWith('common.draftFound', 'common.restoreDraftPrompt', expect.any(Array), { cancelable: false });
-    });
-
-    it('能恢复上一版本 editor_draft_flash_<timestamp> 遗留草稿并迁移到隔离键', async () => {
-        const timestamp = '2026-12-03 11:00:00';
-        const legacyKey = `editor_draft_flash_${timestamp}`;
-        await AsyncStorage.setItem(legacyKey, JSON.stringify({ c: '旧版未保存闪念', m: 0 }));
-        mockGetMarkdown.mockResolvedValue('旧版未保存闪念');
-
-        await mount({ flashNoteId: timestamp, noteFilePath: 'flash_notes.md', initialContent: '磁盘原文' });
-        const restore = jest.mocked(Alert.alert).mock.lastCall?.[2]?.find(choice => choice.text === 'common.restore');
-        expect(restore).toBeDefined();
-
-        await act(async () => { restore?.onPress?.(); });
-        await tick();
-        await tick();
-        expect(input().props.defaultValue).toBe('旧版未保存闪念');
-        // 迁移后旧键已移除，打开同时间戳另一份副本不会误读该草稿
-        expect(await AsyncStorage.getItem(legacyKey)).toBeNull();
-        await act(async () => { renderer.unmount(); });
-
-        jest.clearAllMocks();
-        mockGetMarkdown.mockResolvedValue('另一份副本原文');
-        await mount({ flashNoteId: timestamp, noteFilePath: 'flash_notes.md', initialContent: '另一份副本原文' });
-        await tick();
-        await tick();
-        expect(Alert.alert).not.toHaveBeenCalled();
     });
 
     it('同时间戳原副本被远端改写或打开兄弟副本时，绝不把失联草稿误绑或覆盖到当前条目', async () => {

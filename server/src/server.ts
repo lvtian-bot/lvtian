@@ -40,6 +40,8 @@ import { handleMomentsHttp } from './momentsHttp.js';
 import { AccountUsageService } from './accountUsage.js';
 import { handleAccountUsageHttp } from './accountUsageHttp.js';
 import { RecordingService } from './recordingService.js';
+import { appendPhoneEvents } from './phoneEvents.js';
+import { appendLocations } from './locationHistory.js';
 import { recordingHttp } from './recordingHttp.js';
 import { ModelCredentialsService } from './modelCredentials.js';
 import { handleModelCredentialsHttp, isModelCredentialsPath } from './modelCredentialsHttp.js';
@@ -711,6 +713,23 @@ export class LvtianServer {
             trace?.('authorizedMs');
         }
 
+        if (pathname === '/api/context/locations' || pathname === '/api/context/notifications' || pathname === '/api/context/usage') {
+            const reply = (status: number) => sendJson(req, res, status, { accepted: status === 200 }, { 'Cache-Control': 'no-store' });
+            if (!authFingerprint) return reply(403);
+            if (req.method !== 'POST') return reply(405);
+            const batch = await this.readJsonBody<unknown>(req, pathname === '/api/context/locations' ? 32 * 1024 : 256 * 1024).catch(() => null);
+            if (this.isDraining) return reply(503);
+            try {
+                const workspace = this.fileManager.getSystemInfo().workspaceDir;
+                const scope = this.sessionManager.storage.workspaceScope;
+                if (pathname === '/api/context/locations') return reply(appendLocations(workspace, scope, authFingerprint, batch));
+                const kind = pathname === '/api/context/notifications' ? 'notification' : 'usage';
+                return reply(appendPhoneEvents(workspace, scope, authFingerprint, kind, batch));
+            } catch {
+                return reply(503);
+            }
+        }
+
         if (pathname.startsWith('/api/recordings/')) {
             if (!authFingerprint) return sendJson(req, res, 403, { error: 'forbidden' });
             return recordingHttp(req, res, urlObj, this.recordings, limit => this.readJsonBody(req, limit), this.isDraining);
@@ -1120,9 +1139,9 @@ export class LvtianServer {
         }
 
         // 保存文件文本内容（轻度编辑，支持 expectedMtime 乐观锁）
-        if ((pathname === '/api/files/content' || pathname === '/api/files/copy') && req.method === 'POST') {
+        if ((pathname === '/api/files/content' || pathname === '/api/files/copy' || pathname === '/api/files/conditional') && req.method === 'POST') {
             try {
-                const body = await this.readJsonBody<{ path?: string; content?: string; expectedMtime?: number }>(req, SAVE_BODY_MAX_BYTES);
+                const body = await this.readJsonBody<{ path?: string; content?: string; expectedMtime?: number; version?: unknown }>(req, SAVE_BODY_MAX_BYTES);
                 if (!body.path || typeof body.content !== 'string') {
                     await sendJson(req, res, 400, { error: '缺少 path 或 content 参数', code: 'PARAM_MISSING' });
                     return;
@@ -1130,6 +1149,21 @@ export class LvtianServer {
                 if (pathname === '/api/files/copy') {
                     await this.fileManager.saveContentCopy(body.path, body.content);
                     await sendJson(req, res, 201, { success: true });
+                    return;
+                }
+                // 单独路由使旧服务端明确拒绝请求，避免忽略新增条件后覆盖文件。
+                if (pathname === '/api/files/conditional') {
+                    const { version } = body;
+                    if (typeof body.path !== 'string' || (version !== null &&
+                        (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version)))) {
+                        await sendJson(req, res, 400, { code: 'PARAM_INVALID' });
+                        return;
+                    }
+                    await sendJson(req, res, 200, await this.fileManager.saveFileContent(body.path, body.content, { version }));
+                    return;
+                }
+                if (body.expectedMtime !== undefined && typeof body.expectedMtime !== 'number') {
+                    await sendJson(req, res, 400, { code: 'PARAM_INVALID' });
                     return;
                 }
                 const result = await this.fileManager.saveFileContent(body.path, body.content, body.expectedMtime);

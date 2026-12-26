@@ -40,6 +40,8 @@ export class FileManagerError extends Error {
     }
 }
 
+type SaveCondition = number | { version: string | null };
+
 export class FileManager {
     private protectedDirectories = new Set<string>();
 
@@ -347,7 +349,7 @@ export class FileManager {
     private checkManagedArchive(target: string): void {
         const file = this.canonicalizePath(target);
         this.checkProtected(file);
-        for (const folder of ['chat', 'recordings']) {
+        for (const folder of ['chat', 'recordings', 'context']) {
             const relative = path.relative(path.join(this.workspaceDir, '.lvtian', folder), file);
             if (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
                 throw new FileManagerError('EACCES', 'EACCES', 403);
@@ -389,7 +391,7 @@ export class FileManager {
     public async saveFileContent(
         targetPath: string,
         content: string,
-        expectedMtime?: number,
+        condition?: SaveCondition,
         maxBytes: number = 5 * 1024 * 1024
     ): Promise<{ success: boolean; mtime: number; size: number }> {
         const contentBytes = Buffer.byteLength(content, 'utf8');
@@ -405,7 +407,7 @@ export class FileManager {
 
         this.checkManagedArchive(resolvedPath);
         return this.withFileLocks([this.canonicalizePath(resolvedPath)],
-            () => this.performSave(resolvedPath, content, expectedMtime));
+            () => this.performSave(resolvedPath, content, condition));
     }
 
     private async withFileLocks<T>(paths: string[], operation: () => Promise<T>): Promise<T> {
@@ -504,7 +506,10 @@ export class FileManager {
         }
     }
 
-    private async performSave(resolvedPath: string, content: string, expectedMtime?: number): Promise<{ success: boolean; mtime: number; size: number }> {
+    private async performSave(resolvedPath: string, content: string, condition?: SaveCondition): Promise<{ success: boolean; mtime: number; size: number }> {
+        const expectedMtime = typeof condition === 'number' ? condition : undefined;
+        const version = typeof condition === 'object' ? condition.version : undefined;
+        const checkExisting = typeof version === 'string' || (expectedMtime !== undefined && expectedMtime > 0);
         const parentDir = path.dirname(resolvedPath);
 
         // 在创建任何目录之前，先校验最近已存在祖先的物理真实路径，
@@ -555,6 +560,9 @@ export class FileManager {
 
             original = await fs.promises.stat(finalPath);
 
+            if (version === null || (version !== undefined && (await this.previewText(finalPath, version)).unchanged !== true)) {
+                throw new FileManagerError('PRECONDITION_FAILED', 'PRECONDITION_FAILED', 409);
+            }
             if (expectedMtime !== undefined && expectedMtime > 0) {
                 // 严格相等比对：mtime 经 JSON 传输无损，任何不一致都视为外部修改，阻止覆盖
                 if (original.mtimeMs !== expectedMtime) {
@@ -565,7 +573,7 @@ export class FileManager {
             if (err instanceof FileManagerError) throw err;
             const nodeErr = err as NodeJS.ErrnoException;
             if (nodeErr.code === 'ENOENT') {
-                if (expectedMtime !== undefined && expectedMtime > 0) {
+                if (checkExisting) {
                     throw new FileManagerError('服务端文件已被外部删除或移动，保存已被阻止 (409 Conflict)', 'PRECONDITION_FAILED', 409);
                 }
                 // 预期为新文件（无 expectedMtime），正常继续新建
@@ -582,18 +590,27 @@ export class FileManager {
             if (original) {
                 await fs.promises.chmod(tmpFile, original.mode);
             }
-            if (original && expectedMtime !== undefined && expectedMtime > 0) {
+            if (original && checkExisting) {
                 // 外部程序不参与本服务的写队列，临时文件就绪后再次核对被替换的文件。
                 const latest = await fs.promises.stat(finalPath).catch((err: NodeJS.ErrnoException) => {
                     if (err.code === 'ENOENT') return undefined;
                     throw err;
                 });
-                if (!latest || latest.mtimeMs !== expectedMtime || latest.ctimeMs !== original.ctimeMs
+                if (!latest || latest.mtimeMs !== original.mtimeMs || latest.ctimeMs !== original.ctimeMs
                     || latest.ino !== original.ino || latest.dev !== original.dev || latest.size !== original.size) {
                     throw new FileManagerError('服务端文件在保存期间已变化', 'PRECONDITION_FAILED', 409);
                 }
             }
-            await fs.promises.rename(tmpFile, finalPath);
+            if (version === null) {
+                // 其他进程也可能在准备临时文件期间新建同名文件。
+                await fs.promises.link(tmpFile, finalPath).catch((error: NodeJS.ErrnoException) => {
+                    if (error.code === 'EEXIST') throw new FileManagerError('PRECONDITION_FAILED', 'PRECONDITION_FAILED', 409);
+                    throw error;
+                });
+                await fs.promises.unlink(tmpFile);
+            } else {
+                await fs.promises.rename(tmpFile, finalPath);
+            }
             const stats = await fs.promises.stat(finalPath);
             return {
                 success: true,

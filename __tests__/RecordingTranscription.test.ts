@@ -8,7 +8,6 @@ import { recordingServer } from '../src/services/recordingServer';
 import { ensureUpload, queueRecordingUpload, saveBinding, serverCopy } from '../src/services/recordingUpload';
 import { fsService } from '../src/services/FileSystemService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
-import { useSettingsStore } from '../src/store/useSettingsStore';
 import { downloadToFile } from '../src/services/NativeDownloadService';
 import { requestAssistantJson } from '../src/services/assistantHttpClient';
 import { deleteLocalRecording, downloadedRecording, recordingLibrary, transferRecording } from '../src/services/recordingCloud';
@@ -39,7 +38,6 @@ const api = jest.mocked(requestAssistantJson);
 beforeEach(async () => {
     await AsyncStorage.clear();
     for (const f of fsService.displayCacheDirectory().list()) f.delete();
-    useSettingsStore.setState({ cloudProvider: 'none' });
     useAssistantStore.setState({ serverUrl, deviceKeyFingerprint: 'device' });
     api.mockReset();
 });
@@ -220,7 +218,6 @@ it('同名冲突保留本机录音，停止自动重传且不登记他人文件'
 
 it('只有旧网盘文稿和任务登记时详情不读取它们，转写只提交给当前绿天服务器', async () => {
     const webDavConfig = { server: 'https://example.org/dav', username: 'user', recordingFolder: '录音' };
-    useSettingsStore.setState({ hasHydrated: true, cloudProvider: 'webdav', webDavConfig });
     await AsyncStorage.setItem('recording-webdav:' + local.id, JSON.stringify({
         ...webDavConfig, folder: '录音/2026/12', name: local.title + '.m4a', phase: 'uploaded',
         notes: { task: 'old-job', summary: { name: 'morning-历史总结.md' }, transcript: { name: 'morning.md' } },

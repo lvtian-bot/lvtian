@@ -19,6 +19,17 @@
     "identity": "Agent identity",
     "persona": "Agent persona"
   },
+  "phoneContext": {
+    "notification": "Sync notifications",
+    "notificationHint": "Only notifications from selected apps are synced, promptly in the foreground and about hourly in the background. They are kept on the Lvtian server indefinitely.",
+    "selectApps": "Select apps",
+    "emptySources": "Apps appear here after you receive a notification.",
+    "usage": "Sync app usage",
+    "usageHint": "App usage and screen activity are synced daily and kept on the Lvtian server indefinitely.",
+    "title": "Phone context",
+    "location": "Sync location",
+    "locationHint": "Location history is kept on the Lvtian server indefinitely. Location is collected every 10 minutes while the app is open and every 4 hours in the background. Background collection pauses from midnight to 8 AM."
+  },
   "chatNotifications": {
     "settings": "Notifications",
     "title": "Lvtian",
@@ -97,7 +108,7 @@
       "title": "Permissions",
       "network": {
         "title": "Network access",
-        "description": "Used to connect to your Lvtian server and to access and sync with the cloud storage you've configured."
+        "description": "Used to connect to your Lvtian server."
       },
       "files": {
         "title": "Local files",
@@ -241,12 +252,8 @@
   "browser": {
     "goBack": "Back",
     "emptyTitle": "Empty",
-    "emptyMessage": "There are no files in your cloud storage yet.",
     "loadingFailedTitle": "Failed to Load",
     "retry": "Retry",
-    "unconfiguredTitle": "Cloud Service Not Configured",
-    "unconfigured": "Cloud storage is not configured",
-    "unconfiguredMessage": "Please configure your cloud storage service in the Settings page to get started.",
     "goToSettings": "Go to Settings",
     "confirmDelete": "Are you sure you want to delete {{fileName}}? This action cannot be undone.",
     "deleteSuccess": "File deleted successfully!",
@@ -254,8 +261,6 @@
     "root": "Root",
     "error": {
       "default": "Could not load files, please try again later.",
-      "auth": "Cloud service authentication failed. Please check your keys in Settings.",
-      "bucket": "The specified bucket was not found. Please check your configuration in Settings.",
       "network": "Network error. Please check your internet connection.",
       "downloadFailed": "Download failed",
       "OUT_OF_BOUNDS": "Access denied: Out of permitted root directory",
@@ -265,11 +270,9 @@
       "PRECONDITION_FAILED": "File has been modified on the server (409 Conflict)",
       "LIMIT_EXCEEDED": "File size exceeds allowed limit",
       "DOWNLOAD_TIMEOUT": "Download timed out, please check your network and retry",
-      "UNCONFIGURED": "Cloud storage is not configured",
       "DOWNLOAD_FAILED": "Download failed, please retry later",
       "UNAUTHORIZED": "Access token is invalid or expired, please reconfigure",
       "TIMEOUT": "Request timed out, please check server connectivity",
-      "REQUEST_FAILED": "Cloud storage request failed, please try again later",
       "NOT_FOUND": "The specified file or directory was not found",
       "FS_ERROR": "Server filesystem I/O error",
       "FILE_EXISTS": "A file with this name already exists in this folder",
@@ -294,8 +297,6 @@
     "currentDir": "Current Directory",
     "emptyDir": "No subdirectories found",
     "imageNotFound": "Image not found",
-    "cloudRepo": "Cloud Drive",
-    "cloudFiles": "Cloud Files",
     "parentDir": "Up",
     "emptyDirectory": "No files in this directory",
     "directoryTruncated": "Directory has too many entries; only part of them is shown",
@@ -306,9 +307,7 @@
     "savedToSelectedFolder": "Saved to the selected folder",
     "confirmDeleteOriginal": "Delete the original file “{{fileName}}”?",
     "renameFailed": "Could not rename the file. Try again later",
-    "fileChanged": "The file has changed. Refresh and try again",
-    "unconfiguredDesc": "WebDAV cloud storage is not configured. Configure it to view historical notes online.",
-    "goToConfig": "Configure Cloud Drive"
+    "fileChanged": "The file has changed. Refresh and try again"
   },
   "timeline": {
     "search": "Search flash notes",
@@ -435,17 +434,6 @@
     },
     "switchCloudWarning": "Unsynced flash notes will be uploaded to the original location before the local flash note cache is cleared. Switch now?",
     "switchSyncPending": "Switching is paused because some flash notes haven’t synced. Finish syncing them to the original location first.",
-    "cloudProvider": {
-      "subtitle": "Configure WebDAV account to sync flash notes",
-      "webdav": {
-        "tabLabel": "WebDAV",
-        "configTitle": "WebDAV Settings",
-        "serverAddress": "Server Address",
-        "username": "Username",
-        "password": "Password",
-        "flashNoteFolder": "Flash notes folder"
-      }
-    },
     "customSuffix": "Custom Suffix",
     "suffixPresets": {
       "none": "None"
@@ -472,18 +460,15 @@
     "assistantConnected": "Connected",
     "assistantConnecting": "Connecting...",
     "assistantDisconnected": "Disconnected",
-    "cloudRepoConfig": "Cloud Sync",
     "flashNoteConfig": "Flash Note Settings",
     "historyFolderPath": "Archive Folder",
-    "historyFolderPathDesc": "Optional. Folder path for historical flash notes. Leave empty to use the same path as the main file. E.g.: archive/flash_notes",
     "themes": {
       "system": "System",
       "light": "Light",
       "dark": "Dark"
     },
     "warning": "Warning",
-    "switchFailed": "Failed to switch cloud service",
-    "cloudSaveSuccess": "Verified and saved. Cloud sync is working.",
+    "switchFailed": "Failed to change the flash note location",
     "connectionGroup": "Connection",
     "readingGroup": "Reading & Display",
     "appLanguage": "App Language",
@@ -562,7 +547,7 @@
     "day": "Day"
   },
   "statusBanner": {
-    "unconfigured": "Cloud not configured: Using local storage only",
+    "unconfigured": "Lvtian server not configured. Flash notes are stored on this device for now.",
     "uploadFailed": "Last upload failed",
     "uploadFailedShort": "Upload failed"
   },

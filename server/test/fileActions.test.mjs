@@ -66,3 +66,26 @@ test('符号链接不会被当作普通文件删除或重命名', { skip: proces
     assert.equal(await fs.readFile(source, 'utf8'), '原内容');
     assert.equal(await fs.readlink(link), source);
 });
+
+test('按正文版本保存时，即使修改时间未变也能发现冲突，已删除的文件不会被重新创建', async t => {
+    const { manager, source } = await fixture(t);
+    const fixed = new Date('2026-01-01T00:00:00Z');
+    await fs.utimes(source, fixed, fixed);
+    const { version } = await manager.previewText(source, null);
+    await manager.saveFileContent(source, '已更新', { version });
+    await fs.utimes(source, fixed, fixed);
+    await assert.rejects(manager.saveFileContent(source, '旧版本', { version }), { code: 'PRECONDITION_FAILED' });
+    assert.equal(await fs.readFile(source, 'utf8'), '已更新');
+    await fs.unlink(source);
+    await assert.rejects(manager.saveFileContent(source, '旧版本', { version }), { code: 'PRECONDITION_FAILED' });
+    await assert.rejects(fs.stat(source), { code: 'ENOENT' });
+});
+
+test('同一路径同时新建闪念文件时只允许一次成功', async t => {
+    const { manager, root } = await fixture(t);
+    const file = path.join(root, '笔记', '闪念.md');
+    const results = await Promise.allSettled(['甲', '乙'].map(body => manager.saveFileContent(file, body, { version: null })));
+    assert.equal(results.filter(result => result.status === 'fulfilled').length, 1);
+    assert.equal(results.find(result => result.status === 'rejected').reason.code, 'PRECONDITION_FAILED');
+    assert.equal(await fs.readFile(file, 'utf8'), results[0].status === 'fulfilled' ? '甲' : '乙');
+});

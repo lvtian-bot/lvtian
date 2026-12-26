@@ -10,12 +10,13 @@ import { AppColorsContext } from './src/utils/appearance';
 import { colors, darkColors, type AppColors } from './src/utils/theme';
 import { StatusBar } from 'expo-status-bar';
 
-// Imports for cloud service initialization
 import { useSettingsStore } from './src/store/useSettingsStore';
 import { flashNoteService } from './src/services/FlashNoteService';
-import { cloudService } from './src/services/CloudService';
 import { useChatShareStore } from './src/store/useChatShareStore';
 import { startAndroidSharing } from './src/services/androidSharing';
+import { startNotificationSync } from './src/services/notificationSync';
+import { startUsageSync } from './src/services/usageSync';
+import { startLocationSync } from './src/services/locationSync';
 import { startRecordingUploads } from './src/services/recordingUpload';
 
 import { ChatNotificationTarget, RootStackParamList } from './src/types/navigation';
@@ -47,6 +48,9 @@ function App(): React.JSX.Element | null {
   }, []);
   useEffect(startChatBackgroundPush, []);
   useEffect(startRecordingUploads, []);
+  useEffect(startLocationSync, []);
+  useEffect(startUsageSync, []);
+  useEffect(startNotificationSync, []);
   const pendingReply = useRef<ChatNotificationTarget>(undefined);
   const openPendingReply = useCallback(() => {
     if (!navigationRef.isReady() || !pendingReply.current) return;
@@ -84,27 +88,12 @@ function App(): React.JSX.Element | null {
     clearVisibleChatNotifications().catch(() => undefined);
   }, [openPendingShare]);
 
-  // Logic to initialize cloud service based on settings
-  const { webDavConfig, cloudProvider, hasHydrated, themeMode } = useSettingsStore();
+  const { hasHydrated, themeMode } = useSettingsStore();
   const scheme = useColorScheme();
   const dark = (themeMode === 'system' ? scheme : themeMode) === 'dark';
   useEffect(() => {
     if (hasHydrated) Appearance.setColorScheme(themeMode === 'system' ? 'auto' : themeMode);
   }, [themeMode, hasHydrated]);
-
-  useEffect(() => {
-    const initializeCloud = async () => {
-      if (!hasHydrated) {
-        console.log('[App] Waiting for settings hydration...');
-        return;
-      }
-
-      await cloudService.initProvider();
-    };
-
-    // Initialize cloud service only, load AI sessions when history page opens
-    initializeCloud();
-  }, [webDavConfig, cloudProvider, hasHydrated]);
 
   useEffect(() => {
     if (hasHydrated) return flashNoteService.watchConnectivity();

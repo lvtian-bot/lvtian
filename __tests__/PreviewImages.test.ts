@@ -1,15 +1,12 @@
-import { cloudService } from '../src/services/CloudService';
 import { fsService } from '../src/services/FileSystemService';
 import { serverFileService } from '../src/services/ServerFileService';
 import { File } from 'expo-file-system';
 import { useAssistantStore } from '../src/store/useAssistantStore';
-import { useSettingsStore } from '../src/store/useSettingsStore';
 import { getSafeImageExtension, resolveOnlineMarkdownImages, resolveRelativeDocumentPath } from '../src/services/previewImages';
 
 describe('previewImages 路径与缓存服务', () => {
     beforeEach(() => {
         useAssistantStore.setState({ credentialsStatus: 'ready', serverUrl: 'https://example.test', deviceKeyFingerprint: 'SHA256:a' });
-        useSettingsStore.setState({ hasHydrated: true, cloudProvider: 'webdav', webDavConfig: { server: 'https://dav.test', username: 'u' } });
         const dir = fsService.displayCacheDirectory();
         for (const item of dir.list()) item.delete();
         jest.spyOn(serverFileService, 'imageVersion').mockResolvedValue('first');
@@ -34,10 +31,6 @@ describe('previewImages 路径与缓存服务', () => {
                 .toBe('/root/pic.jpg');
             expect(resolveRelativeDocumentPath('sub/note.md', './pic.jpg', 'server'))
                 .toBe('sub/pic.jpg');
-            expect(resolveRelativeDocumentPath('notes/daily.md', '../imgs/a%20b.webp', 'webdav'))
-                .toBe('imgs/a b.webp');
-            expect(resolveRelativeDocumentPath('notes/daily.md', '/shared/photo.png', 'webdav'))
-                .toBe('shared/photo.png');
         });
 
         it('跳过带协议头的 URL 与纯锚点/空路径', () => {
@@ -122,29 +115,6 @@ describe('previewImages 路径与缓存服务', () => {
             expect(await resolveOnlineMarkdownImages(input)).toBe(changed);
             expect(await resolveOnlineMarkdownImages(input)).toBe(input.rawText);
             expect(fsService.displayCacheDirectory().list()).toHaveLength(0);
-        });
-
-        it('云盘未配置时跳过，弱版本每次重新下载，强版本一致时复用', async () => {
-            const options = { ...input, source: 'webdav', filePath: 'docs/n.md' } as const;
-            const bytes = jest.spyOn(cloudService, 'downloadFileBytes').mockImplementation(async (_path, uri) => {
-                const image = new File(uri);
-                image.create();
-                await image.write('test');
-            });
-            const head = jest.spyOn(cloudService, 'headFile').mockResolvedValue({ etag: 'W/"a"', lastModified: '' });
-            const configured = jest.spyOn(cloudService, 'isConfigured').mockReturnValue(false);
-            expect(await resolveOnlineMarkdownImages(options)).toBe(input.rawText);
-            expect(bytes).not.toHaveBeenCalled();
-            configured.mockReturnValue(true);
-            await resolveOnlineMarkdownImages(options);
-            await resolveOnlineMarkdownImages(options);
-            expect(bytes).toHaveBeenCalledTimes(2);
-            head.mockResolvedValue({ etag: '"new"', lastModified: '' });
-            expect(await resolveOnlineMarkdownImages(options)).toContain('display-v1');
-            await resolveOnlineMarkdownImages(options);
-            expect(bytes).toHaveBeenCalledTimes(3);
-            head.mockResolvedValue(null);
-            expect(await resolveOnlineMarkdownImages(options)).toBe(input.rawText);
         });
 
         it('取消后不下载后续图片', async () => {

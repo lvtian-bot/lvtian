@@ -9,35 +9,22 @@ import { ChatHeader } from '../src/components/ChatHeader';
 import i18n from '../src/i18n';
 import { ConnectionSettingsScreen } from '../src/screens/ConnectionSettingsScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
-import { cloudService } from '../src/services/CloudService';
 import { ConnectionConfigError } from '../src/services/connectionConfig';
 import { formatShortFingerprint } from '../src/services/deviceKeyCrypto';
-import { flashNoteService } from '../src/services/FlashNoteService';
-import { fsService } from '../src/services/FileSystemService';
-import { flashOutbox } from '../src/services/flashOutbox';
-import { WebDavProvider } from '../src/services/WebDavProvider';
-import { readWebDavPassword, saveWebDavConnection } from '../src/services/webDavCredentials';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('expo-clipboard', () => ({ getStringAsync: jest.fn(), setStringAsync: jest.fn() }));
-jest.mock('../src/services/webDavCredentials', () => ({
-    readWebDavPassword: jest.fn(),
-    saveWebDavConnection: jest.fn(),
-}));
 
 const agentAddress = 'https://agent.example.test';
-const cloudAddress = 'https://cloud.example.test/dav/';
 const agentPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIExampleTestKeyMaterial0000000000000000000 lvtian-mobile';
 const agentFingerprint = 'SHA256:examplefingerprint0123456789abcdefghijklmno';
 const nextPublicKey = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINextRegeneratedKeyMaterial1111111111111111 lvtian-mobile';
 const nextFingerprint = 'SHA256:nextfingerprint0123456789abcdefghijklmnop';
-const cloudPassword = 'test-password';
 
 describe('绿天连接设置', () => {
     let renderer: ReactTestRenderer.ReactTestRenderer;
-    let savedCloudPassword: string | null;
     const setServerUrl = jest.fn(async (url: string) => {
         useAssistantStore.setState({ serverUrl: url });
     });
@@ -76,11 +63,11 @@ describe('绿天连接设置', () => {
         await enter(label, value);
         await confirm();
     };
-    const verify = async (group: 'server' | 'cloud') => {
+    const verify = async () => {
         const buttons = renderer.root.findAllByType(SettingsPrimaryButton)
             .filter(button => button.props.label === i18n.t('settings.verifyConnection'));
-        expect(buttons).toHaveLength(2);
-        const button = buttons[group === 'server' ? 0 : 1];
+        expect(buttons).toHaveLength(1);
+        const button = buttons[0];
         expect(button.props.disabled).toBe(false);
         await act(async () => button.props.onPress());
     };
@@ -99,23 +86,9 @@ describe('绿天连接设置', () => {
         jest.mocked(Clipboard.setStringAsync).mockResolvedValue(true);
         useSettingsStore.setState({
             assistantDisplayName: undefined,
-            cloudProvider: 'webdav',
-            webDavConfig: { server: cloudAddress, username: 'test-account' },
-        });
-        savedCloudPassword = cloudPassword;
-        jest.mocked(readWebDavPassword).mockImplementation(async () => savedCloudPassword);
-        jest.mocked(saveWebDavConnection).mockImplementation(async (config, nextPassword, beforeCommit) => {
-            await beforeCommit?.();
-            savedCloudPassword = nextPassword;
-            useSettingsStore.setState({ webDavConfig: config, cloudProvider: 'webdav' });
         });
         jest.spyOn(AssistantClient, 'testConnection').mockResolvedValue({ success: true, message: '' });
         jest.spyOn(AssistantClient, 'getInstance').mockReturnValue({ connect } as unknown as AssistantClient);
-        jest.spyOn(WebDavProvider.prototype, 'listFiles').mockResolvedValue([]);
-        jest.spyOn(cloudService, 'initProvider').mockResolvedValue(undefined);
-        jest.spyOn(fsService, 'exists').mockResolvedValue(false);
-        jest.spyOn(fsService, 'deleteFile').mockResolvedValue(undefined);
-        jest.spyOn(flashNoteService, 'syncAll').mockResolvedValue(undefined);
     });
 
     afterEach(async () => {
@@ -125,9 +98,6 @@ describe('绿天连接设置', () => {
 
     it.each([
         ['assistant.serverUrl', false],
-        ['settings.cloudProvider.webdav.serverAddress', false],
-        ['settings.cloudProvider.webdav.username', false],
-        ['settings.cloudProvider.webdav.password', true],
     ])('点击 %s 只显示对应输入框', async (label, secure) => {
         await render();
         await pressRow(label);
@@ -155,19 +125,19 @@ describe('绿天连接设置', () => {
         expect(keyRow?.props.value).toBe(formatShortFingerprint(agentFingerprint));
     });
 
-    it('改名独立成卡片，服务端和云端两组仍各有一个验证操作', async () => {
+    it('改名独立成卡片，只展示服务端验证操作', async () => {
         await render();
         const labels = renderer.root.findAllByType(SettingsGroupLabel);
         expect(labels.map(label => [label.props.children, label.props.plain])).toEqual([
-            ['服务端连接', true], ['云端同步', true],
+            ['服务端连接', true],
         ]);
         const [renameGroup, ...groups] = renderer.root.findAllByType(SettingsGroup);
         expect(renameGroup.findByType(SettingsRow).props.title).toBe('重命名');
-        expect(groups).toHaveLength(2);
+        expect(groups).toHaveLength(1);
         expect(groups.map(group => {
             const action = group.findByType(SettingsPrimaryButton);
             return [action.props.label, action.props.appearance];
-        })).toEqual([['验证', 'row'], ['验证', 'row']]);
+        })).toEqual([['验证', 'row']]);
     });
 
     it('详情卡片显示已有名称，取消不改名，保存立即同步主聊天且不会重连', async () => {
@@ -196,19 +166,15 @@ describe('绿天连接设置', () => {
         expect(chatName()).toBe('绿天');
         expect(connect).not.toHaveBeenCalled();
         expect(setServerUrl).not.toHaveBeenCalled();
-        expect(saveWebDavConnection).not.toHaveBeenCalled();
     });
 
-    it('验证服务端和云端的已保存配置，无需重复保存或重连', async () => {
+    it('验证服务端的已保存配置，无需重复保存或重连', async () => {
         useAssistantStore.setState({ connectionState: 'connected' });
         await render();
-        await verify('server');
-        await verify('cloud');
+        await verify();
 
         expect(AssistantClient.testConnection).toHaveBeenCalledWith(agentAddress, agentFingerprint);
-        expect(WebDavProvider.prototype.listFiles).toHaveBeenCalledWith('');
         expect(setServerUrl).not.toHaveBeenCalled();
-        expect(saveWebDavConnection).not.toHaveBeenCalled();
         expect(connect).not.toHaveBeenCalled();
     });
 
@@ -222,10 +188,10 @@ describe('绿天连接设置', () => {
             message: i18n.t('assistant.keyUnauthorized'),
         });
         await render();
-        await verify('server');
+        await verify();
         expect(connect).not.toHaveBeenCalled();
 
-        await verify('server');
+        await verify();
         expect(connect).toHaveBeenCalledTimes(1);
         expect(connect).toHaveBeenCalledWith(true);
 
@@ -233,7 +199,7 @@ describe('绿天连接设置', () => {
         await act(async () => {
             useAssistantStore.setState({ connectionState: 'disconnected', connectionErrorKind: null });
         });
-        await verify('server');
+        await verify();
         expect(connect).toHaveBeenCalledTimes(1);
         expect(connect).toHaveBeenCalledWith(true);
     });
@@ -241,14 +207,14 @@ describe('绿天连接设置', () => {
     it('服务地址或设备密钥未就绪时验证直接提示错误而不发起连接测试', async () => {
         useAssistantStore.setState({ serverUrl: '' });
         await render();
-        await verify('server');
+        await verify();
         expect(AssistantClient.testConnection).not.toHaveBeenCalled();
         expect(renderer.root.findAllByType(Text).some(n => n.props.children === i18n.t('assistant.urlRequired'))).toBe(true);
 
         await act(async () => {
             useAssistantStore.setState({ serverUrl: agentAddress, devicePublicKey: '', deviceKeyFingerprint: '' });
         });
-        await verify('server');
+        await verify();
         expect(AssistantClient.testConnection).not.toHaveBeenCalled();
         expect(renderer.root.findAllByType(Text).some(n => n.props.children === i18n.t('assistant.keyRequired'))).toBe(true);
     });
@@ -289,76 +255,6 @@ describe('绿天连接设置', () => {
         const retryConfirmBtn = alert.mock.calls[1]?.[2]?.find(b => b.style === 'destructive');
         await act(async () => { await retryConfirmBtn?.onPress?.(); });
         expect(renderer.root.findAllByType(Text).some(n => n.props.children === i18n.t('assistant.saveFailed'))).toBe(true);
-    });
-
-    it('首次设置云端同步时账号可先保存，完成其他字段后可单独验证', async () => {
-        useSettingsStore.setState({ cloudProvider: 'none', webDavConfig: { server: '', username: '' } });
-        savedCloudPassword = null;
-        await render();
-        await editField('settings.cloudProvider.webdav.username', 'test-account');
-        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: '', username: 'test-account' }, '', expect.any(Function));
-
-        await editField('settings.cloudProvider.webdav.password', cloudPassword);
-        await editField('settings.cloudProvider.webdav.serverAddress', cloudAddress);
-        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: cloudAddress, username: 'test-account' }, cloudPassword, expect.any(Function));
-        expect(WebDavProvider.prototype.listFiles).not.toHaveBeenCalled();
-
-        await verify('cloud');
-        expect(WebDavProvider.prototype.listFiles).toHaveBeenCalledWith('');
-        expect(saveWebDavConnection).toHaveBeenCalledTimes(3);
-    });
-
-    it('更换云端地址须确认清理缓存，确认后直接保存新地址并清空旧密码', async () => {
-        const nextAddress = 'https://new-cloud.example.test/dav/';
-        await render();
-        await editField('settings.cloudProvider.webdav.serverAddress', nextAddress);
-        expect(sheet().findAllByType(Text).map(item => item.props.children)).toContain(
-            '切换前会先将未同步的闪念上传到原位置，再清除本机的闪念缓存。确认切换吗？',
-        );
-        expect(sheet().findAllByType(SettingsFieldInput)).toHaveLength(0);
-        expect(saveWebDavConnection).not.toHaveBeenCalled();
-        await confirm();
-
-        expect(fsService.deleteFile).not.toHaveBeenCalled();
-        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: nextAddress, username: 'test-account' }, '', expect.any(Function));
-        await verify('cloud');
-        expect(WebDavProvider.prototype.listFiles).not.toHaveBeenCalled();
-
-        await editField('settings.cloudProvider.webdav.password', 'replacement-password');
-        expect(saveWebDavConnection).toHaveBeenLastCalledWith({ server: nextAddress, username: 'test-account' }, 'replacement-password', undefined);
-        await verify('cloud');
-        expect(WebDavProvider.prototype.listFiles).toHaveBeenCalledWith('');
-    });
-
-    it('同地址改账号可以取消，确认时同步失败仍保留原账号', async () => {
-        await render();
-        await editField('settings.cloudProvider.webdav.username', 'another-account');
-        expect(saveWebDavConnection).not.toHaveBeenCalled();
-        expect(sheet().findAllByType(SettingsFieldInput)).toHaveLength(0);
-        await act(async () => sheet().props.onClose());
-        expect(input('settings.cloudProvider.webdav.username').props.value).toBe('another-account');
-        expect(fsService.deleteFile).not.toHaveBeenCalled();
-        await confirm();
-        jest.spyOn(flashOutbox, 'read').mockResolvedValue([{ id: '1', path: 'flash_notes.md', after: '待提交' }]);
-        await confirm();
-        expect(sheet().props.error).toBe('闪念尚未同步，已暂停切换。请先在原位置完成同步。');
-        expect(useSettingsStore.getState().webDavConfig.username).toBe('test-account');
-        expect(saveWebDavConnection).not.toHaveBeenCalled();
-        expect(fsService.deleteFile).not.toHaveBeenCalled();
-    });
-
-    it('云端验证失败不会回写或恢复保存的设置', async () => {
-        jest.mocked(WebDavProvider.prototype.listFiles).mockRejectedValueOnce(
-            Object.assign(new Error('Unauthorized'), { status: 401 }),
-        );
-        await render();
-        await editField('settings.cloudProvider.webdav.password', 'replacement-password');
-        expect(saveWebDavConnection).toHaveBeenCalledTimes(1);
-        await verify('cloud');
-
-        expect(saveWebDavConnection).toHaveBeenCalledTimes(1);
-        await pressRow('settings.cloudProvider.webdav.password');
-        expect(input('settings.cloudProvider.webdav.password').props.value).toBe('replacement-password');
     });
 
     it('拦截公网明文 HTTP/WS 并保持弹窗打开，不保存也不重连', async () => {
@@ -405,7 +301,7 @@ describe('绿天连接设置', () => {
             deviceKeyFingerprint: agentFingerprint,
         });
         await render();
-        await verify('server');
+        await verify();
 
         const alerts = renderer.root.findAllByType(Text)
             .filter(node => node.props.accessibilityRole === 'alert')

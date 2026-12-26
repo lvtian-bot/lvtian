@@ -135,7 +135,7 @@
 *   **闪念与时间线 (Flash Note)**：快速捕捉随手灵感与指令碎屑，通过 `FlashNoteService` 流式时间线追加写入并与云端对账。
 *   **Android 本地录音**：从底栏「录音」开录 M4A，并支持回听和管理 M4A/AAC/MP3，短按波形按钮开录，长按进入待机。详见 [本地录音](docs/录音/本地录音.md)。
 *   **服务端驱动任务与待办**：点击主聊天头像或名字，在「工作记录」旁切换到「任务」，只读查看服务端原生自动任务与执行结果。主聊天通过 DSH 原生工具管理定时任务。
-*   **云协同与在线云盘**：支持 WebDAV 协议与宿主机文件系统在线浏览，云端为唯一真相来源。
+*   **系统文件与闪念同步**：在线浏览和编辑绿天服务器上的文件，闪念以服务器上的 Markdown 文件为准。
 *   **双模编辑器**：闪念默认使用原生富文本输入（`FlashNoteRichInput`），普通文件及需保留 Markdown 源码的闪念使用 WebView 托管 CodeMirror 6 单文件打包。
 
 ## 2. 技术概况
@@ -151,7 +151,7 @@
 | **导航** | React Navigation | 7 (Native Stack + Material Top Tabs，底栏定位) |
 | **国际化** | i18next | + react-i18next (启动首位加载) |
 | **编辑器** | 原生富文本 + CodeMirror 6 | `react-native-enriched-markdown` + CodeMirror 6 / Vite (WebView 单文件打包) |
-| **闪念存储** | WebDAV、统一展示缓存、独立操作队列 | 按条记录修改，在最新云端正文上应用并按版本提交 |
+| **闪念存储** | 绿天服务器、统一展示缓存、独立操作队列 | 按条记录修改，在最新云端正文上应用并按版本提交 |
 | **核心库** | reanimated, gesture-handler<br>expo-file-system<br>expo-secure-store, expo-crypto, @noble/hashes, @noble/ed25519 | 动画/手势<br>文件系统沙盒<br>安全凭据、Ed25519 设备签名与哈希 |
 
 ### 2.2 技术骨架
@@ -160,11 +160,12 @@
 
 - **分层协作**：`App.tsx` 为应用主入口（Provider 初始化与状态挂载）；`navigation/` 与 `screens/` 构成 UI 层；核心业务逻辑下沉 `services/`（业务中枢）；全局状态由 `store/`（Zustand）管理。
 - **连接配置、鉴权、聊天缓存与待发送队列**：`connectionConfig.ts` 管理 AsyncStorage 中的服务地址和 SecureStore 中的设备 Ed25519 私钥种子（`lvtian_device_key_seed_v1`）；`chatOutbox.ts` 会在清理遗留静态令牌 `lvtian_assistant_token` 前安全迁移旧版尚未送达的待发/待撤销队列及工作区队列至新设备指纹身份；`deviceKeyCrypto.ts` 与 `assistantAuthSession.ts` 计算 OpenSSH 公钥/`SHA256:` 指纹并在端侧完成 `SSHSIG` v1（`lvtian-auth-v1`）签名及 24 小时内存会话令牌兑换、时钟偏差纠正与过期刷新，服务端按 `~/.config/lvtian/authorized_keys` 验签授权；聊天缓存只作可丢弃的首屏快显。服务端由 `SessionManager` 在工作区 `.lvtian/chat/` 保存 SQLite 历史和按内容去重的直接附件。项目交付文件保留链接。待发送与待撤销队列独立持久化，按服务地址、设备公钥指纹与工作区隔离。缓存与队列读取均不阻断连接，旧混存数据不读取或迁移，启动时直接清理。详见 `docs/服务端/服务端架构与协议.md`。
+- **Android 手机上下文**：位置、App 使用记录和通知分别授权，按设备和工作区隔离，服务端在工作区 `.lvtian/context/context.sqlite` 长期保留。通知仅由 `lvtian-notification-listener` 对选中的应用提取并暂存正文。详见[上下文与记忆](docs/服务端/上下文与记忆.md#手机通知)。
 - **微信 ClawBot**：可选 iLink 入口支持本人绑定的个人微信私聊文字，复用固定 `main` 和 App 审批。所有完成消息用最近入站会话上下文尽力投递微信（仅试一次、不重试排队），并支持“正在输入”状态；App 同步完整聊天并正常通知。详见 [微信 ClawBot 接入](docs/服务端/微信ClawBot接入.md)。
-- **闪念数据链路**：`CloudService` 调用 `WebDavProvider` 读取云端正文。展示副本交给 `displayCache`，待提交操作独立保存在 `flashOutbox`。每次提交在最新正文上按条重放，遇到版本变化重新读取。两端改写同一条时保留两份。详见[闪念业务逻辑](docs/闪念与待办/闪念与待办业务逻辑.md)。
+- **闪念数据链路**：`flashRemote` 经 `ServerFileService` 读取主文件与归档目录，按正文版本保存。展示副本交给 `displayCache`，待提交操作独立保存在 `flashOutbox`。每次提交在最新正文上按条重放，遇到版本变化重新读取。两端改写同一条时保留两份。详见[闪念业务逻辑](docs/闪念与待办/闪念与待办业务逻辑.md)。
 - **录音云端副本**：新录音分块上传至绿天服务器，按需续传。手机配置千问 API Key 与模型，手动启动转写后读取进度与结果。服务端执行转写和总结。成品按原文件名和年月存入服务账号的 `~/Recordings/YYYY/MM/`，任务状态留在工作区。服务器直接扫描年月目录中的 M4A/AAC/MP3，保留原始格式与扩展名，列表按年月和完整文件名（含扩展名）合并本机与服务器录音，无需上传登记。详见[本地录音](docs/录音/本地录音.md)。
-- **在线网盘与系统文件**：`CloudNoteScreen` 纯在线按需浏览与编辑 WebDAV 文件，`ServerFileScreen` 直连服务端文件系统浏览与下载。
-- **闪念与任务**：`FlashNoteService` 先持久化条目操作，再异步提交给 WebDAV；全屏闪念编辑通过 `EditorScreen` 进入（默认原生富文本输入），原 `TodoParser` 与 `FlashNoteInputModal` 已移除，底部「任务」标签展示服务端原生自动任务。
+- **系统文件**：`ServerFileScreen` 直连服务端文件系统，按需浏览、编辑和下载。
+- **闪念与任务**：`FlashNoteService` 先持久化条目操作，再异步提交给绿天服务器；全屏闪念编辑通过 `EditorScreen` 进入（默认原生富文本输入），原 `TodoParser` 与 `FlashNoteInputModal` 已移除，底部「任务」标签展示服务端原生自动任务。
 - **DSH Web 与原生自动任务**共用 `nativeTaskRuntime` 管理的宿主。仅本人主聊天可直接用原生 Schedule 工具管理排程，由主代理选择复用独立任务会话或逐次新建。宿主使用绿天专用的 `~/.config/lvtian/dsh/` 管理凭据、模型、权限、插件和用户级技能。原生会话和任务数据归工作区对应的服务运行目录 `native-tasks/home/`。禁用任务后聊天宿主隔离规则。绿天在 `<workspace>/.lvtian/tasks/` 保存文本清单、变更和执行档案，App 只读展示。任务向固定 `main` 主代理交付结果，主代理决定是否通知用户。详见[自动任务架构与接口](docs/自动任务/自动任务架构与接口.md)。
 - **同一 Agent 的共享上下文**：主聊天、心跳、定时任务及其可信分身共用绿天身份、规则、用户偏好和长期记忆。分身默认新开历史，原生 fork 继承已完成的对话。指定目录的独立智能体及其后代不自动继承绿天身份和个人档案。详见[上下文与记忆](docs/服务端/上下文与记忆.md)。
 - **编辑器与预览**：`src/editor-web/` 为独立的 CodeMirror 6 工程（Vite 单文件打包），产物经 `editorHtml.ts` 注入 RN WebView，通过 Bridge 协议与 RN 侧通信；Markdown 预览渲染为同构的 `src/preview-web/` 工程（产物 `previewHtml.ts`）。
@@ -179,7 +180,7 @@ lvtian/
 ├── desktop/                         # Electron 桌面客户端（独立依赖与构建）
 ├── shared/                          # 聊天报文类型及客户端共用校验
 ├── server/                          # 独立常驻服务端 (DSH Web / MCP / 微信 / 文件 / 动态)
-├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures, lvtian-http)
+├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures, lvtian-http, lvtian-notification-listener)
 ├── patches/                         # patch-package 补丁 (expo-audio+58.0.12.patch)
 ├── scripts/                         # Web 编辑器与预览构建脚本 (build-editor.js, build-preview.js)
 ├── .github/                         # CI 检查、Android 正式包/OTA 及服务端自动部署流水线
@@ -199,8 +200,8 @@ lvtian/
 │   │   └── previewHtml.ts           # 注入 RN WebView 的产物
 │   ├── hooks/                       # 自定义 Hooks (useFlashNoteList, useTabRefreshControl...)
 │   ├── locales/                     # 国际化语言包 (zh.json, en.json)
-│   ├── navigation/                  # 底部标签：聊天、空间、录音（仅 Android）、闪念、我。动态和服务端文件从「空间」进入，云盘文件从「我」进入
-│   ├── screens/                     # 页面级组件 (ChatScreen, TodoScreen, FlashScreen, MomentsScreen, MeScreen, ServerFileScreen, CloudNoteScreen, ConnectorsScreen, PreviewScreen, EditorScreen...)
+│   ├── navigation/                  # 底部标签：聊天、空间、录音（仅 Android）、闪念、我。动态和服务端文件从「空间」进入
+│   ├── screens/                     # 页面级组件 (ChatScreen, TodoScreen, FlashScreen, MomentsScreen, MeScreen, ServerFileScreen, ConnectorsScreen, PreviewScreen, EditorScreen...)
 │   ├── services/                    # 业务逻辑服务层 (业务中枢)
 │   │   ├── AssistantClient.ts       # 主聊天 WebSocket 客户端与离线补发
 │   │   ├── assistantAuthSession.ts  # HTTP/WS 会话令牌兑换、CLOCK_SKEW 纠正与并发合并
@@ -212,8 +213,6 @@ lvtian/
 │   │   ├── AutomaticTaskService.ts  # 服务端原生任务只读接口
 │   │   ├── MomentsService.ts        # 动态剪藏与摘要接口
 │   │   ├── GoogleConnectorService.ts # Google Workspace 连接器接口
-│   │   ├── CloudService.ts          # 云服务策略入口 (ICloudProvider)
-│   │   ├── WebDavProvider.ts        # WebDAV 协议实现 (密码由 webDavCredentials.ts 存 SecureStore)
 │   │   ├── FileSystemService.ts     # 文件读写唯一入口 (Scoped Storage 封装)
 │   │   ├── FlashNoteService.ts      # 闪念条目操作与刷新
 │   │   ├── flashOutbox.ts          # 闪念待提交操作与在途批次
@@ -222,7 +221,7 @@ lvtian/
 │   ├── store/                       # 状态管理层 (Zustand)
 │   │   ├── useAssistantStore.ts     # 主聊天状态、会话消息、审批与排队
 │   │   ├── useAccountUsageStore.ts  # 订阅与余额快照
-│   │   └── useSettingsStore.ts      # 基础配置与 WebDAV 服务配置
+│   │   └── useSettingsStore.ts      # 基础配置与闪念路径
 │   ├── types/                       # TypeScript 类型定义
 │   └── utils/                       # 工具函数 (chatTurns, assistantMessageParts...)
 ├── android/                         # Expo Prebuild 生成物，严禁直接修改，构建配置见 app.config.js
@@ -235,7 +234,6 @@ lvtian/
 |---------|---------|---------|
 | `src/services/AssistantClient.ts` | 主聊天长连接、增量对账与离线排队 | 聊天协议、连接恢复、消息补发 |
 | `src/services/flashRemote.ts` | 闪念云端读写与重试 | 云端内容变化、提交排查 |
-| `src/services/CloudService.ts` | 云策略入口 (WebDAV 调度) | 上传、下载、云协议扩展 |
 | `src/services/FlashNoteService.ts` | 闪念时间线与待提交操作 | 闪念功能、时间格式规范 |
 | `src/services/FileSystemService.ts` | 文件系统操作唯一入口 | 文件读写、沙盒路径、Scoped Storage |
 | `src/services/flashOutbox.ts` | 保存待提交的闪念操作 | 离线保存、重启与恢复联网 |
@@ -251,15 +249,14 @@ lvtian/
 | `docs/技术架构.md` | **技术架构总貌**：系统蓝图、模块与目录对照表、核心数据链路、跨模块约定 |
 | `docs/编译与真机测试规范.md` | **编译与真机测试规范**：Windows 工具链、JDK/SDK 版本依据、构建命令与环境约束 |
 | `docs/Expo_FileSystem迁移备忘录.md` | `expo-file-system`（`File`/`Directory`/`Paths`）封装边界、原生下载临时文件/备份/超时与图片缓存约束 |
-| `docs/编码规范与示例.md` | 编码规范详解、DRY 原则、扩展新云端 Provider / 同步 Hook / Store 代码范式 |
+| `docs/编码规范与示例.md` | 编码规范详解、DRY 原则、闪念同步 / 同步 Hook / Store 代码范式 |
 | `docs/服务端/` | `服务端架构与协议.md`（DSH Web 常驻引擎、WebSocket/HTTP 协议、会话持久化与接力）、`工作区会话存储.md`（历史迁移、附件、备份与回退）、`上下文与记忆.md`、`微信ClawBot接入.md`、`Google Workspace MCP 连接器方案.md`、`设计/`（对标研究与会话轮换设计）＋ `问题记录/` |
 | `docs/自动任务/` | `自动任务架构与接口.md`（原生 Schedule 宿主、HTTP/工具桥、主代理可靠汇报与按需静默）、`界面交互稿.md`、`原生定时任务验证记录.md` ＋ 问题记录 |
 | `docs/动态/` | `动态剪藏与摘要.md`（Web Clipper 归档浏览、摘要重写与整篇删除契约） |
 | `docs/录音/` | `本地录音.md`（闪念开录、MediaStore 公共存储、波形解码与云端副本）＋ `Android录音回放问题记录.md` |
-| `docs/多云端/` | `多云端架构与实现.md`（ICloudProvider 策略模式、WebDAV 映射、闪念目录）＋ `多云端问题记录.md` |
 | `docs/编辑器/` | `编辑器架构与选型.md`（原生闪念编辑、CodeMirror 6 嵌入、Vite 打包与 Bridge 协议）＋ `编辑器问题记录.md` |
 | `docs/闪念与待办/` | `闪念与待办业务逻辑.md`（时间线格式、缓存、待提交操作、向服务端「任务」演进说明）＋ `闪念与待办问题记录.md`、`闪念键盘避让问题记录.md` |
-| `docs/系统文件/` | `系统文件与在线网盘.md`（直连服务端真实目录、纯在线云盘轻度浏览与编辑统一入口）＋ `系统文件页加载状态问题记录.md` |
+| `docs/系统文件/` | `系统文件.md`（服务端真实目录、在线浏览与编辑）＋ `系统文件页加载状态问题记录.md` |
 | `docs/分享与原生插件/` | `分享扩展与原生插件配置.md`（expo-sharing 文本接收、`app.config.js`、`modules/`、`patches/`）＋ `分享与原生插件问题记录.md` |
 | `docs/运维与排障/` | `故障排查与速查手册.md`（排查步骤、错误码速查、诊断日志导出）＋ `服务端优雅升级与自动部署设计.md` ＋ `运维与排障问题记录.md` |
 | `docs/TODO.md` | **任务待办登记**：新功能 / Bug 修复 / 暂不考虑；发版时归档至 `docs/TODO-ARCHIVE.md` |
@@ -298,9 +295,8 @@ lvtian/
 
     **调整 DSH 底层机制时，优先卸载插件，无法卸载时禁用插件。** 对已确认不再需要的能力，先查清相关插件及其依赖，核对主聊天、定时任务和子智能体的使用情况。能独立卸载且不影响保留功能的插件，直接卸载。由 DSH 捆绑安装或其他场景仍需使用的插件，通过 DSH 配置在相应范围内禁用。全局停用一项能力时，一并处理相关命令、模型工具和底层服务，不能只隐藏入口。不得为卸载插件修改 DSH 源码或手工删除依赖文件。调整后验证停用范围和保留功能。
 
-*   **云服务校验**：`CloudService` 操作前必须校验 `isConfigured()`。
-*   **Hydration 顺序**：`CloudService` 依赖 `useSettingsStore` 的配置（Provider 类型），调用 `initProvider()` 前需确保 Store 已 Hydrate（`hasHydrated` 标志为 true）。
-*   **闪念时间格式**：`FlashNoteService` 追加写入 `flash_notes.md`，格式严守 `## YYYY-MM-DD HH:mm:ss`。
+*   **闪念同步身份**：复用绿天连接，按服务地址、设备指纹和闪念路径隔离队列、缓存及草稿。服务身份未就绪时不发起读写。
+*   **闪念时间格式**：`FlashNoteService` 默认追加写入 `~/nascence/闪念笔记.md`，格式严守 `## YYYY-MM-DD HH:mm:ss`。
 *   **文件沙盒权限**：Android 端利用 Scoped Storage。文件操作经 `FileSystemService` 封装，通用文件读写使用 `expo-file-system`，严禁硬编码路径和直接使用第三方 RNFS。Android 公共录音由 `FileSystemService` 通过 `lvtian-recording-storage` 调用系统 MediaStore，仅在指定录音目录内保存、查询、改名和删除。
 *   **文件系统 API**：项目已统一使用 `expo-file-system` 的 `File`、`Directory` 与 `Paths` API；改动文件系统相关代码前先读 `docs/Expo_FileSystem迁移备忘录.md`。
 

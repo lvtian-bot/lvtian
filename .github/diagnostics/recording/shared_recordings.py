@@ -291,23 +291,6 @@ def verify_player_layout():
     print('Dragging the seek bar moved the paused position to 7 seconds', flush=True)
 
 
-def enter_setting(value, *labels):
-    try:
-        find(*labels, click=True, seconds=3)
-    except AssertionError:
-        shell('input swipe 265 800 265 320 280')
-        find(*labels, click=True)
-    editor = find('android.widget.EditText', click=True, field='class')
-    time.sleep(0.5)
-    current = editor.get('text') or ''
-    if current:
-        shell('input keyevent 123; input keyevent ' + ' '.join(['67'] * len(current)))
-    shell('input text ' + shlex.quote(value))
-    if shell('dumpsys input_method | grep -m1 "mInputShown=true"', check=False):
-        shell('input keyevent 4')
-    find('OK', '确定', click=True)
-
-
 def wait_for(predicate, description, seconds=70):
     deadline = time.monotonic() + seconds
     while time.monotonic() < deadline:
@@ -317,57 +300,19 @@ def wait_for(predicate, description, seconds=70):
     raise AssertionError(description)
 
 
-def configure_webdav(port):
-    run('adb', 'reverse', f'tcp:{port}', f'tcp:{port}')
+def verify_recording_settings():
     shell('cmd connectivity airplane-mode disable; svc wifi enable')
     wait_for(lambda: 'COMPLETED' in shell('cmd wifi status'), 'The emulator Wi-Fi did not reconnect')
     find('Me', '我', click=True)
+    assert not any(label(node) in ('Cloud Files', '云盘文件') for node in nodes())
     find('Lvtian', '绿天', click=True)
-    enter_setting(f'http://127.0.0.1:{port}/repo', 'Server Address', '服务器地址 (Server)')
-    enter_setting('testuser', 'Username', '账户 (Username)')
-    enter_setting('testpassword', 'Password', '密码 (Password)')
+    assert not any(label(node) in ('Cloud Sync', '云端同步') for node in nodes())
     shell('input keyevent 4')
     history()
     find('Recording settings', '录音设置', field='content-desc', click=True)
     find('Qwen API key', '千问 API Key', 'Qwen API Key')
     assert not any(label(node) in ('Cloud recordings folder', '云端录音文件夹') for node in nodes())
     shell('input keyevent 4')
-
-
-def verify_webdav_isolation(work, legacy, rpc, metadata, folder, relative):
-    from webdav_fixture import test_server
-
-    root = work / 'dav'
-    repo = root / 'repo'
-    notes = repo / 'notes'
-    remote_folder = repo / 'calls/audio' / PurePosixPath(relative).parent.name / PurePosixPath(relative).name
-    notes.mkdir(parents=True)
-    retained_note = notes / 'existing.md'
-    retained_note.write_text('Existing flash note', encoding='utf-8')
-    remote_folder.mkdir(parents=True)
-    retained_audio = remote_folder / 'existing.m4a'
-    retained_audio.write_bytes(legacy.read_bytes())
-    with test_server(root, 0) as port:
-        try:
-            configure_webdav(port)
-            record(rpc, metadata)
-            created, title = wait_saved(folder)
-            digest = inspect_file(created[0], work, 'webdav-local')
-            assert_public(relative, title)
-            assert list(remote_folder.glob('*.m4a')) == [retained_audio]
-            reveal_delete(title)
-            find('Cancel', '取消', click=True)
-            assert inspect_file(created[0], work, 'after-cancel') == digest
-            reveal_delete(title)
-            find('Delete', '删除', click=True)
-            find(IMPORTED_TITLE)
-            assert not files(folder)
-            assert list(remote_folder.glob('*.m4a')) == [retained_audio]
-            assert retained_audio.read_bytes() == legacy.read_bytes()
-            assert retained_note.read_text(encoding='utf-8') == 'Existing flash note'
-            print('Recording and local deletion left WebDAV files unchanged', flush=True)
-        finally:
-            run('adb', 'reverse', '--remove', f'tcp:{port}', check=False)
 
 
 def main(api, apk, work, rpc, metadata):
@@ -432,7 +377,7 @@ def main(api, apk, work, rpc, metadata):
     assert inspect_file(legacy_path, work, 'legacy') == hashlib.sha256(legacy.read_bytes()).hexdigest()
 
     if api == 36:
-        verify_webdav_isolation(work, legacy, rpc, metadata, folder, relative)
+        verify_recording_settings()
     record(rpc, metadata, fail_copy=True)
     find('Retry saving', '重试保存')
     assert not any(label(node) in ('Recording saved', '录音已保存') for node in nodes())

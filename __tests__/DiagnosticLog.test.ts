@@ -23,12 +23,10 @@ import { accountUsageService } from '../src/services/AccountUsageService';
 import { AutomaticTaskService } from '../src/services/AutomaticTaskService';
 import { momentsService } from '../src/services/MomentsService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
-import { useSettingsStore } from '../src/store/useSettingsStore';
 import { serverFileService } from '../src/services/ServerFileService';
 import { downloadToFile, DownloadTimeoutError } from '../src/services/NativeDownloadService';
 import { flashNoteService } from '../src/services/FlashNoteService';
 import { flashOutbox } from '../src/services/flashOutbox';
-import { cloudService } from '../src/services/CloudService';
 import { AssistantClient } from '../src/services/AssistantClient';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
@@ -82,13 +80,6 @@ describe('综合诊断日志与关键操作失败记录', () => {
                     status: 'done',
                 },
             ],
-        });
-        useSettingsStore.setState({
-            cloudProvider: 'webdav',
-            webDavConfig: {
-                server: 'https://private-dav.example.com/dav/',
-                username: 'private-user@example.com',
-            },
         });
     });
 
@@ -247,7 +238,6 @@ describe('综合诊断日志与关键操作失败记录', () => {
             serverConfigured: true,
             connectionState: 'connected',
             credentialsStatus: 'ready',
-            cloudProvider: 'webdav',
             connectionMissedWrites: 2,
         });
 
@@ -314,13 +304,11 @@ describe('综合诊断日志与关键操作失败记录', () => {
             serverFileService.downloadFile('/secret/file.pdf', 'file:///cache/file.pdf'),
         ).rejects.toMatchObject({ code: 'DOWNLOAD_TIMEOUT' });
 
-        jest.spyOn(cloudService, 'isConfigured').mockReturnValue(true);
-        jest.spyOn(cloudService, 'getAccount').mockReturnValue(useSettingsStore.getState().webDavConfig);
         const changes = [{ path: 'private-note.md', id: '1', after: '待提交' }];
         jest.spyOn(flashOutbox, 'read').mockResolvedValue(changes);
         jest.spyOn(flashOutbox, 'start').mockResolvedValue(changes);
-        jest.spyOn(cloudService, 'readFlashFile').mockRejectedValue({
-            status: 412, message: 'ETag mismatch for private-note.md',
+        jest.spyOn(serverFileService, 'readFileContent').mockRejectedValue({
+            status: 409, code: 'PRECONDITION_FAILED', message: 'Version mismatch for private-note.md',
         });
         await flashNoteService.syncAll(false);
 

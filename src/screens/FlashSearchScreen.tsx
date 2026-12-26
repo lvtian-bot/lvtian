@@ -10,8 +10,7 @@ import { FlashNoteCard } from '../components/FlashNoteCard';
 import { feedCardStyles } from '../components/feedCardStyles';
 import { flashSearchStyles } from '../components/flashSearchStyles';
 import { FLASH_NOTES_UPDATED_EVENT, flashNoteService, type FlashNote } from '../services/FlashNoteService';
-import { getFlashLocationKey } from '../services/flashNoteLocation';
-import { useSettingsStore } from '../store/useSettingsStore';
+import { useFlashLocation } from '../services/flashNoteLocation';
 import type { RootStackParamList } from '../types/navigation';
 import { textInputColors } from '../utils/theme';
 
@@ -23,7 +22,7 @@ export function FlashSearchScreen({ navigation }: NativeStackScreenProps<RootSta
     const [notes, setNotes] = useState<FlashNote[]>();
     const [failed, setFailed] = useState(false);
     const [attempt, setAttempt] = useState(0);
-    const location = useSettingsStore(getFlashLocationKey);
+    const location = useFlashLocation();
     const keyword = query.trim().toLowerCase();
     const active = !!keyword;
 

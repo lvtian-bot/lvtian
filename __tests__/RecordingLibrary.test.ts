@@ -36,7 +36,6 @@ beforeEach(async () => {
     for (const file of fsService.displayCacheDirectory().list()) file.delete();
     jest.clearAllMocks();
     useRecordingTransfers.setState({ items: {}, revision: 0 });
-    useSettingsStore.setState({ hasHydrated: true, cloudProvider: 'webdav', webDavConfig });
     useAssistantStore.setState({ serverUrl: 'https://example.org', deviceKeyFingerprint: 'device' });
     api.mockReset().mockImplementation(async (_target, options) => options.decode([], 200));
 });
@@ -156,7 +155,7 @@ it('中止的旧请求不会覆盖最新的绿天列表', async () => {
 
 it('设置恢复不带回已停用的录音目录，保留原闪念目录及登录信息', () => {
     const restored = useSettingsStore.persist.getOptions().merge!({ webDavConfig }, useSettingsStore.getState());
-    expect(restored.webDavConfig).toEqual({ server: webDavConfig.server, username: 'test', flashNoteFolder: '闪念' });
+    expect(restored).not.toHaveProperty('webDavConfig');
 });
 
 it('没有上传登记也按年月和完整文件名配对，同名不同月份分别列出', async () => {

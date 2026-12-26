@@ -3,14 +3,12 @@ import React, { useState } from 'react';
 import { View, StyleSheet, ScrollView, Alert } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { pageCardStyles } from '../components/pageCardStyles';
-import { isSafeWebDavPath } from '../utils/webDavPaths';
 import { normalizePath } from '../utils/pathUtils';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { flashNoteService } from '../services/FlashNoteService';
-import { needsFlashSwitch } from '../services/flashNoteLocation';
+import { needsFlashSwitch, validFlashPath } from '../services/flashNoteLocation';
 import { FlashSwitchSheet, flashSwitchErrorKey } from '../components/settings/FlashSwitchSheet';
 import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
-import { WebDavFolderEditor } from '../components/settings/WebDavFolderEditor';
 import {
     SettingsChoice,
     SettingsFieldInput,
@@ -27,7 +25,7 @@ const SUFFIX_REFERENCE = '\n>';
 const SUFFIX_EMOJI = '\n👉';
 
 type PathField = 'mainPath' | 'historyFolder';
-type Editor = PathField | 'webDavFolder' | 'suffix';
+type Editor = PathField | 'suffix';
 
 export const FlashNoteConfigScreen = () => {
     const colors = useAppColors();
@@ -36,7 +34,6 @@ export const FlashNoteConfigScreen = () => {
     const flashNoteConfig = useSettingsStore(state => state.flashNoteConfig);
     const setFlashNoteConfig = useSettingsStore(state => state.setFlashNoteConfig);
     const { toast, showToast } = useSettingsToast();
-    const flashNoteFolder = useSettingsStore(state => state.webDavConfig.flashNoteFolder);
     const [activeEditor, setActiveEditor] = useState<Editor | null>(null);
     const [pathDraft, setPathDraft] = useState('');
     const [customSuffix, setCustomSuffix] = useState('');
@@ -84,7 +81,7 @@ export const FlashNoteConfigScreen = () => {
             return;
         }
 
-        if (!isSafeWebDavPath(normalized)) {
+        if ((normalized && !validFlashPath(normalized)) || (editingMainPath && !/\.md$/i.test(normalized))) {
             Alert.alert(t('settings.failure'), t('settings.error.validation'));
             return;
         }
@@ -147,12 +144,6 @@ export const FlashNoteConfigScreen = () => {
                             title={historyFolderLabel}
                             value={historyFolderValue}
                             onPress={() => openPathEditor('historyFolder')}
-                        />
-                        <SettingsRow
-                            icon="cloud-outline"
-                            title={t('settings.cloudProvider.webdav.flashNoteFolder')}
-                            value={flashNoteFolder}
-                            onPress={() => setActiveEditor('webDavFolder')}
                             last
                         />
                     </SettingsGroup>
@@ -186,7 +177,7 @@ export const FlashNoteConfigScreen = () => {
                         label={pathEditorLabel}
                         value={pathDraft}
                         onChangeText={setPathDraft}
-                        placeholder={editingMainPath ? 'notes/flash_notes.md' : 'archive/flash_notes'}
+                        placeholder={editingMainPath ? '~/nascence/闪念笔记.md' : '~/nascence/7-闪念笔记'}
                         editable={!saving}
                         autoFocus
                     />
@@ -227,7 +218,6 @@ export const FlashNoteConfigScreen = () => {
                 />
             </SettingsSheet>
 
-            {activeEditor === 'webDavFolder' && <WebDavFolderEditor onClose={closeEditor} />}
             <SettingsToast message={toast} />
         </View>
     );

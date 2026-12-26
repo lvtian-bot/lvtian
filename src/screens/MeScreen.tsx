@@ -159,18 +159,6 @@ export const MeScreen = () => {
                     </SettingsGroup>
                 </View>
 
-                {/* 云盘文件 */}
-                <View style={styles.cardWrapper}>
-                    <SettingsGroup>
-                        <SettingsRow
-                            title={t('browser.cloudFiles')}
-                            icon="cloud-outline"
-                            onPress={() => navigation.navigate('CloudFileList')}
-                            last
-                        />
-                    </SettingsGroup>
-                </View>
-
                 {/* 设置与关于 */}
                 <View style={styles.cardWrapper}>
                     <SettingsGroup>

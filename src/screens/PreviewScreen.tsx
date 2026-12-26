@@ -17,13 +17,12 @@ import { useSettingsFont } from '../components/settings';
 import i18n from '../i18n';
 import { RootStackParamList } from '../types/navigation';
 import { fsService } from '../services/FileSystemService';
-import { serverAccount, davAccount, previewMode, readOnlineFile, resolvePreviewTarget, type OnlineFileSnapshot } from '../services/onlineFiles';
+import { serverAccount, previewMode, readOnlineFile, resolvePreviewTarget, type OnlineFileSnapshot } from '../services/onlineFiles';
 import { getChatReplyImageSource, isChatImageName, serverFileService } from '../services/ServerFileService';
 import { ensureSessionToken } from '../services/assistantAuthSession';
 import { chatServerIdentity } from '../services/chatNotifications';
 import { momentsIdentity, readMomentPreview } from '../services/MomentsCache';
 import { resolveOnlineMarkdownImages, resolveRelativeDocumentPath } from '../services/previewImages';
-import { useSettingsStore } from '../store/useSettingsStore';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { previewHtml } from '../preview-web/previewHtml';
 import { theme } from '../utils/theme';
@@ -63,18 +62,15 @@ export const PreviewScreen = () => {
     const endpoint = useAssistantStore(state => source === 'server' ? state.serverUrl : '');
     const keyFingerprint = useAssistantStore(state => source === 'server' ? state.deviceKeyFingerprint : '');
     const credentials = useAssistantStore(state => source === 'server' ? state.credentialsStatus : '');
-    const dav = useSettingsStore(state => source === 'webdav' ? state.webDavConfig : undefined);
-    const provider = useSettingsStore(state => source === 'webdav' && state.hasHydrated && state.cloudProvider);
     const account = React.useMemo(() => {
         if (source === 'server' && credentials === 'ready') return serverAccount(endpoint, keyFingerprint);
-        if (source === 'webdav' && provider === 'webdav' && dav) return davAccount(dav);
         return '';
-    }, [source, endpoint, keyFingerprint, credentials, dav, provider]);
+    }, [source, endpoint, keyFingerprint, credentials]);
     const currentTargetKey = `${account}|${source}|${workspace ? 'workspace' : ''}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}|${initialLine ?? ''}`;
     const insets = useSafeAreaInsets();
     const cacheDirUri = source === 'message' ? undefined : fsService.getCacheDirectoryUri();
 
-    const [{ content, etag: fileEtag, mtime: fileMtime }, setSnapshot] = useState<OnlineFileSnapshot>({ content: '' });
+    const [{ content, mtime: fileMtime }, setSnapshot] = useState<OnlineFileSnapshot>({ content: '' });
     const [loadState, setLoadState] = useState<LoadState>({
         status: 'loading',
         targetKey: null,
@@ -320,7 +316,6 @@ export const PreviewScreen = () => {
                         source,
                         initialContent: content,
                         expectedMtime: fileMtime,
-                        expectedEtag: fileEtag,
                         title: fileTitle,
                     })}
                     style={[styles.headerButton, !canEdit && styles.headerButtonDisabled]}
