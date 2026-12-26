@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { readFileSync, statSync } from 'node:fs';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 import { load } from 'js-yaml';
 import { _electron as electron } from 'playwright-core';
 
-const [exe, installer] = process.argv.slice(2);
+const [exe, installer, ...links] = process.argv.slice(2);
 const { version } = JSON.parse(readFileSync(new URL('../../package.json', import.meta.url), 'utf8'));
 const metadata = load(readFileSync(join(dirname(installer), 'latest.yml'), 'utf8'));
 assert.equal(metadata.version, version);
@@ -41,6 +41,15 @@ try {
     await page.getByRole('button', { name: /检查更新|Check for updates/ }).click({ timeout: 10000 });
     await page.getByText(/更新失败，请重试|Update failed/).waitFor({ timeout: 25000 });
     assert.equal(await client.evaluate(() => globalThis.updateRequested), true);
+
+    // 使用 Windows 原生 Unicode 接口读取中文快捷方式，兼容路径中的空格与短文件名。
+    assert.equal(links.length, 2);
+    for (const link of links) {
+        assert.ok(statSync(link).isFile());
+        const target = await client.evaluate(({ shell }, path) => shell.readShortcutLink(path).target, link);
+        console.log('快捷方式', link, '→', target);
+        assert.equal(realpathSync.native(target).toLowerCase(), realpathSync.native(exe).toLowerCase());
+    }
 } finally {
     await client.close();
 }

@@ -20,10 +20,10 @@ $info = (Get-Item -LiteralPath $exe).VersionInfo
 $product = "$($info.ProductMajorPart).$($info.ProductMinorPart).$($info.ProductBuildPart)"
 Write-Output "Windows 文件版本 $($info.ProductVersion)，绿天版本 $version"
 if ($product -ne $version) { throw "可执行文件版本不一致 $product" }
-$shell = New-Object -ComObject WScript.Shell
 foreach ($link in $desktop, $menu) {
-    if (!(Test-Path -LiteralPath $link) -or $shell.CreateShortcut($link).TargetPath -ne $exe) {
-        throw "快捷方式未指向安装目录 $link"
+    if (!(Test-Path -LiteralPath $link)) {
+        Write-Warning "未找到 $link"
+        Get-ChildItem -LiteralPath (Split-Path -Parent $link) -Filter '*.lnk' | Select-Object -ExpandProperty Name
     }
 }
 $entry = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' |
@@ -32,11 +32,12 @@ if (@($entry).Count -ne 1 -or $entry.UninstallString -notmatch '^"([^"]+)"') { t
 $uninstall = (Resolve-Path -LiteralPath $Matches[1]).Path
 if ((Split-Path -Parent $uninstall) -ne $folder) { throw '卸载程序路径错误' }
 
-node scripts/verify-desktop.mjs $exe $installer
-if ($LASTEXITCODE -ne 0) { throw '安装后的启动检查失败' }
+node scripts/verify-desktop.mjs $exe $installer $desktop $menu
+$verified = $LASTEXITCODE -eq 0
 $process = Start-Process -FilePath $uninstall -ArgumentList '/currentuser /S' -WindowStyle Hidden -Wait -PassThru
 if ($process.ExitCode -ne 0) { throw '卸载失败' }
 foreach ($path in $exe, $desktop, $menu, $entry.PSPath) {
     if (Test-Path -LiteralPath $path) { throw "卸载后仍有残留 $path" }
 }
+if (!$verified) { throw '安装后的检查失败' }
 Write-Output "绿天 $version 安装、快捷方式、启动和卸载通过"
