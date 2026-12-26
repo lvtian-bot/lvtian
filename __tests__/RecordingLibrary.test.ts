@@ -230,7 +230,8 @@ it('私有目录支持 AAC/MP3 且保留原始扩展名，不会与含后缀的 
     expect(rows.find(r => r.id === trickyId)).toMatchObject({ title: 'clip.mp3' });
     expect(rows.find(r => r.id === trickyId)?.extension).toBeUndefined();
     expect(await fsService.findRecordingForDownload(mp3Id, 'clip', '2026/12', '.mp3')).toMatchObject({ title: 'clip', extension: '.mp3' });
-    expect(await fsService.findRecordingForDownload(local.id, 'clip', '2026/12', '.mp3')).toBeUndefined();
+    expect(await fsService.findRecordingForDownload(local.id, 'clip', '2026/12', '.mp3')).toMatchObject({ id: mp3Id, title: 'clip', extension: '.mp3' });
+    expect(await fsService.findRecordingForDownload(local.id, 'clip', '2026/12')).toBeUndefined();
 });
 
 it('按完整文件名配对本机与服务端录音，同名不同格式分别展示且识别扩展名变化', async () => {
