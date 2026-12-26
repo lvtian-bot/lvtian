@@ -361,6 +361,28 @@ describe('AI 智能体页离线快照', () => {
         expect(accountUsageRequests()).toHaveLength(2);
     });
 
+    it('心跳读服务端分钟数，拒绝非法输入，允许保存 0', async () => {
+        const remote = jest.spyOn(agentRemoteSettings, 'heartbeatMinutes').mockResolvedValueOnce(30).mockResolvedValueOnce(0);
+        mockFetchResponse(makeSnapshot());
+        useAssistantStore.setState({ serverUrl: connection.serverUrl, deviceKeyFingerprint: connection.keyFingerprint, connectionState: 'connected' });
+        await act(async () => {
+            renderer = ReactTestRenderer.create(<SafeAreaInsetsContext.Provider value={{ top: 0, right: 0, bottom: 0, left: 0 }}>
+                <AgentConfigScreen />
+            </SafeAreaInsetsContext.Provider>);
+        });
+        const row = () => renderer!.root.findAllByType(SettingsRow).find(item => item.props.title === '心跳间隔（分钟）')!;
+        expect(row().props.value).toBe('30');
+        await act(async () => row().props.onPress());
+        const save = () => renderer!.root.findAllByType(SettingsPrimaryButton).find(item => item.props.label === '保存')!;
+        const edit = (value: string) => act(async () => renderer!.root.findByType(SettingsFieldInput).props.onChangeText(value));
+        await edit('-1');
+        expect(save().props.disabled).toBe(true);
+        await edit('0');
+        await act(async () => save().props.onPress());
+        expect(remote).toHaveBeenLastCalledWith(connection.serverUrl, connection.keyFingerprint, 0);
+        expect(row().props.value).toBe('0');
+    });
+
     it('模型列表居中显示，点选一次即切换，成功后只给轻提示', async () => {
         const current = { provider: 'custom', model: 'one', name: 'One' };
         const next = { provider: 'custom', model: 'two', name: 'Two' };

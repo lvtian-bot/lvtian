@@ -492,6 +492,8 @@
     "flashNoteLocation": "存储位置",
     "flashNoteLocationDesc": "路径 + 文件名",
     "flashNoteSuffixRow": "结尾后缀",
+    "heartbeatMinutes": "心跳间隔（分钟）",
+    "heartbeatHint": "主智能体连续空闲达到指定时长后自动唤醒。设为 0 关闭心跳。",
     "agentExecGroup": "执行设置"
   },
   "cache": {

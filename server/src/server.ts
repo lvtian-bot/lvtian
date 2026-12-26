@@ -7,6 +7,7 @@ import { sendJson } from './httpJson.js';
 import { traceHttpRequest } from './httpDiagnostics.js';
 import { SERVER_VERSION } from './buildVersion.js';
 import { readReasoningEffort, reasoningSetting } from './reasoningSettings.js';
+import { MainHeartbeat, validMinutes } from './mainHeartbeat.js';
 import { splitQuickReplies } from './quickReplies.js';
 import { isSilentReplyText } from './silentReply.js';
 import { randomUUID } from 'node:crypto';
@@ -301,6 +302,7 @@ export class LvtianServer {
     private isDraining = false;
     private preparingUpgrade = false;
     private taskReporting?: NativeTaskReporting;
+    private mainHeartbeat!: MainHeartbeat;
     private taskReportStore?: TaskReportStore;
     private readonly googleWorkspace: GoogleWorkspaceConnector;
     private readonly moments: MomentsArchive;
@@ -925,6 +927,16 @@ export class LvtianServer {
                 'Cache-Control': 'no-store',
             });
             return;
+        }
+
+        if (pathname === '/api/heartbeat' && (req.method === 'GET' || req.method === 'POST')) {
+            if (req.method === 'POST') {
+                const body = await this.readJsonBody<{ minutes?: unknown }>(req, 1024).catch(() => undefined);
+                if (!validMinutes(body?.minutes)) return sendJson(req, res, 400, { code: 'PARAM_INVALID' });
+                try { this.mainHeartbeat.save(body.minutes); }
+                catch { return sendJson(req, res, 500, { code: 'SAVE_FAILED' }); }
+            }
+            return sendJson(req, res, 200, { minutes: this.mainHeartbeat.minutes }, { 'Cache-Control': 'no-store' });
         }
 
         // 查询当前 DSH 权限模式
@@ -1936,6 +1948,11 @@ export class LvtianServer {
             });
         });
         this.sessionManager.getOrCreateSession('main');
+        this.mainHeartbeat = new MainHeartbeat(path.join(this.config.dataDir, 'heartbeat.json'), async (current, until) => {
+            try { await this.webEngine.wakeMain(() => !this.isDraining && current(), until); }
+            finally { if (!this.isDraining && this.sessionManager.hasQueued('main')) this.chat.scheduleProcessQueue('main'); }
+        });
+        this.webEngine.onMainWork = working => this.mainHeartbeat.activity(working);
         this.reconcileBackgroundReports(backgroundRecoveryBefore).catch(() => {
             console.warn('[Server] Could not reconcile background jobs; saved checkpoint retained');
         });
@@ -1968,6 +1985,7 @@ export class LvtianServer {
     }
 
     public async stop(): Promise<void> {
+        this.mainHeartbeat?.stop();
         if (this.consolidationInterval) {
             clearInterval(this.consolidationInterval);
             this.consolidationInterval = null;

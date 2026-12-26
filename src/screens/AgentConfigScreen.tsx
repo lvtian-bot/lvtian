@@ -9,6 +9,7 @@ import { pageCardStyles } from '../components/pageCardStyles';
 import { auxFontSizes } from '../utils/fontSize';
 import { useAssistantStore } from '../store/useAssistantStore';
 import {
+    heartbeatMinutes,
     fetchModelSelection, fetchPermissionMode, updateModelSelection, updatePermissionMode, type PermissionMode,
 } from '../services/agentRemoteSettings';
 import { modelDisplayCache, permissionDisplayCache } from '../services/agentSettingsDisplayCache';
@@ -19,6 +20,8 @@ import { RootStackParamList } from '../types/navigation';
 import { useAgentRemoteSetting } from '../hooks/useAgentRemoteSetting';
 import {
     SettingsChoice,
+    SettingsFieldInput,
+    SettingsPrimaryButton,
     SettingsGroup,
     SettingsGroupLabel,
     SettingsRow,
@@ -32,6 +35,49 @@ import { accountUsageIdentity, useAccountUsageStore } from '../store/useAccountU
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
 
 const PERMISSION_MODES: PermissionMode[] = ['workspace-write', 'danger-full-access'];
+
+function HeartbeatSetting({ connection }: { connection?: { serverUrl: string; keyFingerprint: string } }) {
+    const { t } = useTranslation();
+    const [minutes, setMinutes] = useState<number | null>();
+    const [draft, setDraft] = useState<string>();
+    const [saving, setSaving] = useState(false);
+    const [failed, setFailed] = useState(false);
+    const read = useCallback(() => {
+        if (!connection) return;
+        let active = true;
+        setMinutes(undefined);
+        heartbeatMinutes(connection.serverUrl, connection.keyFingerprint).catch(() => null)
+            .then(value => { if (active) setMinutes(value); });
+        return () => { active = false; };
+    }, [connection]);
+    useFocusEffect(read);
+    const title = t('settings.heartbeatMinutes');
+    const valid = /^\d+$/.test(draft ?? '') && Number.isSafeInteger(Number(draft));
+    const save = async () => {
+        if (!connection || saving || !valid) return;
+        setSaving(true);
+        try {
+            setMinutes(await heartbeatMinutes(connection.serverUrl, connection.keyFingerprint, Number(draft)));
+            setDraft(undefined);
+        } catch { setFailed(true); }
+        finally { setSaving(false); }
+    };
+    return <>
+        <SettingsRow last icon="heart-pulse" title={title} busy={!!connection && minutes === undefined}
+            value={minutes === null ? t('common.retry') : minutes?.toString()}
+            onPress={minutes === undefined ? undefined : () => {
+                setFailed(false);
+                if (minutes === null) read();
+                else setDraft(String(minutes));
+            }} />
+        {draft !== undefined && <SettingsSheet visible title={title} dismissable={!saving} onClose={() => setDraft(undefined)}
+            footer={<SettingsPrimaryButton label={t('common.save')} loading={saving} disabled={!valid} onPress={save} />}>
+            <SettingsFieldInput numeric autoFocus editable={!saving} label={title} value={draft}
+                onChangeText={text => { setDraft(text); setFailed(false); }}
+                hint={failed ? t('assistant.saveFailed') : t('settings.heartbeatHint')} />
+        </SettingsSheet>}
+    </>;
+}
 
 export const AgentConfigScreen = () => {
     const colors = useAppColors();
@@ -274,7 +320,6 @@ export const AgentConfigScreen = () => {
                         value={modelValueText}
                         busy={modelSetting.switching}
                         onPress={() => openPicker('model')}
-                        last={reasoning === undefined}
                     />
                     {current && reasoning !== undefined && (
                         <SettingsRow
@@ -285,9 +330,9 @@ export const AgentConfigScreen = () => {
                                 if (effortFailed) modelSetting.refresh();
                                 else setActivePicker('reasoning');
                             }}
-                            last
                         />
                     )}
+                    <HeartbeatSetting key={isConnected ? expectedUsageIdentity : ''} connection={isConnected ? credentialsConnection : undefined} />
                 </SettingsGroup>
             </View>
 

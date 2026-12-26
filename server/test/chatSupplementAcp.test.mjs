@@ -9,6 +9,7 @@ import { once } from 'node:events';
 import { setTimeout as delay } from 'node:timers/promises';
 import yaml from 'yaml';
 import { WebEngineManager } from '../dist/webEngineManager.js';
+import { HEARTBEAT_PROMPT, MainHeartbeat } from '../dist/mainHeartbeat.js';
 import { LvtianServer } from '../dist/server.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -68,6 +69,80 @@ async function openChat(t, nativeWait = false) {
     socket.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0 }));
     await waitFor(() => packets.some(p => p.type === 'sync_result'));
     return { socket, packets, waitFor, server, sessions, dataDir, trace, sessionToken };
+}
+
+test('北京时间 23:00 停，08:00 仅补一次；实际工作后按连续空闲重算', async t => {
+    const minute = 60_000;
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.parse('2026-01-01T22:30:00+08:00') });
+    let count = 0;
+    const timer = new MainHeartbeat(path.join(os.tmpdir(), `absent-${process.pid}.json`), async () => { count++; });
+    const tick = n => t.mock.timers.tick(n * minute);
+    tick(30); tick(539);
+    assert.equal(count, 0);
+    tick(1);
+    assert.equal(count, 1);
+    timer.activity(true);
+    tick(23 * 60 + 50);
+    timer.activity(false);
+    tick(29);
+    assert.equal(count, 1);
+    tick(1);
+    assert.equal(count, 2);
+    timer.stop();
+});
+
+test('主会话心跳：可热更新设置、静默和可见回报', { timeout: 60_000 }, async t => {
+    const { waitFor, server, sessions, dataDir, sessionToken, trace } = await openChat(t, true);
+    const endpoint = `http://127.0.0.1:${server.httpServer.address().port}/api/heartbeat`;
+    const config = minutes => fetch(endpoint, { headers: { Authorization: `Bearer ${sessionToken}` },
+        ...(minutes !== undefined && { method: 'POST', body: JSON.stringify({ minutes }) }) });
+    assert.equal((await fetch(endpoint)).status, 401);
+    assert.deepEqual(await (await config()).json(), { minutes: 30 });
+    for (const invalid of [-1, 0.5, '1', null, true]) assert.equal((await config(invalid)).status, 400);
+    assert.equal((await config(0)).status, 200);
+    const saved = new MainHeartbeat(path.join(dataDir, 'heartbeat.json'), assert.fail);
+    assert.equal(saved.minutes, 0);
+    saved.stop();
+    assert.deepEqual(await (await config(5)).json(), { minutes: 5 });
+    const engine = server.webEngine;
+    const wake = () => server.mainHeartbeat.wake(() => true, Date.now() + 60_000);
+    const history = () => sessions.getOrCreateSession('main').messages;
+    server.handleChat(undefined, 'main', 'first', 'before');
+    await engine.waitForIdle();
+    await waitFor(() => !engine.isRunning('main') && engine.phase === 'idle');
+    const last = sessions.getLastActiveAt('main');
+    const binding = sessions.getDshSessionId('main');
+    await wake();
+    assert.equal(await fs.readFile(trace + '.beat', 'utf8'), HEARTBEAT_PROMPT);
+    assert.equal(history().length, 2);
+    assert.doesNotMatch(sessions.getHistoryDialogue('main'), /LVTIAN_SILENT|心跳唤醒/);
+    await waitFor(() => engine.phase === 'idle');
+    await wake();
+    await waitFor(() => history().length === 3);
+    assert.equal(history()[2].content, 'before');
+    assert.equal(history()[2].source, 'autonomous_job_reply');
+    assert.equal(sessions.getLastActiveAt('main'), last);
+    assert.equal(sessions.getDshSessionId('main'), binding);
+});
+
+for (const instruction of ['WAIT_FOR_JOB', 'WAIT_FOR_AGENT']) {
+    test(`心跳能唤醒正在 ${instruction} 的主会话`, { timeout: 60_000 }, async t => {
+        const { waitFor, server, sessions, trace } = await openChat(t, true);
+        await fs.writeFile(trace + '.run-wait', '');
+        await server.webEngine.ensureEngine();
+        server.handleChat(undefined, 'main', 'wait', instruction);
+        await waitFor(() => server.webEngine.phase === 'waiting');
+        const since = server.webEngine.waitingSince;
+        await server.mainHeartbeat.wake(() => true, Date.now() + 60_000);
+        await waitFor(() => !server.webEngine.isRunning('main'));
+        assert.equal(await fs.readFile(trace + '.beat', 'utf8'), HEARTBEAT_PROMPT);
+        assert.equal(sessions.getLastActiveAt('main'), since);
+        assert.equal(sessions.getOrCreateSession('main').messages.length, 2);
+        if (instruction === 'WAIT_FOR_JOB') assert.equal(sessions.getOrCreateSession('main').messages[1].toolCalls[0].status, 'done');
+        await fs.writeFile(trace + '.release', '');
+        if (instruction === 'WAIT_FOR_JOB') await waitFor(async () =>
+            await fs.readFile(trace + '.result', 'utf8').catch(() => '') === 'original-job-result');
+    });
 }
 
 test('quotes use full server text for both first input and supplements, without changing turn ownership', { timeout: 30_000 }, async t => {

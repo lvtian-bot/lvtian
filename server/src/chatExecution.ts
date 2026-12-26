@@ -360,7 +360,7 @@ export class ChatExecution {
             ...(message?.quickReplies && { quickReplies: message.quickReplies }),
         });
 
-        if (message?.status === 'done') this.services.pushReply(sessionId, message);
+        if (message?.status === 'done' && !payload?.silentHeartbeat) this.services.pushReply(sessionId, message);
         if (sessionId === 'main' && (message?.status !== 'done' || !message.content.trim())) {
             void this.services.weixin()?.cancelTyping();
         }

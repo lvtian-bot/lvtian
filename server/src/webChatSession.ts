@@ -10,6 +10,7 @@ import { isAutonomousWake } from './backgroundJobRecovery.js';
 import { isSilentReplyText } from './silentReply.js';
 
 export type ChatUpdate =
+    | { kind: 'input'; heartbeat: boolean }
     | { kind: 'message'; messageId: string; content: ChatPromptBlock; checkedSilent?: boolean }
     | { kind: 'silent'; messageId: string; backgroundWake: boolean; raw: string }
     | { kind: 'thinking'; content?: { type: 'text'; text: string } }
@@ -21,7 +22,7 @@ export interface ChatTransport {
     create(cwd: string): Promise<string>;
     resume(id: string): Promise<string | undefined>;
     select(id: string, model: DshModelSelection, effort?: string): Promise<void>;
-    prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal, mode: 'queue' | 'steer'): Promise<string>;
+    prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal, mode: 'queue' | 'steer', wake?: () => Promise<boolean>): Promise<string>;
     cancel(id: string): Promise<void>;
     closeSession(id: string): Promise<void>;
 }
@@ -151,14 +152,14 @@ export class WebChatSession implements ChatTransport {
         await this.cancel(id);
     }
 
-    async prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal, mode: 'queue' | 'steer' = 'queue'): Promise<string> {
+    async prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal, mode: 'queue' | 'steer' = 'queue', wake?: () => Promise<boolean>): Promise<string> {
         const sessionId = SessionId(id);
         const controller = new AbortController();
         const current: Watcher = { controller, request, owned: false };
         if (this.watchers.has(id)) throw new Error('web_chat_already_running');
         this.watchers.set(id, current);
         // 首帧到达前尚未向 DSH 提交输入，收到取消信号应立即退出，避免拖到停止超时误杀宿主。
-        const abortBeforeSubmit = () => { if (!current.submission) controller.abort(); };
+        const abortBeforeSubmit = () => { if (!current.submission || wake) controller.abort(); };
         if (signal.aborted) controller.abort();
         else signal.addEventListener('abort', abortBeforeSubmit, { once: true });
         const lifetime = AbortSignal.any([this.client.lifetime, this.closed.signal, controller.signal]);
@@ -168,6 +169,7 @@ export class WebChatSession implements ChatTransport {
         let attempt: string | undefined;
         let stepUserInput = false;
         let stepBackgroundWake = false;
+        let heartbeatTail = false;
         const post = (event: ChatUpdate) => this.update(id, event);
         try {
             for await (const frame of feed) {
@@ -187,6 +189,10 @@ export class WebChatSession implements ChatTransport {
                         const source = item.source;
                         return source && typeof source === 'object' && 'kind' in source && source.kind === 'user';
                     });
+                    if (wake) {
+                        if (queuedUser || !await (current.submission = wake())) return 'skipped';
+                        continue;
+                    }
                     current.submission = value(remote.prompt({ sessionId, requestId: request as SessionRequestId, mode: queuedUser ? 'queue' : mode,
                         content: blocks.map(content) }, AbortSignal.any([lifetime, AbortSignal.timeout(30000)])));
                     await current.submission;
@@ -223,8 +229,17 @@ export class WebChatSession implements ChatTransport {
                     if (source.kind === 'user') {
                         stepUserInput = true;
                         if ('rpcId' in source && source.rpcId === request) current.owned = true;
+                        if (current.owned && heartbeatTail) post({ kind: 'input', heartbeat: false });
+                        heartbeatTail = false;
                     } else if (isAutonomousWake(event.data)) {
                         stepBackgroundWake = true;
+                        if (source.kind === 'lvtian-heartbeat') {
+                            if (wake && source.request === request) current.owned = true;
+                            if (current.owned && !stepUserInput) {
+                                heartbeatTail = true;
+                                post({ kind: 'input', heartbeat: true });
+                            }
+                        }
                     }
                 }
                 if (!current.owned || turn === undefined || (event.surfaceOp && event.surfaceOp !== 'append')) continue;
@@ -286,6 +301,10 @@ export class WebChatSession implements ChatTransport {
                 }
             }
             throw new Error('web_chat_stream_ended');
+        } catch (error) {
+            // A real input takes over the subscription, not the running native tools.
+            if (wake && signal.aborted) return current.owned ? 'yielded' : 'skipped';
+            throw error;
         } finally {
             signal.removeEventListener('abort', abortBeforeSubmit);
             controller.abort();

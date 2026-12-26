@@ -5,6 +5,20 @@ import { recordOperation, startHttpReadDiagnostic } from './operationDiagnostics
 
 export type PermissionMode = 'workspace-write' | 'danger-full-access';
 
+export function heartbeatMinutes(serverUrl: string, keyFingerprint: string, minutes?: number) {
+    return requestAssistantHttp({ serverUrl, keyFingerprint }, {
+        path: '/api/heartbeat', timeoutMs: 8000, allowHttp: true,
+        ...(minutes !== undefined && { method: 'POST' as const, payload: { minutes } }),
+        async read({ ok, status }, readJson) {
+            if (!ok) throw new AssistantHttpError('http_error', status);
+            const value = ((await readJson()) as { minutes?: unknown } | null)?.minutes;
+            if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0
+                || (minutes !== undefined && value !== minutes)) throw new AssistantHttpError('invalid_response', status);
+            return value;
+        },
+    });
+}
+
 export interface RemoteSettingResult {
     success: boolean;
     changed?: boolean;
