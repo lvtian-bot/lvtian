@@ -78,10 +78,9 @@ test('Web 主聊天接力、拒绝、同意一次、中止及迟到审批，关�
     assert.equal(restored.getDshSessionId('main'), newId);
     assert.equal(restored.isHandoffPending('main'), true);
     assert.equal(new SessionManager(data).isHandoffPending('main'), false);
+    phases.length = 0;
     assert.equal(await ask('审批一', true), 'allowed-once');
-    assert.equal(phases[0], 'thinking');
-    assert.ok(phases.includes('working') && phases.includes('replying'));
-    assert.equal(phases.at(-1), 'idle');
+    assert.deepEqual(phases, ['thinking', 'working', 'replying', 'idle']);
     assert.equal(await ask('审批二', false), 'rejected');
     const connection = engine.connection;
     assert.equal(await ask('审批三', 'stop'), '');
@@ -354,4 +353,112 @@ test('忽略被打断消息、透传 TurnFailure 错误码分类，并在重连�
     await delay(25);
     attachSession.dispose();
     await pendingAttach;
+});
+
+test('工具调用流式片段与工具块立即切为 working，且本轮工具间隙不回退 thinking', async t => {
+    const updates = [];
+    function event(type, data, surfaceOp) { return { type: 'event', event: { type, data, surfaceOp } }; }
+    const client = {
+        lifetime: new AbortController().signal,
+        chat: {
+            async *follow() {
+                yield { type: 'snapshot', header: { id: 'one' } };
+                yield event('turn/start', { turn: 1 });
+                yield event('user/message', { source: { kind: 'user', rpcId: 'req-tool' } }, 'append');
+                yield { type: 'assistant-stream', frame: { type: 'start', attemptId: 'a1', turn: 1 } };
+                yield { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'reasoning-delta', text: '先想一下' } } };
+                yield { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'block-start', blockType: 'tool-call' } } };
+                yield { type: 'assistant-stream', frame: { type: 'chunk', attemptId: 'a1', chunk: { type: 'tool-call-delta', argumentsDelta: '{}' } } };
+                yield { type: 'assistant-stream', frame: { type: 'end', attemptId: 'a1' } };
+                yield event('assistant/message', {
+                    turn: 1,
+                    message: {
+                        id: 'm1',
+                        content: [
+                            { type: 'reasoning', text: '准备调工具' },
+                            { type: 'tool-call', id: 'c1', name: 'read', arguments: '{}' },
+                        ],
+                    },
+                }, 'append');
+                yield event('tool/call', { turn: 1, callId: 'c1', name: 'read', arguments: '{}' }, 'append');
+                yield event('tool/result', { turn: 1, message: { toolCallId: 'c1', isError: false, content: [{ type: 'text', text: 'ok' }] } }, 'append');
+                yield event('turn/end', { turn: 1, reason: { kind: 'completed' } });
+            },
+            prompt: async () => ({ ok: true, value: { accepted: true } }),
+        },
+        projections: async () => null,
+    };
+    const session = new WebChatSession(client, (_id, item) => updates.push(item));
+    assert.equal(await session.prompt('one', 'req-tool', [], new AbortController().signal), 'end_turn');
+    assert.deepEqual(
+        updates.filter(item => item.kind === 'progress').map(item => item.activity),
+        ['thinking', 'working', 'working', 'working'],
+    );
+
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-tool-activity-'));
+    t.after(async () => { await fs.rm(root, { recursive: true, force: true }); });
+    const scripts = [
+        [
+            { kind: 'progress', activity: 'thinking' },
+            { kind: 'progress', activity: 'working' },
+            { kind: 'thinking', content: { type: 'text', text: '准备调用' } },
+            { kind: 'progress', activity: 'working' },
+            { kind: 'toolStart', toolCallId: 't1', title: 'read', status: 'in_progress' },
+            { kind: 'toolUpdate', toolCallId: 't1', status: 'completed' },
+            { kind: 'progress', activity: 'thinking' },
+            { kind: 'thinking', content: { type: 'text', text: '再调一次' } },
+            { kind: 'toolStart', toolCallId: 't2', title: 'read', status: 'completed' },
+            { kind: 'progress', activity: 'thinking' },
+            { kind: 'progress', activity: 'replying' },
+            { kind: 'message', messageId: 'reply-1', content: { type: 'text', text: '完成' } },
+        ],
+        [
+            { kind: 'progress', activity: 'thinking' },
+            { kind: 'thinking', content: { type: 'text', text: '纯对话思考' } },
+            { kind: 'progress', activity: 'replying' },
+            { kind: 'message', messageId: 'reply-2', content: { type: 'text', text: '你好' } },
+        ],
+    ];
+    let emitUpdate;
+    const manager = new WebEngineManager(root, new MemoryManager(root), new SessionManager(path.join(root, 'data')), {
+        dshProfileDir: path.join(root, 'profile'),
+        connectEngine: async hooks => {
+            emitUpdate = hooks.update;
+            return {
+                transport: {
+                    async create() { return 's-1'; },
+                    async resume() { return 's-1'; },
+                    async select() {},
+                    async prompt() {
+                        for (const item of scripts.shift()) emitUpdate('s-1', item);
+                        return 'end_turn';
+                    },
+                    async cancel() {},
+                    async closeSession() {},
+                },
+                closed: new Promise(() => {}),
+                async close() {},
+            };
+        },
+    });
+    t.after(async () => { await manager.stopAll(); });
+    const phases = [];
+    manager.onChatActivity = activity => phases.push(activity);
+    await manager.execute('main', 'turn-tools', '做两步工具调用', { onDelta() {}, onToolCall() {}, onStatusChange() {} });
+    assert.deepEqual(phases, ['thinking', 'working', 'replying', 'idle']);
+
+    phases.length = 0;
+    await manager.execute('main', 'turn-plain', '普通对话', { onDelta() {}, onToolCall() {}, onStatusChange() {} });
+    assert.deepEqual(phases, ['thinking', 'replying', 'idle']);
+
+    // 初始即终态的工具调用同样应把本轮切到 working，且后续不回退 thinking。
+    scripts.push([
+        { kind: 'toolStart', toolCallId: 't-done', title: 'read', status: 'completed' },
+        { kind: 'thinking', content: { type: 'text', text: '继续推理' } },
+        { kind: 'progress', activity: 'replying' },
+        { kind: 'message', messageId: 'reply-3', content: { type: 'text', text: '已处理' } },
+    ]);
+    phases.length = 0;
+    await manager.execute('main', 'turn-instant-tool', '瞬时工具', { onDelta() {}, onToolCall() {}, onStatusChange() {} });
+    assert.deepEqual(phases, ['thinking', 'working', 'replying', 'idle']);
 });
