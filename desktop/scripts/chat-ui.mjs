@@ -1,0 +1,141 @@
+// 通过本地模拟桥接层验证已构建的桌面页面，不接入个人聊天或真实文件。
+import { Buffer } from 'node:buffer';
+import assert from 'node:assert/strict';
+import { chromium } from 'playwright-core';
+
+const browser = await chromium.launch({ executablePath: process.env.CHROMIUM_PATH, args: ['--allow-file-access-from-files'] });
+try {
+    const page = await browser.newPage({ locale: 'zh-CN', viewport: { width: 1140, height: 780 } });
+    page.setDefaultTimeout(4500);
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.addInitScript(() => {
+        const address = 'https://example.org';
+        const scope = 'test-workspace';
+        const key = (w, k) => JSON.stringify([w.address, w.scope, k]);
+        const history = Array.from({ length: 28 }, (_, i) => ({
+            id: 'a' + i, seq: i + 2, timestamp: Date.now() + i, role: 'assistant', status: 'done',
+            content: i === 27 ? '内容'.repeat(800) : '第' + i + '条',
+        }));
+        window.sent = [];
+        window.sync = () => {
+            window.emit({ type: 'connection', address, phase: 'online' });
+            window.emit({ type: 'sync_result', sessionId: 'main', workspaceScope: scope, replaceCache: true,
+                taskState: 'idle', messages: history });
+        };
+        window.lvtian = {
+            info: async () => ({ address }),
+            listen: handler => { window.emit = handler; },
+            onNotice: handler => { window.clickNotice = id => handler({ address, scope }, id); },
+            connect: () => {
+                if (!window.sessionStorage.getItem('offline')) window.sync();
+                else window.emit({ type: 'connection', address, phase: 'retrying' });
+            },
+            request: async (_, path, body) => {
+                if (path === '/api/session/reset') {
+                    window.reset = body.sessionId;
+                    return { status: 200, data: { sessionId: 'main', success: true } };
+                }
+                if (path === '/api/skills') return { status: 200, data: { skills: [{ name: 'note', description: '摘记' }] } };
+                if (path === '/api/chat/message?id=old') return { status: 200, data: { ...history[0], id: 'old', content: '更早的消息' } };
+                return { status: 404 };
+            },
+            localGet: async (w, k) => window.localStorage.getItem(key(w, k)),
+            localSet: async (w, k, body) => {
+                if (k === 'chat-outbox-v1' && window.failWrite) throw new Error('write failed');
+                if (body == null) window.localStorage.removeItem(key(w, k));
+                else window.localStorage.setItem(key(w, k), body);
+            },
+            copyText: async text => { window.copied = text; return true; },
+            saveAttachment: async (name, value) => { window.saved = { name, value }; return true; },
+            send: (action, workspace) => {
+                const durable = JSON.parse(window.localStorage.getItem(key(workspace, 'chat-outbox-v1')) || '[]');
+                const item = durable.find(entry => entry.message.messageId === action.messageId);
+                if (!item?.attempted || workspace.scope !== scope || workspace.address !== address) throw new Error('early send');
+                window.sent.push(action);
+            },
+        };
+        window.persisted = () => JSON.parse(window.localStorage.getItem(key({ address, scope }, 'chat-outbox-v1')) || '[]');
+        window.ack = (index, status) => window.emit({ type: 'message_ack', messageId: window.sent[index].messageId,
+            seq: status === 'error' ? 0 : 50 + index, timestamp: Date.now() + 200, status });
+    });
+    await page.goto(new URL('../dist/index.html', import.meta.url).href);
+    const input = page.locator('.thread textarea');
+    const long = page.locator('[data-message="a27"]');
+    const click = selector => page.locator(selector).click();
+    await long.locator('.chat-fold').click();
+    await long.locator('.chat-message-body').waitFor();
+    await long.hover();
+    await long.locator('[title="复制"]').click();
+    await page.waitForFunction(() => window.copied?.length === 1600);
+    await long.hover();
+    await long.locator('[title="全屏阅读"]').click();
+    await page.locator('.chat-reader').waitFor();
+    await page.keyboard.press('Escape');
+    await long.hover();
+    await long.locator('[title="引用"]').click();
+    await input.fill('离线引用');
+    await page.evaluate(() => {
+        window.sessionStorage.setItem('offline', '1');
+        window.emit({ type: 'connection', address: 'https://example.org', phase: 'retrying' });
+    });
+    await input.press('Enter');
+    await page.waitForFunction(() => window.persisted().length === 1);
+    await input.fill('修改内容');
+    await input.press('Enter');
+    await page.locator('.queued-message:has-text("修改内容") button:has-text("编辑")').click();
+    assert.equal(await input.inputValue(), '修改内容');
+    await input.fill('附件');
+    await page.locator('.composer input[type=file]').setInputFiles([
+        { name: '文档.md', mimeType: 'text/markdown', buffer: Buffer.from('非 ASCII 正文') },
+        { name: '图.png', mimeType: 'image/png', buffer: Buffer.from('89504e470d0a1a0a', 'hex') },
+    ]);
+    await click('.draft-files button:has-text("文档.md")');
+    await click('dialog .primary');
+    await page.waitForFunction(() => window.saved?.value === '非 ASCII 正文');
+    await page.keyboard.press('Escape');
+    await input.press('Enter');
+    await page.waitForFunction(() => window.persisted()[1]?.message.attachments?.length === 2);
+    const ids = await page.evaluate(() => window.persisted().map(item => item.message.messageId));
+    assert.equal(await page.evaluate(() => window.sent.length), 0);
+    await page.reload();
+    await page.locator('.queued-message:has-text("离线引用")').waitFor();
+    assert.equal(await page.evaluate(() => window.sent.length), 0);
+    await page.evaluate(() => window.sync());
+    await page.waitForFunction(() => window.sent.length === 1);
+    assert.equal(await page.evaluate(() => window.sent[0].quoteId), 'a27');
+    await page.evaluate(() => window.ack(0, 'sent'));
+    await page.waitForFunction(() => window.sent.length === 2);
+    assert.deepEqual(await page.evaluate(() => window.sent.map(item => item.messageId)), ids);
+    assert.equal(await page.evaluate(() => window.sent[1].attachments[1].type), 'image');
+    await page.evaluate(() => window.ack(1, 'error'));
+    await click('.queued-message button:has-text("重发")');
+    await page.waitForFunction(() => window.sent.length === 3);
+    assert.equal(await page.evaluate(() => window.sent[2].messageId), ids[1]);
+    await page.evaluate(() => window.ack(2, 'sent'));
+    await page.waitForFunction(() => window.persisted().length === 0);
+    await page.evaluate(() => { window.failWrite = true; });
+    await input.fill('保存失败时保留消息');
+    await input.press('Enter');
+    await page.locator('.chat-toast[role=alert]').waitFor();
+    assert.equal(await page.evaluate(() => window.sent.length), 3);
+    await page.evaluate(() => { window.failWrite = false; });
+    await click('.chat-toast button');
+    await page.waitForFunction(() => window.sent.length === 4);
+    await page.evaluate(() => window.ack(3, 'sent'));
+    await input.fill('/no');
+    await click('.chat-slash button:has-text("/note")');
+    assert.equal(await input.inputValue(), '/note ');
+    await input.fill('/new');
+    await input.press('Enter');
+    await page.waitForFunction(() => window.reset === 'main');
+    assert.equal(await page.evaluate(() => window.sent.length), 4);
+    await page.evaluate(() => window.clickNotice('a0'));
+    await click('.to-bottom');
+    await page.evaluate(() => window.clickNotice('old'));
+    await page.locator('dialog:has-text("更早的消息")').waitFor();
+    assert.deepEqual(errors, []);
+    console.log('长文、复制、引用、离线编辑、附件、重启补发、原编号重试、写入失败保护、技能与重置、通知定位通过');
+} finally {
+    await browser.close();
+}

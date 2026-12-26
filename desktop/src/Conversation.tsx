@@ -1,26 +1,29 @@
 import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
-import MarkdownIt from 'markdown-it';
+import { FileDialog, type Target } from './ChatContent';
+import { Composer, type ComposerRef, type Article } from './chat/Composer';
+import { Actions, Files, makeQuote, MessageBody, Pending, Reader } from './chat/Message';
+import { useOutbox } from './chat/useOutbox';
+import { usePreferences } from './preferences';
+import { request } from './client';
+import type { ChatMessage, ChatAttachmentData, ChatQuote } from '../../shared/chatProtocol';
+import { validChatMessage } from '../../shared/chatValidation';
+import './chat/chat.css';
+import { WorkRecords } from './WorkRecords';
 import { getChatTimeline } from '../../src/utils/chatTimeline';
-import { formatChatSeparator, isPlainChatText } from '../../src/utils/chatDate';
-import { colors } from '../../src/utils/theme';
+import { formatChatSeparator } from '../../src/utils/chatDate';
+import { useAppColors } from '../../src/utils/appearance';
 import { ChatApprovalCard } from '../../src/components/ChatApprovalCard';
 import { ChatQuestionBubble, AnsweredQuestions, QuickReplies, type QuestionDraft } from '../../src/components/ChatReplies';
 import { chatSurfaceStyles, ERROR_CODE_I18N_KEYS } from '../../src/components/ChatSurfaces';
-import { indexQuickReplyChoices, QUICK_REPLY_ID_PREFIX } from '../../src/services/chatQuickReplies';
+import { indexQuickReplyChoices, MANUAL_QUOTE_ID_PREFIX, QUICK_REPLY_ID_PREFIX } from '../../src/services/chatQuickReplies';
 import avatar from '../../assets/icon.png';
 import Icon from './MaterialIcons';
 import { useSettingsFont } from './useSettingsFont';
 import type { Chat, reduce } from './chat';
 
 const api = window.lvtian;
-const styles = chatSurfaceStyles(colors);
-const md = new MarkdownIt({ html: false, breaks: true }).disable(['image', 'link', 'autolink']);
-const TextBody = React.memo(function Body({ content }: { content: string }) {
-    if (isPlainChatText(content)) return <div className="plain">{content}</div>;
-    return <div className="markdown" dangerouslySetInnerHTML={{ __html: md.render(content) }} />;
-});
 
 interface Props {
     state: Chat;
@@ -28,48 +31,110 @@ interface Props {
     visible: boolean;
     status: string;
     configure: () => void;
+    article?: Article;
+    onArticleConsumed?: () => void;
+    locate?: string;
+    onLocated?: () => void;
 }
 
-export function Conversation({ state, dispatch, visible, status, configure }: Props) {
+export function Conversation({ state, dispatch, visible, status, configure, article, onArticleConsumed, locate, onLocated }: Props) {
     const { t, i18n } = useTranslation();
+    const styles = chatSurfaceStyles(useAppColors());
     const metrics = useSettingsFont();
-    const [draft, setDraft] = useState('');
+    const prefs = usePreferences();
+    const [reader, read] = useState<ChatMessage | ChatAttachmentData>();
+    const [showBottom, setShowBottom] = useState(false);
+    const [jump, setJump] = useState<string>();
+    const [records, setRecords] = useState(false);
+    const [target, open] = useState<Target>();
+    const workspace = useMemo(() => ({ address: state.address, scope: state.scope }), [state.address, state.scope]);
     const [loading, setLoading] = useState(false);
     const [historyFailed, setHistoryFailed] = useState(false);
-    const input = useRef<HTMLTextAreaElement>(null);
+    const input = useRef<ComposerRef>(null);
     const list = useRef<HTMLDivElement>(null);
     const follow = useRef(true);
     const anchor = useRef<number | null>(null);
     const drafts = useRef(new Map<string, QuestionDraft>());
-    const { messages, pending, interrupted, activity, before, approvals, questions } = state;
+    const { messages, outbox, activity, before, approvals, questions, notice } = state;
+    const queue = useOutbox(state, workspace, dispatch);
+    const notify = (text: string) => dispatch({ type: 'notice', text });
+    useEffect(() => {
+        if (!notice) return;
+        const timer = setTimeout(() => dispatch({ type: 'notice' }), 3500);
+        return () => clearTimeout(timer);
+    }, [notice, dispatch]);
     useEffect(() => {
         for (const id of drafts.current.keys()) {
             if (!questions.some(q => q.requestId === id)) drafts.current.delete(id);
         }
     }, [questions]);
-    const online = state.phase === 'online';
+    const online = state.phase === 'online' && state.synced;
     const running = state.task === 'processing' || state.task === 'awaiting_approval';
     const rows = useMemo(() => getChatTimeline(messages), [messages]);
-    const choices = useMemo(() => indexQuickReplyChoices(messages, []), [messages]);
+    const originals = useMemo(() => new Map(messages.map(item => [item.id, item])), [messages]);
+    const withdrawing = useMemo(() => new Set(outbox.filter(item => item.withdrawal === 'queued')
+        .map(item => item.message.messageId)), [outbox]);
+    const choices = useMemo(() => indexQuickReplyChoices(messages, outbox.map(item => ({
+        ...item.message, quote: item.quote, failed: item.failed, attempted: item.attempted,
+        withdrawal: item.withdrawal === 'queued' ? 'cancel' as const : item.withdrawal,
+    }))), [messages, outbox]);
     const cue = approvals.length ? 'approval' : questions.length ? 'question' : activity !== 'idle'
         ? activity : running ? 'thinking' : '';
-    const send = (content: string, quoteId?: string) => {
-        if (!online || pending || !content.trim() || content.length > 5000) return;
-        const message = {
-            sessionId: 'main', content, messageId: (quoteId ? QUICK_REPLY_ID_PREFIX : '') + crypto.randomUUID(),
-            ...(quoteId ? { type: 'chat_quote' as const, quoteId } : { type: 'chat' as const }),
-        };
+    const end = () => {
         follow.current = true;
-        dispatch({ type: 'sending', message });
-        api.send(message);
-        if (!quoteId) setDraft('');
+        setShowBottom(false);
+        if (list.current) list.current.scrollTop = list.current.scrollHeight;
+    };
+    const send = (content: string, quote?: ChatQuote, attachments?: ChatAttachmentData[], quick = false) => {
+        if (!queue.ready || !content.trim()) return false;
+        if (content.length > 5000) { notify('desktopChat.tooLong'); return false; }
+        const prefix = quick ? QUICK_REPLY_ID_PREFIX : quote ? MANUAL_QUOTE_ID_PREFIX : '';
+        const message = {
+            sessionId: 'main', content, messageId: prefix + crypto.randomUUID(),
+            ...(attachments?.length ? { attachments } : {}),
+            ...(quote ? { type: 'chat_quote' as const, quoteId: quote.id } : { type: 'chat' as const }),
+        };
+        if (new Blob([JSON.stringify([...outbox, { message, quote }])]).size > 98 * 1024 * 1024) {
+            notify('desktopChat.full');
+            return false;
+        }
+        end();
+        dispatch({ type: 'queued', item: { message, quote } });
         input.current?.focus();
+        return true;
     };
     useEffect(() => {
-        if (!pending || interrupted) return;
-        const timer = setTimeout(() => dispatch({ type: 'timeout', id: pending.messageId }), 12000);
-        return () => clearTimeout(timer);
-    }, [pending, interrupted, dispatch]);
+        if (visible && locate) {
+            setRecords(false);
+            setJump(locate);
+            onLocated?.();
+        }
+    }, [visible, locate, onLocated]);
+    useEffect(() => {
+        if (visible && article) setRecords(false);
+    }, [visible, article]);
+    useEffect(() => {
+        if (!visible || !jump || records) return;
+        const node = list.current?.querySelector<HTMLElement>('[data-message="' + CSS.escape(jump) + '"]');
+        if (node) {
+            node.scrollIntoView({ block: 'center' });
+            node.animate([{ backgroundColor: 'var(--primaryLight)' }, { backgroundColor: 'transparent' }], 1400);
+            setJump(undefined);
+            return;
+        }
+        if (!online) return;
+        let active = true;
+        const query = '?id=' + encodeURIComponent(jump);
+        request<ChatMessage>(workspace, '/api/chat/message' + query)
+            .catch(() => request<ChatMessage>(workspace, '/api/chat/reply' + query))
+            .then(item => {
+                if (!active) return;
+                if (!validChatMessage(item) || item.id !== jump) throw new Error('mismatch');
+                read(item);
+            }).catch(() => { if (active) dispatch({ type: 'notice', text: 'desktopChat.missing' }); })
+            .finally(() => { if (active) setJump(undefined); });
+        return () => { active = false; };
+    }, [visible, jump, records, online, workspace, dispatch]);
     useLayoutEffect(() => {
         const node = list.current;
         if (!visible || !node) return;
@@ -77,9 +142,21 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
             node.scrollTop = node.scrollHeight - anchor.current;
             anchor.current = null;
         } else if (follow.current) node.scrollTop = node.scrollHeight;
-    }, [rows, questions, pending, approvals, visible, draft, loading]);
+    }, [rows, questions, outbox, approvals, visible, loading, records]);
     useEffect(() => {
-        if (visible && online) input.current?.focus();
+        const node = list.current;
+        if (!node || !visible) return;
+        const resize = new ResizeObserver(() => { if (follow.current) node.scrollTop = node.scrollHeight; });
+        resize.observe(node);
+        return () => resize.disconnect();
+    }, [visible]);
+    useEffect(() => {
+        if (visible && online && !records) input.current?.focus();
+    }, [visible, online, records]);
+    useEffect(() => {
+        // 预览和保存只属于打开时的连接，重连时不自动重放保存对话框。
+        if (!visible || !online) open(undefined);
+        if (!visible) read(undefined);
     }, [visible, online]);
     const earlier = async () => {
         if (!online || !before || loading) return;
@@ -92,11 +169,13 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
             dispatch({ type: 'earlier', page, cursor: before });
         }
     };
-    const stop = running && (!draft.trim() || questions.length > 0);
-    return <>
+    return <div className="workspace">
+        <div className="thread">
         <header>
-            <img src={avatar} alt=""/>
-            <div className="identity">{t('about.appName')}
+            <button className="avatar" onClick={() => setRecords(!records)} aria-label={t('workRecords.title')}
+                aria-expanded={records} title={t('workRecords.title')}><img src={prefs.avatar || avatar} alt=""/></button>
+            <div className="identity"><button onClick={() => setRecords(!records)}
+                aria-expanded={records} title={t('workRecords.title')}>{prefs.name || t('about.appName')}</button>
                 {status ? <button onClick={configure}>{status}</button> :
                     cue && <small>{t('assistant.headerActivity.' + cue)}</small>}
             </div>
@@ -104,6 +183,7 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
         <div className="scroll" ref={list} onScroll={e => {
             const node = e.currentTarget;
             follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
+            setShowBottom(!follow.current);
             if (node.scrollTop < 10 && !historyFailed) earlier();
         }}>
             <div className="column timeline">
@@ -118,40 +198,56 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
                         previous?.timelineTimestamp ?? previous?.timestamp, Date.now(), i18n.language, t);
                     const user = row.role === 'user';
                     const error = row.errorMessage ? t(ERROR_CODE_I18N_KEYS[row.errorMessage] ?? 'assistant.errorEngineError') : '';
+                    const message = originals.get(row.id);
+                    if (!message || withdrawing.has(row.id)) return null;
+                    const choice = choices.get(row.id);
                     const show = row.content.trim() || row.attachments?.length || row.replyImages?.length || error;
                     return <React.Fragment key={row.timelineKey ?? row.id}>
                         {time && <time>{time}</time>}
-                        {!!show && <article className={user ? 'user' : 'reply'}>
+                        {!!show && <article data-message={row.id} className={user ? 'user' : 'reply'}>
                             <View style={[styles.bubble, user ? styles.userBubble : styles.assistantBubble]}>
-                                {row.quote && <blockquote>{row.quote.preview}</blockquote>}
-                                {row.attachments?.map((a, i) => <small key={i}>{a.name}</small>)}
-                                {!!row.replyImages?.length && <small>{t('chat.attachedImage')}</small>}
-                                {user ? <div className="plain">{row.content}</div> : <TextBody content={row.content}/>}
+                                {row.quote && <button className="chat-quote" title={t('chat.quote')}
+                                    onClick={() => setJump(row.quote?.id)}>{row.quote.preview}</button>}
+                                <Files files={row.attachments} preview={read}/>
+                                <MessageBody row={row} open={open}/>
                                 {error && <small className="error">{error}</small>}
                                 {row.status === 'queued' && <small>{t('assistant.statusQueued')}</small>}
                                 {row.stopReason === 'max_tokens' && <small>{t('assistant.replyTruncated')}</small>}
                             </View>
+                            <Actions message={message} read={read} notify={notify} quote={q => input.current?.quote(q)}
+                                cancel={queue.ready && user && row.status === 'queued'
+                                    ? () => dispatch({ type: 'queued', item: {
+                                        message: { type: 'chat', sessionId: 'main', messageId: row.id, content: row.content,
+                                            attachments: row.attachments?.filter(file => file.data || file.content !== undefined) },
+                                        attempted: true, quote: row.quote, withdrawal: 'queued',
+                                    } }) : undefined}/>
                         </article>}
                         {!!row.toolCalls?.length && <AnsweredQuestions tools={row.toolCalls}/>}
-                        {!!row.quickReplies?.length && <QuickReplies items={row.quickReplies} choice={choices.get(row.id)}
-                            ready={online && !pending} metrics={metrics} onSend={text => send(text, row.id)}/>}
+                        {!!row.quickReplies?.length && <QuickReplies items={row.quickReplies} choice={choice}
+                            ready={queue.ready} metrics={metrics} onSend={text => {
+                                if (choice?.retryId) dispatch({ type: 'queueAction', id: choice.retryId, action: 'retry' });
+                                else {
+                                    const quote = makeQuote(message);
+                                    if (quote) send(text, quote, undefined, true);
+                                }
+                            }}/>}
                     </React.Fragment>;
                 })}
-                {pending && <article className="user pending">
-                    <View style={[styles.bubble, styles.userBubble]}><div className="plain">{pending.content}</div></View>
-                    {interrupted && <div className="retry"><button disabled={!online} onClick={() => {
-                        dispatch({ type: 'sending', message: pending });
-                        api.send(pending);
-                    }}>{t('assistant.sendInterrupted')} · {t('chat.resend')}</button>
-                        <button onClick={() => {
-                            setDraft(text => text ? pending.content + '\n' + text : pending.content);
-                            dispatch({ type: 'cancelRetry' });
-                            input.current?.focus();
-                        }}>{t('common.cancel')}</button></div>}
-                </article>}
+                {outbox.map(item => {
+                    const id = item.message.messageId;
+                    const remove = () => dispatch({ type: 'queueAction', id, action: 'remove' });
+                    return <Pending key={id} item={item} online={online} preview={read}
+                        retry={() => dispatch({ type: 'queueAction', id, action: 'retry' })}
+                        cancel={item.withdrawal === 'draft' ? remove : () => dispatch({ type: 'queueAction', id, action: 'cancel' })}
+                        edit={() => {
+                            if (item.attempted) dispatch({ type: 'queueAction', id, action: 'edit' });
+                            else if (input.current?.restore(item)) remove();
+                        }}
+                        restore={() => { if (input.current?.restore(item)) remove(); }}/>;
+                })}
                 {questions.map(q => <ChatQuestionBubble request={q} key={q.requestId} metrics={metrics}
                     online={online} drafts={drafts.current} onAnswer={(requestId, answers) => {
-                        api.send({ type: 'question_response', requestId, answers });
+                        api.send({ type: 'question_response', requestId, answers }, workspace);
                         return online;
                     }}/>)}
             </div>
@@ -159,21 +255,23 @@ export function Conversation({ state, dispatch, visible, status, configure }: Pr
         <footer className="column">
             {online && !!approvals.length && <div className="approval"><ChatApprovalCard approvals={approvals}
                 metrics={metrics} onRespond={(approvalId, approved, choiceId) =>
-                    api.send({ type: 'approval_response', approvalId, approved, choiceId })}/></div>}
-            <div className="composer">
-                <textarea ref={input} rows={1} maxLength={5000} placeholder={t('assistant.inputPlaceholder')}
-                    value={draft} onChange={e => setDraft(e.target.value)}
-                    onKeyDown={e => {
-                        if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
-                            e.preventDefault();
-                            send(draft);
-                        }
-                    }}/>
-                {stop && <button disabled={!online} title={t('assistant.stop')}
-                    onClick={() => api.send({ type: 'stop', sessionId: 'main' })}><i/></button>}
-                {(!stop || !!draft.trim()) && <button title={t('common.send')} disabled={!online || !!pending || !draft.trim() || draft.length > 5000}
-                    onClick={() => send(draft)}><Icon name="arrow-upward" size={18}/></button>}
-            </div>
+                    api.send({ type: 'approval_response', approvalId, approved, choiceId }, workspace)}/></div>}
+            {showBottom && <button className="to-bottom" title={t('desktopChat.bottom')} onClick={end}>
+                <Icon name="arrow-downward" size={22}/></button>}
+            {queue.failed ? <div className="chat-toast" role="alert">{t('desktopChat.storage')}
+                <button onClick={queue.retry}>{t('common.retry')}</button></div>
+                : notice && <div className="chat-toast" role="status">{t(notice)}</div>}
+            <Composer ref={input} workspace={workspace} ready={queue.ready} online={online} running={running}
+                asking={questions.length > 0} notify={notify} preview={read} send={send}
+                article={visible ? article : undefined} onArticleConsumed={onArticleConsumed}
+                stop={() => api.send({ type: 'stop', sessionId: 'main' }, workspace)}/>
         </footer>
-    </>;
+        </div>
+        {visible && records && <WorkRecords state={state} workspace={workspace} close={() => setRecords(false)}
+            open={open} earlier={earlier} loading={loading} failed={historyFailed}/>}
+        {reader && visible && <Reader value={reader} preview={read} close={() => read(undefined)}
+            open={file => { read(undefined); open(file); }}/>}
+        {target && visible && <FileDialog key={JSON.stringify(target)} target={target} workspace={workspace}
+            close={() => open(undefined)} open={open}/>}
+    </div>;
 }

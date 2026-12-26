@@ -1,16 +1,18 @@
 import type { ApprovalRequest, ChatActivity, ChatHistoryCursor, ChatHistoryPage, ChatMessage, QuestionRequest, TaskExecutionState } from '../../shared/chatProtocol';
 import { validApproval, validId, validQuestions, validTask } from '../../shared/chatValidation';
-import type { Action, Phase, Update } from './bridge';
+import { reconcile, withdraw, type Queued } from './chat/queue';
+import type { Phase, Update } from './bridge';
 
-type Outgoing = Extract<Action, { type: 'chat' | 'chat_quote' }>;
 export interface Chat {
     phase: Phase;
     address: string;
     scope?: string;
     messages: ChatMessage[];
     before?: ChatHistoryCursor | null;
-    pending?: Outgoing;
-    interrupted?: boolean;
+    outbox: Queued[];
+    loaded: boolean;
+    synced: boolean;
+    notice?: string;
     task: TaskExecutionState;
     activity: ChatActivity;
     approvals: ApprovalRequest[];
@@ -20,11 +22,18 @@ export interface Chat {
 
 export const initial: Chat = {
     phase: 'offline', address: '', messages: [], task: 'idle', activity: 'idle',
-    approvals: [], questions: [], deleted: new Set(),
+    approvals: [], questions: [], deleted: new Set(), outbox: [], loaded: false, synced: false,
 };
 
-type Change = Update | { type: 'sending'; message: Outgoing } | { type: 'timeout'; id: string }
-    | { type: 'cancelRetry' } | { type: 'earlier'; cursor: ChatHistoryCursor; page: ChatHistoryPage };
+type Change = Update
+    | { type: 'queued'; item: Queued }
+    | { type: 'queueAction'; id: string; action: 'attempt' | 'failed' | 'retry' | 'cancel' | 'edit' | 'remove' }
+    | { type: 'restored'; address: string; scope?: string; queue: Queued[] }
+    | { type: 'cached'; address: string; scope?: string; messages: ChatMessage[] }
+    | { type: 'notice'; text?: string }
+    | { type: 'earlier'; cursor: ChatHistoryCursor; page: ChatHistoryPage };
+
+export type Dispatch = (change: Change) => void;
 
 function merge(previous: ChatMessage[], incoming: ChatMessage[], deleted: Set<string>) {
     const all = new Map(previous.map(m => [m.id, m]));
@@ -36,26 +45,43 @@ function merge(previous: ChatMessage[], incoming: ChatMessage[], deleted: Set<st
 }
 
 export function reduce(state: Chat, event: Change): Chat {
-    const { pending, messages, deleted } = state;
+    const { messages, deleted, outbox } = state;
     switch (event.type) {
         case 'connection': {
             const base = state.address === event.address ? state : initial;
-            return { ...base, phase: event.phase, address: event.address,
-                interrupted: base.interrupted || !!base.pending && event.phase !== 'online' };
+            return { ...base, phase: event.phase, address: event.address, synced: false };
         }
-        case 'cancelRetry': return { ...state, pending: undefined, interrupted: false };
-        case 'sending': return { ...state, pending: event.message, interrupted: false };
-        case 'timeout': return pending?.messageId === event.id ? { ...state, interrupted: true } : state;
+        case 'cached':
+            if (event.address !== state.address || state.synced || state.scope || state.messages.length) return state;
+            return { ...state, scope: event.scope, messages: event.messages };
+        case 'notice': return { ...state, notice: event.text };
+        case 'restored':
+            if (event.address !== state.address || state.scope !== event.scope || state.loaded) return state;
+            return { ...state, loaded: true, outbox: state.synced ? reconcile(event.queue, messages, deleted) : event.queue };
+        case 'queued':
+            if (!state.loaded || outbox.some(item => item.message.messageId === event.item.message.messageId)) return state;
+            return { ...state, outbox: [...outbox, event.item] };
+        case 'queueAction':
+            return { ...state, outbox: outbox.flatMap((item): Queued[] => {
+                if (item.message.messageId !== event.id) return [item];
+                switch (event.action) {
+                    case 'attempt': return [{ ...item, attempted: true }];
+                    case 'failed': return [{ ...item, failed: true }];
+                    case 'retry': return [{ ...item, failed: false }];
+                    case 'cancel':
+                    case 'edit': return withdraw(item, event.action);
+                    case 'remove': return [];
+                }
+            }) };
         case 'sync_result': {
-            const changed = state.scope && event.workspaceScope && state.scope !== event.workspaceScope;
+            const changed = state.scope !== (event.workspaceScope ?? state.scope);
             const reset = changed || event.replaceCache;
             const removed = new Set(reset ? [] : deleted);
             event.deletedMessageIds?.forEach(id => removed.add(id));
             const next = merge(reset ? [] : messages, event.messages, removed);
-            const resolved = pending && (changed || removed.has(pending.messageId) || next.some(m => m.id === pending.messageId));
-            return { ...state, scope: event.workspaceScope ?? state.scope, messages: next, deleted: removed,
+            return { ...state, synced: true, scope: event.workspaceScope ?? state.scope, messages: next, deleted: removed,
                 ...(reset && { before: event.historyBefore, activity: 'idle' }),
-                ...(resolved && { pending: undefined, interrupted: false }),
+                loaded: !changed && state.loaded, outbox: changed ? [] : reconcile(outbox, next, removed),
                 task: event.taskState, approvals: event.pendingApprovals ?? [],
                 questions: event.pendingQuestions && validQuestions(event.pendingQuestions) ? event.pendingQuestions : reset ? [] : state.questions };
         }
@@ -63,26 +89,35 @@ export function reduce(state: Chat, event: Change): Chat {
             if (state.before !== event.cursor) return state;
             return { ...state, before: event.page.historyBefore,
                 messages: merge(messages, event.page.messages.filter(m => !messages.some(existing => existing.id === m.id)), deleted) };
-        case 'message_deleted':
-            return { ...state, deleted: new Set(deleted).add(event.messageId),
-                messages: messages.filter(m => m.id !== event.messageId),
-                ...(pending?.messageId === event.messageId && { pending: undefined, interrupted: false }) };
+        case 'message_deleted': {
+            const removed = new Set(deleted).add(event.messageId);
+            return { ...state, deleted: removed, messages: messages.filter(m => m.id !== event.messageId),
+                outbox: reconcile(outbox, [], removed) };
+        }
+        case 'cancel_failed':
+            return { ...state, outbox: outbox.filter(item => item.message.messageId !== event.messageId),
+                notice: 'assistant.cancelFailedAlreadyStarted' };
         case 'message_ack': {
-            const own = pending?.messageId === event.messageId;
-            if (!validId(event.messageId) || !Number.isSafeInteger(event.seq) || event.seq < 0) return state;
+            const own = outbox.find(item => item.message.messageId === event.messageId);
+            if (!validId(event.messageId) || !Number.isSafeInteger(event.seq) || event.seq < 0
+                || (event.role !== undefined && event.role !== 'user')
+                || (event.status !== undefined && !['sent', 'queued', 'error'].includes(event.status))) return state;
+            // 升级排空期不丢弃原发送计划。重连对账后沿用相同编号继续投递。
+            if (event.seq === 0 && event.error === 'service_upgrading') return state;
             // 未受理的请求没有服务端序号。已入队后被停止的消息仍须合并最终回执。
-            if (event.seq === 0) return own && event.status === 'error' ? { ...state, interrupted: true } : state;
+            if (event.seq === 0) return own && !own.withdrawal && event.status === 'error'
+                ? { ...state, outbox: outbox.map(item => item === own ? { ...item, failed: true } : item) } : state;
             const old = messages.find(m => m.id === event.messageId);
-            const content = event.content ?? old?.content ?? (own ? pending?.content : undefined);
+            const content = event.content ?? old?.content ?? own?.message.content;
             if (typeof content !== 'string' || (old && old.role !== 'user')) return state;
             const message: ChatMessage = {
                 ...old, id: event.messageId, role: 'user', content, seq: event.seq,
-                quote: event.quote ?? old?.quote, attachments: event.attachments ?? old?.attachments,
+                quote: event.quote ?? old?.quote ?? own?.quote, attachments: event.attachments ?? old?.attachments ?? own?.message.attachments,
                 channel: event.channel ?? old?.channel, replyTo: event.replyTo ?? old?.replyTo,
                 status: event.status ?? 'sent', errorMessage: event.error,
                 timestamp: event.timestamp ?? old?.timestamp ?? Date.now(),
             };
-            return { ...state, ...(own && { pending: undefined, interrupted: false }),
+            return { ...state, outbox: reconcile(outbox, [message], deleted),
                 messages: merge(messages, [message], deleted) };
         }
         case 'event_chunk': {
@@ -104,12 +139,24 @@ export function reduce(state: Chat, event: Change): Chat {
             }
             const message: ChatMessage = {
                 ...previous, id: event.messageId, role: 'assistant', seq: event.seq, status: 'processing',
+                replyTo: event.replyTo ?? previous?.replyTo, channel: event.channel ?? previous?.channel,
                 timestamp: previous?.timestamp ?? event.timestamp ?? Date.now(),
                 content: (previous?.content ?? '') + (event.delta ?? ''), toolCalls, toolCallPositions,
                 supplementBoundaries: event.supplementBoundaries ?? previous?.supplementBoundaries,
                 replyImages: event.replyImages ?? previous?.replyImages,
             };
             return { ...state, messages: previous ? messages.map(m => m === previous ? message : m) : [...messages, message] };
+        }
+        case 'work_record_title': {
+            if (!validId(event.title) || (event.summary !== undefined && typeof event.summary !== 'string')) return state;
+            const groups = event.toolGroups;
+            if (groups && (!Array.isArray(groups) || !groups.every(group => validId(group?.title)
+                && Array.isArray(group.toolCallIds) && group.toolCallIds.every(validId)))) return state;
+            // 标题有独立的事件序号，不能覆盖用于正文去重的 seq。
+            return { ...state, messages: messages.map(message => message.id === event.messageId
+                && message.role === 'assistant' && !message.workRecordTitle
+                ? { ...message, workRecordTitle: event.title, workRecordSummary: event.summary,
+                    workRecordToolGroups: groups } : message) };
         }
         case 'task_status': {
             if (!validTask(event.state, event.pendingApprovals)) return state;

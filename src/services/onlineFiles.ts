@@ -112,16 +112,7 @@ async function saveRemote(path: string, content: string, version: OnlineFileVers
     await serverFileService.saveFileContent(path, content, mtime);
 }
 
-const textExtensions = new Set(['md', 'markdown', 'txt', 'json', 'js', 'ts', 'html', 'css', 'yaml', 'yml', 'sh', 'log', 'xml', 'csv']);
-export function isTextPreviewName(name: string): boolean {
-    const dot = name.lastIndexOf('.');
-    return dot >= 0 && textExtensions.has(name.slice(dot + 1).toLowerCase());
-}
-
-export function previewMode(item: Pick<OnlineFileItem, 'name' | 'size'>): 'text' | 'oversized' | 'unsupported' {
-    if (!isTextPreviewName(item.name)) return 'unsupported';
-    return item.size <= 5 * 1024 * 1024 ? 'text' : 'oversized';
-}
+export { isTextPreviewName, previewMode } from '../utils/filePreview';
 
 let downloadSequence = 0;
 
