@@ -81,7 +81,7 @@ interface Input { id: string; source: { kind: string; form?: string } }
 const nativeContext = new Set(['runtime-context', 'time-context', 'agent-instructions', 'skill-catalog']);
 
 export function isAutonomousWake({ source: { kind, form } }: Pick<Input, 'source'>): boolean {
-    return (kind === 'tool-jobs' || kind === 'subagent-settled' || kind === 'tool-goal') && form === 'notice'
+    return kind === 'lvtian-heartbeat' || (kind === 'tool-jobs' || kind === 'subagent-settled' || kind === 'tool-goal') && form === 'notice'
         || kind === 'agent-message' && form === 'relay' || kind === 'goal' && form === undefined;
 }
 

@@ -18,6 +18,14 @@ export function apply(ctx: Context, { scheduled = false, chat = false }: { sched
     const registry = scheduled ? new AgentToolRegistry() : undefined;
     const products = Object.keys(GOOGLE_WORKSPACE_TOOLS).filter(isWorkspaceToolProduct);
     const names = products.map(product => `lvtian_google_${product}`);
+    const autonomous = new WeakSet<Agent>();
+    ctx.on('agent/inbox/claimed', ({ agent, message }) => {
+        if (message.source.kind === 'user') autonomous.delete(agent);
+        if (message.source.kind === 'lvtian-heartbeat') {
+            autonomous.add(agent);
+            registry?.set(agent, []);
+        }
+    });
     if (registry) {
         ctx.tools.include(registry);
         // DSH claims the delivery before it resolves tool declarations.
@@ -61,7 +69,7 @@ export function apply(ctx: Context, { scheduled = false, chat = false }: { sched
             output: { schema: { type: 'string' }, render: (_args, value) => [{ type: 'text', text: value }] },
             execute: (args, exec) => {
                 const session = exec.agent?.session;
-                if (!session || session.header.parentSession || session.header.origin === 'subagent') {
+                if (!session || session.header.parentSession || session.header.origin === 'subagent' || autonomous.has(exec.agent!)) {
                     return Promise.resolve(unavailable);
                 }
                 const delivery = scheduled ? scheduledDelivery(exec.agent) : undefined;

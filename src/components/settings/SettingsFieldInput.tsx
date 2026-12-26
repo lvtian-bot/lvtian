@@ -16,6 +16,7 @@ interface SettingsFieldInputProps {
     editable?: boolean;
     autoFocus?: boolean;
     maxLength?: number;
+    numeric?: boolean;
     hint?: string;
 }
 
@@ -29,6 +30,7 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
     editable = true,
     autoFocus,
     maxLength,
+    numeric,
     hint,
 }) => {
     const colors = useAppColors();
@@ -58,6 +60,7 @@ export const SettingsFieldInput: React.FC<SettingsFieldInputProps> = ({
                     editable={editable}
                     autoFocus={autoFocus}
                     maxLength={maxLength}
+                    keyboardType={numeric ? 'number-pad' : undefined}
                     autoComplete={secure && !allowReveal ? 'off' : undefined}
                     importantForAutofill={secure && !allowReveal ? 'no' : undefined}
                     autoCapitalize="none"

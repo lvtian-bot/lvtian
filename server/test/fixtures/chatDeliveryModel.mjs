@@ -8,6 +8,11 @@ export function apply(ctx) {
     let jobId;
     if (trace) {
         ctx.on('agent/inbox/claimed', ({ agent, message }) => {
+            if (message.source.kind === 'lvtian-heartbeat' && jobId) {
+                ctx.jobs.wait(jobId, 15000, agent.session.id).then(() => {
+                    writeFileSync(trace + '.result', ctx.jobs.read(jobId, agent.session.id).result ?? '');
+                });
+            }
             if (message.source.kind !== 'user' || !message.content.some(block =>
                 block.type === 'text' && block.text === 'WAIT_FOR_JOB')) return;
             jobId = ctx.jobs.start({
@@ -18,7 +23,7 @@ export function apply(ctx) {
                         if (!existsSync(trace + '.release')) return;
                         clearInterval(timer);
                         writeFileSync(trace + '.finished', '');
-                        done.resolve({ status: 'completed' });
+                        done.resolve({ status: 'completed', result: 'original-job-result' });
                     }, 10);
                     timer.unref();
                     return {
@@ -43,8 +48,13 @@ export function apply(ctx) {
     class LocalChat extends LlmAdapter {
         async resolveModel(provider, model) { return { provider, id: model, name: model }; }
         async *stream(request) {
-            const text = request.messages.filter(m => m.role === 'user' && m.source.kind === 'user')
+            let text = request.messages.filter(m => m.role === 'user' && m.source.kind === 'user')
                 .flatMap(m => m.content.filter(b => b.type === 'text').map(b => b.text)).join('/');
+            const beat = request.messages.findLast(m => m.source.kind === 'lvtian-heartbeat');
+            if (trace && beat && !existsSync(trace + '.beat')) {
+                writeFileSync(trace + '.beat', beat.content[0].text);
+                text = '[LVTIAN_SILENT]';
+            }
             if (trace && (text.endsWith('WAIT_FOR_AGENT') || text.endsWith('WAIT_FOR_JOB'))) {
                 const agentWait = text.endsWith('WAIT_FOR_AGENT');
                 const id = agentWait ? 'marker-wait-agent' : 'marker-wait-job';

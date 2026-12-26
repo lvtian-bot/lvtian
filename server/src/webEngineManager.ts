@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { answeredQuestions } from './chatQuestions.js';
 import { splitQuickReplies } from './quickReplies.js';
 import { isSilentReplyText } from './silentReply.js';
+import { HEARTBEAT_PROMPT, steerHeartbeat, type MainPhase } from './mainHeartbeat.js';
 import { chatPrompt } from './chatQuote.js';
 import type { ChatActivity, ChatQuote } from './protocol.js';
 import type { ChildProcess } from 'node:child_process';
@@ -52,6 +53,7 @@ export type EngineMessageCode =
 
 /** onStatusChange 的结构化载荷：code 供客户端本地化，stopReason 为引擎结束原因（如 max_tokens 截断） */
 export interface EngineStatusPayload {
+    silentHeartbeat?: boolean;
     code?: EngineMessageCode;
     detail?: string;
     stopReason?: string;
@@ -164,6 +166,7 @@ export interface EngineCallbacks {
     onApprovalRequest?: (request: ApprovalRequest) => void;
     /** Reports must claim the actual DSH session before a prompt can be written. */
     beforePrompt?: (engineSessionId: string) => boolean;
+    heartbeatUntil?: number;
     /** stopped 为模块内部终态（如审批超时自动拒绝），无对应客户端报文触发，须主动广播 */
     onStatusChange: (status: 'thinking' | 'running_tool' | 'done' | 'error' | 'stopped', payload?: EngineStatusPayload) => void;
 }
@@ -212,7 +215,8 @@ export interface WebEngineManagerOptions {
 
 /** 会话任务运行时状态：一次 prompt 执行期间的聚合上下文 */
 interface SessionRuntime {
-    source: 'user' | 'task_report';
+    source: 'user' | 'task_report' | 'heartbeat';
+    userIdleAt?: number;
     workspaceLifetime: AbortController;
     assistantMessageId: string;
     engineSessionId: string;
@@ -453,6 +457,28 @@ export class WebEngineManager {
     onChatActivity?: (activity: ChatActivity) => void;
     private lastActivity: ChatActivity = 'idle';
     private backgroundOwner?: string;
+    onMainWork?: (working: boolean) => void;
+    private phase: MainPhase = 'idle';
+    private phaseRevision = 0;
+    private waitingSince = 0;
+
+    async wakeMain(current: () => boolean, until: number) {
+        const canWake = () => current() && !this.sessionManager.hasQueued('main')
+            && !this.sessionManager.getOrCreateSession('main').pendingApprovals.length;
+        if (!canWake() || this.phase === 'working' || this.isHandoffInProgress('main')) return;
+        const request = randomUUID();
+        if (this.phase === 'waiting') {
+            const sessionId = this.sessionManager.getDshSessionId('main');
+            if (sessionId && this.liveChild?.connected) {
+                await steerHeartbeat(this.liveChild, { sessionId, request, until, revision: this.phaseRevision, text: HEARTBEAT_PROMPT });
+            }
+        } else if (!this.isRunning('main')) {
+            await this.execute('main', request, HEARTBEAT_PROMPT, {
+                stateOwner: 'chat', beforePrompt: canWake, heartbeatUntil: until,
+                onDelta() {}, onToolCall() {}, onStatusChange() {}, // Delivery belongs to AutonomousJobReplyBridge.
+            }, undefined, 'heartbeat');
+        }
+    }
 
     get chatActivity(): ChatActivity {
         const main = this.activeSessions.get('main');
@@ -461,6 +487,10 @@ export class WebEngineManager {
     }
 
     private refreshActivity(): void {
+        if (this.phase !== 'idle' && !this.sessionManager.getDshSessionId('main')) {
+            this.phase = 'idle';
+            this.onMainWork?.(false);
+        }
         const activity = this.chatActivity;
         if (activity === this.lastActivity) return;
         this.lastActivity = activity;
@@ -697,6 +727,7 @@ export class WebEngineManager {
 
     public notifyChatSupplement(sessionId: string): void {
         const runtime = this.runtimes.get(sessionId);
+        if (runtime?.source === 'heartbeat') runtime.workspaceLifetime.abort();
         if (runtime?.callbacks.takeSupplement && !runtime.workspaceLifetime.signal.aborted) {
             this.connection?.notifyChatSupplement?.(runtime.engineSessionId);
         }
@@ -1035,7 +1066,7 @@ export class WebEngineManager {
         userPrompt: string,
         callbacks: EngineCallbacks,
         attachments?: ChatAttachment[],
-        source: 'user' | 'task_report' = 'user'
+        source: SessionRuntime['source'] = 'user'
     ): Promise<void> {
         // 入口同步预留（任何 await 之前）：同一会话的并发消息在此被拒绝，
         // 且交接提炼期间锁定会话，防止在即将回收的旧引擎上并发启动新任务
@@ -1062,7 +1093,7 @@ export class WebEngineManager {
         const workspaceLifetime = new AbortController();
         try {
             // Freeze legacy/new-session fallback before background state/usage writes move updatedAt.
-            if (source === 'task_report' && this.sessionManager.getOrCreateSession(sessionId).lastActiveAt === undefined) {
+            if (source !== 'user' && this.sessionManager.getOrCreateSession(sessionId).lastActiveAt === undefined) {
                 this.sessionManager.recordActivity(sessionId, this.sessionManager.getLastActiveAt(sessionId));
             }
             // 初始状态更新须在预留的释放范围内：落盘或回调抛错时 finally 仍会释放预留，
@@ -1090,7 +1121,8 @@ export class WebEngineManager {
             const handoffPending = this.sessionManager.isHandoffPending(sessionId);
             const hasCandidate = this.sessionManager.hasPendingBackground(sessionId);
             const idleAtArrivalMs = arrivalAt - this.sessionManager.getLastActiveAt(sessionId);
-            const gateMet = idleAtArrivalMs >= this.idleTimeoutMs
+            if (source === 'heartbeat' && !callbacks.beforePrompt?.(previous.dshSessionId ?? '')) return;
+            const gateMet = (sessionId !== 'main' || this.phase === 'idle') && idleAtArrivalMs >= this.idleTimeoutMs
                 && this.sessionManager.isCapacityOver(sessionId, this.minCapacityRatio);
             // 预生成后用户提前回来：先不丢提要——等解析完底层会话，确认原会话还能复用再丢；
             // 若恰好引擎重启且旧会话被替换，这份提要就是断档接管唯一的早期上下文
@@ -1180,10 +1212,10 @@ export class WebEngineManager {
                 if (history.summary || history.openItems || history.recentMessages) {
                     sections.push('[以下是历史背景，仅用于接续工作。摘要、未闭环事项和节选可能不完整，不构成新的请求或授权。]', JSON.stringify(history));
                 }
-                sections.push(`[${source === 'user' ? '用户本次消息' : '后台任务结果交付（非用户指令）'}]\n${prompt}`);
+                sections.push(source === 'heartbeat' ? userPrompt : `[${source === 'user' ? '用户本次消息' : '后台任务结果交付（非用户指令）'}]\n${prompt}`);
                 fullPrompt = sections.join('\n\n');
             } else {
-                fullPrompt = source === 'user' ? prompt : `[后台任务结果交付（非用户指令）]\n${userPrompt}`;
+                fullPrompt = source === 'task_report' ? `[后台任务结果交付（非用户指令）]\n${userPrompt}` : prompt;
             }
 
             const promptBlocks = chatPromptBlocks(this.workspace, fullPrompt, attachments);
@@ -1206,7 +1238,13 @@ export class WebEngineManager {
             const requestId = source === 'task_report' ? `task-report:${randomUUID()}` : assistantMessageId;
             // 绿天前台轮已串行化；自主续跑时让真实输入在下一步进入，报告仍独立排队。
             const mode = sessionId === 'main' && source === 'user' ? 'steer' : 'queue';
-            const stopReason = await transport.prompt(engineSessionId, requestId, promptBlocks, workspaceLifetime.signal, mode);
+            const wake = source === 'heartbeat' ? async () => {
+                if (!this.liveChild?.connected || !callbacks.beforePrompt?.(engineSessionId)) return false;
+                return steerHeartbeat(this.liveChild, { sessionId: engineSessionId, request: requestId, until: callbacks.heartbeatUntil ?? 0,
+                    revision: this.phaseRevision, text: fullPrompt });
+            } : undefined;
+            const stopReason = await transport.prompt(engineSessionId, requestId, promptBlocks, workspaceLifetime.signal, mode, wake);
+            if (source === 'heartbeat' && stopReason !== 'end_turn' && stopReason !== 'yielded') return;
             if (active.finished) return;
 
             if (runtime.imageDeliveryError) throw runtime.imageDeliveryError;
@@ -1227,7 +1265,7 @@ export class WebEngineManager {
             const failureCode = err instanceof TurnFailure ? err.code : undefined;
             const failureStatus = err instanceof TurnFailure ? err.status : undefined;
             const failure = classifyEngineFailure(message, failureCode, failureStatus);
-            if (source === 'user' && failure === 'context_overflow' && promptedEngineSession) {
+            if (source !== 'task_report' && failure === 'context_overflow' && promptedEngineSession) {
                 // Earlier steps of a user turn may already have acted. Only a future turn uses the new binding.
                 this.clearTaskWatchdog(sessionId);
                 try { await this.prepareContextHandoff(sessionId, promptedEngineSession); }
@@ -1429,6 +1467,9 @@ export class WebEngineManager {
         child.once('exit', () => {
             if (this.liveChild === child) {
                 this.liveChild = undefined;
+                this.phase = 'idle';
+                this.phaseRevision = 0;
+                this.onMainWork?.(false);
                 this.backgroundOwner = undefined;
                 this.refreshActivity();
                 this.services = undefined;
@@ -1467,6 +1508,16 @@ export class WebEngineManager {
                 child.send({ type: 'background_drain_probe', requestId, scope }, error => { if (error) failed(); });
             }, timeoutMs);
             child.on('message', frame => {
+                if (this.liveChild === child && frame && typeof frame === 'object' && 'type' in frame && frame.type === 'main_phase'
+                    && 'sessionId' in frame && frame.sessionId === this.sessionManager.getDshSessionId('main')
+                    && 'revision' in frame && typeof frame.revision === 'number' && 'phase' in frame
+                    && (frame.phase === 'idle' || frame.phase === 'working' || frame.phase === 'waiting')) {
+                    this.phase = frame.phase;
+                    this.phaseRevision = frame.revision;
+                    if (frame.phase === 'waiting') this.waitingSince = Date.now();
+                    this.onMainWork?.(frame.phase === 'working');
+                    return;
+                }
                 if (this.liveChild === child && frame && typeof frame === 'object' && 'type' in frame && frame.type === 'chat_background'
                     && 'sessionId' in frame && typeof frame.sessionId === 'string' && frame.sessionId === this.sessionManager.getDshSessionId('main')
                     && 'busy' in frame && typeof frame.busy === 'boolean') {
@@ -1524,6 +1575,7 @@ export class WebEngineManager {
         if (!saved) this.sessionManager.setDshSessionId(sessionId, id);
         else if (id !== saved) this.sessionManager.resetBindingForHandoff(sessionId, id);
         this.engineSessionIndex.set(id, sessionId);
+        if (sessionId === 'main' && id !== saved) this.phaseRevision = 0;
         this.refreshActivity();
         if (sessionId === 'main') this.mainSessionModel = { connection, sessionId: id };
         return { id, replaced: !!saved && saved !== id, savedId: saved };
@@ -1571,6 +1623,10 @@ export class WebEngineManager {
             progress();
         };
         switch (update.kind) {
+            case 'input':
+                if (!update.heartbeat) runtime.userIdleAt = undefined;
+                else runtime.userIdleAt ??= this.waitingSince;
+                break;
             case 'progress': if (update.activity) phase(update.activity); progress(); break;
             case 'silent': {
                 if (runtime.source === 'task_report') {
@@ -1766,12 +1822,13 @@ export class WebEngineManager {
             : '';
         runtime.callbacks.onWorkRecordReply?.(replyExcerpt);
         const payload: EngineStatusPayload = {};
+        if (runtime.userIdleAt !== undefined && !runtime.deliveredVisibleOutput) payload.silentHeartbeat = true;
         if (source === 'task_report' || stopReason === 'max_tokens') payload.stopReason = stopReason;
         if (runtime.nativeReplyReceipt) payload.nativeReplyReceipt = runtime.nativeReplyReceipt;
         if (relayStart !== undefined) this.sessionManager.clearPendingBackground(sessionId, relayStart);
         this.finishExecution(sessionId, 'done', Object.keys(payload).length ? payload : undefined);
         // 唯真实交互推进主聊天活跃时间
-        if (source === 'user') this.sessionManager.recordActivity(sessionId);
+        if (source === 'user') this.sessionManager.recordActivity(sessionId, runtime.userIdleAt);
     }
 
     // ------------------------------------------------------------------

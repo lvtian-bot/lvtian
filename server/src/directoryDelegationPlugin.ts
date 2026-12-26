@@ -41,6 +41,7 @@ export function apply(ctx: Context, config?: { taskTools?: boolean }): void | ((
             !!ctx.tools.get('subagent', agent);
     }
     ctx.on('agent/inbox/claimed', ({ agent, message }) => {
+        if (message.source.kind === 'lvtian-heartbeat' && grants.delete(agent)) registry.set(agent, []);
         if (message.source.kind !== 'user') return;
         const grant = admission.current(agent.session.id);
         if (grant === undefined || !eligible(agent)) return;
