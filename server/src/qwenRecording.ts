@@ -1,7 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import { openAsBlob } from 'node:fs';
+import path from 'node:path';
 import { createInstance } from 'i18next';
 import { recordingSummaryPrompt } from './prompts/recordingSummary.js';
+import { defaultRecordingExtension, recordingMimeType, splitRecordingFileName } from './recordingFormat.js';
 import type { RecordingSegment } from './recordingTranscript.js';
 import type { Settings } from './recordingSettings.js';
 
@@ -55,10 +57,11 @@ async function request<T>(url: string, key?: string, payload?: object, asyncTask
 export async function uploadToQwen(uri: string, settings: Settings) {
     const { data } = await request<{ data: Record<string, string> }>(
         api + 'uploads?action=getPolicy&model=' + encodeURIComponent(settings.transcriptionModel), settings.apiKey);
-    const file = await openAsBlob(uri, { type: 'audio/mp4' });
+    const ext = splitRecordingFileName(path.basename(uri))?.extension.toLowerCase() ?? defaultRecordingExtension;
+    const file = await openAsBlob(uri, { type: recordingMimeType(ext) });
     const limit = Math.min(1000, Number(data.max_file_size_mb ?? 1000)) * 1_000_000;
     if (data.x_oss_object_acl !== 'private' || !file.size || !(file.size <= limit)) throw new Error('Invalid upload policy');
-    const key = data.upload_dir + '/recording-' + randomUUID() + '.m4a';
+    const key = data.upload_dir + '/recording-' + randomUUID() + ext;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), 15 * 60_000);
     try {
@@ -69,7 +72,7 @@ export async function uploadToQwen(uri: string, settings: Settings) {
             key, success_action_status: '200',
         };
         for (const [name, value] of Object.entries(fields)) form.append(name, value);
-        form.append('file', file, 'recording.m4a');
+        form.append('file', file, 'recording' + ext);
         const result = await fetch(checkedUrl(data.upload_host, true), {
             method: 'POST', body: form, signal: controller.signal, redirect: 'error',
         });

@@ -4,6 +4,7 @@ import path from 'node:path';
 import { withFileLock, writeFileAtomic } from '@deepseek-ai/dsh-atomic-write';
 import { directoryRecordings, readDocument, validTitle, type DirectoryRecording } from './recordingDirectory.js';
 import { RecordingFiles, RecordingError, summaryTitle } from './recordingFiles.js';
+import { canonicalRecordingManifest, isSupportedRecordingExtension, recordingFileName } from './recordingFormat.js';
 export { RecordingError } from './recordingFiles.js';
 import type { RecordingManifest, RecordingInfo, RecordingSnapshot } from '../../shared/recordingProtocol.js';
 
@@ -12,12 +13,13 @@ export const digest = (data: Buffer | string) => createHash('sha256').update(dat
 export const validId = (id: unknown): id is string => typeof id === 'string' && /^[a-f0-9]{64}$/.test(id);
 function manifest(value: unknown): RecordingManifest {
     if (!value || typeof value !== 'object') throw new RecordingError(400);
-    const { title, month, startedAt, size, hashes } = value as RecordingManifest;
+    const { title, month, startedAt, size, hashes, extension } = value as RecordingManifest;
     if (!validTitle(title) || typeof month !== 'string' || !/^\d{4}\/(0[1-9]|1[0-2])$/.test(month)
         || !Number.isSafeInteger(startedAt) || startedAt <= 0 || startedAt >= 1e13
         || !Number.isSafeInteger(size) || size <= 0 || !Array.isArray(hashes)
-        || hashes.length !== Math.ceil(size / chunkSize) || !hashes.every(validId)) throw new RecordingError(400);
-    return { title, month, startedAt, size, hashes };
+        || hashes.length !== Math.ceil(size / chunkSize) || !hashes.every(validId)
+        || (extension !== undefined && !isSupportedRecordingExtension(extension))) throw new RecordingError(400);
+    return canonicalRecordingManifest({ title, month, startedAt, size, hashes, extension });
 }
 
 export interface Job extends Pick<RecordingSnapshot, 'phase' | 'transcribingSince' | 'checkedAt'> {
@@ -102,8 +104,8 @@ export class RecordingArchive {
             }
         } finally { await handle.close(); }
         if (!(await meta.files.locate('audio'))) throw new RecordingError(409);
-        const { title, month, startedAt, size } = meta;
-        return { id, contentId: digest(JSON.stringify({ title, month, startedAt, size, hashes })) };
+        const { title, month, startedAt, size, extension } = meta;
+        return { id, contentId: digest(JSON.stringify(canonicalRecordingManifest({ title, month, startedAt, size, hashes, extension }))) };
     }
 
     async begin(body: unknown) {
@@ -202,8 +204,10 @@ export class RecordingArchive {
             try {
                 const meta = await this.metadata(id);
                 if (await this.files(id, meta).locate('audio')) {
-                    const { title, month, startedAt, size } = meta;
-                    uploaded.set(month + '/' + title, { id, title, month, startedAt, size });
+                    const { title, month, startedAt, size, extension } = meta;
+                    uploaded.set(month + '/' + recordingFileName(meta), {
+                        id, title, month, startedAt, size, ...(extension ? { extension } : {}),
+                    });
                 }
             } catch (e) {
                 if (!(e instanceof RecordingError && [404, 409].includes(e.status))) throw e;
@@ -212,12 +216,13 @@ export class RecordingArchive {
         const rows: RecordingInfo[] = [];
         const external = new Map<string, DirectoryRecording>();
         for await (const { dir, row } of directoryRecordings(this.outputs)) {
-            const { title, month, startedAt, size } = row;
-            let entry = uploaded.get(month + '/' + title);
+            const { title, month, startedAt, size, extension } = row;
+            const fileName = recordingFileName(row);
+            let entry = uploaded.get(month + '/' + fileName);
             if (!entry) {
-                const id = digest(JSON.stringify([month, title, row.version]));
+                const id = digest(JSON.stringify([month, extension ? fileName : title, row.version]));
                 external.set(id, row);
-                entry = { id, title, month, startedAt, size, external: true };
+                entry = { id, title, month, startedAt, size, ...(extension ? { extension } : {}), external: true };
             }
             const summary = await readDocument(dir, row.summary);
             if (summary) entry.summaryTitle = summaryTitle(summary);

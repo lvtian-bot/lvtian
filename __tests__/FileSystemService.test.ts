@@ -157,6 +157,27 @@ describe('导出录音到系统文件夹', () => {
     expect(mockFile).toHaveBeenLastCalledWith(recording.uri);
   });
 
+  it.each([
+    { extension: '.aac', mime: 'audio/aac', fileName: '会议.aac' },
+    { extension: '.mp3', mime: 'audio/mpeg', fileName: '会议.mp3' },
+  ])('导出 $extension 文件时保留原始扩展名和 MIME 类型', async ({ extension, mime, fileName }) => {
+    const first = new Uint8Array([1, 2, 3]);
+    const source = {
+      readBytes: jest.fn().mockResolvedValueOnce(first).mockResolvedValueOnce(new Uint8Array()),
+      close: jest.fn(),
+    };
+    const output = { writeBytes: jest.fn().mockResolvedValue(undefined), close: jest.fn() };
+    const destination = { uri: `content://com.android.externalstorage.documents/document/primary%3ADocuments%2F${encodeURIComponent(fileName)}`, name: fileName, open: jest.fn(() => output), exists: true, delete: jest.fn() };
+    mockFile.mockImplementationOnce(() => ({ open: jest.fn(() => source) }) as unknown as File);
+    const createFile = jest.fn(() => destination);
+    jest.mocked(Directory.pickDirectoryAsync).mockResolvedValueOnce({
+      uri: 'content://com.android.externalstorage.documents/tree/primary%3ADocuments',
+      createFile,
+    } as unknown as Directory);
+    await expect(fsService.exportRecording({ ...recording, extension })).resolves.toEqual({ status: 'saved', uri: destination.uri, fileName });
+    expect(createFile).toHaveBeenCalledWith(fileName, mime);
+  });
+
   it('写入失败时关闭文件，只清理导出目标', async () => {
     const error = new Error('Folder no longer writable');
     const { source, output, destination } = mockExport(jest.fn().mockRejectedValueOnce(error));

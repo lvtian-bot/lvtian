@@ -214,3 +214,34 @@ it('复制和后续查重都失败时保留首次错误，无具体错误码时�
     await expect(storage.importFile(id, title, new File(sourceUri), month)).rejects.toMatchObject({ reason: 'local_copy_failed' });
     expect(mockNative.modify).not.toHaveBeenCalled();
 });
+
+it('支持 AAC、MP3 及大写后缀的扫描、查找、导入、改名和删除，并保留原始扩展名', async () => {
+    const source = new File(sourceUri);
+    const aacUri = firstUri + 'aac';
+    const mp3Uri = firstUri + 'mp3';
+    mockRows.set(aacUri, { ...media, name: '外录.aac', uri: aacUri });
+    mockRows.set(mp3Uri, { ...media, name: '访谈.MP3', uri: mp3Uri });
+    const list = await storage.list();
+    expect(list).toEqual([
+        expect.objectContaining({ title: '外录', extension: '.aac', uri: aacUri }),
+        expect.objectContaining({ title: '访谈', extension: '.MP3', uri: mp3Uri }),
+    ]);
+    expect(await storage.findForDownload(month, '外录', '.aac')).toMatchObject({ title: '外录', extension: '.aac', uri: aacUri });
+    expect(await storage.findForDownload(month, '外录')).toBeUndefined();
+    await storage.rename(list[1], '访谈整理');
+    expect(mockNative.modify).toHaveBeenLastCalledWith(mp3Uri, month, '访谈.MP3', '访谈整理.MP3');
+    const renamed = await storage.get(list[1].id);
+    expect(renamed).toMatchObject({ title: '访谈整理', extension: '.MP3', uri: mp3Uri });
+    await storage.delete(renamed!);
+    expect(await storage.get(list[1].id)).toBeNull();
+
+    const importedId = '1733220000001-0123456789abcdef';
+    mockNative.copy.mockImplementationOnce(async (_source, folder, name) => {
+        const uri = firstUri + 'imported';
+        mockRows.set(uri, { ...media, month: folder, name, uri });
+        return uri;
+    });
+    await storage.importFile(importedId, '播客', source, month, '.mp3');
+    expect(mockNative.copy).toHaveBeenLastCalledWith(sourceUri, month, '播客.mp3');
+    expect(await storage.get(importedId)).toMatchObject({ title: '播客', extension: '.mp3' });
+});

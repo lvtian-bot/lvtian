@@ -57,7 +57,7 @@ export function RecordingPlayback({ uri, enabled = true, recording }: Props) {
     }, [player, uri]);
 
     useEffect(() => {
-        // Register before replace, which can finish preparing a local M4A very quickly.
+        // Register before replace, which can finish preparing a local audio file very quickly.
         const subscription = player.addListener('playbackStatusUpdate', update => {
             setStatus(update);
             if (update.error) reportFailure(update.error);

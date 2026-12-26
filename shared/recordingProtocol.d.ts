@@ -4,6 +4,8 @@ export interface RecordingManifest {
     startedAt: number;
     size: number;
     hashes: string[];
+    /** 默认 .m4a 省略，其余受支持格式保留原始扩展名（含大小写）。 */
+    extension?: string;
 }
 
 export interface RecordingInfo extends Omit<RecordingManifest, 'hashes'> {

@@ -1,4 +1,5 @@
 import type { RecordingInfo } from '../../shared/recordingProtocol';
+import { isSupportedRecordingExtension, optionalRecordingExtension } from '../../server/src/recordingFormat';
 import { fsService, isValidRecordingTitle, type LocalRecording } from './FileSystemService';
 import { ensureSessionToken } from './assistantAuthSession';
 import { buildAssistantHttpEndpoint } from './assistantHttpClient';
@@ -18,6 +19,7 @@ function decodeList(value: unknown): RecordingInfo[] {
     if (!Array.isArray(value) || !value.every((item: RecordingInfo) => item && validServerId(item.id)
         && typeof item.title === 'string' && isValidRecordingTitle(item.title) && /^\d{4}\/(0[1-9]|1[0-2])$/.test(item.month)
         && Number.isSafeInteger(item.startedAt) && Number.isSafeInteger(item.size) && item.size > 0
+        && (item.extension === undefined || isSupportedRecordingExtension(item.extension))
         && (item.external === undefined || typeof item.external === 'boolean')
         && (!item.summaryTitle || typeof item.summaryTitle === 'string'))) throw new Error('invalid_recording_list');
     return value;
@@ -91,9 +93,10 @@ export async function transferRecording(item: RecordingItem) {
         requireCurrent(target);
         const bindExistingLocal = async () => {
             diagnostic.phase = 'recheck_local';
-            const existing = await fsService.findRecordingForDownload(item.id, row.title, row.month);
+            const existing = await fsService.findRecordingForDownload(item.id, row.title, row.month, row.extension);
             if (!existing) return false;
-            if (existing.title !== row.title || recordingMonth(existing.startedAt) !== row.month) throw new Error('local_changed');
+            if (existing.title !== row.title || optionalRecordingExtension(existing.extension) !== optionalRecordingExtension(row.extension)
+                || recordingMonth(existing.startedAt) !== row.month) throw new Error('local_changed');
             fsService.getRecordingPlaybackUri(existing.uri);
             await recordingRequest(target, 'verify?id=' + row.id, value => {
                 if ((value as { id: string }).id !== row.id) throw new Error('missing');
@@ -111,10 +114,13 @@ export async function transferRecording(item: RecordingItem) {
                 timeoutMs: 30_000, timeoutMode: 'idle', onProgress: sent => reportProgress(item.id, sent, row.size),
             });
             diagnostic.phase = 'verify_remote';
-            await verifyAudio(target, { id: item.id, startedAt: row.startedAt, title: row.title, uri }, row);
+            await verifyAudio(target, {
+                id: item.id, startedAt: row.startedAt, title: row.title,
+                ...(row.extension ? { extension: row.extension } : {}), uri,
+            }, row);
             requireCurrent(target);
             diagnostic.phase = 'save_local';
-        }, row.month).then(() => saveBinding(target, item.id, row), async (error: unknown) => {
+        }, row.month, row.extension).then(() => saveBinding(target, item.id, row), async (error: unknown) => {
             if (classifyRecordingFailure(error).reason !== 'local_name_taken' || !(await bindExistingLocal())) throw error;
         });
         finishTransfer(item.id, true);

@@ -2,6 +2,13 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { requireNativeModule } from 'expo';
 import { File, Paths } from 'expo-file-system';
 import { PermissionsAndroid, Platform } from 'react-native';
+import {
+    defaultRecordingExtension,
+    optionalRecordingExtension,
+    recordingExtension,
+    recordingFileName,
+    splitRecordingFileName,
+} from '../../server/src/recordingFormat';
 import { stableHash } from '../utils/identityHash';
 import { recordingDate, recordingMonth } from '../utils/recordingTime';
 import { classifyRecordingFailure, RecordingTransferError } from './recordingTransferDiagnostics';
@@ -9,7 +16,6 @@ import type { LocalRecording } from './FileSystemService';
 
 const indexKey = '@lvtian/recordings';
 const permissionKey = '@lvtian/recording-read-requested';
-const extension = '.m4a';
 const idPattern = /^\d{13}-[a-f0-9]{16}$/;
 const monthPattern = /^\d{4}\/(0[1-9]|1[0-2])$/;
 
@@ -80,12 +86,15 @@ function writeIndex(index: RecordingIndex) {
 
 function localRecording(media: MediaRecording, id?: string): LocalRecording | null {
     const { name, month, uri, modifiedAt } = media;
-    if (media.size <= 0 || !monthPattern.test(month) || !name.endsWith(extension) || name.length <= 4) return null;
-    const title = name.slice(0, -extension.length);
+    if (media.size <= 0 || !monthPattern.test(month)) return null;
+    const parsed = splitRecordingFileName(name);
+    if (!parsed) return null;
+    const { title } = parsed;
+    const ext = optionalRecordingExtension(parsed.extension);
     const stamp = id ? Number(id.slice(0, 13)) : NaN;
     const startedAt = recordingMonth(stamp) === month ? stamp : recordingDate(title, month, modifiedAt);
     const key = id ?? String(startedAt).padStart(13, '0') + '-' + stableHash(uri);
-    return idPattern.test(key) ? { id: key, title, startedAt, uri } : null;
+    return idPattern.test(key) ? { id: key, title, startedAt, ...(ext ? { extension: ext } : {}), uri } : null;
 }
 
 async function readRecording(id: string, uri: string | undefined): Promise<LocalRecording | null> {
@@ -96,19 +105,19 @@ async function readRecording(id: string, uri: string | undefined): Promise<Local
 
 function sourceFile(id: string, uri: string) {
     if (!idPattern.test(id)) throw new Error('Invalid recording ID');
-    const expected = new File(Paths.document, 'Audio', 'meeting-' + id + extension);
+    const expected = new File(Paths.document, 'Audio', 'meeting-' + id + defaultRecordingExtension);
     if (new File(uri).uri !== expected.uri) throw new Error('Invalid recording source URI');
     return expected;
 }
 
 function stagedName(pending: SaveInProgress) {
-    return 'meeting-' + pending.id + '-' + pending.attempt + extension;
+    return 'meeting-' + pending.id + '-' + pending.attempt + defaultRecordingExtension;
 }
 
-function matchesSavedName(name: string, title: string) {
-    if (name === title + extension) return true;
-    return name.startsWith(title) && name.endsWith(extension) &&
-        /^ \(\d+\)$/.test(name.slice(title.length, -extension.length));
+function matchesSavedName(name: string, title: string, ext = defaultRecordingExtension) {
+    if (name === title + ext) return true;
+    return name.startsWith(title) && name.endsWith(ext) &&
+        /^ \(\d+\)$/.test(name.slice(title.length, -ext.length));
 }
 
 async function findSavedAttempt(pending: SaveInProgress) {
@@ -126,12 +135,12 @@ async function findSavedAttempt(pending: SaveInProgress) {
     return media.uri;
 }
 
-async function checkedRename(media: MediaRecording, title: string) {
-    const name = title + extension;
+async function checkedRename(media: MediaRecording, title: string, ext = defaultRecordingExtension) {
+    const name = title + ext;
     if (media.name === name) return;
     await mediaStore().modify(media.uri, media.month, media.name, name);
     const after = await mediaStore().get(media.uri);
-    if (after?.month !== media.month || !matchesSavedName(after.name, title)) {
+    if (after?.month !== media.month || !matchesSavedName(after.name, title, ext)) {
         throw new Error('Could not verify the recording filename');
     }
 }
@@ -139,7 +148,7 @@ async function checkedRename(media: MediaRecording, title: string) {
 async function currentMedia(index: RecordingIndex, recording: LocalRecording) {
     if (index.recordings[recording.id] !== recording.uri) throw new Error('Recording changed');
     const media = await mediaStore().get(recording.uri);
-    if (!media || media.name !== recording.title + extension || media.month !== recordingMonth(recording.startedAt)) {
+    if (!media || media.name !== recordingFileName(recording) || media.month !== recordingMonth(recording.startedAt)) {
         throw new Error('Recording has moved');
     }
     return media;
@@ -205,8 +214,8 @@ export const sharedRecordingStorage = {
         return saved;
     }),
 
-    findForDownload: (month: string, title: string) => serialized(async () => {
-        const name = title + extension;
+    findForDownload: (month: string, title: string, extension?: string) => serialized(async () => {
+        const name = recordingFileName({ title, extension });
         const media = await mediaStore().find(month, name);
         if (!media || media.month !== month || media.name !== name) return;
         const { recordings, pending } = await readIndex();
@@ -219,10 +228,10 @@ export const sharedRecordingStorage = {
     }),
 
     // A download must never occupy the pending slot for a live recording.
-    importFile: (id: string, title: string, source: File, month: string) => serialized(async () => {
+    importFile: (id: string, title: string, source: File, month: string, extension?: string) => serialized(async () => {
         if (!monthPattern.test(month)) throw new Error('Invalid recording path');
         const index = await readIndex();
-        const name = title + extension;
+        const name = recordingFileName({ title, extension });
         if (await mediaStore().find(month, name)) throw new RecordingTransferError('local_name_taken');
         const uri = await mediaStore().copy(source.uri, month, name).catch(async (error: unknown) => {
             // 查重后才出现重名时，原生层会清掉系统自动编号的副本并抛出普通异常。
@@ -235,7 +244,8 @@ export const sharedRecordingStorage = {
         try {
             const saved = await readRecording(id, uri);
             if (!saved) throw new RecordingTransferError('local_unreadable');
-            if (saved.title !== title || recordingMonth(saved.startedAt) !== month) throw new RecordingTransferError('saved_path_mismatch');
+            if (saved.title !== title || recordingExtension(saved.extension) !== recordingExtension(extension)
+                || recordingMonth(saved.startedAt) !== month) throw new RecordingTransferError('saved_path_mismatch');
             if (new File(uri).size !== source.size) throw new RecordingTransferError('saved_size_mismatch');
             index.recordings[id] = uri;
             await writeIndex(index);
@@ -267,7 +277,7 @@ export const sharedRecordingStorage = {
     get: (id: string) => serialized(async () => readRecording(id, (await readIndex()).recordings[id])),
 
     rename: (recording: LocalRecording, title: string) => serialized(async () => {
-        await checkedRename(await currentMedia(await readIndex(), recording), title);
+        await checkedRename(await currentMedia(await readIndex(), recording), title, recordingExtension(recording.extension));
     }),
 
     delete: (recording: LocalRecording) => serialized(async () => {

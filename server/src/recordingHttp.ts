@@ -3,6 +3,7 @@ import { createReadStream } from 'node:fs';
 import { pipeline } from 'node:stream/promises';
 import { sendJson } from './httpJson.js';
 import { RecordingError, validId } from './recordingArchive.js';
+import { recordingMimeType } from './recordingFormat.js';
 import type { RecordingService } from './recordingService.js';
 
 export async function recordingHttp(req: IncomingMessage, res: ServerResponse, url: URL, service: RecordingService,
@@ -34,8 +35,8 @@ export async function recordingHttp(req: IncomingMessage, res: ServerResponse, u
             return send(200, { removed: true });
         }
         if (route === 'audio' && !post) {
-            const { size, audioPath } = await service.archive.get(id);
-            res.writeHead(200, { 'Content-Type': 'audio/mp4', 'Content-Length': size, 'Cache-Control': 'no-store' });
+            const { size, audioPath, extension } = await service.archive.get(id);
+            res.writeHead(200, { 'Content-Type': recordingMimeType(extension), 'Content-Length': size, 'Cache-Control': 'no-store' });
             await pipeline(createReadStream(audioPath), res);
             return;
         }

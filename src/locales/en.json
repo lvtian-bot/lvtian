@@ -913,7 +913,7 @@
     "renameFailed": "Could not rename the recording.",
     "export": "Export original file",
     "exporting": "Exporting…",
-    "exported": "M4A file exported",
+    "exported": "Original file exported",
     "exportFailed": "Could not export. Choose a writable local folder and try again.",
     "confirmDelete": "Delete recording?",
     "confirmDeleteMessage": "The local and cloud recordings and their transcript and summary will be deleted.",

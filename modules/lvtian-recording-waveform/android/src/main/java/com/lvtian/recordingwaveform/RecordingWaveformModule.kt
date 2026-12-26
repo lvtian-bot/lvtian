@@ -5,6 +5,7 @@ import android.media.AudioFormat
 import android.media.MediaCodec
 import android.media.MediaExtractor
 import android.media.MediaFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.SystemClock
 import expo.modules.kotlin.functions.Coroutine
@@ -50,6 +51,23 @@ private const val PEAK_COUNT = 120
 private const val BUFFER_WAIT_US = 10_000L
 private const val STALL_TIMEOUT_MS = 5_000L
 
+private fun readDurationUs(context: Context, uri: Uri, format: MediaFormat): Long {
+  if (format.containsKey(MediaFormat.KEY_DURATION)) {
+    val duration = format.getLong(MediaFormat.KEY_DURATION)
+    if (duration > 0) return duration
+  }
+  val retriever = MediaMetadataRetriever()
+  return try {
+    retriever.setDataSource(context, uri)
+    val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L
+    if (durationMs > 0) durationMs * 1_000L else 0L
+  } catch (_: Exception) {
+    0L
+  } finally {
+    runCatching { retriever.release() }
+  }
+}
+
 private fun decode(context: Context, uri: Uri, isCurrent: () -> Boolean): List<Double>? {
   if (!isCurrent()) return null
   val extractor = MediaExtractor()
@@ -59,7 +77,7 @@ private fun decode(context: Context, uri: Uri, isCurrent: () -> Boolean): List<D
       extractor.getTrackFormat(index).getString(MediaFormat.KEY_MIME)?.startsWith("audio/") == true
     } ?: return null
     val format = extractor.getTrackFormat(audioTrack)
-    val duration = format.getLong(MediaFormat.KEY_DURATION)
+    val duration = readDurationUs(context, uri, format)
     if (duration <= 0) return null
     extractor.selectTrack(audioTrack)
 
@@ -85,8 +103,8 @@ private fun collectPeaks(
 ): List<Double>? {
   val peaks = DoubleArray(PEAK_COUNT)
   val info = MediaCodec.BufferInfo()
-  var sampleRate = inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE)
-  var channels = inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT)
+  var sampleRate = if (inputFormat.containsKey(MediaFormat.KEY_SAMPLE_RATE)) inputFormat.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
+  var channels = if (inputFormat.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) inputFormat.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 0
   var encoding = AudioFormat.ENCODING_PCM_16BIT
   var inputEnded = false
   var firstTimestamp: Long? = null
@@ -120,7 +138,7 @@ private fun collectPeaks(
       lastProgress = SystemClock.elapsedRealtime()
     } else if (outputIndex >= 0) {
       try {
-        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0) {
+        if (info.size > 0 && info.flags and MediaCodec.BUFFER_FLAG_CODEC_CONFIG == 0 && sampleRate > 0 && channels > 0) {
           val pcm = requireNotNull(codec.getOutputBuffer(outputIndex)).order(ByteOrder.nativeOrder())
           pcm.position(info.offset)
           pcm.limit(info.offset + info.size)

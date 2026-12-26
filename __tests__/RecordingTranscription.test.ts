@@ -240,3 +240,44 @@ it.each(['下载前', '下载中'])('%s 出现同月同名本机文件时保留�
     expect(await serverCopy(recordingServer()!, { ...local, id: item.id })).toBeUndefined();
     expect(await recordingLibrary([local])).toHaveLength(1);
 });
+
+it('MP3 上传清单与本地绑定保留扩展名，下载时透传扩展名并校验内容', async () => {
+    const mp3Local = { ...local, extension: '.mp3' };
+    const target = recordingServer()!;
+    const bytes = new Uint8Array([7, 8, 9]);
+    const hashes = [createHash('sha256').update(bytes).digest('hex')];
+    const expectedManifest = { title: mp3Local.title, month: '2026/12', startedAt: mp3Local.startedAt, size: 3, hashes, extension: '.mp3' };
+    const id = createHash('sha256').update(JSON.stringify(expectedManifest)).digest('hex');
+
+    jest.spyOn(fsService, 'getRecording').mockResolvedValue(mp3Local);
+    jest.spyOn(fsService, 'recordingChunks').mockImplementation(async (_uri, _offset, _size, visit) => {
+        await visit(bytes, 0);
+        return bytes.length;
+    });
+    let sentManifest: unknown;
+    api.mockImplementation(async (_target, o) => {
+        if (o.path.endsWith('/begin')) {
+            sentManifest = o.payload;
+            return o.decode({ id, offset: bytes.length }, 200);
+        }
+        return o.decode({ id, contentId: id }, 200);
+    });
+
+    const uploaded = await ensureUpload(target, mp3Local);
+    expect(sentManifest).toEqual(expectedManifest);
+    expect(uploaded.extension).toBe('.mp3');
+    expect(await serverCopy(target, mp3Local)).toMatchObject({ id, extension: '.mp3' });
+    expect(await serverCopy(target, local)).toBeUndefined();
+
+    await AsyncStorage.clear();
+    const remoteMp3 = { ...uploaded, external: true };
+    api.mockImplementation(async (_target, o) => o.decode(o.path.endsWith('/list')
+        ? [remoteMp3] : { id, contentId: id }, 200));
+    const [item] = await recordingLibrary([]);
+    const find = jest.spyOn(fsService, 'findRecordingForDownload').mockResolvedValue(undefined);
+    const importSpy = jest.spyOn(fsService, 'importRecording').mockImplementation(async (_id, _title, _size, download) => download('file:///tmp.tmp'));
+    await transferRecording(item);
+    expect(find).toHaveBeenCalledWith(item.id, remoteMp3.title, remoteMp3.month, '.mp3');
+    expect(importSpy).toHaveBeenCalledWith(item.id, remoteMp3.title, remoteMp3.size, expect.any(Function), remoteMp3.month, '.mp3');
+    expect(await serverCopy(target, { ...mp3Local, id: item.id })).toMatchObject({ id, extension: '.mp3' });
+});

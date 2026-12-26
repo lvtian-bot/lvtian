@@ -908,7 +908,7 @@
     "renameFailed": "无法重命名录音。",
     "export": "导出原文件",
     "exporting": "正在导出…",
-    "exported": "已导出 M4A 文件",
+    "exported": "已导出原文件",
     "exportFailed": "无法导出。请选择可写入的本地文件夹后重试。",
     "confirmDelete": "删除录音？",
     "confirmDeleteMessage": "将删除本机和云端录音，以及对应的原文和总结。",

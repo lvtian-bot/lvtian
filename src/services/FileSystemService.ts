@@ -5,6 +5,15 @@ import { ATTACHMENT_FILE_SIZE_LIMIT } from '../utils/attachmentBudget';
 import { monthPart, recordingDate, recordingMonth, yearPart } from '../utils/recordingTime';
 import { Platform } from 'react-native';
 import { Paths, File, Directory, FileMode } from 'expo-file-system';
+import {
+    defaultRecordingExtension,
+    isSupportedRecordingExtension,
+    optionalRecordingExtension,
+    recordingExtension,
+    recordingFileName,
+    recordingMimeType,
+    splitRecordingFileName,
+} from '../../server/src/recordingFormat';
 import { RecordingTransferError } from './recordingTransferDiagnostics';
 import { sharedRecordingStorage, type PendingRecording } from './sharedRecordingStorage';
 
@@ -44,6 +53,8 @@ export interface LocalRecording {
     title: string;
     startedAt: number;
     uri: string;
+    /** 默认 .m4a 省略，其余受支持格式保留原始扩展名（含大小写）。 */
+    extension?: string;
 }
 
 function androidRecordingStorage() {
@@ -52,9 +63,30 @@ function androidRecordingStorage() {
 }
 
 const recordingIdPattern = /^(\d{13})-[0-9a-f]{16}$/;
-const recordingExtension = '.m4a';
 
 const privateIndex = 'recording-private:';
+
+function encodePrivatePath(month: string, title: string, extension?: string): string {
+    const optional = optionalRecordingExtension(extension);
+    return optional ? `${month}/${optional}/${title}` : `${month}/${title}`;
+}
+
+function decodePrivatePath(raw: string): { month: string; title: string; extension?: string } | undefined {
+    const parts = raw.split('/');
+    if (parts.length === 3) {
+        const month = `${parts[0]}/${parts[1]}`;
+        const title = parts[2];
+        if (!/^\d{4}\/(0[1-9]|1[0-2])$/.test(month) || !isValidRecordingTitle(title)) return;
+        return { month, title };
+    }
+    if (parts.length === 4) {
+        const month = `${parts[0]}/${parts[1]}`;
+        const extension = optionalRecordingExtension(parts[2]);
+        const title = parts[3];
+        if (!/^\d{4}\/(0[1-9]|1[0-2])$/.test(month) || !isSupportedRecordingExtension(parts[2]) || !extension || !isValidRecordingTitle(title)) return;
+        return { month, title, extension };
+    }
+}
 
 function recordingDirectory(id: string, month = recordingMonth(Number(id.slice(0, 13)))) {
     if (!recordingIdPattern.test(id) || !/^\d{4}\/(0[1-9]|1[0-2])$/.test(month)) throw new Error('Invalid recording path');
@@ -69,30 +101,32 @@ function privateStart(id: string, title: string, folder: string) {
 async function privateRecording(id: string): Promise<LocalRecording | undefined> {
     const path = await AsyncStorage.getItem(privateIndex + id);
     if (!path) return;
-    const month = path.slice(0, 7);
-    const title = path.slice(8);
-    if (!isValidRecordingTitle(title)) return;
-    const file = new File(recordingDirectory(id, month), title + recordingExtension);
+    const entry = decodePrivatePath(path);
+    if (!entry) return;
+    const { month, title, extension } = entry;
+    const file = new File(recordingDirectory(id, month), recordingFileName({ title, extension }));
     if (!file.exists || !file.size) return;
-    return { id, startedAt: privateStart(id, title, month), title, uri: file.uri };
+    return { id, startedAt: privateStart(id, title, month), title, ...(extension ? { extension } : {}), uri: file.uri };
 }
 
-async function savePrivate(id: string, title: string, source: File, month?: string) {
+async function savePrivate(id: string, title: string, source: File, month?: string, extension?: string) {
     if (!isValidRecordingTitle(title)) throw new Error('Invalid recording title');
+    if (extension !== undefined && !isSupportedRecordingExtension(extension)) throw new Error('Invalid recording extension');
+    const normalizedExtension = optionalRecordingExtension(extension);
     const directory = recordingDirectory(id, month);
     directory.create({ idempotent: true, intermediates: true });
-    let destination = new File(directory, title + recordingExtension);
+    let destination = new File(directory, recordingFileName({ title, extension: normalizedExtension }));
     if (destination.exists && !month) {
         // Live captures may share a timestamp. Downloads must keep their exact remote name.
         title += ' (' + id.slice(-8) + ')';
-        destination = new File(directory, title + recordingExtension);
+        destination = new File(directory, recordingFileName({ title, extension: normalizedExtension }));
     }
     if (destination.exists) throw new RecordingTransferError('local_name_taken');
     if (!source.exists || !source.size) throw new Error('Recording file is empty or missing');
     const startedAt = Number(id.slice(0, 13));
-    await AsyncStorage.setItem(privateIndex + id, (month ?? recordingMonth(startedAt)) + '/' + title);
+    await AsyncStorage.setItem(privateIndex + id, encodePrivatePath(month ?? recordingMonth(startedAt), title, normalizedExtension));
     await source.move(destination);
-    return { id, title, startedAt, uri: destination.uri };
+    return { id, title, startedAt, ...(normalizedExtension ? { extension: normalizedExtension } : {}), uri: destination.uri };
 }
 
 export function isValidRecordingTitle(title: string): boolean {
@@ -536,18 +570,19 @@ class FileSystemService {
                 if (!(month instanceof Directory) || !monthPart.test(month.name)) continue;
                 const folder = year.name + '/' + month.name;
                 for (const file of month.list()) {
-                    if (!(file instanceof File) || !file.name.endsWith(recordingExtension) || !file.size) continue;
-                    const title = file.name.slice(0, -4);
-                    if (!isValidRecordingTitle(title)) continue;
-                    const key = folder + '/' + title;
+                    if (!(file instanceof File) || !file.size) continue;
+                    const parsed = splitRecordingFileName(file.name);
+                    if (!parsed || !isValidRecordingTitle(parsed.title)) continue;
+                    const extension = optionalRecordingExtension(parsed.extension);
+                    const key = encodePrivatePath(folder, parsed.title, extension);
                     let id = ids.get(key);
                     if (!id) {
-                        const time = recordingDate(title, folder, file.modificationTime ?? NaN);
+                        const time = recordingDate(parsed.title, folder, file.modificationTime ?? NaN);
                         id = String(time).padStart(13, '0') + '-' + stableHash(key);
                         await AsyncStorage.setItem(privateIndex + id, key);
                     }
-                    const startedAt = privateStart(id, title, folder);
-                    recordings.push({ id, title, startedAt, uri: file.uri });
+                    const startedAt = privateStart(id, parsed.title, folder);
+                    recordings.push({ id, title: parsed.title, startedAt, ...(extension ? { extension } : {}), uri: file.uri });
                 }
             }
         }
@@ -594,7 +629,7 @@ class FileSystemService {
 
     discardRecordingSource(id: string): void {
         if (!recordingIdPattern.test(id)) throw new Error('Invalid recording ID');
-        const source = new File(Paths.document, 'Audio', 'meeting-' + id + recordingExtension);
+        const source = new File(Paths.document, 'Audio', 'meeting-' + id + defaultRecordingExtension);
         if (source.exists) source.delete();
     }
 
@@ -612,29 +647,35 @@ class FileSystemService {
         return savePrivate(id, title, new File(sourceUri));
     }
 
-    async findRecordingForDownload(id: string, title: string, month: string): Promise<LocalRecording | undefined> {
-        if (!recordingIdPattern.test(id) || !isValidRecordingTitle(title) || !/^\d{4}\/(0[1-9]|1[0-2])$/.test(month)) {
+    async findRecordingForDownload(id: string, title: string, month: string, extension?: string): Promise<LocalRecording | undefined> {
+        if (!recordingIdPattern.test(id) || !isValidRecordingTitle(title) || !/^\d{4}\/(0[1-9]|1[0-2])$/.test(month)
+            || (extension !== undefined && !isSupportedRecordingExtension(extension))) {
             throw new RecordingTransferError('invalid_recording');
         }
+        const normalizedExtension = optionalRecordingExtension(extension);
         const current = await this.getRecording(id);
-        if (current) return current;
+        if (current && recordingExtension(current.extension) === recordingExtension(normalizedExtension)) return current;
         const storage = androidRecordingStorage();
-        if (storage) return storage.findForDownload(month, title);
-        if (!new File(recordingDirectory(id, month), title + recordingExtension).exists) return;
-        return (await this.listRecordings()).find(row => row.title === title && recordingMonth(row.startedAt) === month);
+        if (storage) return storage.findForDownload(month, title, normalizedExtension);
+        if (!new File(recordingDirectory(id, month), recordingFileName({ title, extension: normalizedExtension })).exists) return;
+        return (await this.listRecordings()).find(row => row.title === title
+            && recordingMonth(row.startedAt) === month
+            && recordingExtension(row.extension) === recordingExtension(normalizedExtension));
     }
 
     async importRecording(id: string, title: string, size: number, download: (uri: string) => Promise<void>,
-        month = recordingMonth(Number(id.slice(0, 13)))) {
-        if (!recordingIdPattern.test(id) || !isValidRecordingTitle(title)) throw new Error('Invalid recording');
+        month = recordingMonth(Number(id.slice(0, 13))), extension?: string) {
+        if (!recordingIdPattern.test(id) || !isValidRecordingTitle(title)
+            || (extension !== undefined && !isSupportedRecordingExtension(extension))) throw new Error('Invalid recording');
+        const normalizedExtension = optionalRecordingExtension(extension);
         const temporary = new File(Paths.cache, `recording-${id}.tmp`);
         try {
             await download(temporary.uri);
             if (!temporary.exists || !temporary.size || temporary.size !== size) throw new RecordingTransferError('incomplete_download');
             if (await this.getRecording(id)) throw new RecordingTransferError('local_name_taken');
             const storage = androidRecordingStorage();
-            if (storage) await storage.importFile(id, title, temporary, month);
-            else await savePrivate(id, title, temporary, month);
+            if (storage) await storage.importFile(id, title, temporary, month, normalizedExtension);
+            else await savePrivate(id, title, temporary, month, normalizedExtension);
         } finally {
             // File.move changes the source object's URI.
             const leftover = new File(Paths.cache, `recording-${id}.tmp`);
@@ -652,9 +693,10 @@ class FileSystemService {
             return;
         }
         const current = new File(recording.uri);
-        if (new File(current.parentDirectory, title + recordingExtension).exists) throw new Error('Name in use');
-        current.rename(title + recordingExtension);
-        await AsyncStorage.setItem(privateIndex + recording.id, recordingMonth(recording.startedAt) + '/' + title);
+        const targetName = recordingFileName({ title, extension: recording.extension });
+        if (new File(current.parentDirectory, targetName).exists) throw new Error('Name in use');
+        current.rename(targetName);
+        await AsyncStorage.setItem(privateIndex + recording.id, encodePrivatePath(recordingMonth(recording.startedAt), title, recording.extension));
     }
 
     async deleteRecording(recording: LocalRecording): Promise<void> {
@@ -671,7 +713,7 @@ class FileSystemService {
     }
 
     async exportRecording(recording: LocalRecording): Promise<SaveUserFileResult> {
-        return this.exportBinaryFile(recording.uri, recording.title + recordingExtension, 'audio/mp4');
+        return this.exportBinaryFile(recording.uri, recordingFileName(recording), recordingMimeType(recording.extension));
     }
 
     private isRestrictedDownloadsError(error: unknown): boolean {
