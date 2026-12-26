@@ -39,10 +39,15 @@ export async function setUsageEnabled(enabled: boolean) {
     if (!target || !usage) return;
     if (enabled && !await requestSpecialAccess(usage.checkForPermission, () => usage.showUsageAccessSettings('com.lvtian'))) return;
     if (phoneDestination()?.scope !== target.scope) return;
-    active?.abort();
-    await serialize(() => enabled
-        ? AsyncStorage.setItem(storageKey(target.scope), String(Date.now()))
-        : AsyncStorage.removeItem(storageKey(target.scope)));
+    const key = storageKey(target.scope);
+    if (!enabled) active?.abort();
+    await serialize(async () => {
+        if (!enabled) return AsyncStorage.removeItem(key);
+        // 系统授权恢复时，回到前台可能已经触发补传。仅新连接需要设置起点。
+        if (await AsyncStorage.getItem(key) === null && phoneDestination()?.scope === target.scope) {
+            await AsyncStorage.setItem(key, String(Date.now()));
+        }
+    });
     restart?.();
     await refreshPhoneSchedule();
 }
