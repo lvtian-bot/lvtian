@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { AppState, Platform } from 'react-native';
+import { AppState, Linking, Platform } from 'react-native';
 
 const mockTarget = { credentialsStatus: 'ready', serverUrl: 'https://example.org',
     deviceKeyFingerprint: 'device', workspaceScope: 'main' };
@@ -199,4 +199,33 @@ test('长时间没有定位结果时释放等待，下一周期仍会采集', as
     await jest.advanceTimersByTimeAsync(630_001);
     expect(locate).toHaveBeenCalledTimes(2);
     expect(send).toHaveBeenCalledTimes(1);
+});
+
+test('系统禁止再次弹窗时，手动授予定位权限后返回即生效；切换工作区则放弃原请求', async () => {
+    const api = jest.requireMock<{ getForegroundPermissionsAsync: jest.Mock }>('expo-location');
+    const settings = jest.spyOn(Linking, 'openSettings').mockResolvedValue(undefined);
+    let resume: (() => void) | undefined;
+    const subscription = jest.spyOn(AppState, 'addEventListener').mockImplementation((_type, handler) => {
+        resume = () => (handler as (state: 'active') => void)('active');
+        return { remove: jest.fn() };
+    });
+    try {
+        for (const switched of [true, false]) {
+            mockTarget.workspaceScope = 'main';
+            const denied = { granted: false, canAskAgain: false };
+            api.getForegroundPermissionsAsync.mockResolvedValueOnce(denied).mockResolvedValueOnce(denied)
+                .mockResolvedValueOnce({ granted: true });
+            const connecting = setLocationEnabled(true);
+            await jest.advanceTimersByTimeAsync(1);
+            expect(await isLocationEnabled()).toBe(false);
+            if (switched) mockTarget.workspaceScope = 'other';
+            resume?.();
+            await connecting;
+            expect(await isLocationEnabled()).toBe(!switched);
+        }
+        expect(settings).toHaveBeenCalledTimes(2);
+    } finally {
+        settings.mockRestore();
+        subscription.mockRestore();
+    }
 });

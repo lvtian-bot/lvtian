@@ -26,7 +26,6 @@
     "emptySources": "收到通知后，对应应用会出现在这里。",
     "usage": "同步 App 使用记录",
     "usageHint": "每天同步一次应用使用时段和屏幕交互记录，长期保存在绿天服务器。",
-    "title": "手机上下文",
     "location": "同步位置",
     "locationHint": "位置记录将长期保存在绿天服务器。前台每 10 分钟采集一次，后台每 4 小时一次，00:00 至 08:00 暂停后台定位。"
   },
@@ -383,6 +382,11 @@
     "title": "连接器",
     "connect": "连接",
     "reauthorize": "重新授权",
+    "phone": {
+      "location": "位置",
+      "usage": "App 使用记录",
+      "notification": "手机通知"
+    },
     "workspace": {
       "authorized": "已授权",
       "disconnect": "断开连接",

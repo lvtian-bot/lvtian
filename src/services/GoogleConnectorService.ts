@@ -13,7 +13,7 @@ const REQUEST_TIMEOUT_MS = 10000;
 
 const statuses = ['disconnected', 'authorizing', 'connected', 'needs_reauth', 'verification_unavailable'] as const;
 export type ConnectorStatus = typeof statuses[number];
-export const GOOGLE_WORKSPACE_PRODUCTS = ['gmail', 'drive', 'calendar', 'tasks'] as const;
+export const GOOGLE_WORKSPACE_PRODUCTS = ['gmail', 'calendar', 'drive', 'tasks'] as const;
 export type GoogleWorkspaceProduct = typeof GOOGLE_WORKSPACE_PRODUCTS[number];
 export interface GoogleWorkspaceSnapshot {
     status: ConnectorStatus;

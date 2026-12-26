@@ -3,7 +3,9 @@ import { requireOptionalNativeModule } from 'expo';
 import { AppState, Linking, Platform } from 'react-native';
 import type { LocationSample } from '../../shared/locationContext';
 import { useAssistantStore } from '../store/useAssistantStore';
-import { addPhoneJob, phoneDestination, phoneSchedulerAvailable, refreshPhoneSchedule, sendPhoneBatch } from './phoneContextSync';
+import {
+    addPhoneJob, phoneDestination, phoneSchedulerAvailable, refreshPhoneSchedule, requestSpecialAccess, sendPhoneBatch,
+} from './phoneContextSync';
 import {
     BACKGROUND_LOCATION_MINUTES, FOREGROUND_LOCATION_MS, backgroundLocationAllowed, locationDelayMs,
 } from './locationSchedule';
@@ -29,6 +31,11 @@ export function locationSettingsKey(state = useAssistantStore.getState()) {
 export async function isLocationEnabled(): Promise<boolean> {
     const key = locationSettingsKey();
     return !!key && !!location && (await AsyncStorage.getItem(key)) !== null;
+}
+
+export async function locationAccess() {
+    if (!location || !(await location.getForegroundPermissionsAsync()).granted) return 'denied';
+    return (await location.getBackgroundPermissionsAsync()).granted ? 'granted' : 'foreground';
 }
 
 let generation = 0;
@@ -72,13 +79,14 @@ export async function setLocationEnabled(enabled: boolean): Promise<void> {
         const permission = await location.getForegroundPermissionsAsync();
         if (key !== locationSettingsKey()) return;
         if (!permission.granted && permission.canAskAgain === false) {
-            await Linking.openSettings();
-            return;
+            if (!await requestSpecialAccess(async () => (await location.getForegroundPermissionsAsync()).granted,
+                () => Linking.openSettings())) return;
+        } else {
+            if (!permission.granted && !(await location.requestForegroundPermissionsAsync()).granted) return;
+            if (key !== locationSettingsKey()) return;
+            // Android 11 起后台授权会打开系统设置。拒绝后台定位仍可使用前台定位。
+            await location.requestBackgroundPermissionsAsync().catch(() => undefined);
         }
-        if (!permission.granted && !(await location.requestForegroundPermissionsAsync()).granted) return;
-        if (key !== locationSettingsKey()) return;
-        // Android 11 起后台授权会打开系统设置。拒绝后台定位仍可使用前台定位。
-        await location.requestBackgroundPermissionsAsync().catch(() => undefined);
         if (key !== locationSettingsKey()) return;
     }
     invalidateSync();

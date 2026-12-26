@@ -64,8 +64,9 @@ export function GoogleWorkspaceConnectorSection({ view }: Props) {
                     const status = snapshot?.services[product];
                     const connected = status === 'connected';
                     const value = connected ? t('connectors.workspace.authorized')
-                        : status && status !== 'verification_unavailable' ? t(`connectors.status.${status}`)
-                            : status || failure ? t('connectors.status.unknown') : t('connectors.connect');
+                        : status === 'authorizing' || status === 'needs_reauth' ? t(`connectors.status.${status}`)
+                            : status === 'verification_unavailable' || (!status && failure)
+                                ? t('connectors.status.unknown') : t('connectors.connect');
                     const productBusy = busyProduct === product && (busy === 'connect' || busy === 'disconnect');
                     const canInteract = !isChanging && (connected ? Boolean(disconnect) : Boolean(connect));
                     return (

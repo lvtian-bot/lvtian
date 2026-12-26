@@ -14,8 +14,8 @@ export function phoneDestination(state = useAssistantStore.getState()) {
 }
 export type PhoneDestination = NonNullable<ReturnType<typeof phoneDestination>>;
 
-// 特殊访问权限通过系统设置授予。只有返回绿天且权限确实生效时才打开开关。
-export async function requestSpecialAccess(check: () => Promise<boolean> | boolean, open: () => void) {
+// 特殊访问权限通过系统设置授予。只有返回绿天且权限确实生效时才建立连接。
+export async function requestSpecialAccess(check: () => Promise<boolean> | boolean, open: () => void | Promise<void>) {
     if (await check()) return true;
     await new Promise<void>((resolve, reject) => {
         const subscription = AppState.addEventListener('change', state => {
@@ -27,7 +27,7 @@ export async function requestSpecialAccess(check: () => Promise<boolean> | boole
             subscription.remove();
             resolve();
         }
-        try { open(); } catch (error) { reject(error); finish(); }
+        Promise.resolve().then(open).catch(error => { reject(error); finish(); });
     });
     return check();
 }

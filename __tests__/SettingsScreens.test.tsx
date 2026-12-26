@@ -23,13 +23,8 @@ import { theme } from '../src/utils/theme';
 
 const mockNavigate = jest.fn();
 let mockLocationAvailable = false;
-const mockLocationChange = jest.fn();
-const mockLocationRead = jest.fn();
 jest.mock('../src/services/locationSync', () => ({
     get locationAvailable() { return mockLocationAvailable; },
-    locationSettingsKey: (state: { workspaceScope?: string }) => state.workspaceScope,
-    isLocationEnabled: () => mockLocationRead(),
-    setLocationEnabled: (enabled: boolean) => mockLocationChange(enabled),
 }));
 let mockChatNotificationsAvailable = true;
 
@@ -222,27 +217,6 @@ describe('设置页面', () => {
         // 验证缓存管理已被彻底移除
         expect(allTexts).not.toContain('本地缓存管理');
         expect(allTexts).not.toContain('缓存管理');
-    });
-
-    it('位置开关按工作区恢复，授权拒绝后保持关闭，切换工作区不沿用原开关', async () => {
-        mockLocationAvailable = true;
-        mockLocationRead.mockResolvedValue(false);
-        useAssistantStore.setState({ workspaceScope: 'main' });
-        await ReactTestRenderer.act(async () => { currentRenderer = ReactTestRenderer.create(<AppSettingsScreen />); });
-        const toggle = () => currentRenderer!.root.findAllByType(Switch)
-            .find(row => row.props.accessibilityLabel === '同步位置')!.props;
-        expect(toggle().value).toBe(false);
-        expect(mockLocationChange).not.toHaveBeenCalled();
-        await ReactTestRenderer.act(async () => toggle().onValueChange(true));
-        expect(mockLocationChange).toHaveBeenCalledWith(true);
-        expect(toggle().value).toBe(false);
-        mockLocationRead.mockResolvedValueOnce(true);
-        await ReactTestRenderer.act(async () => toggle().onValueChange(true));
-        expect(toggle().value).toBe(true);
-        await ReactTestRenderer.act(async () => { useAssistantStore.setState({ workspaceScope: 'other' }); });
-        expect(toggle().value).toBe(false);
-        await ReactTestRenderer.act(async () => { useAssistantStore.setState({ workspaceScope: undefined }); });
-        expect(currentRenderer!.root.findAllByType(SettingsRow).some(row => row.props.title === '同步位置')).toBe(false);
     });
 
     it('头像大小只提供 50、60、70 dp，点选任意档位后立刻收起弹窗', async () => {

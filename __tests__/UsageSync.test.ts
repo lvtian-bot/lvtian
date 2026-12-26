@@ -123,3 +123,45 @@ test('权限在查询期间撤销时不发送，授权恢复后可重新查询',
     await syncUsage();
     expect(send).toHaveBeenCalledTimes(1);
 });
+
+test('重新授权沿用上次确认时间，主动断开再连接才重设起点', async () => {
+    await setUsageEnabled(true);
+    jest.setSystemTime(start + day);
+    await syncUsage();
+    usage.queryEvents.mockClear();
+    jest.setSystemTime(start + 2 * day);
+    usage.checkForPermission.mockResolvedValueOnce(false);
+    await syncUsage();
+    expect(usage.queryEvents).not.toHaveBeenCalled();
+
+    await setUsageEnabled(true);
+    await syncUsage();
+    expect(usage.queryEvents).toHaveBeenCalledWith(start + day, start + 2 * day);
+
+    await setUsageEnabled(false);
+    const connectedAt = start + 4 * day;
+    jest.setSystemTime(connectedAt);
+    await setUsageEnabled(true);
+    await syncUsage();
+    expect(usage.queryEvents).toHaveBeenCalledTimes(1);
+    jest.setSystemTime(connectedAt + day);
+    await syncUsage();
+    expect(usage.queryEvents).toHaveBeenLastCalledWith(connectedAt, connectedAt + day);
+});
+
+test('授权返回时已在进行的补传不会被再次连接取消', async () => {
+    await setUsageEnabled(true);
+    jest.setSystemTime(start + day);
+    usage.queryEvents.mockResolvedValueOnce([{ eventType: 1, timeStamp: start + 1, packageName: 'org.app' }]);
+    let complete!: () => void;
+    send.mockImplementationOnce(() => new Promise<void>(resolve => { complete = resolve; }));
+    const inFlight = syncUsage();
+    await jest.advanceTimersByTimeAsync(1);
+    const signal = send.mock.calls[0][1].signal as AbortSignal;
+    await setUsageEnabled(true);
+    complete();
+    await inFlight;
+    expect(signal.aborted).toBe(false);
+    await syncUsage();
+    expect(usage.queryEvents).toHaveBeenCalledTimes(1);
+});
