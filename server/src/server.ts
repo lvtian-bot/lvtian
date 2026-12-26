@@ -40,6 +40,8 @@ import { handleMomentsHttp } from './momentsHttp.js';
 import { AccountUsageService } from './accountUsage.js';
 import { handleAccountUsageHttp } from './accountUsageHttp.js';
 import { RecordingService } from './recordingService.js';
+import { appendPhoneEvents } from './phoneEvents.js';
+import { appendLocations } from './locationHistory.js';
 import { recordingHttp } from './recordingHttp.js';
 import { ModelCredentialsService } from './modelCredentials.js';
 import { handleModelCredentialsHttp, isModelCredentialsPath } from './modelCredentialsHttp.js';
@@ -709,6 +711,23 @@ export class LvtianServer {
             }
             authFingerprint = auth.fingerprint;
             trace?.('authorizedMs');
+        }
+
+        if (pathname === '/api/context/locations' || pathname === '/api/context/notifications' || pathname === '/api/context/usage') {
+            const reply = (status: number) => sendJson(req, res, status, { accepted: status === 200 }, { 'Cache-Control': 'no-store' });
+            if (!authFingerprint) return reply(403);
+            if (req.method !== 'POST') return reply(405);
+            const batch = await this.readJsonBody<unknown>(req, pathname === '/api/context/locations' ? 32 * 1024 : 256 * 1024).catch(() => null);
+            if (this.isDraining) return reply(503);
+            try {
+                const workspace = this.fileManager.getSystemInfo().workspaceDir;
+                const scope = this.sessionManager.storage.workspaceScope;
+                if (pathname === '/api/context/locations') return reply(appendLocations(workspace, scope, authFingerprint, batch));
+                const kind = pathname === '/api/context/notifications' ? 'notification' : 'usage';
+                return reply(appendPhoneEvents(workspace, scope, authFingerprint, kind, batch));
+            } catch {
+                return reply(503);
+            }
         }
 
         if (pathname.startsWith('/api/recordings/')) {

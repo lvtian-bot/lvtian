@@ -158,6 +158,7 @@
 
 - **分层协作**：`App.tsx` 为应用主入口（Provider 初始化与状态挂载）；`navigation/` 与 `screens/` 构成 UI 层；核心业务逻辑下沉 `services/`（业务中枢）；全局状态由 `store/`（Zustand）管理。
 - **连接配置、鉴权、聊天缓存与待发送队列**：`connectionConfig.ts` 管理 AsyncStorage 中的服务地址和 SecureStore 中的设备 Ed25519 私钥种子（`lvtian_device_key_seed_v1`）；`chatOutbox.ts` 会在清理遗留静态令牌 `lvtian_assistant_token` 前安全迁移旧版尚未送达的待发/待撤销队列及工作区队列至新设备指纹身份；`deviceKeyCrypto.ts` 与 `assistantAuthSession.ts` 计算 OpenSSH 公钥/`SHA256:` 指纹并在端侧完成 `SSHSIG` v1（`lvtian-auth-v1`）签名及 24 小时内存会话令牌兑换、时钟偏差纠正与过期刷新，服务端按 `~/.config/lvtian/authorized_keys` 验签授权；聊天缓存只作可丢弃的首屏快显。服务端由 `SessionManager` 在工作区 `.lvtian/chat/` 保存 SQLite 历史和按内容去重的直接附件。项目交付文件保留链接。待发送与待撤销队列独立持久化，按服务地址、设备公钥指纹与工作区隔离。缓存与队列读取均不阻断连接，旧混存数据不读取或迁移，启动时直接清理。详见 `docs/服务端/服务端架构与协议.md`。
+- **Android 手机上下文**：位置、App 使用记录和通知分别授权，按设备和工作区隔离，服务端在工作区 `.lvtian/context/context.sqlite` 长期保留。通知仅由 `lvtian-notification-listener` 对选中的应用提取并暂存正文。详见[上下文与记忆](docs/服务端/上下文与记忆.md#手机通知)。
 - **微信 ClawBot**：可选 iLink 入口支持本人绑定的个人微信私聊文字，复用固定 `main` 和 App 审批。所有完成消息用最近入站会话上下文尽力投递微信（仅试一次、不重试排队），并支持“正在输入”状态；App 同步完整聊天并正常通知。详见 [微信 ClawBot 接入](docs/服务端/微信ClawBot接入.md)。
 - **闪念数据链路**：`CloudService` 调用 `WebDavProvider` 读取云端正文。展示副本交给 `displayCache`，待提交操作独立保存在 `flashOutbox`。每次提交在最新正文上按条重放，遇到版本变化重新读取。两端改写同一条时保留两份。详见[闪念业务逻辑](docs/闪念与待办/闪念与待办业务逻辑.md)。
 - **录音云端副本**：新录音分块上传至绿天服务器，按需续传。手机配置千问 API Key 与模型，手动启动转写后读取进度与结果。服务端执行转写和总结。成品按原文件名和年月存入服务账号的 `~/Recordings/YYYY/MM/`，任务状态留在工作区。服务器直接扫描年月目录中的 M4A/AAC/MP3，保留原始格式与扩展名，列表按年月和完整文件名（含扩展名）合并本机与服务器录音，无需上传登记。详见[本地录音](docs/录音/本地录音.md)。
@@ -176,7 +177,7 @@ lvtian/
 ├── app.config.js                    # Expo 动态配置与内联自定义插件
 ├── shared/chatProtocol.d.ts         # 手机端与服务端共用的聊天报文类型
 ├── server/                          # 独立常驻服务端 (DSH Web / MCP / 微信 / 文件 / 动态)
-├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures, lvtian-http)
+├── modules/                         # 本地 Expo 原生模块 (lvtian-recording-storage, lvtian-recording-waveform, lvtian-chat-table-gestures, lvtian-http, lvtian-notification-listener)
 ├── patches/                         # patch-package 补丁 (expo-audio+58.0.12.patch)
 ├── scripts/                         # Web 编辑器与预览构建脚本 (build-editor.js, build-preview.js)
 ├── .github/                         # CI 检查、Android 正式包/OTA 及服务端自动部署流水线

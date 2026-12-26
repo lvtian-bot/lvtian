@@ -11,6 +11,8 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
+import { appendLocations } from '../dist/locationHistory.js';
+import { appendPhoneEvents } from '../dist/phoneEvents.js';
 import { readCaptures } from './fixtures/contextCapturePlugin.mjs';
 
 const tool = 'lvtian_subagent_at';
@@ -41,6 +43,10 @@ async function setup(t, mode, maxDepth) {
     const delegate = cwd => ({ name: tool, args: { name: 'target', description: '核对目录', prompt: '目标验证', cwd } });
     const spawn = name => ({ name: 'subagent', args: { name, description: '验证后代', prompt: name } });
     const commands = {
+        '查询位置': { name: 'lvtian_phone_context', args: { kind: 'location' } },
+        '查询通知': { name: 'lvtian_phone_context', args: { kind: 'notification',
+            start: '2026-01-01T08:00:00+08:00', end: '2026-01-01T09:00:00+08:00', limit: 10 } },
+        '查询使用记录': { name: 'lvtian_phone_context', args: { kind: 'usage' } },
         '同目录独立': { name: tool, args: { ...delegate(workspace).args, prompt: 'independent' } },
         independent: spawn('independent-child'),
         '带历史分身': { name: 'subagent_fork', args: { name: 'forked', description: '验证分身', prompt: 'forked' } },
@@ -80,7 +86,7 @@ async function setup(t, mode, maxDepth) {
         assert.equal(statuses.at(-1)?.[0], 'done', JSON.stringify(statuses));
         return (await captured()).at(-1);
     }
-    return { ask, captured, engine, dshProfileDir };
+    return { ask, captured, engine, dshProfileDir, workspace };
 }
 
 test('真实 Web：只有完全权限的本人主聊天能指定目录，独立子代理首请求加载目标指令并回传', { timeout: 45000 }, async t => {
@@ -105,6 +111,7 @@ test('真实 Web：只有完全权限的本人主聊天能指定目录，独立�
     const [child, read] = requests.filter(delegated);
     assert.ok(child, '缺少独立子代理请求');
     assert.ok(!child.tools.includes(tool));
+    assert.ok(!child.tools.includes('lvtian_phone_context'));
     assert.ok(child.tools.includes('send_message'));
     assert.ok(!child.tools.some(name => name.endsWith('_goal') || name === 'ask_user_question' || name.startsWith('schedule_')));
     const instructions = child.messages.filter(m => m.source?.kind === 'agent-instructions');
@@ -170,4 +177,36 @@ test('真实 Web：显式原生委派深度仍生效', async t => {
     const response = await ask('指定目标');
     assert.match(body(response.messages.findLast(m => m.role === 'tool')), /depth/i);
     assert.ok(!(await captured()).some(delegated));
+});
+
+test('真实 Web：仅本人主聊天按需查询位置、通知和使用记录，任务交付和其他会话没有查询入口', { timeout: 30000 }, async t => {
+    const { ask, workspace } = await setup(t, 'workspace-write');
+    appendLocations(workspace, 'main', 'test-device', { workspaceScope: 'main', samples: [{
+        capturedAt: Date.UTC(2026, 0, 1), latitude: 1.2345, longitude: 0, accuracy: 50, utcOffsetMinutes: 480,
+    }] });
+    const sample = { capturedAt: Date.UTC(2026, 0, 1), packageName: 'org.calendar', appName: '日历',
+        title: '日程', text: '晨会提醒', keyHash: 'f'.repeat(64) };
+    assert.equal(appendPhoneEvents(workspace, 'main', 'test-device', 'notification', {
+        workspaceScope: 'main', samples: [sample, { ...sample, capturedAt: sample.capturedAt + 3600_000, text: '范围外提醒' }],
+    }), 200);
+    assert.equal(appendPhoneEvents(workspace, 'main', 'test-device', 'usage', {
+        workspaceScope: 'main', samples: [{ capturedAt: sample.capturedAt, packageName: 'org.reader', event: 'resumed' },
+            { capturedAt: sample.capturedAt + 100, packageName: 'org.reader', event: 'paused' }],
+    }), 200);
+    const first = await ask('普通问题');
+    assert.ok(first.tools.includes('lvtian_phone_context'));
+    assert.doesNotMatch(first.messages.map(body).join(' '), /1\.2345|晨会提醒|org\.reader/);
+    const result = await ask('查询位置');
+    const content = body(result.messages.findLast(m => m.role === 'tool'));
+    assert.match(content, /1\.2345/);
+    assert.doesNotMatch(content, /test-device|晨会提醒|org\.reader/);
+    const query = async input => JSON.parse(body((await ask(input)).messages.findLast(m => m.role === 'tool')));
+    assert.deepEqual(await query('查询通知'), { kind: 'notification', items: [
+        { capturedAt: '2026-01-01T00:00:00.000Z', packageName: 'org.calendar', appName: '日历', title: '日程', text: '晨会提醒' },
+    ] });
+    assert.deepEqual(await query('查询使用记录'), { kind: 'usage', items: [
+        { capturedAt: '2026-01-01T00:00:00.100Z', packageName: 'org.reader', event: 'paused' },
+    ] });
+    assert.ok(!(await ask('任务交付', 'main', 'task_report')).tools.includes('lvtian_phone_context'));
+    assert.ok(!(await ask('其他会话', 'other')).tools.includes('lvtian_phone_context'));
 });

@@ -19,6 +19,17 @@
     "identity": "Agent identity",
     "persona": "Agent persona"
   },
+  "phoneContext": {
+    "notification": "Sync notifications",
+    "notificationHint": "Only notifications from selected apps are synced, promptly in the foreground and about hourly in the background. They are kept on the Lvtian server indefinitely.",
+    "selectApps": "Select apps",
+    "emptySources": "Apps appear here after you receive a notification.",
+    "usage": "Sync app usage",
+    "usageHint": "App usage and screen activity are synced daily and kept on the Lvtian server indefinitely.",
+    "title": "Phone context",
+    "location": "Sync location",
+    "locationHint": "Location history is kept on the Lvtian server indefinitely. Location is collected every 10 minutes while the app is open and every 4 hours in the background. Background collection pauses from midnight to 8 AM."
+  },
   "chatNotifications": {
     "settings": "Notifications",
     "title": "Lvtian",

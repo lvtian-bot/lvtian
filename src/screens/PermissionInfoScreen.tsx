@@ -4,6 +4,9 @@ import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 
+import { notificationSyncAvailable } from '../services/notificationSync';
+import { usageAvailable } from '../services/usageSync';
+import { locationAvailable } from '../services/locationSync';
 import { pageCardStyles } from '../components/pageCardStyles';
 import { theme } from '../utils/theme';
 import { useSettingsFont } from '../components/settings';
@@ -52,6 +55,27 @@ export const PermissionInfoScreen = () => {
                         />
                     </React.Fragment>
                 ))}
+                {notificationSyncAvailable && (
+                    <>
+                        <View style={styles.separator} />
+                        <PermissionItem icon="bell-outline" title={t('phoneContext.notification')}
+                            description={t('phoneContext.notificationHint')} />
+                    </>
+                )}
+                {usageAvailable && (
+                    <>
+                        <View style={styles.separator} />
+                        <PermissionItem icon="chart-timeline-variant" title={t('phoneContext.usage')}
+                            description={t('phoneContext.usageHint')} />
+                    </>
+                )}
+                {locationAvailable && (
+                    <>
+                        <View style={styles.separator} />
+                        <PermissionItem icon="map-marker-outline" title={t('phoneContext.location')}
+                            description={t('phoneContext.locationHint')} />
+                    </>
+                )}
             </View>
         </ScrollView>
     );
