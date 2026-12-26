@@ -89,10 +89,10 @@ export const PreviewScreen = () => {
     const lastDisplay = useRef<{ rawText: string; text: string } | undefined>(undefined);
     const imageReleases = useRef<Array<() => void>>([]);
     const releaseImages = () => imageReleases.current.splice(0).forEach(release => release());
-    const sendContentToWebView = useCallback(async (rawText: string, loadId: number) => {
+    const sendContentToWebView = useCallback(async (rawText: string) => {
         if (!webViewRef.current) return;
         const renderId = ++renderRequestIdRef.current;
-        const isStale = () => loadRequestIdRef.current !== loadId || renderRequestIdRef.current !== renderId;
+        const isStale = () => renderRequestIdRef.current !== renderId;
 
         releaseImages();
         const show = (text: string) => {
@@ -244,12 +244,10 @@ export const PreviewScreen = () => {
         }
     }, [colors, font, isWebViewReady, isReadyForCurrentTarget]);
 
-    // 首次定位前先应用字号与行高，缓存、远端和图片替换均携带相同的源行。
-    useEffect(() => {
-        if (isWebViewReady && isReadyForCurrentTarget) {
-            sendContentToWebView(content, loadRequestIdRef.current);
-        }
-    }, [isWebViewReady, isReadyForCurrentTarget, content, sendContentToWebView]);
+    // 图片读取独立于正文刷新间隔。恢复焦点时重新接管图片，正文相同则保留阅读位置。
+    useFocusEffect(useCallback(() => {
+        if (isWebViewReady && isReadyForCurrentTarget) sendContentToWebView(content);
+    }, [isWebViewReady, isReadyForCurrentTarget, content, sendContentToWebView]));
 
     useFocusEffect(useCallback(() => {
         // 每个目标持有独立的图片引用。短时间返回仍沿用当前 WebView。

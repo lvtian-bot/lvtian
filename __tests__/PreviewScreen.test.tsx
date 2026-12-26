@@ -36,7 +36,7 @@ const mockGoBack = jest.fn();
 const mockNavigate = jest.fn();
 const mockWebPostMessage = jest.fn();
 const mockWebInjectJs = jest.fn();
-const mockFocusCleanups = new Set<() => void>();
+let mockFocused = true;
 
 jest.mock('@react-navigation/native', () => {
     const ReactModule = require('react');
@@ -44,12 +44,7 @@ jest.mock('@react-navigation/native', () => {
         useNavigation: () => ({ goBack: mockGoBack, navigate: mockNavigate }),
         useRoute: () => ({ name: 'Preview', params: mockParams }),
         useFocusEffect: (effect: () => void | (() => void)) => {
-            ReactModule.useEffect(() => {
-                const cleanup = effect();
-                if (typeof cleanup !== 'function') return;
-                mockFocusCleanups.add(cleanup);
-                return () => { mockFocusCleanups.delete(cleanup); cleanup(); };
-            }, [effect]);
+            ReactModule.useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]);
         },
     };
 });
@@ -99,6 +94,11 @@ describe('PreviewScreen 预览页加固', () => {
         });
     };
 
+    const focus = (value: boolean) => {
+        mockFocused = value;
+        renderer!.update(<SafeAreaProvider initialMetrics={safeAreaMetrics}><PreviewScreen /></SafeAreaProvider>);
+    };
+
     const sendWebMessage = async (type: string, payload?: unknown) => {
         const webView = renderer!.root.findByType(WebView);
         await act(async () => {
@@ -117,7 +117,7 @@ describe('PreviewScreen 预览页加固', () => {
 
     beforeEach(() => {
         jest.clearAllMocks();
-        mockFocusCleanups.clear();
+        mockFocused = true;
         jest.spyOn(Alert, 'alert').mockImplementation(() => {});
         jest.spyOn(fsService, 'getCacheDirectoryUri').mockReturnValue('file:///cache/');
         jest.spyOn(previewImages, 'resolveOnlineMarkdownImages').mockImplementation(
@@ -307,6 +307,23 @@ describe('PreviewScreen 预览页加固', () => {
         });
     });
 
+    it('30秒内从编辑器返回不重读正文，重新加载中断的图片并忽略上次结果', async () => {
+        const text = '![pic](a.png)';
+        const read = jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: text, mtime: 1 });
+        const first = Promise.withResolvers<string>();
+        const resolve = jest.mocked(previewImages.resolveOnlineMarkdownImages)
+            .mockReturnValueOnce(first.promise).mockResolvedValueOnce('![pic](file:///new.png)');
+        await mount({ filePath: '/notes.md', source: 'server' });
+        await sendWebMessage('ON_READY');
+        await act(async () => { focus(false); });
+        await act(async () => { focus(true); });
+        await act(async () => { first.resolve('![pic](file:///old.png)'); });
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(resolve).toHaveBeenCalledTimes(2);
+        expect(postedMessages().filter(message => message.type === 'SET_CONTENT').map(message => message.payload))
+            .toEqual([{ content: text }, { content: '![pic](file:///new.png)' }]);
+    });
+
     it('后发起的请求先返回时忽略旧请求结果，失焦后取消在途请求与图片二次推送', async () => {
         let resolveFirst!: (snapshot: onlineFiles.OnlineFileSnapshot) => void;
         let resolveSecond!: (snapshot: onlineFiles.OnlineFileSnapshot) => void;
@@ -361,8 +378,8 @@ describe('PreviewScreen 预览页加固', () => {
             );
         });
         await sendWebMessage('ON_READY');
+        await act(async () => { focus(false); });
         await act(async () => {
-            mockFocusCleanups.forEach(cleanup => cleanup());
             resolveImg('![pic](file:///cache/img_server_1.png)');
         });
         const afterBlurPayloads = postedMessages().filter(msg => msg.type === 'SET_CONTENT');
@@ -379,8 +396,8 @@ describe('PreviewScreen 预览页加固', () => {
         );
 
         await mount({ filePath: '/docs/slow.md', source: 'server', title: 'slow.md' });
+        await act(async () => { focus(false); });
         await act(async () => {
-            mockFocusCleanups.forEach(cleanup => cleanup());
             rejectPending(new Error('late network error'));
         });
 

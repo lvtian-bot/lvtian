@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { watchRecordingNotes, type RecordingNotes } from '../src/services/recordingTranscription';
 import { parseTranscript } from '../server/src/recordingTranscript';
 import { readRecordingSettings, saveRecordingField } from '../src/services/recordingSettings';
+import { finishTransfer, useRecordingTransfers } from '../src/services/recordingTransfers';
 import { recordingServer } from '../src/services/recordingServer';
 import { AppState } from 'react-native';
 import * as Network from 'expo-network';
@@ -46,6 +47,7 @@ beforeEach(async () => {
     for (const f of fsService.displayCacheDirectory().list()) f.delete();
     useAssistantStore.setState({ serverUrl, deviceKeyFingerprint: 'device' });
     api.mockReset();
+    useRecordingTransfers.setState({ items: {}, revision: 0 });
 });
 afterEach(() => { jest.restoreAllMocks(); });
 
@@ -163,6 +165,30 @@ it('重开详情先显示缓存，服务端未确认的付费任务不会自动�
     expect(api.mock.calls.every(([, opts]) => opts.method === 'GET')).toBe(true);
     api.mockRejectedValueOnce(new Error('offline'));
     expect((await run('open')).transcript).toBe(transcript);
+});
+
+it.each([false, true])('自动上传中下拉合并为一次后续手动重试，切换设备后丢弃旧意图 %s', async changeDevice => {
+    jest.useFakeTimers();
+    const other = { ...local, id: '1796137000000-b1b2c3d4e5f67890', title: 'other' };
+    const target = recordingServer()!;
+    finishTransfer(other.id, false, target.scope);
+    await queueRecordingUpload(local);
+    const read = jest.spyOn(fsService, 'getRecording').mockImplementation(async id => id === local.id ? local : other);
+    jest.spyOn(fsService, 'recordingChunks').mockResolvedValue(1);
+    const blocked = Promise.withResolvers<never>();
+    api.mockReturnValueOnce(blocked.promise).mockRejectedValue(new Error('network'));
+    const stop = startRecordingUploads();
+    try {
+        await jest.advanceTimersByTimeAsync(0);
+        expect(api).toHaveBeenCalledTimes(1);
+        resumeRecordingUploads();
+        resumeRecordingUploads();
+        if (changeDevice) useAssistantStore.setState({ deviceKeyFingerprint: 'another' });
+        blocked.reject(Object.assign(new Error('conflict'), { status: 412 }));
+        await jest.advanceTimersByTimeAsync(0);
+        expect(read.mock.calls.filter(([id]) => id === other.id)).toHaveLength(changeDevice ? 0 : 1);
+        expect(api).toHaveBeenCalledTimes(changeDevice ? 1 : 2);
+    } finally { stop(); jest.useRealTimers(); }
 });
 
 it('自动上传失败不定时重试，手动刷新和网络恢复才补传，切换设备不重放', async () => {

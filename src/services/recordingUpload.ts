@@ -139,19 +139,17 @@ export function startRecordingUploads() {
     let stopped = false;
     let running = false;
     let again = false;
+    type Retry = { scope: string; ids: Set<string> };
+    let currentManual: Retry | undefined;
+    let nextManual: Retry | undefined;
     let offline = false;
-    async function drain(manual: boolean) {
+    async function drain(manual?: Set<string>) {
         const target = recordingServer();
         if (!target) return;
         if ((await Network.getNetworkStateAsync()).isConnected === false) { offline = true; return; }
         const start = prefix(target);
         const ids = new Set((await AsyncStorage.getAllKeys()).filter(key => key.startsWith(start)).map(key => key.slice(start.length)));
-        // 显式重试同时涵盖此前手动发起、未进入自动队列的上传，绝不扫描补传其他历史录音。
-        if (manual) {
-            for (const [id, transfer] of Object.entries(useRecordingTransfers.getState().items)) {
-                if ('failed' in transfer && transfer.uploadScope === target.scope) ids.add(id);
-            }
-        }
+        manual?.forEach(id => ids.add(id));
         for (const id of ids) {
             if (stopped) return;
             requireCurrent(target);
@@ -161,17 +159,34 @@ export function startRecordingUploads() {
             if (!local) { await AsyncStorage.removeItem(key); continue; }
             const pending = await AsyncStorage.getItem(key) === 'pending';
             const transfer = useRecordingTransfers.getState().items[id];
-            if (stopped || (!pending && !(manual && transfer && 'failed' in transfer && transfer.uploadScope === target.scope))) continue;
+            const retry = manual?.has(id) && transfer && 'failed' in transfer && transfer.uploadScope === target.scope;
+            if (stopped || (!pending && !retry)) continue;
             await ensureUpload(target, local, pending).catch(() => undefined);
         }
     }
     function run(reason?: 'changed' | 'manual') {
         if (stopped) return;
-        if (running) { again ||= reason === 'changed'; return; }
+        const scope = recordingServer()?.scope;
+        // 保留点击时已失败的上传。稍后才失败的在途录音不属于这次重试。
+        if (reason === 'manual' && scope) {
+            const ids = new Set<string>();
+            for (const [id, state] of Object.entries(useRecordingTransfers.getState().items)) {
+                if (currentManual?.scope === scope && currentManual.ids.has(id)) continue;
+                if ('failed' in state && state.uploadScope === scope) ids.add(id);
+            }
+            if (ids.size) nextManual = { scope, ids };
+        }
+        if (running) {
+            if (reason === 'changed') again = true;
+            return;
+        }
         running = true;
-        drain(reason === 'manual').catch(() => undefined).then(() => {
+        currentManual = nextManual?.scope === scope ? nextManual : undefined;
+        nextManual = undefined;
+        drain(currentManual?.ids).catch(() => undefined).then(() => {
+            currentManual = undefined;
             running = false;
-            if (!stopped && again) { again = false; run(); }
+            if (again || nextManual) { again = false; run(); }
         });
     }
     wake = run;
@@ -182,7 +197,10 @@ export function startRecordingUploads() {
         offline = !state.isConnected;
     });
     const unsubscribe = useAssistantStore.subscribe((next, old) => {
-        if (recordingScope(next) !== recordingScope(old)) run('changed');
+        if (recordingScope(next) !== recordingScope(old)) {
+            nextManual = undefined;
+            run('changed');
+        }
     });
     run();
     return () => {
