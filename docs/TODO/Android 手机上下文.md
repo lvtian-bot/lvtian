@@ -12,6 +12,11 @@
 
 首版不单独采集设备状态，不自动读取截图。日历、邮件等继续使用已有服务端连接器。
 
+## 候选依赖
+
+- 通知可评估 [expo-notification-listener](https://github.com/Amie-dev/expo-notification-listener) 0.1.3。它在前台分发事件，后台尝试启动 Headless JS。应用列表和内容过滤应在手机端持久化之前完成。需实测锁屏后进程重启、通知撤回和重复回调。另一个候选 `@lund133369/expo-notification-listener` 0.2.1 开启采集时会先缓存所有来源，无法在缓存前按选中应用过滤。
+- 使用记录可评估 [@justdice/react-native-usage-stats](https://github.com/justdice/react-native-usage-stats) 0.1.11。其 `queryEvents` 返回事件类型、时间和应用包名。需要验证 React Native 0.88 新架构编译和锁屏查询。
+
 ## 待确定
 
 - 通知的采集与同步频率。

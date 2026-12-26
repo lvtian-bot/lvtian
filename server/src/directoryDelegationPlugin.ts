@@ -7,6 +7,7 @@ import type {} from '@deepseek-ai/dsh-sandbox-policy';
 import type {} from '@deepseek-ai/dsh-subagent';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
+import { installPhoneContext } from './phoneContextPlugin.js';
 import { directoryAdmission } from './directoryDelegationIpc.js';
 import { INDEPENDENT_PRESET } from './webChatPreset.js';
 
@@ -29,6 +30,7 @@ async function directory(input: string): Promise<string> {
 export function apply(ctx: Context, config?: { taskTools?: boolean }): void | (() => void) {
     if (!process.send || !process.connected) return;
     const admission = directoryAdmission();
+    installPhoneContext(ctx, admission);
     if (config?.taskTools) installScheduleAccess(ctx, admission);
     const grants = new WeakMap<Agent, number>();
     const registry = new AgentToolRegistry();
