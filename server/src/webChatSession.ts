@@ -14,7 +14,7 @@ export type ChatUpdate =
     | { kind: 'silent'; messageId: string; backgroundWake: boolean; raw: string }
     | { kind: 'thinking'; content?: { type: 'text'; text: string } }
     | { kind: 'toolStart' | 'toolUpdate'; toolCallId: string; title?: string; status: string; rawInput?: unknown; content?: unknown; toolKind?: string }
-    | { kind: 'progress'; activity?: 'thinking' | 'replying' }
+    | { kind: 'progress'; activity?: 'thinking' | 'working' | 'replying' }
     | { kind: 'usage'; used: number; size: number };
 
 export interface ChatTransport {
@@ -199,7 +199,8 @@ export class WebChatSession implements ChatTransport {
                     if (part.type === 'chunk' && part.attemptId === attempt) {
                         const chunk = part.chunk && typeof part.chunk === 'object' && !Array.isArray(part.chunk) ? part.chunk : undefined;
                         const activity = chunk?.type === 'text-delta' && typeof chunk.text === 'string' && chunk.text.trim() ? 'replying'
-                            : chunk?.type === 'reasoning-delta' ? 'thinking' : undefined;
+                            : (chunk?.type === 'block-start' && chunk.blockType === 'tool-call') || chunk?.type === 'tool-call-delta' ? 'working'
+                                : chunk?.type === 'reasoning-delta' ? 'thinking' : undefined;
                         post({ kind: 'progress', activity });
                     }
                     if (part.type === 'end' && part.attemptId === attempt) attempt = undefined;
@@ -245,6 +246,7 @@ export class WebChatSession implements ChatTransport {
                         for (const block of content) {
                             if (block.type === 'text') post({ kind: 'message', messageId, content: block, checkedSilent: true });
                             if (block.type === 'reasoning') post({ kind: 'thinking', content: { type: 'text', text: block.text } });
+                            if (block.type === 'tool-call') post({ kind: 'progress', activity: 'working' });
                             if (block.type === 'image') {
                                 const { data, attachment } = await raceAbort(
                                     value(remote.attachment({ sessionId, attachment: block.attachment })),
