@@ -25,7 +25,7 @@ import { sameRecordingList, type RecordingItem } from '../services/recordingLibr
 import { useRecordingTransfers } from '../services/recordingTransfers';
 import { recordingScope } from '../services/recordingServer';
 import { useAssistantStore } from '../store/useAssistantStore';
-import { recordingLibrary, transferRecording } from '../services/recordingCloud';
+import { cloudRecordingDuration, recordingLibrary, transferRecording } from '../services/recordingCloud';
 import { getRecordingDuration } from '../services/recordingDuration';
 import type { RecordingStackParamList, RootStackParamList } from '../types/navigation';
 import { auxFontSizes } from '../utils/fontSize';
@@ -39,6 +39,7 @@ const iconWidth = 32;
 const iconGap = 12;
 const startButtonHeight = 48;
 const startButtonBottom = theme.spacing.md;
+const durationKey = (item: RecordingItem) => item.download ? item.download.server + ':' + item.download.recording.id : item.id;
 
 type Props = CompositeScreenProps<
     NativeStackScreenProps<RecordingStackParamList, 'Recordings'>,
@@ -220,19 +221,23 @@ export function RecordingsScreen({ navigation }: Props) {
     useEffect(() => {
         if (!isFocused) return;
         const controller = new AbortController();
-        (async () => {
-            // One at a time keeps the list responsive; results are cached for next time.
-            for (const recording of recordings) {
+        // 两端各自串行读取，云端响应慢不影响显示本地时长。
+        const load = async (items: RecordingItem[]) => {
+            for (const recording of items) {
                 if (controller.signal.aborted) return;
-                if (!recording.local || durationsRef.current[recording.id]) continue;
-                const duration = await getRecordingDuration(recording.local, controller.signal).catch(() => undefined);
+                const key = durationKey(recording);
+                if (durationsRef.current[key]) continue;
+                const duration = await (recording.local ? getRecordingDuration(recording.local, controller.signal)
+                    : cloudRecordingDuration(recording.download!, controller.signal)).catch(() => undefined);
                 if (controller.signal.aborted) return;
                 if (duration) {
-                    durationsRef.current[recording.id] = duration;
-                    setDurations(current => (current[recording.id] === duration ? current : { ...current, [recording.id]: duration }));
+                    durationsRef.current[key] = duration;
+                    setDurations(current => ({ ...current, [key]: duration }));
                 }
             }
-        })();
+        };
+        load(recordings.filter(item => item.local));
+        load(recordings.filter(item => item.download));
         return () => controller.abort();
     }, [isFocused, recordings]);
 
@@ -294,6 +299,9 @@ export function RecordingsScreen({ navigation }: Props) {
                 )}
                 extraData={openId}
                 renderItem={({ item }) => {
+                    const openDetail = () => navigation.navigate('RecordingDetail', { recordingId: item.id, download: item.download });
+                    const summaryTitle = (item.serverRecording ?? item.download?.recording)?.summaryTitle;
+                    const duration = durations[durationKey(item)];
                     const content = <>
                         <View style={styles.itemHeader}>
                             <TouchableOpacity
@@ -305,8 +313,7 @@ export function RecordingsScreen({ navigation }: Props) {
                                 style={styles.itemBody}
                                 activeOpacity={0.65}
                                 disabled={operation !== null}
-                                onPress={() => item.download ? transferRecording(item)
-                                    : navigation.navigate('RecordingDetail', { recordingId: item.id })}
+                                onPress={openDetail}
                             >
                                 <View style={styles.iconBox}>
                                     <Icon name="graphic-eq" size={28} color={colors.textSecondary} />
@@ -315,17 +322,17 @@ export function RecordingsScreen({ navigation }: Props) {
                                     <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
                                     <Text style={styles.details}>{dateFormatter.format(item.startedAt)}</Text>
                                 </View>
-                                {item.local && durations[item.id] ? (
-                                    <Text style={styles.duration}>{formatRecordingTime(durations[item.id])}</Text>
+                                {duration ? (
+                                    <Text style={styles.duration}>{formatRecordingTime(duration)}</Text>
                                 ) : null}
                             </TouchableOpacity>
                             <RecordingTransferButton item={item} disabled={operation !== null} />
                         </View>
-                        {item.local && !!item.serverRecording?.summaryTitle && (
+                        {!!summaryTitle && (
                             <TouchableOpacity accessibilityRole="button" style={styles.summaryRow} activeOpacity={0.65}
-                                disabled={operation !== null} onPress={() => navigation.navigate('RecordingDetail', { recordingId: item.id })}>
+                                disabled={operation !== null} onPress={openDetail}>
                                 <Text style={[styles.summary, { fontSize: font.chatBody - 2 }]} numberOfLines={2}>
-                                    {item.serverRecording.summaryTitle}
+                                    {summaryTitle}
                                 </Text>
                             </TouchableOpacity>
                         )}

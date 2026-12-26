@@ -11,7 +11,7 @@ import { useAssistantStore } from '../src/store/useAssistantStore';
 import { useSettingsStore } from '../src/store/useSettingsStore';
 import { downloadToFile } from '../src/services/NativeDownloadService';
 import { requestAssistantJson } from '../src/services/assistantHttpClient';
-import { deleteLocalRecording, recordingLibrary, transferRecording } from '../src/services/recordingCloud';
+import { deleteLocalRecording, downloadedRecording, recordingLibrary, transferRecording } from '../src/services/recordingCloud';
 
 jest.mock('../src/services/assistantHttpClient', () => ({ requestAssistantJson: jest.fn(),
     buildAssistantHttpEndpoint: (server: string, path: string) => server + path }));
@@ -20,7 +20,6 @@ jest.mock('../src/services/assistantAuthSession', () => ({
 }));
 jest.mock('../src/services/NativeDownloadService', () => ({ downloadToFile: jest.fn(async () => '') }));
 jest.mock('expo-secure-store', () => ({ getItemAsync: jest.fn(), setItemAsync: jest.fn(), deleteItemAsync: jest.fn(async () => undefined) }));
-jest.mock('../src/services/recordingDuration', () => ({ getRecordingDuration: async () => 60_000 }));
 jest.mock('expo-crypto', () => {
     const crypto = require('node:crypto');
     return {
@@ -46,11 +45,11 @@ beforeEach(async () => {
 });
 afterEach(() => { jest.restoreAllMocks(); });
 
-async function run(action: 'open' | 'start' | 'restart') {
+async function run(action: 'open' | 'start' | 'restart', recording: Parameters<typeof watchRecordingNotes>[0] = local) {
     return new Promise<RecordingNotes>(resolve => {
-        const stop = watchRecordingNotes(local, state => {
+        const stop = watchRecordingNotes(recording, state => {
             if (['loading', 'archiving', 'uploading', 'transcribing', 'summarizing'].includes(state.phase)) return;
-            stop();
+            Promise.resolve().then(() => stop());
             resolve(state);
         }, action);
     });
@@ -60,6 +59,64 @@ it('原文保留毫秒、说话人，支持已有的中英文格式', () => {
     for (const text of [transcript, transcript.replace('原文', 'Transcript').replace('说话人', 'Speaker')]) {
         expect(parseTranscript(text)).toEqual([{ start: 1555, end: 5700, speaker: 1, text: '会议内容' }]);
     }
+});
+
+it('未下载按服务器版本只读文稿，缺少一份仍可读；同版本离线复用缓存，失效后不再显示', async () => {
+    const remote = { server: recordingServer()!.scope, recording: copy };
+    const summary = '# 项目周会';
+    api.mockImplementationOnce(async (_target, o) => o.decode({ phase: 'ready', revision: 0, transcript }, 200));
+    expect((await run('open', remote)).segments?.[0].speaker).toBe(1);
+    api.mockImplementationOnce(async (_target, o) => o.decode({ phase: 'ready', revision: 1, summary }, 200));
+    const result = await run('open', remote);
+    expect(result.summary).toBe(summary);
+    expect(result.transcript).toBeUndefined();
+    api.mockRejectedValueOnce(new Error('offline'));
+    expect((await run('open', remote)).summary).toBe(summary);
+    api.mockRejectedValueOnce(Object.assign(new Error('missing'), { status: 404 }));
+    const missing = await run('open', remote);
+    expect(missing.phase).toBe('readFailed');
+    expect(missing.summary).toBeUndefined();
+    api.mockRejectedValueOnce(new Error('offline'));
+    expect((await run('open', remote)).summary).toBeUndefined();
+    expect(api.mock.calls.every(([, o]) => o.method === 'GET' && o.path === '/api/recordings/status?id=' + copy.id)).toBe(true);
+    expect(downloadToFile).not.toHaveBeenCalled();
+});
+
+it('未下载的录音不串用其他录音、服务器或设备的文稿，拒绝过期身份', async () => {
+    const remote = { server: recordingServer()!.scope, recording: copy };
+    api.mockImplementationOnce(async (_target, o) => o.decode({ phase: 'ready', revision: 0, summary: '# 周会', transcript }, 200));
+    expect((await run('open', remote)).summary).toBe('# 周会');
+    api.mockRejectedValue(new Error('offline'));
+    expect((await run('open', { ...remote, recording: { ...copy, id: 'b'.repeat(64) } })).summary).toBeUndefined();
+    useAssistantStore.setState({ deviceKeyFingerprint: 'other-device' });
+    expect((await run('open', remote)).phase).toBe('readFailed');
+    expect(api).toHaveBeenCalledTimes(2);
+    expect((await run('open', { ...remote, server: recordingServer()!.scope })).summary).toBeUndefined();
+    useAssistantStore.setState({ serverUrl: 'https://other.example', deviceKeyFingerprint: 'device' });
+    expect((await run('open', remote)).phase).toBe('readFailed');
+    expect((await run('start', remote)).phase).toBe('readFailed');
+    expect(api).toHaveBeenCalledTimes(3);
+});
+
+it('未下载手动转录仅提交云端版本和最新任务状态，不探测、传输音频或重复提交', async () => {
+    const remote = { server: recordingServer()!.scope, recording: copy };
+    const ready = { phase: 'ready', revision: 7 };
+    const done = { ...ready, revision: 8, transcript, summary: '# 总结' };
+    let completed = false;
+    api.mockImplementation(async (_target, o) => {
+        if (o.path.endsWith('/settings')) return o.decode(settings, 200);
+        if (o.path.endsWith('/start')) completed = true;
+        return o.decode(completed ? done : ready, 200);
+    });
+    expect(await run('open', remote)).toMatchObject({ phase: 'ready', upload: false });
+    expect((await run('start', remote)).transcript).toBe(transcript);
+    expect((await run('start', remote)).summary).toBe(done.summary);
+    const status = '/api/recordings/status?id=' + copy.id;
+    expect(api.mock.calls.map(([, o]) => o.path)).toEqual([status, status, '/api/recordings/settings', '/api/recordings/start', status]);
+    const payload = api.mock.calls[3][1].payload;
+    expect(payload).toMatchObject({ id: copy.id, revision: 7, restart: false });
+    expect(payload).not.toHaveProperty('duration');
+    expect(downloadToFile).not.toHaveBeenCalled();
 });
 
 it('手机只请求绿天设置，密钥不回填、不读取旧密钥、仅使用 HTTPS', async () => {
@@ -91,6 +148,7 @@ it('打开详情只读取状态，点转文字才提交，手机直接展示服�
     expect(posts).toHaveLength(1);
     expect(posts[0][1].payload).toMatchObject({ id: copy.id, revision: 0, restart: false });
     expect(posts[0][1].payload).not.toHaveProperty('apiKey');
+    expect(posts[0][1].payload).not.toHaveProperty('duration');
 });
 
 it('重开详情先显示缓存，服务端未确认的付费任务不会自动重发', async () => {
@@ -236,6 +294,8 @@ it.each(['下载前', '下载中'])('%s 出现同月同名本机文件时保留�
     const save = jest.spyOn(fsService, 'importRecording').mockRejectedValue(Object.assign(new Error('exists'), { code: 'EEXIST' }));
     await transferRecording(item);
     expect(save).toHaveBeenCalledTimes(timing === '下载前' ? 0 : 1);
+    expect(await downloadedRecording(item.id, item.download!)).toEqual(local);
+    expect(await downloadedRecording(item.id, { ...item.download!, recording: { ...copy, id: 'b'.repeat(64) } })).toBeUndefined();
     expect((await serverCopy(recordingServer()!, local))?.id).toBe(copy.id);
     expect(await serverCopy(recordingServer()!, { ...local, id: item.id })).toBeUndefined();
     expect(await recordingLibrary([local])).toHaveLength(1);

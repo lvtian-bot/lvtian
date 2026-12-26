@@ -1,11 +1,11 @@
 import i18n from '../i18n';
 import type { RecordingSnapshot } from '../../shared/recordingProtocol';
 import type { LocalRecording } from './FileSystemService';
-import { getRecordingDuration } from './recordingDuration';
+import type { RecordingDownload } from './recordingLibrary';
 import { readRecordingSettings } from './recordingSettings';
 import { parseTranscript, type RecordingSegment } from '../../server/src/recordingTranscript';
 import { recordingRequest, recordingServer, requireCurrent } from './recordingServer';
-import { ensureUpload, saveBinding, serverCopy } from './recordingUpload';
+import { ensureUpload, saveBinding, serverCopy, validServerId } from './recordingUpload';
 import { notesKey } from './recordingCloud';
 import { readDisplayResource } from './displayCache';
 
@@ -43,7 +43,7 @@ function display(state: RecordingNotes): RecordingNotes {
     return { ...state, segments, hasSummary: Boolean(state.hasSummary || state.summary) };
 }
 
-export function watchRecordingNotes(recording: LocalRecording, listener: Listener, action: 'open' | 'start' | 'restart') {
+export function watchRecordingNotes(recording: LocalRecording | RecordingDownload, listener: Listener, action: 'open' | 'start' | 'restart') {
     const target = recordingServer();
     let closed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -56,21 +56,25 @@ export function watchRecordingNotes(recording: LocalRecording, listener: Listene
     listener(state);
     const fail = () => update({ ...state, phase: action === 'open' ? 'readFailed' : 'processFailed' });
     const request = async () => {
-        let copy = target && await serverCopy(target, recording);
+        const remote = 'server' in recording;
+        if (remote && (recording.server !== target?.scope || !validServerId(recording.recording.id))) {
+            return update({ phase: 'readFailed' });
+        }
         if (!target) return update({ phase: 'needSettings' });
+        let copy = remote ? recording.recording : await serverCopy(target, recording);
         let upload = !copy;
         if (!copy) {
+            if (remote) return update({ phase: 'readFailed' });
             if (!(await readRecordingSettings(target)).apiKey) return update({ phase: 'needSettings' });
             if (action === 'open') return update({ phase: 'ready', upload });
             update({ phase: 'archiving', upload });
             copy = await ensureUpload(target, recording);
         }
         const { id } = copy;
-        let start = action !== 'open';
-        const refresh = async () => {
+        const refresh = async (start = false) => {
             requireCurrent(target);
             let result = await readDisplayResource(notesKey(target, id), {
-                current: () => target.scope === recordingServer()?.scope,
+                current: () => !closed && target.scope === recordingServer()?.scope,
                 preview: saved => {
                     if (state.phase !== 'loading') return;
                     try { update({ ...decode(JSON.parse(saved.content)), phase: 'loading' }); } catch { /* 旧缓存失效 */ }
@@ -80,12 +84,13 @@ export function watchRecordingNotes(recording: LocalRecording, listener: Listene
                 encode: snapshot => ({ content: JSON.stringify(snapshot) }),
             }).catch(async (error: unknown) => {
                 if ((error as { status?: number }).status !== 404) throw error;
+                if (remote) return undefined;
                 await saveBinding(target, recording.id);
                 upload = true;
                 return undefined;
             });
             if (!result) {
-                update({ phase: 'ready', upload });
+                update(remote ? { phase: 'readFailed' } : { phase: 'ready', upload });
                 return;
             }
             const busy = (snapshot: RecordingSnapshot) => ['uploading', 'transcribing', 'summarizing'].includes(snapshot.phase);
@@ -93,12 +98,14 @@ export function watchRecordingNotes(recording: LocalRecording, listener: Listene
                 if (result.transcript !== undefined && !display(result).segments) {
                     return update({ ...result, phase: 'transcriptOnly' });
                 }
-                if (!(await readRecordingSettings(target)).apiKey) return update({ ...result, phase: 'needSettings' });
-                if (start) {
-                    start = false;
-                    const duration = await getRecordingDuration(recording);
+                if (remote && !start) return update({ ...result, upload });
+                // 设置不可用时，仍保留 status 已返回的另一份文稿。
+                const settings = await readRecordingSettings(target).catch(() => undefined);
+                if (!settings) return update({ ...result, phase: 'readFailed' });
+                if (!settings.apiKey) return update({ ...result, phase: 'needSettings' });
+                if (start && !closed) {
                     result = await recordingRequest(target, 'start', decode, {
-                        id, duration, revision: result.revision, restart: action === 'restart',
+                        id, revision: result.revision, restart: action === 'restart',
                         language: i18n.language?.startsWith('en') ? 'en' : 'zh',
                     });
                 }
@@ -106,7 +113,7 @@ export function watchRecordingNotes(recording: LocalRecording, listener: Listene
             update({ ...result, upload });
             if (!closed && busy(result)) timer = setTimeout(() => refresh().catch(fail), 3000);
         };
-        await refresh();
+        await refresh(action !== 'open');
     };
     request().catch(fail);
     return () => {

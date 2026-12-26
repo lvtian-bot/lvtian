@@ -8,8 +8,13 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { RecordingPlayback } from '../components/RecordingPlayback';
+import { DownloadWaveform, RecordingViews, type RecordingTab } from '../components/RecordingViews';
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
+import { downloadedRecording } from '../services/recordingCloud';
+import { recordingScope } from '../services/recordingServer';
+import { useRecordingTransfers } from '../services/recordingTransfers';
+import { useAssistantStore } from '../store/useAssistantStore';
 import type { RootStackParamList } from '../types/navigation';
 import { recordingToolbarTitle } from '../utils/recordingPresentation';
 import { theme } from '../utils/theme';
@@ -17,32 +22,46 @@ import { theme } from '../utils/theme';
 type Props = NativeStackScreenProps<RootStackParamList, 'RecordingDetail'>;
 const toolbarHeight = 56;
 
-export function RecordingDetailScreen({ navigation, route }: Props) {
+export function RecordingDetailScreen(props: Props) {
+    const scope = useAssistantStore(recordingScope);
+    const { recordingId, download } = props.route.params;
+    const key = JSON.stringify([scope, recordingId, download?.server, download?.recording.id]);
+    return <RecordingDetail key={key} {...props} scope={scope} />;
+}
+
+function RecordingDetail({ navigation, route, scope }: Props & { scope: string }) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { t, i18n } = useTranslation();
     const { top, bottom } = useSafeAreaInsets();
     const isFocused = useIsFocused();
-    const { recordingId } = route.params;
+    const { recordingId, download } = route.params;
+    const remote = download && download.server === scope ? download : undefined;
     const [recording, setRecording] = useState<LocalRecording | null>();
+    const heading = recording ?? remote?.recording;
+    const [tab, setTab] = useState<RecordingTab>();
     const { operation, confirmDelete, exportOriginal } = useRecordingFileActions();
     const request = useRef(0);
 
     const reload = useCallback(async () => {
         const current = ++request.current;
         try {
-            const result = await fsService.getRecording(recordingId);
+            const result = download ? await downloadedRecording(recordingId, download) : await fsService.getRecording(recordingId);
             if (request.current === current) setRecording(result ?? null);
         } catch (error) {
             console.warn('[recording detail]', error);
             if (request.current === current) setRecording(null);
         }
-    }, [recordingId]);
+    }, [recordingId, download]);
 
     useFocusEffect(useCallback(() => {
         reload();
-        return () => { request.current += 1; };
-    }, [reload]));
+        // 列表点下载后也可以先进入详情阅读，传输结束时再接入本地播放器。
+        const unsubscribe = remote && useRecordingTransfers.subscribe((next, previous) => {
+            if (previous.items[recordingId] && !next.items[recordingId]) reload();
+        });
+        return () => { request.current += 1; unsubscribe?.(); };
+    }, [reload, remote, recordingId]));
 
     return (
         <View style={[styles.screen, { paddingTop: top }]}>
@@ -57,10 +76,10 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                         <Icon name="arrow-back" size={24} color={colors.text} />
                     </Pressable>
                     <View style={styles.heading}>
-                        <Text numberOfLines={1} style={styles.title}>{recording?.title ?? t('recordings.play')}</Text>
-                        {recording && (
+                        <Text numberOfLines={1} style={styles.title}>{heading?.title ?? t('recordings.play')}</Text>
+                        {heading && (
                             <Text numberOfLines={1} style={styles.date}>
-                                {new Date(recording.startedAt).toLocaleString(
+                                {new Date(heading.startedAt).toLocaleString(
                                     i18n.resolvedLanguage ?? i18n.language, { dateStyle: 'medium', timeStyle: 'short' },
                                 )}
                             </Text>
@@ -89,11 +108,16 @@ export function RecordingDetailScreen({ navigation, route }: Props) {
                                 uri={recording.uri}
                                 enabled={isFocused && operation !== 'export'}
                                 recording={recording}
+                                initialTab={tab}
                             />
                             {operation === 'export' && <Text style={styles.message}>{t('recordings.exporting')}</Text>}
                         </>
+                    ) : remote ? (
+                        <RecordingViews recording={remote} onSelect={setTab} initialTab={tab}>
+                            <DownloadWaveform id={recordingId} download={remote} />
+                        </RecordingViews>
                     ) : recording === null && (
-                        <Text accessibilityRole="alert" style={styles.message}>{t('recordings.playbackFailed')}</Text>
+                        <Text accessibilityRole="alert" style={styles.message}>{t(download ? 'recordings.readFailed' : 'recordings.playbackFailed')}</Text>
                     )}
                 </View>
                 {recording?.uri.startsWith('file:') && (

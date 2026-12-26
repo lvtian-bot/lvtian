@@ -54,6 +54,30 @@ test('断网、重启与重复发包后续传，拒绝乱序和内容不符的�
     await assert.rejects(store.remove('../bad'), { status: 400 });
 });
 
+test('按版本只读获取未转录的 M4A、AAC 和 MP3 时长，损坏或已换版本不返回旧值', async t => {
+    const { store, id, month } = await fixture(t);
+    const { Output, Mp4OutputFormat, BufferTarget, EncodedAudioPacketSource, EncodedPacket } = await import('mediabunny');
+    const output = new Output({ format: new Mp4OutputFormat(), target: new BufferTarget() });
+    const source = new EncodedAudioPacketSource('aac');
+    output.addAudioTrack(source);
+    await output.start();
+    const frame = Buffer.from('211004608c1c', 'hex'), duration = 1024 / 44100;
+    const decoderConfig = { codec: 'mp4a.40.2', sampleRate: 44100, numberOfChannels: 2, description: Uint8Array.of(0x12, 0x10) };
+    for (let i = 0; i < 100; i++) await source.add(new EncodedPacket(frame, 'key', i * duration, duration), { decoderConfig });
+    await output.finalize();
+    const adts = Buffer.concat([Buffer.from('fff1508001bffc', 'hex'), frame]);
+    const mp3 = Buffer.concat([Buffer.from('fffb9064', 'hex'), Buffer.alloc(413)]);
+    await writeFile(path.join(month, 'a.m4a'), Buffer.from(output.target.buffer));
+    await writeFile(path.join(month, 'b.aac'), Buffer.concat(Array(100).fill(adts)));
+    await writeFile(path.join(month, 'c.mp3'), Buffer.concat(Array(100).fill(mp3)));
+    const rows = (await store.list()).filter(row => row.external).sort((a, b) => a.title.localeCompare(b.title));
+    assert.deepEqual(await Promise.all(rows.map(row => store.duration(row.id))), [2322, 2322, 2612]);
+    await assert.rejects(store.duration(id));
+    await appendFile(path.join(month, 'b.aac'), adts);
+    await assert.rejects(store.duration(rows[1].id), { status: 404 });
+    assert.equal(await store.duration((await store.list()).find(row => row.title === 'b').id), 2345);
+});
+
 test('配置接口不回传密钥，通用文件接口不能访问凭据，下载和清除可用', async t => {
     const { service, id, dir, vault } = await fixture(t);
     const server = createServer((req, res) => recordingHttp(req, res, new URL(req.url, 'http://localhost'), service, async () => {
@@ -94,6 +118,7 @@ async function worker(t) {
             return new Response('');
         }
         if (url.endsWith('/asr/transcription')) {
+            assert.equal(JSON.parse(options.body).parameters.diarization_enabled, true);
             state.submitted++;
             if (state.mode === 'lost') throw new Error('offline');
             return Response.json({ output: { task_id: 'job-1' } });
@@ -137,7 +162,7 @@ test('只有手动启动才付费，服务端自动完成，重复提交和总�
     assert.equal((await service.status(id)).phase, 'ready');
     assert.equal(state.submitted, 0);
     state.mode = 'failed';
-    await Promise.all([service.start(id, { revision: 0 }), service.start(id, { revision: 0 })]);
+    await Promise.all([service.start(id, { revision: 0, duration: 7_200_001 }), service.start(id, { revision: 0, duration: 7_200_001 })]);
     assert.match((await wait('processFailed')).transcript, /00:00:01.555.*说话人 1/);
     state.mode = 'ok';
     await service.start(id, { revision: 1 });

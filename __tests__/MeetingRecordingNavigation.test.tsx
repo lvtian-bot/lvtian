@@ -420,6 +420,84 @@ describe('从底栏开录并管理录音', () => {
         expect(list().props.sections).toBe(sections);
     });
 
+    it('未下载可从标题或卡片阅读，只有明确下载成功后才允许播放和跳转', async () => {
+        const row = { id: 'b'.repeat(64), title: '远程会议', startedAt: 1796138000000, size: 20,
+            month: '2026/12', summaryTitle: '讨论安排' };
+        const download = { server: 'scope', recording: row };
+        const item = { id: 'cloud', title: row.title, startedAt: row.startedAt, download };
+        jest.spyOn(recordingServer, 'recordingScope').mockReturnValue(download.server);
+        jest.spyOn(recordingCloud, 'recordingLibrary').mockResolvedValue([item]);
+        jest.spyOn(recordingCloud, 'cloudRecordingDuration').mockResolvedValue(92_000);
+        const lookup = jest.spyOn(recordingCloud, 'downloadedRecording').mockResolvedValue(undefined);
+        const transfer = jest.spyOn(recordingCloud, 'transferRecording').mockImplementation(async () => {
+            reportProgress(item.id, 10, 20);
+        });
+        const watch = jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_source, listener) => {
+            listener({ phase: 'ready', summary: '# 讨论安排', transcript: '[00:00:01.2–00:00:03.0] 讨论第一项' });
+            return () => undefined;
+        });
+        await selectTab('Flash');
+        await selectTab('Recording');
+        jest.mocked(useAudioPlayer).mockClear();
+        expect(texts()).toContain('01:32');
+        await press(row.summaryTitle);
+        expect(watch).toHaveBeenCalledWith(download, expect.any(Function), 'open');
+        expect(renderer.root.findAllByType(EnrichedMarkdownText).some(node => node.props.markdown === '# 讨论安排')).toBe(true);
+        await act(async () => navigation.goBack());
+        await press(row.title);
+        await press('原文');
+        await expect(press('讨论第一项')).rejects.toThrow('Button unavailable');
+        await press('波形');
+        expect(texts()).toContain('下载录音后即可播放');
+        expect(useAudioPlayer).not.toHaveBeenCalled();
+        expect(transfer).not.toHaveBeenCalled();
+        expect(watch.mock.calls.map(call => call[2])).toEqual(['open', 'open']);
+        const detail = renderer.root.findByType(RecordingDetailScreen);
+        expect(detail.findAllByProps({ accessibilityLabel: '删除' })).toHaveLength(0);
+        await press('下载录音');
+        expect(transfer).toHaveBeenCalledWith(item);
+        await act(async () => finishTransfer(item.id, false));
+        expect(texts()).toContain('下载文件失败');
+        await press('下载录音');
+        lookup.mockResolvedValue({ id: 'actual', title: row.title, startedAt: row.startedAt, uri: 'content://media/42' });
+        await act(async () => finishTransfer(item.id, true));
+        const player = currentPlayer();
+        expect(player.replace).toHaveBeenCalledWith({ uri: 'content://media/42' });
+        expect(player.play).not.toHaveBeenCalled();
+        expect(detail.findAllByType(RecordingClock)).toHaveLength(1);
+        await press('原文');
+        await press('讨论第一项');
+        expect(player.seekTo).toHaveBeenCalledWith(1.2);
+        expect(player.play).toHaveBeenCalledTimes(1);
+        expect(transfer).toHaveBeenCalledTimes(2);
+    });
+
+    it('只有云端原文时默认展示原文，切换服务器后不保留旧文稿和下载入口', async () => {
+        const recording = { id: 'a'.repeat(64), title: '云端访谈', startedAt: 1796138000000, size: 20, month: '2026/12' };
+        const scope = jest.spyOn(recordingServer, 'recordingScope').mockReturnValue('scope');
+        const params = { recordingId: 'cloud', download: { server: 'scope', recording } };
+        jest.spyOn(recordingCloud, 'downloadedRecording').mockResolvedValue(undefined);
+        const watch = jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_source, listener) => {
+            listener({ phase: 'ready', segments: [{ start: 0, end: 1000, text: '会议开场' }] });
+            return () => undefined;
+        });
+        await act(async () => navigation.navigate('RecordingDetail', params));
+        expect(texts()).toContain('会议开场');
+        await expect(press('会议开场')).rejects.toThrow('Button unavailable');
+        await press('总结');
+        expect(texts()).toContain(i18n.t('recordings.feeNotice'));
+        expect(texts()).not.toContain(i18n.t('recordings.uploadNotice'));
+        expect(watch).toHaveBeenCalledTimes(1);
+        await press('转文字');
+        expect(watch).toHaveBeenLastCalledWith(params.download, expect.any(Function), 'start');
+        await press('原文');
+        scope.mockReturnValue('other');
+        await act(async () => navigation.navigate('RecordingDetail', { ...params }));
+        expect(texts()).not.toContain('会议开场');
+        expect(texts()).toContain('无法读取云端文件');
+        expect(texts()).not.toContain('下载录音');
+    });
+
     it('云端录音点击下载后从同一列表进入播放，上传和重试只由点击触发', async () => {
         const target = { server: 'scope' };
         const local = { id: 'local', title: '本地', startedAt: 1796137000000, uri: 'file:///local.m4a' };

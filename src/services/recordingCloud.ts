@@ -5,7 +5,7 @@ import { ensureSessionToken } from './assistantAuthSession';
 import { buildAssistantHttpEndpoint } from './assistantHttpClient';
 import { downloadToFile } from './NativeDownloadService';
 import { displayKey, invalidateDisplayCopy, readDisplayResource } from './displayCache';
-import { localItem, mergeRecordingLibrary, type RecordingItem } from './recordingLibrary';
+import { localItem, mergeRecordingLibrary, type RecordingDownload, type RecordingItem } from './recordingLibrary';
 import { recordingRequest, recordingServer, requireCurrent, type Destination } from './recordingServer';
 import { cancelQueuedUpload, describeAudio, ensureUpload, manifestId, saveBinding, serverCopy, validServerId } from './recordingUpload';
 import { finishTransfer, isTransferring, reportProgress } from './recordingTransfers';
@@ -72,6 +72,26 @@ async function verifyAudio(target: Destination, local: LocalRecording, row: Reco
             return check.contentId ?? row.id;
         }) : row.id;
     if (await manifestId({ ...manifest, startedAt: row.startedAt, month: row.month }) !== expected) throw new Error('audio_changed');
+}
+
+export async function cloudRecordingDuration({ server, recording: { id } }: RecordingDownload, signal: AbortSignal) {
+    const target = recordingServer();
+    if (!target || target.scope !== server || !validServerId(id)) return;
+    return recordingRequest(target, 'duration?id=' + id, value => {
+        const result = value as { id: string; duration: number };
+        if (result.id === id && Number.isSafeInteger(result.duration) && result.duration > 0) return result.duration;
+    }, undefined, signal);
+}
+
+// 下载与同名文件复用都可能在列表或详情开始。只接管与当前服务器版本绑定的实际本机 ID。
+export async function downloadedRecording(id: string, { server, recording: row }: RecordingDownload) {
+    const target = recordingServer();
+    if (!target || target.scope !== server || !validServerId(row.id)) return;
+    const local = await fsService.findRecordingForDownload(id, row.title, row.month, row.extension);
+    if (local && (await serverCopy(target, local))?.id === row.id) {
+        requireCurrent(target);
+        return local;
+    }
 }
 
 export async function transferRecording(item: RecordingItem) {

@@ -68,7 +68,6 @@ export class RecordingService {
                 && body.previousTask !== 'submission-unknown') job.task = body.previousTask;
             job.phase = transcript || await optionalText(this.archive.file(id, 'segments.json')) ? 'summarizing' : job.task ? 'transcribing' : 'uploading';
             job.lng = body.language === 'en' ? 'en' : 'zh';
-            job.duration = typeof body.duration === 'number' && body.duration > 0 ? body.duration : undefined;
             job.revision++;
             delete job.submitting;
             await this.saveJob(id, job);
@@ -156,7 +155,7 @@ export class RecordingService {
                 if (this.stopped) return;
                 job.submitting = true;
                 await save();
-                job.task = await submitTranscription(file, settings, job.duration);
+                job.task = await submitTranscription(file, settings);
                 job.transcribingSince = Date.now();
                 job.phase = 'transcribing';
                 delete job.submitting;
