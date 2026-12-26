@@ -3,6 +3,7 @@ import ReactTestRenderer from 'react-test-renderer';
 import { Platform, View, type ViewProps } from 'react-native';
 import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
 import { createGestureController } from 'react-native-gesture-handler/jest-utils';
+import { ReserveTabSwipe } from '../src/navigation/MainTabSwipe';
 import { markdownSwipeRegions } from '../src/utils/markdownSwipeRegions';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { FONT_SIZE_METRICS } from '../src/utils/fontSize';
@@ -72,16 +73,22 @@ it('新版 Android 在列表外层判断手势，旧模块继续使用普通容�
 it('表格和代码左右滑动都没有引用入口，相邻正文仍可右滑和长按整条消息', async () => {
     const { ChatMarkdownBubble } = require('../src/components/ChatMarkdownBubble') as typeof import('../src/components/ChatMarkdownBubble');
     const message = text + '\n\n~~~ts\nconst a = 1;\n~~~\n\n末段';
+    const reserve = jest.fn();
     const quote = jest.fn();
     const body = { ...actions.body, text: message };
     let renderer!: ReactTestRenderer.ReactTestRenderer;
     await ReactTestRenderer.act(async () => {
-        renderer = ReactTestRenderer.create(<ChatMarkdownBubble text={message} metrics={FONT_SIZE_METRICS.standard}
-            actions={{ ...actions, body, onQuote: quote }} />);
+        renderer = ReactTestRenderer.create(<ReserveTabSwipe.Provider value={reserve}><ChatMarkdownBubble text={message} metrics={FONT_SIZE_METRICS.standard}
+            actions={{ ...actions, body, onQuote: quote }} /></ReserveTabSwipe.Provider>);
     });
     try {
         const blocks = renderer.root.findAllByType(EnrichedMarkdownText);
         expect(blocks).toHaveLength(4);
+        for (const [index, block] of blocks.entries()) {
+            reserve.mockClear();
+            block.props.onTouchStart({ nativeEvent: { pageX: 30, pageY: 80 } });
+            expect(reserve).toHaveBeenCalledTimes(index === 1 || index === 2 ? 1 : 0);
+        }
         const detectors = renderer.root.findAllByType(GestureDetector);
         expect(detectors.map(node => node.findByType(EnrichedMarkdownText).props.markdown.trim())).toEqual(['说明', '末段']);
         for (const detector of detectors) {

@@ -1,5 +1,6 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useEffect, useMemo, useRef } from 'react';
+import { ReserveTabSwipe } from '../navigation/MainTabSwipe';
+import React, { useContext, useEffect, useMemo, useRef } from 'react';
 import { Platform, StyleSheet, Text, View, type ViewProps } from 'react-native';
 import { requireNativeView, requireOptionalNativeModule } from 'expo';
 import * as Linking from 'expo-linking';
@@ -96,9 +97,10 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
         }
     }, [hasImages, enabled, credentialsStatus, serverUrl, deviceKeyFingerprint, sessionToken]);
 
+    const reserveSwipe = useContext(ReserveTabSwipe);
     const interactive = !!actions && !streaming;
     const regions = useMemo(() => interactive ? markdownSwipeRegions(text) : undefined, [interactive, text]);
-    const renderBody = (markdown: string, trailing = false) => (
+    const renderBody = (markdown: string, trailing = false, protect = false) => (
         <EnrichedMarkdownText
             // 图片请求按出现位置缓存，服务身份或非空会话凭据切换时重新解析。
             key={hasImages && enabled ? `${identity}:${lastAuthKeyRef.current.token}` : 'body'}
@@ -106,7 +108,10 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
             containerStyle={styles.body} selectable={!actions} selectionColor={chatSelectionColor}
             enableTaskListItemToggle={false} enableBlockContextMenu={false} enableLinkPreview={false}
             selectionMenuConfig={{ copy: { label: t('common.copy') }, copyAsMarkdown: { enabled: false }, copyImageUrl: { enabled: false } }}
-            onTouchStart={({ nativeEvent }) => { touch.current = { x: nativeEvent.pageX, y: nativeEvent.pageY }; }}
+            onTouchStart={({ nativeEvent }) => {
+                if (protect) reserveSwipe();
+                touch.current = { x: nativeEvent.pageX, y: nativeEvent.pageY };
+            }}
             onLinkLongPress={actions ? () => actions.open(actions.body, touch.current.x, touch.current.y) : undefined}
             onLinkPress={({ url }) => {
                 const file = onOpenFile && chatFileLink(url);
@@ -133,13 +138,13 @@ export function ChatMarkdownBubble({ text, streaming = false, metrics, testID, p
 
     // 横滚块没有引用识别器。仅给同一气泡里的独立正文注册手势。
     const body = regions ? regions.map((region, index) => {
-        const block = renderBody(region.markdown, index < regions.length - 1);
+        const block = renderBody(region.markdown, index < regions.length - 1, region.protected);
         return region.protected ? <React.Fragment key={index}>{block}</React.Fragment> : (
             <SwipeToQuote key={index} onQuote={actions?.onQuote}>
                 <View style={styles.body}>{block}</View>
             </SwipeToQuote>
         );
-    }) : renderBody(text);
+    }) : renderBody(text, false, streaming);
     const content = (actions || gestures?.supportsViewport) && TableGestures && text.includes('|')
         ? <TableGestures style={styles.body}>{body}</TableGestures> : body;
     return (
