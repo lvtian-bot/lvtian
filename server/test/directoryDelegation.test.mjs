@@ -11,6 +11,7 @@ import { MemoryManager } from '../dist/memoryManager.js';
 import { setDshModelSelection, setDshPermissionMode } from '../dist/dshConfigManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { prepareAutonomousJobReplyOverlay } from '../dist/autonomousJobReplyOverlay.js';
+import { readCaptures } from './fixtures/contextCapturePlugin.mjs';
 
 const tool = 'lvtian_subagent_at';
 const body = message => message.content.map(block => block.text).join('\n');
@@ -38,7 +39,14 @@ async function setup(t, mode, maxDepth) {
     await fs.writeFile(path.join(target, 'USER.md'), '不可自动加载的档案');
     await fs.writeFile(path.join(target, 'only-here.txt'), '已使用目标相对路径');
     const delegate = cwd => ({ name: tool, args: { name: 'target', description: '核对目录', prompt: '目标验证', cwd } });
+    const spawn = name => ({ name: 'subagent', args: { name, description: '验证后代', prompt: name } });
     const commands = {
+        '同目录独立': { name: tool, args: { ...delegate(workspace).args, prompt: 'independent' } },
+        independent: spawn('independent-child'),
+        '带历史分身': { name: 'subagent_fork', args: { name: 'forked', description: '验证分身', prompt: 'forked' } },
+        forked: spawn('trusted-child'),
+        '工作流': { name: 'workflow', args: { script: 'return await agent("workflow-child")',
+            meta: { name: 'test-isolation', description: 'Check workflow context' } } },
         '相对路径': delegate('../workspace'), '不存在': delegate(path.join(root, 'absent')),
         '普通文件': delegate(path.join(target, 'AGENTS.md')), '指定目标': delegate(target),
         '调用前降权': { name: tool, args: { ...delegate(target).args, name: 'downgrade' } },
@@ -51,6 +59,7 @@ async function setup(t, mode, maxDepth) {
         { id: 'session-log-deepseek', disabled: true },
         { id: 'session-telemetry-otel', disabled: true },
         { id: 'session-title-llm', disabled: true },
+        ...(maxDepth > 1 ? [{ id: 'subagent', config: { maxDepth } }] : []),
         ...(maxDepth === undefined ? [] : [{ id: 'tool-subagent', config: { provider: 'spawn', toolName: 'subagent', maxDepth } }]),
         { insert: [{ id: 'capture', name: fileURLToPath(new URL('./fixtures/contextCapturePlugin.mjs', import.meta.url)),
             config: { commands, captureFile } }] },
@@ -61,7 +70,7 @@ async function setup(t, mode, maxDepth) {
         privateEnvironment: { DSH_HOME: home, DSH_AGENTS_HOME: path.join(root, '.agents'), HOME: root, USERPROFILE: root },
     });
     async function captured() {
-        return (await fs.readFile(captureFile, 'utf8')).trim().split('\n').map(line => JSON.parse(line));
+        return readCaptures(captureFile);
     }
     async function ask(input, session = 'main', source = 'user') {
         const statuses = [];
@@ -101,7 +110,7 @@ test('真实 Web：只有完全权限的本人主聊天能指定目录，独立�
     const instructions = child.messages.filter(m => m.source?.kind === 'agent-instructions');
     assert.equal(instructions.length, 1);
     assert.match(body(instructions[0]), /仅供目标子代理的规则/);
-    assert.doesNotMatch(child.messages.map(body).join('\n'), /主聊天私有历史|父会话私有内容|个人工作区专用规则|不可自动加载的档案/);
+    assert.doesNotMatch(child.messages.map(body).join('\n'), /主聊天私有历史|父会话私有内容|个人工作区专用规则|不可自动加载的档案|不记录或复述密码/);
     assert.match(body(read.messages.find(m => m.role === 'tool')), /已使用目标相对路径/);
     assert.equal(notice?.source.stopReason, 'completed');
     assert.match(body(notice), /本地测试完成/);
@@ -122,6 +131,30 @@ test('真实 Web：只有完全权限的本人主聊天能指定目录，独立�
     assert.match(body(revoked.messages.findLast(m => m.role === 'tool')), /directory_delegation_unavailable/);
     setDshPermissionMode('workspace-write', dshProfileDir);
     assert.ok(!(await ask('降权后')).tools.includes(tool));
+});
+
+test('真实 Web：同目录独立与 fork 分身的后代身份分开，普通分身不继承历史', { timeout: 45000 }, async t => {
+    const { ask, captured } = await setup(t, 'danger-full-access', 2);
+    await ask('主聊天私有历史');
+    await ask('同目录独立');
+    await ask('带历史分身');
+    await ask('工作流');
+    for (const input of ['independent', 'independent-child', 'forked', 'trusted-child', 'workflow-child']) {
+        let request;
+        for (let i = 0; i < 80 && !request; i++) {
+            request = (await captured()).find(r => r.input === input);
+            if (!request) await delay(100);
+        }
+        assert.ok(request, input);
+        const text = request.messages.map(body).join('\n');
+        assert.match(text, /个人工作区专用规则/); // 同一目录的 AGENTS.md 仍为原生指令。
+        assert.equal(text.includes('主聊天私有历史'), input === 'forked');
+        assert.ok(!text.includes('带历史分身'));
+        const trusted = input === 'forked' || input === 'trusted-child';
+        assert.equal(text.includes('父会话私有内容'), trusted);
+        assert.equal(text.includes('不记录或复述密码'), trusted);
+        assert.ok(!request.tools.some(name => /^(?:lvtian_subagent_at|lvtian_task_|lvtian_google_|schedule_)/.test(name)));
+    }
 });
 
 test('真实 Web：工作区权限不提供新入口，伪造调用不能启动', async t => {

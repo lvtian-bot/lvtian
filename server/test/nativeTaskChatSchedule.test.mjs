@@ -62,6 +62,7 @@ test('main chat schedules an interval and native Schedule delivers after restart
   let modelError;
   let mainSawProfile = false;
   let scheduleSawPrompt = false;
+  let scheduledDelegate = false;
   const models = http.createServer(async (request, response) => {
     try {
       const chunks = [];
@@ -78,8 +79,8 @@ test('main chat schedules an interval and native Schedule delivers after restart
       assert.ok(!hasMarker('create_goal'));
       assert.ok(!hasMarker('You are interacting with the user through the DeepSeek Harness Web GUI'));
       assert.ok(!hasMarker('The runtime context names the DeepSeek Harness implementation checkout'));
-      const assertShared = () => {
-        assert.ok(hasMarker(scheduledRole));
+      const assertShared = (task = true) => {
+        assert.equal(hasMarker(scheduledRole), task);
         assert.ok(!tools.some(tool => /^(lvtian_task_|schedule_)/.test(tool.name)));
         assert.ok(tools.some(tool => tool.name === 'send_message'));
         assert.ok(!hasMarker(replyRule));
@@ -94,9 +95,19 @@ test('main chat schedules an interval and native Schedule delivers after restart
         mainSawProfile = [...sharedMarkers, ...mainOnlyMarkers, rules].every(hasMarker);
         assert.ok(!hasMarker(codingPersona));
       }
+      if (hasText(last, 'scheduled-child-probe')) {
+        assertShared(false);
+        assert.ok(!hasMarker(prompt));
+        scheduledDelegate = true;
+        stream(response, { type: 'text', text: 'child done' }, 'end_turn');
+        return;
+      }
       if (hasText(last, prompt) && !hasText(last, 'native-task-result')) {
         scheduleSawPrompt = true;
         assertShared();
+        stream(response, { type: 'tool_use', name: 'subagent', id: 'scheduled-delegation',
+          input: { name: 'probe', description: 'Check shared context', prompt: 'scheduled-child-probe' } }, 'tool_use');
+        return;
       }
       if (hasText(last, '"assistantText":["HEARTBEAT_OK"]')) {
         assert.ok(hasText(last, '决定是否需要打扰用户'));
@@ -330,6 +341,10 @@ test('main chat schedules an interval and native Schedule delivers after restart
         assert.ok(storedRun.tools.some(tool => tool.type === 'tool/result'));
       } else {
         assert.equal(scheduleSawPrompt, true);
+        await until(() => {
+          if (modelError) throw modelError;
+          return scheduledDelegate;
+        });
         assert.equal(report.content, '检查完成。');
         assert.deepEqual(report.quickReplies, ['查看检查明细']);
       }

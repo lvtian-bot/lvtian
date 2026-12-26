@@ -7,6 +7,7 @@ import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt';
 import { quickReplyInstructions } from './quickReplies.js';
 import { backgroundSilenceInstructions } from './silentReply.js';
 import { CHAT_PRESET } from './webChatPreset.js';
+import { registerDelegationIdentity, trustedDelegate } from './delegationIdentity.js';
 import { scopedInstructionFiles, SHARED_WORKSPACE_FILES } from './workspaceInstructionsPlugin.js';
 
 export const inject = ['systemPrompt', 'agents'];
@@ -28,6 +29,8 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
     const scheduled = new WeakMap<Agent['session'], Agent>();
     const isChat = (session?: Agent['session']) => !!session && !scheduled.has(session) && session.header.agentPreset === CHAT_PRESET &&
         !session.header.parentSession && session.header.origin !== 'subagent' && !session.header.delegationDepth;
+    const sharesIdentity = (session: Agent['session']) => isChat(session) || scheduled.has(session) || !!trustedDelegate(session);
+    registerDelegationIdentity(ctx, sharesIdentity);
     ctx.on('agent/inbox/claimed', ({ agent, message }) => {
         const { cwd, origin, parentSession, delegationDepth } = agent.session.header;
         if ((message.source as { kind: string }).kind === 'schedule' && cwd &&
@@ -36,7 +39,7 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
     });
     ctx.systemPrompt.section({
         name: 'lvtian:workspace-rules', order: 10300, interpolate: false,
-        text: ({ session }) => isChat(session) || (session && scheduled.has(session)) ? workspaceRules : '',
+        text: ({ session }) => session && sharesIdentity(session) ? workspaceRules : '',
     });
     ctx.systemPrompt.section({
         name: 'lvtian:scheduled-report', order: 10301, interpolate: false,
@@ -73,7 +76,7 @@ export function apply(ctx: Context, config: { scheduledWorkspace: string }): voi
     });
     ctx.on('system-prompt/assemble', async (_presentation, { session, signal }, next) => {
         const presentation = await next();
-        const agent = session && scheduled.get(session);
+        const agent = session && (scheduled.get(session) ?? trustedDelegate(session));
         if (!agent && !isChat(session)) return presentation;
         // 绿天规则本身已有助理定位；仅移除上游通用定位，保留部署自定义值。
         const sections = presentation.sections.filter(section =>

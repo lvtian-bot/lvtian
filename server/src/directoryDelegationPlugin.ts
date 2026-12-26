@@ -8,6 +8,7 @@ import type {} from '@deepseek-ai/dsh-subagent';
 import { defineTool } from '@deepseek-ai/dsh-tools';
 import { AgentToolRegistry } from '@deepseek-ai/dsh-tools/pipeline';
 import { directoryAdmission } from './directoryDelegationIpc.js';
+import { INDEPENDENT_PRESET } from './webChatPreset.js';
 
 export const inject = ['tools', 'agents', 'sandboxPolicy', 'subagents', 'loader'];
 const name = 'lvtian_subagent_at';
@@ -75,10 +76,12 @@ export function apply(ctx: Context, config?: { taskTools?: boolean }): void | ((
                 options.name === '@deepseek-ai/dsh-tool-subagent');
             const config = entry && interpolate(entry.ctx, entry.options.config) as { maxDepth?: number | 'provider-managed' };
             const provider = ctx.subagents.getProvider('spawn');
-            if (!provider?.continuable || provider.inheritsParentContext) throw new Error('independent_spawn_unavailable');
+            if (!provider?.continuable || provider.inheritsParentContext || !provider.capabilities.agentPreset) {
+                throw new Error('independent_spawn_unavailable');
+            }
             exec.signal.throwIfAborted();
             return (await ctx.subagents.startActivation({
-                parent, cwd, provider: 'spawn', delivery: 'parent', signal: exec.signal,
+                parent, cwd, provider: 'spawn', agentPreset: INDEPENDENT_PRESET, delivery: 'parent', signal: exec.signal,
                 name: args.name, label: args.description, prompt: [{ type: 'text', text: args.prompt }],
                 maxDepth: ctx.subagents.resolveMaxDepth(config?.maxDepth),
             })).name;
