@@ -18,6 +18,7 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
+import { MainTabSwipe } from '../src/navigation/MainTabSwipe';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { ChatAvatar, ChatHeader } from '../src/components/ChatHeader';
 import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
@@ -204,6 +205,54 @@ describe('从绿天底栏进入动态', () => {
             </SafeAreaProvider></I18nextProvider>);
         });
     };
+
+    const swipeTab = async (dx: number, dy = 0, mode?: 'vertical' | 'reverse' | 'cancel' | 'multi') => {
+        const page = renderer.root.findAllByType(MainTabSwipe).find(node => node.props.navigation.isFocused())!;
+        const handlers = page.findByProps({ testID: 'main-tab-page' }).props;
+        const event = (x: number, y: number, touches = 1) => ({
+            nativeEvent: { pageX: 200 + x, pageY: 300 + y, touches: Array(touches) },
+        });
+        await act(async () => {
+            handlers.onTouchStartCapture(event(0, 0));
+            if (mode === 'vertical') expect(handlers.onMoveShouldSetResponderCapture(event(1, 12))).toBe(false);
+            if (mode === 'reverse') expect(handlers.onMoveShouldSetResponderCapture(event(12, 0))).toBe(false);
+            if (!handlers.onMoveShouldSetResponderCapture(event(Math.sign(dx) * 20, 2))) return;
+            if (mode === 'cancel') handlers.onResponderTerminate();
+            if (mode === 'multi') handlers.onTouchStartCapture(event(dx, dy, 2));
+            handlers.onResponderRelease(event(dx, dy, 0));
+        });
+    };
+
+    it.each(['android', 'ios'] as const)('%s 左右滑按实际底栏顺序逐页切换，首尾不循环', async platformName => {
+        Platform.OS = platformName;
+        await mount();
+        const order = platformName === 'android' ? ['Chat', 'Space', 'Recording', 'Flash', 'Me'] : ['Chat', 'Space', 'Flash', 'Me'];
+        const expectTab = (name: string) => {
+            expect(renderer.root.findAllByProps({ testID: `main-tab-selected-${name}` }).length).toBeGreaterThan(0);
+        };
+        await swipeTab(70);
+        expectTab('Chat');
+        for (const name of order.slice(1)) {
+            await swipeTab(-70, 4);
+            expectTab(name);
+        }
+        await swipeTab(-70);
+        expectTab('Me');
+        for (const name of order.slice(0, -1).reverse()) {
+            await swipeTab(70, -4);
+            expectTab(name);
+        }
+    });
+
+    it('短滑、斜滑、竖滑后转向、反向起滑、取消和多指均不切换首页', async () => {
+        await mount();
+        await swipeTab(-35);
+        await swipeTab(-70, 36);
+        for (const mode of ['vertical', 'reverse', 'cancel', 'multi'] as const) await swipeTab(-70, 0, mode);
+        expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
+        await swipeTab(-36, 18);
+        expect(navigation.getCurrentRoute()?.name).toBe('Space');
+    });
 
     it('从「我」进入闪念设置，返回时回到「我」', async () => {
         await mount();
@@ -455,6 +504,8 @@ describe('从绿天底栏进入动态', () => {
         expect(navigation.getCurrentRoute()?.name).toBe('Records');
         expect(renderer.root.findAllByType(ChatAvatar)).toHaveLength(2);
         expect(catalog).not.toHaveBeenCalled();
+        await swipeTab(-70);
+        expect(navigation.getCurrentRoute()?.name).toBe('Records');
         const swipePage = async (dx: number, dy: number) => {
             const pageGesture = renderer.root.findAllByType(GestureDetector).find(node =>
                 (node.props.gesture as PanGesture).config.activeOffsetXStart !== undefined);

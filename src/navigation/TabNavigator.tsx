@@ -19,6 +19,7 @@ import { MeScreen } from '../screens/MeScreen';
 import { ChatStackParamList, MainTabParamList, RecordingStackParamList } from '../types/navigation';
 
 import { theme } from '../utils/theme';
+import { MainTabSwipe } from './MainTabSwipe';
 import { TabBarHeightContext } from './TabBarHeightContext';
 import { WorkOverviewSourceContext, useOverviewMotion } from './WorkOverviewTransition';
 import { usePageHeaderOptions } from './pageHeaderOptions';
@@ -168,6 +169,9 @@ export const TabNavigator = () => {
         <TabBarHeightContext.Provider value={tabBarHeight}>
             <Tab.Navigator
                 tabBar={renderTabBar}
+                screenLayout={({ navigation, children }) => (
+                    <MainTabSwipe navigation={navigation}>{children}</MainTabSwipe>
+                )}
                 tabBarPosition="bottom"
                 initialRouteName="Chat"
                 backBehavior="initialRoute"

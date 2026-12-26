@@ -1,5 +1,6 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ReserveTabSwipe } from '../navigation/MainTabSwipe';
+import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import {
     BackHandler, Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View,
 } from 'react-native';
@@ -98,6 +99,7 @@ export function RecordingCard({ recording, disabled, open, setOpenId, onDelete, 
     const styles = getStyles(colors);
     const { t } = useTranslation();
     const id = recording.id;
+    const reserveSwipe = useContext(ReserveTabSwipe);
     const direction = open ? 'right' : 'left';
     const width = useSharedValue(80);
     const offset = useSharedValue(0);
@@ -130,7 +132,8 @@ export function RecordingCard({ recording, disabled, open, setOpenId, onDelete, 
     const drag = usePanGesture(config);
     return (
         <GestureDetector gesture={drag} touchAction="pan-y">
-            <View style={[pageCardStyles(colors).surface, styles.card]}>
+            <View style={[pageCardStyles(colors).surface, styles.card]}
+                onTouchStartCapture={() => reserveSwipe(open ? undefined : 'left')}>
                 <Pressable accessibilityRole="button" accessibilityLabel={t('common.delete')}
                     accessibilityHint={recording.title} accessible={open} disabled={disabled || !open}
                     importantForAccessibility={open ? 'yes' : 'no-hide-descendants'}

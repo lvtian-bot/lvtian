@@ -1,5 +1,5 @@
 import { useAppColors } from '../utils/appearance';
-import React, { useState, useCallback, useRef } from 'react';
+import React, { useState, useCallback, useContext, useRef } from 'react';
 import { View, StyleSheet, FlatList, Alert, Share } from 'react-native';
 import * as Clipboard from 'expo-clipboard';
 import { useNavigation, useFocusEffect, useScrollToTop } from '@react-navigation/native';
@@ -8,6 +8,7 @@ import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { FlashNoteCard } from '../components/FlashNoteCard';
 import { TabFeedHeader } from '../components/TabFeedHeader';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
+import { ReserveTabSwipe } from '../navigation/MainTabSwipe';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
 import { flashSettings, getFlashLocationKey, useFlashLocation } from '../services/flashNoteLocation';
@@ -33,6 +34,7 @@ export const FlashScreen = () => {
 
 const FlashTimeline = ({ location }: { location: string }) => {
     const colors = useAppColors();
+    const reserveSwipe = useContext(ReserveTabSwipe);
     const listStyle = useTabFeedListStyle();
     const listRef = useRef<FlatList<FlashNote>>(null);
     const endVisible = useRef(false);
@@ -106,6 +108,7 @@ const FlashTimeline = ({ location }: { location: string }) => {
     };
 
     const handleNoteLongPress = (item: FlashNote) => {
+        reserveSwipe();
         setSelectedNote(item);
         setIsActionSheetVisible(true);
     };

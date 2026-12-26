@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, BackHandler, Platform, SectionList, StyleSheet, Text } from 'react-native';
+import { Alert, AppState, BackHandler, Platform, SectionList, StyleSheet, Text, View } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -989,6 +989,32 @@ describe('从底栏开录并管理录音', () => {
         expect(StyleSheet.flatten(row?.props.style)).toMatchObject({ marginLeft: 44 });
         await press(summary);
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'first' } });
+    });
+
+    it('录音卡片保留左滑删除和右滑收起，其他区域可滑向闪念', async () => {
+        saved = [{ id: 'first', startedAt: 2, title: '首次会议', uri: 'content://media/42' }];
+        await selectTab('Flash');
+        await selectTab('Recording');
+        const page = renderer.root.findByProps({ testID: 'main-tab-page' }).props;
+        const event = (pageX: number) => ({ nativeEvent: { pageX, pageY: 300, touches: [{}] } });
+        const capture = (pageX: number, onCard: boolean) => {
+            page.onTouchStartCapture(event(200));
+            if (onCard) {
+                const surface = renderer.root.findByType(RecordingCard).findAllByType(View)
+                    .find(node => node.props.onTouchStartCapture)!;
+                surface.props.onTouchStartCapture();
+            }
+            return page.onMoveShouldSetResponderCapture(event(pageX));
+        };
+        expect(capture(120, true)).toBe(false);
+        expect(capture(280, true)).toBe(true);
+        page.onResponderTerminate();
+        await swipeLeft('首次会议');
+        expect(capture(280, true)).toBe(false);
+        expect(capture(120, true)).toBe(false);
+        expect(capture(120, false)).toBe(true);
+        await act(async () => page.onResponderRelease(event(120)));
+        expect(navigation.getCurrentRoute()?.name).toBe('FlashScreen');
     });
 
     it('左滑只展开当前录音的删除按钮，取消和确认后仍停留在列表', async () => {

@@ -3,15 +3,18 @@ import { usePanGesture, type PanGestureConfig } from 'react-native-gesture-handl
 
 export type SwipeDirection = 'left' | 'right';
 
+export const swipeActivation = 16;
+export const swipeTolerance = 8;
+
 // 列表中的快捷操作只允许向指定方向起滑。原生识别器在激活前判失败，
 // 竖滑或反向越界后，直到下一次按下都不能重新加入竞争。
 export function horizontalGate(direction: SwipeDirection) {
     const sign = direction === 'right' ? 1 : -1;
     return {
         maxPointers: 1,
-        activeOffsetX: sign * 16,
-        failOffsetX: -sign * 8,
-        failOffsetY: [-8, 8] as [number, number],
+        activeOffsetX: sign * swipeActivation,
+        failOffsetX: -sign * swipeTolerance,
+        failOffsetY: [-swipeTolerance, swipeTolerance] as [number, number],
     };
 }
 

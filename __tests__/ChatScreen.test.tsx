@@ -17,6 +17,7 @@ import { TypingIndicator } from '../src/components/TypingIndicator';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import { ChatScreen } from '../src/screens/ChatScreen';
+import { ReserveTabSwipe } from '../src/navigation/MainTabSwipe';
 import { TabBarHeightContext } from '../src/navigation/TabBarHeightContext';
 import { useChatShareStore } from '../src/store/useChatShareStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -354,6 +355,17 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.update(renderRow()));
         expect(root.findByType(ChatBubbleSelection).props.anchor.body).toMatchObject({ text: content, markdown: false, user: true });
         await ReactTestRenderer.act(async () => row.unmount());
+    });
+
+    it('输入区保留光标拖动和附件横滑', async () => {
+        const reserve = jest.fn();
+        await ReactTestRenderer.act(async () => {
+            currentRenderer = ReactTestRenderer.create(
+                <ReserveTabSwipe.Provider value={reserve}><ChatScreen /></ReserveTabSwipe.Provider>,
+            );
+        });
+        currentRenderer!.root.findByProps({ testID: 'chat-keyboard-composer' }).props.onTouchStartCapture();
+        expect(reserve).toHaveBeenCalledWith();
     });
 
     it.each([24, 48])('选字触摸区域避开 %i dp 状态栏，阅读视口仍铺满', async (top) => {
