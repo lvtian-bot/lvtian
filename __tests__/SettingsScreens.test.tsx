@@ -197,7 +197,7 @@ describe('设置页面', () => {
         expect(sync).toHaveBeenCalledTimes(2);
     });
 
-    it('MeScreen 渲染绿天助理形象卡片、AI 智能体配置与 APP 设置，不渲染缓存管理', async () => {
+    it('「我」页在头像下方展示三组卡片，云盘文件独立居中，不渲染缓存管理', async () => {
         await ReactTestRenderer.act(async () => {
             currentRenderer = renderMeScreen();
         });
@@ -207,8 +207,14 @@ describe('设置页面', () => {
 
         // 验证主页面核心结构
         expect(allTexts).toContain('绿天');
-        expect(allTexts).toContain('AI 智能体');
-        expect(allTexts).toContain('App 设置');
+        const groups = root.findAllByType(SettingsGroup);
+        expect(groups.map(group => group.findAllByType(SettingsRow).map(row => row.props.title))).toEqual([
+            ['AI 智能体', '连接器'], ['云盘文件'], ['App 设置', '关于'],
+        ]);
+        expect(groups[1].findByType(SettingsRow).props).toMatchObject({ icon: 'cloud-outline', last: true });
+        for (const group of groups) {
+            expect(StyleSheet.flatten(group.parent?.props.style).marginBottom).toBe(theme.spacing.s);
+        }
         expect(allTexts).not.toContain('云端同步');
 
         // 验证缓存管理已被彻底移除

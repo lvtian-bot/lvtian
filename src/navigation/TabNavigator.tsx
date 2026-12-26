@@ -261,6 +261,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     selectionSlot: { flex: 1, paddingHorizontal: 2, paddingVertical: 4 },
     selectionPill: {
         flex: 1,
+        transform: [{ translateY: 2 }],
         borderRadius: 999,
         backgroundColor: `${colors.primary}29`,
     },
