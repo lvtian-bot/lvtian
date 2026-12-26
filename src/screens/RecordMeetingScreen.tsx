@@ -1,6 +1,7 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useCallback, useRef } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Alert, Pressable, ScrollView, StyleSheet, Text, View, useWindowDimensions } from 'react-native';
+import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
 import * as Linking from 'expo-linking';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useFocusEffect } from '@react-navigation/native';
@@ -9,63 +10,83 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 
 import { RecordingClock } from '../components/RecordingClock';
-import { meetingRecorder, useMeetingRecorder, waveformWindowMillis, type MeterReading } from '../services/meetingRecorder';
+import { meetingRecorder, useMeetingRecorder, type LiveMeter } from '../services/meetingRecorder';
 import type { RootStackParamList } from '../types/navigation';
 import { recordingAccent, recordingToolbarTitle, recordingVerticalSpacing, recordingWaveformHeight } from '../utils/recordingPresentation';
-import { formatRecordingTime } from '../utils/recordingTime';
 
-const tickMillis = 2000;
-const minorTickMillis = tickMillis / 2;
 const toolbarHeight = 56;
 const sideButtonSize = 60;
+const meterWeights = [
+    0.16, 0.24, 0.36, 0.28, 0.48, 0.60, 0.46, 0.72, 0.85, 0.95, 1.0,
+    0.95, 0.85, 0.72, 0.46, 0.60, 0.48, 0.28, 0.36, 0.24, 0.16,
+] as const;
+const meterCenterIndex = Math.floor(meterWeights.length / 2);
+const meterTrailLength = meterCenterIndex + 1;
+const meterMinActiveHeight = 6;
+const meterIdleHeight = 4;
 
-function LiveWaveform({ duration, readings }: { duration: number; readings: MeterReading[] }) {
+function normalizeMeterLevel(decibels: number): number {
+    const linear = Math.min(1, Math.max(0, (decibels + 55) / 50));
+    return Math.pow(linear, 0.85);
+}
+
+function MeterBar({ targetHeight, active, color }: { targetHeight: number; active: boolean; color: string }) {
+    const barHeight = useSharedValue(meterIdleHeight);
+
+    useEffect(() => {
+        barHeight.value = withTiming(targetHeight, { duration: active ? 95 : 180 });
+    }, [active, barHeight, targetHeight]);
+
+    const animatedStyle = useAnimatedStyle(() => ({
+        height: barHeight.value,
+    }));
+
+    return <Animated.View style={[stylesMeterBar, { backgroundColor: color }, animatedStyle]} />;
+}
+
+const stylesMeterBar = {
+    width: 4,
+    borderRadius: 2,
+};
+
+function LiveAudioMeter({ active, meter }: { active: boolean; meter: LiveMeter | null }) {
     const colors = useAppColors();
     const styles = getStyles(colors);
     const { height } = useWindowDimensions();
-    const start = duration - waveformWindowMillis / 2;
-    const end = start + waveformWindowMillis;
-    const ticks: number[] = [];
-    for (let at = Math.ceil(start / minorTickMillis) * minorTickMillis; at < end; at += minorTickMillis) {
-        ticks.push(at);
-    }
-    const position = (at: number): `${number}%` => `${(at - start) * 100 / waveformWindowMillis}%`;
-    const labeledTicks = ticks.filter(at => at >= 0 && at % tickMillis === 0);
+    const containerHeight = recordingWaveformHeight(height);
+    const maxBarHeight = Math.min(136, containerHeight * 0.72);
+    const [trail, setTrail] = useState<number[]>(() => Array<number>(meterTrailLength).fill(0));
+
+    useEffect(() => {
+        if (!active || !meter) {
+            setTrail(prev => (prev.some(level => level !== 0) ? Array<number>(meterTrailLength).fill(0) : prev));
+            return;
+        }
+        const level = normalizeMeterLevel(meter.decibels);
+        setTrail(prev => [level, ...prev.slice(0, meterTrailLength - 1)]);
+    }, [active, meter]);
 
     return (
         <View
+            testID="recording-live-meter"
             importantForAccessibility="no-hide-descendants"
-            style={[styles.waveform, { height: recordingWaveformHeight(height) }]}
+            style={[styles.meterContainer, { height: containerHeight }]}
         >
-            <View style={styles.ruler}>
-                {labeledTicks.map(at => (
-                    <View key={at} style={[styles.tickSlot, { left: position(at) }]}>
-                        <Text style={styles.tick} numberOfLines={1}>
-                            {formatRecordingTime(at)}
-                        </Text>
-                    </View>
-                ))}
-            </View>
-            <View style={styles.plot}>
-                <View style={styles.baseline} />
-                {ticks.map(at => (
-                    <View
-                        key={at}
-                        style={[styles.grid, at % tickMillis !== 0 && styles.minorGrid, { left: position(at) }]}
+            {meterWeights.map((weight, index) => {
+                const distance = Math.abs(index - meterCenterIndex);
+                const level = active ? trail[distance] : 0;
+                const targetHeight = active
+                    ? meterMinActiveHeight + (maxBarHeight - meterMinActiveHeight) * level * weight
+                    : meterIdleHeight;
+                return (
+                    <MeterBar
+                        key={index}
+                        active={active}
+                        color={active ? colors.primaryDark : colors.border}
+                        targetHeight={targetHeight}
                     />
-                ))}
-                {readings.map(({ at, decibels }) => {
-                    if (at < start || at > duration) return null;
-                    const barHeight = Math.max(1, Math.min(132, (decibels + 60) * 2.3));
-                    return (
-                        <View
-                            key={at}
-                            style={[styles.bar, { left: position(at), height: barHeight, marginTop: -barHeight / 2 }]}
-                        />
-                    );
-                })}
-                <View style={styles.cursor} />
-            </View>
+                );
+            })}
         </View>
     );
 }
@@ -79,7 +100,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
     const { top, bottom } = useSafeAreaInsets();
     const { height } = useWindowDimensions();
     const attempted = useRef(false);
-    const { phase, durationMillis, notice, notificationDenied, waveform, lastSaved } = useMeetingRecorder();
+    const { phase, durationMillis, notice, notificationDenied, meter, lastSaved } = useMeetingRecorder();
     const previousRecordingId = useRef(lastSaved?.id);
     const savedRecording = lastSaved?.id !== previousRecordingId.current ? lastSaved : null;
     const previousNotice = useRef(notice);
@@ -161,7 +182,7 @@ export function RecordMeetingScreen({ navigation, route }: Props) {
 
                 {(awaitingStart || capturing || phase === 'starting' || phase === 'saving') && (
                     <View style={[styles.waveformSpace, { paddingVertical: waveformPadding }]}>
-                        <LiveWaveform duration={awaitingStart ? 0 : durationMillis} readings={capturing ? waveform : []} />
+                        <LiveAudioMeter active={phase === 'recording'} meter={phase === 'recording' ? meter : null} />
                     </View>
                 )}
                 {notice && showNotice && <Text accessibilityRole="alert" style={styles.notice}>{t(`recordings.${notice}`)}</Text>}
@@ -241,16 +262,13 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     body: { flex: 1 },
     content: { flexGrow: 1 },
     waveformSpace: { flexGrow: 1, justifyContent: 'center' },
-    waveform: { marginHorizontal: 16, overflow: 'hidden' },
-    plot: { flex: 1, overflow: 'hidden' },
-    baseline: { position: 'absolute', top: '50%', height: StyleSheet.hairlineWidth, width: '100%', backgroundColor: colors.border },
-    grid: { position: 'absolute', height: '100%', width: StyleSheet.hairlineWidth, backgroundColor: colors.border },
-    minorGrid: { height: '12%' },
-    bar: { position: 'absolute', top: '50%', width: 2, backgroundColor: colors.primaryDark, borderRadius: 1 },
-    cursor: { position: 'absolute', top: 0, bottom: 0, left: '50%', width: 1, backgroundColor: recordingAccent },
-    ruler: { height: 24 },
-    tickSlot: { position: 'absolute', width: 52, marginLeft: -26 },
-    tick: { color: colors.textSecondary, fontSize: 12, fontVariant: ['tabular-nums'], textAlign: 'center' },
+    meterContainer: {
+        marginHorizontal: 16,
+        flexDirection: 'row',
+        alignItems: 'center',
+        justifyContent: 'center',
+        gap: 6,
+    },
     notice: { marginHorizontal: 20, marginBottom: 12, color: colors.textSecondary, textAlign: 'center' },
     controls: {
         marginTop: 'auto', marginHorizontal: 16,

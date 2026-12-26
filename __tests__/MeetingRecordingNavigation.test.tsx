@@ -617,9 +617,11 @@ describe('从底栏开录并管理录音', () => {
         expect(setAudioModeAsync).toHaveBeenLastCalledWith({ allowsBackgroundRecording: true, playsInSilentMode: true });
 
         durationMillis = 2_100;
-        await act(async () => jest.advanceTimersByTime(125));
+        await act(async () => jest.advanceTimersByTime(100));
         expect(texts()).toContain('00:00:02');
-        expect(useMeetingRecorder.getState().waveform).toContainEqual({ at: 2100, decibels: -15 });
+        expect(texts()).not.toContain('00:00');
+        expect(renderer.root.findByProps({ testID: 'recording-live-meter' })).toBeTruthy();
+        expect(useMeetingRecorder.getState().meter).toMatchObject({ decibels: -15 });
 
         await act(async () => navigation.goBack());
         expect(useMeetingRecorder.getState().phase).toBe('recording');
@@ -696,6 +698,38 @@ describe('从底栏开录并管理录音', () => {
         expect(remove).toHaveBeenCalledTimes(1);
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
         expect(texts()).toContain('暂无录音');
+    });
+
+    it('锁屏切后台和暂停时清空实时电平，回前台或继续后立即恢复', async () => {
+        let onAppStateChange: ((state: 'active' | 'background' | 'inactive') => void) | undefined;
+        jest.spyOn(AppState, 'addEventListener').mockImplementation((type, handler) => {
+            if (type === 'change') onAppStateChange = handler as typeof onAppStateChange;
+            return { remove: jest.fn() };
+        });
+        mockPermission.mockResolvedValueOnce(permission(true));
+        await press('开始录音');
+        expect(renderer.root.findByProps({ testID: 'recording-live-meter' })).toBeTruthy();
+        expect(texts()).not.toContain('00:00');
+        expect(useMeetingRecorder.getState().meter).toMatchObject({ decibels: -15 });
+
+        AppState.currentState = 'background';
+        await act(async () => onAppStateChange?.('background'));
+        expect(useMeetingRecorder.getState().meter).toBeNull();
+
+        durationMillis = 5_100;
+        AppState.currentState = 'active';
+        await act(async () => onAppStateChange?.('active'));
+        expect(useMeetingRecorder.getState().durationMillis).toBe(5_100);
+        expect(useMeetingRecorder.getState().meter).toMatchObject({ decibels: -15 });
+        expect(texts()).toContain('00:00:05');
+
+        await press('暂停');
+        expect(useMeetingRecorder.getState().meter).toBeNull();
+        await press('继续');
+        expect(useMeetingRecorder.getState().meter).toMatchObject({ decibels: -15 });
+
+        await press('结束录音');
+        expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
     });
 
     it('已有总结默认打开，点说话人原文从毫秒位置开始播放，再切回波形保持倍速和时间', async () => {
@@ -1022,8 +1056,8 @@ describe('从底栏开录并管理录音', () => {
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordMeeting', params: { autoStart: false } });
         expect(texts()).toContain('准备录音');
         expect(texts()).toContain('00:00:00');
-        expect(texts()).toContain('00:02');
-        expect(texts().filter(text => text === '00:02')).toHaveLength(1);
+        expect(texts()).not.toContain('00:02');
+        expect(renderer.root.findByProps({ testID: 'recording-live-meter' })).toBeTruthy();
         expect(mockPermission).not.toHaveBeenCalled();
         await press('录音列表');
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
