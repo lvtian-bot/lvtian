@@ -1,19 +1,34 @@
-import { useSettingsStore } from '../store/useSettingsStore';
-import { cloudService } from './CloudService';
+import { useAssistantStore } from '../store/useAssistantStore';
+import { serverFileService } from './ServerFileService';
+import { toAssistantHttpUrl } from './assistantHttpClient';
 import { archiveEntries, cacheFlash, readFlashCache } from './flashCache';
 import { planChanges, type FlashChange } from './flashEntries';
-import { flashPaths, getFlashLocationKey, isFlashPath, type Settings } from './flashNoteLocation';
+import { flashSettings, flashPaths, getFlashLocationKey, isFlashPath, type Settings } from './flashNoteLocation';
 import { flashOutbox } from './flashOutbox';
 import { recordOperation } from './operationDiagnostics';
-import { propertyEtag } from './WebDavProvider';
+
+export function configured(settings: Settings) {
+    return !!settings.server && !!settings.fingerprint && useAssistantStore.getState().credentialsStatus === 'ready';
+}
 
 function checkAccount(settings: Settings) {
-    const account = cloudService.getAccount();
-    const config = settings.webDavConfig;
-    if (!cloudService.isConfigured() || !account || settings.cloudProvider !== 'webdav'
-        || account.server.replace(/\/+$/, '') !== config.server.replace(/\/+$/, '')
-        || account.username !== config.username || getFlashLocationKey(settings) !== getFlashLocationKey(useSettingsStore.getState())) {
-        throw new Error('WebDAV account changed');
+    if (!configured(settings) || getFlashLocationKey(settings) !== getFlashLocationKey(flashSettings())) {
+        throw new Error('Flash server changed');
+    }
+    return { baseUrl: toAssistantHttpUrl(settings.server), keyFingerprint: settings.fingerprint };
+}
+
+function absent(error: unknown) {
+    const { code, status } = reason(error);
+    return status === 404 && code === 'ENOENT';
+}
+
+async function readRemote(settings: Settings, path: string) {
+    try {
+        return await serverFileService.readFileContent(path, checkAccount(settings));
+    } catch (error) {
+        if (absent(error)) return null;
+        throw error;
     }
 }
 
@@ -25,37 +40,35 @@ function reason(error: unknown) {
 async function submit(settings: Settings, path: string, changes: FlashChange[]) {
     for (let attempt = 0; attempt < 3; attempt++) {
         try {
-            checkAccount(settings);
-            const remote = await cloudService.readFlashFile(path, true);
+            const remote = await readRemote(settings, path);
             checkAccount(settings);
             const { content, prepared } = planChanges(remote?.content ?? '', changes);
             if (content === (remote?.content ?? '')) {
                 // 包括写入成功但上次回执丢失，以及对方已删除的条目。
-                await cacheFlash(settings, path, remote && { content, version: remote.etag });
+                await cacheFlash(settings, path, remote && { content, version: String(remote.mtime) });
                 return;
             }
-            if (remote && !remote.etag) throw Object.assign(new Error('Missing version'), { code: 'WEBDAV_ETAG_REQUIRED' });
+            if (remote && !remote.version) throw Object.assign(new Error('Missing version'), { code: 'FILE_VERSION_REQUIRED' });
             if (prepared !== changes) {
                 await flashOutbox.updateSending(settings, path, prepared);
                 changes = prepared;
                 checkAccount(settings);
             }
-            await cloudService.writeFlashFile(path, content, remote?.etag ?? null);
+            await serverFileService.saveVersion(path, content, remote?.version ?? null, checkAccount(settings));
             await cacheFlash(settings, path, { content });
             return;
         } catch (error) {
             const { status, code } = reason(error);
-            if (status !== 412 && code !== 'PreconditionFailed') throw error;
+            if (status !== 409 || code !== 'PRECONDITION_FAILED') throw error;
         }
     }
-    throw Object.assign(new Error('Flash retry limit'), { status: 412 });
+    throw Object.assign(new Error('Flash retry limit'), { status: 409 });
 }
 
 async function fetchText(settings: Settings, path: string) {
+    const remote = await readRemote(settings, path);
     checkAccount(settings);
-    const remote = await cloudService.readFlashFile(path, false);
-    checkAccount(settings);
-    await cacheFlash(settings, path, remote && { content: remote.content, version: remote.etag });
+    await cacheFlash(settings, path, remote && { content: remote.content, version: String(remote.mtime) });
 }
 
 export async function fetchArchive(settings: Settings, path: string) {
@@ -83,8 +96,8 @@ export async function refreshFlash(settings: Settings, full: boolean, publish: (
         } catch (error) {
             failed.push(path);
             const { code, status } = reason(error);
-            recordOperation('cloud_sync', status === 412 ? 'flash_retry_exhausted'
-                : code === 'WEBDAV_ETAG_REQUIRED' ? 'flash_version_missing' : 'upload_failed', { httpStatus: status });
+            recordOperation('cloud_sync', status === 409 ? 'flash_retry_exhausted'
+                : code === 'FILE_VERSION_REQUIRED' ? 'flash_version_missing' : 'upload_failed', { httpStatus: status });
         }
     }
 
@@ -100,15 +113,18 @@ export async function refreshFlash(settings: Settings, full: boolean, publish: (
     }
     if (history && (full || [...paths].some(path => path !== main))) {
         try {
-            checkAccount(settings);
-            const listing = await cloudService.listDirectory(history + '/').catch((error: unknown) => {
-                if (reason(error).status === 404) return { files: [], truncated: false };
+            const listing = await serverFileService.listDirectory(history, checkAccount(settings)).catch((error: unknown) => {
+                if (absent(error)) return { items: [], truncated: false };
                 throw error;
             });
             checkAccount(settings);
-            const archives = listing.files.filter(f => !f.isDirectory && f.key !== main
-                && isFlashPath(settings, f.key) && !f.key.slice(history.length + 1).includes('/'));
-            const visible = new Map(archives.map(f => [f.key, { path: f.key, version: propertyEtag(f.etag) }]));
+            const visible = new Map<string, { path: string; version?: string }>();
+            for (const item of listing.items) {
+                const path = history + '/' + item.name;
+                if (!item.isDirectory && path !== main && isFlashPath(settings, path)) {
+                    visible.set(path, { path, version: item.mtime ? String(item.mtime) : undefined });
+                }
+            }
             for (const old of await archiveEntries(settings)) {
                 if (visible.has(old.path)) continue;
                 if (listing.truncated || paths.has(old.path)) visible.set(old.path, old);

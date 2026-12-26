@@ -5,7 +5,7 @@ import { fsService, UserStorageError } from './FileSystemService';
 import { readConnectionDiagnostics } from './connectionDiagnostics';
 import { readOperationReports } from './operationDiagnostics';
 import { useAssistantStore } from '../store/useAssistantStore';
-import { useSettingsStore } from '../store/useSettingsStore';
+import { flashSettings } from './flashNoteLocation';
 import { pendingFlashCount } from './flashOutbox';
 
 export type DiagnosticExportResult =
@@ -37,7 +37,6 @@ function getDeviceTimezone(): string | null {
 export function buildEnvironmentReport(connectionMissedWrites: number): string {
     try {
         const assistantState = useAssistantStore.getState();
-        const settingsState = useSettingsStore.getState();
         return JSON.stringify({
             type: 'environment',
             time: new Date().toISOString(),
@@ -61,8 +60,7 @@ export function buildEnvironmentReport(connectionMissedWrites: number): string {
             isServerUpgrading: assistantState.isServerUpgrading,
             permissionMode: assistantState.permissionMode,
             modelConfigured: Boolean(assistantState.agentModelSelection),
-            cloudProvider: settingsState.cloudProvider,
-            flashPendingCount: pendingFlashCount(settingsState),
+            flashPendingCount: pendingFlashCount(flashSettings()),
             connectionMissedWrites,
         });
     } catch {

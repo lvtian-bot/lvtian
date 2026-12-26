@@ -248,7 +248,7 @@ describe('PreviewScreen 预览页加固', () => {
 
     it('收到代码块 COPY_CODE 消息时写入原生剪贴板', async () => {
         jest.spyOn(onlineFiles, 'readOnlineFile').mockResolvedValue({ content: '```ts\nconst x = 1;\n```', mtime: 100 });
-        await mount({ filePath: 'notes/code.md', source: 'webdav', title: 'code.md' });
+        await mount({ filePath: 'notes/code.md', source: 'server', title: 'code.md' });
         await sendWebMessage('ON_READY');
         await sendWebMessage('COPY_CODE', 'const x = 1;\n');
 
@@ -259,9 +259,9 @@ describe('PreviewScreen 预览页加固', () => {
     it('加载失败时展示页内错误与重试按钮、禁用编辑按钮，重试成功后恢复可用', async () => {
         const readSpy = jest.spyOn(onlineFiles, 'readOnlineFile')
             .mockRejectedValueOnce(Object.assign(new Error('missing'), { code: 'ENOENT' }))
-            .mockResolvedValueOnce({ content: '# 已恢复', etag: '"v2"' });
+            .mockResolvedValueOnce({ content: '# 已恢复', mtime: 2 });
 
-        await mount({ filePath: 'notes/missing.md', source: 'webdav', title: 'missing.md' });
+        await mount({ filePath: 'notes/missing.md', source: 'server', title: 'missing.md' });
 
         expect(Alert.alert).not.toHaveBeenCalled();
         expect(renderer!.root.findAllByType(WebView)).toHaveLength(0);

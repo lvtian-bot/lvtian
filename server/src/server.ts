@@ -1139,9 +1139,9 @@ export class LvtianServer {
         }
 
         // 保存文件文本内容（轻度编辑，支持 expectedMtime 乐观锁）
-        if ((pathname === '/api/files/content' || pathname === '/api/files/copy') && req.method === 'POST') {
+        if ((pathname === '/api/files/content' || pathname === '/api/files/copy' || pathname === '/api/files/conditional') && req.method === 'POST') {
             try {
-                const body = await this.readJsonBody<{ path?: string; content?: string; expectedMtime?: number }>(req, SAVE_BODY_MAX_BYTES);
+                const body = await this.readJsonBody<{ path?: string; content?: string; expectedMtime?: number; version?: unknown }>(req, SAVE_BODY_MAX_BYTES);
                 if (!body.path || typeof body.content !== 'string') {
                     await sendJson(req, res, 400, { error: '缺少 path 或 content 参数', code: 'PARAM_MISSING' });
                     return;
@@ -1149,6 +1149,21 @@ export class LvtianServer {
                 if (pathname === '/api/files/copy') {
                     await this.fileManager.saveContentCopy(body.path, body.content);
                     await sendJson(req, res, 201, { success: true });
+                    return;
+                }
+                // 单独路由使旧服务端明确拒绝请求，避免忽略新增条件后覆盖文件。
+                if (pathname === '/api/files/conditional') {
+                    const { version } = body;
+                    if (typeof body.path !== 'string' || (version !== null &&
+                        (typeof version !== 'string' || !/^[a-f0-9]{64}$/.test(version)))) {
+                        await sendJson(req, res, 400, { code: 'PARAM_INVALID' });
+                        return;
+                    }
+                    await sendJson(req, res, 200, await this.fileManager.saveFileContent(body.path, body.content, { version }));
+                    return;
+                }
+                if (body.expectedMtime !== undefined && typeof body.expectedMtime !== 'number') {
+                    await sendJson(req, res, 400, { code: 'PARAM_INVALID' });
                     return;
                 }
                 const result = await this.fileManager.saveFileContent(body.path, body.content, body.expectedMtime);

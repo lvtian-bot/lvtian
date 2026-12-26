@@ -36,22 +36,21 @@ export type RootStackParamList = {
     RecordMeeting: { autoStart: boolean };
     RecordingSettings: undefined;
     RecordingDetail: { recordingId: string; download?: RecordingDownload };
-    Preview: { filePath: string; source: 'server' | 'webdav'; title?: string;
+    Preview: { filePath: string; source: 'server'; title?: string;
         workspace?: boolean;
         initialLine?: number;
         chatFile?: { serverIdentity: string };
         moment?: { id: string; serverIdentity: string } }
         | { source: 'message'; text: string; filePath?: never; title?: never; workspace?: never; chatFile?: never; moment?: never };
-    Editor: { filePath: string; source?: 'server' | 'webdav' | 'local'; initialContent?: string; title?: string; expectedMtime?: number; expectedEtag?: string };
+    Editor: { filePath: string; source?: 'server' | 'local'; initialContent?: string; title?: string; expectedMtime?: number };
     FlashSearch: undefined;
     FlashNoteEditor: { flashNoteId: string; noteFilePath?: string; initialContent?: string };
     FlashNoteConfig: undefined; // 闪念笔记设置页面
     About: undefined; // 关于页面
     PermissionInfo: undefined; // 权限说明页面
-    ConnectionSettings: undefined; // 服务端与云端连接设置
+    ConnectionSettings: undefined; // 服务端连接设置
     AgentConfig: undefined; // AI 智能体配置页面
     Connectors: undefined;
     AppSettings: undefined; // App 设置页面（阅读与显示、通知）
     ServerFileList: { initialPath?: string; folder: 'workspace' | 'permanentNotes' } | undefined;
-    CloudFileList: { prefix?: string } | undefined;
 };

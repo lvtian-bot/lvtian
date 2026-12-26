@@ -1,5 +1,5 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import { Alert, Platform, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import * as Clipboard from 'expo-clipboard';
@@ -14,38 +14,16 @@ import {
     useSettingsFont,
     useSettingsToast,
 } from '../components/settings';
-import { FlashSwitchSheet, flashSwitchErrorKey } from '../components/settings/FlashSwitchSheet';
 import { SettingsEditSheet } from '../components/settings/SettingsEditSheet';
 import { AssistantClient } from '../services/AssistantClient';
 import { ConnectionConfigError } from '../services/connectionConfig';
 import { formatShortFingerprint } from '../services/deviceKeyCrypto';
-import { flashNoteService } from '../services/FlashNoteService';
-import { needsFlashSwitch } from '../services/flashNoteLocation';
-import { readWebDavPassword } from '../services/webDavCredentials';
-import { WebDavProvider } from '../services/WebDavProvider';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { validateAssistantServerUrl } from '../utils/assistantEndpointPolicy';
 import { connectionErrorKey } from '../utils/connectionErrorPresentation';
 import { auxFontSizes } from '../utils/fontSize';
 import { pageCardStyles } from '../components/pageCardStyles';
-
-interface CloudConnection {
-    server: string;
-    username: string;
-    password: string;
-}
-
-type ConnectionGroup = 'server' | 'cloud';
-type ConnectionEdit = { value: string } & (
-    | { group: 'server'; field: 'url' }
-    | { group: 'cloud'; field: keyof CloudConnection }
-);
-const maskedCredential = '••••••••';
-
-function sameAddress(first: string, second: string): boolean {
-    return first.trim().replace(/\/+$/, '') === second.trim().replace(/\/+$/, '');
-}
 
 export function ConnectionSettingsScreen() {
     const colors = useAppColors();
@@ -63,52 +41,24 @@ export function ConnectionSettingsScreen() {
         setServerUrl,
         regenerateDeviceKey,
     } = useAssistantStore();
-    const webDavConfig = useSettingsStore(state => state.webDavConfig);
     const displayName = useSettingsStore(state => state.assistantDisplayName);
     const setDisplayName = useSettingsStore(state => state.setAssistantDisplayName);
     const [draftName, setDraftName] = useState<string | null>(null);
-    const [storedPassword, setStoredPassword] = useState<string | null>(null);
-    const [edit, setEdit] = useState<ConnectionEdit>();
+    const [edit, setEdit] = useState<{ value: string }>();
     const [showPublicKeySheet, setShowPublicKeySheet] = useState(false);
     const [regeneratingKey, setRegeneratingKey] = useState(false);
-    const [verifying, setVerifying] = useState<ConnectionGroup>();
+    const [verifying, setVerifying] = useState(false);
     const [saving, setSaving] = useState(false);
     const [saveError, setSaveError] = useState('');
-    const [switchWarning, setSwitchWarning] = useState(false);
-    const [errors, setErrors] = useState<Partial<Record<ConnectionGroup, string>>>({});
+    const [error, setError] = useState('');
 
-    const cloudConnection = { server: webDavConfig.server, username: webDavConfig.username, password: storedPassword ?? '' };
     const blocked = saving || !!verifying || regeneratingKey;
     const defaultName = t('about.appName');
-
-    useEffect(() => {
-        let active = true;
-        const load = async () => {
-            try {
-                const password = await readWebDavPassword();
-                if (active) setStoredPassword(password ?? '');
-            } catch {
-                if (active) setStoredPassword('');
-            }
-        };
-        void load();
-        return () => { active = false; };
-    }, []);
-
-    const setGroupError = (group: ConnectionGroup, message = '') => {
-        setErrors(current => ({ ...current, [group]: message }));
-    };
 
     const openServerUrlEdit = () => {
         if (blocked || credentialsStatus === 'loading') return;
         setSaveError('');
-        setEdit({ group: 'server', field: 'url', value: serverUrl });
-    };
-
-    const openCloudEdit = (field: keyof CloudConnection) => {
-        if (blocked || storedPassword === null) return;
-        setSaveError('');
-        setEdit({ group: 'cloud', field, value: cloudConnection[field] });
+        setEdit({ value: serverUrl });
     };
 
     const confirmEdit = async () => {
@@ -117,50 +67,30 @@ export function ConnectionSettingsScreen() {
         setSaveError('');
 
         try {
-            if (edit.group === 'server') {
-                const trimmedUrl = edit.value.trim();
-                let url = '';
-                if (trimmedUrl) {
-                    const validated = validateAssistantServerUrl(trimmedUrl, {
-                        allowDefaultScheme: true,
-                        allowPrivateHttp: true,
-                    });
-                    if (!validated.ok) {
-                        setSaveError(t(validated.reason === 'insecure_public_url'
-                            ? 'assistant.publicHttpsRequired'
-                            : 'assistant.invalidServerUrl'));
-                        return;
-                    }
-                    url = validated.normalizedUrl;
-                }
-                if (url !== serverUrl || credentialsStatus === 'error') {
-                    await setServerUrl(url);
-                    void AssistantClient.getInstance().connect(true);
-                }
-            } else {
-                const { webDavConfig: saved } = useSettingsStore.getState();
-                const server = edit.field === 'server' ? edit.value.trim() : saved.server;
-                const username = edit.field === 'username' ? edit.value.trim() : saved.username;
-                const addressChanged = !sameAddress(server, saved.server);
-                const switchingCloud = needsFlashSwitch({ server, username });
-                if (switchingCloud && !switchWarning) {
-                    setSwitchWarning(true);
+            const trimmedUrl = edit.value.trim();
+            let url = '';
+            if (trimmedUrl) {
+                const validated = validateAssistantServerUrl(trimmedUrl, {
+                    allowDefaultScheme: true,
+                    allowPrivateHttp: true,
+                });
+                if (!validated.ok) {
+                    setSaveError(t(validated.reason === 'insecure_public_url'
+                        ? 'assistant.publicHttpsRequired'
+                        : 'assistant.invalidServerUrl'));
                     return;
                 }
-                const savedPassword = await readWebDavPassword() ?? '';
-                const password = edit.field === 'password' ? edit.value
-                    : addressChanged && saved.server.trim() ? '' : savedPassword;
-                if (server !== saved.server || username !== saved.username || password !== savedPassword) {
-                    await flashNoteService.changeLocation({ server, username }, password);
-                    setStoredPassword(password);
-                }
+                url = validated.normalizedUrl;
             }
-            setGroupError(edit.group);
-            setSwitchWarning(false);
+            if (url !== serverUrl || credentialsStatus === 'error') {
+                await setServerUrl(url);
+                void AssistantClient.getInstance().connect(true);
+            }
+            setError('');
             setEdit(undefined);
         } catch (err) {
             const key = err instanceof ConnectionConfigError ? connectionErrorKey(err.code)
-                : switchWarning ? flashSwitchErrorKey(err) : 'settings.failure';
+                : 'settings.failure';
             setSaveError(t(key));
         } finally {
             setSaving(false);
@@ -169,7 +99,7 @@ export function ConnectionSettingsScreen() {
 
     const copyPublicKey = async () => {
         if (!devicePublicKey.trim()) {
-            setGroupError('server', t('assistant.keyRequired'));
+            setError(t('assistant.keyRequired'));
             return;
         }
         try {
@@ -183,7 +113,7 @@ export function ConnectionSettingsScreen() {
     const executeRegenerateKey = async () => {
         if (blocked || credentialsStatus === 'loading') return;
         setRegeneratingKey(true);
-        setGroupError('server');
+        setError('');
         try {
             await regenerateDeviceKey();
             if (useAssistantStore.getState().serverUrl) {
@@ -192,7 +122,7 @@ export function ConnectionSettingsScreen() {
             showToast(t('assistant.regenerateKeySuccess'));
         } catch (err) {
             const key = err instanceof ConnectionConfigError ? connectionErrorKey(err.code) : 'assistant.saveFailed';
-            setGroupError('server', t(key));
+            setError(t(key));
         } finally {
             setRegeneratingKey(false);
         }
@@ -217,20 +147,20 @@ export function ConnectionSettingsScreen() {
     const verifyServer = async () => {
         if (blocked || credentialsStatus === 'loading') return;
         if (!serverUrl.trim()) {
-            setGroupError('server', t('assistant.urlRequired'));
+            setError(t('assistant.urlRequired'));
             return;
         }
         if (!deviceKeyFingerprint.trim()) {
-            setGroupError('server', t('assistant.keyRequired'));
+            setError(t('assistant.keyRequired'));
             return;
         }
 
-        setVerifying('server');
-        setGroupError('server');
+        setVerifying(true);
+        setError('');
         try {
             const result = await AssistantClient.testConnection(serverUrl, deviceKeyFingerprint);
             if (!result.success) {
-                setGroupError('server', result.message);
+                setError(result.message);
                 return;
             }
             const current = useAssistantStore.getState();
@@ -243,35 +173,9 @@ export function ConnectionSettingsScreen() {
             }
             showToast(t('assistant.testSuccess'));
         } catch {
-            setGroupError('server', t('settings.error.validation'));
+            setError(t('settings.error.validation'));
         } finally {
-            setVerifying(undefined);
-        }
-    };
-
-    const verifyCloud = async () => {
-        if (blocked || storedPassword === null) return;
-        const { server, username, password } = cloudConnection;
-        if (!server.trim() || !username.trim() || !password) {
-            setGroupError('cloud', t('settings.error.notEmpty'));
-            return;
-        }
-
-        setVerifying('cloud');
-        setGroupError('cloud');
-        try {
-            await new WebDavProvider({ server, username, password }).listFiles('');
-            showToast(t('assistant.testSuccess'));
-        } catch (err) {
-            if (err instanceof Error && 'status' in err && (err.status === 401 || err.status === 403)) {
-                setGroupError('cloud', t('assistant.authFailed'));
-            } else if (err instanceof Error && err.message.includes('Network request failed')) {
-                setGroupError('cloud', t('settings.error.network'));
-            } else {
-                setGroupError('cloud', t('settings.error.validation'));
-            }
-        } finally {
-            setVerifying(undefined);
+            setVerifying(false);
         }
     };
 
@@ -279,12 +183,6 @@ export function ConnectionSettingsScreen() {
         label: t('assistant.serverUrl'),
         placeholder: t('assistant.serverUrlPlaceholder'),
     };
-    const cloudFields = {
-        server: { label: t('settings.cloudProvider.webdav.serverAddress'), placeholder: 'https://dav.jianguoyun.com/dav/' },
-        username: { label: t('settings.cloudProvider.webdav.username'), placeholder: 'email@example.com' },
-        password: { label: t('settings.cloudProvider.webdav.password'), secure: true },
-    };
-    const field = edit && (edit.group === 'server' ? serverUrlField : cloudFields[edit.field]);
 
     return (
         <View style={styles.container}>
@@ -314,23 +212,9 @@ export function ConnectionSettingsScreen() {
                             onPress={() => { void copyPublicKey(); }}
                         />
                         <SettingsPrimaryButton appearance="row" icon="check-circle-outline" label={t('settings.verifyConnection')}
-                            onPress={verifyServer} disabled={blocked || credentialsStatus === 'loading'} loading={verifying === 'server'} />
+                            onPress={verifyServer} disabled={blocked || credentialsStatus === 'loading'} loading={verifying} />
                     </SettingsGroup>
-                    {errors.server ? <Text accessibilityRole="alert" style={styles.error}>{errors.server}</Text> : null}
-                </View>
-                <View style={styles.section}>
-                    <SettingsGroupLabel plain>{t('settings.cloudRepoConfig')}</SettingsGroupLabel>
-                    <SettingsGroup>
-                        <SettingsRow icon="web" title={cloudFields.server.label} value={cloudConnection.server}
-                            onPress={() => openCloudEdit('server')} />
-                        <SettingsRow icon="account-outline" title={cloudFields.username.label} value={cloudConnection.username}
-                            onPress={() => openCloudEdit('username')} />
-                        <SettingsRow icon="lock-outline" title={cloudFields.password.label} value={cloudConnection.password ? maskedCredential : undefined}
-                            busy={storedPassword === null} onPress={() => openCloudEdit('password')} />
-                        <SettingsPrimaryButton appearance="row" icon="check-circle-outline" label={t('settings.verifyConnection')}
-                            onPress={verifyCloud} disabled={blocked || storedPassword === null} loading={verifying === 'cloud'} />
-                    </SettingsGroup>
-                    {errors.cloud ? <Text accessibilityRole="alert" style={styles.error}>{errors.cloud}</Text> : null}
+                    {error ? <Text accessibilityRole="alert" style={styles.error}>{error}</Text> : null}
                 </View>
             </ScrollView>
             {draftName !== null && (
@@ -343,10 +227,10 @@ export function ConnectionSettingsScreen() {
                         autoFocus maxLength={20} value={draftName} onChangeText={setDraftName} />
                 </SettingsEditSheet>
             )}
-            {edit && field && !switchWarning ? (
-                <SettingsEditSheet title={t(edit.group === 'server' ? 'settings.serverConfig' : 'settings.cloudRepoConfig')}
+            {edit ? (
+                <SettingsEditSheet title={t('settings.serverConfig')}
                     onClose={() => setEdit(undefined)} onConfirm={confirmEdit} busy={saving} error={saveError}>
-                    <SettingsFieldInput {...field} value={edit.value} editable={!saving} autoFocus
+                    <SettingsFieldInput {...serverUrlField} value={edit.value} editable={!saving} autoFocus
                         onChangeText={value => { setEdit({ ...edit, value }); setSaveError(''); }} />
                 </SettingsEditSheet>
             ) : null}
@@ -387,11 +271,6 @@ export function ConnectionSettingsScreen() {
                     </Text>
                 </View>
             </SettingsSheet>
-            {switchWarning ? (
-                <FlashSwitchSheet onConfirm={confirmEdit}
-                    onClose={() => { setSwitchWarning(false); setSaveError(''); }}
-                    busy={saving} error={saveError} />
-            ) : null}
             <SettingsToast message={toast} />
         </View>
     );

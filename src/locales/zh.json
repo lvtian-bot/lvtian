@@ -105,7 +105,7 @@
       "title": "权限说明",
       "network": {
         "title": "网络访问",
-        "description": "用于连接你的绿天服务端，以及访问和同步你配置的云盘。"
+        "description": "用于连接你的绿天服务端。"
       },
       "files": {
         "title": "本地文件",
@@ -249,12 +249,8 @@
   "browser": {
     "goBack": "返回",
     "emptyTitle": "空空如也",
-    "emptyMessage": "您的云存储中还没有任何文件。",
     "loadingFailedTitle": "加载失败",
     "retry": "重试",
-    "unconfiguredTitle": "未配置云服务",
-    "unconfigured": "未配置网盘服务",
-    "unconfiguredMessage": "请先在“设置”页面中配置您的云存储服务，以便开始使用。",
     "goToSettings": "前往设置",
     "confirmDelete": "确定要删除 {{fileName}} 吗？此操作不可撤销。",
     "deleteSuccess": "文件删除成功！",
@@ -262,8 +258,6 @@
     "root": "根目录",
     "error": {
       "default": "无法加载文件，请稍后重试。",
-      "auth": "云服务认证失败，请前往“设置”检查您的密钥。",
-      "bucket": "找不到指定的存储桶(Bucket)，请前往“设置”检查您的配置。",
       "network": "网络连接错误，请检查您的网络设置。",
       "downloadFailed": "下载文件失败",
       "OUT_OF_BOUNDS": "无权限访问该路径：超出允许的根目录范围",
@@ -273,11 +267,9 @@
       "PRECONDITION_FAILED": "文件在远端已被修改，保存冲突",
       "LIMIT_EXCEEDED": "文件大小超出允许限制",
       "DOWNLOAD_TIMEOUT": "文件下载超时，请检查网络或稍后重试",
-      "UNCONFIGURED": "未配置网盘服务",
       "DOWNLOAD_FAILED": "文件下载失败，请稍后重试",
       "UNAUTHORIZED": "访问令牌无效或已过期，请重新配置",
       "TIMEOUT": "请求超时，请检查服务端连接",
-      "REQUEST_FAILED": "网盘请求失败，请稍后重试",
       "NOT_FOUND": "未找到指定的文件或目录",
       "FS_ERROR": "服务端文件系统读写异常",
       "FILE_EXISTS": "此目录已存在同名文件",
@@ -302,8 +294,6 @@
     "currentDir": "当前目录",
     "emptyDir": "此目录下没有子目录",
     "imageNotFound": "图片未找到",
-    "cloudRepo": "云盘",
-    "cloudFiles": "云盘文件",
     "parentDir": "上一级",
     "emptyDirectory": "此目录下暂无文件",
     "directoryTruncated": "目录内容过多，仅显示部分条目",
@@ -314,9 +304,7 @@
     "savedToSelectedFolder": "已保存到所选目录",
     "confirmDeleteOriginal": "确定删除原文件『{{fileName}}』吗？",
     "renameFailed": "重命名失败，请稍后重试",
-    "fileChanged": "文件已变化，请刷新后重试",
-    "unconfiguredDesc": "当前尚未配置 WebDAV 网盘信息，配置后即可在线查看网盘中的历史笔记。",
-    "goToConfig": "前往配置网盘"
+    "fileChanged": "文件已变化，请刷新后重试"
   },
   "timeline": {
     "search": "搜索闪念",
@@ -443,17 +431,6 @@
     },
     "switchCloudWarning": "切换前会先将未同步的闪念上传到原位置，再清除本机的闪念缓存。确认切换吗？",
     "switchSyncPending": "闪念尚未同步，已暂停切换。请先在原位置完成同步。",
-    "cloudProvider": {
-      "subtitle": "配置 WebDAV 账户以同步闪念笔记",
-      "webdav": {
-        "tabLabel": "WebDAV",
-        "configTitle": "WebDAV 配置",
-        "serverAddress": "服务器地址 (Server)",
-        "username": "账户 (Username)",
-        "password": "密码 (Password)",
-        "flashNoteFolder": "闪念笔记文件夹"
-      }
-    },
     "customSuffix": "自定义结尾字符",
     "suffixPresets": {
       "none": "无"
@@ -480,18 +457,15 @@
     "assistantConnected": "已连接",
     "assistantConnecting": "连接中...",
     "assistantDisconnected": "未连接",
-    "cloudRepoConfig": "云端同步",
     "flashNoteConfig": "闪念设置",
     "historyFolderPath": "归档目录",
-    "historyFolderPathDesc": "可选。用于存放历史闪念笔记的文件夹路径。留空则表示与主文件路径相同。例如: archive/flash_notes",
     "themes": {
       "system": "跟随系统",
       "light": "浅色",
       "dark": "深色"
     },
     "warning": "警告",
-    "switchFailed": "切换云服务失败",
-    "cloudSaveSuccess": "已验证连接并保存，云端同步正常",
+    "switchFailed": "切换闪念存储位置失败",
     "connectionGroup": "连接信息",
     "readingGroup": "阅读与显示",
     "appLanguage": "界面语言",
@@ -570,7 +544,7 @@
     "day": "日"
   },
   "statusBanner": {
-    "unconfigured": "未配置云服务：当前仅使用本地存储",
+    "unconfigured": "未配置绿天服务端，闪念暂存本机",
     "uploadFailed": "上次上传失败",
     "uploadFailedShort": "上传失败"
   },

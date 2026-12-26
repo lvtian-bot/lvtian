@@ -625,6 +625,18 @@ test('LvtianServer handles /api/files HTTP endpoints with SSH session authentica
         const checkData = await checkRes.json();
         assert.equal(checkData.content, '匹配时间戳的最终内容');
 
+        const conditional = (version, headers = fileHeaders) => fetch(`${baseUrl}/api/files/conditional`, {
+            method: 'POST', headers,
+            body: JSON.stringify({ path: testFile, content: '闪念更新', version }),
+        });
+        assert.equal((await conditional(null, {})).status, 401);
+        assert.equal((await conditional(undefined)).status, 400);
+        assert.equal((await conditional(null)).status, 409);
+        assert.equal((await conditional(contentData.version)).status, 409);
+        assert.equal(fs.readFileSync(testFile, 'utf8'), checkData.content);
+        assert.equal((await conditional(checkData.version)).status, 200);
+        assert.equal(fs.readFileSync(testFile, 'utf8'), '闪念更新');
+
         // 5.3 模拟文件在服务端被外部删除，带 expectedMtime 保存必须报 409 PRECONDITION_FAILED
         const deletedFile = path.join(tmpDir, 'to_be_deleted.md');
         fs.writeFileSync(deletedFile, '即将被删除的文件', 'utf8');
@@ -675,7 +687,7 @@ test('LvtianServer handles /api/files HTTP endpoints with SSH session authentica
         });
         assert.equal(dlRes.status, 200);
         const dlText = await dlRes.text();
-        assert.equal(dlText, '匹配时间戳的最终内容');
+        assert.equal(dlText, '闪念更新');
         assert.ok(dlRes.headers.get('content-disposition')?.includes('report.md'));
 
         const change = (action, body, authorized = true) => fetch(`${baseUrl}/api/files/${action}`, {

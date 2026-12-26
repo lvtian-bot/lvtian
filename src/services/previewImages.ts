@@ -1,7 +1,5 @@
-import { cloudService } from './CloudService';
 import { serverFileService } from './ServerFileService';
 import { checkAccount, missingFile, onlineAccount, type OnlineSource } from './onlineFiles';
-import { propertyEtag } from './WebDavProvider';
 import { cachedCopy, cachedImage, displayKey, newImageCopy, openDisplayCopy, retainDisplayCopy, retireImage } from './displayCache';
 
 const SAFE_IMAGE_EXTENSIONS = new Set([
@@ -190,7 +188,7 @@ function findMarkdownImages(text: string): MarkdownImageMatch[] {
 export function resolveRelativeDocumentPath(
     currentFilePath: string,
     rawTarget: string,
-    source: OnlineSource,
+    _source: OnlineSource,
 ): string | null {
     const trimmed = rawTarget.trim();
     if (!trimmed || /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
@@ -226,9 +224,6 @@ export function resolveRelativeDocumentPath(
     }
     if (stack.length === 0) return null;
 
-    if (source === 'webdav') {
-        return stack.join('/');
-    }
     const needsLeadingSlash = isRootAbsolute || normalizedCurrent.startsWith('/');
     return (needsLeadingSlash ? '/' : '') + stack.join('/');
 }
@@ -252,13 +247,6 @@ export interface ResolveOnlineMarkdownImagesOptions {
     cacheOnly?: boolean;
     showCached?: (text: string) => void;
     retain?: (release: () => void) => void;
-}
-
-async function imageVersion(source: OnlineSource, path: string) {
-    if (source === 'server') return serverFileService.imageVersion(path);
-    const metadata = await cloudService.headFile(path).catch(() => undefined);
-    if (metadata === null) throw Object.assign(new Error('Missing image'), { code: 'NOT_FOUND' });
-    return propertyEtag(metadata?.etag);
 }
 
 function replaceImages(text: string, matches: MarkdownImageMatch[], paths: Map<string, string>, uris: Map<string, string>) {
@@ -287,7 +275,7 @@ export async function resolveOnlineMarkdownImages(options: ResolveOnlineMarkdown
         if (path) paths.set(rawSrc, path);
     }
     const account = onlineAccount(source);
-    if (!paths.size || !account || (source === 'webdav' && !cloudService.isConfigured())) return rawText;
+    if (!paths.size || !account) return rawText;
     const stale = () => shouldCancel?.() || account !== onlineAccount(source);
     const uris = new Map<string, string>();
     const render = () => replaceImages(rawText, matches, paths, uris);
@@ -309,18 +297,17 @@ export async function resolveOnlineMarkdownImages(options: ResolveOnlineMarkdown
             if (stale()) return rawText;
             try {
                 checkAccount(source, account);
-                const before = await imageVersion(source, path);
+                const before = await serverFileService.imageVersion(path);
                 if (stale()) return rawText;
                 if (previous && before && version === before) continue;
                 checkAccount(source, account);
                 const next = newImageCopy(key, getSafeImageExtension(path));
                 try {
-                    if (source === 'server') await serverFileService.downloadFile(path, next.uri);
-                    else await cloudService.downloadFileBytes(path, next.uri);
+                    await serverFileService.downloadFile(path, next.uri);
                     if (stale() || !next.exists) continue;
                     checkAccount(source, account);
                     // 原生下载不返回响应头，只有前后两次版本一致才允许下次跳过正文。
-                    const after = before && await imageVersion(source, path);
+                    const after = before && await serverFileService.imageVersion(path);
                     if (stale() || (before && after && before !== after)) continue;
                     const priorDigest = previous?.exists && previous.size === next.size ? previous.md5 : null;
                     const same = previous && priorDigest && priorDigest === next.md5;
