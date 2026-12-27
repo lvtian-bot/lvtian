@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { SessionManager } from './sessionManager.js';
-import type { ContextSummaryModel } from './contextSummaryModel.js';
+import { SummaryModelError, type ContextSummaryModel } from './contextSummaryModel.js';
 
 export interface ContextConsolidatorOptions {
     /** 为一次提炼锁定助理模型与其上下文容量。 */
@@ -114,6 +114,22 @@ export class ContextConsolidator {
     }
 
     private async generate(sid: string, immediate: boolean): Promise<string | null> {
+        const started = performance.now();
+        let stage = 'session';
+        let stageStarted = started;
+        const enter = (name: string) => {
+            stage = name;
+            stageStarted = performance.now();
+        };
+        // Only local classifications and counters, never session ids, raw errors or model output.
+        const report = (result: string) => {
+            const now = performance.now();
+            const log = result === 'staged' ? console.info : console.warn;
+            log(`[ContextConsolidator] mode=${immediate ? 'immediate' : 'background'} stage=${stage} result=${result}`
+                + ` stageMs=${Math.round(now - stageStarted)} totalMs=${Math.round(now - started)}`);
+            return null;
+        };
+        let failure = 'session_failed';
         try {
             const session = this.sessionManager.getOrCreateSession(sid);
             // 交付失败后的候选必须原封不动复用。即时提炼也不能覆盖更晚到达的后台报告。
@@ -128,59 +144,75 @@ export class ContextConsolidator {
             if (changed()) return null;
             const dialogue = this.sessionManager.getHistoryDialogue(sid);
             if (!dialogue) return null;
+            enter('template');
+            failure = 'template_failed';
             const template = await this.loadPromptTemplate();
+            enter('window');
+            failure = 'prepare_failed';
             const model = await this.options.prepareModel?.();
-            if (!model || changed()) return null;
-            const raw = await this.summarize(model, template, dialogue, openItems, changed);
+            if (!model) return report('model_unavailable');
+            if (changed()) return null;
+            failure = 'request_failed';
+            const raw = await this.summarize(model, template, dialogue, openItems, changed, enter, report);
             if (!raw || changed()) return null;
-            const next = applyChanges(raw, openItems);
-            if (Buffer.byteLength(JSON.stringify(next)) > this.sessionManager.relayBudget(sid)) return null;
+            failure = 'parse_failed';
+            const value: unknown = JSON.parse(raw);
+            failure = 'validation_failed';
+            const next = applyChanges(value, openItems);
+            failure = 'stage_failed';
+            if (Buffer.byteLength(JSON.stringify(next)) > this.sessionManager.relayBudget(sid)) return report('relay_budget');
             this.sessionManager.stageHandoff(sid, next.summary, next.openItems);
+            report('staged');
             return next.summary;
-        } catch {
-            // 解析异常可能带出原始对话，不能将错误正文写入日志。
-            console.warn(`[ContextConsolidator] 会话 ${sid} 提炼失败，保留原有未闭环事项`);
-            return null;
+        } catch (error) {
+            return report(error instanceof SummaryModelError ? error.code : failure);
         }
     }
 
-    private async summarize(model: ContextSummaryModel, template: string, dialogue: string, items: string[], changed: () => boolean) {
+    private async summarize(model: ContextSummaryModel, template: string, dialogue: string, items: string[], changed: () => boolean,
+        enter: (name: string) => void, report: (result: string) => null) {
+        const request = async (stage: string, content: string) => {
+            enter(stage);
+            const raw = await model.summarize(template, content);
+            return raw?.trim() ? raw : report('empty');
+        };
         const openItems = items.map((text, index) => ({ id: index + 1, text }));
         const whole = '请根据本次会话记录生成最终交接。\n\n' + JSON.stringify({ dialogue, openItems });
         // 用 UTF-8 字节保守估算窗口；同时保留每次请求的字符上限和指令、输出余量。
         const bytes = model.contextWindow === undefined ? Infinity : model.contextWindow - Buffer.byteLength(template) - 8192;
         const chars = this.options.maxDialogueChars ?? 500_000;
         const fits = (input: string) => input.length <= chars && Buffer.byteLength(input) <= bytes;
-        if (fits(whole)) return model.summarize(template, whole);
+        if (fits(whole)) return request('whole', whole);
         const merge = (parts: string[]) => '以下局部记录按本次会话的先后顺序排列。请跨段合并同一话题，按最新明确决定生成最终交接。\n\n'
             + JSON.stringify({ parts, openItems });
-        if (!fits(merge([]))) return null;
+        enter('split');
+        if (!fits(merge([]))) return report('input_budget');
         const instruction = (i: number, n: number) => `请整理本次会话第 ${i}/${n} 部分，只写本段的局部记录，不推测前后文。\n\n`;
         const overhead = instruction(Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER);
         const split = (input: string) => splitDialogue(input, chars - overhead.length, bytes - Buffer.byteLength(overhead));
         let chunks = split(dialogue);
-        for (;;) {
+        for (let round = 1;; round++) {
             const parts: string[] = [];
             for (const [i, chunk] of chunks.entries()) {
                 if (changed()) return null;
-                const part = await model.summarize(template, instruction(i + 1, chunks.length) + chunk);
-                if (!part?.trim()) return null;
+                const part = await request(`part round=${round} part=${i + 1}/${chunks.length}`, instruction(i + 1, chunks.length) + chunk);
+                if (!part) return null;
                 parts.push(part);
             }
             if (changed()) return null;
+            enter('merge');
             const final = merge(parts);
-            if (fits(final)) return model.summarize(template, final);
+            if (fits(final)) return request('merge', final);
             // 极长会话可能连局部记录也装不下；只在每轮都能减少调用次数时继续归并。
             const reduced = split(parts.join('\n\n---\n\n'));
-            if (reduced.length >= chunks.length) return null;
+            if (reduced.length >= chunks.length) return report('merge_budget');
             chunks = reduced;
         }
     }
 }
 
 /** 对同一快照的一次性编号应用差量。未知、重复或矛盾的变更一律整批拒绝。 */
-function applyChanges(raw: string, previous: string[]): { summary: string; openItems: string[] } {
-    const value: unknown = JSON.parse(raw);
+function applyChanges(value: unknown, previous: string[]): { summary: string; openItems: string[] } {
     if (!value || typeof value !== 'object' || !('summary' in value) || typeof value.summary !== 'string'
         || !('add' in value) || !Array.isArray(value.add) || !('update' in value) || !Array.isArray(value.update)
         || !('remove' in value) || !Array.isArray(value.remove)) throw new Error('invalid_summary');
