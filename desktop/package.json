@@ -25,6 +25,7 @@
     "js-yaml": "4.3.2",
     "playwright-core": "1.66.1",
     "markdown-it": "^15.2.1",
+    "pngjs": "7.0.0",
     "react": "19.3.0",
     "react-dom": "19.3.0",
     "react-i18next": "^18.0.5",

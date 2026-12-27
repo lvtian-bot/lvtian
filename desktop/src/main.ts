@@ -28,7 +28,7 @@ function createWindow() {
         },
     });
     window = win;
-    if (process.platform === 'win32') attachTray(win, join(__dirname, 'tray.png'));
+    if (process.platform === 'win32') attachTray(win, join(__dirname, 'icon.png'));
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', event => event.preventDefault());
     win.webContents.on('did-start-loading', () => connection?.close());
