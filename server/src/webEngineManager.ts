@@ -1439,7 +1439,6 @@ export class WebEngineManager {
                 mainModelSource: {
                     profilePatch: path.resolve(resolveDshProfilePatchPath(this.dshProfileDir)),
                     dshHome,
-                    agentsHome: this.privateEnvironment.DSH_AGENTS_HOME,
                 },
             });
             this.configureRuntime(this.managedRuntime, false);
