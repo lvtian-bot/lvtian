@@ -20,10 +20,11 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     const nextWorkspace = path.join(workspace, 'other');
     const configDir = path.join(root, '.config', 'lvtian');
     const dshHome = path.join(configDir, 'dsh');
-    const agentsHome = path.join(dshHome, 'agents');
+    const privateAgents = path.join(dshHome, 'agents');
     const profile = path.join(dshHome, 'profiles', 'web');
     const officialHome = path.join(root, '.dsh');
-    const officialAgents = path.join(root, '.agents');
+    const userAgents = path.join(root, '.agents');
+    const inheritedAgents = path.join(root, 'external-agents');
     const officialWorkspace = path.join(root, 'official-workspace');
     const dataDir = path.join(root, 'data');
     const captureFile = path.join(root, 'captured.jsonl');
@@ -69,7 +70,10 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     await skill(path.join(dshHome, 'skills'), 'same-name', '用户级同名');
     await skill(projectAgents, 'project-agent', '项目 Agents 技能');
     await skill(path.join(dshHome, 'skills'), 'user-dsh', '用户 DSH 技能');
-    await skill(path.join(agentsHome, 'skills'), 'user-agent', '用户 Agents 技能');
+    await skill(path.join(userAgents, 'skills'), 'user-agent', '用户 Agents 技能');
+    await skill(path.join(userAgents, 'skills'), 'same-name', '用户 Agents 同名');
+    await skill(path.join(privateAgents, 'skills'), 'user-agent', '旧副本正文');
+    await skill(path.join(privateAgents, 'skills'), 'private-only', '仅旧副本存在');
     await skill(customSkills, 'profile-only', '绿天 Web profile 配置的技能');
     await skill(projectDsh, 'user-only', '允许用户直接选择', { 'disable-model-invocation': true });
     await skill(projectDsh, 'model-only', '仅允许模型调用', { 'user-invocable': false });
@@ -95,8 +99,9 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     const origin = `http://127.0.0.1:${port}`;
     const packets = [];
 
-    async function until(predicate) {
-        for (let i = 0; i < 400; i++) {
+    async function until(predicate, timeoutMs = 10_000) {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
             if (predicate()) return;
             await delay(25);
         }
@@ -108,7 +113,7 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
         child = spawn(process.execPath, [fileURLToPath(new URL('../dist/index.js', import.meta.url))], {
             cwd: workspace,
             env: { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot,
-                HOME: root, USERPROFILE: root, DSH_HOME: officialHome, DSH_AGENTS_HOME: officialAgents, DSH_TELEMETRY_DISABLED: '1' },
+                HOME: root, USERPROFILE: root, DSH_HOME: officialHome, DSH_AGENTS_HOME: inheritedAgents, DSH_TELEMETRY_DISABLED: '1' },
             stdio: ['ignore', 'pipe', 'pipe'],
         });
         child.stdout.on('data', data => { logs += data; });
@@ -146,11 +151,11 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     ];
     assert.deepEqual(await catalog(), expected);
     await assert.rejects(access(officialHome), { code: 'ENOENT' });
-    await assert.rejects(access(officialAgents), { code: 'ENOENT' });
+    await assert.rejects(access(inheritedAgents), { code: 'ENOENT' });
 
     await mkdir(officialWorkspace);
     await skill(path.join(officialHome, 'skills'), 'official-user', '官方用户级技能');
-    await skill(path.join(officialAgents, 'skills'), 'official-agent', '官方 Agents 技能');
+    await skill(path.join(inheritedAgents, 'skills'), 'external-agent', '外部环境指定的技能');
     const officialProfile = path.join(officialHome, 'profiles', 'web');
     await mkdir(officialProfile, { recursive: true });
     const officialPatch = path.join(officialProfile, 'cordis.patch.yml');
@@ -166,7 +171,8 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     official.stdout.setEncoding('utf8').on('data', line => {
         officialReady ||= /http:\/\/127\.0\.0\.1:\d+/.test(line);
     });
-    await until(() => officialReady);
+    // 隔离环境下独立 DSH 冷启动可能超过 10 秒。
+    await until(() => officialReady, 20_000);
     assert.deepEqual(await catalog(), expected);
     const permit = await fetch(`${origin}/api/permission`, {
         headers: { Authorization: `Bearer ${sessionToken}` },
@@ -191,6 +197,8 @@ test('生产 App 技能接口与真实主聊天 Web 的技能调用使用同一�
     const invoked = request.filter(message => message.source?.kind === 'skill-invocation');
     assert.deepEqual(invoked.map(message => message.source.name), expected.map(skill => skill.name));
     assert.match(JSON.stringify(invoked.find(message => message.source.name === 'same-name').content), /项目 DSH 获胜/);
+    assert.match(JSON.stringify(invoked.find(message => message.source.name === 'user-agent').content), /说明正文：用户 Agents 技能/);
+    assert.doesNotMatch(JSON.stringify(request), /旧副本正文|private-only/);
     const modelCatalog = request.find(message => message.source?.kind === 'skill-catalog').source.entries;
     assert.ok(modelCatalog.some(skill => skill.name === 'model-only'));
     assert.ok(modelCatalog.some(skill => skill.name === management.name));

@@ -56,6 +56,7 @@ test('scheduled turns use current main model and permissions across switch and r
   const access = `fixture.${claims}.signature`;
   const calls = [];
   let heldFlash;
+  let firstRequest;
   const models = http.createServer(async (request, response) => {
     if (request.method !== 'POST') {
       response.writeHead(404).end();
@@ -70,8 +71,10 @@ test('scheduled turns use current main model and permissions across switch and r
       ? request.headers['x-api-key'] === 'native-test-key'
       : request.headers.authorization === `Bearer ${access}` });
     if (isFlash) {
-      if (calls.length === 1) heldFlash = response;
-      else flashReply(response);
+      if (calls.length === 1) {
+        heldFlash = response;
+        firstRequest = JSON.stringify(json);
+      } else flashReply(response);
     } else {
       const item = { id: 'msg_test', type: 'message', role: 'assistant', content: [{ type: 'output_text', text: 'codex task result', annotations: [] }] };
       const result = { id: 'resp_test', status: 'completed', output: [item] };
@@ -90,6 +93,11 @@ test('scheduled turns use current main model and permissions across switch and r
     await new Promise(resolve => models.listen(0, '127.0.0.1', resolve));
     const baseURL = `http://127.0.0.1:${models.address().port}`;
     for (const directory of [workspace, dshProfileDir]) await mkdir(directory, { recursive: true });
+    for (const [home, name] of [[path.join(root, '.agents'), 'shared-task-skill'], [path.join(dshHome, 'agents'), 'private-task-skill']]) {
+      const dir = path.join(home, 'skills', name);
+      await mkdir(dir, { recursive: true });
+      await writeFile(path.join(dir, 'SKILL.md'), `---\nname: ${name}\ndescription: ${name}\n---\nFixture\n`);
+    }
     await writeFile(path.join(dshProfileDir, 'cordis.patch.yml'), yaml.stringify([
       { id: 'llm-pi-ai', config: { providers: { 'openai-codex': { baseURL } } } },
       { id: 'llm-deepseek', config: { baseURL } },
@@ -117,7 +125,7 @@ test('scheduled turns use current main model and permissions across switch and r
         efforts: [{ id: 'high', name: 'High' }] });
       const runtime = new NativeTaskRuntime({ root: nativeRoot, workspace,
         mainModelSource: { profilePatch: mainProfilePatch, dshHome },
-        modelEnvironment: { HOME: root, DSH_TELEMETRY_DISABLED: '1' },
+        modelEnvironment: { HOME: root, USERPROFILE: root, DSH_TELEMETRY_DISABLED: '1' },
       });
       nativeRuntime = runtime;
       server = new LvtianServer({ host: '127.0.0.1', port: 0, authorizedKeysPath, workspace, dataDir, dshProfileDir, assistantName: 'Test' },
@@ -146,6 +154,8 @@ test('scheduled turns use current main model and permissions across switch and r
     }
     const existing = await create('existing-rule', 2500);
     await until(() => heldFlash, Boolean);
+    assert.match(firstRequest, /shared-task-skill/);
+    assert.doesNotMatch(firstRequest, /private-task-skill/);
     const second = await create('same-host-after-switch', 3000);
     assert.equal((await request('/api/model', codex)).changed, true);
     assert.equal((await request('/api/model/reasoning', { ...codex, effort: 'high' })).changed, true);

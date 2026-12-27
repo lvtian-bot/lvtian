@@ -166,7 +166,7 @@
 - **录音云端副本**：新录音分块上传至绿天服务器，按需续传。手机配置千问 API Key 与模型，手动启动转写后读取进度与结果。服务端执行转写和总结。成品按原文件名和年月存入服务账号的 `~/Recordings/YYYY/MM/`，任务状态留在工作区。服务器直接扫描年月目录中的 M4A/AAC/MP3，保留原始格式与扩展名，列表按年月和完整文件名（含扩展名）合并本机与服务器录音，无需上传登记。详见[本地录音](docs/录音/本地录音.md)。
 - **系统文件**：`ServerFileScreen` 直连服务端文件系统，按需浏览、编辑和下载。
 - **闪念与任务**：`FlashNoteService` 先持久化条目操作，再异步提交给绿天服务器；全屏闪念编辑通过 `EditorScreen` 进入（默认原生富文本输入），原 `TodoParser` 与 `FlashNoteInputModal` 已移除，底部「任务」标签展示服务端原生自动任务。
-- **DSH Web 与原生自动任务**共用 `nativeTaskRuntime` 管理的宿主。仅本人主聊天可直接用原生 Schedule 工具管理排程，由主代理选择复用独立任务会话或逐次新建。宿主使用绿天专用的 `~/.config/lvtian/dsh/` 管理凭据、模型、权限、插件和用户级技能。原生会话和任务数据归工作区对应的服务运行目录 `native-tasks/home/`。禁用任务后聊天宿主隔离规则。绿天在 `<workspace>/.lvtian/tasks/` 保存文本清单、变更和执行档案，App 只读展示。任务向固定 `main` 主代理交付结果，主代理决定是否通知用户。详见[自动任务架构与接口](docs/自动任务/自动任务架构与接口.md)。
+- **DSH Web 与原生自动任务**共用 `nativeTaskRuntime` 管理的宿主。仅本人主聊天可直接用原生 Schedule 工具管理排程，由主代理选择复用独立任务会话或逐次新建。宿主使用绿天专用的 `~/.config/lvtian/dsh/` 管理凭据、模型、权限和插件，用户级 Agents 技能由 DSH 从服务账号的 `~/.agents/skills/` 原生发现和加载。原生会话和任务数据归工作区对应的服务运行目录 `native-tasks/home/`。禁用任务后聊天宿主隔离规则。绿天在 `<workspace>/.lvtian/tasks/` 保存文本清单、变更和执行档案，App 只读展示。任务向固定 `main` 主代理交付结果，主代理决定是否通知用户。详见[自动任务架构与接口](docs/自动任务/自动任务架构与接口.md)。
 - **同一 Agent 的共享上下文**：主聊天、心跳、定时任务及其可信分身共用绿天身份、规则、用户偏好和长期记忆。分身默认新开历史，原生 fork 继承已完成的对话。指定目录的独立智能体及其后代不自动继承绿天身份和个人档案。详见[上下文与记忆](docs/服务端/上下文与记忆.md)。
 - **编辑器与预览**：`src/editor-web/` 为独立的 CodeMirror 6 工程（Vite 单文件打包），产物经 `editorHtml.ts` 注入 RN WebView，通过 Bridge 协议与 RN 侧通信；Markdown 预览渲染为同构的 `src/preview-web/` 工程（产物 `previewHtml.ts`）。
 - **国际化与事件**：`i18n.ts` 为国际化入口，App 启动首位加载。Android 文本分享由 `expo-sharing` 接收，`App.tsx` 导向主聊天，分享原文预填到输入框，由用户手动发送。同步等服务事件通过 `DeviceEventEmitter` 通信。

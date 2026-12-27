@@ -39,7 +39,7 @@ export interface NativeTaskHostOptions {
     workspace: string;
     /** Existing controlled model environment; values are never written to disk. */
     modelEnvironment?: Readonly<Record<string, string>>;
-    mainModelSource?: { profilePatch: string; dshHome: string; agentsHome?: string };
+    mainModelSource?: { profilePatch: string; dshHome: string };
     launcher?: string;
     runner?: string;
     migrationTimeoutMs?: number;
@@ -91,7 +91,6 @@ const hostSystemEnvironment = /^(?:PATH|HOME|USERPROFILE|USER|LOGNAME|SHELL|SYST
 function buildHostEnvironment(
     options: Pick<NativeTaskHostOptions, 'mainModelSource' | 'modelEnvironment' | 'chat'>,
     home: string,
-    agents: string,
 ): NodeJS.ProcessEnv {
     const env: NodeJS.ProcessEnv = {};
     for (const [key, value] of Object.entries(process.env)) {
@@ -104,7 +103,6 @@ function buildHostEnvironment(
         env.DSH_PERMISSION_MODE = getDshPermissionMode(path.dirname(options.mainModelSource.profilePatch));
     }
     env.DSH_HOME = home;
-    env.DSH_AGENTS_HOME = agents;
     if (options.chat) env.LVTIAN_AUTONOMOUS_JOB_REPLY_FD = '3';
     else delete env.LVTIAN_AUTONOMOUS_JOB_REPLY_FD;
     return env;
@@ -177,21 +175,19 @@ export class NativeTaskHost {
         const runtimeHome = path.join(root, this.options.chatOnly && !this.options.nativeRoot ? 'chat-only-home' : 'home');
         const source = this.options.mainModelSource;
         const home = source?.dshHome ?? runtimeHome;
-        const agents = source?.agentsHome ?? (source ? path.join(home, 'agents') : path.join(root, 'agents'));
         const workspaceData = path.join(path.resolve(this.options.workspace), '.lvtian', 'native-tasks');
         // 自动任务关闭时，不能让 Web 的 Schedule 读取并运行已停用的任务库。
         const nativeRoot = this.options.chatOnly ? path.resolve(this.options.nativeRoot ?? root) : root;
         const storageRoot = path.join(nativeRoot, 'home', 'storages');
         const sessionsRoot = path.join(nativeRoot, 'home', 'sessions');
         await fs.mkdir(root, { recursive: true, mode: 0o700 });
-        await fs.mkdir(agents, { recursive: true, mode: 0o700 });
         try {
             const overlay = await prepareHostOverlay(root, runtimeHome, sessionsRoot, !!this.options.chatOnly);
             const launcher = this.options.launcher ?? '';
             const runner = this.options.runner ?? fileURLToPath(new URL('./nativeTaskHostRunner.js', import.meta.url));
             const settingsOverlay = source ? await prepareSettingsOverlay(root, source.profilePatch) : undefined;
             await fs.mkdir(workspaceData, { recursive: true, mode: 0o700 });
-            const env = buildHostEnvironment(this.options, home, agents);
+            const env = buildHostEnvironment(this.options, home);
             await fs.mkdir(nativeRoot, { recursive: true, mode: 0o700 });
             const migration = JSON.stringify({
                 storageSource: path.join(workspaceData, 'storages'), storageTarget: storageRoot,

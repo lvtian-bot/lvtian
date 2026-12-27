@@ -270,6 +270,9 @@ test('inherits host environment while stripping private server vars and filterin
   try {
     await host.start();
     const env = JSON.parse(await readFile(path.join(options.root, 'env.json'), 'utf8'));
+    assert.equal(env.DSH_HOME, path.join(options.root, 'home'));
+    assert.equal(env.DSH_AGENTS_HOME, undefined);
+    await assert.rejects(access(path.join(options.root, 'agents')), { code: 'ENOENT' });
     assert.equal(env.DBUS_SESSION_BUS_ADDRESS, 'unix:path=/run/user/1000/bus');
     assert.equal(env.LVTIAN_TEST_INHERITED, undefined);
     assert.equal(env.CUSTOM_MODEL_OPT, 'enabled');
