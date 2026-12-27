@@ -1,6 +1,6 @@
 name: Release
 
-# 推送 v* tag 触发正式发布构建；也可在 Actions 页手动触发（产物仅存 workflow artifact，便于调试）
+# 推送 v* 标签时正式发布三端。手动调试仅构建 Android 和服务端。
 on:
   push:
     tags:
@@ -12,6 +12,7 @@ permissions:
 
 jobs:
   windows:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
     uses: ./.github/workflows/desktop-windows.yml
 
   build:
