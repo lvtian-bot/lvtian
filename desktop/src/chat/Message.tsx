@@ -46,8 +46,9 @@ export function MessageMenu({ menu, quote, notify, close }: {
 }) {
     const { t } = useTranslation();
     const ref = useRef<HTMLDivElement>(null);
-    const { x, y, text, source } = menu;
+    const { text, source } = menu;
     useLayoutEffect(() => {
+        const { x, y } = menu;
         const node = ref.current!;
         node.showPopover();
         node.style.left = Math.max(0, Math.min(x, window.innerWidth - node.offsetWidth)) + 'px';

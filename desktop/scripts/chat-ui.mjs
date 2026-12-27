@@ -65,10 +65,10 @@ try {
     const long = page.locator('[data-message="a27"]');
     const click = selector => page.locator(selector).click();
     const dots = page.getByTestId('chat-typing-indicator');
-    const task = state => page.evaluate(state => window.emit({ type: 'task_status', state }), state);
-    const questions = pending => page.evaluate(pending => window.emit({ type: 'question_state',
+    const task = next => page.evaluate(state => window.emit({ type: 'task_status', state }), next);
+    const questions = show => page.evaluate(pending => window.emit({ type: 'question_state',
         pendingQuestions: pending ? [{ requestId: 'q', messageId: 'a27', questions: [{ id: '1', question: '继续吗？' }] }] : [],
-    }), pending);
+    }), show);
     await long.waitFor();
     await task('processing');
     assert.equal(await dots.count(), 0);
@@ -79,7 +79,7 @@ try {
     assert.ok(Date.now() - started >= 1450);
     const bubble = page.getByTestId('chat-typing-indicator-bubble');
     assert.equal(await bubble.locator(':scope > div').count(), 3);
-    await page.waitForFunction(node => Array.from(node.children).some(dot => Number(getComputedStyle(dot).opacity) > 0.6),
+    await page.waitForFunction(node => Array.from(node.children).some(dot => Number(window.getComputedStyle(dot).opacity) > 0.6),
         await bubble.elementHandle());
     const scroll = page.locator('.thread .scroll');
     assert.ok(await scroll.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight <= 1));
