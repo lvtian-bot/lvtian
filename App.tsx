@@ -17,6 +17,7 @@ import { startAndroidSharing } from './src/services/androidSharing';
 import { startNotificationSync } from './src/services/notificationSync';
 import { startUsageSync } from './src/services/usageSync';
 import { startLocationSync } from './src/services/locationSync';
+import { startAndroidUpdates } from './src/services/androidUpdates';
 import { startRecordingUploads } from './src/services/recordingUpload';
 
 import { ChatNotificationTarget, RootStackParamList } from './src/types/navigation';
@@ -48,6 +49,7 @@ function App(): React.JSX.Element | null {
   }, []);
   useEffect(startChatBackgroundPush, []);
   useEffect(startRecordingUploads, []);
+  useEffect(startAndroidUpdates, []);
   useEffect(startLocationSync, []);
   useEffect(startUsageSync, []);
   useEffect(startNotificationSync, []);

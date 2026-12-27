@@ -1,6 +1,6 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { type ComponentProps } from 'react';
-import { ScrollView, StyleSheet, Text, View } from 'react-native';
+import { Platform, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 
@@ -55,6 +55,13 @@ export const PermissionInfoScreen = () => {
                         />
                     </React.Fragment>
                 ))}
+                {Platform.OS === 'android' && (
+                    <>
+                        <View style={styles.separator} />
+                        <PermissionItem icon="package-down" title={t('about.permissions.install.title')}
+                            description={t('about.permissions.install.description')} />
+                    </>
+                )}
                 {notificationSyncAvailable && (
                     <>
                         <View style={styles.separator} />

@@ -835,6 +835,23 @@ class FileSystemService {
         return Paths.cache?.uri ? `${Paths.cache.uri.replace(/\/+$/, '')}/` : '';
     }
 
+    androidUpdateFile(version: string): File {
+        if (!/^\d+\.\d+\.\d+$/.test(version)) throw new Error('Invalid APK version');
+        return new File(Paths.cache, 'android-updates', `Lvtian-${version}.apk`);
+    }
+
+    cleanAndroidUpdates(removeVersion: (version: string) => boolean, removeInterrupted = false): void {
+        const directory = new Directory(Paths.cache, 'android-updates');
+        if (!directory.exists) return;
+        for (const entry of directory.list()) {
+            if (!(entry instanceof File)) continue;
+            const version = /^Lvtian-(\d+\.\d+\.\d+)\.apk$/.exec(entry.name)?.[1];
+            if (version ? removeVersion(version) : removeInterrupted && entry.name.endsWith('.tmp')) {
+                entry.delete();
+            }
+        }
+    }
+
     displayCacheDirectory(): Directory {
         const directory = new Directory(Paths.cache, 'display-v1');
         if (!directory.exists) directory.create({ intermediates: true, idempotent: true });

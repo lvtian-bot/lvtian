@@ -1,10 +1,11 @@
 import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
-import { Alert, Platform, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
+import { Alert, Modal, Platform, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { getLocales } from 'expo-localization';
 import i18n, { refreshAppLanguage } from '../src/i18n';
+import * as updates from '../src/services/androidUpdates';
 import * as diagnosticLog from '../src/services/diagnosticLog';
 import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsGroupLabel, SettingsRow, SettingsToast } from '../src/components/settings';
 import { SettingsEditSheet } from '../src/components/settings/SettingsEditSheet';
@@ -332,6 +333,49 @@ describe('设置页面', () => {
             expect(texts).toContain(i18n.t(descriptionKey));
         }
         expect(texts.join(' ')).not.toMatch(retired);
+    });
+
+    it('仅 Android 关于页可以检查更新，收起后重新打开保留进度与继续安装操作', async () => {
+        const os = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        const release = { version: '0.6.0', size: 2 ** 20, notes: '升级前提醒', url: '', sha256: '' };
+        const set = updates.androidUpdateStore.setState;
+        const check = jest.spyOn(updates, 'checkAndroidUpdate').mockImplementation(async () => {
+            set({ status: 'available', release }, true);
+        });
+        const install = jest.spyOn(updates, 'installAndroidUpdate').mockImplementation(async () => {
+            set({ status: 'downloading', release, percent: 27 }, true);
+        });
+        const row = (label: string) => currentRenderer!.root.findAllByType(TouchableOpacity)
+            .find(item => item.findAllByType(Text).some(text => text.props.children === label));
+        const press = (label: string) => ReactTestRenderer.act(async () => {
+            currentRenderer!.root.findByType(Modal).findAll(node => typeof node.props.onPress === 'function')
+                .find(item => item.findAllByType(Text).some(text => text.props.children === label))!.props.onPress();
+        });
+        try {
+            for (const platform of ['ios', 'android']) {
+                Object.defineProperty(Platform, 'OS', { configurable: true, value: platform });
+                await ReactTestRenderer.act(async () => {
+                    currentRenderer?.unmount();
+                    currentRenderer = ReactTestRenderer.create(<AboutScreen />);
+                });
+                expect(!!row('检查更新')).toBe(platform === 'android');
+            }
+            await ReactTestRenderer.act(async () => row('检查更新')!.props.onPress());
+            const texts = currentRenderer!.root.findAllByType(Text).map(node => node.props.children);
+            expect(texts).toEqual(expect.arrayContaining(['发现新版本 0.6.0', '升级前提醒', '更新说明']));
+            await press('立即更新');
+            expect(install).toHaveBeenCalledTimes(1);
+            await press('收起');
+            expect(currentRenderer!.root.findAllByType(Modal)).toHaveLength(0);
+            await ReactTestRenderer.act(async () => row('正在下载 27%')!.props.onPress());
+            expect(check).toHaveBeenCalledTimes(1);
+            await ReactTestRenderer.act(async () => set({ status: 'ready', release }, true));
+            await press('继续安装');
+            expect(install).toHaveBeenCalledTimes(2);
+        } finally {
+            Object.defineProperty(Platform, 'OS', os);
+            await ReactTestRenderer.act(async () => set({ status: 'idle' }, true));
+        }
     });
 
     it('AboutScreen 在应用信息下方提供导出诊断日志，直接保存本地存储并展示反馈', async () => {
