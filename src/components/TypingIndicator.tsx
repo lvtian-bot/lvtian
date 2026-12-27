@@ -1,7 +1,21 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Animated, StyleSheet, View } from 'react-native';
 
+const TYPING_INDICATOR_DELAY_MS = 1500;
+
+export function useTypingIndicator(running: boolean, hasQuestions: boolean) {
+    const [ready, setReady] = useState(false);
+    useEffect(() => {
+        if (!running) {
+            setReady(false);
+            return;
+        }
+        const timer = setTimeout(() => setReady(true), TYPING_INDICATOR_DELAY_MS);
+        return () => clearTimeout(timer);
+    }, [running]);
+    return running && ready && !hasQuestions;
+}
 
 /**
  * 列表末尾的“正在工作”指示：三个点循环闪动。

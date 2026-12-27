@@ -58,7 +58,7 @@ import {
 } from '../utils/chatScrollMetrics';
 import { useChatShareStore } from '../store/useChatShareStore';
 import { useAssistantStore } from '../store/useAssistantStore';
-import { TypingIndicator } from '../components/TypingIndicator';
+import { TypingIndicator, useTypingIndicator } from '../components/TypingIndicator';
 import { AssistantClient } from '../services/AssistantClient';
 import { indexQuickReplyChoices } from '../services/chatQuickReplies';
 import { getChatTimeline, ChatTimelineMessage } from '../utils/chatTimeline';
@@ -87,7 +87,6 @@ function BubbleImageButton(props: React.ComponentProps<typeof TouchableOpacity>)
 }
 
 type NavigationProp = NativeStackNavigationProp<RootStackParamList>;
-const TYPING_INDICATOR_DELAY_MS = 1500;
 const INITIAL_COMPOSER_HEIGHT = 60;
 const COMPOSER_HORIZONTAL_INSET = 14;
 const COMPOSER_BOTTOM_INSET = 12;
@@ -355,15 +354,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const [submittedId, setSubmittedId] = useState<string>();
     const hasDraft = !!inputContent.trim() || pendingAttachments.length > 0;
     const taskRunning = taskState === 'processing' || taskState === 'awaiting_approval';
-    const [showTypingIndicator, setShowTypingIndicator] = useState(false);
-    useEffect(() => {
-        if (!taskRunning) {
-            setShowTypingIndicator(false);
-            return;
-        }
-        const timer = setTimeout(() => setShowTypingIndicator(true), TYPING_INDICATOR_DELAY_MS);
-        return () => clearTimeout(timer);
-    }, [taskRunning]);
+    const showTypingIndicator = useTypingIndicator(taskRunning, pendingQuestions.length > 0);
     const submittedStatus = submittedId ? messages.find(message => message.id === submittedId)?.status : undefined;
     const awaitingStart = Boolean(submittedId) && !taskRunning && connectionState === 'connected' && !isServerUpgrading
         && (submittedStatus === 'sending' || submittedStatus === 'sent');
@@ -996,8 +987,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 windowSize={11}
                 renderScrollComponent={renderChatScrollComponent}
                 ListFooterComponent={renderListFooter}
-                ListHeaderComponent={taskRunning && !pendingQuestions.length && showTypingIndicator
-                    ? <TypingIndicator /> : undefined}
+                ListHeaderComponent={showTypingIndicator ? <TypingIndicator /> : undefined}
                 extraData={`${dateNow}-${chatI18n.language}`}
                 renderItem={({ item, index }) => {
                     const isUser = item.role === 'user';

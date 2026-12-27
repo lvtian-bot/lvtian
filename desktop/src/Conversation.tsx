@@ -3,7 +3,7 @@ import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { FileDialog, type Target } from './ChatContent';
 import { Composer, type ComposerRef, type Article } from './chat/Composer';
-import { Actions, Files, makeQuote, MessageBody, Pending, Reader } from './chat/Message';
+import { Files, makeQuote, MessageBody, messageMenu, MessageMenu, Pending, Reader } from './chat/Message';
 import { useOutbox } from './chat/useOutbox';
 import { usePreferences } from './preferences';
 import { request } from './client';
@@ -15,6 +15,7 @@ import { getChatTimeline } from '../../src/utils/chatTimeline';
 import { formatChatSeparator } from '../../src/utils/chatDate';
 import { useAppColors } from '../../src/utils/appearance';
 import { ChatApprovalCard } from '../../src/components/ChatApprovalCard';
+import { TypingIndicator, useTypingIndicator } from '../../src/components/TypingIndicator';
 import { ChatQuestionBubble, AnsweredQuestions, QuickReplies, type QuestionDraft } from '../../src/components/ChatReplies';
 import { chatSurfaceStyles, ERROR_CODE_I18N_KEYS } from '../../src/components/ChatSurfaces';
 import { indexQuickReplyChoices, MANUAL_QUOTE_ID_PREFIX, QUICK_REPLY_ID_PREFIX } from '../../src/services/chatQuickReplies';
@@ -43,6 +44,7 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     const metrics = useSettingsFont();
     const prefs = usePreferences();
     const [reader, read] = useState<ChatMessage | ChatAttachmentData>();
+    const [menu, setMenu] = useState<ReturnType<typeof messageMenu>>();
     const [showBottom, setShowBottom] = useState(false);
     const [jump, setJump] = useState<string>();
     const [records, setRecords] = useState(false);
@@ -70,6 +72,7 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     }, [questions]);
     const online = state.phase === 'online' && state.synced;
     const running = state.task === 'processing' || state.task === 'awaiting_approval';
+    const showTypingIndicator = useTypingIndicator(online && running, questions.length > 0);
     const rows = useMemo(() => getChatTimeline(messages), [messages]);
     const originals = useMemo(() => new Map(messages.map(item => [item.id, item])), [messages]);
     const withdrawing = useMemo(() => new Set(outbox.filter(item => item.withdrawal === 'queued')
@@ -142,7 +145,7 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             node.scrollTop = node.scrollHeight - anchor.current;
             anchor.current = null;
         } else if (follow.current) node.scrollTop = node.scrollHeight;
-    }, [rows, questions, outbox, approvals, visible, loading, records]);
+    }, [rows, questions, outbox, approvals, visible, loading, records, showTypingIndicator]);
     useEffect(() => {
         const node = list.current;
         if (!node || !visible) return;
@@ -156,7 +159,10 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     useEffect(() => {
         // 预览和保存只属于打开时的连接，重连时不自动重放保存对话框。
         if (!visible || !online) open(undefined);
-        if (!visible) read(undefined);
+        if (!visible) {
+            read(undefined);
+            setMenu(undefined);
+        }
     }, [visible, online]);
     const earlier = async () => {
         if (!online || !before || loading) return;
@@ -204,23 +210,25 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
                     const show = row.content.trim() || row.attachments?.length || row.replyImages?.length || error;
                     return <React.Fragment key={row.timelineKey ?? row.id}>
                         {time && <time>{time}</time>}
-                        {!!show && <article data-message={row.id} className={user ? 'user' : 'reply'}>
+                        {!!show && <article data-message={row.id} className={user ? 'user' : 'reply'}
+                            onContextMenu={event => setMenu(messageMenu(event, message))}>
                             <View style={[styles.bubble, user ? styles.userBubble : styles.assistantBubble]}>
                                 {row.quote && <button className="chat-quote" title={t('chat.quote')}
                                     onClick={() => setJump(row.quote?.id)}>{row.quote.preview}</button>}
                                 <Files files={row.attachments} preview={read}/>
                                 <MessageBody row={row} open={open}/>
                                 {error && <small className="error">{error}</small>}
-                                {row.status === 'queued' && <small>{t('assistant.statusQueued')}</small>}
+                                {row.status === 'queued' && <small>{t('assistant.statusQueued')}
+                                    {queue.ready && user && <button className="cancel-queued" onClick={() => dispatch({
+                                        type: 'queued', item: {
+                                            message: { type: 'chat', sessionId: 'main', messageId: row.id, content: row.content,
+                                                attachments: row.attachments?.filter(file => file.data || file.content !== undefined) },
+                                            attempted: true, quote: row.quote, withdrawal: 'queued',
+                                        },
+                                    })}>{t('assistant.cancelQueuedConfirm')}</button>}
+                                </small>}
                                 {row.stopReason === 'max_tokens' && <small>{t('assistant.replyTruncated')}</small>}
                             </View>
-                            <Actions message={message} read={read} notify={notify} quote={q => input.current?.quote(q)}
-                                cancel={queue.ready && user && row.status === 'queued'
-                                    ? () => dispatch({ type: 'queued', item: {
-                                        message: { type: 'chat', sessionId: 'main', messageId: row.id, content: row.content,
-                                            attachments: row.attachments?.filter(file => file.data || file.content !== undefined) },
-                                        attempted: true, quote: row.quote, withdrawal: 'queued',
-                                    } }) : undefined}/>
                         </article>}
                         {!!row.toolCalls?.length && <AnsweredQuestions tools={row.toolCalls}/>}
                         {!!row.quickReplies?.length && <QuickReplies items={row.quickReplies} choice={choice}
@@ -250,6 +258,7 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
                         api.send({ type: 'question_response', requestId, answers }, workspace);
                         return online;
                     }}/>)}
+                {visible && showTypingIndicator && <TypingIndicator />}
             </div>
         </div>
         <footer className="column">
@@ -269,6 +278,8 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
         </div>
         {visible && records && <WorkRecords state={state} workspace={workspace} close={() => setRecords(false)}
             open={open} earlier={earlier} loading={loading} failed={historyFailed}/>}
+        {menu && visible && <MessageMenu menu={menu} notify={notify} quote={q => input.current?.quote(q)}
+            close={() => setMenu(undefined)}/>}
         {reader && visible && <Reader value={reader} preview={read} close={() => read(undefined)}
             open={file => { read(undefined); open(file); }}/>}
         {target && visible && <FileDialog key={JSON.stringify(target)} target={target} workspace={workspace}

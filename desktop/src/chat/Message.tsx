@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { ChatAttachmentData, ChatMessage, ChatQuote } from '../../../shared/chatProtocol';
 import { ChatContent, type OpenFile } from '../ChatContent';
@@ -28,20 +28,51 @@ export function MessageBody({ row, open }: { row: Pick<ChatMessage, 'role' | 'co
     </div>;
 }
 
-export function Actions({ message, quote, read, cancel, notify }: {
-    message: ChatMessage; quote: (value: ChatQuote) => void; read: (message: ChatMessage) => void;
-    cancel?: () => void; notify: (key: string) => void;
+export function messageMenu(event: React.MouseEvent<HTMLElement>, message: ChatMessage) {
+    event.preventDefault();
+    const { clientX: x, clientY: y, currentTarget } = event;
+    const selection = window.getSelection();
+    const range = selection && !selection.isCollapsed && selection.rangeCount ? selection.getRangeAt(0) : null;
+    // 右键点在选区内才复制选中文字，避免把其他消息或输入框里的选区带过来。
+    const selected = range && range.intersectsNode(currentTarget)
+        && Array.from(range.getClientRects()).some(rect => x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom);
+    const text = selected ? selection?.toString() : message.content;
+    return text ? { x, y, text, source: makeQuote(message) } : undefined;
+}
+
+export function MessageMenu({ menu, quote, notify, close }: {
+    menu: NonNullable<ReturnType<typeof messageMenu>>; quote: (value: ChatQuote) => void;
+    notify: (key: string) => void; close: () => void;
 }) {
     const { t } = useTranslation();
-    const source = makeQuote(message);
-    return <div className="message-actions">
-        {!!message.content && <button title={t('common.copy')} onClick={() => {
-            window.lvtian.copyText(message.content).then(ok => notify(ok ? 'chat.codeCopied' : 'chat.copyError'))
+    const ref = useRef<HTMLDivElement>(null);
+    const { text, source } = menu;
+    useLayoutEffect(() => {
+        const { x, y } = menu;
+        const node = ref.current!;
+        node.showPopover();
+        node.style.left = Math.max(0, Math.min(x, window.innerWidth - node.offsetWidth)) + 'px';
+        node.style.top = Math.max(0, Math.min(y, window.innerHeight - node.offsetHeight)) + 'px';
+        node.querySelector('button')?.focus({ preventScroll: true });
+        const dismiss = () => node.hidePopover();
+        window.addEventListener('blur', dismiss);
+        window.addEventListener('resize', dismiss);
+        window.addEventListener('scroll', dismiss, true);
+        return () => {
+            window.removeEventListener('blur', dismiss);
+            window.removeEventListener('resize', dismiss);
+            window.removeEventListener('scroll', dismiss, true);
+        };
+    }, [menu]);
+    return <div ref={ref} popover="auto" className="message-menu" onToggle={event => {
+        if (event.newState === 'closed') close();
+    }}>
+        <button onClick={() => {
+            close();
+            window.lvtian.copyText(text).then(ok => notify(ok ? 'chat.codeCopied' : 'chat.copyError'))
                 .catch(() => notify('chat.copyError'));
-        }}><Icon name="content-copy" size={15}/></button>}
-        {source && <button title={t('chat.quote')} onClick={() => quote(source)}><Icon name="format-quote" size={19}/></button>}
-        <button title={t('chat.readFull')} onClick={() => read(message)}><Icon name="open-in-full" size={15}/></button>
-        {cancel && <button onClick={cancel}>{t('assistant.cancelQueuedConfirm')}</button>}
+        }}>{t('common.copy')}</button>
+        {source && <button onClick={() => { close(); quote(source); }}>{t('chat.quote')}</button>}
     </div>;
 }
 
