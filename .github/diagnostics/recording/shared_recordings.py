@@ -258,32 +258,13 @@ def reveal_delete(title):
 
 
 def verify_player_layout():
-    def pixels():
-        png = subprocess.check_output(('adb', 'exec-out', 'screencap', '-p'), timeout=8)
-        size = struct.unpack_from('>II', png, 16)
-        rgb = subprocess.run(('ffmpeg', '-v', 'error', '-i', 'pipe:0', '-f', 'rawvideo', '-pix_fmt',
-                              'rgb24', 'pipe:1'), input=png, capture_output=True, check=True, timeout=8).stdout
-        return (*size, rgb)
-
     find('Pause playback', '暂停播放', click=True, field='content-desc')
-    status = find('Ready to play', '准备播放')
+    find('Play recording', '播放录音', field='content-desc')
+    find('Summary', '总结', click=True)
+    find('Playback position', '播放进度', field='content-desc')
+    find('Transcript', '原文', click=True)
+    assert not any(label(n) in ('Waveform', '波形') for n in nodes())
     track = find('Playback position', '播放进度', field='content-desc')
-    _, _, _, top = map(int, re.findall(r'-?\d+', status['bounds']))
-    _, bottom, _, _ = map(int, re.findall(r'-?\d+', track['bounds']))
-    for _ in range(6):
-        width, _, before = pixels()
-        # Exclude the blue slider and look for decoded peak bars across the waveform.
-        def blue_at(x, y):
-            r, g, b = before[(y * width + x) * 3:(y * width + x) * 3 + 3]
-            return b - r > 29 and b - g > 13
-        columns = sum(any(blue_at(x, y) for y in range(top + 15, bottom - 18, 3))
-                      for x in range(16, width - 16))
-        if columns > width // 10:
-            break
-        time.sleep(1)
-    else:
-        raise AssertionError(f'Expected real decoded waveform bars across the plot, found {columns} columns')
-    print(f'Decoded waveform used {columns} visible columns', flush=True)
     left, top, right, bottom = map(int, re.findall(r'-?\d+', track['bounds']))
     y = (top + bottom) // 2
     shell(f'input swipe {left + (right - left) // 4} {y} {left + (right - left) * 3 // 4} {y} 450')

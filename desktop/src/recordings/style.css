@@ -1,15 +1,85 @@
-.recordings { max-width: 910px; margin: auto; padding: 30px 28px 54px; overflow-wrap: anywhere }
-.recordings h1 { font-size: 25px }
-.rec-controls, .rec-item, .rec-config form { display:flex; align-items:center; flex-wrap:wrap; gap: 10px }
-.rec-controls { margin: 12px 0 }
-.rec-controls button, .rec-controls a, .rec-config button { color:var(--primaryDark); font-size:14px; gap: 5px; border-radius: 12px; padding: 8px 12px; background: var(--surface); text-decoration: none }
-.rec-controls button.rec-primary, .rec-controls button[aria-pressed=true] { background: var(--primary); color:var(--onPrimary) }
-.rec-item, .rec-detail, .rec-config form { border-radius:16px; background:var(--surface); padding: 16px; margin-top: 12px }
-.rec-detail audio { width:100% }
-.rec-name, .rec-line { align-items: flex-start; flex-direction:column; text-align:left; gap:6px; flex:1; min-width:170px; overflow-wrap:anywhere }
-.rec-item .rec-controls { margin:0 }
-.rec-item .rec-controls button, .rec-config button, .rec-detail .rec-controls button:not(.rec-primary,[aria-pressed=true]) { background:var(--background) }
-.rec-line { display:flex; width:100%; padding: 12px; border-bottom: 1px solid var(--divider) }
-.rec-line:hover { background: var(--primaryLight) }
+.recordings { height:100%; max-width:1280px; margin:auto; overflow-wrap:anywhere; container-type:inline-size }
+.recordings [hidden] { display:none !important }
+.recordings h1 { font-size:24px; margin:0 auto 0 0 }
+.recordings small { display:block; color:var(--textSecondary); font-size:12px; font-variant-numeric:tabular-nums }
+.recordings button { gap:6px; padding:8px; border-radius:12px }
+.recordings button:hover:not(:disabled) { background-color:var(--inputBg) }
+.recordings [role=alert], .recordings .rec-danger { color:var(--dangerText) }
+.rec-library, .rec-live { height:100%; min-height:400px; display:flex; flex-direction:column; padding:20px 24px; gap:14px }
+.rec-head, .rec-controls, .rec-config form, .rec-transport, .rec-download, .rec-times { display:flex; align-items:center; gap:10px }
+.rec-controls, .rec-config form, .rec-download { flex-wrap:wrap; justify-content:center }
+.rec-controls a, .rec-config button, .recordings .rec-primary { border-radius:22px; padding:10px 20px; text-decoration:none }
+.rec-controls a, .rec-config button { background:var(--inputBg); color:var(--primaryDark) }
+.recordings .rec-primary, .recordings .rec-primary:hover:not(:disabled) { background:var(--primaryDark); color:var(--onPrimary) }
+.rec-config form { padding:16px; background:var(--surface); margin-top:12px; border-radius:16px }
 .rec-config label { flex:1 }
-.rec-config input { display:block; width:100%; padding:10px; margin-top:8px; font:inherit; color:inherit; border:1px solid var(--border); border-radius:8px; background:var(--background) }
+.rec-config input, .rec-controls input { display:block; width:100%; padding:10px; margin-top:8px; font:inherit; color:inherit; border:1px solid var(--border); border-radius:8px; background:var(--background) }
+.rec-controls input { width:min(360px,60%); margin:0 }
+.rec-columns { flex:1; min-height:0; display:grid; grid-template-columns:minmax(320px,40%) minmax(0,1fr); grid-template-rows:100%; gap:18px }
+.rec-columns:not(:has(.rec-detail)) { grid-template-columns:1fr }
+.rec-side, .rec-detail { display:flex; flex-direction:column; min-width:0; min-height:0 }
+.rec-list, .rec-body { flex:1; min-height:0; overflow:auto; scrollbar-width:thin }
+.rec-list { padding:0 4px 8px 0 }
+.rec-list h2 { font-size:14px; font-weight:600; color:var(--textSecondary); margin:14px 0 8px 4px }
+.rec-list h2:first-child { margin-top:2px }
+.rec-item { display:grid; grid-template-columns:minmax(0,1fr) auto; align-items:center; background:var(--surface); padding:12px 14px; border-radius:16px; margin-bottom:9px }
+.rec-item[data-selected=true] { box-shadow:inset 0 0 0 1.5px var(--primary) }
+.rec-item:hover { background:var(--bgPressed) }
+.rec-item .rec-name { text-align:left; padding:0; justify-content:flex-start; gap:12px; min-width:0; min-height:44px }
+.rec-item .rec-name:hover:not(:disabled), .rec-item .rec-caption:hover:not(:disabled) { background:none }
+.rec-name > span:first-child { color:var(--textSecondary) }
+.rec-name > span:nth-child(2) { flex:1; min-width:0 }
+.rec-name strong, .rec-heading strong { display:block; font-weight:500; white-space:nowrap; overflow:hidden; text-overflow:ellipsis }
+.rec-name > small { white-space:nowrap }
+.rec-item .rec-caption { grid-column:1/-1; text-align:left; padding:0; margin:4px 0 0 40px; font-size:14px; color:var(--textSecondary); display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; border-radius:0 }
+.rec-item .rec-transfer { color:var(--primaryDark); margin-right:-6px }
+.rec-launch { display:flex; justify-content:center; padding:14px 0 0 }
+.recordings .rec-start, .recordings .rec-start:hover:not(:disabled) { background:#ff3030; color:#fff; min-width:84px; height:48px; border:2px solid var(--surface); border-radius:28px; padding:0 16px; box-shadow:0 3px 8px #0002; font-variant-numeric:tabular-nums }
+.rec-detail { padding:18px 20px; background:var(--surface); border-radius:18px; gap:12px }
+.rec-heading { flex:1; min-width:0; font-size:18px }
+.rec-detail .rec-back { display:none }
+.rec-options { position:relative }
+.rec-menu { position:absolute; right:0; top:100%; z-index:3; padding:8px; background:var(--surface); box-shadow:0 6px 24px #0002; border:1px solid var(--border); border-radius:14px; display:grid; min-width:max-content }
+.rec-menu small, .rec-menu button { text-align:left; justify-content:flex-start; padding:8px 12px }
+.rec-tabs { display:flex; background:var(--background); border-radius:24px; padding:3px }
+.rec-tabs button { flex:1; border-radius:22px; font-size:15px; color:var(--textSecondary) }
+.rec-tabs button[aria-pressed=true] { background:var(--surface); color:var(--text); font-weight:600; box-shadow:0 1px 4px #0001 }
+.rec-body { padding:4px; user-select:text }
+.rec-body .rec-line { display:block; text-align:left; width:100%; padding:12px; white-space:pre-wrap; user-select:text }
+.rec-body .rec-line:disabled { opacity:1 }
+.rec-body .rec-line[aria-current=true] { background:var(--primaryLight) }
+.rec-line small { color:var(--primaryDark); margin-bottom:4px }
+.rec-empty { display:flex; flex-direction:column; align-items:center; text-align:center; justify-content:center; min-height:100%; gap:12px; font-size:14px; color:var(--textSecondary) }
+.rec-player, .rec-download { border-top:1px solid var(--divider); padding-top:10px }
+.rec-player .rec-transport { margin-top:10px }
+.rec-player input { width:100%; margin:0; accent-color:var(--primaryDark); cursor:pointer }
+.rec-times { justify-content:space-between; color:var(--textSecondary); font-variant-numeric:tabular-nums; font-size:13px }
+.rec-times button { min-width:56px; background:var(--background); padding:5px 10px; border-radius:16px; color:var(--text); font-weight:600 }
+.rec-transport { justify-content:center; gap:22px }
+.rec-transport button { width:48px; height:48px; border-radius:50%; background:var(--background) }
+.rec-transport .rec-play, .rec-transport .rec-play:hover:not(:disabled) { width:54px; height:54px; background:var(--primaryDark); color:var(--onPrimary) }
+.rec-live { padding:0 0 36px; align-items:center; min-height:440px }
+.rec-live .rec-head { width:100%; border-bottom:1px solid var(--border); padding:8px 14px }
+.rec-live h1 { font-size:20px; font-weight:500 }
+.rec-live strong { color:var(--textSecondary) }
+.rec-clock { margin-top:clamp(10px,6vh,60px); font-size:clamp(44px,10cqw,92px); line-height:1.15; font-variant-numeric:tabular-nums }
+.rec-meter { flex:1; display:flex; gap:6px; align-items:center; min-height:130px }
+.rec-meter span { width:4px; border-radius:3px; height:4px; background:var(--border); transition:height 95ms }
+.rec-meter span[style] { background:var(--primaryDark) }
+.rec-live .rec-transport button { width:60px; height:60px; background-color:var(--surface) }
+.rec-live .rec-transport .rec-stop, .rec-live .rec-transport .rec-stop:hover:not(:disabled) { width:104px; height:104px; border-radius:50%; background-color:#ff3030 }
+.rec-stop span { width:36px; height:36px; background:white; border-radius:5px }
+nav .recording-nav { position:relative }
+#root:has(.recordings[data-active=true]) .recording-nav::after { content:""; position:absolute; right:8px; top:6px; background:#ff3030; border-radius:50%; width:9px; height:9px }
+@container (max-width:740px) {
+    .rec-library { padding:14px 12px }
+    .rec-columns { grid-template-columns:1fr }
+    .rec-columns:not(.rec-open) .rec-detail, .rec-open .rec-side { display:none }
+    .rec-detail .rec-back { display:inline-flex }
+    .rec-detail { padding:12px }
+    .rec-head { flex-wrap:wrap; gap:4px }
+    .rec-item[data-selected=true] { box-shadow:none }
+}
+@media (max-height:540px) {
+    .rec-detail { gap:4px }
+}

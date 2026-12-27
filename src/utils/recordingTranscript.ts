@@ -47,3 +47,17 @@ export function recordingTranscriptBlocks(markdown: string): TranscriptBlock[] {
     appendMarkdown(lines.length);
     return blocks;
 }
+
+export function activeRecordingIndex(items: readonly { start: number; end: number }[], position: number) {
+    let low = 0;
+    let high = items.length;
+    while (low < high) {
+        const mid = Math.floor((low + high) / 2);
+        if (items[mid].start <= position) low = mid + 1;
+        else high = mid;
+    }
+    for (let index = low - 1; index >= 0; index--) {
+        if (items[index].end > position) return index;
+    }
+    return -1;
+}

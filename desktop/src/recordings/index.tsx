@@ -1,13 +1,15 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { recordingFileName } from '../../../server/src/recordingFormat';
-import { parseTranscript } from '../../../server/src/recordingTranscript';
-import type { RecordingInfo, RecordingSnapshot } from '../../../shared/recordingProtocol';
+import { formatRecordingTime } from '../../../src/utils/recordingTime';
+import type { RecordingInfo } from '../../../shared/recordingProtocol';
 import type { Workspace } from '../bridge';
 import { request } from '../client';
-import { ChatContent, type OpenFile } from '../ChatContent';
+import type { OpenFile } from '../ChatContent';
 import Icon from '../MaterialIcons';
-import { Capture } from './Capture';
+import { useCapture } from './Capture';
+import { Detail } from './Detail';
+import { useDurations } from './durations';
 import { type AudioItem, type Row, download, list, pairRecordings, put, remove, upload, validName, verifyRemoval } from './library';
 import './style.css';
 
@@ -56,107 +58,10 @@ export function RecordingSettings({ workspace }: { workspace: Workspace }) {
 }
 
 interface Props { workspace: Workspace; online: boolean; visible: boolean; fingerprint: string; settings: () => void; open: OpenFile }
-const running = (snapshot?: RecordingSnapshot) => ['uploading','transcribing','summarizing'].includes(snapshot?.phase ?? '');
 
-function Detail({ item, target, open, online, settings, back }: {
-    item: Row; target: Workspace; open: OpenFile; online: boolean; settings: () => void; back: () => void;
-}) {
+function Library({ workspace, online, visible, open, settings, owner, saved, capture }: Props & { owner: string; saved?: string; capture: ReturnType<typeof useCapture> }) {
     const { t, i18n } = useTranslation();
-    const [snapshot, setSnapshot] = useState<RecordingSnapshot>();
-    const [tab, change] = useState<'summary' | 'transcript'>('summary');
-    const [busy, setBusy] = useState(false);
-    const [error, setError] = useState('');
-    const [url, setUrl] = useState('');
-    const player = useRef<HTMLAudioElement>(null);
-    const { remote, local } = item;
-    const id = remote?.id;
-    const generation = useRef(0);
-    const invalidate = useCallback(() => { generation.current++; }, []);
-    const refresh = useCallback(async () => {
-        const version = ++generation.current;
-        try {
-            const result = await request<RecordingSnapshot>(target, endpoint + 'status?id=' + id);
-            if (version === generation.current) { setSnapshot(result); setError(''); }
-        } catch { if (version === generation.current) setError('recordings.readFailed'); }
-    }, [target, id]);
-    useEffect(() => {
-        if (id && online) refresh();
-        return invalidate;
-    }, [refresh, id, online, invalidate]);
-    useEffect(() => {
-        if (!online || busy || !running(snapshot) || error) return;
-        const timer = setTimeout(refresh, 3000);
-        return () => clearTimeout(timer);
-    }, [snapshot, online, busy, refresh, error]);
-    useEffect(() => {
-        if (!local) return;
-        const src = URL.createObjectURL(local.blob);
-        setUrl(src);
-        return () => URL.revokeObjectURL(src);
-    }, [local]);
-    const transcribe = async () => {
-        if (!id || !snapshot || !window.confirm(t('recordings.feeNotice'))) return;
-        setBusy(true);
-        generation.current++;
-        try {
-            // 内网 HTTP 可使用已配置的转写服务，设置仍仅在 HTTPS 下读写。
-            if (target.address.startsWith('https://') && !(await request<Config>(target, endpoint + 'settings')).configured) {
-                setError('recordings.needSettings');
-                return;
-            }
-            const next = await request<RecordingSnapshot>(target, endpoint + 'start', {
-                id, revision: snapshot.revision, restart: snapshot.phase === 'uncertain',
-                language: i18n.language.startsWith('zh') ? 'zh' : 'en',
-            });
-            setSnapshot(next);
-            setError('');
-        } catch { setError('recordings.processFailed'); }
-        finally { setBusy(false); }
-    };
-    const segments = useMemo(() => {
-        try { return snapshot?.transcript ? parseTranscript(snapshot.transcript) : []; }
-        catch { return []; }
-    }, [snapshot?.transcript]);
-    return <div className="rec-detail">
-        <div className="rec-controls">
-            <button onClick={back}><Icon name="arrow-back" size={19}/>{t('common.back')}</button>
-            <strong>{recordingFileName(local ?? remote!)}</strong>
-        </div>
-        {local && url && <><audio ref={player} controls src={url} onError={() => setError('recordings.playbackFailed')}/>
-            <div className="rec-controls">
-                {[-10, 10].map(delta => <button key={delta} onClick={() => {
-                    if (player.current) player.current.currentTime = Math.max(0, player.current.currentTime + delta);
-                }}>{t(delta < 0 ? 'recordings.backTen' : 'recordings.forwardTen')}</button>)}
-                <a download={recordingFileName(local)} href={url}>{t('recordings.export')}</a>
-            </div></>}
-        {remote && <div className="rec-controls">
-            {!(snapshot?.summary && snapshot.transcript) && (!snapshot?.transcript || !!segments.length) &&
-                <button className="rec-primary" onClick={transcribe} disabled={!online || busy || !snapshot || running(snapshot) || !!error}>
-                {t(snapshot?.transcript ? 'recordings.step_summarizing' : snapshot?.phase === 'uncertain'
-                    ? 'recordings.restart' : 'recordings.transcribe')}</button>}
-            <button onClick={settings}>{t('recordings.settings')}</button>
-            <button onClick={refresh} disabled={!online || busy}>{t('automaticTasks.refresh')}</button>
-        </div>}
-        {error && <p role="alert">{t(error)}</p>}
-        {snapshot && snapshot.phase !== 'ready' && <p role="status">{t('recordings.' + snapshot.phase)}</p>}
-        {snapshot && (snapshot.transcript || snapshot.summary) && <>
-            <div className="rec-controls">{(['summary','transcript'] as const).map(label =>
-                <button key={label} aria-pressed={tab === label} onClick={() => change(label)}>{t('recordings.' + label)}</button>)}</div>
-            {tab === 'summary' && snapshot.summary ? <ChatContent content={snapshot.summary} open={open}/>
-                : segments.length ? segments.map((segment, i) => <button className="rec-line" key={i} onClick={() => {
-                    if (player.current) {
-                        player.current.currentTime = segment.start / 1000;
-                        player.current.play().catch(() => setError('recordings.playbackFailed'));
-                    }
-                }}><small>{Math.floor(segment.start / 60000)}:{String(Math.floor(segment.start / 1000) % 60).padStart(2,'0')}
-                    {segment.speaker !== undefined && ' · ' + t('recordings.speaker', { number: segment.speaker })}</small>
-                    {segment.text}</button>) : <div className="plain">{snapshot.transcript}</div>}
-        </>}
-    </div>;
-}
-
-function Library({ workspace, online, visible, open, settings, owner, revision }: Props & { owner: string; revision: number }) {
-    const { t } = useTranslation();
+    const [revision, update] = useState(0);
     const [locals, setLocals] = useState<AudioItem[]>([]);
     const [cloud, setCloud] = useState<RecordingInfo[]>([]);
     const [listed, setListed] = useState(false);
@@ -187,9 +92,9 @@ function Library({ workspace, online, visible, open, settings, owner, revision }
     }, [workspace, online, owner]);
     useEffect(() => {
         if (!online) setListed(false);
-        if (visible || revision || online) refresh();
+        if (visible || saved || online) refresh();
         return invalidate;
-    }, [visible, revision, refresh, online, invalidate]);
+    }, [visible, saved, refresh, online, invalidate]);
     const rows = useMemo(() => pairRecordings(locals, cloud), [locals, cloud]);
     const perform = async (action: () => Promise<void>) => {
         setBusy(true); notify('');
@@ -213,75 +118,173 @@ function Library({ workspace, online, visible, open, settings, owner, revision }
             progress(undefined);
         });
     }, [rows, busy, listed, online, owner, workspace, refresh]);
-    const detail = rows.find(([id]) => id === selected)?.[1];
-    if (detail) return <Detail key={selected} item={detail} target={workspace} open={open} online={online}
-        settings={settings} back={() => select(undefined)}/>;
-    return <>
-        <div className="rec-controls">
-            <button disabled={busy} onClick={() => { notify(''); refresh(); }}><Icon name="refresh" size={18}/>{t('automaticTasks.refresh')}</button>
-            <button onClick={settings}>{t('recordings.settings')}</button>
+    const durations = useDurations(rows, workspace, visible && !capture.page, online);
+    const [opened, show] = useState(false);
+    const [menu, toggle] = useState(false);
+    const [wide, setWide] = useState(false);
+    const columns = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const observer = new ResizeObserver(([entry]) => {
+            if (entry.contentRect.width) setWide(entry.target.clientWidth > 740);
+        });
+        observer.observe(columns.current!);
+        return () => observer.disconnect();
+    }, []);
+    const matched = selected && rows.find(([id, row]) => id === selected || row.local?.localId === selected);
+    const current = matched || rows[0];
+    const [key, item] = current ?? [];
+    const { local, remote } = item ?? {};
+    const choose = (id: string, options = false) => {
+        select(id === key && matched ? selected : id);
+        show(true);
+        toggle(options);
+        rename(undefined);
+    };
+    const listView = useRef<HTMLDivElement>(null);
+    const lastSaved = useRef<string | undefined>(undefined);
+    useEffect(() => {
+        if (!saved || saved === lastSaved.current || !rows.some(([, row]) => row.local?.localId === saved)) return;
+        lastSaved.current = saved;
+        select(saved);
+        show(true);
+        toggle(false);
+        rename(undefined);
+        listView.current?.scrollTo({ top: 0 });
+    }, [rows, saved]);
+    useEffect(() => {
+        if (!menu) return;
+        const close = () => toggle(false);
+        const escape = (e: KeyboardEvent) => { if (e.key === 'Escape') close(); };
+        document.addEventListener('pointerdown', close);
+        document.addEventListener('keydown', escape);
+        return () => {
+            document.removeEventListener('pointerdown', close);
+            document.removeEventListener('keydown', escape);
+        };
+    }, [menu]);
+    const transfer = async (row: Row) => {
+        if (busy || !online || (row.local && !listed)) return;
+        let result: string | undefined;
+        await perform(async () => {
+            if (row.local && !row.remote) {
+                progress(0);
+                result = await upload(workspace, { ...row.local, owner }, progress);
+            } else if (row.remote && !row.local) {
+                if (row.remote.size > 256 * 1024 * 1024) { notify('desktopRecording.limit'); return; }
+                await download(workspace, row.remote, owner);
+            }
+        });
+        return result;
+    };
+    const erase = (both: boolean) => {
+        toggle(false);
+        const warning = both ? t(local ? 'recordings.confirmDeleteMessage' : 'desktopRecording.remove') : t('recordings.deleteLocal');
+        if (!window.confirm(warning)) return;
+        perform(async () => {
+            if (remote) await verifyRemoval(workspace, remote, local);
+            if (both && remote) {
+                const result = await request<{ removed: boolean }>(workspace, endpoint + 'remove', { id: remote.id });
+                if (result?.removed !== true) throw new Error('not removed');
+            }
+            if (local) await remove(local.localId);
+            if (both || !remote) { select(undefined); show(false); }
+            else select(remote.id);
+        });
+    };
+    const actions = <div className="rec-options" onPointerDown={e => e.stopPropagation()}>
+        <button aria-label={t('recordings.options')} aria-expanded={menu} onClick={() => toggle(!menu)}>
+            <Icon name="more-horiz" size={24}/>
+        </button>
+        {menu && <div className="rec-menu">
+            <small>{t('desktopRecording.' + (local ? remote ? 'both' : 'local' : 'remote'))}</small>
+            {local && !remote && <button disabled={busy} onClick={() => { toggle(false); rename(key); }}>{t('common.rename')}</button>}
+            {local && <button onClick={() => {
+                toggle(false);
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(local.blob);
+                link.download = recordingFileName(local);
+                link.click();
+                setTimeout(() => URL.revokeObjectURL(link.href), 60_000);
+            }}>{t('recordings.export')}</button>}
+            {local && <button className="rec-danger" disabled={busy || (!!remote && !online)}
+                onClick={() => erase(false)}>{t('recordings.deleteLocal')}</button>}
+            {remote && <button className="rec-danger" disabled={busy || !online}
+                onClick={() => erase(true)}>{t(local ? 'recordings.deleteBoth' : 'common.delete')}</button>}
+        </div>}
+    </div>;
+    const month = new Intl.DateTimeFormat(i18n.language, { year: 'numeric', month: 'long' });
+    const date = new Intl.DateTimeFormat(i18n.language, { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+    return <div ref={columns} className="rec-library" hidden={!!capture.page}>
+        <div className="rec-head">
+            <h1>{t('recordings.title')}</h1>
             {percent !== undefined && <small>{t('recordings.uploading')} {percent}%</small>}
+            {capture.importer}
+            <button disabled={busy} aria-label={t('automaticTasks.refresh')} onClick={() => { notify(''); refresh(); update(n => n + 1); }}>
+                <Icon name="refresh" size={22}/>
+            </button>
+            <button aria-label={t('recordings.settings')} onClick={settings}><Icon name="settings" size={22}/></button>
         </div>
-        {message && <p role="alert">{t(message)}</p>}
-        {!rows.length && <p>{t('recordings.empty')}</p>}
-        {rows.map(([id, { local, remote }]) => {
-            const item = local ?? remote!;
-            return <div className="rec-item" key={id}>
-                <button className="rec-name" disabled={busy} onClick={() => select(id)}>
-                    <strong>{remote?.summaryTitle || recordingFileName(item)}</strong>
-                    <small>{item.month} · {(item.size / 1048576).toFixed(2)} MiB · {t('desktopRecording.' + (local ? remote ? 'both' : 'local' : 'remote'))}</small>
-                </button>
-                <div className="rec-controls">
-                    {local && !remote && <>
-                        <button disabled={busy || !online || !listed} onClick={() => perform(async () => {
-                            progress(0);
-                            const result = await upload(workspace, { ...local, owner }, progress);
-                            select(result);
-                        })}>{t('recordings.upload')}</button>
-                        {editing === id ? <form onSubmit={event => {
-                            event.preventDefault();
-                            const title = String(new FormData(event.currentTarget).get('title') || '').trim();
-                            if (!validName(title)) { notify('recordings.invalidTitle'); return; }
-                            perform(async () => {
-                                if (title !== local.title) await put({ ...local, title, remoteId: undefined });
-                                rename(undefined);
-                            });
-                        }}>
-                            <input name="title" aria-label={t('recordings.rename')} defaultValue={local.title}/>
-                            <button type="submit" disabled={busy}>{t('common.save')}</button>
-                            <button type="button" onClick={() => rename(undefined)}>{t('common.cancel')}</button>
-                        </form> : <button disabled={busy} onClick={() => rename(id)}>{t('common.rename')}</button>}
-                    </>}
-                    {remote && !local && <button disabled={busy || !online} onClick={() => perform(async () => {
-                        if (remote.size > 256 * 1024 * 1024) { notify('desktopRecording.limit'); return; }
-                        await download(workspace, remote, owner);
-                        select(id);
-                    })}>{t('recordings.downloadRecording')}</button>}
-                    {local && <button disabled={busy || (!!remote && !online)} onClick={() => perform(async () => {
-                        if (!window.confirm(t('recordings.deleteLocal') + '？')) return;
-                        if (remote) await verifyRemoval(workspace, remote, local);
-                        await remove(local.localId);
-                    })}>{t('recordings.deleteLocal')}</button>}
-                    {remote && <button disabled={busy || !online} onClick={() => perform(async () => {
-                        if (!window.confirm(t(local ? 'recordings.confirmDeleteMessage' : 'desktopRecording.remove'))) return;
-                        await verifyRemoval(workspace, remote, local);
-                        const result = await request<{ removed: boolean }>(workspace, endpoint + 'remove', { id: remote.id });
-                        if (result?.removed !== true) throw new Error('not removed');
-                        if (local) await remove(local.localId);
-                    })}>{t(local ? 'recordings.deleteBoth' : 'common.delete')}</button>}
+        {message && <div role="alert">{t(message)}</div>}
+        {editing && editing === key && local && !remote && <form className="rec-controls" onSubmit={event => {
+            event.preventDefault();
+            const title = String(new FormData(event.currentTarget).get('title') || '').trim();
+            if (!validName(title)) { notify('recordings.invalidTitle'); return; }
+            perform(async () => {
+                if (title !== local.title) await put({ ...local, title, remoteId: undefined });
+                rename(undefined);
+            });
+        }}>
+            <input name="title" aria-label={t('recordings.rename')} defaultValue={local.title}/>
+            <button type="submit" disabled={busy}>{t('common.save')}</button>
+            <button type="button" onClick={() => rename(undefined)}>{t('common.cancel')}</button>
+        </form>}
+        <div className={'rec-columns' + (opened && current ? ' rec-open' : '')}>
+            <div className="rec-side">
+                <div className="rec-list" ref={listView}>
+                    {!rows.length && <p>{t('recordings.empty')}</p>}
+                    {rows.map(([id, row], i) => {
+                        const file = row.local ?? row.remote!;
+                        const previous = rows[i-1]?.[1];
+                        const heading = month.format(file.startedAt);
+                        const duration = durations.get(id);
+                        return <React.Fragment key={id}>
+                            {(!previous || month.format((previous.local ?? previous.remote!).startedAt) !== heading) &&
+                                <h2>{heading}</h2>}
+                            <div className="rec-item" data-selected={id === key}
+                                onContextMenu={e => { e.preventDefault(); choose(id, true); }}>
+                                <button className="rec-name" onClick={() => choose(id)} aria-pressed={id === key}>
+                                    <Icon name="graphic-eq" size={28}/>
+                                    <span><strong title={file.title}>{file.title}</strong><small>{date.format(file.startedAt)}</small></span>
+                                    {!!duration && <small>{formatRecordingTime(duration)}</small>}
+                                </button>
+                                {(!row.local || !row.remote) && <button className="rec-transfer"
+                                    disabled={busy || !online || (!!row.local && !listed)}
+                                    aria-label={t(row.local ? 'recordings.upload' : 'common.download')} onClick={() => transfer(row)}>
+                                    <Icon name={row.local ? 'cloud-upload' : 'cloud-download'} size={23}/>
+                                </button>}
+                                {row.remote?.summaryTitle && <button className="rec-caption" onClick={() => choose(id)}>
+                                    {row.remote.summaryTitle}</button>}
+                            </div>
+                        </React.Fragment>;
+                    })}
                 </div>
-            </div>;
-        })}
-    </>;
+                <div className="rec-launch">{capture.button}</div>
+            </div>
+            {item && (wide || opened) && <Detail key={matched ? selected : key} item={item} target={workspace} open={open} online={online}
+                visible={visible && !capture.page} settings={settings} back={() => { show(false); toggle(false); }}
+                menu={actions} transfer={() => transfer(item)} disabled={busy || (!remote && !listed)}
+                revision={revision} refreshList={refresh}/>}
+        </div>
+    </div>;
 }
 
 export function Recordings(props: Props) {
-    const { t } = useTranslation();
     const owner = props.workspace.scope ? JSON.stringify([props.fingerprint, props.workspace.address, props.workspace.scope]) : '';
-    const [revision, update] = useState(0);
-    return <section className="recordings">
-        <h1>{t('recordings.title')}</h1>
-        <Capture owner={owner} saved={() => update(value => value + 1)}/>
-        <Library key={owner} {...props} owner={owner} revision={revision}/>
+    const [saved, setSaved] = useState<Pick<AudioItem, 'owner' | 'localId'>>();
+    const capture = useCapture(owner, props.visible, item => setSaved({ owner: item.owner, localId: item.localId }));
+    return <section className="recordings" data-active={capture.active}>
+        {capture.page}
+        <Library key={owner} {...props} owner={owner} capture={capture}
+            saved={saved && (!saved.owner || saved.owner === owner) ? saved.localId : undefined}/>
     </section>;
 }
