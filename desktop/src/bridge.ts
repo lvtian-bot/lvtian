@@ -11,6 +11,7 @@ export type Preview = { name: string } & (
     | { kind: 'text' | 'image'; body: string }
 );
 export interface Desktop {
+    trayLanguage(language: 'zh' | 'en'): void;
     tool(workspace: Workspace, messageId: string, toolId: string): Promise<ToolDetail | null>;
     preview(workspace: Workspace, request: string, file: FileReference): Promise<Preview | null>;
     save(request: string): Promise<'saved' | 'cancelled' | 'failed'>;

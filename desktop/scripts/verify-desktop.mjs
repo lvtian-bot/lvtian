@@ -28,6 +28,16 @@ try {
     assert.equal(await client.evaluate(({ app }) => app.getVersion()), version);
     await page.locator('nav button').last().click({ timeout: 15000 });
     await page.getByText(version, { exact: true }).waitFor({ timeout: 10000 });
+    // 安装包须带上可用的托盘图标。关窗后再次启动应恢复原窗口和当前页面。
+    const restored = await client.evaluate(({ app, BrowserWindow }) => {
+        const [win] = BrowserWindow.getAllWindows();
+        win.close();
+        if (win.isDestroyed() || win.isVisible()) return false;
+        app.emit('second-instance');
+        return win.isVisible() && BrowserWindow.getAllWindows().length === 1;
+    });
+    assert.ok(restored, '关闭后应隐藏到托盘，再次启动应恢复窗口');
+    await page.getByText(version, { exact: true }).waitFor({ timeout: 10000 });
     // 在独立 runner 上拦截真实更新模块发出的第一条请求，不依赖已发布的版本。
     await client.evaluate(({ session }) => {
         globalThis.updateRequested = false;
