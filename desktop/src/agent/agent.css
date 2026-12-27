@@ -1,0 +1,23 @@
+.ag-page { font-size: 0.94rem; overflow-wrap: anywhere; min-width: 0; color: var(--text); padding: 0 0 20px }
+.ag-page h2 { font-size: 1.1rem; margin: 12px 0 }
+.ag-page h3 { font-size: 0.94rem; margin: 20px 0 8px }
+.ag-page small { display: block; font-size: 0.84rem; color: var(--textSecondary); margin: 4px 0 }
+.ag-page button, .ag-page summary { color: var(--primaryDark); cursor: pointer; gap: 4px; text-align: left; padding: 5px 0 }
+.ag-page button:disabled { cursor: default }
+.ag-page [role=alert], .ag-page .ag-danger { color: var(--dangerText); font-size: 0.9em }
+.ag-page .ag-bar, .ag-page .ag-line, .ag-page .ag-entry { display: flex; align-items: center; gap: 12px; justify-content: space-between; min-width: 0 }
+.ag-page .ag-bar { padding: 8px 0 }
+.ag-page .ag-bar strong, .ag-page .ag-line > :first-child, .ag-page .ag-entry > span:first-child { flex: 1; min-width: 0 }
+.ag-page .ag-bar button { font-size: 0.85rem }
+.ag-page .ag-entry { padding: 14px 4px; width: 100%; color: var(--text); border-bottom: 1px solid var(--divider) }
+.ag-page .ag-entry:hover { background: var(--bgPressed) }
+.ag-page .ag-entry strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden }
+.ag-page .ag-block { background: var(--surface); border: 1px solid var(--border); border-radius: 14px; padding: 12px 16px; margin: 0 0 10px }
+.ag-page .ag-line { flex-wrap: wrap; min-height: 40px }
+.ag-page .ag-line + .ag-line { border-top: 1px solid var(--divider); padding-top: 6px; margin-top: 6px }
+.ag-page select, .ag-page input { font: inherit; background: var(--inputBg); color: var(--text); padding: 6px 8px; border: 1px solid var(--border); border-radius: 7px; max-width: 68%; min-width: 0 }
+.ag-page .ag-auth { border-top: 1px solid var(--divider); padding-top: 10px; margin-top: 8px }
+.ag-page .ag-auth input { max-width: 100%; width: 100%; margin: 6px 0 }
+.ag-page #ag-minutes { width: 6em }
+.ag-page .ag-empty { color: var(--textSecondary); text-align: center; padding: 36px 10px }
+.ag-page .ag-prose { white-space: pre-wrap; line-height: 1.65; margin-top: 6px }

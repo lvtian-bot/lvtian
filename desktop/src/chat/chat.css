@@ -1,0 +1,27 @@
+.thread .composer { gap: 7px; padding-left: 10px }
+.thread .composer textarea { min-width: 0 }
+.thread .composer .pick { background: var(--inputBg); color: var(--textSecondary) }
+.thread footer, .chat-compose { position: relative }
+.draft-reference, .draft-files, .chat-slash, .chat-toast, .to-bottom { background: var(--surface); border: 1px solid var(--border); border-radius: 12px; font-size: 14px; padding: 7px 12px; margin-bottom: 6px }
+.draft-reference, .draft-files, .draft-files > div, .chat-toast { display: flex; align-items: center; gap: 6px }
+.draft-reference span, .draft-files button { flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+.draft-files { overflow-x: auto }
+.draft-files > div { white-space: nowrap; background: var(--inputBg); padding: 4px; border-radius: 7px }
+.chat-slash { max-height: 32vh; overflow: auto; position: absolute; left: 0; right: 0; bottom: 100%; z-index: 4; box-shadow: 0 4px 16px #0002 }
+.chat-slash button { width: 100%; text-align: left; justify-content: flex-start; gap: 12px; padding: 8px; overflow-wrap: anywhere }
+.chat-slash button:hover, .chat-slash button[aria-pressed=true] { background: var(--primaryLight) }
+.chat-toast { justify-content: center }
+.to-bottom { position: absolute; right: 0; bottom: 100%; width: 38px; height: 38px; border-radius: 50%; box-shadow: 0 4px 18px #0001 }
+.chat-file, .chat-fold, .chat-toast button, .queued-message button, .message-actions, .chat-quote { color: var(--primaryDark); font-size: 13px }
+.chat-file, .chat-fold, .chat-quote { gap: 6px; justify-content: flex-start; padding: 4px 0; text-align: left; overflow-wrap: anywhere }
+.chat-quote { border-left: 3px solid var(--chevron); margin-bottom: 4px; padding-left: 8px; color: var(--textSecondary) }
+.chat-message-body, .folded-message { min-width: 0; max-width: 100% }
+.folded-message { max-height: 17em; overflow: hidden; mask-image: linear-gradient(black 90%, transparent) }
+.thread .timeline article { position: relative; min-width: 0 }
+.thread .timeline .message-actions { display: flex; position: absolute; z-index: 1; right: 0; bottom: -21px; padding: 2px; border: 1px solid var(--border); background: var(--surface); border-radius: 12px; opacity: 0; pointer-events: none; box-shadow: 0 1px 4px #0001 }
+.thread .timeline .reply .message-actions { left: 0; right: auto }
+.thread .timeline article:is(:hover,:focus-within) .message-actions { opacity: 1; pointer-events: auto }
+.message-actions button { min-height: 22px; white-space: nowrap }
+.queued-message > div { padding: 10px 16px; border-radius: 18px; background: var(--userBubble); opacity: .83 }
+.queued-message small { align-self: flex-end }
+.chat-reader .file-body { word-break: break-word }

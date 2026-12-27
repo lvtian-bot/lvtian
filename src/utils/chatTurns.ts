@@ -1,4 +1,4 @@
-import type { AssistantMessage, ToolCallState, WorkRecordToolGroup } from '../types/assistantProtocol';
+import type { AssistantMessage, AssistantReplyImage, ToolCallState, WorkRecordToolGroup } from '../types/assistantProtocol';
 
 export const WORK_RECORD_TOOL_GROUP_MIN = 6;
 
@@ -15,6 +15,7 @@ export interface ChatTurn {
     id: string;
     question: string;
     answer: string;
+    replyImages?: AssistantReplyImage[];
     title: string;
     summary: string;
     tools: ToolCallState[];
@@ -134,7 +135,14 @@ export function buildChatTurns(messages: AssistantMessage[]): ChatTurn[] {
         if (message.workRecordToolGroups?.length && extra) {
             extra.rawGroups = message.workRecordToolGroups;
         }
-        if (message.content.trim()) {
+        const hasText = !!message.content.trim();
+        if (message.replyImages?.length) {
+            const offset = target.answer.length + (target.answer && hasText ? 2 : 0);
+            (target.replyImages ??= []).push(...message.replyImages.map(image => ({
+                ...image, textOffset: offset + (hasText ? image.textOffset : 0),
+            })));
+        }
+        if (hasText) {
             target.answer = target.answer
                 ? `${target.answer}\n\n${message.content}`
                 : message.content;

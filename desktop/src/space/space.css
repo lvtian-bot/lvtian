@@ -1,0 +1,41 @@
+.sp-page { color: var(--text); width: min(850px, 100%); margin: 0 auto; padding: 32px 24px 64px; overflow-wrap: anywhere }
+.sp-page.sp-settings { padding: 0 }
+.sp-home { max-width: 680px }
+.sp-top, .sp-row, .sp-file, .sp-actions { display: flex; align-items: center; gap: 10px; min-width: 0 }
+.sp-top { margin: 8px 0 24px }
+.sp-top h1 { font-size: 23px; line-height: 1.4; margin: 0; flex: 1; min-width: 0 }
+.sp-page button, .sp-confirm button { padding: 7px 12px; border-radius: 8px; color: var(--primaryDark); font-size: 14px }
+.sp-page button:hover, .sp-confirm button:hover, .sp-page button[aria-pressed=true] { background: var(--primaryLight) }
+.sp-page .sp-main, .sp-page .sp-main:hover, .sp-confirm button.sp-main { background: var(--primary); color: var(--onPrimary) }
+.sp-page .sp-danger, .sp-confirm button.sp-danger, .sp-error { color: var(--dangerText) }
+.sp-success { color: var(--successText) }
+.sp-error, .sp-success, .sp-path { font-size: 14px; margin: 10px 0 }
+.sp-path { color: var(--textSecondary) }
+.sp-page .sp-icon { padding: 7px; border-radius: 100%; color: var(--text); background: var(--surface) }
+.sp-group, .sp-card, .sp-confirm { background: var(--surface); border-radius: 15px; margin: 14px 0; border: 1px solid var(--hairline) }
+.sp-group { padding: 0 10px }
+.sp-group > :not(:last-child) { border-bottom: 1px solid var(--divider) }
+.sp-page button.sp-row { width: 100%; text-align: left; justify-content: flex-start; padding: 14px; color: var(--text); font-size: 16px }
+.sp-row span[aria-hidden] { color: var(--textSecondary) }
+.sp-row span:not([aria-hidden]) { flex: 1; min-width: 0 }
+.sp-file { flex-wrap: wrap; gap: 0 }
+.sp-file .sp-row { flex: 1 }
+.sp-actions { flex-wrap: wrap; gap: 5px }
+.sp-file form { width: 100%; padding: 5px 12px 12px }
+.sp-card { display: flex; flex-direction: column; gap: 10px; padding: 20px; min-width: 0 }
+.sp-page .sp-title { font-size: 18px; font-weight: 600; padding: 0; text-align: left; justify-content: start; color: var(--text) }
+.sp-page .sp-title:hover { color: var(--primaryDark); background: none }
+.sp-page .sp-card .markdown { max-height: none }
+.sp-page input, .sp-page textarea { font: inherit; padding: 10px 12px; color: var(--text); border: 1px solid var(--border); border-radius: 9px; background: var(--surface); width: 100%; min-width: 0; flex: 1 }
+.sp-page input:focus, .sp-page textarea:focus { outline: 2px solid var(--primary) }
+.sp-page label { font-size: 14px; display: grid; gap: 6px; margin-bottom: 4px }
+.sp-confirm { margin: auto; padding: 22px; width: min(420px, 88vw); overflow-wrap: anywhere; color: var(--text) }
+.sp-confirm p { margin-top: 0 }
+.sp-confirm .sp-actions { justify-content: flex-end }
+.sp-confirm::backdrop { background: #10182866 }
+.sp-editor { margin-top: 12px; font-size: 16px; color: var(--text); background: var(--surface); border-radius: 10px; overflow: hidden }
+.sp-editor .cm-editor { height: calc(100vh - 250px); min-height: 200px }
+.sp-editor .cm-editor.cm-focused { outline: none }
+.sp-editor .cm-content { padding: 14px 0; line-height: 1.65; font-family: inherit }
+.sp-editor .cm-gutters { background: var(--surface); color: var(--textSecondary); border-color: var(--border) }
+.sp-editor .cm-scroller { font-family: Consolas, "Microsoft YaHei", monospace }

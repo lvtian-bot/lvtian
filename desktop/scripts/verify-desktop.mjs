@@ -26,7 +26,7 @@ try {
     const page = await client.firstWindow({ timeout: 30000 });
     assert.equal(await client.evaluate(({ app }) => app.isPackaged), true);
     assert.equal(await client.evaluate(({ app }) => app.getVersion()), version);
-    await page.locator('nav button').nth(1).click({ timeout: 15000 });
+    await page.locator('nav button').last().click({ timeout: 15000 });
     await page.getByText(version, { exact: true }).waitFor({ timeout: 10000 });
     // 在独立 runner 上拦截真实更新模块发出的第一条请求，不依赖已发布的版本。
     await client.evaluate(({ session }) => {

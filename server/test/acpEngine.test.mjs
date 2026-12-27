@@ -440,15 +440,24 @@ test('引擎异常退出时进行中的工具终态化为失败', async () => {
     assert.strictEqual(lastStatus(events), 'error');
 });
 
-test('停止后到达的引擎迟到事件不回写消息状态', async () => {
-    const { manager, sessionManager } = buildManager({ chunkCount: 2, chunkDelayMs: 150 });
+test('停止后到达的引擎迟到事件不回写消息状态', async t => {
+    const { manager, sessionManager, tmp } = buildManager({
+        promptBehavior: async (_c, notify) => {
+            await notify({ kind: 'message', content: { type: 'text', text: 'chunk-1' } });
+            manager.stop('main');
+            // 模拟引擎未响应取消，仍发出第二段文本。
+            await notify({ kind: 'message', content: { type: 'text', text: 'chunk-2' } });
+            return 'end_turn';
+        },
+    });
+    t.after(async () => {
+        await manager.stopAll();
+        sessionManager.close();
+        fs.rmSync(tmp, { recursive: true, force: true });
+    });
     const events = [];
     sessionManager.addMessage('main', { id: 'asst-1', role: 'assistant', content: '', timestamp: Date.now(), status: 'processing' });
-    const executing = manager.execute('main', 'asst-1', '长任务', collectCallbacks(events));
-
-    await new Promise((resolve) => setTimeout(resolve, 200)); // 第一个 chunk 已到，第二个在途
-    manager.stop('main');
-    await executing; // mock 引擎无取消感知，停止后仍会发出第二个 chunk 事件
+    await manager.execute('main', 'asst-1', '长任务', collectCallbacks(events));
 
     const session = sessionManager.getOrCreateSession('main');
     const msg = session.messages.find((m) => m.id === 'asst-1');

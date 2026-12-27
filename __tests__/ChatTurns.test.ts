@@ -35,6 +35,17 @@ describe('工作记录按轮聚合', () => {
         expect(turns[1].summary).toContain('删除了 11 个文件');
     });
 
+    test('合并多条回复时保留独立图片及后续正文中的图片位置', () => {
+        const [turn] = buildChatTurns([
+            message({ id: 'u', role: 'user', content: '图片' }),
+            message({ id: 'a', role: 'assistant', content: '图一' }),
+            message({ id: 'b', role: 'assistant', replyImages: [{ id: '1', textOffset: 0 }] }),
+            message({ id: 'c', role: 'assistant', content: '图二示例', replyImages: [{ id: '2', textOffset: 2 }] }),
+        ]);
+        expect(turn.answer).toBe('图一\n\n图二示例');
+        expect(turn.replyImages).toEqual([{ id: '1', textOffset: 2 }, { id: '2', textOffset: 6 }]);
+    });
+
     test('只依赖到达顺序，时间戳颠倒也不改变轮次与归属', () => {
         const messages: AssistantMessage[] = [
             message({ id: 'u1', role: 'user', content: '第一个问题', timestamp: 900 }),
