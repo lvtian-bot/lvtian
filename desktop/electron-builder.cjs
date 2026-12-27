@@ -10,7 +10,7 @@ module.exports = {
     win: {
         target: 'nsis',
         executableName: 'lvtian',
-        icon: '../assets/icon.png',
+        icon: 'dist/icon.png',
     },
     nsis: {
         oneClick: false,

@@ -1,5 +1,6 @@
 import { build } from 'vite';
-import { copyFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
+import { windowsIcon } from './scripts/windows-icon.mjs';
 import { createRequire, isBuiltin } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -18,7 +19,8 @@ for (const name of ['main', 'preload']) {
         },
     });
 }
-await copyFile(resolve(root, '../assets/icon.png'), resolve(root, 'dist/tray.png'));
+const source = await readFile(resolve(root, '../assets/icon.png'));
+await writeFile(resolve(root, 'dist/icon.png'), windowsIcon(source));
 await build({
     ...common,
     base: './',
