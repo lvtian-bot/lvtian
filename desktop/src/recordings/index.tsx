@@ -8,7 +8,7 @@ import { request } from '../client';
 import { ChatContent, type OpenFile } from '../ChatContent';
 import Icon from '../MaterialIcons';
 import { Capture } from './Capture';
-import { type AudioItem, download, keyOf, list, put, remove, upload, validName } from './library';
+import { type AudioItem, type Row, download, list, pairRecordings, put, remove, upload, validName, verifyRemoval } from './library';
 import './style.css';
 
 export const recordingText = {
@@ -56,7 +56,6 @@ export function RecordingSettings({ workspace }: { workspace: Workspace }) {
 }
 
 interface Props { workspace: Workspace; online: boolean; visible: boolean; fingerprint: string; settings: () => void; open: OpenFile }
-interface Row { local?: AudioItem; remote?: RecordingInfo }
 const running = (snapshot?: RecordingSnapshot) => ['uploading','transcribing','summarizing'].includes(snapshot?.phase ?? '');
 
 function Detail({ item, target, open, online, settings, back }: {
@@ -100,7 +99,8 @@ function Detail({ item, target, open, online, settings, back }: {
         setBusy(true);
         generation.current++;
         try {
-            if (!(await request<Config>(target, endpoint + 'settings')).configured) {
+            // 内网 HTTP 可使用已配置的转写服务，设置仍仅在 HTTPS 下读写。
+            if (target.address.startsWith('https://') && !(await request<Config>(target, endpoint + 'settings')).configured) {
                 setError('recordings.needSettings');
                 return;
             }
@@ -159,6 +159,7 @@ function Library({ workspace, online, visible, open, settings, owner, revision }
     const { t } = useTranslation();
     const [locals, setLocals] = useState<AudioItem[]>([]);
     const [cloud, setCloud] = useState<RecordingInfo[]>([]);
+    const [listed, setListed] = useState(false);
     const [selected, select] = useState<string>();
     const [message, notify] = useState('');
     const [busy, setBusy] = useState(false);
@@ -168,6 +169,7 @@ function Library({ workspace, online, visible, open, settings, owner, revision }
     const invalidate = useCallback(() => { generation.current++; }, []);
     const refresh = useCallback(async () => {
         const version = ++generation.current;
+        setListed(false);
         try {
             const items = await list(owner);
             if (owner) items.push(...await list(''));
@@ -176,22 +178,19 @@ function Library({ workspace, online, visible, open, settings, owner, revision }
             if (online) {
                 const rows = await request<RecordingInfo[]>(workspace, endpoint + 'list');
                 if (!Array.isArray(rows) || !rows.every(row => /^[a-f0-9]{64}$/.test(row?.id))) throw new Error('invalid list');
-                if (version === generation.current) setCloud(rows);
+                if (version === generation.current) {
+                    setCloud(rows);
+                    setListed(true);
+                }
             }
         } catch { if (version === generation.current) notify('recordings.readFailed'); }
     }, [workspace, online, owner]);
     useEffect(() => {
+        if (!online) setListed(false);
         if (visible || revision || online) refresh();
         return invalidate;
     }, [visible, revision, refresh, online, invalidate]);
-    const rows = useMemo(() => {
-        const pairs = new Map<string, Row>(cloud.map(remote => [remote.id, { remote }]));
-        for (const local of locals) {
-            const remote = cloud.find(row => local.remoteId === row.id && keyOf(row) === keyOf(local));
-            pairs.set(remote?.id ?? local.localId, { local, remote });
-        }
-        return [...pairs].sort(([,a],[,b]) => (b.local ?? b.remote!).startedAt - (a.local ?? a.remote!).startedAt);
-    }, [locals, cloud]);
+    const rows = useMemo(() => pairRecordings(locals, cloud), [locals, cloud]);
     const perform = async (action: () => Promise<void>) => {
         setBusy(true); notify('');
         try { await action(); }
@@ -201,8 +200,9 @@ function Library({ workspace, online, visible, open, settings, owner, revision }
     const attempted = useRef(new Set<string>());
     useEffect(() => {
         if (!online) { attempted.current.clear(); return; }
-        if (busy) return;
-        const next = locals.find(item => item.pending && item.owner === owner && !attempted.current.has(item.localId));
+        if (busy || !listed) return;
+        const next = rows.find(([, { local, remote }]) => !remote && local?.pending
+            && local.owner === owner && !attempted.current.has(local.localId))?.[1].local;
         if (!next) return;
         attempted.current.add(next.localId);
         setBusy(true);
@@ -212,7 +212,7 @@ function Library({ workspace, online, visible, open, settings, owner, revision }
             setBusy(false);
             progress(undefined);
         });
-    }, [locals, busy, online, owner, workspace, refresh]);
+    }, [rows, busy, listed, online, owner, workspace, refresh]);
     const detail = rows.find(([id]) => id === selected)?.[1];
     if (detail) return <Detail key={selected} item={detail} target={workspace} open={open} online={online}
         settings={settings} back={() => select(undefined)}/>;
@@ -233,7 +233,7 @@ function Library({ workspace, online, visible, open, settings, owner, revision }
                 </button>
                 <div className="rec-controls">
                     {local && !remote && <>
-                        <button disabled={busy || !online} onClick={() => perform(async () => {
+                        <button disabled={busy || !online || !listed} onClick={() => perform(async () => {
                             progress(0);
                             const result = await upload(workspace, { ...local, owner }, progress);
                             select(result);
@@ -257,14 +257,16 @@ function Library({ workspace, online, visible, open, settings, owner, revision }
                         await download(workspace, remote, owner);
                         select(id);
                     })}>{t('recordings.downloadRecording')}</button>}
-                    {local && <button disabled={busy} onClick={() => perform(async () => {
-                        if (window.confirm(t('recordings.deleteLocal') + '？')) await remove(local.localId);
+                    {local && <button disabled={busy || (!!remote && !online)} onClick={() => perform(async () => {
+                        if (!window.confirm(t('recordings.deleteLocal') + '？')) return;
+                        if (remote) await verifyRemoval(workspace, remote, local);
+                        await remove(local.localId);
                     })}>{t('recordings.deleteLocal')}</button>}
                     {remote && <button disabled={busy || !online} onClick={() => perform(async () => {
                         if (!window.confirm(t(local ? 'recordings.confirmDeleteMessage' : 'desktopRecording.remove'))) return;
-                        const check = await request<{ id: string }>(workspace, endpoint + 'verify?id=' + remote.id);
-                        if (check.id !== remote.id) throw new Error('recording changed');
-                        await request(workspace, endpoint + 'remove', { id: remote.id });
+                        await verifyRemoval(workspace, remote, local);
+                        const result = await request<{ removed: boolean }>(workspace, endpoint + 'remove', { id: remote.id });
+                        if (result?.removed !== true) throw new Error('not removed');
                         if (local) await remove(local.localId);
                     })}>{t(local ? 'recordings.deleteBoth' : 'common.delete')}</button>}
                 </div>

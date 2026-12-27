@@ -24,3 +24,10 @@ test('凭据与授权仅走加密连接，解除授权须指明单个产品', ()
     assert.equal(requestRoute(endpoint + '?product=drive', true, false), undefined);
     assert.equal(requestRoute('/api/model-credentials/deepseek', true, false), undefined);
 });
+
+test('内网 HTTP 仅允许启动录音转写，不可读取或写入录音设置', () => {
+    assert(requestRoute('/api/recordings/start', true, false));
+    assert.equal(requestRoute('/api/recordings/settings', false, false), undefined);
+    assert.equal(requestRoute('/api/recordings/settings', true, false), undefined);
+    assert(requestRoute('/api/recordings/settings', true, true));
+});

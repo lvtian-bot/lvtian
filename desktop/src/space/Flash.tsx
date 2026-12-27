@@ -25,7 +25,7 @@ function Timeline(props: Props) {
     const { t } = useTranslation();
     const labels = useLabels();
     const { api, store, state } = useFlash(props);
-    const { ready, busy, archives, documents, pending, sending, config, failed } = state;
+    const { ready, busy, pending, sending, config, failed } = state;
     const [query, search] = useState('');
     const [error, fail] = useState('');
     const [success, done] = useState('');
@@ -42,7 +42,7 @@ function Timeline(props: Props) {
         const text = query.trim().toLowerCase();
         return text ? notes.filter(n => n.content.toLowerCase().includes(text) || n.id.includes(text)) : notes;
     }, [query, notes]);
-    const older = archives.find(a => !documents[a.path] || (a.mtime > 0 && documents[a.path].mtime !== a.mtime));
+    const older = store.nextArchive();
     const changes = pending.length + sending.length;
     const searching = !!query.trim();
     useEffect(() => {

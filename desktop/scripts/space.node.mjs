@@ -109,6 +109,41 @@ test('归档按需加载，删除归档条目不改主文件，路径禁止越�
     assert.equal(files.has(defaults.main), false);
 });
 
+test('离线翻页越过已读的旧版缓存和未缓存的归档，恢复联网后重新核对版本', async () => {
+    const { api, files, calls } = backend();
+    const [recent, gap, oldest] = ['2025', '2024', '2023'].map(year => defaults.history + '/' + year + '.md');
+    for (const path of [recent, gap, oldest]) files.set(path, '## 2023-01-01 00:00:00\n' + path);
+    const first = new FlashStore(api);
+    await first.connect(true);
+    await first.loadArchive(recent);
+    await first.loadArchive(oldest);
+    // 只刷新目录索引，磁盘上的首份归档正文仍为旧版。
+    const request = api.request;
+    api.request = async (path, body) => {
+        const result = await request(path, body);
+        if (result.items) result.items[0].mtime = 2;
+        if (path.includes('content') && decodeURIComponent(path).endsWith(recent)) result.mtime = 2;
+        return result;
+    };
+    files.set(recent, '## 2025-01-01 00:00:00\n最新内容');
+    await first.refresh();
+    const offline = new FlashStore(api);
+    const count = calls.length;
+    await offline.connect(false);
+    assert.equal(offline.nextArchive().path, recent);
+    await offline.loadArchive(recent);
+    assert.equal(offline.nextArchive().path, gap);
+    await offline.loadArchive(gap);
+    assert.equal(offline.nextArchive(), undefined);
+    assert.deepEqual(visibleNotes(offline.snapshot()).map(n => n.content).sort(), [oldest, recent]);
+    assert.equal(calls.length, count);
+    await offline.connect(true);
+    assert.equal(offline.nextArchive().path, recent);
+    await offline.loadArchive(recent);
+    assert.equal(offline.nextArchive().path, gap);
+    assert.equal(visibleNotes(offline.snapshot())[0].content, '最新内容');
+});
+
 test('工作区沿用服务端路径分隔符，文件操作要求版本，另存副本不覆盖原文', async () => {
     const calls = [];
     const api = { request: async (path, body) => {

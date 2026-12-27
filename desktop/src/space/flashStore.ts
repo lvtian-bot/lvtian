@@ -30,6 +30,7 @@ export class FlashStore {
     private reads = Promise.resolve();
     private online = false;
     private lastSecond = 0;
+    private offlineMisses = new Set<string>();
     private switching = false;
 
     constructor(api: Services) { this.api = api; }
@@ -71,6 +72,7 @@ export class FlashStore {
 
     connect(online: boolean) {
         this.online = online;
+        this.offlineMisses.clear();
         return this.refresh();
     }
 
@@ -190,12 +192,30 @@ export class FlashStore {
         this.update({ documents });
     });
 
+    // 离线时只看是否读过这份归档。恢复联网后才按目录时间重新核对内容。
+    nextArchive() {
+        const { archives, documents } = this.state;
+        return archives.find(({ path, mtime }) => this.online
+            ? !documents[path] || (mtime > 0 && documents[path].mtime !== mtime)
+            : !documents[path] && !this.offlineMisses.has(path));
+    }
+
     loadArchive = (path: string) => this.serial(async () => {
         const archive = this.state.archives.find(item => item.path === path);
         if (!archive) return;
+        if (!this.online) {
+            // 目录可能比正文缓存完整。越过本机缺页，直至找到下一份可展示的缓存。
+            let next: Archive | undefined = archive;
+            while (next && !this.online) {
+                await this.restoreFile(next.path);
+                if (this.state.documents[next.path]) return;
+                this.offlineMisses.add(next.path);
+                next = this.nextArchive();
+            }
+            return;
+        }
         if (!this.state.documents[path]) await this.restoreFile(path);
         const cached = this.state.documents[path];
-        if (!this.online && !cached) throw new Error('Offline');
         if (this.online && (!cached || !archive.mtime || cached.mtime !== archive.mtime)) {
             await this.cache(path, await this.remote(path) ?? empty);
         }
