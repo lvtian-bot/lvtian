@@ -98,6 +98,24 @@
     "daysAgo_other": "{{count}} days ago",
     "cloudDeleteFailed": "The workspace file was deleted. The Nutstore file could not be deleted."
   },
+  "appUpdate": {
+    "check": "Check for updates",
+    "checking": "Checking for updates…",
+    "latest": "You’re up to date",
+    "available": "New version {{version}} available",
+    "notes": "Release notes",
+    "install": "Update now",
+    "later": "Later",
+    "downloading": "Downloading {{percent}}%",
+    "verifying": "Verifying update…",
+    "collapse": "Minimize",
+    "continue": "Continue installation",
+    "checkFailed": "Couldn’t check for updates",
+    "downloadFailed": "Download failed",
+    "invalid": "Update verification failed",
+    "installFailed": "Couldn’t open the installer",
+    "close": "Close"
+  },
   "about": {
     "title": "About",
     "appName": "Lvtian",
@@ -109,6 +127,10 @@
     },
     "permissions": {
       "title": "Permissions",
+      "install": {
+        "title": "Install unknown apps",
+        "description": "Only used to install Lvtian updates you choose to download. You confirm before installation."
+      },
       "network": {
         "title": "Network access",
         "description": "Used to connect to your Lvtian server."

@@ -6,6 +6,7 @@ import {
     Text,
     View,
     Alert,
+    Platform,
     TouchableOpacity,
 } from 'react-native';
 import * as Linking from 'expo-linking';
@@ -13,6 +14,8 @@ import { useTranslation } from 'react-i18next';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import * as Clipboard from 'expo-clipboard';
+import { AndroidUpdateDialog } from '../components/settings/AndroidUpdateDialog';
+import { nativeApplicationVersion } from 'expo-application';
 import Constants from 'expo-constants';
 import Icon from '@expo/vector-icons/MaterialCommunityIcons';
 
@@ -51,6 +54,7 @@ export const AboutScreen = () => {
     const { toast, showToast } = useSettingsToast();
 
     const appVersion = useMemo(() => {
+        if (Platform.OS === 'android' && nativeApplicationVersion) return nativeApplicationVersion;
         return Constants.expoConfig?.version || '1.0.0';
     }, []);
 
@@ -193,6 +197,12 @@ export const AboutScreen = () => {
                         <Text style={styles.rowValue}>v{appVersion}</Text>
                     )}
                     {separator}
+                    {Platform.OS === 'android' && (
+                        <>
+                            <AndroidUpdateDialog renderEntry={(title, open) => renderRow('update', title, open)} />
+                            {separator}
+                        </>
+                    )}
                     {renderRow(
                         'folder-download-outline',
                         t('about.diagnostics.export'),
