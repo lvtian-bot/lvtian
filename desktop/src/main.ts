@@ -12,6 +12,7 @@ import { readDevice, saveAddress, regenerateDevice } from './device';
 import { version } from '../../package.json';
 import { DesktopUpdates } from './updates';
 import { windowsUpdate } from './windowsUpdate';
+import { attachTray, showWindow } from './tray';
 
 let window: BrowserWindow | undefined;
 let connection: Connection | undefined;
@@ -27,6 +28,7 @@ function createWindow() {
         },
     });
     window = win;
+    if (process.platform === 'win32') attachTray(win, join(__dirname, 'tray.png'));
     win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
     win.webContents.on('will-navigate', event => event.preventDefault());
     win.webContents.on('did-start-loading', () => connection?.close());
@@ -37,8 +39,7 @@ function createWindow() {
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
     app.on('second-instance', () => {
-        if (window?.isMinimized()) window.restore();
-        window?.focus();
+        if (window) showWindow(window);
     });
     app.whenReady().then(() => {
         if (process.platform === 'win32') app.setAppUserModelId('com.lvtian.desktop');
@@ -120,8 +121,7 @@ else {
             const notification = new Notification({ title: title.slice(0, 80), body: text.slice(0, 240) });
             notification.on('click', () => {
                 if (!window || !resources(target)) return;
-                if (window.isMinimized()) window.restore();
-                window.show();
+                showWindow(window);
                 window.webContents.send('notice-click', target, id);
             });
             notification.show();

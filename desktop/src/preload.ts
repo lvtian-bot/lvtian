@@ -3,6 +3,7 @@ import type { Desktop, Update, Workspace } from './bridge';
 import type { UpdateStatus } from './updates';
 
 const desktop: Desktop = {
+    trayLanguage: language => ipcRenderer.send('tray-language', language),
     tool: (workspace, messageId, toolId) => ipcRenderer.invoke('tool', workspace, messageId, toolId),
     preview: (workspace, request, file) => ipcRenderer.invoke('preview', workspace, request, file),
     save: request => ipcRenderer.invoke('save', request),

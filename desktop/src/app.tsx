@@ -128,6 +128,7 @@ function useAppearance() {
         const lang = prefs.language === 'system' ? (navigator.language.startsWith('zh') ? 'zh' : 'en') : prefs.language;
         i18n.changeLanguage(lang).then(() => {
             document.documentElement.lang = lang;
+            api.trayLanguage?.(lang);
             document.title = prefs.name || i18n.t('about.appName');
         });
     }, [prefs.language, prefs.name]);

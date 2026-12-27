@@ -1,4 +1,5 @@
 import { build } from 'vite';
+import { copyFile } from 'node:fs/promises';
 import { createRequire, isBuiltin } from 'node:module';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -17,6 +18,7 @@ for (const name of ['main', 'preload']) {
         },
     });
 }
+await copyFile(resolve(root, '../assets/icon.png'), resolve(root, 'dist/tray.png'));
 await build({
     ...common,
     base: './',
