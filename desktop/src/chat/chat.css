@@ -12,11 +12,10 @@
 .chat-slash button:hover, .chat-slash button[aria-pressed=true] { background: var(--primaryLight) }
 .chat-toast { justify-content: center }
 .to-bottom { position: absolute; right: 0; bottom: 100%; width: 38px; height: 38px; border-radius: 50%; box-shadow: 0 4px 18px #0001 }
-.chat-file, .chat-fold, .chat-toast button, .queued-message button, .message-actions, .chat-quote { color: var(--primaryDark); font-size: 13px }
-.chat-file, .chat-fold, .chat-quote { gap: 6px; justify-content: flex-start; padding: 4px 0; text-align: left; overflow-wrap: anywhere }
+.chat-file, .chat-toast button, .queued-message button, .message-actions, .chat-quote { color: var(--primaryDark); font-size: 13px }
+.chat-file, .chat-quote { gap: 6px; justify-content: flex-start; padding: 4px 0; text-align: left; overflow-wrap: anywhere }
 .chat-quote { border-left: 3px solid var(--chevron); margin-bottom: 4px; padding-left: 8px; color: var(--textSecondary) }
-.chat-message-body, .folded-message { min-width: 0; max-width: 100% }
-.folded-message { max-height: 17em; overflow: hidden; mask-image: linear-gradient(black 90%, transparent) }
+.chat-message-body { min-width: 0; max-width: 100% }
 .thread .timeline article { position: relative; min-width: 0 }
 .thread .timeline .message-actions { display: flex; position: absolute; z-index: 1; right: 0; bottom: -21px; padding: 2px; border: 1px solid var(--border); background: var(--surface); border-radius: 12px; opacity: 0; pointer-events: none; box-shadow: 0 1px 4px #0001 }
 .thread .timeline .reply .message-actions { left: 0; right: auto }

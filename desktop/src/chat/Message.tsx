@@ -21,18 +21,11 @@ export function Files({ files, preview }: { files?: ChatAttachmentData[]; previe
     </button>)}</>;
 }
 
-export function MessageBody({ row, open, full = false }: { row: Pick<ChatMessage, 'role' | 'content' | 'replyImages'> & { status: string }; open: OpenFile; full?: boolean }) {
-    const { t } = useTranslation();
-    const [expanded, expand] = useState(false);
-    const long = !full && row.status !== 'processing' && (row.content.length > 1200 || row.content.split('\n', 19).length > 18);
-    return <>
-        <div className={long && !expanded ? 'folded-message' : 'chat-message-body'}>
-            {row.role === 'user' ? <div className="plain">{row.content}</div>
-                : <ChatContent content={row.content} images={row.replyImages} open={open}/>}
-        </div>
-        {long && <button className="chat-fold" onClick={() => expand(!expanded)}>
-            {t(expanded ? 'chat.collapseText' : 'chat.expandText')}</button>}
-    </>;
+export function MessageBody({ row, open }: { row: Pick<ChatMessage, 'role' | 'content' | 'replyImages'>; open: OpenFile }) {
+    return <div className="chat-message-body">
+        {row.role === 'user' ? <div className="plain">{row.content}</div>
+            : <ChatContent content={row.content} images={row.replyImages} open={open}/>}
+    </div>;
 }
 
 export function Actions({ message, quote, read, cancel, notify }: {
@@ -91,7 +84,7 @@ export function Reader({ value, close, open, preview }: {
             <button onClick={close} aria-label={t('common.close')}><Icon name="close" size={20}/></button>
         </div>
         <div className="file-body">
-            {'role' in value ? <><Files files={value.attachments} preview={preview}/><MessageBody row={value} open={open} full/></>
+            {'role' in value ? <><Files files={value.attachments} preview={preview}/><MessageBody row={value} open={open}/></>
                 : image ? <button className={'picture' + (zoom ? ' zoom' : '')} onClick={() => setZoom(!zoom)}>
                     <img src={image} alt={value.name}/></button> : <pre>{value.content ?? value.name}</pre>}
         </div>

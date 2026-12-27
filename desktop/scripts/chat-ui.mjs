@@ -17,6 +17,7 @@ try {
             id: 'a' + i, seq: i + 2, timestamp: Date.now() + i, role: 'assistant', status: 'done',
             content: i === 27 ? '内容'.repeat(800) : '第' + i + '条',
         }));
+        Object.assign(history[26], { role: 'user', status: 'sent', content: '多行消息\n'.repeat(20) + '末行' });
         window.sent = [];
         window.sync = () => {
             window.emit({ type: 'connection', address, phase: 'online' });
@@ -63,8 +64,12 @@ try {
     const input = page.locator('.thread textarea');
     const long = page.locator('[data-message="a27"]');
     const click = selector => page.locator(selector).click();
-    await long.locator('.chat-fold').click();
-    await long.locator('.chat-message-body').waitFor();
+    for (const message of [page.locator('[data-message="a26"]'), long]) {
+        const body = message.locator('.chat-message-body');
+        await body.waitFor();
+        assert.ok(await body.evaluate(node => node.scrollHeight <= node.clientHeight + 1));
+        assert.equal(await message.getByRole('button', { name: /^(展开全文|收起)$/ }).count(), 0);
+    }
     await long.hover();
     await long.locator('[title="复制"]').click();
     await page.waitForFunction(() => window.copied?.length === 1600);
