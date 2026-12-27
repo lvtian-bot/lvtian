@@ -203,7 +203,7 @@ function App() {
     const menu = pages.find(row => row[0] === page);
     return <AppColorsContext.Provider value={palette}>
         <nav>
-            {tabs.map(([name, label, icon, chosen]) => <button key={name} aria-label={t(label)} title={t(label)}
+            {tabs.map(([name, label, icon, chosen]) => <button key={name} className={name === 'recordings' ? 'recording-nav' : undefined} aria-label={t(label)} title={t(label)}
                 aria-pressed={tab === name} onClick={() => { setTab(name); setPage(undefined); }}>
                 <Icon size={24} name={tab === name ? chosen : icon}/>
                 <span>{t(label)}</span>

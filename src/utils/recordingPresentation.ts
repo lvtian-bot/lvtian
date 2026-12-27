@@ -13,3 +13,5 @@ export function recordingWaveformHeight(windowHeight: number) {
 export function recordingVerticalSpacing(windowHeight: number, regular: number, compact: number) {
     return Math.min(regular, Math.max(compact, regular - (720 - windowHeight) * 0.3));
 }
+
+export const playbackRates = [1, 1.25, 1.5, 2];

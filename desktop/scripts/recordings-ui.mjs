@@ -20,6 +20,10 @@ async function verify(address) {
         let row;
         let snapshot = { revision: 3, phase: 'ready' };
         const data = [];
+        window.setExternal = () => {
+            snapshot = { revision: 5, phase: 'ready', transcript: '[00:00:00.1–00:00:01.2] 导入原文' };
+            row = { ...row, summaryTitle: undefined };
+        };
         window.importCopy = different => {
             const copy = new Uint8Array(data);
             if (different) copy[copy.length - 1] += 1;
@@ -44,7 +48,7 @@ async function verify(address) {
                 if (!path.startsWith('/api/recordings/')) return { status: 404, data: { code: 'ENOENT' } };
                 const action = path.split('/').pop().split('?')[0];
                 window.actions.push(action);
-                if (action === 'list') return ok(row && offset === row.size ? [row] : []);
+                if (action === 'list') return ok(row && offset === row.size ? [{ ...row }] : []);
                 if (action === 'settings') return server.startsWith('https://') ? ok({ configured: true }) : { status: 403, data: {} };
                 if (action === 'begin') {
                     manifest = body;
@@ -60,7 +64,8 @@ async function verify(address) {
                     return ok({ id: row.id, offset });
                 }
                 if (action === 'start' && body.revision === snapshot.revision && body.id === row.id) {
-                    snapshot = { revision: 4, phase: 'ready', summary: '# 自动总结', transcript: '测试原文' };
+                    snapshot = { revision: 4, phase: 'ready', summary: '# 自动总结', transcript: '# 原文\n**[00:00:00.000–00:00:01.400] 说话人 1**　测试原文' };
+                    row.summaryTitle = '自动总结';
                 }
                 if (action === 'status' || action === 'start') return ok(snapshot);
                 if (action === 'verify') return ok({ id: row.id });
@@ -74,46 +79,89 @@ async function verify(address) {
     await button('录音');
     await button('开始录音');
     await page.getByText('正在录音', { exact: true }).waitFor();
+    await page.waitForFunction(() => document.querySelector('.rec-meter span')?.style.height);
+    assert.equal(await page.locator('.rec-library').isVisible(), false);
     await page.waitForTimeout(1200);
+    assert.equal(await page.locator('.rec-stop').evaluate(node => node.offsetWidth === node.offsetHeight), true);
     await button('暂停');
+    const time = await page.locator('.rec-clock').innerText();
+    await button('返回');
+    await button('已暂停');
+    assert.equal(await page.locator('.rec-clock').innerText(), time);
     await button('继续');
-    await page.waitForTimeout(450);
+    await button('聊天');
+    await button('录音');
+    await page.getByText('正在录音', { exact: true }).waitFor();
+    await page.waitForTimeout(550);
     await button('结束录音');
-    await page.getByText(/本机和云端/).waitFor();
-    await page.locator('.rec-name').click();
-    await page.locator('audio').evaluate(node => node.play());
-    await button('转文字');
-    await page.getByText('自动总结').waitFor();
+    const transcribe = page.getByRole('button', { name: '转文字', exact: true });
+    await page.waitForFunction(() => window.actions.includes('status'));
+    await page.locator('.rec-name > small').waitFor();
+    const title = await page.locator('.rec-name strong').innerText();
+    assert.match(title, /^\d{4}-\d\d-\d\d_\d\d-\d\d-\d\d$/);
+    assert.equal(await page.locator('.rec-heading strong').innerText(), title);
+    assert.equal(await page.locator('.rec-tabs [aria-pressed=true]').innerText(), '总结');
+    assert.equal(await page.locator('.rec-tabs button').count(), 2);
+    await button('播放录音');
+    await page.waitForFunction(() => document.querySelector('.rec-player audio')?.currentTime > 0);
+    await button('暂停播放');
+    await page.locator('.rec-times button').click();
+    await transcribe.click();
+    await page.locator('.rec-body').getByText('自动总结').waitFor();
+    await page.locator('.rec-caption').waitFor();
+    assert.equal(await page.locator('.rec-name strong').innerText(), title);
     assert.deepEqual(await page.evaluate(() => window.actions.filter(s => ['settings','start','begin'].includes(s))),
         address.startsWith('https://') ? ['begin','settings','start'] : ['begin','start']);
     await button('原文');
-    await page.getByText('测试原文').waitFor();
+    await page.locator('.rec-line').click();
+    await page.waitForFunction(() => document.querySelector('.rec-line[aria-current=true]') && !document.querySelector('audio').paused);
+    await button('总结');
+    assert.equal(await page.locator('audio').evaluate(a => a.playbackRate), 1.25);
+    await page.setViewportSize({ width: 680, height: 660 });
     await button('返回');
-    await button('仅删除本地文件');
-    await page.getByText('下载录音', { exact: true }).waitFor();
+    assert.equal(await page.locator('.rec-detail').isVisible(), false);
+    await page.locator('.rec-caption').click();
+    await page.setViewportSize({ width: 1100, height: 800 });
+    const deleteLocal = async () => {
+        await button('更多选项');
+        await button('仅删除本地文件');
+        await page.getByText('下载录音', { exact: true }).waitFor();
+    };
+    await deleteLocal();
+    await button('原文');
+    await page.locator('.rec-line:disabled').waitFor();
     await page.evaluate(() => window.importCopy(false));
-    await page.getByText(/本机和云端/).waitFor();
+    await page.locator('.rec-player').waitFor();
     assert.equal(await page.locator('.rec-name').count(), 1);
     await page.locator('.rec-name').click();
-    await page.getByText('自动总结').waitFor();
-    await button('返回');
-    await button('仅删除本地文件');
+    await page.locator('.rec-body').getByText('自动总结').waitFor();
+    await deleteLocal();
+    await button('原文');
     await button('下载录音');
-    await page.locator('audio').waitFor();
+    await page.locator('.rec-player').waitFor();
+    assert.equal(await page.locator('.rec-tabs [aria-pressed=true]').innerText(), '原文');
     assert.equal(await page.evaluate(() => window.actions.filter(s => s === 'begin').length), 1);
-    await button('返回');
-    await button('仅删除本地文件');
-    await page.getByText('下载录音', { exact: true }).waitFor();
+    await deleteLocal();
     await page.evaluate(() => window.importCopy(true));
-    await page.getByText(/本机和云端/).waitFor();
+    await page.locator('.rec-player').waitFor();
+    await page.locator('.rec-name').click({ button: 'right' });
     await button('删除本地和云端文件');
     await page.locator('.recordings [role=alert]').waitFor();
     assert.equal(await page.evaluate(() => window.actions.includes('remove')), false);
-    await page.getByText(/本机和云端/).waitFor();
+    await page.evaluate(() => window.setExternal());
+    await page.locator('.rec-library > .rec-head').getByRole('button', { name: '刷新' }).click();
+    await page.locator('.rec-line').filter({ hasText: '导入原文' }).waitFor();
+    assert.equal(await page.locator('.rec-tabs [aria-pressed=true]').innerText(), '原文');
+    await page.locator('.rec-line').click();
+    await page.locator('.rec-line[aria-current=true]').waitFor();
     await page.reload();
     await button('录音');
     await page.locator('.rec-name').click();
     await page.locator('audio').evaluate(node => node.play());
+    await button('开始录音');
+    await button('删除');
+    await page.locator('.rec-library').waitFor();
+    assert.equal(await page.locator('.rec-name').count(), 1);
     assert.deepEqual(errors, []);
     await page.close();
 }

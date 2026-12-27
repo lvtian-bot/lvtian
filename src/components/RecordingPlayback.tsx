@@ -5,17 +5,11 @@ import Icon from '@expo/vector-icons/MaterialIcons';
 import { useAudioPlayer } from 'expo-audio';
 import { useTranslation } from 'react-i18next';
 
-import { PlaybackWaveform } from './PlaybackWaveform';
-import { RecordingClock } from './RecordingClock';
 import { RecordingViews, type RecordingTab } from './RecordingViews';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
-import { recordingVerticalSpacing } from '../utils/recordingPresentation';
+import { playbackRates, recordingVerticalSpacing } from '../utils/recordingPresentation';
 import { theme } from '../utils/theme';
 import { formatRecordingTime } from '../utils/recordingTime';
-
-const playbackRates = [1, 1.25, 1.5, 2];
-// The visible track sits about 20 dp below the top of its touch area.
-const progressTrackInset = 20;
 
 type Props = {
     uri: string;
@@ -33,7 +27,6 @@ export function RecordingPlayback({ uri, enabled = true, recording, initialTab }
     const [status, setStatus] = useState(() => player.currentStatus);
     const [trackWidth, setTrackWidth] = useState(0);
     const [failed, setFailed] = useState(false);
-    const [sourceUri, setSourceUri] = useState<string>();
     const [scrubTime, setScrubTime] = useState<number>();
     const [rate, setRate] = useState(1);
     const rateRef = useRef(1);
@@ -53,7 +46,6 @@ export function RecordingPlayback({ uri, enabled = true, recording, initialTab }
         const source = fsService.getRecordingPlaybackUri(uri);
         player.replace({ uri: source });
         if (rateRef.current !== 1) player.setPlaybackRate(rateRef.current);
-        setSourceUri(source);
         setStatus(player.currentStatus);
     }, [player, uri]);
 
@@ -170,7 +162,6 @@ export function RecordingPlayback({ uri, enabled = true, recording, initialTab }
     );
 
     if (recording) {
-        const waveformPadding = recordingVerticalSpacing(height, 16, 4);
         const controlsInset = recordingVerticalSpacing(height, 20, 4);
         const playFrom = async (position: number) => {
             try {
@@ -182,15 +173,7 @@ export function RecordingPlayback({ uri, enabled = true, recording, initialTab }
         };
         return (
             <View style={styles.screen}>
-                <RecordingViews recording={recording} initialTab={initialTab} currentTime={currentTime} playFrom={canSeek ? playFrom : undefined}>
-                    <RecordingClock
-                        milliseconds={currentTime * 1000}
-                        status={t(status.playing ? 'recordings.playbackActive' : 'recordings.playbackReady')}
-                    />
-                    <View style={[styles.waveformSpace, { paddingBottom: waveformPadding, paddingTop: waveformPadding + progressTrackInset }]}>
-                        <PlaybackWaveform uri={enabled ? sourceUri : undefined} duration={status.duration} progress={progress} />
-                    </View>
-                </RecordingViews>
+                <RecordingViews recording={recording} initialTab={initialTab} currentTime={currentTime} playFrom={canSeek ? playFrom : undefined} />
                 {failed && <Text accessibilityRole="alert" style={styles.error}>{t('recordings.playbackFailed')}</Text>}
                 <View style={[styles.controls, { paddingBottom: controlsInset }]}>
                     <View
@@ -257,7 +240,6 @@ export function RecordingPlayback({ uri, enabled = true, recording, initialTab }
 
 const getStyles = themedStyles(colors => StyleSheet.create({
     screen: { flex: 1 },
-    waveformSpace: { flexGrow: 1, justifyContent: 'center' },
     controls: { marginHorizontal: 16, paddingHorizontal: 20 },
     row: { flexDirection: 'row', alignItems: 'center', gap: 14 },
     play: {

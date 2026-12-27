@@ -36,6 +36,8 @@ import type { RootStackParamList } from '../src/types/navigation';
 
 const mockGetNotificationPermission = jest.fn();
 const mockRequestNotificationPermission = jest.fn();
+jest.mock('@expo/vector-icons/Ionicons', () => require('@expo/vector-icons/MaterialIcons'));
+
 jest.mock('expo-notifications', () => ({
     getPermissionsAsync: () => mockGetNotificationPermission(),
     requestPermissionsAsync: () => mockRequestNotificationPermission(),
@@ -456,7 +458,7 @@ describe('从底栏开录并管理录音', () => {
         await press(row.title);
         await press('原文');
         await expect(press('讨论第一项')).rejects.toThrow('Button unavailable');
-        await press('波形');
+        expect(texts()).not.toContain('波形');
         expect(texts()).toContain('下载录音后即可播放');
         expect(useAudioPlayer).not.toHaveBeenCalled();
         expect(transfer).not.toHaveBeenCalled();
@@ -473,8 +475,8 @@ describe('从底栏开录并管理录音', () => {
         const player = currentPlayer();
         expect(player.replace).toHaveBeenCalledWith({ uri: 'content://media/42' });
         expect(player.play).not.toHaveBeenCalled();
-        expect(detail.findAllByType(RecordingClock)).toHaveLength(1);
-        await press('原文');
+        expect(detail.findAllByType(RecordingClock)).toHaveLength(0);
+        expect(texts()).not.toContain('下载录音后即可播放');
         await press('讨论第一项');
         expect(player.seekTo).toHaveBeenCalledWith(1.2);
         expect(player.play).toHaveBeenCalledTimes(1);
@@ -746,11 +748,12 @@ describe('从底栏开录并管理录音', () => {
         expect(detailPlayer.replace).toHaveBeenCalledWith({ uri: saved[0].uri });
         expect(texts()).toContain('00:00:00');
         expect(texts()).toContain('00:00:02');
-        expect(texts()).toContain('准备播放');
+        expect(renderer.root.findAllByProps({ accessibilityLabel: '总结' })[0].props.accessibilityState.selected).toBe(true);
+        expect(texts()).not.toContain('波形');
         await act(async () => detailPlayer.publish({ isLoaded: false }));
         await press('播放录音');
         expect(detailPlayer.play).toHaveBeenCalledTimes(1);
-        expect(texts()).toContain('正在播放');
+        expect(renderer.root.findAllByProps({ accessibilityLabel: '暂停播放' }).length).toBeGreaterThan(0);
         await press('1x');
         expect(detailPlayer.setPlaybackRate).toHaveBeenLastCalledWith(1.25);
         await press('总结');
@@ -758,7 +761,7 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).toContain('1.25x');
         expect(currentPlayer()).toBe(detailPlayer);
         expect(detailPlayer.pause).not.toHaveBeenCalled();
-        await press('波形');
+        await press('总结');
         expect(detailPlayer.replace).toHaveBeenCalledTimes(1);
         await press('1.25x');
         expect(detailPlayer.setPlaybackRate).toHaveBeenLastCalledWith(1.5);
@@ -771,12 +774,11 @@ describe('从底栏开录并管理录音', () => {
         await press('暂停播放');
         expect(detailPlayer.pause).toHaveBeenCalled();
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
-        const clock = renderer.root.findByType(RecordingClock);
         expect(renderer.root.findByType(RecordingDetailScreen).findAllByProps({ accessibilityLabel: '更多选项' })).toHaveLength(0);
         expect(renderer.root.findAllByProps({ accessibilityLabel: '导出原文件' })).toHaveLength(0);
         const remove = jest.spyOn(fsService, 'deleteRecording').mockImplementation(async () => { saved = []; });
         await press('删除');
-        expect(renderer.root.findByType(RecordingClock)).toBe(clock);
+        expect(currentPlayer()).toBe(detailPlayer);
         expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
         expect(remove).not.toHaveBeenCalled();
         await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
@@ -817,7 +819,7 @@ describe('从底栏开录并管理录音', () => {
         expect(navigation.getCurrentRoute()?.name).toBe('Recordings');
     });
 
-    it('已有总结默认打开，点说话人原文从毫秒位置开始播放，再切回波形保持倍速和时间', async () => {
+    it('已有总结默认打开，点说话人原文从毫秒位置开始播放，再切回总结保持倍速和时间', async () => {
         jest.spyOn(transcription, 'watchRecordingNotes').mockImplementation((_recording, listener) => {
             listener({ phase: 'ready', summary: '## 概览', segments: [
                 { start: 1555, end: 1900, speaker: 2, text: '确认下周的时间' },
@@ -837,7 +839,7 @@ describe('从底栏开录并管理录音', () => {
         await press('确认下周的时间');
         expect(player.seekTo).toHaveBeenCalledWith(1.555);
         expect(player.play).toHaveBeenCalledTimes(1);
-        await press('波形');
+        await press('总结');
         expect(texts()).toContain('00:00:01');
         expect(texts()).toContain('1.25x');
         expect(player.replace).toHaveBeenCalledTimes(1);
@@ -896,14 +898,14 @@ describe('从底栏开录并管理录音', () => {
         await press('结束录音');
         await press(saved[0].title);
         const selected = (label: string) => renderer.root.findAllByProps({ accessibilityLabel: label })[0].props.accessibilityState.selected;
-        expect(selected('波形')).toBe(false);
+        expect(selected('总结')).toBe(true);
         expect(renderer.root.findAllByType(RecordingClock)).toHaveLength(0);
         await act(async () => publish({ phase: 'loading', hasSummary: true }));
         expect(selected('总结')).toBe(true);
         expect(texts()).not.toContain(i18n.t('common.loading'));
-        await press('波形');
+        await press('原文');
         await act(async () => publish({ phase: 'ready', summary: '# 已加载' }));
-        expect(selected('波形')).toBe(true);
+        expect(selected('原文')).toBe(true);
     });
 
     it('有旧总结时优先展示转写进度，结束后恢复总结并允许手动切换标签', async () => {
@@ -923,8 +925,8 @@ describe('从底栏开录并管理录音', () => {
         await act(async () => publish({ phase: 'transcribing', summary }));
         expect(hasSummary()).toBe(false);
         expect(texts()).toContain(i18n.t('recordings.step_transcribing'));
-        await press('波形');
-        expect(texts()).not.toContain(i18n.t('recordings.step_transcribing'));
+        await press('原文');
+        expect(texts()).toContain(i18n.t('recordings.step_transcribing'));
         await press('总结');
         expect(texts()).toContain(i18n.t('recordings.step_transcribing'));
         await act(async () => publish({ phase: 'ready', summary }));

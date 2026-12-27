@@ -8,11 +8,10 @@ import type { LocalRecording } from '../services/FileSystemService';
 import type { RecordingDownload } from '../services/recordingLibrary';
 import { transferRecording } from '../services/recordingCloud';
 import { useRecordingTransfers } from '../services/recordingTransfers';
-import type { RecordingSegment } from '../../server/src/recordingTranscript';
 import { watchRecordingNotes, type RecordingNotes } from '../services/recordingTranscription';
 import { themedStyles, useAppColors } from '../utils/appearance';
 import { formatRecordingTime } from '../utils/recordingTime';
-import { recordingTranscriptBlocks } from '../utils/recordingTranscript';
+import { activeRecordingIndex, recordingTranscriptBlocks } from '../utils/recordingTranscript';
 import { getFontSizeMetrics } from '../utils/fontSize';
 import { useSettingsStore } from '../store/useSettingsStore';
 import { ChatMarkdownBubble, ChatTableViewport } from './ChatMarkdownBubble';
@@ -28,18 +27,17 @@ interface Props {
     playFrom?: (seconds: number) => void;
     initialTab?: RecordingTab;
     onSelect?: (tab: RecordingTab) => void;
-    children: React.ReactNode;
 }
-const tabs = ['waveform', 'summary', 'transcript'] as const;
+const tabs = ['summary', 'transcript'] as const;
 export type RecordingTab = typeof tabs[number];
 
-export function DownloadWaveform({ id, download }: { id: string; download: RecordingDownload }) {
+export function RecordingDownloadBar({ id, download }: { id: string; download: RecordingDownload }) {
     const styles = getStyles(useAppColors());
     const { t } = useTranslation();
     const transfer = useRecordingTransfers(state => state.items[id]);
     const { title, startedAt } = download.recording;
     return (
-        <View style={styles.empty}>
+        <View style={styles.download}>
             <Text style={styles.notice}>{t('recordings.downloadToPlay')}</Text>
             {transfer && 'progress' in transfer ? <ActivityIndicator accessibilityRole="progressbar"
                 accessibilityValue={{ min: 0, max: 100, now: transfer.progress }} /> : <>
@@ -51,20 +49,6 @@ export function DownloadWaveform({ id, download }: { id: string; download: Recor
             </>}
         </View>
     );
-}
-
-function activeIndex(items: readonly Pick<RecordingSegment, 'start' | 'end'>[], position: number) {
-    let low = 0;
-    let high = items.length;
-    while (low < high) {
-        const mid = Math.floor((low + high) / 2);
-        if (items[mid].start <= position) low = mid + 1;
-        else high = mid;
-    }
-    for (let index = low - 1; index >= 0; index--) {
-        if (items[index].end > position) return index;
-    }
-    return -1;
 }
 
 const RecordingMarkdown = React.memo(function MarkdownBody({ text }: { text: string }) {
@@ -93,7 +77,7 @@ const ImportedTranscript = React.memo(function TranscriptWithTimestamps({ text, 
     const font = useSettingsFont();
     const blocks = useMemo(() => recordingTranscriptBlocks(text), [text]);
     const segments = useMemo(() => blocks.filter(block => 'start' in block).sort((a, b) => a.start - b.start), [blocks]);
-    const active = currentTime === undefined ? undefined : segments[activeIndex(segments, currentTime * 1000)];
+    const active = currentTime === undefined ? undefined : segments[activeRecordingIndex(segments, currentTime * 1000)];
     if (blocks.length === 1 && 'markdown' in blocks[0]) return <NoteDocument text={text} />;
 
     return (
@@ -154,7 +138,7 @@ function Steps({ notes }: { notes: RecordingNotes }) {
     );
 }
 
-export function RecordingViews({ recording, currentTime, playFrom, initialTab, onSelect, children }: Props) {
+export function RecordingViews({ recording, currentTime, playFrom, initialTab, onSelect }: Props) {
     const styles = getStyles(useAppColors());
     const font = useSettingsFont();
     const { t } = useTranslation();
@@ -200,16 +184,14 @@ export function RecordingViews({ recording, currentTime, playFrom, initialTab, o
         };
     }, [run]));
     const { summary, segments, transcript, phase } = notes;
-    const resolvingTab = phase === 'loading' && notes.hasSummary === undefined;
     const processing = (stepPhases as readonly string[]).includes(phase);
-    const selected = selection ?? (summary || notes.hasSummary ? 'summary' : transcript || segments ? 'transcript'
-        : processing || (remote && phase === 'readFailed') ? 'summary' : resolvingTab ? undefined : 'waveform');
+    const selected = selection ?? (!summary && !notes.hasSummary && (transcript || segments?.length) ? 'transcript' : 'summary');
     const busy = phase === 'loading' || processing;
     const feedback = usePageFeedback({
         hasData: !!(summary || transcript || segments), offline, failed: phase === 'readFailed',
         busy: phase === 'loading', onRefresh: () => run('open'),
     });
-    const active = segments && currentTime !== undefined ? activeIndex(segments, currentTime * 1000) : -1;
+    const active = segments && currentTime !== undefined ? activeRecordingIndex(segments, currentTime * 1000) : -1;
     const message = phase === 'loading' ? t('common.loading')
         : remote && phase === 'transcriptOnly' ? t('browser.emptyTitle')
         : phase === 'ready' || phase === 'transcriptOnly' ? '' : t(`recordings.${phase}`);
@@ -227,9 +209,7 @@ export function RecordingViews({ recording, currentTime, playFrom, initialTab, o
                     </Pressable>
                 ))}
             </View>
-            {selected === 'waveform' ? (
-                <ScrollView contentContainerStyle={styles.waveform}>{children}</ScrollView>
-            ) : feedback.emptyError ?? (selected === 'summary' && summary && (remote || !processing) ? (
+            {feedback.emptyError ?? (selected === 'summary' && summary && (remote || !processing) ? (
                 <NoteDocument text={summary} />
             ) : selected === 'transcript' && segments ? (
                 <FlatList data={segments} style={styles.page} contentContainerStyle={styles.list}
@@ -279,7 +259,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     selected: { backgroundColor: colors.inputBg },
     label: { textAlign: 'center', fontSize: 15, color: colors.textSecondary },
     active: { fontWeight: '600', color: colors.text },
-    waveform: { flexGrow: 1 },
+    download: { alignItems: 'center', gap: 8, padding: 12 },
     list: { paddingHorizontal: 12 },
     segment: { padding: 12, borderRadius: 12, gap: 4 },
     highlight: { backgroundColor: colors.primaryLight },

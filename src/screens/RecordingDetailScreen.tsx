@@ -9,7 +9,7 @@ import { useTranslation } from 'react-i18next';
 
 import { PageStatusProvider, PageStatusSlot } from '../components/PageStatusSlot';
 import { RecordingPlayback } from '../components/RecordingPlayback';
-import { DownloadWaveform, RecordingViews, type RecordingTab } from '../components/RecordingViews';
+import { RecordingDownloadBar, RecordingViews, type RecordingTab } from '../components/RecordingViews';
 import { useRecordingFileActions } from '../hooks/useRecordingFileActions';
 import { fsService, type LocalRecording } from '../services/FileSystemService';
 import { downloadedRecording } from '../services/recordingCloud';
@@ -117,9 +117,10 @@ function RecordingDetail({ navigation, route, scope }: Props & { scope: string }
                             {operation === 'export' && <Text style={styles.message}>{t('recordings.exporting')}</Text>}
                         </>
                     ) : remote ? (
-                        <RecordingViews recording={remote} onSelect={setTab} initialTab={tab}>
-                            <DownloadWaveform id={recordingId} download={remote} />
-                        </RecordingViews>
+                        <>
+                            <RecordingViews recording={remote} onSelect={setTab} initialTab={tab} />
+                            <RecordingDownloadBar id={recordingId} download={remote} />
+                        </>
                     ) : recording === null && (
                         <Text accessibilityRole="alert" style={styles.message}>{t(download ? 'recordings.readFailed' : 'recordings.playbackFailed')}</Text>
                     )}
