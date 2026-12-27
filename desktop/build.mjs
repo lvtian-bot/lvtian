@@ -22,6 +22,8 @@ await copyFile(resolve(root, '../assets/icon.png'), resolve(root, 'dist/tray.png
 await build({
     ...common,
     base: './',
+    // React Native Web 的 Animated 停止动画时通过 global 取消下一帧。
+    define: { 'global.cancelAnimationFrame': 'globalThis.cancelAnimationFrame' },
     resolve: {
         dedupe: ['react', 'react-dom', 'i18next', 'react-i18next'],
         alias: [

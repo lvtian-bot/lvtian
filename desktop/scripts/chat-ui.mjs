@@ -64,21 +64,75 @@ try {
     const input = page.locator('.thread textarea');
     const long = page.locator('[data-message="a27"]');
     const click = selector => page.locator(selector).click();
+    const dots = page.getByTestId('chat-typing-indicator');
+    const task = state => page.evaluate(state => window.emit({ type: 'task_status', state }), state);
+    const questions = pending => page.evaluate(pending => window.emit({ type: 'question_state',
+        pendingQuestions: pending ? [{ requestId: 'q', messageId: 'a27', questions: [{ id: '1', question: '继续吗？' }] }] : [],
+    }), pending);
+    await long.waitFor();
+    await task('processing');
+    assert.equal(await dots.count(), 0);
+    await task('completed');
+    const started = Date.now();
+    await task('processing');
+    await dots.waitFor();
+    assert.ok(Date.now() - started >= 1450);
+    const bubble = page.getByTestId('chat-typing-indicator-bubble');
+    assert.equal(await bubble.locator(':scope > div').count(), 3);
+    await page.waitForFunction(node => Array.from(node.children).some(dot => Number(getComputedStyle(dot).opacity) > 0.6),
+        await bubble.elementHandle());
+    const scroll = page.locator('.thread .scroll');
+    assert.ok(await scroll.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight <= 1));
+    await questions(true);
+    await dots.waitFor({ state: 'hidden' });
+    await scroll.evaluate(node => { node.scrollTop = 120; });
+    await page.locator('.to-bottom').waitFor();
+    await questions(false);
+    await dots.waitFor();
+    assert.equal(await scroll.evaluate(node => node.scrollTop), 120);
+    await task('completed');
+    await dots.waitFor({ state: 'hidden' });
+    await click('.to-bottom');
     for (const message of [page.locator('[data-message="a26"]'), long]) {
         const body = message.locator('.chat-message-body');
         await body.waitFor();
         assert.ok(await body.evaluate(node => node.scrollHeight <= node.clientHeight + 1));
         assert.equal(await message.getByRole('button', { name: /^(展开全文|收起)$/ }).count(), 0);
     }
+    const menu = page.locator('.message-menu');
+    const rightClick = () => long.click({ button: 'right' });
     await long.hover();
-    await long.locator('[title="复制"]').click();
+    assert.equal(await long.locator('button').count(), 0);
+    assert.equal(await menu.isVisible(), false);
+    await rightClick();
+    await menu.waitFor();
+    assert.deepEqual(await menu.locator('button').allTextContents(), ['复制', '引用']);
+    await menu.getByText('复制').click();
     await page.waitForFunction(() => window.copied?.length === 1600);
-    await long.hover();
-    await long.locator('[title="全屏阅读"]').click();
-    await page.locator('.chat-reader').waitFor();
+    const part = await long.locator('.plain').evaluate(async node => {
+        node.scrollIntoView({ block: 'start' });
+        await new Promise(resolve => requestAnimationFrame(resolve));
+        const range = document.createRange();
+        range.setStart(node.firstChild, 600);
+        range.setEnd(node.firstChild, 606);
+        window.getSelection().removeAllRanges();
+        window.getSelection().addRange(range);
+        const rect = range.getClientRects()[0];
+        return { x: rect.left + 3, y: rect.top + 4 };
+    });
+    await page.mouse.click(part.x, part.y, { button: 'right' });
+    await menu.getByText('复制').click();
+    await page.waitForFunction(() => window.copied === '内容内容内容');
+    await rightClick();
+    await menu.waitFor();
     await page.keyboard.press('Escape');
-    await long.hover();
-    await long.locator('[title="引用"]').click();
+    await menu.waitFor({ state: 'hidden' });
+    await rightClick();
+    await menu.waitFor();
+    await input.click();
+    await menu.waitFor({ state: 'hidden' });
+    await rightClick();
+    await menu.getByText('引用').click();
     await input.fill('离线引用');
     await page.evaluate(() => {
         window.sessionStorage.setItem('offline', '1');
@@ -139,8 +193,18 @@ try {
     await click('.to-bottom');
     await page.evaluate(() => window.clickNotice('old'));
     await page.locator('dialog:has-text("更早的消息")').waitFor();
+    await page.keyboard.press('Escape');
+    await page.evaluate(() => window.emit({ type: 'message_ack', messageId: 'queued', seq: 100,
+        content: '排队消息', status: 'queued', timestamp: Date.now() + 300 }));
+    const queued = page.locator('[data-message="queued"]');
+    await queued.click({ button: 'right' });
+    await menu.waitFor();
+    assert.deepEqual(await menu.locator('button').allTextContents(), ['复制']);
+    await page.keyboard.press('Escape');
+    await queued.getByText('取消排队').click();
+    await page.waitForFunction(() => window.sent.some(item => item.type === 'cancel_queued' && item.messageId === 'queued'));
     assert.deepEqual(errors, []);
-    console.log('长文、复制、引用、离线编辑、附件、重启补发、原编号重试、写入失败保护、技能与重置、通知定位通过');
+    console.log('三点等待、历史滚动、长文、右键复制与引用、取消排队、离线编辑、附件、重启补发、原编号重试、写入失败保护、技能与重置、通知定位通过');
 } finally {
     await browser.close();
 }
