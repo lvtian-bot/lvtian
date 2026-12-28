@@ -47,7 +47,7 @@ import { ChatBubbleReveal } from '../components/ChatBubbleReveal';
 import { CHAT_SEND_SLIDE_MS, ChatMessageCell, ChatSendSlideContext, type ChatComposerShift } from '../components/ChatMessageCell';
 import { ImageViewerModal } from '../components/ImageViewerModal';
 import { showChatFileError } from '../components/chatFileAlerts';
-import { ReserveTabSwipe } from '../navigation/MainTabSwipe';
+import { useTabSwipeLock } from '../navigation/TabSwipeLockContext';
 import { TabBarHeightContext } from '../navigation/TabBarHeightContext';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { textInputColors, theme } from '../utils/theme';
@@ -147,7 +147,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     }, []);
     const navigation = useNavigation<NavigationProp>();
     const tabBarHeight = useContext(TabBarHeightContext);
-    const reserveSwipe = useContext(ReserveTabSwipe);
     const safeTop = useContext(SafeAreaInsetsContext)?.top ?? 0;
     // The list scrolls behind the status bar. Keep the full selection grip below it.
     const selectionTop = safeTop + theme.spacing.md;
@@ -493,12 +492,12 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     const listenToChatNavigation = navigation.addListener;
     useEffect(() => listenToChatNavigation?.('blur', closeSelection), [listenToChatNavigation, closeSelection]);
     const openMessageMenu = useCallback((body: BubbleBody, pageX: number, pageY: number, rect?: BubbleRect) => {
-        reserveSwipe();
         const { left, top, width, height } = viewportRef.current?.getBoundingClientRect?.() ?? viewportFrame.current;
         setSelecting(undefined);
         setMenu({ body, x: pageX - left, y: pageY - top, viewport: { left, top, width, height },
             rect: rect && { left: rect.left, top: rect.top, width: rect.width, height: rect.height } });
-    }, [reserveSwipe]);
+    }, []);
+    useTabSwipeLock(Boolean(menu || selecting));
     const pendingById = useMemo(() => new Map(pendingSendQueue.map(item => [item.messageId, item])), [pendingSendQueue]);
     useEffect(() => {
         if (!menu && !selecting) return;
@@ -935,7 +934,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
     // 2. 正常聊天界面
     // 倒序列表铺满聊天区，滚动内容在尾端避让实测输入区，不再缩短列表视口。
     return (
-        <View style={styles.chatContainer} onTouchStartCapture={menu || selecting ? () => reserveSwipe() : undefined}>
+        <View style={styles.chatContainer}>
             {(checkingFile || toastMessage) && (
                 <View style={[styles.toastContainer, { top: identityHeight + theme.spacing.xs }]} pointerEvents="none">
                     <View style={styles.toastPill} accessibilityLiveRegion={checkingFile ? 'polite' : undefined}>
@@ -1246,7 +1245,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             <Animated.View
                 style={[styles.keyboardSticky, composerKeyboardStyle]}
                 testID="chat-keyboard-composer"
-                onTouchStartCapture={() => reserveSwipe()}
                 pointerEvents="box-none"
                 onTouchStart={menu || selecting ? closeSelection : undefined}
                 onLayout={handleComposerLayout}

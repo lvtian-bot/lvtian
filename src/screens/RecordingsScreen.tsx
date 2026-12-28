@@ -1,13 +1,8 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
-import { ReserveTabSwipe } from '../navigation/MainTabSwipe';
-import React, { useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-    BackHandler, Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View,
+    Pressable, SectionList, StyleSheet, Text, TouchableOpacity, View,
 } from 'react-native';
-import { GestureDetector, usePanGesture, type PanGestureConfig } from 'react-native-gesture-handler';
-import Animated, { useAnimatedStyle, useSharedValue, withTiming } from 'react-native-reanimated';
-import { scheduleOnRN } from 'react-native-worklets';
-import { completedSwipe, horizontalGate } from '../hooks/useHorizontalAction';
 import Icon from '@expo/vector-icons/MaterialIcons';
 import { useIsFocused, useScrollToTop, type CompositeScreenProps } from '@react-navigation/native';
 import type { NativeStackScreenProps } from '@react-navigation/native-stack';
@@ -85,76 +80,6 @@ function RecordingTransferButton({ item, disabled }: { item: RecordingItem; disa
     );
 }
 
-interface RecordingCardProps {
-    recording: LocalRecording;
-    disabled: boolean;
-    open: boolean;
-    setOpenId: (id?: string) => void;
-    onDelete: (recording: LocalRecording) => void;
-    children: React.ReactNode;
-}
-
-export function RecordingCard({ recording, disabled, open, setOpenId, onDelete, children }: RecordingCardProps) {
-    const colors = useAppColors();
-    const styles = getStyles(colors);
-    const { t } = useTranslation();
-    const id = recording.id;
-    const reserveSwipe = useContext(ReserveTabSwipe);
-    const direction = open ? 'right' : 'left';
-    const width = useSharedValue(80);
-    const offset = useSharedValue(0);
-    const start = useSharedValue({ x: 0, y: 0 });
-    const translation = useAnimatedStyle(() => ({ transform: [{ translateX: offset.value }] }));
-    useEffect(() => {
-        offset.value = withTiming(open ? -width.value : 0);
-    }, [open, offset, width]);
-
-    const config = useMemo<PanGestureConfig>(() => ({
-        ...horizontalGate(direction),
-        enabled: !disabled,
-        onBegin: ({ absoluteX, absoluteY }) => {
-            'worklet';
-            start.value = { x: absoluteX, y: absoluteY };
-        },
-        onUpdate: ({ absoluteX }) => {
-            'worklet';
-            const delta = absoluteX - start.value.x;
-            offset.value = Math.max(-width.value, Math.min(0, (open ? -width.value : 0) + delta));
-        },
-        onDeactivate: ({ absoluteX, absoluteY, canceled }) => {
-            'worklet';
-            const toggle = !canceled && completedSwipe(direction, absoluteX - start.value.x, absoluteY - start.value.y);
-            const next = toggle ? !open : open;
-            offset.value = withTiming(next ? -width.value : 0);
-            if (toggle) scheduleOnRN(setOpenId, next ? id : undefined);
-        },
-    }), [direction, disabled, id, offset, open, setOpenId, start, width]);
-    const drag = usePanGesture(config);
-    return (
-        <GestureDetector gesture={drag} touchAction="pan-y">
-            <View style={[pageCardStyles(colors).surface, styles.card]}
-                onTouchStartCapture={() => reserveSwipe(open ? undefined : 'left')}>
-                <Pressable accessibilityRole="button" accessibilityLabel={t('common.delete')}
-                    accessibilityHint={recording.title} accessible={open} disabled={disabled || !open}
-                    importantForAccessibility={open ? 'yes' : 'no-hide-descendants'}
-                    onLayout={event => { width.value = event.nativeEvent.layout.width; }}
-                    style={({ pressed }) => [styles.deleteButton, pressed && styles.startPressed]}
-                    onPress={() => {
-                        setOpenId();
-                        onDelete(recording);
-                    }}>
-                    <Icon name="delete-outline" size={24} color={colors.white} />
-                    <Text style={styles.deleteLabel}>{t('common.delete')}</Text>
-                </Pressable>
-                <Animated.View style={[pageCardStyles(colors).contentInset, styles.item, translation]}>
-                    {children}
-                    {open && <Pressable accessible={false} style={StyleSheet.absoluteFill} onPress={() => setOpenId()} />}
-                </Animated.View>
-            </View>
-        </GestureDetector>
-    );
-}
-
 export function RecordingsScreen({ navigation }: Props) {
     const colors = useAppColors();
     const styles = getStyles(colors);
@@ -194,22 +119,6 @@ export function RecordingsScreen({ navigation }: Props) {
         ...page, offline: !!identity && page.offline, syncFailed, hasData: recordings.length > 0,
         onRefresh: () => { resumeRecordingUploads(); page.refresh(); },
     });
-    const [openId, setOpenId] = useState<string>();
-    useEffect(() => {
-        if (openId && !recordings.some(item => item.local?.id === openId)) setOpenId(undefined);
-    }, [recordings, openId]);
-    const closeRow = useCallback(() => setOpenId(undefined), []);
-    useEffect(() => {
-        if (!isFocused) return;
-        const back = BackHandler.addEventListener('hardwareBackPress', () => {
-            if (!openId) return false;
-            closeRow();
-            return true;
-        });
-        return () => back.remove();
-    }, [isFocused, closeRow, openId]);
-
-    useEffect(() => { if (!isFocused) closeRow(); }, [isFocused, closeRow]);
 
     useEffect(() => {
         if (!isFocused) return;
@@ -273,11 +182,10 @@ export function RecordingsScreen({ navigation }: Props) {
     };
 
     return (
-        <View style={feedCardStyles(colors).page} onLayout={closeRow}>
+        <View style={feedCardStyles(colors).page}>
             <SectionList
                 ref={listRef}
                 maintainVisibleContentPosition={listAnchor}
-                onScrollBeginDrag={closeRow}
                 sections={sections}
                 automaticallyAdjustContentInsets={false}
                 contentInsetAdjustmentBehavior="never"
@@ -288,54 +196,53 @@ export function RecordingsScreen({ navigation }: Props) {
                 renderSectionHeader={({ section }) => (
                     <Text accessibilityRole="header" style={styles.sectionTitle}>{section.title}</Text>
                 )}
-                extraData={openId}
                 renderItem={({ item }) => {
                     const openDetail = () => navigation.navigate('RecordingDetail', { recordingId: item.id, download: item.download });
                     const summaryTitle = (item.serverRecording ?? item.download?.recording)?.summaryTitle;
                     const duration = durations[durationKey(item)];
-                    const content = <>
-                        <View style={styles.itemHeader}>
-                            <TouchableOpacity
-                                accessibilityRole="button"
-                                accessibilityActions={item.local ? [{ name: 'delete', label: t('common.delete') }] : undefined}
-                                onAccessibilityAction={event => {
-                                    if (event.nativeEvent.actionName === 'delete' && item.local && !operation) deleteFromList(item.local);
-                                }}
-                                style={styles.itemBody}
-                                activeOpacity={0.65}
-                                disabled={operation !== null}
-                                onPress={openDetail}
-                            >
-                                <View style={styles.iconBox}>
-                                    <Icon name="graphic-eq" size={28} color={colors.textSecondary} />
-                                </View>
-                                <View style={styles.main}>
-                                    <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
-                                    <Text style={styles.details}>{dateFormatter.format(item.startedAt)}</Text>
-                                </View>
-                                {duration ? (
-                                    <Text style={styles.duration}>{formatRecordingTime(duration)}</Text>
-                                ) : null}
-                            </TouchableOpacity>
-                            <RecordingTransferButton item={item} disabled={operation !== null} />
-                        </View>
-                        {!!summaryTitle && (
-                            <TouchableOpacity accessibilityRole="button" style={styles.summaryRow} activeOpacity={0.65}
-                                disabled={operation !== null} onPress={openDetail}>
-                                <Text style={[styles.summary, { fontSize: font.chatBody - 2 }]} numberOfLines={2}>
-                                    {summaryTitle}
-                                </Text>
-                            </TouchableOpacity>
-                        )}
-                    </>;
-                    return item.local ? (
-                        <RecordingCard recording={item.local} disabled={operation !== null}
-                            open={openId === item.local.id} setOpenId={setOpenId} onDelete={deleteFromList}>
-                            {content}
-                        </RecordingCard>
-                    ) : (
+                    const longPressDelete = item.local ? () => deleteFromList(item.local!) : undefined;
+                    return (
                         <View style={[pageCardStyles(colors).surface, styles.card, pageCardStyles(colors).contentInset, styles.item]}>
-                            {content}
+                            <View style={styles.itemHeader}>
+                                <TouchableOpacity
+                                    accessibilityRole="button"
+                                    accessibilityActions={item.local ? [{ name: 'delete', label: t('common.delete') }] : undefined}
+                                    onAccessibilityAction={event => {
+                                        if (event.nativeEvent.actionName === 'delete' && item.local && !operation) deleteFromList(item.local);
+                                    }}
+                                    style={styles.itemBody}
+                                    activeOpacity={0.65}
+                                    disabled={operation !== null}
+                                    onPress={openDetail}
+                                    onLongPress={longPressDelete}
+                                >
+                                    <View style={styles.iconBox}>
+                                        <Icon name="graphic-eq" size={28} color={colors.textSecondary} />
+                                    </View>
+                                    <View style={styles.main}>
+                                        <Text style={[styles.name, { fontSize: font.chatBody }]} numberOfLines={1}>{item.title}</Text>
+                                        <Text style={styles.details}>{dateFormatter.format(item.startedAt)}</Text>
+                                    </View>
+                                    {duration ? (
+                                        <Text style={styles.duration}>{formatRecordingTime(duration)}</Text>
+                                    ) : null}
+                                </TouchableOpacity>
+                                <RecordingTransferButton item={item} disabled={operation !== null} />
+                            </View>
+                            {!!summaryTitle && (
+                                <TouchableOpacity
+                                    accessibilityRole="button"
+                                    style={styles.summaryRow}
+                                    activeOpacity={0.65}
+                                    disabled={operation !== null}
+                                    onPress={openDetail}
+                                    onLongPress={longPressDelete}
+                                >
+                                    <Text style={[styles.summary, { fontSize: font.chatBody - 2 }]} numberOfLines={2}>
+                                        {summaryTitle}
+                                    </Text>
+                                </TouchableOpacity>
+                            )}
                         </View>
                     );
                 }}
@@ -388,12 +295,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     arc: { left: -11, width: 22, height: 22, borderRadius: 11, overflow: 'hidden' },
     fill: { marginLeft: 11, width: 11, height: 22, backgroundColor: colors.primary },
     hole: { width: 16, height: 16, borderRadius: 8, backgroundColor: colors.surface },
-    deleteButton: {
-        position: 'absolute', right: 0, top: 0, bottom: 0,
-        minWidth: 80, paddingHorizontal: 12, alignItems: 'center', justifyContent: 'center',
-        backgroundColor: colors.error, gap: 2,
-    },
-    deleteLabel: { color: colors.white, fontSize: auxFontSizes.secondary, fontWeight: '600' },
     optionPressed: { backgroundColor: colors.bgPressed },
     iconBox: { marginRight: iconGap, width: iconWidth, alignItems: 'center' },
     main: { flex: 1 },

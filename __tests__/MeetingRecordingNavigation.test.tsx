@@ -1,6 +1,6 @@
 import React from 'react';
 import Renderer, { act } from 'react-test-renderer';
-import { Alert, AppState, BackHandler, Platform, SectionList, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, Platform, SectionList, StyleSheet, Text, TouchableOpacity } from 'react-native';
 import { NavigationContainer, createNavigationContainerRef } from '@react-navigation/native';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
@@ -19,9 +19,6 @@ import { SettingsChoice, SettingsFieldInput, SettingsGroup, SettingsRow } from '
 import { TabHomeTitle } from '../src/components/TabHomeTitle';
 import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
 import { FabButton } from '../src/components/FabButton';
-import { RecordingCard } from '../src/screens/RecordingsScreen';
-import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
-import { createGestureController } from 'react-native-gesture-handler/jest-utils';
 import { RecordingClock } from '../src/components/RecordingClock';
 import { fsService, type LocalRecording } from '../src/services/FileSystemService';
 import { meetingRecorder, useMeetingRecorder } from '../src/services/meetingRecorder';
@@ -108,10 +105,21 @@ jest.mock('@react-navigation/native-stack', () => {
     return { createNativeStackNavigator: createNavigatorFactory(NativeStack) };
 });
 jest.mock('react-native-tab-view', () => ({
-    TabView: ({ navigationState, renderScene }: {
+    TabView: ({ navigationState, renderScene, onTabSelect }: {
         navigationState: { index: number; routes: object[] };
         renderScene: (props: { route: object }) => React.ReactNode;
-    }) => renderScene({ route: navigationState.routes[navigationState.index] }),
+        onTabSelect?: (event: { index: number }) => void;
+    }) => {
+        const ReactModule = require('react');
+        const lastIndex = ReactModule.useRef(navigationState.index);
+        ReactModule.useEffect(() => {
+            if (lastIndex.current !== navigationState.index) {
+                lastIndex.current = navigationState.index;
+                onTabSelect?.({ index: navigationState.index });
+            }
+        }, [navigationState.index, onTabSelect]);
+        return renderScene({ route: navigationState.routes[navigationState.index] });
+    },
 }));
 
 interface FakeStop {
@@ -170,17 +178,19 @@ describe('从底栏开录并管理录音', () => {
     const selectTab = async (tab: 'Flash' | 'Me' | 'Recording') => {
         await act(async () => navigation.navigate('MainTabs', { screen: tab }, { pop: true }));
     };
-    const swipeLeft = async (title: string, dx = -70, dy = 0, cancel = false) => {
-        const row = renderer.root.findAllByType(RecordingCard).find(item =>
-            item.findAllByType(Text).some(node => node.props.children === title));
-        await act(async () => {
-            const gesture = createGestureController(row!.findByType(GestureDetector).props.gesture as PanGesture);
-            gesture.begin({ absoluteX: 200, absoluteY: 300 });
-            gesture.activate();
-            const end = { absoluteX: 200 + dx, absoluteY: 300 + dy };
-            if (cancel) gesture.cancel(end);
-            else gesture.end(end);
-        });
+    const localRecordingCards = () =>
+        renderer.root.findAllByType(TouchableOpacity).filter(node =>
+            typeof node.props.onLongPress === 'function' &&
+            Array.isArray(node.props.accessibilityActions) &&
+            node.props.accessibilityActions.some((action: { name: string }) => action.name === 'delete'),
+        );
+    const longPressRecording = async (title: string) => {
+        const button = renderer.root.findAll(node =>
+            typeof node.props.onLongPress === 'function' &&
+            node.findAllByType(Text).some(text => text.props.children === title),
+        ).at(-1);
+        if (!button) throw new Error('Button unavailable for long press: ' + title);
+        await act(async () => button.props.onLongPress());
     };
     const currentPlayer = () => jest.mocked(useAudioPlayer).mock.results.at(-1)?.value as
         AudioPlayer & { publish: (status: Partial<AudioStatus>) => void };
@@ -526,7 +536,7 @@ describe('从底栏开录并管理录音', () => {
         await selectTab('Recording');
         expect(texts()).toEqual(expect.arrayContaining(['远程会议', 'cloud-upload', 'cloud-download']));
         expect(transfer).not.toHaveBeenCalled();
-        expect(renderer.root.findAllByType(RecordingCard)).toHaveLength(1);
+        expect(localRecordingCards()).toHaveLength(1);
         await press('上传');
         expect(texts()).toContain('error');
         await press('重试 上传');
@@ -537,7 +547,7 @@ describe('从底栏开录并管理录音', () => {
         await act(async () => finishTransfer(local.id, true));
         await press('下载');
         expect(texts()).not.toContain('cloud-download');
-        expect(renderer.root.findAllByType(RecordingCard)).toHaveLength(2);
+        expect(localRecordingCards()).toHaveLength(2);
         expect(texts().filter(name => name === remote.title)).toHaveLength(1);
         await press(remote.title);
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: remote.id } });
@@ -993,79 +1003,37 @@ describe('从底栏开录并管理录音', () => {
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: 'first' } });
     });
 
-    it('录音卡片保留左滑删除和右滑收起，其他区域可滑向闪念', async () => {
-        saved = [{ id: 'first', startedAt: 2, title: '首次会议', uri: 'content://media/42' }];
-        await selectTab('Flash');
-        await selectTab('Recording');
-        const page = renderer.root.findByProps({ testID: 'main-tab-page' }).props;
-        const event = (pageX: number) => ({ nativeEvent: { pageX, pageY: 300, touches: [{}] } });
-        const capture = (pageX: number, onCard: boolean) => {
-            page.onTouchStartCapture(event(200));
-            if (onCard) {
-                const surface = renderer.root.findByType(RecordingCard).findAllByType(View)
-                    .find(node => node.props.onTouchStartCapture)!;
-                surface.props.onTouchStartCapture();
-            }
-            return page.onMoveShouldSetResponderCapture(event(pageX));
-        };
-        expect(capture(120, true)).toBe(false);
-        expect(capture(280, true)).toBe(true);
-        page.onResponderTerminate();
-        await swipeLeft('首次会议');
-        expect(capture(280, true)).toBe(false);
-        expect(capture(120, true)).toBe(false);
-        expect(capture(120, false)).toBe(true);
-        await act(async () => page.onResponderRelease(event(120)));
-        expect(navigation.getCurrentRoute()?.name).toBe('FlashScreen');
-    });
-
-    it('左滑只展开当前录音的删除按钮，取消和确认后仍停留在列表', async () => {
+    it('长按本机录音标题或总结区域弹出删除确认框，取消保留，确认删除并停留在列表', async () => {
+        const summary = '本场例会总结标题';
         const first = { id: 'first', startedAt: 2, title: '首次会议', uri: 'content://media/42' };
         const second = { id: 'second', startedAt: 1, title: '另一段录音', uri: 'content://media/43' };
         saved = [first, second];
+        jest.spyOn(recordingCloud, 'recordingLibrary').mockImplementation(async list => list.map((local, index) => ({
+            ...localItem(local), serverRecording: index ? undefined : {
+                id: 'a'.repeat(64), title: local.title, startedAt: local.startedAt, month: '2026/12', size: 12,
+                summaryTitle: summary,
+            },
+        })));
         const remove = jest.spyOn(fsService, 'deleteRecording').mockImplementation(async recording => {
             saved = saved.filter(item => item.id !== recording.id);
         });
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
-        const back = jest.spyOn(BackHandler, 'addEventListener');
-        const exposed = () => renderer.root.findAll(node => node.props.accessibilityLabel === '删除'
-            && node.props.accessible === true && typeof node.props.onPress === 'function')
-            .map(node => node.props.accessibilityHint);
 
         await selectTab('Flash');
         await selectTab('Recording');
         const listRoute = navigation.getCurrentRoute()?.key;
         expect(texts()).not.toContain('重命名');
         expect(renderer.root.findAllByProps({ accessibilityLabel: '更多选项' })).toHaveLength(0);
-        expect(exposed()).toEqual([]);
-        await swipeLeft(first.title, -55, 90);
-        await swipeLeft(first.title, -55, 55);
-        await swipeLeft(first.title, 90);
-        await swipeLeft(first.title, -12);
-        await swipeLeft(first.title, -90, 0, true);
-        expect(exposed()).toEqual([]);
-        await swipeLeft(first.title);
-        expect(exposed()).toEqual([first.title]);
-        await swipeLeft(first.title, 70);
-        expect(exposed()).toEqual([]);
-        await swipeLeft(first.title);
-        await act(async () => {
-            expect(back.mock.calls.at(-1)?.[1]({ type: 'hardwareBackPress', timeStamp: 1 })).toBe(true);
-        });
-        expect(exposed()).toEqual([]);
-        await swipeLeft(first.title);
-        await swipeLeft(second.title);
-        expect(exposed()).toEqual([second.title]);
-        expect(alert).not.toHaveBeenCalled();
-        await press('删除');
+        await longPressRecording(summary);
         expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
-        expect(alert.mock.lastCall?.[1]).toContain(second.title);
+        expect(alert.mock.lastCall?.[1]).toContain(first.title);
         await act(async () => alert.mock.lastCall?.[2]?.[0].onPress?.());
         expect(remove).not.toHaveBeenCalled();
-        expect(texts()).toContain(second.title);
-        expect(exposed()).toEqual([]);
-        await swipeLeft(second.title);
-        await press('删除');
+        expect(texts()).toContain(first.title);
+
+        await longPressRecording(second.title);
+        expect(alert.mock.lastCall?.[0]).toBe('删除录音？');
+        expect(alert.mock.lastCall?.[1]).toContain(second.title);
         await act(async () => alert.mock.lastCall?.[2]?.[1].onPress?.());
         expect(remove).toHaveBeenCalledTimes(1);
         expect(remove).toHaveBeenCalledWith(second);
@@ -1073,6 +1041,31 @@ describe('从底栏开录并管理录音', () => {
         expect(texts()).not.toContain(second.title);
         await press(first.title);
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'RecordingDetail', params: { recordingId: first.id } });
+    });
+
+    it('仅云端录音长按不触发删除确认框，列表不再注册左滑删除手势', async () => {
+        const remote = { id: 'cloud-only', title: '仅云端录音', startedAt: 1796138000000 };
+        saved = [];
+        jest.spyOn(recordingCloud, 'recordingLibrary').mockResolvedValue([{
+            ...remote,
+            download: {
+                server: 'https://lvtian.example',
+                recording: { ...remote, size: 20, month: '2026/12', summaryTitle: '云端总结' },
+            },
+        }]);
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => undefined);
+
+        await selectTab('Flash');
+        await selectTab('Recording');
+        expect(localRecordingCards()).toHaveLength(0);
+        expect(renderer.root.findAllByProps({ touchAction: 'pan-y' })).toHaveLength(0);
+        const remoteButtons = renderer.root.findAll(node =>
+            typeof node.props.onPress === 'function' &&
+            node.findAllByType(Text).some(text => text.props.children === remote.title || text.props.children === '云端总结'),
+        );
+        expect(remoteButtons.length).toBeGreaterThan(0);
+        for (const button of remoteButtons) expect(button.props.onLongPress).toBeUndefined();
+        expect(alert).not.toHaveBeenCalled();
     });
 
     it('播放页拖动进度条和前后跳转，私有录音仍可从独立按钮导出', async () => {
