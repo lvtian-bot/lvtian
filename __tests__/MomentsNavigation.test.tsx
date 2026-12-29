@@ -18,7 +18,6 @@ import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { createInstance } from 'i18next';
 import { I18nextProvider } from 'react-i18next';
 
-import { MainTabSwipe } from '../src/navigation/MainTabSwipe';
 import { AppNavigator } from '../src/navigation/AppNavigator';
 import { ChatAvatar, ChatHeader } from '../src/components/ChatHeader';
 import { HomeStatusBarShade } from '../src/components/HomeStatusBarShade';
@@ -55,46 +54,51 @@ jest.mock('../src/services/chatNotifications', () => ({
     chatNotificationsAvailable: true,
 }));
 
-// Only the native pager/stack hosts are unavailable in Jest. The material tab
+let latestTabViewProps: {
+    navigationState: { index: number; routes: { key: string; name: string }[] };
+    swipeEnabled?: boolean;
+    animationEnabled?: boolean;
+    overScrollMode?: string;
+    onIndexChange?: (index: number) => void;
+    onTabSelect?: (event: { index: number }) => void;
+    onSwipeStart?: () => void;
+    onSwipeEnd?: () => void;
+} | undefined;
+
+// Only the native pager/stack hosts are unavailable in Jest. The tab
 // navigator, focus effects, summary screen and service use their real code.
 jest.mock('react-native-tab-view', () => ({
-    TabView: ({ navigationState, renderTabBar, renderScene, onIndexChange }: {
+    TabView: (props: {
         navigationState: { index: number; routes: { key: string; name: string }[] };
+        swipeEnabled?: boolean;
+        animationEnabled?: boolean;
+        overScrollMode?: string;
         renderTabBar: (props: object) => React.ReactNode;
         renderScene: (props: { route: object }) => React.ReactNode;
         onIndexChange: (index: number) => void;
+        onTabSelect?: (event: { index: number }) => void;
+        onSwipeStart?: () => void;
+        onSwipeEnd?: () => void;
     }) => {
+        latestTabViewProps = props;
         const ReactModule = require('react');
         const { View: Box } = require('react-native');
-        const tabProps = { navigationState, jumpTo: (key: string) => onIndexChange(
-            navigationState.routes.findIndex(route => route.key === key),
-        ) };
+        const { navigationState, renderTabBar, renderScene, onIndexChange, onTabSelect } = props;
+        const lastIndex = ReactModule.useRef(navigationState.index);
+        ReactModule.useEffect(() => {
+            if (lastIndex.current !== navigationState.index) {
+                lastIndex.current = navigationState.index;
+                onTabSelect?.({ index: navigationState.index });
+            }
+        }, [navigationState.index, onTabSelect]);
+        const tabProps = { navigationState, jumpTo: (key: string) => {
+            const next = navigationState.routes.findIndex(route => route.key === key);
+            lastIndex.current = next;
+            onIndexChange(next);
+            onTabSelect?.({ index: next });
+        } };
         return ReactModule.createElement(Box, null, renderTabBar(tabProps),
             navigationState.routes.map(route => ReactModule.createElement(Box, { key: route.key }, renderScene({ route }))));
-    },
-    TabBar: ({ navigationState, options, onTabPress, jumpTo, activeColor, inactiveColor }: {
-        navigationState: { index: number; routes: { key: string; name: string }[] };
-        options: Record<string, { labelText: string; icon?: (props: { focused: boolean; color: string }) => React.ReactNode }>;
-        onTabPress: (event: { route: { key: string }; preventDefault: () => void }) => void;
-        jumpTo: (key: string) => void;
-        activeColor: string;
-        inactiveColor: string;
-    }) => {
-        const ReactModule = require('react');
-        const { Pressable: Button, Text: Label, View: Box } = require('react-native');
-        return ReactModule.createElement(Box, null, navigationState.routes.map((route, index) => {
-            const focused = index === navigationState.index;
-            const color = focused ? activeColor : inactiveColor;
-            const { icon, labelText } = options[route.key];
-            return ReactModule.createElement(Button, {
-                key: route.key, testID: `tab-${route.name}`,
-                onPress: () => {
-                    let prevented = false;
-                    onTabPress({ route, preventDefault: () => { prevented = true; } });
-                    if (!prevented) jumpTo(route.key);
-                },
-            }, icon?.({ focused, color }), ReactModule.createElement(Label, { testID: `tab-label-${route.name}`, style: { color } }, labelText));
-        }));
     },
 }));
 
@@ -206,52 +210,35 @@ describe('从绿天底栏进入动态', () => {
         });
     };
 
-    const swipeTab = async (dx: number, dy = 0, mode?: 'vertical' | 'reverse' | 'cancel' | 'multi') => {
-        const page = renderer.root.findAllByType(MainTabSwipe).find(node => node.props.navigation.isFocused())!;
-        const handlers = page.findByProps({ testID: 'main-tab-page' }).props;
-        const event = (x: number, y: number, touches = 1) => ({
-            nativeEvent: { pageX: 200 + x, pageY: 300 + y, touches: Array(touches) },
-        });
+    const swipeToIndex = async (index: number) => {
         await act(async () => {
-            handlers.onTouchStartCapture(event(0, 0));
-            if (mode === 'vertical') expect(handlers.onMoveShouldSetResponderCapture(event(1, 12))).toBe(false);
-            if (mode === 'reverse') expect(handlers.onMoveShouldSetResponderCapture(event(12, 0))).toBe(false);
-            if (!handlers.onMoveShouldSetResponderCapture(event(Math.sign(dx) * 20, 2))) return;
-            if (mode === 'cancel') handlers.onResponderTerminate();
-            if (mode === 'multi') handlers.onTouchStartCapture(event(dx, dy, 2));
-            handlers.onResponderRelease(event(dx, dy, 0));
+            latestTabViewProps?.onSwipeStart?.();
+            latestTabViewProps?.onIndexChange?.(index);
+            latestTabViewProps?.onTabSelect?.({ index });
+            latestTabViewProps?.onSwipeEnd?.();
         });
     };
 
-    it.each(['android', 'ios'] as const)('%s 左右滑按实际底栏顺序逐页切换，首尾不循环', async platformName => {
+    it.each(['android', 'ios'] as const)('%s 启用原生跟手翻页与动画，按底栏顺序切换', async platformName => {
         Platform.OS = platformName;
         await mount();
         const order = platformName === 'android' ? ['Chat', 'Space', 'Recording', 'Flash', 'Me'] : ['Chat', 'Space', 'Flash', 'Me'];
+        expect(latestTabViewProps?.swipeEnabled).toBe(true);
+        expect(latestTabViewProps?.animationEnabled).toBe(true);
+        expect(latestTabViewProps?.overScrollMode).toBe('never');
+        expect(latestTabViewProps?.navigationState.routes.map(route => route.name)).toEqual(order);
         const expectTab = (name: string) => {
             expect(renderer.root.findAllByProps({ testID: `main-tab-selected-${name}` }).length).toBeGreaterThan(0);
         };
-        await swipeTab(70);
         expectTab('Chat');
-        for (const name of order.slice(1)) {
-            await swipeTab(-70, 4);
-            expectTab(name);
+        for (let i = 1; i < order.length; i += 1) {
+            await swipeToIndex(i);
+            expectTab(order[i]);
         }
-        await swipeTab(-70);
-        expectTab('Me');
-        for (const name of order.slice(0, -1).reverse()) {
-            await swipeTab(70, -4);
-            expectTab(name);
+        for (let i = order.length - 2; i >= 0; i -= 1) {
+            await swipeToIndex(i);
+            expectTab(order[i]);
         }
-    });
-
-    it('短滑、斜滑、竖滑后转向、反向起滑、取消和多指均不切换首页', async () => {
-        await mount();
-        await swipeTab(-35);
-        await swipeTab(-70, 36);
-        for (const mode of ['vertical', 'reverse', 'cancel', 'multi'] as const) await swipeTab(-70, 0, mode);
-        expect(navigation.getCurrentRoute()?.name).toBe('ChatScreen');
-        await swipeTab(-36, 18);
-        expect(navigation.getCurrentRoute()?.name).toBe('Space');
     });
 
     it('从「我」进入闪念设置，返回时回到「我」', async () => {
@@ -353,14 +340,15 @@ describe('从绿天底栏进入动态', () => {
         expect([...new Set(tabButtons.map(node => node.props.testID))]).toEqual(names.map(name => `tab-${name}`));
         expect(texts()).toEqual(expect.arrayContaining(['聊天', '空间', '录音', '闪念', '我']));
         const tabBar = renderer.root.findAllByProps({ testID: 'main-tab-bar' })[0]!;
-        expect(StyleSheet.flatten(tabBar.props.style).paddingHorizontal).toBe(16);
+        expect(StyleSheet.flatten(tabBar.props.style)).toMatchObject({
+            paddingHorizontal: 16,
+            paddingBottom: 24,
+        });
         expect(tabBar.findAllByProps({ testID: 'main-tab-bar-shade' })).toHaveLength(0);
         const selection = () => tabBar.findAllByProps({ testID: 'main-tab-selected-Chat' })[0];
         expect(StyleSheet.flatten(selection().parent?.props.style)).toMatchObject({
             paddingHorizontal: 2, paddingVertical: 4,
         });
-        const track = tabBar.findAllByProps({ pointerEvents: 'none', accessible: false })[0];
-        expect(StyleSheet.flatten(track.props.style)).toMatchObject({ top: 0, bottom: 24 });
         const identity = renderer.root.findAllByProps({ testID: 'chat-work-records-entry' })
             .filter(node => typeof node.props.onPress === 'function');
         expect(identity).toHaveLength(1);
@@ -393,12 +381,16 @@ describe('从绿天底栏进入动态', () => {
             for (const [name, glyph] of icons) {
                 const tab = renderer.root.findAllByProps({ testID: `tab-${name}` })[0];
                 const focused = name === selected;
-                const color = focused ? theme.colors.primary : theme.colors.textSecondary;
-                expect(tab.findByType(name === 'Flash' ? Ionicons : MaterialCommunityIcons).props).toMatchObject({
-                    name: focused ? glyph : `${glyph}-outline`, color, size: 24,
+                expect(tab.props.accessibilityState).toEqual({ selected: focused });
+                const IconType = name === 'Flash' ? Ionicons : MaterialCommunityIcons;
+                const renderedIcons = tab.findAllByType(IconType);
+                expect(renderedIcons.find(icon => icon.props.name === `${glyph}-outline`)?.props).toMatchObject({
+                    color: theme.colors.textSecondary, size: 24,
                 });
-                const label = tab.findAllByProps({ testID: `tab-label-${name}` })[0];
-                expect(StyleSheet.flatten(label.props.style).color).toBe(color);
+                expect(renderedIcons.find(icon => icon.props.name === glyph)?.props).toMatchObject({
+                    color: theme.colors.primary, size: 24,
+                });
+                expect(tab.findAll(node => String(node.type) === 'Text' && node.props.testID === `tab-label-${name}`)).toHaveLength(1);
                 const pill = renderer.root.findAllByProps({ testID: `main-tab-selected-${name}` })[0];
                 if (focused) {
                     expect(StyleSheet.flatten(pill.props.style)).toMatchObject({
@@ -504,8 +496,7 @@ describe('从绿天底栏进入动态', () => {
         expect(navigation.getCurrentRoute()?.name).toBe('Records');
         expect(renderer.root.findAllByType(ChatAvatar)).toHaveLength(2);
         expect(catalog).not.toHaveBeenCalled();
-        await swipeTab(-70);
-        expect(navigation.getCurrentRoute()?.name).toBe('Records');
+        expect(latestTabViewProps?.swipeEnabled).toBe(false);
         const swipePage = async (dx: number, dy: number) => {
             const pageGesture = renderer.root.findAllByType(GestureDetector).find(node =>
                 (node.props.gesture as PanGesture).config.activeOffsetXStart !== undefined);

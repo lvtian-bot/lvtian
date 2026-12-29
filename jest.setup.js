@@ -12,11 +12,11 @@ jest.mock('react-native-worklets', () => ({
 
 jest.mock('react-native-reanimated', () => {
   const { useRef } = require('react');
-  const { View, FlatList } = require('react-native');
+  const { View, FlatList, Text } = require('react-native');
   const createAnimatedComponent = (component) => component;
   return {
     __esModule: true,
-    default: { createAnimatedComponent, View, FlatList },
+    default: { createAnimatedComponent, View, FlatList, Text },
     useComposedEventHandler: () => undefined,
     useAnimatedScrollHandler: (handler) => (event) => handler(event.nativeEvent),
     createAnimatedComponent,
@@ -28,7 +28,8 @@ jest.mock('react-native-reanimated', () => {
     useReducedMotion: () => false,
     ReduceMotion: { Never: 'never' },
     interpolate: (_value, _input, output) => output[0] ?? 0,
-    Easing: { bezier: () => (value) => value },
+    interpolateColor: (value, _input, output) => (value >= 0.5 ? output[1] : output[0]),
+    Easing: { bezier: () => (value) => value, out: (fn) => fn, cubic: (value) => value },
     withTiming: jest.fn((value) => value),
   };
 });

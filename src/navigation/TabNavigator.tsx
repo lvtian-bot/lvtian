@@ -1,13 +1,13 @@
 import { useAppColors, themedStyles } from '../utils/appearance';
 import React, { useCallback, useContext, useMemo, useRef, useState } from 'react';
 import { Platform, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
-import { createMaterialTopTabNavigator, MaterialTopTabBar, type MaterialTopTabBarProps } from '@react-navigation/material-top-tabs';
-import { useIsFocused } from '@react-navigation/native';
+import {
+    createMaterialTopTabNavigator,
+    type MaterialTopTabBarProps,
+} from '@react-navigation/material-top-tabs';
+import { getFocusedRouteNameFromRoute, useIsFocused } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
-import Ionicons from '@expo/vector-icons/Ionicons';
-import MaterialCommunityIcons from '@expo/vector-icons/MaterialCommunityIcons';
 import { useTranslation } from 'react-i18next';
-import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ChatScreen } from '../screens/ChatScreen';
 import { ChatHeader } from '../components/ChatHeader';
@@ -18,9 +18,10 @@ import { SpaceScreen } from '../screens/SpaceScreen';
 import { MeScreen } from '../screens/MeScreen';
 import { ChatStackParamList, MainTabParamList, RecordingStackParamList } from '../types/navigation';
 
-import { theme } from '../utils/theme';
-import { MainTabSwipe } from './MainTabSwipe';
+import { createAndroidTabNavigator, type AndroidTabBarRenderProps } from './AndroidTabNavigator';
+import { MainTabBar } from './MainTabBar';
 import { TabBarHeightContext } from './TabBarHeightContext';
+import { TabSwipeLockContext, useTabSwipeLockController } from './TabSwipeLockContext';
 import { WorkOverviewSourceContext, useOverviewMotion } from './WorkOverviewTransition';
 import { usePageHeaderOptions } from './pageHeaderOptions';
 
@@ -117,156 +118,128 @@ const MeStackScreen = () => {
 };
 
 const Tab = createMaterialTopTabNavigator<MainTabParamList>();
-
-type TabIconProps = { color: string; focused: boolean };
-
-const ChatIcon = ({ color, focused }: TabIconProps) => (
-    <MaterialCommunityIcons name={focused ? 'chat' : 'chat-outline'} color={color} size={24} />
-);
-
-const FlashIcon = ({ color, focused }: TabIconProps) => (
-    <Ionicons name={focused ? 'flash' : 'flash-outline'} color={color} size={24} />
-);
-
-const RecordingIcon = ({ color, focused }: TabIconProps) => (
-    <MaterialCommunityIcons name={focused ? 'microphone' : 'microphone-outline'} color={color} size={24} />
-);
-
-const SpaceIcon = ({ color, focused }: TabIconProps) => (
-    <MaterialCommunityIcons name={focused ? 'compass' : 'compass-outline'} color={color} size={24} />
-);
-
-const MeIcon = ({ color, focused }: TabIconProps) => (
-    <MaterialCommunityIcons name={focused ? 'account' : 'account-outline'} color={color} size={24} />
-);
+const AndroidTab = createAndroidTabNavigator<MainTabParamList>();
 
 export const TabNavigator = () => {
-    const colors = useAppColors();
-    const styles = getStyles(colors);
     const { t } = useTranslation();
-    const insets = useSafeAreaInsets();
     const [tabBarHeight, setTabBarHeight] = useState(0);
+    const swipeLock = useTabSwipeLockController();
     const handleTabBarLayout = useCallback((event: LayoutChangeEvent) => {
         const height = event.nativeEvent.layout.height;
         setTabBarHeight((current) => current === height ? current : height);
     }, []);
-    const renderTabBar = useCallback((props: MaterialTopTabBarProps) => (
-        <View onLayout={handleTabBarLayout} style={styles.tabBarContainer} testID="main-tab-bar">
-            <View pointerEvents="none" accessible={false} style={[styles.selectionTrack, { bottom: insets.bottom }]}>
-                {props.state.routes.map((route, index) => (
-                    <View key={route.key} style={styles.selectionSlot}>
-                        {props.state.index === index && (
-                            <View style={styles.selectionPill} testID={`main-tab-selected-${route.name}`} />
-                        )}
-                    </View>
-                ))}
-            </View>
-            <MaterialTopTabBar {...props} />
-        </View>
-    ), [handleTabBarLayout, insets.bottom, styles]);
+    const renderAndroidTabBar = useCallback((props: AndroidTabBarRenderProps) => (
+        <MainTabBar {...props} onLayout={handleTabBarLayout} />
+    ), [handleTabBarLayout]);
+    const renderIosTabBar = useCallback((props: MaterialTopTabBarProps) => (
+        <MainTabBar
+            state={props.state}
+            descriptors={props.descriptors}
+            navigation={props.navigation}
+            onLayout={handleTabBarLayout}
+        />
+    ), [handleTabBarLayout]);
 
-    return (
-        <TabBarHeightContext.Provider value={tabBarHeight}>
-            <Tab.Navigator
-                tabBar={renderTabBar}
-                screenLayout={({ navigation, children }) => (
-                    <MainTabSwipe navigation={navigation}>{children}</MainTabSwipe>
-                )}
-                tabBarPosition="bottom"
-                initialRouteName="Chat"
-                backBehavior="initialRoute"
-                initialLayout={{ width: 0 }}
-                screenOptions={{
-                swipeEnabled: false,
-                animationEnabled: false,
-                tabBarShowIcon: true,
-                tabBarShowLabel: true,
-                tabBarIndicatorStyle: { height: 0 },
-                tabBarStyle: {
-                    backgroundColor: 'transparent',
-                    elevation: 0,
-                    shadowOpacity: 0,
-                    paddingBottom: insets.bottom,
-                    paddingTop: 0,
-                },
-                tabBarActiveTintColor: colors.primary,
-                tabBarInactiveTintColor: colors.textSecondary,
-                tabBarItemStyle: {
-                    paddingVertical: 6,
-                },
-                tabBarLabelStyle: {
-                    fontSize: 10,
-                    textTransform: 'none',
-                    margin: 0,
-                },
-            }}
-        >
+    const screens = (
+        <>
             <Tab.Screen
                 name="Chat"
                 component={ChatStackScreen}
-                options={{
-                    title: t('tabs.chat'),
-                    tabBarIcon: ChatIcon,
-                }}
+                options={{ title: t('tabs.chat') }}
             />
             <Tab.Screen
                 name="Space"
                 component={SpaceScreen}
-                options={{
-                    title: t('tabs.space'),
-                    tabBarIcon: SpaceIcon,
-                }}
+                options={{ title: t('tabs.space') }}
             />
             {Platform.OS === 'android' && (
                 <Tab.Screen
                     name="Recording"
                     component={RecordingStackScreen}
-                    options={{
-                        title: t('recordings.title'),
-                        tabBarIcon: RecordingIcon,
-                        lazy: true,
-                    }}
+                    options={{ title: t('recordings.title'), lazy: true }}
                 />
             )}
             <Tab.Screen
                 name="Flash"
                 component={FlashStackScreen}
-                options={{
-                    title: t('tabs.timeline'),
-                    tabBarIcon: FlashIcon,
-                }}
+                options={{ title: t('tabs.timeline') }}
             />
             <Tab.Screen
                 name="Me"
                 component={MeStackScreen}
-                options={{
-                    title: t('tabs.me'),
-                    tabBarIcon: MeIcon,
-                }}
+                options={{ title: t('tabs.me') }}
             />
-            </Tab.Navigator>
-        </TabBarHeightContext.Provider>
+        </>
+    );
+
+    const androidScreens = (
+        <>
+            <AndroidTab.Screen
+                name="Chat"
+                component={ChatStackScreen}
+                options={{ title: t('tabs.chat') }}
+            />
+            <AndroidTab.Screen
+                name="Space"
+                component={SpaceScreen}
+                options={{ title: t('tabs.space') }}
+            />
+            <AndroidTab.Screen
+                name="Recording"
+                component={RecordingStackScreen}
+                options={{ title: t('recordings.title'), lazy: true }}
+            />
+            <AndroidTab.Screen
+                name="Flash"
+                component={FlashStackScreen}
+                options={{ title: t('tabs.timeline') }}
+            />
+            <AndroidTab.Screen
+                name="Me"
+                component={MeStackScreen}
+                options={{ title: t('tabs.me') }}
+            />
+        </>
+    );
+
+    return (
+        <TabSwipeLockContext.Provider value={swipeLock.api}>
+            <TabBarHeightContext.Provider value={tabBarHeight}>
+                {Platform.OS === 'android' ? (
+                    <AndroidTab.Navigator
+                        initialRouteName="Chat"
+                        backBehavior="initialRoute"
+                        swipeLocked={swipeLock.locked}
+                        renderTabBar={renderAndroidTabBar}
+                        screenOptions={{
+                            swipeEnabled: true,
+                            animationEnabled: true,
+                        }}
+                    >
+                        {androidScreens}
+                    </AndroidTab.Navigator>
+                ) : (
+                    <Tab.Navigator
+                        tabBar={renderIosTabBar}
+                        tabBarPosition="bottom"
+                        initialRouteName="Chat"
+                        backBehavior="initialRoute"
+                        overScrollMode="never"
+                        screenOptions={({ route }) => ({
+                            swipeEnabled:
+                                !swipeLock.locked &&
+                                !(route.name === 'Chat' && getFocusedRouteNameFromRoute(route) === 'WorkRecords'),
+                            animationEnabled: true,
+                        })}
+                    >
+                        {screens}
+                    </Tab.Navigator>
+                )}
+            </TabBarHeightContext.Provider>
+        </TabSwipeLockContext.Provider>
     );
 };
 
-const getStyles = themedStyles(colors => StyleSheet.create({
+const getStyles = themedStyles(() => StyleSheet.create({
     home: { flex: 1 },
-    tabBarContainer: {
-        paddingHorizontal: theme.spacing.m,
-        backgroundColor: colors.background,
-    },
-    selectionTrack: {
-        position: 'absolute',
-        top: 0,
-        left: theme.spacing.m,
-        right: theme.spacing.m,
-        flexDirection: 'row',
-    },
-    selectionSlot: { flex: 1, paddingHorizontal: 2, paddingVertical: 4 },
-    selectionPill: {
-        flex: 1,
-        transform: [{ translateY: 2 }],
-        borderRadius: 999,
-        backgroundColor: `${colors.primary}29`,
-    },
 }));

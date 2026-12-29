@@ -17,7 +17,7 @@ import { TypingIndicator } from '../src/components/TypingIndicator';
 import * as Clipboard from 'expo-clipboard';
 import * as ImagePicker from 'expo-image-picker';
 import { ChatScreen } from '../src/screens/ChatScreen';
-import { ReserveTabSwipe } from '../src/navigation/MainTabSwipe';
+import { TabSwipeLockContext } from '../src/navigation/TabSwipeLockContext';
 import { TabBarHeightContext } from '../src/navigation/TabBarHeightContext';
 import { useChatShareStore } from '../src/store/useChatShareStore';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -357,15 +357,26 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await ReactTestRenderer.act(async () => row.unmount());
     });
 
-    it('输入区保留光标拖动和附件横滑', async () => {
-        const reserve = jest.fn();
+    it('打开消息菜单或进入选字时锁定主页面横滑，关闭后解锁', async () => {
+        const setLocked = jest.fn();
+        const item = { id: 'lock-msg', seq: 1, role: 'user', status: 'sent', content: '测试消息', timestamp: 1 } as const;
         await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({ messages: [item] });
             currentRenderer = ReactTestRenderer.create(
-                <ReserveTabSwipe.Provider value={reserve}><ChatScreen /></ReserveTabSwipe.Provider>,
+                <TabSwipeLockContext.Provider value={{ setLocked }}><ChatScreen /></TabSwipeLockContext.Provider>,
             );
         });
-        currentRenderer!.root.findByProps({ testID: 'chat-keyboard-composer' }).props.onTouchStartCapture();
-        expect(reserve).toHaveBeenCalledWith();
+        const root = currentRenderer!.root;
+        expect(setLocked.mock.calls.every(([, locked]) => locked === false)).toBe(true);
+        const renderRow = () => root.findByType(FlatList).props.renderItem({ item, index: 0 });
+        let row!: ReactTestRenderer.ReactTestRenderer;
+        await ReactTestRenderer.act(async () => { row = ReactTestRenderer.create(renderRow()); });
+        const bubble = row.root.findAll(node => typeof node.props.onLongPress === 'function')[0];
+        await ReactTestRenderer.act(async () => bubble.props.onLongPress({ nativeEvent: { pageX: 10, pageY: 10 } }));
+        expect(setLocked).toHaveBeenLastCalledWith(expect.any(Symbol), true);
+        await ReactTestRenderer.act(async () => root.findByType(ChatMessageMenu).props.close());
+        expect(setLocked).toHaveBeenLastCalledWith(expect.any(Symbol), false);
+        await ReactTestRenderer.act(async () => row.unmount());
     });
 
     it.each([24, 48])('选字触摸区域避开 %i dp 状态栏，阅读视口仍铺满', async (top) => {
