@@ -14,8 +14,10 @@ try {
         const disk = new Map();
         const flash = '~/nascence/闪念笔记.md';
         const archive = '~/nascence/7-闪念笔记';
-        const item = { id: 'sample', revision: 'r1', title: '剪藏测试文章', filePath: '/project/clip.md',
-            clippedAt: Date.now(), summary: '文章摘要', rating: 0, sourceUrl: 'https://example.org/article' };
+        const item = { id: 'sample', revision: 'r1', title: '剪藏文件名', filePath: '/project/clip.md',
+            clippedAt: Date.now(), summary: '## 剪藏测试文章\n\n第一段摘要正文', rating: 0, sourceUrl: 'https://example.org/article' };
+        let releaseFirstRating;
+        window.finishFirstRating = () => releaseFirstRating?.();
         const file = { path: '/project/doc.md', name: 'doc.md', mtime: 100, isDirectory: false, size: 7 };
         window.flash = '## 2026-01-01 12:00:00\n原有闪念';
         window.calls = [];
@@ -52,8 +54,14 @@ try {
                 if (pathname === '/api/files/copy') return ok({ success: true });
                 if (pathname === '/api/moments') return ok({ items: [item], nextCursor: null, canEditSummary: true });
                 if (pathname === '/api/moments/content') return ok({ content: '# 剪藏正文' });
-                if (pathname === '/api/moments/rating') return ok({ item: { ...item, rating: 1, revision: 'r2' }, status: 'saved' });
-                if (pathname === '/api/moments/summary') return ok({ item: { ...item, summary: '新的摘要', revision: 'r3' }, status: 'uploaded' });
+                if (pathname === '/api/moments/rating') {
+                    if (body.revision === 'r1') {
+                        await new Promise(resolve => { releaseFirstRating = resolve; });
+                        return ok({ item: { ...item, rating: 0.5, revision: 'r2' }, status: 'saved' });
+                    }
+                    return ok({ item: { ...item, rating: 1, revision: 'r3' }, status: 'saved' });
+                }
+                if (pathname === '/api/moments/summary') return ok({ item: { ...item, summary: '# 重写后的标题\n\n新的摘要', revision: 'r4' }, status: 'uploaded' });
                 if (pathname === '/api/moments/delete') return ok({ status: 'deleted' });
                 return ok([]);
             },
@@ -81,21 +89,32 @@ try {
     await wait('文件内容');
     await click('返回');
     await click('动态');
+    await wait('第一段摘要正文');
+    await wait('刚刚');
+    assert.equal(await page.getByText('剪藏测试文章', { exact: true }).count(), 1);
+    assert.equal(await page.getByText('剪藏文件名', { exact: true }).count(), 0);
+    const footerActions = await page.locator('.sp-moment-actions button').evaluateAll(buttons =>
+        buttons.map(button => button.getAttribute('aria-label')));
+    assert.deepEqual(footerActions, ['删除', '重写', '讨论', '差评', '点赞']);
     await click('剪藏测试文章');
     await wait('剪藏正文');
     await click('返回');
     await click('点赞');
-    await wait('评分 1');
+    await click('点赞');
+    await page.evaluate(() => window.finishFirstRating());
+    await page.locator('.sp-moment-score', { hasText: /^1$/ }).waitFor();
     await click('重写');
     await wait('新的摘要');
+    assert.equal(await page.getByText('重写后的标题', { exact: true }).count(), 1);
     await click('讨论');
     await page.locator('nav button[aria-label="聊天"][aria-pressed=true]').waitFor();
+    await wait('讨论文章 · 重写后的标题');
     await tab('空间');
     await click('删除');
     await click('确认');
     await wait('空空如也');
     const edits = await page.evaluate(() => window.calls.filter(([route, body]) => route.startsWith('/api/moments/') && body));
-    assert.deepEqual(edits.map(([, body]) => body.revision), ['r1', 'r2', 'r3']);
+    assert.deepEqual(edits.map(([, body]) => body.revision), ['r1', 'r2', 'r3', 'r4']);
     await tab('闪念');
     await wait('原有闪念');
     await page.getByRole('button', { name: /2025.md/ }).click();

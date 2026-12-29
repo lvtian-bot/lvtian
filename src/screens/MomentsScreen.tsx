@@ -21,6 +21,14 @@ import { momentsService, type Moment, type MomentsConnection, type MomentsPage, 
 import { useAssistantStore } from '../store/useAssistantStore';
 import type { RootStackParamList } from '../types/navigation';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
+import {
+    formatMomentClippedTime,
+    mergeMomentsFirstPage,
+    mergeMomentsNextPage,
+    MOMENT_TIME_TICK_MS,
+    splitMomentSummary,
+    updateMomentInPage,
+} from '../utils/moments';
 import { spacing } from '../utils/theme';
 
 function Action({ label, onPress, metrics, disabled }: {
@@ -51,18 +59,6 @@ function CardAction({ icon, label, onPress, disabled }: {
     );
 }
 
-function splitSummary(summary: string) {
-    // Telegram uses the first non-empty line as the title, stripping Markdown heading markers.
-    const text = summary.trim();
-    const lineEnd = text.indexOf('\n');
-    const heading = lineEnd === -1 ? text : text.slice(0, lineEnd);
-    return {
-        title: heading.trim().replace(/^#{1,6}\s+/, ''),
-        body: lineEnd === -1 ? '' : text.slice(lineEnd + 1).trim(),
-    };
-}
-
-const minute = 60_000;
 type ReadRequest = { cursor: string | null; controller: AbortController };
 type EditAction = 'rewrite' | 'delete' | RatingDirection;
 
@@ -141,22 +137,11 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             const next = await momentsService.list(connection, cursor, controller.signal);
             if (controller.signal.aborted || !isForeground()) return;
             if (cursor) {
-                setPage(previous => {
-                    if (!previous) return next;
-                    const ids = new Set(previous.items.map(item => item.id));
-                    return { ...next, items: [...previous.items, ...next.items.filter(item => !ids.has(item.id))] };
-                });
+                setPage(previous => mergeMomentsNextPage(previous, next));
             } else {
                 const refreshedAt = Date.now();
                 lastSuccess.current = performance.now();
-                setPage(previous => {
-                    if (!previous || !next.nextCursor) return next;
-                    const boundary = previous.items.findIndex(item => item.id === next.items.at(-1)?.id);
-                    if (boundary < 0 || boundary === previous.items.length - 1) return next;
-                    const ids = new Set(next.items.map(item => item.id));
-                    const tail = previous.items.slice(boundary + 1).filter(item => !ids.has(item.id));
-                    return { ...next, items: [...next.items, ...tail], nextCursor: previous.nextCursor };
-                });
+                setPage(previous => mergeMomentsFirstPage(previous, next));
                 setNow(refreshedAt);
                 saveSnapshot({ page: next, refreshedAt });
             }
@@ -207,7 +192,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         };
         updateTime();
         enter();
-        const clock = setInterval(updateTime, minute);
+        const clock = setInterval(updateTime, MOMENT_TIME_TICK_MS);
         const subscription = AppState.addEventListener('change', next => {
             const wasActive = appState.current === 'active';
             appState.current = next;
@@ -230,14 +215,9 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
 
     const updateCard = (id: string, replacement?: Moment) => {
         invalidateMoment(identity, id);
-        const update = (current: MomentsPage) => ({
-            ...current,
-            items: replacement ? current.items.map(card => card.id === id ? replacement : card)
-                : current.items.filter(card => card.id !== id),
-        });
-        setPage(previous => previous && update(previous));
+        setPage(previous => previous && updateMomentInPage(previous, id, replacement));
         if (snapshot.current?.page.items.some(card => card.id === id)) {
-            saveSnapshot({ ...snapshot.current, page: update(snapshot.current.page) });
+            saveSnapshot({ ...snapshot.current, page: updateMomentInPage(snapshot.current.page, id, replacement) });
         }
     };
 
@@ -294,17 +274,8 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         }
     };
 
-    const clippedTime = (clippedAt: number) => {
-        const minutes = Math.floor((now - clippedAt) / minute);
-        if (minutes < 1) return t('moments.justNow');
-        if (minutes < 60) return t('moments.minutesAgo', { count: minutes });
-        if (minutes < 1440) return t('moments.hoursAgo', { count: Math.floor(minutes / 60) });
-        return t('moments.daysAgo', { count: Math.floor(minutes / 1440) });
-    };
-
     const renderItem = ({ item }: { item: Moment }) => {
-        const { title: summaryTitle, body } = splitSummary(item.summary);
-        const title = summaryTitle || item.title;
+        const { title, body } = splitMomentSummary(item.summary, item.title);
         const source = item.sourceUrl;
         const filePath = item.filePath;
         const disabled = !page?.canEditSummary || !!editing || !!loading;
@@ -322,7 +293,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                         }) : undefined}
                         style={[styles.title, filePath && styles.titleLink, { fontSize: metrics.chatHeading2 }]}>{title}</Text>
                     <View style={styles.cardMeta}>
-                        <Text style={styles.time}>{clippedTime(item.clippedAt)}</Text>
+                        <Text style={styles.time}>{formatMomentClippedTime(item.clippedAt, now, t)}</Text>
                         {editing?.id === item.id && <ActivityIndicator size="small" color={colors.textSecondary} />}
                     </View>
                 </View>

@@ -1,43 +1,21 @@
 import { requestAssistantJson, type AssistantHttpConnection } from './assistantHttpClient';
 import { startHttpReadDiagnostic } from './operationDiagnostics';
+import {
+    decodeMomentDeleteResult,
+    decodeMomentRatingResult,
+    decodeMomentRewriteResult,
+    isMomentsPage,
+    type Moment,
+    type MomentDeleteStatus,
+    type MomentRatingStatus,
+    type MomentsPage,
+    type MomentUploadStatus,
+    type RatingDirection,
+} from '../utils/moments';
 
-export interface Moment {
-    id: string;
-    filePath?: string;
-    title: string;
-    sourceUrl?: string;
-    clippedAt: number;
-    summary: string;
-    revision: string;
-    rating?: number;
-}
-
-export type RatingDirection = 'up' | 'down';
-type UploadResult = 'uploaded' | 'upload_failed';
-
-export interface MomentsPage {
-    items: Moment[];
-    nextCursor: string | null;
-    canEditSummary: boolean;
-}
+export { isMomentsPage, type Moment, type MomentsPage, type RatingDirection };
 
 export type MomentsConnection = AssistantHttpConnection;
-
-function isMoment(value: unknown): value is Moment {
-    return !!value && typeof value === 'object' && 'id' in value && typeof value.id === 'string'
-        && 'title' in value && typeof value.title === 'string' && 'summary' in value && typeof value.summary === 'string'
-        && 'clippedAt' in value && typeof value.clippedAt === 'number' && Number.isFinite(value.clippedAt)
-        && (!('sourceUrl' in value) || (typeof value.sourceUrl === 'string' && /^https?:\/\//i.test(value.sourceUrl)))
-        && (!('filePath' in value) || (typeof value.filePath === 'string' && value.filePath.length > 0))
-        && (!('rating' in value) || (typeof value.rating === 'number' && Number.isFinite(value.rating)))
-        && 'revision' in value && typeof value.revision === 'string';
-}
-
-export function isMomentsPage(data: unknown): data is MomentsPage {
-    return !!data && typeof data === 'object' && 'items' in data && Array.isArray(data.items) && data.items.every(isMoment)
-        && 'nextCursor' in data && (data.nextCursor === null || typeof data.nextCursor === 'string')
-        && 'canEditSummary' in data && typeof data.canEditSummary === 'boolean';
-}
 
 export const momentsService = {
     list(connection: MomentsConnection, cursor: string | null, signal: AbortSignal): Promise<MomentsPage> {
@@ -65,44 +43,41 @@ export const momentsService = {
     },
 
     rewrite(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<{
-        item: Moment; status: UploadResult;
+        item: Moment; status: MomentUploadStatus;
     }> {
         return requestAssistantJson(connection, {
             path: '/api/moments/summary', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
             payload: { id: item.id, revision: item.revision, action: 'regenerate' },
             decode(data) {
-                if (!data || typeof data !== 'object' || !('item' in data) || !isMoment(data.item) || data.item.id !== item.id
-                    || !('status' in data) || (data.status !== 'uploaded' && data.status !== 'upload_failed')) throw new Error('moments_invalid_response');
-                return { item: data.item, status: data.status };
+                const decoded = decodeMomentRewriteResult(data, item.id);
+                if (!decoded) throw new Error('moments_invalid_response');
+                return decoded;
             },
         });
     },
 
     rate(connection: MomentsConnection, item: Moment, direction: RatingDirection, signal: AbortSignal): Promise<{
-        item: Moment; status: UploadResult | 'saved';
+        item: Moment; status: MomentRatingStatus;
     }> {
         return requestAssistantJson(connection, {
             path: '/api/moments/rating', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
             payload: { id: item.id, revision: item.revision, direction },
             decode(data) {
-                if (!data || typeof data !== 'object' || !('item' in data) || !isMoment(data.item) || data.item.id !== item.id
-                    || data.item.rating === undefined || !('status' in data)
-                    || (data.status !== 'uploaded' && data.status !== 'upload_failed' && data.status !== 'saved')) {
-                    throw new Error('moments_invalid_response');
-                }
-                return { item: data.item, status: data.status };
+                const decoded = decodeMomentRatingResult(data, item.id);
+                if (!decoded) throw new Error('moments_invalid_response');
+                return decoded;
             },
         });
     },
 
-    delete(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<'deleted' | 'delete_failed'> {
+    delete(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<MomentDeleteStatus> {
         return requestAssistantJson(connection, {
             path: '/api/moments/delete', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
             payload: { id: item.id, revision: item.revision },
             decode(data) {
-                if (!data || typeof data !== 'object' || !('status' in data)
-                    || (data.status !== 'deleted' && data.status !== 'delete_failed')) throw new Error('moments_invalid_response');
-                return data.status;
+                const decoded = decodeMomentDeleteResult(data);
+                if (!decoded) throw new Error('moments_invalid_response');
+                return decoded;
             },
         });
     },
