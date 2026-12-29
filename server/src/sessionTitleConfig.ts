@@ -6,6 +6,11 @@ export const DEEPSEEK_FLASH_ROUTE = { provider: 'deepseek-official', model: 'dee
 /** Web 工厂策略：标题使用独立官方路由，不改用户 profile 或主聊天模型。 */
 export async function prepareSessionTitleOverlay(dataDir: string): Promise<string> {
     return writeDshOverlay(path.join(dataDir, 'session-title'), 'web-title', [{
+        id: 'auxiliary-model-session-title',
+        config: {
+            model: { ...DEEPSEEK_FLASH_ROUTE },
+        },
+    }, {
         id: 'session-title-llm',
         disabled: false,
         config: {
@@ -14,7 +19,6 @@ export async function prepareSessionTitleOverlay(dataDir: string): Promise<strin
             targetCjkCharacters: 10,
             maxOutputTokens: 4096,
             timeoutMs: 60000,
-            ...DEEPSEEK_FLASH_ROUTE,
             // 上游对 JSON 包装后的完整首条计费/校验；兼容长接力，同时保留有界预算。
             maxInputBytes: 64 * 1024,
         },

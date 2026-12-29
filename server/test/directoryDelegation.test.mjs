@@ -51,8 +51,6 @@ async function setup(t, mode, maxDepth) {
         independent: spawn('independent-child'),
         '带历史分身': { name: 'subagent_fork', args: { name: 'forked', description: '验证分身', prompt: 'forked' } },
         forked: spawn('trusted-child'),
-        '工作流': { name: 'workflow', args: { script: 'return await agent("workflow-child")',
-            meta: { name: 'test-isolation', description: 'Check workflow context' } } },
         '相对路径': delegate('../workspace'), '不存在': delegate(path.join(root, 'absent')),
         '普通文件': delegate(path.join(target, 'AGENTS.md')), '指定目标': delegate(target),
         '调用前降权': { name: tool, args: { ...delegate(target).args, name: 'downgrade' } },
@@ -142,11 +140,11 @@ test('真实 Web：只有完全权限的本人主聊天能指定目录，独立�
 
 test('真实 Web：同目录独立与 fork 分身的后代身份分开，普通分身不继承历史', { timeout: 45000 }, async t => {
     const { ask, captured } = await setup(t, 'danger-full-access', 2);
-    await ask('主聊天私有历史');
+    const first = await ask('主聊天私有历史');
+    assert.ok(!first.tools.includes('workflow'));
     await ask('同目录独立');
     await ask('带历史分身');
-    await ask('工作流');
-    for (const input of ['independent', 'independent-child', 'forked', 'trusted-child', 'workflow-child']) {
+    for (const input of ['independent', 'independent-child', 'forked', 'trusted-child']) {
         let request;
         for (let i = 0; i < 80 && !request; i++) {
             request = (await captured()).find(r => r.input === input);

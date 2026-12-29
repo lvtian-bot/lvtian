@@ -7,6 +7,7 @@ import { createRequire } from 'node:module';
 import { spawnSync } from 'node:child_process';
 import yaml from 'yaml';
 import { Context } from '@deepseek-ai/cordis';
+import AuxiliaryModel from '@deepseek-ai/dsh-auxiliary-model';
 import LlmRuntime, { LlmAdapter } from '@deepseek-ai/dsh-llm';
 import { apply as applyTitle } from '@deepseek-ai/dsh-session-title-first-prompt-llm';
 import { prepareSessionTitleOverlay } from '../dist/sessionTitleConfig.js';
@@ -50,11 +51,16 @@ test('真实 DSH 合成配置：显式启用上游标题、保留默认控制且
         await fs.writeFile(profile, original);
         const tree = entries(dump(root, [profile, overlay]));
         const title = tree.find(e => e.id === 'session-title-llm');
+        const aux = tree.find(e => e.id === 'auxiliary-model-session-title');
         assert.equal(title.disabled, false);
         assert.equal(title.name, '@deepseek-ai/dsh-session-title-first-prompt-llm');
         assert.deepEqual(title.config, {
             targetWords: 5, targetCjkCharacters: 10, maxInputBytes: 65536,
-            maxOutputTokens: 4096, timeoutMs: 60000, provider: 'deepseek-official', model: 'deepseek-flash',
+            maxOutputTokens: 4096, timeoutMs: 60000,
+        });
+        assert.equal(aux.name, '@deepseek-ai/dsh-auxiliary-model/slot');
+        assert.deepEqual(aux.config, {
+            model: { provider: 'deepseek-official', model: 'deepseek-flash' },
         });
         assert.equal(tree.find(e => e.id === 'agent-default-model').config.model, model);
         assert.equal(await fs.readFile(profile, 'utf8'), original);
@@ -65,10 +71,14 @@ test('真实 DSH 合成配置：显式启用上游标题、保留默认控制且
 
 test('真实上游标题插件：长接力完整传入官方路由，超预算在调用前拒绝', async t => {
     const { root, overlay } = await setup(t);
-    const config = entries(dump(root, [overlay])).find(e => e.id === 'session-title-llm').config;
+    const tree = entries(dump(root, [overlay]));
+    const config = tree.find(e => e.id === 'session-title-llm').config;
+    const auxConfig = tree.find(e => e.id === 'auxiliary-model-session-title').config;
     const ctx = new Context();
     t.after(() => ctx.fiber.dispose());
     await ctx.plugin(LlmRuntime);
+    await ctx.plugin(AuxiliaryModel);
+    ctx.auxiliaryModel.registerPreference('session-title', () => auxConfig);
     const requests = [];
     class LocalAdapter extends LlmAdapter {
         async resolveModel(provider, model) { return { provider, id: model, name: model }; }
@@ -82,7 +92,12 @@ test('真实上游标题插件：长接力完整传入官方路由，超预算�
     }
     ctx.llm.registerAdapter(['deepseek-official'], new LocalAdapter());
     let provider;
-    applyTitle({ sessionTitle: { register(value) { provider = value; } }, llm: ctx.llm }, config);
+    ctx.provide('sessionTitle', { register(value) { provider = value; } });
+    await ctx.plugin({
+        name: 'test-session-title',
+        inject: ['sessionTitle', 'llm', 'auxiliaryModel'],
+        apply: child => applyTitle(child, config),
+    });
     const events = [];
     const first = { seq: 1, text: '前序交流背景提要\n' + '已确认决定与未完成事项。'.repeat(900) + '\n当前请求：继续实现标题配置' };
     const request = {

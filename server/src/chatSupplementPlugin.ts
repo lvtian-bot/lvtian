@@ -1,6 +1,7 @@
 import type { Context } from '@deepseek-ai/cordis';
 import type {} from '@deepseek-ai/dsh-agent';
 import { createUserMessage, type UserMessage } from '@deepseek-ai/dsh-llm';
+import type {} from '@deepseek-ai/dsh-llm/types';
 import type { Agent } from '@deepseek-ai/dsh-agent';
 import type { PromptContentPart } from '@deepseek-ai/dsh-attachment';
 import type {} from '@deepseek-ai/dsh-tools';
@@ -12,7 +13,7 @@ import type { ChatPromptBlock } from './webEngineManager.js';
 
 export const inject = ['llm', 'attachments', 'tools', 'sessionController'];
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
     interface MessageSourceMap {
         'lvtian-heartbeat': { kind: 'lvtian-heartbeat'; request: string };
     }
