@@ -26,6 +26,23 @@
 .sp-page .sp-title { font-size: 18px; font-weight: 600; padding: 0; text-align: left; justify-content: start; color: var(--text) }
 .sp-page .sp-title:hover { color: var(--primaryDark); background: none }
 .sp-page .sp-card .markdown { max-height: none }
+.sp-moment-notice { margin: 0 0 10px; text-align: center; font-size: 13px; color: var(--textSecondary) }
+.sp-moment-head { display: flex; flex-direction: column; gap: 4px }
+.sp-page .sp-moment-title { margin: 0; font-size: 18px; font-weight: 700; line-height: 1.4; color: var(--text); text-align: left; align-self: flex-start }
+.sp-page button.sp-moment-title-link { color: var(--primaryDark) }
+.sp-page button.sp-moment-title-link:hover { background: none; text-decoration: underline; text-underline-offset: 3px }
+.sp-moment-meta { display: flex; align-items: center; gap: 8px; min-height: 20px }
+.sp-moment-meta time { align-self: auto }
+.sp-moment-footer { display: flex; align-items: center; gap: 8px; margin: 2px -8px -8px; padding-top: 4px; border-top: 1px solid var(--border) }
+.sp-page button.sp-moment-source { min-height: 38px; padding: 0 8px; gap: 3px; color: var(--textSecondary); font-size: 13px; flex-shrink: 1 }
+.sp-page button.sp-moment-source:hover { background: var(--primaryLight); color: var(--primaryDark) }
+.sp-moment-actions { display: flex; align-items: center; margin-left: auto }
+.sp-page button.sp-moment-action { width: 38px; height: 38px; padding: 0; color: var(--textSecondary) }
+.sp-page button.sp-moment-action:hover { background: var(--primaryLight); color: var(--primaryDark) }
+.sp-moment-score { min-width: 24px; text-align: center; font-variant-numeric: tabular-nums; font-size: 13px; color: var(--text) }
+.sp-moment-list-status { display: flex; flex-direction: column; align-items: center; gap: 6px; margin-top: 14px }
+.sp-spinner { width: 14px; height: 14px; border-radius: 50%; border: 2px solid var(--border); border-top-color: var(--textSecondary); animation: sp-spin .8s linear infinite; flex-shrink: 0 }
+@keyframes sp-spin { to { transform: rotate(360deg) } }
 .sp-page input, .sp-page textarea { font: inherit; padding: 10px 12px; color: var(--text); border: 1px solid var(--border); border-radius: 9px; background: var(--surface); width: 100%; min-width: 0; flex: 1 }
 .sp-page input:focus, .sp-page textarea:focus { outline: 2px solid var(--primary) }
 .sp-page label { font-size: 14px; display: grid; gap: 6px; margin-bottom: 4px }
