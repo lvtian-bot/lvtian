@@ -114,7 +114,6 @@ header img { height: var(--avatar-size,54px); width: var(--avatar-size,54px); ob
 .settings-heading { display: flex; gap: 14px; align-items: center; margin-bottom: 22px }
 .settings-heading button { border-radius: 50%; padding: 7px; background: var(--surface) }
 .settings-heading h1 { margin: 0; font-size: 25px }
-.update-block { margin-top: 22px }
 .renew { color: var(--dangerText); font-size: 14px }
 .work-tabs { display: flex; gap: 2px; margin: 12px 12px 0; background: var(--background); border-radius: 12px; padding: 4px }
 .work-tabs button { flex: 1; padding: 6px 0; font-size: 13px; color: var(--textSecondary); border-radius: 9px }

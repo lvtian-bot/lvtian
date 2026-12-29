@@ -85,6 +85,8 @@ try {
     await text('停止').click();
     await text('已中断').waitFor();
     await click('nav [aria-label="我"]');
+    await text('关于').waitFor();
+    assert.equal(await page.getByText('检查更新').count(), 0);
     await text('AI 智能体').click();
     await text('剩余 75%').waitFor();
     const selects = page.locator('.ag-page select');
@@ -117,6 +119,8 @@ try {
     await page.waitForFunction(() => document.documentElement.style.colorScheme === 'dark');
     await back();
     await text('关于').click();
+    await text('1.0').waitFor();
+    await text('检查更新').waitFor();
     await text('权限说明').click();
     await text('网络访问').waitFor();
     await click('.pref-page button:has-text("导出诊断信息")');
