@@ -14,7 +14,7 @@ import { SettingsFieldInput } from '../../src/components/settings/SettingsFieldI
 import Icon from './MaterialCommunityIcons';
 import { useSettingsFont } from './useSettingsFont';
 import { initial, reduce } from './chat';
-import { UpdateSettings, updateText } from './UpdateSettings';
+import { updateText } from './UpdateSettings';
 
 import { useChatCache } from './chat/cache';
 import { chatLabels } from './chat/labels';
@@ -220,13 +220,10 @@ function App() {
                             <Icon name="arrow-left" size={22}/></button>}
                         <h1>{t(menu?.[1] ?? 'tabs.me')}</h1>
                     </div>
-                    {!page && <>
-                        <SettingsGroup>{pages.map(([id, label, icon], index) => <SettingsRow key={id}
-                            icon={icon} title={t(label)} last={index === pages.length - 1}
-                            value={id === 'server' ? t(statusKeys[state.phase]) : undefined}
-                            onPress={() => setPage(id)}/>)}</SettingsGroup>
-                        <div className="update-block"><UpdateSettings/></div>
-                    </>}
+                    {!page && <SettingsGroup>{pages.map(([id, label, icon], index) => <SettingsRow key={id}
+                        icon={icon} title={t(label)} last={index === pages.length - 1}
+                        value={id === 'server' ? t(statusKeys[state.phase]) : undefined}
+                        onPress={() => setPage(id)}/>)}</SettingsGroup>}
                     {page === 'server' && <ConnectionSettings info={info} phase={state.phase} pending={!!state.outbox.length}
                         verify={address => { verifying.current = true; api.connect(address); }}/>}
                     {page === 'app' && <AppSettings/>}

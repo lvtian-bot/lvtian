@@ -27,6 +27,7 @@ try {
     assert.equal(await client.evaluate(({ app }) => app.isPackaged), true);
     assert.equal(await client.evaluate(({ app }) => app.getVersion()), version);
     await page.locator('nav button').last().click({ timeout: 15000 });
+    await page.getByText(/^(关于|About)$/).click({ timeout: 10000 });
     await page.getByText(version, { exact: true }).waitFor({ timeout: 10000 });
     // 安装包须带上可用的托盘图标。关窗后再次启动应恢复原窗口和当前页面。
     const restored = await client.evaluate(({ app, BrowserWindow }) => {
