@@ -41,6 +41,7 @@ jobs:
       - uses: actions/upload-artifact@v7
         with:
           name: Lvtian-Windows-x64
+          retention-days: 7
           path: |
             desktop/release/*.exe
             desktop/release/*.exe.blockmap

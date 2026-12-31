@@ -126,6 +126,7 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: Lvtian-${{ env.PKG_VERSION }}
+          retention-days: 7
           path: |
             Lvtian-*.apk
             lvtian-server-*.tar.gz
