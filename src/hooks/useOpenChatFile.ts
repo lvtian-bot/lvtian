@@ -15,11 +15,13 @@ type ChatFileState = { type: 'loading-image' | 'checking-file' } | { type: 'imag
 export function useOpenChatFile(
     navigation: NativeStackNavigationProp<RootStackParamList>,
     serverIdentity: string | undefined,
+    action: 'navigate' | 'push' = 'navigate',
 ) {
     const { t } = useTranslation();
     const [fileState, setFileState] = useState<ChatFileState>();
     const requestId = useRef(0);
-    const { addListener, navigate } = navigation;
+    const { addListener } = navigation;
+    const openPreview: (screen: 'Preview', params: RootStackParamList['Preview']) => void = navigation[action];
     const invalidateRequest = useCallback(() => { requestId.current++; }, []);
     const closeFile = useCallback(() => {
         invalidateRequest();
@@ -27,6 +29,7 @@ export function useOpenChatFile(
     }, [invalidateRequest]);
     useEffect(() => {
         setFileState(undefined);
+        if (!serverIdentity) return;
         const unsubscribe = addListener?.('blur', closeFile);
         return () => {
             invalidateRequest();
@@ -42,9 +45,12 @@ export function useOpenChatFile(
         }
         const id = ++requestId.current;
         const name = path.split(/[\\/]/).at(-1) || path;
+        const preview = (filePath: string, title: string) => openPreview('Preview', {
+            filePath, title, source: 'server', chatFile: { serverIdentity }, initialLine,
+        });
         if (isTextPreviewName(name)) {
             setFileState(undefined);
-            navigate('Preview', { filePath: path, title: name, source: 'server', chatFile: { serverIdentity }, initialLine });
+            preview(path, name);
             return;
         }
         setFileState({ type: isChatImageName(name) ? 'loading-image' : 'checking-file' });
@@ -66,7 +72,7 @@ export function useOpenChatFile(
             }
             const mode = previewMode(file);
             if (mode === 'text') {
-                navigate('Preview', { filePath: file.path, title: file.name, source: 'server', initialLine });
+                preview(file.path, file.name);
                 return;
             }
 
@@ -76,7 +82,7 @@ export function useOpenChatFile(
         } finally {
             if (id === requestId.current) setFileState(state => state?.type === 'image' ? state : undefined);
         }
-    }, [navigate, serverIdentity, t]);
+    }, [openPreview, serverIdentity, t]);
 
     return { fileState, openFile, closeFile };
 }

@@ -1010,7 +1010,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                     const actions = (key: string, text: string, markdown = false) => ({
                         open: openMessageMenu, onQuote, body: { id: item.id, rowKey, key, text, markdown, user: isUser },
                     });
-                    const fold = (key: string, text: string, children: React.ReactNode) => {
+                    const fold = (key: string, text: string, children: React.ReactNode, assistantServerIdentity?: string) => {
                         const id = `${rowKey}:${key}`;
                         return <ChatLongText user={isUser} streaming={streaming}
                             expanded={expandedParts.has(id)} toggle={() => setExpandedParts(previous => {
@@ -1023,7 +1023,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                 const offset = Math.max(bottom, (scrollOffset.current ?? bottom) + delta);
                                 flatListRef.current?.scrollToOffset({ offset, animated: false });
                             }}
-                            open={() => navigation.navigate('Preview', { source: 'message', text })}>
+                            open={() => navigation.navigate('Preview', { source: 'message', text, assistantServerIdentity })}>
                             {children}
                         </ChatLongText>;
                     };
@@ -1060,7 +1060,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                                     </ChatBubbleSurface>
                                 ) : (
                                     <ChatMarkdownBubble actions={actions(part.key, part.text, true)} text={part.text} streaming={streaming} metrics={metrics}
-                                        wrapBody={body => fold(part.key, part.text, body)}
+                                        wrapBody={body => fold(part.key, part.text, body,
+                                            item.role === 'assistant' && item.status === 'done' ? serverIdentity : undefined)}
                                         localImages={{ serverIdentity, enabled: item.status !== 'processing', onPreview: setPreviewImage }}
                                         onOpenFile={openChatFile}
                                         testID={`assistant-prose-${item.id}-${part.key}`} />
