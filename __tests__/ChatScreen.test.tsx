@@ -98,11 +98,11 @@ describe('ChatScreen 输入区与操作菜单', () => {
     });
 
     it('正文超过一屏才折叠并保留一屏，流式回复结束后才折叠，展开、收起和预览保留完整 Markdown', async () => {
-        const outgoing = { id: 'outgoing', role: 'user', status: 'done', content: '短行\n'.repeat(60), seq: 1, timestamp: 1 } as const;
+        const outgoing = { id: 'outgoing', role: 'user', status: 'done', content: '[文档](/folder/a.md)\n'.repeat(60), seq: 1, timestamp: 1 } as const;
         const content = '**' + '长'.repeat(520) + '** [文档](</folder/a.md>)';
         const reply = { id: 'reply', role: 'assistant', status: 'processing', content, seq: 2, timestamp: 2 } as const;
         await ReactTestRenderer.act(async () => {
-            useAssistantStore.setState({ messages: [outgoing, reply] });
+            useAssistantStore.setState({ credentialsStatus: 'ready', messages: [outgoing, reply] });
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const root = currentRenderer!.root;
@@ -116,10 +116,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
         await measure(user(), limit);
         await measure(assistant(), limit * 2);
         expect(root.findAllByProps({ testID: 'chat-toggle-text' })).toHaveLength(0);
+        expect(assistant().findAllByProps({ testID: 'chat-read-full' })).toHaveLength(0);
         expect(cap(assistant())).toBeUndefined();
         await measure(user(), limit + 1);
         expect(cap(user())).toBe(limit);
         expect(user().findByProps({ testID: 'chat-toggle-text' }).props.accessibilityState.expanded).toBe(false);
+        await ReactTestRenderer.act(async () => user().findByProps({ testID: 'chat-read-full' }).props.onPress());
+        expect(mockNavigate).toHaveBeenLastCalledWith('Preview', { source: 'message', text: outgoing.content });
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ messages: [outgoing, { ...reply, status: 'done' }] });
         });
@@ -131,7 +134,10 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(toggle().props.accessibilityState.expanded).toBe(true);
         expect(cap(assistant())).toBeUndefined();
         await ReactTestRenderer.act(async () => assistant().findByProps({ testID: 'chat-read-full' }).props.onPress());
-        expect(mockNavigate).toHaveBeenCalledWith('Preview', { source: 'message', text: content });
+        expect(mockNavigate).toHaveBeenLastCalledWith('Preview', {
+            source: 'message', text: content,
+            assistantServerIdentity: chatNotifications.chatServerIdentity('http://localhost:8080', 'test-token'),
+        });
         await ReactTestRenderer.act(async () => toggle().props.onPress());
         expect(toggle().props.accessibilityState.expanded).toBe(false);
         expect(cap(assistant())).toBe(limit);

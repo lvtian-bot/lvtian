@@ -9,11 +9,12 @@ import { NativeStackNavigationProp } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 import { WebView } from 'react-native-webview';
 import * as Clipboard from 'expo-clipboard';
+import { useOpenChatFile } from '../hooks/useOpenChatFile';
 import { usePageRefresh } from '../hooks/usePageRefresh';
 import { usePageFeedback } from '../components/TabRefreshIndicator';
 import { PageTopBar } from '../components/PageTopBar';
 import { ImageViewerModal } from '../components/ImageViewerModal';
-import { confirmChatFileDownload } from '../components/chatFileAlerts';
+import { confirmChatFileDownload, showChatFileError } from '../components/chatFileAlerts';
 import { useSettingsFont } from '../components/settings';
 import i18n from '../i18n';
 import { RootStackParamList } from '../types/navigation';
@@ -27,6 +28,7 @@ import { resolveOnlineMarkdownImages, resolveRelativeDocumentPath } from '../ser
 import { useAssistantStore } from '../store/useAssistantStore';
 import { previewHtml } from '../preview-web/previewHtml';
 import { theme } from '../utils/theme';
+import { chatFileLink } from '../utils/chatMarkdown';
 import { markdownAppearance } from '../utils/markdownTypography';
 
 type PreviewScreenRouteProp = RouteProp<RootStackParamList, 'Preview'>;
@@ -57,12 +59,22 @@ export const PreviewScreen = () => {
     const { filePath: requestedPath = '', source, title, moment, chatFile, workspace } = route.params;
     const initialLine = route.params.source === 'server' ? route.params.initialLine : undefined;
     const messageText = route.params.source === 'message' ? route.params.text : undefined;
+    const messageIdentity = route.params.source === 'message' ? route.params.assistantServerIdentity : undefined;
     const momentId = moment?.id;
     const momentServerIdentity = moment?.serverIdentity;
     const linkedServerIdentity = chatFile?.serverIdentity;
-    const endpoint = useAssistantStore(state => source === 'server' ? state.serverUrl : '');
-    const keyFingerprint = useAssistantStore(state => source === 'server' ? state.deviceKeyFingerprint : '');
-    const credentials = useAssistantStore(state => source === 'server' ? state.credentialsStatus : '');
+    const watchConnection = source === 'server' || !!messageIdentity;
+    const endpoint = useAssistantStore(state => watchConnection ? state.serverUrl : '');
+    const keyFingerprint = useAssistantStore(state => watchConnection ? state.deviceKeyFingerprint : '');
+    const credentials = useAssistantStore(state => watchConnection ? state.credentialsStatus : '');
+    const activeIdentity = React.useMemo(() => {
+        if (!messageIdentity || credentials !== 'ready') return undefined;
+        return chatServerIdentity(endpoint, keyFingerprint) === messageIdentity ? messageIdentity : undefined;
+    }, [messageIdentity, credentials, endpoint, keyFingerprint]);
+    // 文件预览也是 Preview。必须压入新页面，不能用同名 navigate 替换消息全文。
+    const { fileState, openFile, closeFile } = useOpenChatFile(navigation, activeIdentity, 'push');
+    const linkedImage = fileState?.type === 'image' ? fileState.source : undefined;
+    const checkingFile = fileState?.type === 'checking-file';
     const account = React.useMemo(() => {
         if (source === 'server' && credentials === 'ready') return serverAccount(endpoint, keyFingerprint);
         return '';
@@ -71,7 +83,9 @@ export const PreviewScreen = () => {
     const insets = useSafeAreaInsets();
     const cacheDirUri = source === 'message' ? undefined : fsService.getCacheDirectoryUri();
 
-    const [{ content, mtime: fileMtime }, setSnapshot] = useState<OnlineFileSnapshot>({ content: '' });
+    const [{ content: fileContent, mtime: fileMtime }, setSnapshot] = useState<OnlineFileSnapshot>({ content: '' });
+    // 消息是内存快照，返回时不刷新或重置 WebView。开头的 --- 是正文分隔线，不是 Front Matter。
+    const content = messageText?.startsWith('---') ? `\n${messageText}` : messageText ?? fileContent;
     const [loadState, setLoadState] = useState<LoadState>({
         status: 'loading',
         targetKey: null,
@@ -110,7 +124,7 @@ export const PreviewScreen = () => {
     }, [filePath, source, resolvingPath, initialLine]);
 
     const loadFile = async (signal: AbortSignal) => {
-        if (currentLoad?.status === 'download' || currentLoad?.status === 'image') return;
+        if (source === 'message' || currentLoad?.status === 'download' || currentLoad?.status === 'image') return;
         const requestId = ++loadRequestIdRef.current;
         const isCurrent = () => !signal.aborted && requestId === loadRequestIdRef.current;
         const isLinkedServerCurrent = () => {
@@ -152,10 +166,7 @@ export const PreviewScreen = () => {
                 }
                 file = { path, name };
             };
-            if (source === 'message') {
-                // 文件预览将开头的 --- 识别为 Front Matter；在消息中它是正文分隔线。
-                snapshot = { content: messageText?.startsWith('---') ? `\n${messageText}` : messageText ?? '' };
-            } else if (momentId && momentServerIdentity) {
+            if (momentId && momentServerIdentity) {
                 const momentsConn = (s: ReturnType<typeof useAssistantStore.getState>) => ({
                     serverUrl: s.serverUrl,
                     keyFingerprint: s.deviceKeyFingerprint,
@@ -226,12 +237,13 @@ export const PreviewScreen = () => {
             return false;
         }
     };
-    const page = usePageRefresh(currentTargetKey, loadFile, true, onlineSaveRevision);
+    const page = usePageRefresh(currentTargetKey, loadFile, source !== 'message', onlineSaveRevision);
 
     const effectiveStatus: LoadStatus = currentLoad?.status ?? 'loading';
-    const isReadyForCurrentTarget = effectiveStatus === 'ready';
+    const isReadyForCurrentTarget = source === 'message' || effectiveStatus === 'ready';
     const { indicator, emptyError } = usePageFeedback({
-        ...page, message: currentLoad?.errorMessage ?? undefined, hasData: isReadyForCurrentTarget, failed: page.failed || effectiveStatus === 'error',
+        busy: page.busy || checkingFile, manual: checkingFile,
+        message: currentLoad?.errorMessage ?? undefined, hasData: isReadyForCurrentTarget, failed: page.failed || effectiveStatus === 'error',
         offline: source === 'server' && page.offline, onRefresh: () => page.refresh(),
     });
 
@@ -262,6 +274,9 @@ export const PreviewScreen = () => {
     const handleLinkClick = async (url: string) => {
         const hasScheme = /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(url);
         if (source === 'message') {
+            if (!navigation.isFocused()) return;
+            const file = messageIdentity && chatFileLink(url);
+            if (file) return openFile(file.path, file.initialLine);
             if (!/^https?:\/\//i.test(url)) return;
         } else if (!hasScheme) {
             if (resolvingPath) return;
@@ -324,7 +339,7 @@ export const PreviewScreen = () => {
                     <Text style={[styles.title, { fontSize: font.chatBody }]} numberOfLines={2}>
                         {fileTitle}
                     </Text>
-                    {source !== 'message' && indicator}
+                    {indicator}
                 </View>
                 {moment || source === 'message' ? <View style={styles.headerButton} /> : <TouchableOpacity
                     onPress={() => navigation.navigate('Editor', {
@@ -342,6 +357,18 @@ export const PreviewScreen = () => {
                     </Text>
                 </TouchableOpacity>}
             </PageTopBar>
+            {activeIdentity && (fileState?.type === 'loading-image' || linkedImage) && (
+                <ImageViewerModal
+                    visible
+                    imageUri={linkedImage?.uri ?? null}
+                    imageHeaders={linkedImage?.headers}
+                    onClose={closeFile}
+                    onLoadError={() => {
+                        closeFile();
+                        showChatFileError(t, undefined);
+                    }}
+                />
+            )}
             {effectiveStatus === 'image' && currentLoad?.image && (
                 <ImageViewerModal
                     visible

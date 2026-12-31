@@ -6,6 +6,8 @@ import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { WebView } from 'react-native-webview';
 import * as Clipboard from 'expo-clipboard';
 import { PreviewScreen } from '../src/screens/PreviewScreen';
+import { ImageViewerModal } from '../src/components/ImageViewerModal';
+import * as auth from '../src/services/assistantAuthSession';
 import { markdownHeadings } from '../src/utils/markdownTypography';
 import { colors } from '../src/utils/theme';
 import { serverFileService } from '../src/services/ServerFileService';
@@ -34,6 +36,12 @@ it.each([
 let mockParams: RootStackParamList['Preview'];
 const mockGoBack = jest.fn();
 const mockNavigate = jest.fn();
+const mockPush = jest.fn();
+const mockBlur = new Set<() => void>();
+const mockAddListener = (event: string, listener: () => void) => {
+    if (event === 'blur') mockBlur.add(listener);
+    return () => mockBlur.delete(listener);
+};
 const mockWebPostMessage = jest.fn();
 const mockWebInjectJs = jest.fn();
 let mockFocused = true;
@@ -41,7 +49,8 @@ let mockFocused = true;
 jest.mock('@react-navigation/native', () => {
     const ReactModule = require('react');
     return {
-        useNavigation: () => ({ goBack: mockGoBack, navigate: mockNavigate }),
+        useNavigation: () => ({ goBack: mockGoBack, navigate: mockNavigate, push: mockPush,
+            addListener: mockAddListener, isFocused: () => mockFocused }),
         useRoute: () => ({ name: 'Preview', params: mockParams }),
         useFocusEffect: (effect: () => void | (() => void)) => {
             ReactModule.useEffect(() => mockFocused ? effect() : undefined, [effect, mockFocused]);
@@ -96,6 +105,7 @@ describe('PreviewScreen 预览页加固', () => {
 
     const focus = (value: boolean) => {
         mockFocused = value;
+        if (!value) mockBlur.forEach(listener => listener());
         renderer!.update(<SafeAreaProvider initialMetrics={safeAreaMetrics}><PreviewScreen /></SafeAreaProvider>);
     };
 
@@ -157,8 +167,9 @@ describe('PreviewScreen 预览页加固', () => {
         ]);
     });
 
-    it('消息使用统一预览，只显示正文，不读文件、不解析图片、不打开非网页链接', async () => {
+    it('本人消息使用统一预览，只显示正文，不读文件、不解析图片、不打开非网页链接', async () => {
         const read = jest.spyOn(onlineFiles, 'readOnlineFile');
+        const lookup = jest.spyOn(serverFileService, 'getLinkedFile');
         const canOpen = jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
         const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
         const text = '---\n# 标题\n![图](https://example.org/a.png)';
@@ -175,10 +186,116 @@ describe('PreviewScreen 预览页加固', () => {
         for (const url of ['../foo.md', '/secret', 'file:///a', 'other:foo', '//example.org']) await sendWebMessage('LINK_CLICK', url);
         expect(canOpen).not.toHaveBeenCalled();
         expect(mockNavigate).not.toHaveBeenCalled();
+        expect(mockPush).not.toHaveBeenCalled();
+        expect(lookup).not.toHaveBeenCalled();
         expect(read).not.toHaveBeenCalled();
         expect(previewImages.resolveOnlineMarkdownImages).not.toHaveBeenCalled();
         await sendWebMessage('LINK_CLICK', 'https://example.org');
         expect(open).toHaveBeenCalledWith('https://example.org');
+    });
+
+    const assistantServerIdentity = chatServerIdentity('https://lvtian.example', 'token-1');
+    const showReply = async (text: string) => {
+        await mount({ source: 'message', text, assistantServerIdentity });
+        await sendWebMessage('ON_READY');
+    };
+
+    it('助手全文只在点击时压入绑定身份的文件预览，编辑后返回不重发正文或重建 WebView', async () => {
+        const lookup = jest.spyOn(serverFileService, 'getLinkedFile');
+        const read = jest.spyOn(onlineFiles, 'readOnlineFile');
+        const revision = jest.spyOn(onlineFiles, 'onlineSaveRevision').mockReturnValue(1);
+        const href = '/workspace/%E6%8A%A5%E5%91%8A%20%2520.md#L31-L32';
+        const text = `[报告](<${href}>)\n![图](图.png)\n![外部](https://example.org/image.png)`;
+        await showReply(text);
+        const web = renderer!.root.findByType(WebView);
+        expect(web.props.source.html).toContain("img-src 'none'");
+        expect(web.props.allowFileAccess).toBe(false);
+        expect(web.props.allowingReadAccessToURL).toBeUndefined();
+        expect(web.props.onShouldStartLoadWithRequest({ url: href })).toBe(false);
+        expect(mockPush).not.toHaveBeenCalled();
+        await sendWebMessage('LINK_CLICK', href);
+        expect(mockPush).toHaveBeenCalledWith('Preview', {
+            source: 'server', filePath: '/workspace/报告 %20.md', title: '报告 %20.md',
+            initialLine: 31, chatFile: { serverIdentity: assistantServerIdentity },
+        });
+        await act(async () => { focus(false); });
+        revision.mockReturnValue(2);
+        await sendWebMessage('LINK_CLICK', href);
+        expect(mockPush).toHaveBeenCalledTimes(1);
+        await act(async () => { focus(true); });
+        expect(renderer!.root.findByType(WebView)).toBe(web);
+        expect(postedMessages().filter(message => message.type === 'SET_CONTENT')).toEqual([
+            { type: 'SET_CONTENT', payload: { content: text } },
+        ]);
+        expect(mockNavigate).not.toHaveBeenCalled();
+        expect(lookup).not.toHaveBeenCalled();
+        expect(read).not.toHaveBeenCalled();
+        expect(previewImages.resolveOnlineMarkdownImages).not.toHaveBeenCalled();
+    });
+
+    it('助手全文保留网页处理，拒绝锚点、网络路径和危险协议', async () => {
+        const lookup = jest.spyOn(serverFileService, 'getLinkedFile');
+        const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
+        const canOpen = jest.spyOn(Linking, 'canOpenURL').mockResolvedValue(true);
+        const url = 'https://example.org/report.md#L9';
+        await showReply(`[网页](${url})`);
+        // eslint-disable-next-line no-script-url -- 仅作为拒绝执行的链接样本
+        for (const href of ['#L2', '?x=1', '//host/doc.md', 'file://remote/a.md', 'javascript:alert(1)',
+            'data:text/html,test', 'content://doc', 'intent://app', 'a%00.md']) await sendWebMessage('LINK_CLICK', href);
+        expect(canOpen).not.toHaveBeenCalled();
+        await sendWebMessage('LINK_CLICK', url);
+        expect(open).toHaveBeenCalledWith(url);
+        expect(mockPush).not.toHaveBeenCalled();
+        expect(lookup).not.toHaveBeenCalled();
+    });
+
+    it('助手全文图片链接使用鉴权查看器，关闭或切换服务器后不再展示旧图', async () => {
+        const file = { path: '/work/a.png', name: 'a.png', size: 12 };
+        const pending = Promise.withResolvers<typeof file>();
+        const lookup = jest.spyOn(serverFileService, 'getLinkedFile').mockReturnValueOnce(pending.promise).mockResolvedValue(file);
+        const token = jest.spyOn(auth, 'ensureSessionToken').mockResolvedValue('session');
+        await showReply('[图](a.png)');
+        const viewer = () => renderer!.root.findByType(ImageViewerModal);
+        await sendWebMessage('LINK_CLICK', 'a.png');
+        expect(viewer().props.imageUri).toBeNull();
+        await act(async () => viewer().props.onClose());
+        await act(async () => pending.resolve(file));
+        expect(token).not.toHaveBeenCalled();
+        await sendWebMessage('LINK_CLICK', 'a.png');
+        expect(viewer().props.imageUri).toContain('/api/chat/image?path=%2Fwork%2Fa.png');
+        expect(viewer().props.imageHeaders).toEqual({ Authorization: 'Bearer session' });
+        await act(async () => { useAssistantStore.setState({ serverUrl: 'https://other.example' }); });
+        expect(renderer!.root.findAllByType(ImageViewerModal)).toHaveLength(0);
+        await sendWebMessage('LINK_CLICK', 'a.png');
+        await sendWebMessage('LINK_CLICK', 'a.md');
+        expect(lookup).toHaveBeenCalledTimes(2);
+        expect(mockPush).not.toHaveBeenCalled();
+        expect(mockGoBack).not.toHaveBeenCalled();
+    });
+
+    it('下载沿用聊天确认流程，失焦后丢弃迟到结果，切换设备身份后旧确认失效', async () => {
+        const href = 'sandbox:/work/%E8%A1%A8.xlsx';
+        const file = { path: '/work/表.xlsx', name: '表.xlsx', size: 42 };
+        const pending = Promise.withResolvers<typeof file>();
+        const lookup = jest.spyOn(serverFileService, 'getLinkedFile').mockReturnValueOnce(pending.promise).mockResolvedValue(file);
+        const download = jest.spyOn(onlineFiles, 'downloadOnlineFile').mockResolvedValue({ status: 'saved', uri: 'content://saved', fileName: file.name });
+        await showReply(`[下载](${href})`);
+        await sendWebMessage('LINK_CLICK', href);
+        expect(lookup).toHaveBeenCalledWith(file.path);
+        await act(async () => { focus(false); });
+        await act(async () => { focus(true); pending.resolve(file); });
+        expect(Alert.alert).not.toHaveBeenCalled();
+        await sendWebMessage('LINK_CLICK', href);
+        expect(Alert.alert).toHaveBeenCalledWith(file.name, 'browser.unsupportedPreviewPrompt', expect.any(Array));
+        expect(download).not.toHaveBeenCalled();
+        const confirm = () => jest.mocked(Alert.alert).mock.calls.at(-1)?.[2]?.[1].onPress?.();
+        await act(async () => confirm());
+        expect(download).toHaveBeenCalledWith('server', file);
+        await sendWebMessage('LINK_CLICK', href);
+        await act(async () => { useAssistantStore.setState({ deviceKeyFingerprint: 'token-2' }); });
+        await act(async () => confirm());
+        expect(download).toHaveBeenCalledTimes(1);
+        expect(mockGoBack).not.toHaveBeenCalled();
     });
 
     it('空文件加载完成后也会推送 SET_CONTENT 到 WebView（不白屏），并配置缓存目录权限', async () => {

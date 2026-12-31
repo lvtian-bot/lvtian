@@ -74,4 +74,17 @@ describe('预览源行定位', () => {
         render('a\nb', 2);
         expect(window.scrollBy).not.toHaveBeenCalled();
     });
+
+    it('全文渲染中文文件链接，只有点击才向原生侧发送原始链接和行号', () => {
+        const postMessage = jest.fn();
+        window.ReactNativeWebView = { postMessage };
+        render('[报告](</workspace/报告 %2520.md#L31-L32>)\n\n[图片](图.png)\n\n[下载](sandbox:/表.xlsx)');
+        expect(postMessage).not.toHaveBeenCalled();
+        document.querySelectorAll('a').forEach(link => link.click());
+        expect(postMessage.mock.calls.map(([raw]) => JSON.parse(raw))).toEqual([
+            { type: 'LINK_CLICK', payload: '/workspace/%E6%8A%A5%E5%91%8A%20%2520.md#L31-L32' },
+            { type: 'LINK_CLICK', payload: '%E5%9B%BE.png' },
+            { type: 'LINK_CLICK', payload: 'sandbox:/%E8%A1%A8.xlsx' },
+        ]);
+    });
 });
