@@ -6,13 +6,13 @@ import { Alert, AppState, FlatList, StyleSheet, Text, View } from 'react-native'
 import Renderer, { act } from 'react-test-renderer';
 import type { SubagentSummary } from '../shared/subagentProtocol';
 import { SubagentsScreen } from '../src/screens/SubagentsScreen';
-import { cacheSubagents, listSubagents, readCachedSubagents, refreshSubagent, stopSubagent } from '../src/services/SubagentService';
+import { cacheSubagents, getSubagent, listSubagents, readCachedSubagents, refreshSubagent, stopSubagent } from '../src/services/SubagentService';
 import { useAssistantStore } from '../src/store/useAssistantStore';
 
 jest.mock('expo/fetch', () => ({ fetch: jest.fn() }));
 jest.mock('@react-navigation/native', () => ({ useIsFocused: () => true }));
 jest.mock('../src/services/SubagentService', () => ({
-    ...jest.requireActual('../src/services/SubagentService'), listSubagents: jest.fn(), refreshSubagent: jest.fn(), stopSubagent: jest.fn(),
+    ...jest.requireActual('../src/services/SubagentService'), getSubagent: jest.fn(), listSubagents: jest.fn(), refreshSubagent: jest.fn(), stopSubagent: jest.fn(),
 }));
 jest.mock('react-i18next', () => {
     const i18n = require('i18next').createInstance();
@@ -307,6 +307,35 @@ describe('子智能体列表的本机快照', () => {
         expect(messages.props.maintainVisibleContentPosition).toBeUndefined();
         resize(2600);
         expect(scroll).toHaveBeenCalledWith({ offset: 2000, animated: false });
+    });
+
+    it('不足一屏时直接加载更早记录，从旧记录开头阅读，回到底部后恢复跟随', async () => {
+        list.mockResolvedValueOnce([cached]);
+        jest.mocked(refreshSubagent).mockResolvedValueOnce({
+            agent: cached, nextBefore: 20, activity: [{ seq: 20, type: 'reply', text: '最新进展' }],
+        });
+        jest.mocked(getSubagent).mockResolvedValueOnce({
+            agent: cached, activity: [{ seq: 1, type: 'reply', text: '更早的进展' }],
+        });
+        await mount();
+        await press(cached.title!);
+        const messages = renderer!.root.findAllByType(FlatList).at(-1)!;
+        const scroll = jest.spyOn(messages.instance, 'scrollToOffset').mockImplementation(() => {});
+        messages.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+        messages.props.onContentSizeChange(360, 300);
+        const earlier = messages.findAll(node => typeof node.props.onPress === 'function' &&
+            node.findAllByType(Text).some(text => text.props.children === '查看更早的执行记录')).at(-1)!;
+        await act(async () => { await earlier.props.onPress(); });
+        expect(messages.props.data[0].text).toBe('更早的进展');
+        await act(async () => { messages.props.onContentSizeChange(360, 1500); });
+        messages.props.onContentSizeChange(360, 1600);
+        expect(scroll).not.toHaveBeenCalled();
+        expect(messages.props.maintainVisibleContentPosition).toBeDefined();
+        await act(async () => { messages.props.onScrollEndDrag({ nativeEvent: {
+            layoutMeasurement: { height: 600 }, contentSize: { height: 1600 }, contentOffset: { y: 1000 },
+        } }); });
+        messages.props.onContentSizeChange(360, 1700);
+        expect(scroll).toHaveBeenCalledWith({ offset: 1100, animated: false });
     });
 
     it('旧记录只显示已有工具名，连续工具调用合并且可以反复展开', async () => {

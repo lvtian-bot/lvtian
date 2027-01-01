@@ -87,11 +87,12 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
 const historyAnchor = { minIndexForVisible: 0 };
 
 // 保留正常方向的下拉刷新。列表分批挂载、Markdown 重新排版时，按实测高度跟到底部。
-function useConversationScroll() {
+function useConversationScroll(latest: React.RefObject<SubagentDetail | undefined>) {
     const list = useRef<FlatList<ConversationRow>>(null);
     const sizes = useRef({ viewport: 0, content: 0 });
     const offset = useRef(0);
-    const toolToggle = useRef(false);
+    // 旧页可能全部折叠进现有工具行，高度不变时也不能影响下一次进展更新。
+    const keepPositionFor = useRef<SubagentDetail | undefined>(undefined);
     const follow = useRef(true);
     const [readingHistory, setReadingHistory] = useState(false);
     const setFollow = (enabled: boolean) => {
@@ -102,9 +103,9 @@ function useConversationScroll() {
         sizes.current[key] = height;
         const { viewport, content } = sizes.current;
         if (viewport <= 0) return;
-        // 点击工具时保留当前阅读位置，收起后若已到底则恢复跟随。
-        if (key === 'content' && toolToggle.current) {
-            toolToggle.current = false;
+        // 手动展开工具或翻页都不算新进展。原来不足一屏时，保持原点即可看到旧记录开头。
+        if (key === 'content' && latest.current && keepPositionFor.current === latest.current) {
+            keepPositionFor.current = undefined;
             setFollow(content - viewport - offset.current <= 1);
         } else if (follow.current && content > viewport) {
             list.current?.scrollToOffset({ offset: content - viewport, animated: false });
@@ -116,7 +117,7 @@ function useConversationScroll() {
         setFollow(contentSize.height - layoutMeasurement.height - contentOffset.y <= 1);
     };
     return {
-        onToolToggle: () => { toolToggle.current = true; },
+        preserveOnResize: () => { keepPositionFor.current = latest.current; },
         listProps: {
             ref: list,
             maintainVisibleContentPosition: readingHistory ? historyAnchor : undefined,
@@ -202,6 +203,7 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
             ],
         );
     };
+    const { listProps, preserveOnResize } = useConversationScroll(latest);
     const nextBefore = older ? older.nextBefore : value?.nextBefore;
     const loadEarlier = async () => {
         if (olderRequest.current || nextBefore === undefined) return;
@@ -210,6 +212,7 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
         try {
             const page = await getSubagent(connection, summary.id, controller.signal, nextBefore);
             if (controller.signal.aborted) return;
+            preserveOnResize();
             setOlder(previous => previous ? mergeActivity(page, previous) : page);
             setOlderError(false);
         } catch {
@@ -218,7 +221,6 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
             olderRequest.current = undefined;
         }
     };
-    const { listProps, onToolToggle } = useConversationScroll();
     const displayRows = React.useMemo(() => value ? conversationRows(older ? mergeActivity(older, value) : value) : [], [older, value]);
     return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.detail}>
         <PageTopBar>
@@ -254,7 +256,7 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
                         </Pressable>}
                 </View>}
                 ListFooterComponent={endReason ? <Text style={[styles.secondary, body]}>{endReason}</Text> : undefined}
-                renderItem={({ item }) => <SubagentConversationRow row={item} metrics={metrics} onToolToggle={onToolToggle}
+                renderItem={({ item }) => <SubagentConversationRow row={item} metrics={metrics} onToolToggle={preserveOnResize}
                     renderReply={text => isPlainChatText(text) && !/https?:\/\//i.test(text)
                         ? <Text selectable style={[styles.text, body]}>{text}</Text>
                         : <ChatMarkdownBubble text={text} metrics={metrics} plain />} />} />

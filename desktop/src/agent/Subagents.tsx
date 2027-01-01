@@ -26,7 +26,7 @@ function Detail({ workspace, id, back, open }: AgentProps & { id: string; back: 
     const rows = React.useMemo(() => value ? conversationRows(value) : [], [value]);
     const viewport = useRef<HTMLDivElement>(null);
     const follow = useRef(true);
-    const olderAnchor = useRef<number | null>(null);
+    const olderAnchor = useRef<number | 'top' | null>(null);
     const updateFollow = () => {
         const node = viewport.current;
         if (node) follow.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 1;
@@ -35,7 +35,7 @@ function Detail({ workspace, id, back, open }: AgentProps & { id: string; back: 
         const node = viewport.current;
         if (!node) return;
         if (olderAnchor.current !== null) {
-            node.scrollTop = node.scrollHeight - olderAnchor.current;
+            node.scrollTop = olderAnchor.current === 'top' ? 0 : node.scrollHeight - olderAnchor.current;
             olderAnchor.current = null;
             updateFollow();
         } else if (follow.current) node.scrollTop = node.scrollHeight;
@@ -55,7 +55,8 @@ function Detail({ workspace, id, back, open }: AgentProps & { id: string; back: 
         if (!value || value.nextBefore === undefined) return load();
         const merged = mergeActivity(await load(value.nextBefore), value);
         const node = viewport.current;
-        if (node) olderAnchor.current = node.scrollHeight - node.scrollTop;
+        // 原来不足一屏时从旧记录开头读，长对话则补偿上方新增的高度。
+        if (node) olderAnchor.current = node.scrollHeight <= node.clientHeight ? 'top' : node.scrollHeight - node.scrollTop;
         return merged;
     });
     const reload = useCallback(() => refresh(() => refreshActivity(load, value)), [value, load, refresh]);

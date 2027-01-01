@@ -50,7 +50,7 @@ try {
                     }
                     case '/api/subagents': return ok(!query.has('id') ? { agents: [agent] }
                         : query.has('before') ? { agent, throughSeq: 100, activity: [
-                            { seq: 0, type: 'reply', text: '上一页的记录。'.repeat(40) },
+                            { seq: 0, type: 'reply', text: '上一页的记录。'.repeat(180) },
                         ] } : { agent, throughSeq: 100 + window.agentReplies, nextBefore: 1, activity: [
                             { seq: 1, text: '核对资料', type: 'request' },
                             { seq: 2, text: '我会先比对两份记录。', type: 'reply' },
@@ -133,6 +133,20 @@ try {
     assert.equal(await text('找到两处匹配').count(), 0);
     await text('2 次工具调用 · read、grep').click();
     assert.equal(await text('本周销售额为 10 万元。').count(), 0);
+    await click('.ag-bar button:first-child');
+    await page.evaluate(() => { window.agentReplies = 0; });
+    await click('.ag-entry:has-text("资料助手")');
+    await text('再看看上周的记录').waitFor();
+    assert.equal(await distance(), 0);
+    await text('查看更早的执行记录').click();
+    await page.getByText('上一页的记录。', { exact: false }).waitFor();
+    assert.ok(await distance() > 0);
+    assert.equal(await transcript.evaluate(node => node.scrollTop), 0);
+    await append();
+    assert.equal(await transcript.evaluate(node => node.scrollTop), 0);
+    await move(null);
+    await append();
+    assert.ok(await distance() <= 1);
     page.once('dialog', dialog => dialog.accept());
     await text('停止').click();
     await text('已中断').waitFor();
