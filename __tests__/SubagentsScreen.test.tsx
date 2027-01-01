@@ -2,7 +2,7 @@ import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import React from 'react';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
-import { Alert, AppState, FlatList, Text } from 'react-native';
+import { Alert, AppState, FlatList, StyleSheet, Text, View } from 'react-native';
 import Renderer, { act } from 'react-test-renderer';
 import type { SubagentSummary } from '../shared/subagentProtocol';
 import { SubagentsScreen } from '../src/screens/SubagentsScreen';
@@ -198,6 +198,11 @@ describe('子智能体列表的本机快照', () => {
         await mount();
         await press(runningAgent.title!);
         expect(texts()).toContain('停止');
+        const stopButton = renderer!.root.findAllByProps({ accessibilityLabel: '停止' })
+            .find(node => typeof node.props.onPress === 'function')!;
+        expect(StyleSheet.flatten(stopButton.props.style).minHeight).toBe(48);
+        const pill = stopButton.findAllByType(View).find(node => StyleSheet.flatten(node.props.style)?.backgroundColor);
+        expect(StyleSheet.flatten(pill!.props.style).minHeight).toBe(36);
         await press('停止');
         expect(alert).toHaveBeenCalledTimes(1);
         const buttons = alert.mock.calls[0][2]!;
@@ -254,13 +259,54 @@ describe('子智能体列表的本机快照', () => {
         expect(detail.findByType(EnrichedMarkdownText).props.markdown).toBe('**核对完成**');
         expect(texts()).toEqual(expect.arrayContaining(['核对资料', '我先检查目录。', '再核对一次', 'bash']));
         expect(texts()).not.toContain('委派内容');
+        const scroll = jest.spyOn(detail.instance, 'scrollToOffset').mockImplementation(() => {});
+        detail.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+        detail.props.onContentSizeChange(360, 900);
+        detail.props.onScroll({ nativeEvent: { contentOffset: { y: 300 } } });
+        scroll.mockClear();
         await press('2 次工具调用 · read、grep · 含失败');
+        await act(async () => { detail.props.onContentSizeChange(360, 1000); });
+        expect(scroll).not.toHaveBeenCalled();
+        expect(detail.props.maintainVisibleContentPosition).toBeDefined();
         expect(texts()).not.toContain('原始内容');
         await press('读取 notes.md');
         expect(texts()).toContain('原始内容');
         expect(texts()).not.toContain('找不到文件');
         await press('grep · 失败');
         expect(texts()).toContain('找不到文件');
+    });
+
+    it('分批排版后跟到最新记录，上翻时暂停，回到底部后重新跟随', async () => {
+        list.mockResolvedValueOnce([cached]);
+        jest.mocked(refreshSubagent).mockResolvedValueOnce({
+            agent: cached, nextBefore: 10, activity: [{ seq: 10, type: 'reply', text: '最新回复' }],
+        });
+        await mount();
+        await press(cached.title!);
+        const messages = renderer!.root.findAllByType(FlatList).at(-1)!;
+        const scroll = jest.spyOn(messages.instance, 'scrollToOffset').mockImplementation(() => {});
+        const resize = (height: number) => messages.props.onContentSizeChange(360, height);
+        const position = (y: number) => ({ nativeEvent: {
+            layoutMeasurement: { height: 600 }, contentSize: { height: 2200 }, contentOffset: { y },
+        } });
+        resize(1400);
+        expect(scroll).not.toHaveBeenCalled();
+        messages.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+        expect(scroll).toHaveBeenLastCalledWith({ offset: 800, animated: false });
+        resize(1800);
+        expect(scroll).toHaveBeenLastCalledWith({ offset: 1200, animated: false });
+        scroll.mockClear();
+        await act(async () => { messages.props.onScrollBeginDrag(); });
+        resize(2000);
+        await act(async () => { messages.props.onScrollEndDrag(position(350)); });
+        expect(messages.props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
+        resize(2200);
+        expect(scroll).not.toHaveBeenCalled();
+        await act(async () => { messages.props.onMomentumScrollBegin(); });
+        await act(async () => { messages.props.onMomentumScrollEnd(position(1600)); });
+        expect(messages.props.maintainVisibleContentPosition).toBeUndefined();
+        resize(2600);
+        expect(scroll).toHaveBeenCalledWith({ offset: 2000, animated: false });
     });
 
     it('旧记录只显示已有工具名，连续工具调用合并且可以反复展开', async () => {

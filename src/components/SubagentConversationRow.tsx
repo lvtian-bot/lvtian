@@ -26,7 +26,9 @@ function toolInput(input?: string): Record<string, unknown> | undefined {
     } catch { /* 长参数的预览可能被截断，仍可展开阅读。 */ }
 }
 
-function ToolLine({ tools, metrics }: { tools: ToolEntry[]; metrics: FontSizeMetrics }) {
+type ToolLayout = { metrics: FontSizeMetrics; onToolToggle?: () => void };
+
+function ToolLine({ tools, metrics, onToolToggle }: ToolLayout & { tools: ToolEntry[] }) {
     const { t, i18n } = useTranslation();
     const colors = useAppColors();
     const styles = getStyles(colors);
@@ -51,11 +53,11 @@ function ToolLine({ tools, metrics }: { tools: ToolEntry[]; metrics: FontSizeMet
     </>;
     return <View>
         {expandable ? <Pressable style={styles.line} accessibilityRole="button" accessibilityState={{ expanded }}
-            accessibilityLabel={failure ? summary + ' · ' + failure : summary} onPress={() => setExpanded(!expanded)}>
+            accessibilityLabel={failure ? summary + ' · ' + failure : summary} onPress={() => { onToolToggle?.(); setExpanded(!expanded); }}>
             {line}
         </Pressable> : <View style={styles.line}>{line}</View>}
         {expanded && <View style={styles.indent}>
-            {group ? tools.map(tool => <ToolLine key={tool.seq} tools={[tool]} metrics={metrics}/>) : <>
+            {group ? tools.map(tool => <ToolLine key={tool.seq} tools={[tool]} metrics={metrics} onToolToggle={onToolToggle}/>) : <>
                 <Text selectable style={[styles.label, size]}>{first.text}</Text>
                 {!!first.input && <>
                     <Text style={[styles.label, size]}>{t('assistant.toolDetailInput')}</Text>
@@ -70,11 +72,11 @@ function ToolLine({ tools, metrics }: { tools: ToolEntry[]; metrics: FontSizeMet
     </View>;
 }
 
-export function SubagentConversationRow({ row, metrics, renderReply }: {
-    row: ConversationRow; metrics: FontSizeMetrics; renderReply: (text: string) => React.ReactNode;
+export function SubagentConversationRow({ row, metrics, renderReply, onToolToggle }: ToolLayout & {
+    row: ConversationRow; renderReply: (text: string) => React.ReactNode;
 }) {
     const styles = getStyles(useAppColors());
-    if (row.kind === 'tools') return <ToolLine tools={row.tools} metrics={metrics}/>;
+    if (row.kind === 'tools') return <ToolLine tools={row.tools} metrics={metrics} onToolToggle={onToolToggle}/>;
     if (row.kind === 'reply') return <View style={styles.reply}>{renderReply(row.text)}</View>;
     return <View style={styles.request}>
         <Text selectable style={[styles.text, { fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight }]}>{row.text}</Text>

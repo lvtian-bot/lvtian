@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SubagentDetail, SubagentSummary } from '../../../shared/subagentProtocol';
 import Icon from '../MaterialIcons';
@@ -24,11 +24,39 @@ function Detail({ workspace, id, back, open }: AgentProps & { id: string; back: 
     const { value, busy, error, refresh } = useRead(load);
     const metrics = useSettingsFont();
     const rows = React.useMemo(() => value ? conversationRows(value) : [], [value]);
+    const viewport = useRef<HTMLDivElement>(null);
+    const follow = useRef(true);
+    const olderAnchor = useRef<number | null>(null);
+    const updateFollow = () => {
+        const node = viewport.current;
+        if (node) follow.current = node.scrollHeight - node.scrollTop - node.clientHeight <= 1;
+    };
+    useLayoutEffect(() => {
+        const node = viewport.current;
+        if (!node) return;
+        if (olderAnchor.current !== null) {
+            node.scrollTop = node.scrollHeight - olderAnchor.current;
+            olderAnchor.current = null;
+            updateFollow();
+        } else if (follow.current) node.scrollTop = node.scrollHeight;
+    }, [rows]);
+    useEffect(() => {
+        const node = viewport.current;
+        if (!node) return;
+        const resize = new ResizeObserver(() => {
+            if (follow.current) node.scrollTop = node.scrollHeight;
+        });
+        resize.observe(node);
+        return () => resize.disconnect();
+    }, []);
     const running = value?.agent.status === 'running';
     const stopping = stop === 'requesting' || stop === 'waiting';
     const earlier = () => refresh(async () => {
         if (!value || value.nextBefore === undefined) return load();
-        return mergeActivity(await load(value.nextBefore), value);
+        const merged = mergeActivity(await load(value.nextBefore), value);
+        const node = viewport.current;
+        if (node) olderAnchor.current = node.scrollHeight - node.scrollTop;
+        return merged;
     });
     const reload = useCallback(() => refresh(() => refreshActivity(load, value)), [value, load, refresh]);
     useEffect(() => {
@@ -64,13 +92,16 @@ function Detail({ workspace, id, back, open }: AgentProps & { id: string; back: 
             {reason && <small>{reason}</small>}
             {running && (stop === 'failed' || stop === 'unconfirmed') && <div role="alert">
                 {t(stop === 'failed' ? 'subagents.stopFailed' : 'subagents.stopUnconfirmed')}</div>}
-            {value.nextBefore !== undefined && <button onClick={earlier} disabled={busy}>{t('subagents.earlier')}</button>}
-            {!value.activity.length && <small>{t('subagents.emptyDetail')}</small>}
+        </>}
+        <div className="ag-transcript" ref={viewport} onScroll={updateFollow}>
+            {value?.nextBefore !== undefined && <button onClick={earlier} disabled={busy}>{t('subagents.earlier')}</button>}
+            {value && !value.activity.length && value.nextBefore === undefined && <small>{t('subagents.emptyDetail')}</small>}
             <div className="ag-conversation" style={{ fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight + 'px' }}>
                 {rows.map(row => <SubagentConversationRow key={row.seq} row={row} metrics={metrics}
+                    onToolToggle={() => requestAnimationFrame(updateFollow)}
                     renderReply={content => <ChatContent content={content} open={open}/>}/>)}
             </div>
-        </>}
+        </div>
     </>;
 }
 

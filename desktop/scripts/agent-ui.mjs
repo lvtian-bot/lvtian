@@ -18,6 +18,7 @@ try {
         const services = { gmail: 'disconnected', calendar: 'disconnected', drive: 'disconnected', tasks: 'disconnected' };
         const ok = data => ({ data, status: 200 });
         window.operations = [];
+        window.agentReplies = 30;
         window.lvtian = {
             listen: callback => { emit = callback; return () => {}; },
             localGet: async () => null, localSet: async () => {}, browse: async url => {
@@ -48,13 +49,18 @@ try {
                             assistantText: [messageId === 'second' ? '本周简报' : '上周简报'] } });
                     }
                     case '/api/subagents': return ok(!query.has('id') ? { agents: [agent] }
-                        : { agent, activity: [
+                        : query.has('before') ? { agent, throughSeq: 100, activity: [
+                            { seq: 0, type: 'reply', text: '上一页的记录。'.repeat(40) },
+                        ] } : { agent, throughSeq: 100 + window.agentReplies, nextBefore: 1, activity: [
                             { seq: 1, text: '核对资料', type: 'request' },
                             { seq: 2, text: '我会先比对两份记录。', type: 'reply' },
                             { seq: 3, text: 'read', type: 'tool', callId: 'a', input: JSON.stringify({ path: '周报.md' }) },
                             { seq: 4, text: 'grep', type: 'tool', callId: 'b', input: JSON.stringify({ pattern: '销售额' }) },
                             { seq: 7, text: '两份记录的**销售额一致**。', type: 'reply' },
                             { seq: 8, text: '再看看上周的记录', type: 'request' },
+                            ...Array.from({ length: window.agentReplies }, (_item, i) => ({
+                                seq: i + 9, type: 'reply', text: '第 ' + (i + 1) + ' 条进展',
+                            })),
                         ], toolResults: [
                             { seq: 5, callId: 'b', failed: false, output: '找到两处匹配' },
                             { seq: 6, callId: 'a', failed: false, output: '本周销售额为 10 万元。' },
@@ -90,6 +96,34 @@ try {
     await text('上周简报').waitFor();
     await click('.work-tabs button:has-text("子智能体")');
     await click('.ag-entry:has-text("资料助手")');
+    const transcript = page.locator('.ag-transcript');
+    const distance = () => transcript.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop);
+    const move = async top => transcript.evaluate(async (node, y) => {
+        node.scrollTop = y ?? node.scrollHeight;
+        await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    }, top);
+    const append = async () => {
+        const count = await page.evaluate(() => ++window.agentReplies);
+        await click('.ag-bar button:last-child');
+        await text('第 ' + count + ' 条进展').waitFor();
+    };
+    await text('第 30 条进展').waitFor();
+    assert.ok(await transcript.evaluate(node => node.scrollHeight > node.clientHeight));
+    assert.ok(await distance() <= 1);
+    await append();
+    assert.ok(await distance() <= 1);
+    await move(150);
+    const reading = await transcript.evaluate(node => node.scrollTop);
+    await append();
+    assert.equal(await transcript.evaluate(node => node.scrollTop), reading);
+    await move(null);
+    await append();
+    assert.ok(await distance() <= 1);
+    await move(0);
+    const before = await distance();
+    await text('查看更早的执行记录').click();
+    await page.getByText('上一页的记录。', { exact: false }).waitFor();
+    assert.ok(Math.abs(await distance() - before) <= 1);
     await text('核对资料').waitFor();
     await page.locator('.ag-conversation strong:text-is("销售额一致")').waitFor();
     assert.equal(await page.locator('.ag-block').count(), 0);
