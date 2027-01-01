@@ -363,7 +363,7 @@ export class LvtianServer {
         this.webEngine.onUncleanMainDisconnect = sessionId => this.rememberBackgroundDisconnect(sessionId);
         this.fileManager = fileManager || new FileManager(config.workspace);
         this.chatReplyImages = new ChatReplyImages(sessionManager.workspace, this.fileManager, file => sessionManager.storage.outgoingFile(file));
-        this.moments = new MomentsArchive(config.workspace);
+        this.moments = new MomentsArchive(this.fileManager, process.env.LVTIAN_WEB_CLIPPER_CLIP_PATH);
         this.contextConsolidator = contextConsolidator ?? new ContextConsolidator(sessionManager, {
             prepareModel: async () => {
                 if (this.isDraining) return;

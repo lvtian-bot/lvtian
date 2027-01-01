@@ -5,11 +5,10 @@ import {
     decodeMomentRatingResult,
     decodeMomentRewriteResult,
     isMomentsPage,
+    momentContentPath,
+    momentTarget,
     type Moment,
-    type MomentDeleteStatus,
-    type MomentRatingStatus,
     type MomentsPage,
-    type MomentUploadStatus,
     type RatingDirection,
 } from '../utils/moments';
 
@@ -30,9 +29,9 @@ export const momentsService = {
         });
     },
 
-    read(connection: MomentsConnection, id: string): Promise<{ content: string }> {
+    read(connection: MomentsConnection, id: string, fileKey: string): Promise<{ content: string }> {
         return requestAssistantJson(connection, {
-            path: `/api/moments/content?id=${encodeURIComponent(id)}`, timeoutMs: 15_000, allowHttp: true,
+            path: momentContentPath(id, fileKey), timeoutMs: 15_000, allowHttp: true,
             decode(data) {
                 if (!data || typeof data !== 'object' || !('content' in data) || typeof data.content !== 'string') {
                     throw new Error('moments_invalid_response');
@@ -42,12 +41,10 @@ export const momentsService = {
         });
     },
 
-    rewrite(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<{
-        item: Moment; status: MomentUploadStatus;
-    }> {
+    rewrite(connection: MomentsConnection, item: Moment, signal: AbortSignal) {
         return requestAssistantJson(connection, {
             path: '/api/moments/summary', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
-            payload: { id: item.id, revision: item.revision, action: 'regenerate' },
+            payload: { ...momentTarget(item), action: 'regenerate' },
             decode(data) {
                 const decoded = decodeMomentRewriteResult(data, item.id);
                 if (!decoded) throw new Error('moments_invalid_response');
@@ -56,12 +53,10 @@ export const momentsService = {
         });
     },
 
-    rate(connection: MomentsConnection, item: Moment, direction: RatingDirection, signal: AbortSignal): Promise<{
-        item: Moment; status: MomentRatingStatus;
-    }> {
+    rate(connection: MomentsConnection, item: Moment, direction: RatingDirection, signal: AbortSignal) {
         return requestAssistantJson(connection, {
             path: '/api/moments/rating', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
-            payload: { id: item.id, revision: item.revision, direction },
+            payload: { ...momentTarget(item), direction },
             decode(data) {
                 const decoded = decodeMomentRatingResult(data, item.id);
                 if (!decoded) throw new Error('moments_invalid_response');
@@ -70,10 +65,10 @@ export const momentsService = {
         });
     },
 
-    delete(connection: MomentsConnection, item: Moment, signal: AbortSignal): Promise<MomentDeleteStatus> {
+    delete(connection: MomentsConnection, item: Moment, signal: AbortSignal) {
         return requestAssistantJson(connection, {
             path: '/api/moments/delete', method: 'POST', signal, timeoutMs: 190_000, allowHttp: true,
-            payload: { id: item.id, revision: item.revision },
+            payload: { ...momentTarget(item), confirmDelete: true },
             decode(data) {
                 const decoded = decodeMomentDeleteResult(data);
                 if (!decoded) throw new Error('moments_invalid_response');

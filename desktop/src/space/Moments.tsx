@@ -5,11 +5,13 @@ import {
     decodeMomentDeleteResult,
     decodeMomentRatingResult,
     decodeMomentRewriteResult,
-    formatMomentClippedTime,
+    formatMomentPublished,
+    isMomentChanged,
     isMomentsPage,
+    momentContentPath,
+    momentTarget,
     mergeMomentsFirstPage,
     mergeMomentsNextPage,
-    MOMENT_TIME_TICK_MS,
     splitMomentSummary,
     updateMomentInPage,
     type Moment,
@@ -35,7 +37,7 @@ function CardAction({ icon, label, onPress, disabled }: {
 
 export function Moments({ workspace, online, back, open, discuss }: Props & { back: () => void }) {
     const api = useApi(workspace);
-    const { t, i18n } = useTranslation();
+    const { t } = useTranslation();
     const [page, setPage] = useState<MomentsPage>();
     const [detail, show] = useState<{ title: string; content: string }>();
     const [loading, setLoading] = useState<'refresh' | 'more'>();
@@ -44,7 +46,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
     const [editError, setEditError] = useState('');
     const [reading, setReading] = useState(false);
     const [confirm, ask] = useState<{ item: Moment; title: string }>();
-    const [now, setNow] = useState(Date.now);
+    const moreButton = useRef<HTMLButtonElement>(null);
 
     const alive = useRef(true);
     const onlineRef = useRef(online);
@@ -76,7 +78,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
 
     const saveFirstPage = useCallback((next: MomentsPage) => {
         cachedFirstPage.current = next;
-        api.set('moments', next).catch(() => {});
+        api.set('moments-v3', next).catch(() => {});
     }, [api]);
 
     const load = useCallback(async (cursor: string | null) => {
@@ -100,13 +102,11 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
             const data = await api.request<MomentsPage>('/api/moments' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
             if (!alive.current || activeRead.current !== request) return;
             if (!isMomentsPage(data)) throw new Error('Invalid moments');
-            if (cursor) {
+            if (cursor && data.snapshot === cachedFirstPage.current?.snapshot) {
                 setPage(previous => mergeMomentsNextPage(previous, data));
             } else {
-                const refreshedAt = Date.now();
                 lastSuccess.current = performance.now();
                 setPage(previous => mergeMomentsFirstPage(previous, data));
-                setNow(refreshedAt);
                 saveFirstPage(data);
             }
         } catch {
@@ -122,7 +122,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
     const enter = useCallback(async () => {
         if (!alive.current || detailRef.current || !needsPageRefresh(lastSuccess.current)) return;
         if (!cachedFirstPage.current) {
-            cacheRead.current ??= api.get<MomentsPage>('moments').catch(() => null);
+            cacheRead.current ??= api.get<MomentsPage>('moments-v3').catch(() => null);
             const cached = await cacheRead.current;
             if (!alive.current || detailRef.current || !needsPageRefresh(lastSuccess.current)) return;
             if (cached && isMomentsPage(cached) && !cachedFirstPage.current) {
@@ -134,24 +134,28 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
     }, [api, load]);
 
     useEffect(() => {
-        setNow(Date.now());
         enter();
-        const clock = setInterval(() => {
-            if (!document.hidden) setNow(Date.now());
-        }, MOMENT_TIME_TICK_MS);
         const onResume = () => {
             if (document.hidden || detailRef.current) return;
-            setNow(Date.now());
             enter();
         };
         document.addEventListener('visibilitychange', onResume);
         window.addEventListener('focus', onResume);
         return () => {
-            clearInterval(clock);
             document.removeEventListener('visibilitychange', onResume);
             window.removeEventListener('focus', onResume);
         };
     }, [enter]);
+
+    useEffect(() => {
+        const cursor = page?.nextCursor;
+        if (!cursor || !moreButton.current || !online || detail || failure || loading || editing) return;
+        const observer = new IntersectionObserver(entries => {
+            if (entries.some(entry => entry.isIntersecting)) load(cursor);
+        }, { rootMargin: '0px 0px 160px' });
+        observer.observe(moreButton.current);
+        return () => observer.disconnect();
+    }, [page?.nextCursor, online, detail, failure, loading, editing, load]);
 
     useEffect(() => {
         const previous = wasOnline.current;
@@ -175,11 +179,11 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
         setReading(true);
         setEditError('');
         try {
-            const { content } = await api.request<{ content: string }>('/api/moments/content?id=' + encodeURIComponent(item.id));
+            const { content } = await api.request<{ content: string }>(momentContentPath(item.id, item.fileKey));
             if (typeof content !== 'string') throw new Error('Invalid article');
             if (alive.current && current === contentSeq.current) show({ title, content });
-        } catch {
-            if (alive.current && current === contentSeq.current) setEditError('editor.loadFileFailed');
+        } catch (error) {
+            if (alive.current && current === contentSeq.current) setEditError(isMomentChanged(error) ? 'moments.changed' : 'editor.loadFileFailed');
         } finally {
             if (alive.current && current === contentSeq.current) setReading(false);
         }
@@ -190,12 +194,12 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
         setReading(false);
         show(undefined);
         detailRef.current = undefined;
-        setNow(Date.now());
         enter();
     };
 
     const edit = async (item: Moment, action: EditAction) => {
-        if (!onlineRef.current || !page?.canEditSummary || activeRead.current) return;
+        if (!onlineRef.current || !page?.canEditClips || !item.editable || activeRead.current
+            || lastSuccess.current === undefined || (action === 'rewrite' && !item.canRewrite)) return;
         const isRating = action === 'up' || action === 'down';
         if (activeEdit.current !== null) {
             if (isRating && activeRating.current?.id === item.id) activeRating.current.directions.push(action);
@@ -211,42 +215,37 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
                 const directions: RatingDirection[] = [action];
                 activeRating.current = { id: item.id, directions };
                 let current = item;
-                let uploadFailed = false;
                 for (const direction of directions) {
                     const raw = await api.request<unknown>('/api/moments/rating', {
-                        id: current.id, revision: current.revision, direction,
+                        ...momentTarget(current), direction,
                     });
                     if (!alive.current || activeEdit.current !== id) return;
                     const decoded = decodeMomentRatingResult(raw, item.id);
                     if (!decoded) throw new Error('Invalid rating');
                     current = decoded.item;
-                    uploadFailed = decoded.status === 'upload_failed';
                     updateCard(item.id, current);
                 }
-                if (uploadFailed) setEditError('editor.uploadFailedMessage');
             } else if (action === 'rewrite') {
                 const raw = await api.request<unknown>('/api/moments/summary', {
-                    id: item.id, revision: item.revision, action: 'regenerate',
+                    ...momentTarget(item), action: 'regenerate',
                 });
                 if (!alive.current || activeEdit.current !== id) return;
                 const decoded = decodeMomentRewriteResult(raw, item.id);
                 if (!decoded) throw new Error('Invalid summary');
                 updateCard(item.id, decoded.item);
-                if (decoded.status === 'upload_failed') setEditError('editor.uploadFailedMessage');
             } else {
                 const raw = await api.request<unknown>('/api/moments/delete', {
-                    id: item.id, revision: item.revision,
+                    ...momentTarget(item), confirmDelete: true,
                 });
                 if (!alive.current || activeEdit.current !== id) return;
                 const status = decodeMomentDeleteResult(raw);
                 if (!status) throw new Error('Invalid delete');
                 updateCard(item.id);
-                if (status === 'delete_failed') setEditError('moments.cloudDeleteFailed');
             }
-        } catch {
+        } catch (error) {
             if (alive.current && activeEdit.current === id) {
-                if (isRating) queuedRefresh.current = true;
-                setEditError(action === 'delete' ? 'browser.deleteFailed' : 'workRecords.failed');
+                if (isRating && !isMomentChanged(error)) queuedRefresh.current = true;
+                setEditError(isMomentChanged(error) ? 'moments.changed' : action === 'delete' ? 'browser.deleteFailed' : 'workRecords.failed');
             }
         } finally {
             if (alive.current && activeEdit.current === id) {
@@ -276,13 +275,13 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
         <Top title={t('tabs.moments')} back={back} refresh={online ? () => load(null) : undefined} busy={loading === 'refresh'} />
         <Message error={topError} />
         {(reading || (loading === 'refresh' && !page?.items.length)) && <small>{t('common.loading')}</small>}
-        {page?.canEditSummary === false && page.items.length > 0 && (
+        {page?.canEditClips === false && page.items.length > 0 && (
             <p className="sp-moment-notice">{t('common.actions')} · {t('moments.actionsUnavailable')}</p>
         )}
         {page && page.items.length === 0 && !failure && !loading && <p>{t('browser.emptyTitle')}</p>}
         {page?.items.map(item => {
             const { title, body } = splitMomentSummary(item.summary, item.title);
-            const disabled = !online || !page.canEditSummary || !!editing || !!loading;
+            const disabled = !online || !page.canEditClips || !item.editable || lastSuccess.current === undefined || !!editing || !!loading;
             const ratingDisabled = disabled && !(online && editing?.rating && editing.id === item.id);
             const ratingLabel = item.rating === undefined ? t('moments.unrated') : t('moments.rating', { score: item.rating });
             return <section className="sp-card sp-moment-card" key={item.id}>
@@ -294,9 +293,8 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
                         <h2 className="sp-title sp-moment-title">{title}</h2>
                     )}
                     <div className="sp-moment-meta">
-                        <time dateTime={new Date(item.clippedAt).toISOString()}
-                            title={new Date(item.clippedAt).toLocaleString(i18n.language)}>
-                            {formatMomentClippedTime(item.clippedAt, now, t)}
+                        <time dateTime={item.published.length === 10 ? item.published : item.published + '+08:00'}>
+                            {formatMomentPublished(item.published)}
                         </time>
                         {editing?.id === item.id && <span className="sp-spinner" role="status" aria-label={t('common.loading')} />}
                     </div>
@@ -313,7 +311,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
                     <div className="sp-moment-actions">
                         <CardAction icon="delete-outline" label={t('common.delete')} disabled={disabled}
                             onPress={() => ask({ item, title })} />
-                        <CardAction icon="edit-note" label={t('moments.rewrite')} disabled={disabled}
+                        <CardAction icon="edit-note" label={t('moments.rewrite')} disabled={disabled || !item.canRewrite}
                             onPress={() => edit(item, 'rewrite')} />
                         <CardAction icon="chat-bubble-outline" label={t('moments.discuss')} disabled={!item.filePath}
                             onPress={() => discuss(item.filePath!, title)} />
@@ -339,10 +337,10 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
             </div>
         ) : page?.nextCursor ? (
             <div className="sp-moment-list-status">
-                <button disabled={!online || !!editing || !!loading} onClick={loadMore}>{t('common.loadMore')}</button>
+                <button ref={moreButton} disabled={!online || !!editing || !!loading} onClick={loadMore}>{t('common.loadMore')}</button>
             </div>
         ) : null}
-        {confirm && <Confirm danger text={t('browser.confirmDelete', { fileName: confirm.title })}
+        {confirm && <Confirm danger text={t('moments.confirmDelete', { fileName: confirm.title })}
             onCancel={() => ask(undefined)} onAccept={() => edit(confirm.item, 'delete')} />}
     </section>;
 }

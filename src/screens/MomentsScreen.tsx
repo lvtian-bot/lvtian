@@ -22,10 +22,10 @@ import { useAssistantStore } from '../store/useAssistantStore';
 import type { RootStackParamList } from '../types/navigation';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
 import {
-    formatMomentClippedTime,
+    formatMomentPublished,
+    isMomentChanged,
     mergeMomentsFirstPage,
     mergeMomentsNextPage,
-    MOMENT_TIME_TICK_MS,
     splitMomentSummary,
     updateMomentInPage,
 } from '../utils/moments';
@@ -93,7 +93,6 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const [loading, setLoading] = useState<'refresh' | 'more'>();
     const [failure, setFailure] = useState<{ cursor: string | null }>();
     const [editing, setEditing] = useState<{ id: string; rating: boolean }>();
-    const [now, setNow] = useState(Date.now);
     const snapshot = useRef<MomentsSnapshot | undefined>(undefined);
     const cacheRead = useRef<Promise<MomentsSnapshot | undefined> | undefined>(undefined);
     const activeRead = useRef<ReadRequest | null>(null);
@@ -136,13 +135,12 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         try {
             const next = await momentsService.list(connection, cursor, controller.signal);
             if (controller.signal.aborted || !isForeground()) return;
-            if (cursor) {
+            if (cursor && next.snapshot === snapshot.current?.page.snapshot) {
                 setPage(previous => mergeMomentsNextPage(previous, next));
             } else {
                 const refreshedAt = Date.now();
                 lastSuccess.current = performance.now();
                 setPage(previous => mergeMomentsFirstPage(previous, next));
-                setNow(refreshedAt);
                 saveSnapshot({ page: next, refreshedAt });
             }
         } catch {
@@ -187,17 +185,11 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             queuedRefresh.current = false;
             setLoading(undefined);
         };
-        const updateTime = () => {
-            if (isForeground()) setNow(Date.now());
-        };
-        updateTime();
         enter();
-        const clock = setInterval(updateTime, MOMENT_TIME_TICK_MS);
         const subscription = AppState.addEventListener('change', next => {
             const wasActive = appState.current === 'active';
             appState.current = next;
             if (next === 'active' && !wasActive) {
-                updateTime();
                 enter();
             } else if (wasActive && next !== 'active') {
                 stopReading();
@@ -205,16 +197,15 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         });
         return () => {
             focused.current = false;
-            clearInterval(clock);
             subscription.remove();
             stopReading();
         };
-    }, [enter, isForeground]));
+    }, [enter]));
 
     React.useEffect(() => () => { activeEdit.current?.abort(); }, []);
 
-    const updateCard = (id: string, replacement?: Moment) => {
-        invalidateMoment(identity, id);
+    const updateCard = ({ id, fileKey }: Moment, replacement?: Moment) => {
+        invalidateMoment(identity, fileKey);
         setPage(previous => previous && updateMomentInPage(previous, id, replacement));
         if (snapshot.current?.page.items.some(card => card.id === id)) {
             saveSnapshot({ ...snapshot.current, page: updateMomentInPage(snapshot.current.page, id, replacement) });
@@ -222,7 +213,8 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     };
 
     const edit = async (item: Moment, action: EditAction) => {
-        if (!isForeground() || !page?.canEditSummary || activeRead.current) return;
+        if (!isForeground() || !page?.canEditClips || !item.editable || activeRead.current
+            || lastSuccess.current === undefined || (action === 'rewrite' && !item.canRewrite)) return;
         const rating = action === 'up' || action === 'down';
         if (activeEdit.current) {
             if (rating && activeRating.current?.id === item.id) activeRating.current.directions.push(action);
@@ -236,30 +228,26 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                 const directions: RatingDirection[] = [action];
                 activeRating.current = { id: item.id, directions };
                 let current = item;
-                let uploadFailed = false;
                 for (const direction of directions) {
                     const result = await momentsService.rate(connection, current, direction, controller.signal);
                     if (controller.signal.aborted || !isCurrentConnection()) return;
+                    updateCard(current, result.item);
                     current = result.item;
-                    uploadFailed = result.status === 'upload_failed';
-                    updateCard(item.id, current);
                 }
-                if (uploadFailed) Alert.alert(t('editor.uploadFailedTitle'), t('editor.savedSuccessfully'));
             } else if (action === 'rewrite') {
                 const result = await momentsService.rewrite(connection, item, controller.signal);
                 if (controller.signal.aborted || !isCurrentConnection()) return;
-                updateCard(item.id, result.item);
-                if (result.status === 'upload_failed') Alert.alert(t('editor.uploadFailedTitle'), t('editor.savedSuccessfully'));
+                updateCard(item, result.item);
             } else {
-                const status = await momentsService.delete(connection, item, controller.signal);
+                await momentsService.delete(connection, item, controller.signal);
                 if (controller.signal.aborted || !isCurrentConnection()) return;
-                updateCard(item.id);
-                if (status === 'delete_failed') Alert.alert(t('common.error'), t('moments.cloudDeleteFailed'));
+                updateCard(item);
             }
-        } catch {
+        } catch (error) {
             if (!controller.signal.aborted && isCurrentConnection()) {
                 if (rating) queuedRefresh.current = true;
-                Alert.alert(t('common.error'), t(action === 'delete' ? 'browser.deleteFailed' : 'workRecords.failed'));
+                Alert.alert(t('common.error'), t(isMomentChanged(error) ? 'moments.changed'
+                    : action === 'delete' ? 'browser.deleteFailed' : 'workRecords.failed'));
             }
         } finally {
             if (activeEdit.current === controller) {
@@ -278,9 +266,9 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         const { title, body } = splitMomentSummary(item.summary, item.title);
         const source = item.sourceUrl;
         const filePath = item.filePath;
-        const disabled = !page?.canEditSummary || !!editing || !!loading;
+        const disabled = !page?.canEditClips || !item.editable || lastSuccess.current === undefined || !!editing || !!loading;
         const ratingDisabled = disabled && !(editing?.rating && editing.id === item.id);
-        const confirmDelete = () => Alert.alert(t('common.delete'), t('browser.confirmDelete', { fileName: title }), [
+        const confirmDelete = () => Alert.alert(t('common.delete'), t('moments.confirmDelete', { fileName: title }), [
             { text: t('common.cancel'), style: 'cancel' },
             { text: t('common.delete'), style: 'destructive', onPress: () => { edit(item, 'delete'); } },
         ]);
@@ -289,11 +277,11 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                 <View style={styles.cardHeading}>
                     <Text accessibilityRole={filePath ? 'button' : 'header'}
                         onPress={filePath ? () => navigation.navigate('Preview', {
-                            filePath, source: 'server', title, moment: { id: item.id, serverIdentity: identity },
+                            filePath, source: 'server', title, moment: { id: item.id, fileKey: item.fileKey, serverIdentity: identity },
                         }) : undefined}
                         style={[styles.title, filePath && styles.titleLink, { fontSize: metrics.chatHeading2 }]}>{title}</Text>
                     <View style={styles.cardMeta}>
-                        <Text style={styles.time}>{formatMomentClippedTime(item.clippedAt, now, t)}</Text>
+                        <Text style={styles.time}>{formatMomentPublished(item.published)}</Text>
                         {editing?.id === item.id && <ActivityIndicator size="small" color={colors.textSecondary} />}
                     </View>
                 </View>
@@ -306,7 +294,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                     </Pressable>}
                     <View style={styles.actions}>
                         <CardAction icon="delete-outline" label={t('common.delete')} disabled={disabled} onPress={confirmDelete} />
-                        <CardAction icon="edit-note" label={t('moments.rewrite')} disabled={disabled}
+                        <CardAction icon="edit-note" label={t('moments.rewrite')} disabled={disabled || !item.canRewrite}
                             onPress={() => { edit(item, 'rewrite'); }} />
                         <CardAction icon="chat-bubble-outline" label={t('moments.discuss')} disabled={!filePath}
                             onPress={() => {
@@ -346,7 +334,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                     refreshControl={refreshControl}
                     onEndReached={failure ? undefined : loadMore}
                     onEndReachedThreshold={0.3}
-                    ListHeaderComponent={page?.canEditSummary === false && page.items.length > 0
+                    ListHeaderComponent={page?.canEditClips === false && page.items.length > 0
                         ? <Text style={[styles.status, styles.notice]}>{t('common.actions')} · {t('moments.actionsUnavailable')}</Text> : undefined}
                     ListEmptyComponent={emptyError ?? (page && !failure
                         ? <EmptyState text={t('browser.emptyTitle')} /> : undefined)}

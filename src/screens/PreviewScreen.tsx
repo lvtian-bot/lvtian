@@ -24,6 +24,7 @@ import { getChatReplyImageSource, isChatImageName, serverFileService } from '../
 import { ensureSessionToken } from '../services/assistantAuthSession';
 import { chatServerIdentity } from '../services/chatNotifications';
 import { momentsIdentity, readMomentPreview } from '../services/MomentsCache';
+import { isMomentChanged } from '../utils/moments';
 import { resolveOnlineMarkdownImages, resolveRelativeDocumentPath } from '../services/previewImages';
 import { useAssistantStore } from '../store/useAssistantStore';
 import { previewHtml } from '../preview-web/previewHtml';
@@ -79,7 +80,7 @@ export const PreviewScreen = () => {
         if (source === 'server' && credentials === 'ready') return serverAccount(endpoint, keyFingerprint);
         return '';
     }, [source, endpoint, keyFingerprint, credentials]);
-    const currentTargetKey = `${account}|${source}|${workspace ? 'workspace' : ''}|${requestedPath}|${momentId ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}|${initialLine ?? ''}`;
+    const currentTargetKey = `${account}|${source}|${workspace ? 'workspace' : ''}|${requestedPath}|${momentId ?? ''}|${moment?.fileKey ?? ''}|${momentServerIdentity ?? ''}|${linkedServerIdentity ?? ''}|${initialLine ?? ''}`;
     const insets = useSafeAreaInsets();
     const cacheDirUri = source === 'message' ? undefined : fsService.getCacheDirectoryUri();
 
@@ -176,7 +177,7 @@ export const PreviewScreen = () => {
                     return state.credentialsStatus === 'ready' && momentsIdentity(momentsConn(state)) === momentServerIdentity;
                 };
                 if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
-                snapshot = await readMomentPreview(momentsConn(useAssistantStore.getState()), momentId,
+                snapshot = await readMomentPreview(momentsConn(useAssistantStore.getState()), momentId, moment.fileKey,
                     () => isCurrent() && isCurrentServer(), preview);
                 if (!isCurrentServer()) throw new Error(t('editor.loadFileFailed'));
             } else if (workspace && source === 'server') {
@@ -223,7 +224,8 @@ export const PreviewScreen = () => {
             if (!isCurrent()) return;
             const status = (err as { status?: number })?.status;
             const reason = (err as { code?: string })?.code;
-            if (visible && !missingFile(err) && ![401, 403, 404].includes(status ?? 0)
+            const clipChanged = moment && isMomentChanged(err);
+            if (visible && !clipChanged && !missingFile(err) && ![401, 403, 404].includes(status ?? 0)
                 && !['EACCES', 'UNAUTHORIZED', 'UNCONFIGURED', 'OUT_OF_BOUNDS', 'SYMLINK_ESCAPE'].includes(reason ?? '')) {
                 setLoadState(state => ({ ...state, pending: true }));
                 return false;
@@ -231,7 +233,7 @@ export const PreviewScreen = () => {
             renderRequestIdRef.current += 1;
             releaseImages();
             setSnapshot({ content: '' });
-            const message = reason === 'EACCES' || reason === 'UNAUTHORIZED' || reason === 'INSECURE_ENDPOINT'
+            const message = clipChanged ? t('moments.changed') : reason === 'EACCES' || reason === 'UNAUTHORIZED' || reason === 'INSECURE_ENDPOINT'
                 ? t(`browser.error.${reason}`) : null;
             setLoadState({ status: 'error', targetKey: currentTargetKey, errorMessage: message });
             return false;

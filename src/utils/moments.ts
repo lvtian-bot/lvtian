@@ -1,38 +1,56 @@
-import type { TFunction } from 'i18next';
-
 export interface Moment {
     id: string;
-    filePath?: string;
+    filePath: string;
+    fileKey: string;
+    editable: boolean;
+    canRewrite: boolean;
     title: string;
     sourceUrl?: string;
-    clippedAt: number;
+    published: string;
     summary: string;
     revision: string;
     rating?: number;
 }
 
 export type RatingDirection = 'up' | 'down';
-export type MomentUploadStatus = 'uploaded' | 'upload_failed';
-export type MomentRatingStatus = MomentUploadStatus | 'saved';
-export type MomentDeleteStatus = 'deleted' | 'delete_failed';
 
 export interface MomentsPage {
     items: Moment[];
     nextCursor: string | null;
-    canEditSummary: boolean;
+    canEditClips: boolean;
+    snapshot: string;
 }
 
-export const MOMENT_TIME_TICK_MS = 60_000;
+export function momentTarget({ id, revision, fileKey }: Moment) {
+    return { id, revision, fileKey };
+}
+
+export function momentContentPath(id: string, fileKey: string) {
+    return `/api/moments/content?id=${encodeURIComponent(id)}&fileKey=${encodeURIComponent(fileKey)}`;
+}
+
+export function isMomentChanged(error: unknown): boolean {
+    const status = (error as { status?: number } | null)?.status;
+    return status === 404 || status === 409;
+}
+
+function isLiteratureId(id: unknown): id is string {
+    return typeof id === 'string' && id.endsWith('.md') && id.split('/').every(part =>
+        // eslint-disable-next-line no-control-regex -- 与服务端相同，不接收隐藏目录和路径控制字符。
+        /^(?!\.)[^/\\:\u0000-\u001f\u007f\ud800-\udfff]+$/u.test(part) && part.toLowerCase() !== 'weread');
+}
 
 export function isMoment(value: unknown): value is Moment {
     if (!value || typeof value !== 'object') return false;
     const item = value as Record<string, unknown>;
-    return typeof item.id === 'string'
+    return isLiteratureId(item.id)
         && typeof item.title === 'string'
         && typeof item.summary === 'string'
-        && typeof item.clippedAt === 'number' && Number.isFinite(item.clippedAt)
+        && typeof item.published === 'string' && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)?$/.test(item.published)
         && (item.sourceUrl === undefined || (typeof item.sourceUrl === 'string' && /^https?:\/\//i.test(item.sourceUrl)))
-        && (item.filePath === undefined || (typeof item.filePath === 'string' && item.filePath.length > 0))
+        && typeof item.filePath === 'string' && item.filePath.replaceAll('\\', '/').endsWith('/' + item.id)
+        && typeof item.fileKey === 'string' && item.fileKey.length > 0
+        && typeof item.editable === 'boolean' && typeof item.canRewrite === 'boolean'
         && (item.rating === undefined || (typeof item.rating === 'number' && Number.isFinite(item.rating)))
         && typeof item.revision === 'string';
 }
@@ -42,36 +60,23 @@ export function isMomentsPage(data: unknown): data is MomentsPage {
     const page = data as Record<string, unknown>;
     return Array.isArray(page.items) && page.items.every(isMoment)
         && (page.nextCursor === null || typeof page.nextCursor === 'string')
-        && typeof page.canEditSummary === 'boolean';
+        && typeof page.canEditClips === 'boolean' && typeof page.snapshot === 'string' && !!page.snapshot;
 }
 
-export function decodeMomentRewriteResult(data: unknown, id: string): {
-    item: Moment;
-    status: MomentUploadStatus;
-} | null {
+export function decodeMomentRewriteResult(data: unknown, id: string) {
     if (!data || typeof data !== 'object') return null;
     const result = data as Record<string, unknown>;
     if (!isMoment(result.item) || result.item.id !== id) return null;
-    if (result.status !== 'uploaded' && result.status !== 'upload_failed') return null;
-    return { item: result.item, status: result.status };
+    return result.status === 'saved' ? { item: result.item, status: result.status } : null;
 }
 
-export function decodeMomentRatingResult(data: unknown, id: string): {
-    item: Moment;
-    status: MomentRatingStatus;
-} | null {
-    if (!data || typeof data !== 'object') return null;
-    const result = data as Record<string, unknown>;
-    if (!isMoment(result.item) || result.item.id !== id || result.item.rating === undefined) return null;
-    if (result.status !== 'uploaded' && result.status !== 'upload_failed' && result.status !== 'saved') return null;
-    return { item: result.item, status: result.status };
+export function decodeMomentRatingResult(data: unknown, id: string) {
+    const result = decodeMomentRewriteResult(data, id);
+    return result?.item.rating === undefined ? null : result;
 }
 
-export function decodeMomentDeleteResult(data: unknown): MomentDeleteStatus | null {
-    if (!data || typeof data !== 'object') return null;
-    const result = data as Record<string, unknown>;
-    if (result.status !== 'deleted' && result.status !== 'delete_failed') return null;
-    return result.status;
+export function decodeMomentDeleteResult(data: unknown) {
+    return data && typeof data === 'object' && 'status' in data && data.status === 'deleted' ? 'deleted' : null;
 }
 
 export function splitMomentSummary(summary: string, fallbackTitle = ''): { title: string; body: string } {
@@ -86,16 +91,13 @@ export function splitMomentSummary(summary: string, fallbackTitle = ''): { title
     };
 }
 
-export function formatMomentClippedTime(clippedAt: number, now: number, t: TFunction): string {
-    const minutes = Math.floor((now - clippedAt) / MOMENT_TIME_TICK_MS);
-    if (minutes < 1) return t('moments.justNow');
-    if (minutes < 60) return t('moments.minutesAgo', { count: minutes });
-    if (minutes < 1440) return t('moments.hoursAgo', { count: Math.floor(minutes / 60) });
-    return t('moments.daysAgo', { count: Math.floor(minutes / 1440) });
+export function formatMomentPublished(published: string): string {
+    // 服务端已统一到北京时间；只有日期时不补时刻，也不受设备时区影响。
+    return published.slice(0, 16).replace('T', ' ');
 }
 
 export function mergeMomentsFirstPage(previous: MomentsPage | undefined, next: MomentsPage): MomentsPage {
-    if (!previous || !next.nextCursor) return next;
+    if (!previous || !next.nextCursor || previous.snapshot !== next.snapshot) return next;
     const boundary = previous.items.findIndex(item => item.id === next.items.at(-1)?.id);
     if (boundary < 0 || boundary === previous.items.length - 1) return next;
     const ids = new Set(next.items.map(item => item.id));
@@ -104,7 +106,7 @@ export function mergeMomentsFirstPage(previous: MomentsPage | undefined, next: M
 }
 
 export function mergeMomentsNextPage(previous: MomentsPage | undefined, next: MomentsPage): MomentsPage {
-    if (!previous) return next;
+    if (!previous || previous.snapshot !== next.snapshot) return next;
     const ids = new Set(previous.items.map(item => item.id));
     return { ...next, items: [...previous.items, ...next.items.filter(item => !ids.has(item.id))] };
 }

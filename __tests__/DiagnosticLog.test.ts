@@ -150,7 +150,7 @@ describe('综合诊断日志与关键操作失败记录', () => {
         await expect(momentsService.list(connection, null, cancelled.signal)).rejects.toThrow('cancelled');
 
         setOperationDiagnosticNetwork('CELLULAR');
-        mockFetch.mockResolvedValueOnce(response(200, { items: [], nextCursor: null, canEditSummary: false }));
+        mockFetch.mockResolvedValueOnce(response(200, { items: [], nextCursor: null, canEditClips: false, snapshot: 'empty' }));
         await momentsService.list(connection, 'private-pagination-cursor', signal);
 
         const log = await collectDiagnosticLogContent();

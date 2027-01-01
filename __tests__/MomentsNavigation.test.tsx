@@ -119,17 +119,17 @@ jest.mock('@react-navigation/native-stack', () => {
 });
 
 const first = {
-    id: '2026/11/latest.md', title: '最近剪藏', clippedAt: Date.parse('2026-11-28T09:00:00Z'),
-    filePath: '/workspace/moments/2026/11/latest.md',
+    id: 'latest.md', title: '最近剪藏', clippedAt: Date.parse('2026-11-28T09:00:00Z'), published: '2026-11-28T17:00:00.123',
+    filePath: '/vault/literature/latest.md', fileKey: 'root', editable: true, canRewrite: true,
     sourceUrl: 'https://example.com/article',
     summary: '## 摘要标题\n\n发布时间：2025-10-01\n\n**完整摘要末尾**', revision: 'first',
 };
 const second = {
-    ...first, id: '2026/10/previous.md', title: '历史剪藏原名',
-    filePath: '/workspace/moments/2026/10/previous.md',
-    clippedAt: first.clippedAt - 3 * 60 * 60_000, summary: '历史摘要标题', revision: 'second',
+    ...first, id: '2026Q4/20261004/latest.md', title: '历史剪藏原名',
+    filePath: '/vault/literature/2026Q4/20261004/latest.md', fileKey: 'archived',
+    published: '2026-10-03', summary: '历史摘要标题', revision: 'second',
 };
-const page = { items: [first], nextCursor: 'next-page', canEditSummary: true };
+const page = { items: [first], nextCursor: 'next-page', canEditClips: true, snapshot: 'vault' };
 const response = (data: object) => ({ ok: true, redirected: false, json: async () => data }) as Awaited<ReturnType<typeof fetch>>;
 const i18n = createInstance();
 const mockFetch = jest.mocked(fetch);
@@ -804,7 +804,7 @@ describe('从绿天底栏进入动态', () => {
         expect(title).toBeDefined();
         await act(async () => { title?.props.onPress(); });
         expect(navigation.getCurrentRoute()).toMatchObject({ name: 'Preview', params: { filePath: first.filePath, moment: { id: first.id } } });
-        expect(mockFetch.mock.calls[1][0]).toContain('/api/moments/content?id=2026%2F11%2Flatest.md');
+        expect(mockFetch.mock.calls[1][0]).toContain('/api/moments/content?id=latest.md&fileKey=root');
         expect(open).not.toHaveBeenCalled();
         await act(async () => navigation.goBack());
 
@@ -827,10 +827,10 @@ describe('从绿天底栏进入动态', () => {
         await press('点赞');
         await press('差评');
         expect(mockFetch).toHaveBeenCalledTimes(2);
-        await act(async () => confirmFirst(response({ item: { ...first, rating: 3.5, revision: 'up' }, status: 'saved' })));
+        await act(async () => confirmFirst(response({ item: { ...first, rating: 3.5, revision: 'up', fileKey: 'new' }, status: 'saved' })));
         expect(mockFetch.mock.calls.slice(1).map(([url, options]) => [url, JSON.parse(String(options?.body))])).toEqual([
-            ['https://lvtian.example/api/moments/rating', { id: first.id, revision: 'first', direction: 'up' }],
-            ['https://lvtian.example/api/moments/rating', { id: first.id, revision: 'up', direction: 'down' }],
+            ['https://lvtian.example/api/moments/rating', { id: first.id, revision: 'first', fileKey: 'root', direction: 'up' }],
+            ['https://lvtian.example/api/moments/rating', { id: first.id, revision: 'up', fileKey: 'new', direction: 'down' }],
         ]);
         expect(texts()).toContain(3);
     });
@@ -838,8 +838,8 @@ describe('从绿天底栏进入动态', () => {
     it('从底栏进入后可打开原网页、翻页、重写及确认整篇删除', async () => {
         mockFetch.mockResolvedValueOnce(response(page))
             .mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null }))
-            .mockResolvedValueOnce(response({ item: { ...first, summary: '# 重写后的摘要标题\n\n新正文', revision: 'updated' }, status: 'upload_failed' }))
-            .mockResolvedValueOnce(response({ status: 'delete_failed' }));
+            .mockResolvedValueOnce(response({ item: { ...first, summary: '# 重写后的摘要标题\n\n新正文', revision: 'updated' }, status: 'saved' }))
+            .mockResolvedValueOnce(response({ status: 'deleted' }));
         const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
         const open = jest.spyOn(Linking, 'openURL').mockResolvedValue(true);
         await mount();
@@ -848,7 +848,7 @@ describe('从绿天底栏进入动态', () => {
         expect(renderer.root.findByType(MomentsScreen).findAllByType(Text).some(node => node.props.children === '动态')).toBe(true);
         expect(texts().filter(value => value === '摘要标题')).toHaveLength(1);
         expect(texts()).not.toContain('最近剪藏');
-        expect(texts()).toContain('刚刚');
+        expect(texts()).toContain('2026-11-28 17:00');
         expect(renderer.root.findByType(MomentsScreen).findByType(EnrichedMarkdownText).props.markdown)
             .toBe('发布时间：2025-10-01\n\n**完整摘要末尾**');
         await press('原文');
@@ -856,24 +856,25 @@ describe('从绿天底栏进入动态', () => {
 
         await act(async () => { feed().props.onEndReached(); });
         expect(mockFetch.mock.calls[1][0]).toBe('https://lvtian.example/api/moments?cursor=next-page');
-        expect(texts()).toEqual(expect.arrayContaining(['历史摘要标题', '3 小时前']));
+        expect(texts()).toEqual(expect.arrayContaining(['历史摘要标题', '2026-10-03']));
 
         await press('重写');
         expect(mockFetch.mock.calls[2][0]).toBe('https://lvtian.example/api/moments/summary');
-        expect(JSON.parse(String(mockFetch.mock.calls[2][1]?.body))).toEqual({ id: first.id, revision: 'first', action: 'regenerate' });
+        expect(JSON.parse(String(mockFetch.mock.calls[2][1]?.body))).toEqual({ id: first.id, revision: 'first', fileKey: 'root', action: 'regenerate' });
         expect(texts()).toContain('重写后的摘要标题');
         expect(texts()).not.toContain('摘要标题');
-        expect(alert).toHaveBeenCalledWith('上传失败', '已成功保存');
+        expect(alert).not.toHaveBeenCalled();
 
         await press('删除');
         expect(mockFetch).toHaveBeenCalledTimes(3);
+        expect(alert.mock.lastCall?.[1]).toBe('确定从笔记仓库删除《重写后的摘要标题》吗？这会删除唯一一份剪藏正文，无法在动态中撤销。');
         expect(alert.mock.lastCall?.[2]?.map(button => button.text)).toEqual(['取消', '删除']);
         await act(async () => { alert.mock.lastCall?.[2]?.[1].onPress?.(); });
         expect(mockFetch.mock.calls[3][0]).toBe('https://lvtian.example/api/moments/delete');
-        expect(JSON.parse(String(mockFetch.mock.calls[3][1]?.body))).toEqual({ id: first.id, revision: 'updated' });
+        expect(JSON.parse(String(mockFetch.mock.calls[3][1]?.body))).toEqual({ id: first.id, revision: 'updated', fileKey: 'root', confirmDelete: true });
         expect(texts()).not.toContain('重写后的摘要标题');
         expect(texts()).toContain('历史摘要标题');
-        expect(alert).toHaveBeenCalledWith('错误', '工作区文件已删除，坚果云文件删除失败。');
+        expect(alert).toHaveBeenCalledTimes(1);
         await act(async () => { await i18n.changeLanguage('en'); });
         expect(renderer.root.findByType(MomentsScreen).findAllByType(Text).some(node => node.props.children === 'Moments')).toBe(true);
         await act(async () => renderer.unmount());
@@ -882,6 +883,53 @@ describe('从绿天底栏进入动态', () => {
         await openMoments();
         expect(mockFetch).toHaveBeenCalledTimes(5);
         expect(feed().props.data).toEqual([]);
+    });
+
+    it('已归档文章也须确认，版本变化只提示刷新，不重试删除', async () => {
+        const alert = jest.spyOn(Alert, 'alert').mockImplementation(() => {});
+        mockFetch.mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null }))
+            .mockResolvedValueOnce({ ok: false, status: 409, redirected: false } as Awaited<ReturnType<typeof fetch>>);
+        await mount();
+        await openMoments();
+        await press('删除');
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        expect(alert.mock.lastCall?.[1]).toContain('确定从笔记仓库删除《历史摘要标题》吗？');
+        await act(async () => { alert.mock.lastCall?.[2]?.[1].onPress?.(); });
+        expect(mockFetch).toHaveBeenCalledTimes(2);
+        expect(JSON.parse(String(mockFetch.mock.calls[1][1]?.body))).toEqual({
+            id: second.id, fileKey: second.fileKey, revision: second.revision, confirmDelete: true,
+        });
+        expect(alert.mock.lastCall?.[1]).toBe('这篇剪藏已移动、修改或删除，请刷新动态后重试。');
+        expect(texts()).toContain('历史摘要标题');
+    });
+
+    it('非标准文献可以阅读讨论，不能操作正文', async () => {
+        const old = { ...first, id: '旧分类/2024/02/a.md', filePath: '/vault/旧分类/2024/02/a.md',
+            sourceUrl: undefined, summary: '', editable: false, canRewrite: false };
+        mockFetch.mockResolvedValueOnce(response({ ...page, items: [old] }));
+        await mount();
+        await openMoments();
+        expect(texts()).toContain(first.title);
+        expect(texts()).not.toContain('原文');
+        for (const label of ['删除', '重写', '点赞', '差评']) {
+            expect(renderer.root.findAllByProps({ accessibilityLabel: label }).some(node => node.props.disabled)).toBe(true);
+        }
+        await press('讨论');
+        expect(navigation.getCurrentRoute()).toMatchObject({ params: { articleReference: { filePath: old.filePath } } });
+    });
+
+    it('续页遇到另一端更新后的目录快照时替换旧列表和首屏缓存', async () => {
+        mockFetch.mockResolvedValueOnce(response(page))
+            .mockResolvedValueOnce(response({ ...page, items: [second], snapshot: 'new', nextCursor: null }));
+        await mount();
+        await openMoments();
+        await act(async () => { feed().props.onEndReached(); });
+        expect(feed().props.data).toEqual([second]);
+        await act(async () => renderer.unmount());
+        await mount();
+        mockFetch.mockRejectedValueOnce(new Error('offline'));
+        await openMoments();
+        expect(feed().props.data).toEqual([second]);
     });
 
     it('重新打开立即刷新，失败保留缓存，回到前台不重复刷新', async () => {
@@ -919,6 +967,7 @@ describe('从绿天底栏进入动态', () => {
         await act(async () => { failRefresh(new Error('offline')); });
         expect(texts()).toContain('摘要标题');
         expect(texts()).toContain('刷新失败');
+        expect(renderer.root.findAllByProps({ accessibilityLabel: '删除' }).some(node => node.props.disabled)).toBe(true);
         expect(refreshIndicators('Moments')).toHaveLength(0);
 
         let finishPull!: (value: Awaited<ReturnType<typeof fetch>>) => void;
@@ -1041,7 +1090,7 @@ describe('从绿天底栏进入动态', () => {
         await mount();
         await openMoments();
         expect(texts()).toContain('摘要标题');
-        mockFetch.mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null, canEditSummary: false }));
+        mockFetch.mockResolvedValueOnce(response({ ...page, items: [second], nextCursor: null, canEditClips: false }));
         await act(async () => { useAssistantStore.setState({ deviceKeyFingerprint: 'different-test-token' }); });
         expect(mockFetch).toHaveBeenCalledTimes(2);
         expect(texts()).not.toContain('摘要标题');
