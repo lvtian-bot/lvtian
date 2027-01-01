@@ -5,6 +5,7 @@ import { useTranslation } from 'react-i18next';
 import { themedStyles, useAppColors } from '../utils/appearance';
 
 export const workNavigationButtonSize = 48;
+export const workNavigationCircleSize = 36;
 
 export function WorkNavigationButton({ onPress, action = 'close' }: { onPress: () => void; action?: 'back' | 'close' }) {
     const colors = useAppColors();
@@ -19,5 +20,5 @@ export function WorkNavigationButton({ onPress, action = 'close' }: { onPress: (
 
 const getStyles = themedStyles(colors => StyleSheet.create({
     button: { width: workNavigationButtonSize, height: workNavigationButtonSize, alignItems: 'center', justifyContent: 'center' },
-    circle: { width: 36, height: 36, borderRadius: 18, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
+    circle: { width: workNavigationCircleSize, height: workNavigationCircleSize, borderRadius: workNavigationCircleSize / 2, backgroundColor: colors.surface, alignItems: 'center', justifyContent: 'center' },
 }));

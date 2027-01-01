@@ -21,4 +21,6 @@
 .ag-page #ag-minutes { width: 6em }
 .ag-page .ag-empty { color: var(--textSecondary); text-align: center; padding: 36px 10px }
 .ag-page .ag-prose { white-space: pre-wrap; line-height: 1.65; margin-top: 6px }
+.ag-page:has(> .ag-transcript) { display: flex; flex-direction: column; height: 100%; padding-bottom: 0 }
+.ag-transcript { flex: 1; min-height: 0; overflow: auto; scrollbar-width: thin; overflow-anchor: none }
 .ag-conversation { display: flex; flex-direction: column; min-width: 0 }

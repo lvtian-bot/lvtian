@@ -1,17 +1,17 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import Icon from '@expo/vector-icons/MaterialIcons';
-import { conversationRows, mergeActivity } from '../../shared/subagentActivity';
+import { conversationRows, mergeActivity, type ConversationRow } from '../../shared/subagentActivity';
 import { SubagentConversationRow } from '../components/SubagentConversationRow';
 import { ChatMarkdownBubble, ChatTableViewport } from '../components/ChatMarkdownBubble';
 import { isPlainChatText } from '../utils/chatDate';
 import { useIsFocused } from '@react-navigation/native';
-import { Alert, AppState, FlatList, Modal, Pressable, StyleSheet, Text, View } from 'react-native';
+import { Alert, AppState, FlatList, type LayoutChangeEvent, Modal, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import type { SubagentDetail, SubagentSummary } from '../../shared/subagentProtocol';
 import { feedCardStyles } from '../components/feedCardStyles';
 import { PageTopBar } from '../components/PageTopBar';
-import { WorkNavigationButton, workNavigationButtonSize } from '../components/WorkNavigationButton';
+import { WorkNavigationButton, workNavigationButtonSize, workNavigationCircleSize } from '../components/WorkNavigationButton';
 import { usePageFeedback } from '../components/TabRefreshIndicator';
 import { PageStatus } from '../components/PageStatusSlot';
 import { usePageNetwork } from '../hooks/usePageRefresh';
@@ -82,6 +82,54 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
         return () => { clearInterval(timer); };
     }, [enabled, intervalMs, error, offline]);
     return { value, busy, offline, error, retry: () => retry.current?.() };
+}
+
+const historyAnchor = { minIndexForVisible: 0 };
+
+// 保留正常方向的下拉刷新。列表分批挂载、Markdown 重新排版时，按实测高度跟到底部。
+function useConversationScroll(latest: React.RefObject<SubagentDetail | undefined>) {
+    const list = useRef<FlatList<ConversationRow>>(null);
+    const sizes = useRef({ viewport: 0, content: 0 });
+    const offset = useRef(0);
+    // 旧页可能全部折叠进现有工具行，高度不变时也不能影响下一次进展更新。
+    const keepPositionFor = useRef<SubagentDetail | undefined>(undefined);
+    const follow = useRef(true);
+    const [readingHistory, setReadingHistory] = useState(false);
+    const setFollow = (enabled: boolean) => {
+        follow.current = enabled;
+        setReadingHistory(!enabled);
+    };
+    const updateSize = (key: 'viewport' | 'content', height: number) => {
+        sizes.current[key] = height;
+        const { viewport, content } = sizes.current;
+        if (viewport <= 0) return;
+        // 手动展开工具或翻页都不算新进展。原来不足一屏时，保持原点即可看到旧记录开头。
+        if (key === 'content' && latest.current && keepPositionFor.current === latest.current) {
+            keepPositionFor.current = undefined;
+            setFollow(content - viewport - offset.current <= 1);
+        } else if (follow.current && content > viewport) {
+            list.current?.scrollToOffset({ offset: content - viewport, animated: false });
+        }
+    };
+    const pause = () => setFollow(false);
+    const settle = ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+        const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
+        setFollow(contentSize.height - layoutMeasurement.height - contentOffset.y <= 1);
+    };
+    return {
+        preserveOnResize: () => { keepPositionFor.current = latest.current; },
+        listProps: {
+            ref: list,
+            maintainVisibleContentPosition: readingHistory ? historyAnchor : undefined,
+            onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => { offset.current = event.nativeEvent.contentOffset.y; },
+            onLayout: ({ nativeEvent }: LayoutChangeEvent) => updateSize('viewport', nativeEvent.layout.height),
+            onContentSizeChange: (_width: number, height: number) => updateSize('content', height),
+            onScrollBeginDrag: pause,
+            onScrollEndDrag: settle,
+            onMomentumScrollBegin: pause,
+            onMomentumScrollEnd: settle,
+        },
+    };
 }
 
 function SubagentDetailView({ summary, connection, onClose }: { summary: SubagentSummary; connection: AssistantHttpConnection; onClose: () => void }) {
@@ -155,6 +203,7 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
             ],
         );
     };
+    const { listProps, preserveOnResize } = useConversationScroll(latest);
     const nextBefore = older ? older.nextBefore : value?.nextBefore;
     const loadEarlier = async () => {
         if (olderRequest.current || nextBefore === undefined) return;
@@ -163,6 +212,7 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
         try {
             const page = await getSubagent(connection, summary.id, controller.signal, nextBefore);
             if (controller.signal.aborted) return;
+            preserveOnResize();
             setOlder(previous => previous ? mergeActivity(page, previous) : page);
             setOlderError(false);
         } catch {
@@ -186,17 +236,18 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
                 disabled={stopping}
                 onPress={onPressStop}
                 style={[styles.stopButton, stopping && styles.stopButtonDisabled]}>
-                <Text style={[styles.stopButtonText, body]}>
-                    {stopping ? t('subagents.stopping') : stopFailed ? t('common.retry') : t('subagents.stop')}
-                </Text>
+                <View style={styles.stopPill}>
+                    <Text style={[styles.stopButtonText, body]}>
+                        {stopping ? t('subagents.stopping') : stopFailed ? t('common.retry') : t('subagents.stop')}
+                    </Text>
+                </View>
             </Pressable> : <View style={styles.headerBalance} />}
         </PageTopBar>
+        {stopNotice ? <Text accessibilityRole="alert" style={[styles.stopError, body]}>{stopNotice}</Text> : null}
         <ChatTableViewport style={styles.detail}>
-            <FlatList refreshControl={feedback.refreshControl} data={displayRows} keyExtractor={row => String(row.seq)}
+            <FlatList {...listProps} refreshControl={feedback.refreshControl} data={displayRows} keyExtractor={row => String(row.seq)}
                 contentContainerStyle={feedCardStyles(colors).list}
                 ListHeaderComponent={<View>
-                    {stopNotice ? <Text accessibilityRole="alert" style={[styles.stopError, body]}>{stopNotice}</Text> : null}
-                    {endReason ? <Text style={[styles.secondary, body]}>{endReason}</Text> : null}
                     {(value?.historyUnavailable || (value && !displayRows.length && nextBefore === undefined)) &&
                         <Text style={[styles.secondary, body]}>{t('subagents.emptyDetail')}</Text>}
                     {olderError ? <WorkRefreshError onRetry={loadEarlier} /> : nextBefore !== undefined &&
@@ -204,7 +255,8 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
                             <Text style={[styles.link, body]}>{t('subagents.earlier')}</Text>
                         </Pressable>}
                 </View>}
-                renderItem={({ item }) => <SubagentConversationRow row={item} metrics={metrics}
+                ListFooterComponent={endReason ? <Text style={[styles.secondary, body]}>{endReason}</Text> : undefined}
+                renderItem={({ item }) => <SubagentConversationRow row={item} metrics={metrics} onToolToggle={preserveOnResize}
                     renderReply={text => isPlainChatText(text) && !/https?:\/\//i.test(text)
                         ? <Text selectable style={[styles.text, body]}>{text}</Text>
                         : <ChatMarkdownBubble text={text} metrics={metrics} plain />} />} />
@@ -277,8 +329,9 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     headerBalance: { width: workNavigationButtonSize },
     detail: { flex: 1, backgroundColor: colors.surface },
     headerTitle: { flex: 1, alignItems: 'center', paddingVertical: theme.spacing.sm },
-    stopButton: {
-        minHeight: 48,
+    stopButton: { minHeight: workNavigationButtonSize, justifyContent: 'center' },
+    stopPill: {
+        minHeight: workNavigationCircleSize,
         justifyContent: 'center',
         paddingHorizontal: theme.spacing.md,
         borderRadius: theme.radius.lg,
@@ -286,6 +339,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     },
     stopButtonDisabled: { opacity: 0.6 },
     stopButtonText: { color: colors.dangerText, fontWeight: '600' },
-    stopError: { color: colors.dangerText },
+    stopError: { color: colors.dangerText, paddingHorizontal: theme.spacing.md },
     action: { alignSelf: 'flex-start', minHeight: 48, justifyContent: 'center' },
 }));
