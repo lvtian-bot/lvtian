@@ -1,3 +1,5 @@
+import { validActivity } from '../../../shared/subagentActivity.ts';
+export { mergeActivity } from '../../../shared/subagentActivity.ts';
 import type { SubagentDetail, SubagentSummary } from '../../../shared/subagentProtocol';
 import type { AutomaticTask, AutomaticTaskHistory, AutomaticTaskResult } from '../../../src/types/automaticTasks';
 
@@ -45,19 +47,10 @@ export function validAgent(item: SubagentSummary) {
 }
 
 export function agentDetail(id: string, page: SubagentDetail, before?: number) {
-    if (!validAgent(page.agent) || page.agent.id !== id || !Array.isArray(page.activity)
-        || !page.activity.every(item => Number.isSafeInteger(item.seq) && typeof item.text === 'string'
-            && ['request', 'tool', 'reply'].includes(item.type))
+    if (!validAgent(page.agent) || page.agent.id !== id || !validActivity(page)
         || (page.nextBefore !== undefined && (!Number.isSafeInteger(page.nextBefore)
             || (before !== undefined && page.nextBefore >= before)))) throw new Error('invalid_detail');
     return page;
-}
-
-export function mergeActivity(older: SubagentDetail, latest: SubagentDetail) {
-    if (latest.agent.id !== older.agent.id) throw new Error('invalid_agent');
-    const rows = new Map(older.activity.map(item => [item.seq, item]));
-    for (const row of latest.activity) rows.set(row.seq, row);
-    return { ...latest, nextBefore: older.nextBefore, activity: [...rows.values()].sort((a, b) => a.seq - b.seq) };
 }
 
 export const products = ['gmail', 'calendar', 'drive', 'tasks'] as const;

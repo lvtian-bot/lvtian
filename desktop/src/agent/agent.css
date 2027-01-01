@@ -21,3 +21,4 @@
 .ag-page #ag-minutes { width: 6em }
 .ag-page .ag-empty { color: var(--textSecondary); text-align: center; padding: 36px 10px }
 .ag-page .ag-prose { white-space: pre-wrap; line-height: 1.65; margin-top: 6px }
+.ag-conversation { display: flex; flex-direction: column; min-width: 0 }

@@ -1,4 +1,5 @@
-import type { SubagentActivity, SubagentDetail, SubagentStopResponse, SubagentSummary } from '../../shared/subagentProtocol';
+import { refreshActivity, validActivity } from '../../shared/subagentActivity';
+import type { SubagentDetail, SubagentStopResponse, SubagentSummary } from '../../shared/subagentProtocol';
 import { requestAssistantJson, type AssistantHttpConnection } from './assistantHttpClient';
 import { ListSnapshotCache } from './ListSnapshotCache';
 
@@ -43,9 +44,7 @@ export function getSubagent(connection: AssistantHttpConnection, id: string, sig
     return requestAssistantJson<SubagentDetail>(connection, {
         path: `/api/subagents?id=${encodeURIComponent(id)}${cursor}`, timeoutMs: 15000, allowHttp: true, signal,
         decode(value): SubagentDetail {
-            if (!isRecord(value) || !isSummary(value.agent) || value.agent.id !== id || !Array.isArray(value.activity)
-                || !value.activity.every((row: unknown) => isRecord(row) && Number.isSafeInteger(row.seq)
-                    && typeof row.text === 'string' && ['request', 'tool', 'reply'].includes(String(row.type)))
+            if (!isRecord(value) || !isSummary(value.agent) || value.agent.id !== id || !validActivity(value)
                 || (value.throughSeq !== undefined && (typeof value.throughSeq !== 'number' || !Number.isSafeInteger(value.throughSeq)))
                 || (value.nextBefore !== undefined && (typeof value.nextBefore !== 'number' || !Number.isSafeInteger(value.nextBefore)))
                 || (value.endReason !== undefined && typeof value.endReason !== 'string')
@@ -61,27 +60,7 @@ export function getSubagent(connection: AssistantHttpConnection, id: string, sig
 export async function refreshSubagent(
     connection: AssistantHttpConnection, id: string, signal: AbortSignal, previous?: SubagentDetail,
 ): Promise<SubagentDetail> {
-    const latest = await getSubagent(connection, id, signal);
-    if (previous?.throughSeq === undefined || latest.throughSeq === undefined || latest.throughSeq < previous.throughSeq) return latest;
-
-    // The latest page may move by more than its size between refreshes. Read
-    // backwards to the previous cut before publishing the new activity.
-    const pages: SubagentActivity[][] = [latest.activity];
-    let cursor = latest.nextBefore;
-    while (cursor !== undefined && cursor > previous.throughSeq + 1) {
-        const page = await getSubagent(connection, id, signal, cursor);
-        if (page.historyUnavailable || (page.nextBefore !== undefined && page.nextBefore >= cursor)) {
-            throw new Error('invalid_subagent_history_cursor');
-        }
-        pages.push(page.activity);
-        cursor = page.nextBefore;
-    }
-
-    const activity = new Map(previous.activity.map(row => [row.seq, row]));
-    for (const page of pages) {
-        for (const row of page) activity.set(row.seq, row);
-    }
-    return { ...latest, activity: [...activity.values()], nextBefore: previous.nextBefore };
+    return refreshActivity(before => getSubagent(connection, id, signal, before), previous);
 }
 
 export function stopSubagent(connection: AssistantHttpConnection, id: string, signal: AbortSignal) {

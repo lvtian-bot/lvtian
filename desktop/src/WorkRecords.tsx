@@ -86,7 +86,7 @@ export function WorkRecords({ state, workspace, close, open, earlier, loading, f
         </div>}
         {tab !== 0 && <div className="work-module">
             {tab === 1 ? <Tasks workspace={workspace} online={state.phase === 'online'}/>
-                : <Subagents workspace={workspace} online={state.phase === 'online'}/>}
+                : <Subagents workspace={workspace} open={open} online={state.phase === 'online'}/>}
         </div>}
         <div className="work-list" hidden={!!turn || tab !== 0}>
             {groups.length === 0 && <p>{t('workRecords.empty')}</p>}

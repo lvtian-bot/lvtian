@@ -2,13 +2,19 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { SubagentDetail, SubagentSummary } from '../../../shared/subagentProtocol';
 import Icon from '../MaterialIcons';
+import { conversationRows, refreshActivity } from '../../../shared/subagentActivity';
+import { SubagentConversationRow } from '../../../src/components/SubagentConversationRow';
+import { ChatContent, type OpenFile } from '../ChatContent';
+import { useSettingsFont } from '../useSettingsFont';
 import { request } from '../client';
 import { Bar, Failure, useRead, type Connected } from './common';
 import { agentDetail, mergeActivity, validAgent } from './protocol';
 
 const endpoint = '/api/subagents';
 
-function Detail({ workspace, id, back }: Connected & { id: string; back: () => void }) {
+type AgentProps = Connected & { open: OpenFile };
+
+function Detail({ workspace, id, back, open }: AgentProps & { id: string; back: () => void }) {
     const { t } = useTranslation();
     const [stop, setStop] = useState<'idle' | 'requesting' | 'waiting' | 'failed' | 'unconfirmed'>('idle');
     const load = useCallback(async (before?: number) => {
@@ -16,19 +22,15 @@ function Detail({ workspace, id, back }: Connected & { id: string; back: () => v
         return agentDetail(id, await request<SubagentDetail>(workspace, path), before);
     }, [id, workspace]);
     const { value, busy, error, refresh } = useRead(load);
+    const metrics = useSettingsFont();
+    const rows = React.useMemo(() => value ? conversationRows(value) : [], [value]);
     const running = value?.agent.status === 'running';
     const stopping = stop === 'requesting' || stop === 'waiting';
     const earlier = () => refresh(async () => {
         if (!value || value.nextBefore === undefined) return load();
         return mergeActivity(await load(value.nextBefore), value);
     });
-    // 新一页和已载入记录重叠时合并。执行记录增长超过一页时保留新页的游标，以便向前翻阅。
-    const reload = useCallback(() => refresh(async () => {
-        const next = await load();
-        if (!value || value.throughSeq === undefined || next.throughSeq === undefined
-            || next.throughSeq < value.throughSeq || (next.nextBefore !== undefined && next.nextBefore > value.throughSeq + 1)) return next;
-        return mergeActivity(value, next);
-    }), [value, load, refresh]);
+    const reload = useCallback(() => refresh(() => refreshActivity(load, value)), [value, load, refresh]);
     useEffect(() => {
         if (!running || busy || error || stop === 'requesting') return;
         const resume = () => { if (document.visibilityState === 'visible') reload(); };
@@ -52,11 +54,10 @@ function Detail({ workspace, id, back }: Connected & { id: string; back: () => v
     };
     const reason = value?.endReason && t('subagents.reason.' + value.endReason, { defaultValue: '' });
     return <>
-        <Bar title={t('subagents.detail')} back={back} refresh={reload} busy={busy}/>
+        <Bar title={value ? value.agent.title || t('subagents.untitled') : t('subagents.detail')} back={back} refresh={reload} busy={busy}/>
         {error && <Failure retry={reload}/>}
         {value && <>
-            <h2>{value.agent.title || t('subagents.untitled')}</h2>
-            <div className="ag-line"><strong>{t('subagents.status.' + value.agent.status)}</strong>
+            <div className="ag-line"><small>{t('subagents.status.' + value.agent.status)}</small>
                 {running && <button className="ag-danger" disabled={stopping} onClick={stopAgent}>
                     {t(stopping ? 'subagents.stopping' : 'subagents.stop')}</button>}
             </div>
@@ -65,16 +66,15 @@ function Detail({ workspace, id, back }: Connected & { id: string; back: () => v
                 {t(stop === 'failed' ? 'subagents.stopFailed' : 'subagents.stopUnconfirmed')}</div>}
             {value.nextBefore !== undefined && <button onClick={earlier} disabled={busy}>{t('subagents.earlier')}</button>}
             {!value.activity.length && <small>{t('subagents.emptyDetail')}</small>}
-            {value.activity.map(item => <div key={item.seq} className="ag-block">
-                <small>{t('subagents.activity.' + item.type)}</small>
-                {item.type === 'tool' ? <details><summary>{item.text.split('\n', 1)[0].slice(0, 90)}</summary>
-                    <div className="ag-prose">{item.text}</div></details> : <div className="ag-prose">{item.text}</div>}
-            </div>)}
+            <div className="ag-conversation" style={{ fontSize: metrics.chatBody, lineHeight: metrics.chatLineHeight + 'px' }}>
+                {rows.map(row => <SubagentConversationRow key={row.seq} row={row} metrics={metrics}
+                    renderReply={content => <ChatContent content={content} open={open}/>}/>)}
+            </div>
         </>}
     </>;
 }
 
-export function AgentList({ workspace }: Connected) {
+export function AgentList({ workspace, open }: AgentProps) {
     const { t, i18n } = useTranslation();
     const [selected, select] = useState<string>();
     const { value, busy, error, refresh } = useRead(async () => {
@@ -89,7 +89,7 @@ export function AgentList({ workspace }: Connected) {
         document.addEventListener('visibilitychange', resume);
         return () => { clearTimeout(timer); document.removeEventListener('visibilitychange', resume); };
     }, [selected, busy, error, refresh]);
-    if (selected) return <Detail workspace={workspace} id={selected} back={() => { select(undefined); refresh(); }}/>;
+    if (selected) return <Detail workspace={workspace} open={open} id={selected} back={() => { select(undefined); refresh(); }}/>;
     return <>
         <Bar busy={busy} refresh={refresh}/>
         {error && <Failure retry={refresh}/>}
