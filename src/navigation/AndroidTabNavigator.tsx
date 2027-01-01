@@ -1,7 +1,6 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import {
     createNavigatorFactory,
-    getFocusedRouteNameFromRoute,
     type ParamListBase,
     TabActions,
     type TabActionHelpers,
@@ -40,7 +39,6 @@ type AndroidTabNavigatorProps = Pick<
     MaterialTopTabNavigatorProps,
     'children' | 'screenOptions' | 'backBehavior' | 'initialRouteName'
 > & {
-    swipeLocked?: boolean;
     renderTabBar: (props: AndroidTabBarRenderProps) => React.ReactNode;
 };
 
@@ -52,7 +50,6 @@ function AndroidTabNavigator({
     screenOptions,
     backBehavior,
     initialRouteName,
-    swipeLocked = false,
     renderTabBar,
 }: AndroidTabNavigatorProps) {
     const colors = useAppColors();
@@ -70,7 +67,6 @@ function AndroidTabNavigator({
     const settledRouteKey = useRef(activeRoute.key);
     const pendingRouteKey = useRef<string | undefined>(undefined);
     const [highlightedRouteKey, setHighlightedRouteKey] = useState<string>();
-    const isSwiping = useRef(false);
 
     const clearTabRequest = () => {
         pendingRouteKey.current = undefined;
@@ -85,9 +81,6 @@ function AndroidTabNavigator({
         }
     }, [activeRoute.key]);
 
-    const workRecordsOpen =
-        activeRoute.name === 'Chat' && getFocusedRouteNameFromRoute(activeRoute) === 'WorkRecords';
-
     return render(
         <TabView
             navigationState={state}
@@ -95,12 +88,7 @@ function AndroidTabNavigator({
             direction={direction}
             overScrollMode="never"
             lazy={({ route }) => descriptors[route.key].options.lazy === true}
-            swipeEnabled={
-                !swipeLocked &&
-                !workRecordsOpen &&
-                highlightedRouteKey === undefined &&
-                focusedOptions.swipeEnabled !== false
-            }
+            swipeEnabled={false}
             animationEnabled={focusedOptions.animationEnabled !== false}
             commonOptions={{ sceneStyle: { backgroundColor: colors.background } }}
             renderScene={({ route }) => descriptors[route.key].render()}
@@ -111,9 +99,9 @@ function AndroidTabNavigator({
                     navigation: navigation as unknown as MaterialTopTabBarProps['navigation'],
                     tabSelection: {
                         highlightedRouteKey,
-                        isLocked: () => pendingRouteKey.current !== undefined || isSwiping.current,
+                        isLocked: () => pendingRouteKey.current !== undefined,
                         request: routeKey => {
-                            if (pendingRouteKey.current !== undefined || isSwiping.current) {
+                            if (pendingRouteKey.current !== undefined) {
                                 return;
                             }
                             pendingRouteKey.current = routeKey;
@@ -136,16 +124,6 @@ function AndroidTabNavigator({
                     navigation.dispatch({ ...TabActions.jumpTo(route.name), target: state.key });
                 }
                 clearTabRequest();
-            }}
-            onSwipeStart={() => {
-                // A drag may already have started before the disabled swipe prop reaches native.
-                isSwiping.current = true;
-                clearTabRequest();
-                navigation.emit({ type: 'swipeStart' });
-            }}
-            onSwipeEnd={() => {
-                isSwiping.current = false;
-                navigation.emit({ type: 'swipeEnd' });
             }}
         />,
     );
