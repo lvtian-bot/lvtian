@@ -160,6 +160,32 @@ test('子智能体详情过滤 AGENTS.md 与系统注入消息，保留真实委
     ]);
 });
 
+test('工具只传脱敏的参数和文本结果预览，跨页保留调用编号，跳过继承记录和非文本内容', async () => {
+    const events = [
+        { seq: 1, type: 'tool/result', data: { message: { toolCallId: 'parent', content: [{ type: 'text', text: '父会话' }] } } },
+        { seq: 3, type: 'tool/call', data: { name: 'read', callId: 'a',
+            arguments: JSON.stringify({ path: 'notes.md', password: '不应显示' }) } },
+        { seq: 4, type: 'tool/result', data: { message: { source: { callId: 'a' }, isError: true, content: [
+            { type: 'image', data: '不应显示' }, { type: 'text', text: 'password=不应显示\n' + '文'.repeat(9000) },
+        ] }, meta: { private: '不应显示' } } },
+    ];
+    const client = {
+        listSessions: async () => ({ items: [childRow(sequenced({ seq: 2, mode: 'one-shot' }, 4))] }),
+        events: async ({ beforeSeq }) => ({ records: (beforeSeq ? events.slice(0, 2) : events.slice(2)).map(event => ({ event })), hasMore: true }),
+    };
+    const latest = await readSubagentDetail(client, 'child');
+    const older = await readSubagentDetail(client, 'child', latest.nextBefore);
+    assert.deepEqual(older.toolResults, []);
+    assert.equal(older.activity[0].callId, 'a');
+    assert.equal(JSON.parse(older.activity[0].input).path, 'notes.md');
+    assert.deepEqual(latest.activity, []);
+    assert.equal(latest.toolResults[0].callId, 'a');
+    assert.equal(latest.toolResults[0].failed, true);
+    assert.match(latest.toolResults[0].output, /文…$/);
+    assert.ok(latest.toolResults[0].output.length <= 8193);
+    assert.doesNotMatch(JSON.stringify([latest, older]), /不应显示|父会话/);
+});
+
 test('多子智能体并行时只停止目标子智能体，不影响其他任务和主聊天，并拒绝非子智能体 ID', async () => {
     const items = [
         { sessionId: 'main', origin: 'session', running: true, agentAvailable: true },

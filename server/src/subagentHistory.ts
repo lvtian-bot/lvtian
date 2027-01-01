@@ -1,6 +1,7 @@
 import type { SessionSummary, SessionWireEvent } from '@deepseek-ai/dsh-api-session-controller/types';
 import type {} from '@deepseek-ai/dsh-subagent';
-import type { SubagentActivity, SubagentDetail, SubagentSummary } from '../../shared/subagentProtocol.js';
+import type { SubagentActivity, SubagentDetail, SubagentSummary, SubagentToolResult } from '../../shared/subagentProtocol.js';
+import { redact } from './chatRedaction.js';
 import type { NativeTaskClient } from './nativeTaskClient.js';
 
 function summarize(item: SessionSummary, items: ReadonlyMap<string, SessionSummary>): SubagentSummary {
@@ -45,7 +46,20 @@ function isTaskRequestMessage(data: Record<string, unknown>): boolean {
     return info.kind === 'agent-message' || info.kind === 'user';
 }
 
-function activityOf(event: SessionWireEvent): SubagentActivity[] {
+// 详情会定时刷新。只发送脱敏后的有限文本，不传原始事件、附件或工具元数据。
+function preview(text: string): string {
+    return text.length > 8192 ? text.slice(0, 8192) + '…' : text;
+}
+
+function inputPreview(raw: unknown): string | undefined {
+    if (typeof raw !== 'string' || !raw) return;
+    try {
+        const input: unknown = JSON.parse(raw);
+        if (input && typeof input === 'object') return preview(JSON.stringify(redact(input), null, 2));
+    } catch { /* 旧记录中的非结构化参数不直接展示。 */ }
+}
+
+function activityOf(event: SessionWireEvent, results: SubagentToolResult[]): SubagentActivity[] {
     const data = record(event.data);
     let type: SubagentActivity['type'];
     let text: string;
@@ -60,9 +74,18 @@ function activityOf(event: SessionWireEvent): SubagentActivity[] {
             text = textContent(record(data.message).content);
             break;
         case 'tool/call':
-            type = 'tool';
-            text = typeof data.name === 'string' ? data.name : '';
-            break;
+            if (typeof data.name !== 'string' || !data.name) return [];
+            return [{ seq: event.seq, type: 'tool', text: data.name,
+                callId: typeof data.callId === 'string' ? data.callId : undefined, input: inputPreview(data.arguments) }];
+        case 'tool/result': {
+            const message = record(data.message);
+            const callId = record(message.source).callId ?? message.toolCallId;
+            if (typeof callId === 'string' && callId) {
+                results.push({ seq: event.seq, callId, failed: message.isError === true,
+                    output: preview(redact(textContent(message.content))) });
+            }
+            return [];
+        }
         default:
             return [];
     }
@@ -109,7 +132,9 @@ export async function readSubagentDetail(client: NativeTaskClient, id: string, b
         && typeof reason === 'string' ? reason : undefined;
     if (endReason === 'interrupted') agent.status = 'interrupted';
     const first = events[0]?.seq;
-    return { agent, activity: events.flatMap(activityOf), throughSeq: projection.asOfSeq,
+    const toolResults: SubagentToolResult[] = [];
+    const activity = events.flatMap(event => activityOf(event, toolResults));
+    return { agent, activity, toolResults, throughSeq: projection.asOfSeq,
         nextBefore: page.hasMore && first !== undefined && first > identity.seq + 1 ? first : undefined,
         endReason };
 }

@@ -831,11 +831,6 @@
         "interrupted": "已中断",
         "unknown": "状态未知"
       },
-      "activity": {
-        "request": "委派内容",
-        "tool": "工具调用",
-        "reply": "子智能体回复"
-      },
       "reason": {
         "aborted": "执行已停止",
         "blocked": "执行受阻",

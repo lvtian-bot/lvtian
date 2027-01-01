@@ -48,7 +48,17 @@ try {
                             assistantText: [messageId === 'second' ? '本周简报' : '上周简报'] } });
                     }
                     case '/api/subagents': return ok(!query.has('id') ? { agents: [agent] }
-                        : { agent, activity: [{ seq: 1, text: '核对资料', type: 'request' }] });
+                        : { agent, activity: [
+                            { seq: 1, text: '核对资料', type: 'request' },
+                            { seq: 2, text: '我会先比对两份记录。', type: 'reply' },
+                            { seq: 3, text: 'read', type: 'tool', callId: 'a', input: JSON.stringify({ path: '周报.md' }) },
+                            { seq: 4, text: 'grep', type: 'tool', callId: 'b', input: JSON.stringify({ pattern: '销售额' }) },
+                            { seq: 7, text: '两份记录的**销售额一致**。', type: 'reply' },
+                            { seq: 8, text: '再看看上周的记录', type: 'request' },
+                        ], toolResults: [
+                            { seq: 5, callId: 'b', failed: false, output: '找到两处匹配' },
+                            { seq: 6, callId: 'a', failed: false, output: '本周销售额为 10 万元。' },
+                        ] });
                     case '/api/subagents/stop':
                         if (body.id === agent.id) agent.status = 'interrupted';
                         return ok({ accepted: true });
@@ -81,6 +91,14 @@ try {
     await click('.work-tabs button:has-text("子智能体")');
     await click('.ag-entry:has-text("资料助手")');
     await text('核对资料').waitFor();
+    await page.locator('.ag-conversation strong:text-is("销售额一致")').waitFor();
+    assert.equal(await page.locator('.ag-block').count(), 0);
+    await text('2 次工具调用 · read、grep').click();
+    await text('读取 周报.md').click();
+    await text('本周销售额为 10 万元。').waitFor();
+    assert.equal(await text('找到两处匹配').count(), 0);
+    await text('2 次工具调用 · read、grep').click();
+    assert.equal(await text('本周销售额为 10 万元。').count(), 0);
     page.once('dialog', dialog => dialog.accept());
     await text('停止').click();
     await text('已中断').waitFor();

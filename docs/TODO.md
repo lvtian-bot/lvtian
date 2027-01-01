@@ -19,6 +19,7 @@
 - [ ] 暂时保留聊天键盘补丁，跟进 react-native-keyboard-controller [#1557](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1557) 和 [#1824](https://github.com/kirillzyusko/react-native-keyboard-controller/issues/1824)。待正式版聊天列表支持按固定底栏高度逐帧避让，真机验证动画同步和历史消息阅读位置后移除。[聊天键盘避让](分享与原生插件/原生定制替代方案.md#聊天键盘避让)
 - [ ] [个人 Agent 记忆机制研究](TODO/个人%20Agent%20记忆机制研究.md)：研究 Harness 如何从原始会话形成情景记忆，再选择、修正和遗忘。已有研究稿，下一步用脱敏样本比较漏记和误记，尚未实施。
 - [x] 手机主聊天右滑时气泡跟手移动，松手回位后再引用，保留输入草稿。✅ 2027-01-01 已通过本地自动化检查，未做真机手感验证。[主聊天交互](服务端/服务端架构与协议.md)
+- [x] 子智能体详情改为只读对话。✅ 2027-01-01 手机和桌面共用委派气泡、Markdown 回复和可展开的工具行，支持跨页查看工具结果。[子智能体执行记录](服务端/服务端架构与协议.md#子智能体执行记录)
 
 ## Bug 修复
 
