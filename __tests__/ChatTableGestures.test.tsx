@@ -2,6 +2,7 @@ import React from 'react';
 import ReactTestRenderer from 'react-test-renderer';
 import { Platform, View, type ViewProps } from 'react-native';
 import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
+import { withTiming } from 'react-native-reanimated';
 import { createGestureController } from 'react-native-gesture-handler/jest-utils';
 import { markdownSwipeRegions } from '../src/utils/markdownSwipeRegions';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
@@ -87,8 +88,10 @@ it('表格和代码左右滑动都没有引用入口，相邻正文仍可右滑�
         for (const detector of detectors) {
             const gesture = createGestureController(detector.props.gesture as PanGesture);
             gesture.begin({ absoluteX: 100, absoluteY: 100 });
-            gesture.activate();
+            gesture.activate({ absoluteX: 120, absoluteY: 100 });
+            gesture.update({ absoluteX: 170, absoluteY: 103 });
             gesture.end({ absoluteX: 175, absoluteY: 103 });
+            jest.mocked(withTiming).mock.lastCall![2]!(true);
         }
         expect(quote).toHaveBeenCalledTimes(2);
         renderer.root.findAll(node => typeof node.props.onLongPress === 'function')[0].props.onLongPress({ nativeEvent: { pageX: 90, pageY: 60 } });

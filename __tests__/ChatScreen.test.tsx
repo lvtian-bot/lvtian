@@ -553,46 +553,85 @@ describe('ChatScreen 输入区与操作菜单', () => {
         }
     });
 
-    it('右滑引用本人消息，短滑、左滑、斜滑、取消手势以及待发与生成中的消息不触发', async () => {
+    it('右滑时气泡跟手并逐渐增加阻力，回位结束才引用并保留草稿，无效手势和不可引用消息不触发', async () => {
         const item = { id: 'swipe', seq: 1, role: 'user', status: 'sent', content: '原消息', timestamp: 1 } as const;
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ credentialsStatus: 'ready', clearedSeq: 0, pendingSendQueue: [], messages: [item] });
             currentRenderer = ReactTestRenderer.create(<ChatScreen />);
         });
         const root = currentRenderer!.root;
+        const input = () => root.findByType(TextInput);
+        await ReactTestRenderer.act(async () => input().props.onChangeText('未发草稿'));
         const list = () => root.findByType(FlatList);
         const renderRow = () => list().props.renderItem({ item: list().props.data[0], index: 0 });
         let row!: ReactTestRenderer.ReactTestRenderer;
         await ReactTestRenderer.act(async () => { row = ReactTestRenderer.create(renderRow()); });
-        const swipe = (dx: number, dy: number, cancel = false) => ReactTestRenderer.act(async () => {
+        const animate = jest.mocked(Reanimated.withTiming);
+        const begin = () => {
             const gesture = createGestureController(row.root.findByType(GestureDetector).props.gesture as PanGesture);
             gesture.begin({ absoluteX: 100, absoluteY: 200 });
-            gesture.activate();
+            gesture.activate({ absoluteX: 117, absoluteY: 200 });
+            return gesture;
+        };
+        const release = (gesture: ReturnType<typeof begin>, dx: number, dy: number, cancel = false) => {
+            animate.mockClear();
             const end = { absoluteX: 100 + dx, absoluteY: 200 + dy };
             if (cancel) gesture.cancel(end);
             else gesture.end(end);
+        };
+        const finish = (finished = true) => ReactTestRenderer.act(async () => {
+            expect(animate).toHaveBeenCalledWith(0, expect.objectContaining({ duration: 160 }), expect.any(Function));
+            animate.mock.calls[0][2]!(finished);
         });
         const draft = () => root.findAllByProps({ testID: 'chat-draft-quote' });
-        await swipe(20, 0);
-        await swipe(-70, 0);
-        await swipe(50, 80);
-        await swipe(60, 0, true);
+        const drag = begin();
+        // 测试中的动画样式只在渲染时求值。
+        const position = async (dx: number) => {
+            drag.update({ absoluteX: 100 + dx, absoluteY: 200 });
+            await ReactTestRenderer.act(async () => row.update(renderRow()));
+            const bubble = row.root.findAllByProps({ testID: 'user-bubble-swipe' })
+                .find(node => typeof node.props.onLongPress === 'function')!;
+            return StyleSheet.flatten(bubble.props.style).transform[0].translateX;
+        };
+        const near = await position(36);
+        const far = await position(72);
+        expect(near).toBeGreaterThan(0);
+        expect(far).toBeGreaterThan(near);
+        expect((await position(108)) - far).toBeLessThan(far - near);
+        expect(await position(10)).toBe(0);
+        release(drag, 10, 0);
+        await finish();
+        for (const [dx, dy, cancel] of [[20, 0, false], [-70, 0, false], [50, 80, false], [60, 0, true]] as const) {
+            release(begin(), dx, dy, cancel);
+            await finish();
+        }
+        release(begin(), 52, 6);
+        await finish(false);
         expect(draft()).toHaveLength(0);
-        await swipe(52, 6);
+        release(begin(), 52, 6);
+        expect(draft()).toHaveLength(0);
+        await finish();
+        expect(input().props.value).toBe('未发草稿');
         expect(draft()[0].findAllByType(Text).map(node => node.props.children)).toContain(item.content);
         expect(root.findAllByType(ChatMessageMenu)).toHaveLength(0);
         await ReactTestRenderer.act(async () => draft()[0].findByType(TouchableOpacity).props.onPress());
+        // 回位期间引用资格变化，旧的完成回调不能再写入草稿。
+        release(begin(), 60, 0);
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ pendingSendQueue: [{ sessionId: 'main', messageId: item.id, content: item.content }] });
         });
         await ReactTestRenderer.act(async () => row.update(renderRow()));
-        await swipe(60, 0);
+        await finish();
+        expect(draft()).toHaveLength(0);
+        release(begin(), 60, 0);
+        expect(animate).not.toHaveBeenCalled();
         expect(draft()).toHaveLength(0);
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({ pendingSendQueue: [], messages: [{ ...item, role: 'assistant', status: 'processing' }] });
         });
         await ReactTestRenderer.act(async () => row.update(renderRow()));
-        await swipe(60, 0);
+        release(begin(), 60, 0);
+        expect(animate).not.toHaveBeenCalled();
         expect(draft()).toHaveLength(0);
         await ReactTestRenderer.act(async () => row.unmount());
     });
@@ -718,8 +757,9 @@ describe('ChatScreen 输入区与操作菜单', () => {
             const bubble = row.root.findByProps({ testID: `assistant-prose-split-text-${first.length}` });
             const gesture = createGestureController(bubble.findByType(GestureDetector).props.gesture as PanGesture);
             gesture.begin({ absoluteX: 40, absoluteY: 70 });
-            gesture.activate();
+            gesture.activate({ absoluteX: 64, absoluteY: 70 });
             gesture.end({ absoluteX: 96, absoluteY: 73 });
+            jest.mocked(Reanimated.withTiming).mock.lastCall![2]!(true);
         });
         expect(send).not.toHaveBeenCalled();
         expect(root.findByType(TextInput).props.value).toBe('请解释');
