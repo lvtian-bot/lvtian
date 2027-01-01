@@ -5,6 +5,7 @@ export type SwipeDirection = 'left' | 'right';
 
 export const swipeActivation = 16;
 export const swipeTolerance = 8;
+export const swipeDistance = 36;
 
 // 列表中的快捷操作只允许向指定方向起滑。原生识别器在激活前判失败，
 // 竖滑或反向越界后，直到下一次按下都不能重新加入竞争。
@@ -21,7 +22,7 @@ export function horizontalGate(direction: SwipeDirection) {
 export function completedSwipe(direction: SwipeDirection, dx: number, dy: number) {
     'worklet';
     const distance = direction === 'right' ? dx : -dx;
-    return distance >= 36 && distance >= 2 * Math.abs(dy);
+    return distance >= swipeDistance && distance >= 2 * Math.abs(dy);
 }
 
 export function useHorizontalAction(direction: SwipeDirection, action?: () => void,
