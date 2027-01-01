@@ -835,11 +835,6 @@
         "interrupted": "Interrupted",
         "unknown": "Unknown status"
       },
-      "activity": {
-        "request": "Assignment",
-        "tool": "Tool call",
-        "reply": "Subagent reply"
-      },
       "reason": {
         "aborted": "Execution was stopped",
         "blocked": "Execution was blocked",

@@ -1,7 +1,8 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import React from 'react';
-import { Alert, AppState, Text } from 'react-native';
+import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
+import { Alert, AppState, FlatList, Text } from 'react-native';
 import Renderer, { act } from 'react-test-renderer';
 import type { SubagentSummary } from '../shared/subagentProtocol';
 import { SubagentsScreen } from '../src/screens/SubagentsScreen';
@@ -229,7 +230,40 @@ describe('子智能体列表的本机快照', () => {
         expect(refresh).toHaveBeenCalledTimes(4);
     });
 
-    it('连续工具调用合并为可展开卡片，单次工具调用与非工具记录保持独立', async () => {
+    it('子智能体详情穿插回复和工具，按组展开并在原位显示结果', async () => {
+        list.mockResolvedValueOnce([fresh]);
+        jest.mocked(refreshSubagent).mockResolvedValueOnce({
+            agent: fresh,
+            activity: [
+                { seq: 1, type: 'request', text: '核对资料' },
+                { seq: 2, type: 'reply', text: '我先检查目录。' },
+                { seq: 3, type: 'tool', text: 'read', callId: 'a', input: JSON.stringify({ path: 'notes.md' }) },
+                { seq: 4, type: 'tool', text: 'grep', callId: 'b' },
+                { seq: 7, type: 'reply', text: '**核对完成**' },
+                { seq: 8, type: 'request', text: '再核对一次' },
+                { seq: 9, type: 'tool', text: 'bash' },
+            ], toolResults: [
+                { seq: 5, callId: 'b', failed: true, output: '找不到文件' },
+                { seq: 6, callId: 'a', failed: false, output: '原始内容' },
+            ],
+        });
+        await mount();
+        await press(fresh.title!);
+        const detail = renderer!.root.findAllByType(FlatList).at(-1)!;
+        expect(detail.props.data.map((row: { seq: number }) => row.seq)).toEqual([1, 2, 3, 7, 8, 9]);
+        expect(detail.findByType(EnrichedMarkdownText).props.markdown).toBe('**核对完成**');
+        expect(texts()).toEqual(expect.arrayContaining(['核对资料', '我先检查目录。', '再核对一次', 'bash']));
+        expect(texts()).not.toContain('委派内容');
+        await press('2 次工具调用 · read、grep · 含失败');
+        expect(texts()).not.toContain('原始内容');
+        await press('读取 notes.md');
+        expect(texts()).toContain('原始内容');
+        expect(texts()).not.toContain('找不到文件');
+        await press('grep · 失败');
+        expect(texts()).toContain('找不到文件');
+    });
+
+    it('旧记录只显示已有工具名，连续工具调用合并且可以反复展开', async () => {
         list.mockResolvedValueOnce([fresh]);
         jest.mocked(refreshSubagent).mockResolvedValueOnce({
             agent: fresh,
@@ -248,18 +282,16 @@ describe('子智能体列表的本机快照', () => {
         await mount();
         await press(fresh.title!);
 
-        // 单次工具调用维持独立卡片，不被折叠
-        expect(texts()).toContain('工具调用');
-        // 连续 5 次工具调用默认折叠为 1 张卡片，去重后取前 3 个工具名并加省略号
-        expect(texts()).toContain('5 次工具调用');
-        expect(texts()).toContain('read、grep、bash…');
+        expect(texts()).not.toContain('工具调用');
+        expect(texts()).toContain('read');
+        expect(texts()).toContain('5 次工具调用 · read、grep、bash…');
         expect(texts()).not.toContain('edit');
 
         // 点击展开显示完整列表，再次点击收起
-        await press('5 次工具调用 read、grep、bash…');
+        await press('5 次工具调用 · read、grep、bash…');
         expect(texts()).toContain('edit');
         expect(texts().filter(text => text === 'read')).toHaveLength(3);
-        await press('5 次工具调用 read、grep、bash…');
+        await press('5 次工具调用 · read、grep、bash…');
         expect(texts()).not.toContain('edit');
     });
 });
