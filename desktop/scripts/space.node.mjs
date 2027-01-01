@@ -190,23 +190,28 @@ test('动态摘要拆标题、相对时间、分页衔接与响应校验', () =>
     assert.equal(formatMomentClippedTime(now - 3 * 3600_000, now, t), 'moments.hoursAgo:3');
     assert.equal(formatMomentClippedTime(now - 2 * 86_400_000, now, t), 'moments.daysAgo:2');
 
-    const a = { id: '2026/12/a.md', title: 'a', summary: 'A', clippedAt: 3, revision: 'r1', filePath: '/a.md' };
-    const b = { id: '2026/12/b.md', title: 'b', summary: 'B', clippedAt: 2, revision: 'r2', filePath: '/b.md' };
-    const c = { id: '2026/12/c.md', title: 'c', summary: 'C', clippedAt: 1, revision: 'r3', filePath: '/c.md' };
-    assert.equal(isMomentsPage({ items: [a], nextCursor: null, canEditSummary: true }), true);
-    assert.equal(isMomentsPage({ items: [{ ...a, filePath: '' }], nextCursor: null, canEditSummary: true }), false);
+    const a = { id: 'a.md', title: 'a', summary: 'A', clippedAt: 3, revision: 'r1', filePath: '/a.md',
+        fileKey: 'a', editable: true, canRewrite: true };
+    const b = { ...a, id: 'b.md', title: 'b', summary: 'B', clippedAt: 2, revision: 'r2', filePath: '/b.md' };
+    const c = { ...a, id: '2026Q4/20261206/c.md', title: 'c', summary: 'C', clippedAt: 1, revision: 'r3', filePath: '/2026Q4/20261206/c.md' };
+    const page = { items: [a, b], nextCursor: 'c1', canEditClips: true, snapshot: 'original' };
+    assert.equal(isMomentsPage(page), true);
+    assert.equal(isMomentsPage({ items: [a], nextCursor: null, canEditSummary: true }), false);
+    assert.equal(isMomentsPage({ ...page, items: [{ ...a, filePath: '' }] }), false);
+    assert.equal(isMomentsPage({ ...page, items: [{ ...a, id: '2026/12/a.md', filePath: '/2026/12/a.md' }] }), false);
     assert.equal(decodeMomentRatingResult({ item: { ...a, rating: undefined }, status: 'saved' }, a.id), null);
     assert.equal(decodeMomentRatingResult({ item: { ...a, rating: 3.5 }, status: 'saved' }, a.id)?.item.rating, 3.5);
-    assert.equal(decodeMomentRewriteResult({ item: a, status: 'saved' }, a.id), null);
-    assert.equal(decodeMomentRewriteResult({ item: a, status: 'uploaded' }, a.id)?.status, 'uploaded');
+    assert.equal(decodeMomentRewriteResult({ item: a, status: 'saved' }, a.id)?.status, 'saved');
+    assert.equal(decodeMomentRewriteResult({ item: a, status: 'uploaded' }, a.id), null);
+    assert.equal(decodeMomentDeleteResult({ status: 'delete_failed' }), null);
     assert.equal(decodeMomentDeleteResult({ status: 'deleted' }), 'deleted');
 
     const firstTwo = mergeMomentsNextPage(
-        { items: [a, b], nextCursor: 'c1', canEditSummary: true },
-        { items: [b, c], nextCursor: 'c2', canEditSummary: true },
+        page, { ...page, items: [b, c], nextCursor: 'c2' },
     );
     assert.deepEqual(firstTwo.items.map(item => item.id), [a.id, b.id, c.id]);
-    const refreshed = mergeMomentsFirstPage(firstTwo, { items: [a, b], nextCursor: 'c1', canEditSummary: true });
+    const refreshed = mergeMomentsFirstPage(firstTwo, page);
+    assert.deepEqual(mergeMomentsFirstPage(firstTwo, { ...page, snapshot: 'moved' }).items, [a, b]);
     assert.deepEqual(refreshed.items.map(item => item.id), [a.id, b.id, c.id]);
     assert.equal(refreshed.nextCursor, 'c2');
     assert.deepEqual(updateMomentInPage(refreshed, b.id).items.map(item => item.id), [a.id, c.id]);

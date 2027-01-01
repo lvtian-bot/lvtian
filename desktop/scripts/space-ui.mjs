@@ -14,7 +14,8 @@ try {
         const disk = new Map();
         const flash = '~/nascence/闪念笔记.md';
         const archive = '~/nascence/7-闪念笔记';
-        const item = { id: 'sample', revision: 'r1', title: '剪藏文件名', filePath: '/project/clip.md',
+        const item = { id: '2026Q4/20261206/clip.md', revision: 'r1', title: '剪藏文件名', filePath: '/project/2026Q4/20261206/clip.md',
+            fileKey: 'archived', editable: true, canRewrite: true,
             clippedAt: Date.now(), summary: '## 剪藏测试文章\n\n第一段摘要正文', rating: 0, sourceUrl: 'https://example.org/article' };
         let releaseFirstRating;
         window.finishFirstRating = () => releaseFirstRating?.();
@@ -52,7 +53,7 @@ try {
                 }
                 if (pathname === '/api/files/conditional') { window.flash = body.content; return ok({ success: true }); }
                 if (pathname === '/api/files/copy') return ok({ success: true });
-                if (pathname === '/api/moments') return ok({ items: [item], nextCursor: null, canEditSummary: true });
+                if (pathname === '/api/moments') return ok({ items: [item], nextCursor: null, canEditClips: true, snapshot: 'vault' });
                 if (pathname === '/api/moments/content') return ok({ content: '# 剪藏正文' });
                 if (pathname === '/api/moments/rating') {
                     if (body.revision === 'r1') {
@@ -61,7 +62,7 @@ try {
                     }
                     return ok({ item: { ...item, rating: 1, revision: 'r3' }, status: 'saved' });
                 }
-                if (pathname === '/api/moments/summary') return ok({ item: { ...item, summary: '# 重写后的标题\n\n新的摘要', revision: 'r4' }, status: 'uploaded' });
+                if (pathname === '/api/moments/summary') return ok({ item: { ...item, summary: '# 重写后的标题\n\n新的摘要', revision: 'r4' }, status: 'saved' });
                 if (pathname === '/api/moments/delete') return ok({ status: 'deleted' });
                 return ok([]);
             },
@@ -111,10 +112,15 @@ try {
     await wait('讨论文章 · 重写后的标题');
     await tab('空间');
     await click('删除');
+    await wait('确定从笔记仓库删除《重写后的标题》吗？这会删除唯一一份剪藏正文，无法在动态中撤销。');
+    await click('取消');
+    assert.equal(await page.evaluate(() => window.calls.some(([route]) => route === '/api/moments/delete')), false);
+    await click('删除');
     await click('确认');
     await wait('空空如也');
     const edits = await page.evaluate(() => window.calls.filter(([route, body]) => route.startsWith('/api/moments/') && body));
     assert.deepEqual(edits.map(([, body]) => body.revision), ['r1', 'r2', 'r3', 'r4']);
+    assert.deepEqual(edits.at(-1)[1], { id: '2026Q4/20261206/clip.md', revision: 'r4', fileKey: 'archived', confirmDelete: true });
     await tab('闪念');
     await wait('原有闪念');
     await page.getByRole('button', { name: /2025.md/ }).click();

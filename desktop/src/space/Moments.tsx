@@ -6,7 +6,10 @@ import {
     decodeMomentRatingResult,
     decodeMomentRewriteResult,
     formatMomentClippedTime,
+    isMomentChanged,
     isMomentsPage,
+    momentContentPath,
+    momentTarget,
     mergeMomentsFirstPage,
     mergeMomentsNextPage,
     MOMENT_TIME_TICK_MS,
@@ -76,7 +79,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
 
     const saveFirstPage = useCallback((next: MomentsPage) => {
         cachedFirstPage.current = next;
-        api.set('moments', next).catch(() => {});
+        api.set('moments-v2', next).catch(() => {});
     }, [api]);
 
     const load = useCallback(async (cursor: string | null) => {
@@ -122,7 +125,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
     const enter = useCallback(async () => {
         if (!alive.current || detailRef.current || !needsPageRefresh(lastSuccess.current)) return;
         if (!cachedFirstPage.current) {
-            cacheRead.current ??= api.get<MomentsPage>('moments').catch(() => null);
+            cacheRead.current ??= api.get<MomentsPage>('moments-v2').catch(() => null);
             const cached = await cacheRead.current;
             if (!alive.current || detailRef.current || !needsPageRefresh(lastSuccess.current)) return;
             if (cached && isMomentsPage(cached) && !cachedFirstPage.current) {
@@ -175,11 +178,11 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
         setReading(true);
         setEditError('');
         try {
-            const { content } = await api.request<{ content: string }>('/api/moments/content?id=' + encodeURIComponent(item.id));
+            const { content } = await api.request<{ content: string }>(momentContentPath(item.id, item.fileKey));
             if (typeof content !== 'string') throw new Error('Invalid article');
             if (alive.current && current === contentSeq.current) show({ title, content });
-        } catch {
-            if (alive.current && current === contentSeq.current) setEditError('editor.loadFileFailed');
+        } catch (error) {
+            if (alive.current && current === contentSeq.current) setEditError(isMomentChanged(error) ? 'moments.changed' : 'editor.loadFileFailed');
         } finally {
             if (alive.current && current === contentSeq.current) setReading(false);
         }
@@ -195,7 +198,8 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
     };
 
     const edit = async (item: Moment, action: EditAction) => {
-        if (!onlineRef.current || !page?.canEditSummary || activeRead.current) return;
+        if (!onlineRef.current || !page?.canEditClips || !item.editable || activeRead.current
+            || lastSuccess.current === undefined || (action === 'rewrite' && !item.canRewrite)) return;
         const isRating = action === 'up' || action === 'down';
         if (activeEdit.current !== null) {
             if (isRating && activeRating.current?.id === item.id) activeRating.current.directions.push(action);
@@ -211,42 +215,37 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
                 const directions: RatingDirection[] = [action];
                 activeRating.current = { id: item.id, directions };
                 let current = item;
-                let uploadFailed = false;
                 for (const direction of directions) {
                     const raw = await api.request<unknown>('/api/moments/rating', {
-                        id: current.id, revision: current.revision, direction,
+                        ...momentTarget(current), direction,
                     });
                     if (!alive.current || activeEdit.current !== id) return;
                     const decoded = decodeMomentRatingResult(raw, item.id);
                     if (!decoded) throw new Error('Invalid rating');
                     current = decoded.item;
-                    uploadFailed = decoded.status === 'upload_failed';
                     updateCard(item.id, current);
                 }
-                if (uploadFailed) setEditError('editor.uploadFailedMessage');
             } else if (action === 'rewrite') {
                 const raw = await api.request<unknown>('/api/moments/summary', {
-                    id: item.id, revision: item.revision, action: 'regenerate',
+                    ...momentTarget(item), action: 'regenerate',
                 });
                 if (!alive.current || activeEdit.current !== id) return;
                 const decoded = decodeMomentRewriteResult(raw, item.id);
                 if (!decoded) throw new Error('Invalid summary');
                 updateCard(item.id, decoded.item);
-                if (decoded.status === 'upload_failed') setEditError('editor.uploadFailedMessage');
             } else {
                 const raw = await api.request<unknown>('/api/moments/delete', {
-                    id: item.id, revision: item.revision,
+                    ...momentTarget(item), confirmDelete: true,
                 });
                 if (!alive.current || activeEdit.current !== id) return;
                 const status = decodeMomentDeleteResult(raw);
                 if (!status) throw new Error('Invalid delete');
                 updateCard(item.id);
-                if (status === 'delete_failed') setEditError('moments.cloudDeleteFailed');
             }
-        } catch {
+        } catch (error) {
             if (alive.current && activeEdit.current === id) {
-                if (isRating) queuedRefresh.current = true;
-                setEditError(action === 'delete' ? 'browser.deleteFailed' : 'workRecords.failed');
+                if (isRating && !isMomentChanged(error)) queuedRefresh.current = true;
+                setEditError(isMomentChanged(error) ? 'moments.changed' : action === 'delete' ? 'browser.deleteFailed' : 'workRecords.failed');
             }
         } finally {
             if (alive.current && activeEdit.current === id) {
@@ -276,13 +275,13 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
         <Top title={t('tabs.moments')} back={back} refresh={online ? () => load(null) : undefined} busy={loading === 'refresh'} />
         <Message error={topError} />
         {(reading || (loading === 'refresh' && !page?.items.length)) && <small>{t('common.loading')}</small>}
-        {page?.canEditSummary === false && page.items.length > 0 && (
+        {page?.canEditClips === false && page.items.length > 0 && (
             <p className="sp-moment-notice">{t('common.actions')} · {t('moments.actionsUnavailable')}</p>
         )}
         {page && page.items.length === 0 && !failure && !loading && <p>{t('browser.emptyTitle')}</p>}
         {page?.items.map(item => {
             const { title, body } = splitMomentSummary(item.summary, item.title);
-            const disabled = !online || !page.canEditSummary || !!editing || !!loading;
+            const disabled = !online || !page.canEditClips || !item.editable || lastSuccess.current === undefined || !!editing || !!loading;
             const ratingDisabled = disabled && !(online && editing?.rating && editing.id === item.id);
             const ratingLabel = item.rating === undefined ? t('moments.unrated') : t('moments.rating', { score: item.rating });
             return <section className="sp-card sp-moment-card" key={item.id}>
@@ -313,7 +312,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
                     <div className="sp-moment-actions">
                         <CardAction icon="delete-outline" label={t('common.delete')} disabled={disabled}
                             onPress={() => ask({ item, title })} />
-                        <CardAction icon="edit-note" label={t('moments.rewrite')} disabled={disabled}
+                        <CardAction icon="edit-note" label={t('moments.rewrite')} disabled={disabled || !item.canRewrite}
                             onPress={() => edit(item, 'rewrite')} />
                         <CardAction icon="chat-bubble-outline" label={t('moments.discuss')} disabled={!item.filePath}
                             onPress={() => discuss(item.filePath!, title)} />
@@ -342,7 +341,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
                 <button disabled={!online || !!editing || !!loading} onClick={loadMore}>{t('common.loadMore')}</button>
             </div>
         ) : null}
-        {confirm && <Confirm danger text={t('browser.confirmDelete', { fileName: confirm.title })}
+        {confirm && <Confirm danger text={t('moments.confirmDelete', { fileName: confirm.title })}
             onCancel={() => ask(undefined)} onAccept={() => edit(confirm.item, 'delete')} />}
     </section>;
 }

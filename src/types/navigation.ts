@@ -40,7 +40,7 @@ export type RootStackParamList = {
         workspace?: boolean;
         initialLine?: number;
         chatFile?: { serverIdentity: string };
-        moment?: { id: string; serverIdentity: string } }
+        moment?: { id: string; fileKey: string; serverIdentity: string } }
         | { source: 'message'; text: string; assistantServerIdentity?: string;
             filePath?: never; title?: never; workspace?: never; chatFile?: never; moment?: never };
     Editor: { filePath: string; source?: 'server' | 'local'; initialContent?: string; title?: string; expectedMtime?: number };

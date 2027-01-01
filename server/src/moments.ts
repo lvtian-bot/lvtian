@@ -1,105 +1,24 @@
+import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
-import { lstat, readdir, realpath } from 'node:fs/promises';
+import { constants, type Stats } from 'node:fs';
+import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
-import { parse } from 'yaml';
 import { FileManager, FileManagerError } from './fileManager.js';
+import { clipHeader, hasClipHeader, isClipWeek, isMomentId, parseMoment, quarterPattern, type Moment } from './momentClip.js';
 
-const yearPattern = /^\d{4}$/;
-const monthPattern = /^(0[1-9]|1[0-2])$/;
-// eslint-disable-next-line no-control-regex -- Windows 路径和控制字符不属于归档文件名。
-const filePattern = /^[^/\\:\u0000-\u001f\u007f]+\.md$/;
 const pageSize = 20;
+const maxBytes = 5 * 1024 * 1024;
+const maxHeader = 64 * 1024;
+// eslint-disable-next-line no-bitwise -- 禁止跟随尾段链接，文件被替换成管道时也不能阻塞读取。
+const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
-type UploadResult = 'uploaded' | 'upload_failed';
-type DeleteResult = 'deleted' | 'delete_failed';
-export type RatingDirection = 'up' | 'down';
-export interface Moment {
-    id: string;
-    filePath: string;
-    title: string;
-    sourceUrl?: string;
-    clippedAt: number;
-    summary: string;
-    revision: string;
-    rating?: number;
-}
+interface Cursor { id: string; clippedAt: number }
+interface Entry extends Cursor { fileKey: string; moment?: Moment }
 
-function publicSource(source: string): string | undefined {
-    try {
-        const url = new URL(source);
-        if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) return;
-        // 与 Web Clipper 发往 Telegram 的原文链接一致。
-        url.search = '';
-        url.hash = '';
-        return url.href;
-    } catch { /* 无效的旧来源仍可展示摘要。 */ }
-}
-
-export function isMomentId(value: unknown): value is string {
-    if (typeof value !== 'string') return false;
-    const [year, month, file, ...rest] = value.split('/');
-    return rest.length === 0 && yearPattern.test(year) && monthPattern.test(month)
-        && filePattern.test(file);
-}
-
-function captureTime(created: unknown, fallback: number): number {
-    if (typeof created !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:$|T)/.test(created)) return fallback;
-    const calendarDate = Date.parse(created.slice(0, 10));
-    const clippedAt = Date.parse(created.length === 10 ? created + 'T00:00:00' : created);
-    return Number.isFinite(clippedAt) && Number.isFinite(calendarDate)
-        && new Date(calendarDate).toISOString().slice(0, 10) === created.slice(0, 10) ? clippedAt : fallback;
-}
-
-function parseMoment(id: string, filePath: string, content: string, fallback: number): Moment | null {
-    const header = /^\uFEFF?---\r?\n([\s\S]*?)\r?\n---[ \t]*\r?\n(?:[ \t]*\r?\n)*#[ \t]+总结提炼[ \t]*\r?\n/.exec(content);
-    if (!header) return null;
-    const section = content.slice(header[0].length);
-    // 模板在分隔线之前留两空行、之后留一空行，区分摘要中的普通分隔线。
-    const separator = /(?:^|\r?\n)(?:[ \t]*\r?\n){2}---[ \t]*\r?\n[ \t]*\r?\n/.exec(section);
-    if (!separator) return null;
-    let metadata: unknown;
-    try { metadata = parse(header[1]); } catch { return null; }
-    if (!metadata || typeof metadata !== 'object' || !('note_type' in metadata)
-        || metadata.note_type !== '文献笔记' || !('source' in metadata) || typeof metadata.source !== 'string') return null;
-    const rawRating = 'rating' in metadata ? metadata.rating : undefined;
-    const rating = typeof rawRating === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(rawRating)
-        ? Number(rawRating) : rawRating;
-    return {
-        id, filePath,
-        // 剪藏的 YAML 没有标题字段，转换器已将文章标题用于文件名。
-        title: path.posix.basename(id, '.md'),
-        sourceUrl: publicSource(metadata.source),
-        clippedAt: captureTime('created' in metadata ? metadata.created : undefined, fallback),
-        summary: section.slice(0, separator.index).trim(),
-        revision: createHash('sha256').update(content).digest('hex'),
-        ...(typeof rating === 'number' && Number.isFinite(rating) ? { rating } : {}),
-    };
-}
-
-function isMissing(error: unknown): boolean {
-    return (error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
-}
-
-function isUnreadableClip(error: unknown): boolean {
-    return isMissing(error) || (error instanceof FileManagerError && ['ENOENT', 'LIMIT_EXCEEDED'].includes(error.code));
-}
-
-async function directories(parent: string, pattern: RegExp): Promise<string[]> {
-    try {
-        return (await readdir(parent, { withFileTypes: true }))
-            .filter(entry => entry.isDirectory() && pattern.test(entry.name))
-            .map(entry => entry.name).sort().reverse();
-    } catch (error) {
-        if (isMissing(error)) return [];
-        throw error;
-    }
-}
-
-function compare(left: Pick<Moment, 'id' | 'clippedAt'>, right: Pick<Moment, 'id' | 'clippedAt'>): number {
+function compare(left: Cursor, right: Cursor): number {
     return right.clippedAt - left.clippedAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
 }
 
-interface Cursor { id: string; clippedAt: number }
 function decodeCursor(encoded: string): Cursor | null {
     if (!/^[A-Za-z0-9_-]{1,2048}$/.test(encoded)) return null;
     try {
@@ -112,133 +31,154 @@ function decodeCursor(encoded: string): Cursor | null {
     return null;
 }
 
-interface CachedMomentEntry {
-    mtimeMs: number;
-    ctimeMs: number;
-    size: number;
-    ino: number;
-    moment: Moment | null;
+function unavailable(error: unknown): boolean {
+    return error instanceof FileManagerError || ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM', 'EISDIR']
+        .includes((error as NodeJS.ErrnoException)?.code ?? '');
+}
+
+// 原始正文的 revision 交给 Web Clipper；另用真实路径和文件身份防止同名替换、换库后沿用旧确认。
+function keyFor(filename: string, stats: Stats): string | null {
+    if (!stats.isFile() || stats.nlink !== 1 || !stats.size || stats.size > maxBytes) return null;
+    return createHash('sha256').update(JSON.stringify([
+        filename, stats.dev, stats.ino, stats.ctimeMs, stats.mtimeMs, stats.size,
+    ])).digest('hex');
+}
+
+function configuredRoot(files: FileManager, setting?: string): string | undefined {
+    if (!setting || (!path.isAbsolute(setting) && !setting.startsWith('~/')) || setting.split(/[/\\]/).includes('..')
+        || setting.includes('\0')) return;
+    const { homeDir, allowedRoot } = files.getSystemInfo();
+    const root = setting.startsWith('~/') ? path.join(homeDir, setting.slice(2)) : path.resolve(setting);
+    const relative = path.relative(allowedRoot, root);
+    if (relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) return root;
 }
 
 export class MomentsArchive {
-    private readonly files: FileManager;
-    private readonly root: string;
-    private readonly cache = new Map<string, CachedMomentEntry>();
+    private readonly root: string | undefined;
+    private cache = new Map<string, Entry>();
+    private scanning?: Promise<Entry[]>;
 
-    constructor(workspace: string) {
-        this.files = new FileManager(workspace, workspace);
-        this.root = path.join(this.files.getSystemInfo().workspaceDir, 'moments');
+    constructor(private readonly files: FileManager, setting?: string) {
+        this.root = configuredRoot(files, setting);
     }
 
     invalidate(id: string): void {
         this.cache.delete(id);
     }
 
-    private async locate(id: string) {
-        if (!isMomentId(id)) return null;
-        const filename = path.join(this.root, ...id.split('/'));
-        const stats = await lstat(filename);
-        return stats.isFile() && await realpath(filename) === filename ? { filename, stats } : null;
-    }
-
-    async readContent(id: string): Promise<string | null> {
+    // 既要受通用文件边界与保护目录约束，又不能跟随剪藏根或其下的任何符号链接。
+    private async entries(dir: string) {
         try {
-            const file = await this.locate(id);
-            if (!file) return null;
-            const { filename, stats } = file;
-            const { content } = await this.files.readFileContent(filename);
-            return parseMoment(id, filename, content, stats.birthtimeMs || stats.mtimeMs) ? content : null;
+            if (this.files.resolvePath(dir) !== dir || await realpath(dir) !== dir) return [];
+            return await readdir(dir, { withFileTypes: true });
         } catch (error) {
-            if (isUnreadableClip(error)) return null;
+            if (unavailable(error)) return [];
             throw error;
         }
     }
 
-    async read(id: string, options?: { useCache?: boolean }): Promise<Moment | null> {
-        try {
-            const file = await this.locate(id);
-            if (!file) {
-                this.cache.delete(id);
-                return null;
-            }
-            const { filename, stats } = file;
-            if (options?.useCache) {
-                const cached = this.cache.get(id);
-                if (cached
-                    && cached.mtimeMs === stats.mtimeMs
-                    && cached.ctimeMs === stats.ctimeMs
-                    && cached.size === stats.size
-                    && cached.ino === stats.ino) {
-                    return cached.moment;
+    private async ids(): Promise<string[]> {
+        if (!this.root) return [];
+        const top = await this.entries(this.root);
+        const ids = top.filter(item => item.isFile() && isMomentId(item.name)).map(item => item.name);
+        for (const quarter of top) {
+            if (!quarter.isDirectory() || !quarterPattern.test(quarter.name)) continue;
+            const dir = path.join(this.root, quarter.name);
+            for (const week of await this.entries(dir)) {
+                if (!week.isDirectory() || !isClipWeek(quarter.name, week.name)) continue;
+                for (const file of await this.entries(path.join(dir, week.name))) {
+                    if (file.isFile() && isMomentId(file.name)) ids.push(`${quarter.name}/${week.name}/${file.name}`);
                 }
             }
-            const { content } = await this.files.readFileContent(filename);
-            const moment = parseMoment(id, filename, content, stats.birthtimeMs || stats.mtimeMs);
-            this.cache.set(id, {
-                mtimeMs: stats.mtimeMs,
-                ctimeMs: stats.ctimeMs,
-                size: stats.size,
-                ino: stats.ino,
-                moment,
-            });
-            return moment;
+        }
+        return ids;
+    }
+
+    private async load(id: string, headerOnly: boolean, cached?: Entry): Promise<{ entry: Entry; content?: string } | null> {
+        if (!this.root || !isMomentId(id)) return null;
+        const filename = path.join(this.root, ...id.split('/'));
+        try {
+            const stats = await lstat(filename);
+            const fileKey = keyFor(filename, stats);
+            if (!fileKey || this.files.resolvePath(filename) !== filename) return null;
+            if (headerOnly && cached?.fileKey === fileKey) return { entry: cached };
+            const handle = await open(filename, readFlags);
+            try {
+                if (keyFor(filename, await handle.stat()) !== fileKey || await realpath(filename) !== filename) return null;
+                const limit = headerOnly ? Math.min(stats.size, maxHeader) : stats.size;
+                const bytes = Buffer.allocUnsafe(limit);
+                let length = 0;
+                while (length < limit) {
+                    const size = headerOnly ? Math.min(8192, limit - length) : limit - length;
+                    const { bytesRead } = await handle.read(bytes, length, size, length);
+                    if (!bytesRead) return null;
+                    length += bytesRead;
+                    if (headerOnly && hasClipHeader(bytes.toString('utf8', 0, length))) break;
+                }
+                if (keyFor(filename, await handle.stat()) !== fileKey || keyFor(filename, await lstat(filename)) !== fileKey
+                    || await realpath(filename) !== filename) return null;
+                const fallback = stats.birthtimeMs || stats.mtimeMs;
+                if (headerOnly) {
+                    const header = clipHeader(bytes.toString('utf8', 0, length), fallback);
+                    return header ? { entry: { id, fileKey, clippedAt: header.clippedAt } } : null;
+                }
+                if (!isUtf8(bytes) || !hasClipHeader(bytes.toString('utf8', 0, maxHeader))) return null;
+                const content = bytes.toString('utf8');
+                const moment = parseMoment(id, filename, fileKey, content, fallback);
+                return moment ? { entry: { id, fileKey, clippedAt: moment.clippedAt, moment }, content } : null;
+            } finally { await handle.close(); }
         } catch (error) {
-            if (isUnreadableClip(error)) {
-                this.cache.delete(id);
-                return null;
-            }
+            if (unavailable(error)) return null;
             throw error;
         }
+    }
+
+    async read(id: string) {
+        const result = await this.load(id, false);
+        const moment = result?.entry.moment;
+        return moment && result?.content !== undefined ? { moment, content: result.content } : null;
+    }
+
+    private async scan(): Promise<Entry[]> {
+        const ids = await this.ids();
+        const next = new Map<string, Entry>();
+        for (let start = 0; start < ids.length; start += 16) {
+            const batch = ids.slice(start, start + 16);
+            const results = await Promise.all(batch.map(id => this.load(id, true, this.cache.get(id))));
+            for (const result of results) if (result) next.set(result.entry.id, result.entry);
+        }
+        this.cache = next;
+        return [...next.values()].sort(compare);
     }
 
     async list(encoded: string | null) {
         const cursor = encoded === null ? null : decodeCursor(encoded);
         if (encoded !== null && !cursor) return null;
-        try {
-            if (!(await lstat(this.root)).isDirectory() || await realpath(this.root) !== this.root) {
-                this.cache.clear();
-                return { items: [], nextCursor: null };
-            }
-        } catch (error) {
-            if (isMissing(error)) {
-                this.cache.clear();
-                return { items: [], nextCursor: null };
-            }
-            throw error;
-        }
-        const seenIds = new Set<string>();
-        let items: Moment[] = [];
-        for (const year of await directories(this.root, yearPattern)) {
-            const yearDir = path.join(this.root, year);
-            for (const month of await directories(yearDir, monthPattern)) {
-                const folder = `${year}/${month}`;
-                const monthDir = path.join(yearDir, month);
-                if (await realpath(monthDir).catch(error => { if (isMissing(error)) return null; throw error; }) !== monthDir) continue;
-                const ids = (await readdir(monthDir, { withFileTypes: true }).catch(error => {
-                    if (isMissing(error)) return [];
-                    throw error;
-                })).filter(entry => entry.isFile()).map(entry => `${folder}/${entry.name}`).filter(isMomentId);
-                for (const id of ids) seenIds.add(id);
-                // 缺少 created 的文件可能在归档月份之外创建。逐批比较真实排序键，
-                // 保留当前页和下一条，避免按目录剪枝造成漏项。
-                for (let start = 0; start < ids.length; start += 16) {
-                    for (const clip of await Promise.all(ids.slice(start, start + 16).map(id => this.read(id, { useCache: true })))) {
-                        if (clip && (!cursor || compare(clip, cursor) > 0)) items.push(clip);
-                    }
-                    items = items.sort(compare).slice(0, pageSize + 1);
+        this.scanning ??= this.scan().finally(() => { this.scanning = undefined; });
+        const entries = await this.scanning;
+        const snapshot = createHash('sha256');
+        for (const entry of entries) snapshot.update(entry.fileKey);
+        const candidates = cursor ? entries.filter(entry => compare(entry, cursor) > 0) : entries;
+        const items: Moment[] = [];
+        // 只为本页生成摘要和全文版本，不把正文留在内存索引中。
+        let index = 0;
+        while (index < candidates.length && items.length < pageSize) {
+            const batch = candidates.slice(index, index + Math.min(4, pageSize - items.length));
+            index += batch.length;
+            const cards = await Promise.all(batch.map(async entry => {
+                if (!entry.moment) {
+                    const card = (await this.read(entry.id))?.moment;
+                    if (card?.fileKey === entry.fileKey) entry.moment = card;
                 }
-            }
+                return entry.moment;
+            }));
+            for (const card of cards) if (card) items.push(card);
         }
-        for (const cachedId of this.cache.keys()) {
-            if (!seenIds.has(cachedId)) this.cache.delete(cachedId);
-        }
-        const hasMore = items.length > pageSize;
-        if (hasMore) items.pop();
         const last = items.at(-1);
-        const nextCursor = hasMore && last ? Buffer.from(JSON.stringify({
+        const nextCursor = index < candidates.length && last ? Buffer.from(JSON.stringify({
             id: last.id, clippedAt: last.clippedAt,
         })).toString('base64url') : null;
-        return { items, nextCursor };
+        return { items, nextCursor, snapshot: snapshot.digest('hex') };
     }
 }
 
@@ -260,33 +200,20 @@ export class ClipperMomentsClient {
 
     get configured(): boolean { return this.url !== undefined; }
 
-    private async request(endpoint: string, body: object): Promise<unknown> {
+    async request(endpoint: '/api/moments/summary' | '/api/moments/delete' | '/api/moments/rating', body: object) {
         if (!this.url) return null;
         const response = await fetch(new URL(endpoint, this.url), {
             method: 'POST', redirect: 'error', signal: AbortSignal.timeout(180_000),
             headers: { Authorization: `Bearer ${this.token}`, 'Content-Type': 'application/json' },
             body: JSON.stringify(body),
         });
+        const result: unknown = await response.json().catch(() => null);
+        if (!result || typeof result !== 'object') return null;
         if (!response.ok) {
-            await response.body?.cancel();
+            if ('code' in result && (result.code === 'clip_not_found' || result.code === 'clip_changed')) return 'changed';
             return null;
         }
-        const result: unknown = await response.json();
-        return result && typeof result === 'object' && 'status' in result ? result.status : null;
-    }
-
-    async rewrite(id: string, revision: string): Promise<UploadResult | null> {
-        const status = await this.request('/api/moments/summary', { id, revision, action: 'regenerate' });
-        return status === 'uploaded' || status === 'upload_failed' ? status : null;
-    }
-
-    async delete(id: string, revision: string): Promise<DeleteResult | null> {
-        const status = await this.request('/api/moments/delete', { id, revision });
-        return status === 'deleted' || status === 'delete_failed' ? status : null;
-    }
-
-    async rate(id: string, revision: string, direction: RatingDirection): Promise<UploadResult | 'saved' | null> {
-        const status = await this.request('/api/moments/rating', { id, revision, direction });
-        return status === 'uploaded' || status === 'upload_failed' || status === 'saved' ? status : null;
+        if ('status' in result && result.status === (endpoint === '/api/moments/delete' ? 'deleted' : 'saved')) return result.status;
+        return null;
     }
 }

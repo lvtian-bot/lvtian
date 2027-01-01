@@ -1,10 +1,11 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { strictUtf8 } from '../utils/strictUtf8';
 import { stableHash } from '../utils/identityHash';
+import { isMomentChanged } from '../utils/moments';
 import { displayKey, invalidateDisplayCopy, readDisplayResource } from './displayCache';
 import { momentsService, isMomentsPage, type MomentsConnection, type MomentsPage } from './MomentsService';
 
-const storageKey = 'lvtian-moments-first-page-v1';
+const storageKey = 'lvtian-moments-first-page-v2';
 const maxBytes = 1024 * 1024;
 let writes = Promise.resolve();
 
@@ -17,16 +18,17 @@ export function momentsIdentity({ serverUrl, keyFingerprint }: MomentsConnection
     return stableHash(JSON.stringify([serverUrl, keyFingerprint]));
 }
 
-export function invalidateMoment(identity: string, id: string) {
-    invalidateDisplayCopy(displayKey(identity, 'moment', id));
+export function invalidateMoment(identity: string, fileKey: string) {
+    invalidateDisplayCopy(displayKey(identity, 'moment', `vault:${fileKey}`));
 }
 
-export function readMomentPreview(connection: MomentsConnection, id: string, current: () => boolean, preview: (text: string) => void) {
-    return readDisplayResource(displayKey(momentsIdentity(connection), 'moment', id), {
+export function readMomentPreview(connection: MomentsConnection, id: string, fileKey: string,
+    current: () => boolean, preview: (text: string) => void) {
+    return readDisplayResource(displayKey(momentsIdentity(connection), 'moment', `vault:${fileKey}`), {
         current,
         preview: copy => preview(copy.content),
-        load: () => momentsService.read(connection, id),
-        missing: error => (error as { status?: number } | null)?.status === 404,
+        load: () => momentsService.read(connection, id, fileKey),
+        missing: isMomentChanged,
         encode: result => ({ content: result.content }),
     });
 }

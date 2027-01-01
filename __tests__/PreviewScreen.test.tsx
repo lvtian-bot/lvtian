@@ -527,13 +527,13 @@ describe('PreviewScreen 预览页加固', () => {
         const momentReadSpy = jest.spyOn(momentsService, 'read').mockResolvedValue({ content: '# 动态全文' });
 
         await mount({
-            filePath: '/archive/2026/12/a.md',
+            filePath: '/archive/2026Q4/20261206/a.md',
             source: 'server',
             title: '动态文章',
-            moment: { id: '2026/12/a.md', serverIdentity: identity },
+            moment: { id: '2026Q4/20261206/a.md', fileKey: 'archived', serverIdentity: identity },
         });
 
-        expect(momentReadSpy).toHaveBeenCalledWith(expect.anything(), '2026/12/a.md');
+        expect(momentReadSpy).toHaveBeenCalledWith(expect.anything(), '2026Q4/20261206/a.md', 'archived');
         expect(allTexts()).not.toContain('common.edit');
 
         await sendWebMessage('ON_READY');
@@ -546,7 +546,7 @@ describe('PreviewScreen 预览页加固', () => {
     it('动态文章重新打开时先显示缓存再替换为最新全文', async () => {
         const state = useAssistantStore.getState();
         const identity = momentsIdentity({ serverUrl: state.serverUrl, keyFingerprint: state.deviceKeyFingerprint });
-        const params = { filePath: '/archive/b.md', source: 'server', moment: { id: 'b.md', serverIdentity: identity } } as const;
+        const params = { filePath: '/archive/b.md', source: 'server', moment: { id: 'b.md', fileKey: 'root', serverIdentity: identity } } as const;
         let finish!: (result: { content: string }) => void;
         jest.spyOn(momentsService, 'read').mockResolvedValueOnce({ content: '上次全文' })
             .mockImplementationOnce(() => new Promise(resolve => { finish = resolve; }));

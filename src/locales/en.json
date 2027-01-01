@@ -96,7 +96,8 @@
     "hoursAgo_other": "{{count}} hours ago",
     "daysAgo_one": "{{count}} day ago",
     "daysAgo_other": "{{count}} days ago",
-    "cloudDeleteFailed": "The workspace file was deleted. The Nutstore file could not be deleted."
+    "confirmDelete": "Delete “{{fileName}}” from the note vault? This will delete the only copy of the clipped article and cannot be undone in Moments.",
+    "changed": "This clipping was moved, changed, or deleted. Refresh Moments and try again."
   },
   "appUpdate": {
     "check": "Check for updates",
