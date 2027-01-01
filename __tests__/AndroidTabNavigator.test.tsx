@@ -16,8 +16,6 @@ interface MockTabViewProps {
     renderScene: (props: { route: { key: string; name: string } }) => React.ReactNode;
     onIndexChange: (index: number) => void;
     onTabSelect?: (event: { index: number }) => void;
-    onSwipeStart?: () => void;
-    onSwipeEnd?: () => void;
 }
 
 const commands: string[] = [];
@@ -70,17 +68,16 @@ describe('AndroidTabNavigator 切页锁定与滑动控制', () => {
         }
     });
 
-    const mount = async (swipeLocked = false) => {
+    const mount = async () => {
         const renderTabBar = (props: AndroidTabBarRenderProps) => <MainTabBar {...props} />;
-        const element = (locked: boolean) => (
+        const element = (
             <SafeAreaProvider initialMetrics={metrics}>
                 <NavigationContainer>
                     <Tab.Navigator
                         initialRouteName="Space"
                         backBehavior="initialRoute"
-                        swipeLocked={locked}
                         renderTabBar={renderTabBar}
-                        screenOptions={{ swipeEnabled: true, animationEnabled: true }}
+                        screenOptions={{ animationEnabled: true }}
                     >
                         <Tab.Screen name="Chat" component={EmptyScreen} options={{ title: '聊天' }} />
                         <Tab.Screen name="Space" component={EmptyScreen} options={{ title: '空间' }} />
@@ -92,11 +89,8 @@ describe('AndroidTabNavigator 切页锁定与滑动控制', () => {
             </SafeAreaProvider>
         );
         await act(async () => {
-            renderer = Renderer.create(element(swipeLocked));
+            renderer = Renderer.create(element);
         });
-        return {
-            updateLock: (locked: boolean) => act(async () => renderer.update(element(locked))),
-        };
     };
 
     const routeKey = (name: string) =>
@@ -127,7 +121,7 @@ describe('AndroidTabNavigator 切页锁定与滑动控制', () => {
         await mount();
         expect(latestPager?.overScrollMode).toBe('never');
         expect(latestPager?.animationEnabled).toBe(true);
-        expect(latestPager?.swipeEnabled).toBe(true);
+        expect(latestPager?.swipeEnabled).toBe(false);
 
         await pressTab('Me');
         await pressTab('Flash');
@@ -139,16 +133,15 @@ describe('AndroidTabNavigator 切页锁定与滑动控制', () => {
 
         await selectFromNative('Me');
         expect(activeRouteName()).toBe('Me');
-        expect(latestPager?.swipeEnabled).toBe(true);
+        expect(latestPager?.swipeEnabled).toBe(false);
 
         await pressTab('Flash');
         expect(commands).toEqual([routeKey('Me'), routeKey('Flash')]);
     });
 
-    it('迟到的选页事件和先到的空闲事件不会让点击提前解锁', async () => {
+    it('迟到的选页事件不会让点击提前解锁', async () => {
         await mount();
         await pressTab('Me');
-        await act(async () => latestPager?.onSwipeEnd?.());
         await selectFromNative('Recording');
         await pressTab('Chat');
 
@@ -158,39 +151,5 @@ describe('AndroidTabNavigator 切页锁定与滑动控制', () => {
 
         await selectFromNative('Me');
         expect(activeRouteName()).toBe('Me');
-    });
-
-    it('横向拖动期间忽略底栏点击，停稳后更新当前页与高亮', async () => {
-        await mount();
-        await act(async () => latestPager?.onSwipeStart?.());
-        await pressTab('Me');
-        await pressTab('Chat');
-        expect(commands).toEqual([]);
-
-        await act(async () => latestPager?.onSwipeEnd?.());
-        await selectFromNative('Recording');
-        expect(selectedTabs()).toEqual(['Recording']);
-        expect(activeRouteName()).toBe('Recording');
-    });
-
-    it('切页指令发出后立刻开始手势拖动时，跟随手势最终停靠的页面', async () => {
-        await mount();
-        await pressTab('Me');
-        await act(async () => latestPager?.onSwipeStart?.());
-        await selectFromNative('Flash');
-        await act(async () => latestPager?.onSwipeEnd?.());
-
-        expect(selectedTabs()).toEqual(['Flash']);
-        expect(activeRouteName()).toBe('Flash');
-
-        await pressTab('Chat');
-        expect(commands).toEqual([routeKey('Me'), routeKey('Chat')]);
-    });
-
-    it('外部锁定滑动时禁用 TabView 手势', async () => {
-        const { updateLock } = await mount(true);
-        expect(latestPager?.swipeEnabled).toBe(false);
-        await updateLock(false);
-        expect(latestPager?.swipeEnabled).toBe(true);
     });
 });

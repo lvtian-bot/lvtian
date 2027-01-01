@@ -5,7 +5,7 @@ import {
     createMaterialTopTabNavigator,
     type MaterialTopTabBarProps,
 } from '@react-navigation/material-top-tabs';
-import { getFocusedRouteNameFromRoute, useIsFocused } from '@react-navigation/native';
+import { useIsFocused } from '@react-navigation/native';
 import { createNativeStackNavigator, type NativeStackScreenProps } from '@react-navigation/native-stack';
 import { useTranslation } from 'react-i18next';
 
@@ -21,7 +21,6 @@ import { ChatStackParamList, MainTabParamList, RecordingStackParamList } from '.
 import { createAndroidTabNavigator, type AndroidTabBarRenderProps } from './AndroidTabNavigator';
 import { MainTabBar } from './MainTabBar';
 import { TabBarHeightContext } from './TabBarHeightContext';
-import { TabSwipeLockContext, useTabSwipeLockController } from './TabSwipeLockContext';
 import { WorkOverviewSourceContext, useOverviewMotion } from './WorkOverviewTransition';
 import { usePageHeaderOptions } from './pageHeaderOptions';
 
@@ -123,7 +122,6 @@ const AndroidTab = createAndroidTabNavigator<MainTabParamList>();
 export const TabNavigator = () => {
     const { t } = useTranslation();
     const [tabBarHeight, setTabBarHeight] = useState(0);
-    const swipeLock = useTabSwipeLockController();
     const handleTabBarLayout = useCallback((event: LayoutChangeEvent) => {
         const height = event.nativeEvent.layout.height;
         setTabBarHeight((current) => current === height ? current : height);
@@ -203,40 +201,29 @@ export const TabNavigator = () => {
     );
 
     return (
-        <TabSwipeLockContext.Provider value={swipeLock.api}>
-            <TabBarHeightContext.Provider value={tabBarHeight}>
-                {Platform.OS === 'android' ? (
-                    <AndroidTab.Navigator
-                        initialRouteName="Chat"
-                        backBehavior="initialRoute"
-                        swipeLocked={swipeLock.locked}
-                        renderTabBar={renderAndroidTabBar}
-                        screenOptions={{
-                            swipeEnabled: true,
-                            animationEnabled: true,
-                        }}
-                    >
-                        {androidScreens}
-                    </AndroidTab.Navigator>
-                ) : (
-                    <Tab.Navigator
-                        tabBar={renderIosTabBar}
-                        tabBarPosition="bottom"
-                        initialRouteName="Chat"
-                        backBehavior="initialRoute"
-                        overScrollMode="never"
-                        screenOptions={({ route }) => ({
-                            swipeEnabled:
-                                !swipeLock.locked &&
-                                !(route.name === 'Chat' && getFocusedRouteNameFromRoute(route) === 'WorkRecords'),
-                            animationEnabled: true,
-                        })}
-                    >
-                        {screens}
-                    </Tab.Navigator>
-                )}
-            </TabBarHeightContext.Provider>
-        </TabSwipeLockContext.Provider>
+        <TabBarHeightContext.Provider value={tabBarHeight}>
+            {Platform.OS === 'android' ? (
+                <AndroidTab.Navigator
+                    initialRouteName="Chat"
+                    backBehavior="initialRoute"
+                    renderTabBar={renderAndroidTabBar}
+                    screenOptions={{ animationEnabled: true }}
+                >
+                    {androidScreens}
+                </AndroidTab.Navigator>
+            ) : (
+                <Tab.Navigator
+                    tabBar={renderIosTabBar}
+                    tabBarPosition="bottom"
+                    initialRouteName="Chat"
+                    backBehavior="initialRoute"
+                    overScrollMode="never"
+                    screenOptions={{ swipeEnabled: false, animationEnabled: true }}
+                >
+                    {screens}
+                </Tab.Navigator>
+            )}
+        </TabBarHeightContext.Provider>
     );
 };
 

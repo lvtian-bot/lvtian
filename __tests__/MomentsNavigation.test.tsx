@@ -59,10 +59,6 @@ let latestTabViewProps: {
     swipeEnabled?: boolean;
     animationEnabled?: boolean;
     overScrollMode?: string;
-    onIndexChange?: (index: number) => void;
-    onTabSelect?: (event: { index: number }) => void;
-    onSwipeStart?: () => void;
-    onSwipeEnd?: () => void;
 } | undefined;
 
 // Only the native pager/stack hosts are unavailable in Jest. The tab
@@ -77,8 +73,6 @@ jest.mock('react-native-tab-view', () => ({
         renderScene: (props: { route: object }) => React.ReactNode;
         onIndexChange: (index: number) => void;
         onTabSelect?: (event: { index: number }) => void;
-        onSwipeStart?: () => void;
-        onSwipeEnd?: () => void;
     }) => {
         latestTabViewProps = props;
         const ReactModule = require('react');
@@ -210,33 +204,25 @@ describe('从绿天底栏进入动态', () => {
         });
     };
 
-    const swipeToIndex = async (index: number) => {
-        await act(async () => {
-            latestTabViewProps?.onSwipeStart?.();
-            latestTabViewProps?.onIndexChange?.(index);
-            latestTabViewProps?.onTabSelect?.({ index });
-            latestTabViewProps?.onSwipeEnd?.();
-        });
-    };
-
-    it.each(['android', 'ios'] as const)('%s 启用原生跟手翻页与动画，按底栏顺序切换', async platformName => {
+    it.each(['android', 'ios'] as const)('%s 各主页面都禁用横滑切页，点击底栏仍可切换并保留动画', async platformName => {
         Platform.OS = platformName;
         await mount();
         const order = platformName === 'android' ? ['Chat', 'Space', 'Recording', 'Flash', 'Me'] : ['Chat', 'Space', 'Flash', 'Me'];
-        expect(latestTabViewProps?.swipeEnabled).toBe(true);
         expect(latestTabViewProps?.animationEnabled).toBe(true);
         expect(latestTabViewProps?.overScrollMode).toBe('never');
         expect(latestTabViewProps?.navigationState.routes.map(route => route.name)).toEqual(order);
         const expectTab = (name: string) => {
+            expect(latestTabViewProps?.swipeEnabled).toBe(false);
+            expect(latestTabViewProps?.navigationState.index).toBe(order.indexOf(name));
             expect(renderer.root.findAllByProps({ testID: `main-tab-selected-${name}` }).length).toBeGreaterThan(0);
         };
         expectTab('Chat');
         for (let i = 1; i < order.length; i += 1) {
-            await swipeToIndex(i);
+            await tapTab(order[i]);
             expectTab(order[i]);
         }
         for (let i = order.length - 2; i >= 0; i -= 1) {
-            await swipeToIndex(i);
+            await tapTab(order[i]);
             expectTab(order[i]);
         }
     });

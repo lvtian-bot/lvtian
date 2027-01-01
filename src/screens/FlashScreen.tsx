@@ -8,7 +8,6 @@ import { HomeStatusBarShade } from '../components/HomeStatusBarShade';
 import { FlashNoteCard } from '../components/FlashNoteCard';
 import { TabFeedHeader } from '../components/TabFeedHeader';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
-import { useTabSwipeLock } from '../navigation/TabSwipeLockContext';
 import { RootStackParamList } from '../types/navigation';
 import { useTranslation } from 'react-i18next';
 import { flashSettings, getFlashLocationKey, useFlashLocation } from '../services/flashNoteLocation';
@@ -60,7 +59,6 @@ const FlashTimeline = ({ location }: { location: string }) => {
     // ActionSheet state
     const [isActionSheetVisible, setIsActionSheetVisible] = useState(false);
     const [selectedNote, setSelectedNote] = useState<FlashNote | null>(null);
-    useTabSwipeLock(isActionSheetVisible);
 
     const offline = usePageNetwork();
     const { refreshControl, indicator, emptyError } = usePageFeedback({

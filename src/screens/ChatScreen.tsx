@@ -47,7 +47,6 @@ import { ChatBubbleReveal } from '../components/ChatBubbleReveal';
 import { CHAT_SEND_SLIDE_MS, ChatMessageCell, ChatSendSlideContext, type ChatComposerShift } from '../components/ChatMessageCell';
 import { ImageViewerModal } from '../components/ImageViewerModal';
 import { showChatFileError } from '../components/chatFileAlerts';
-import { useTabSwipeLock } from '../navigation/TabSwipeLockContext';
 import { TabBarHeightContext } from '../navigation/TabBarHeightContext';
 import { chatSelectionColor } from '../utils/chatSelection';
 import { textInputColors, theme } from '../utils/theme';
@@ -497,7 +496,6 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         setMenu({ body, x: pageX - left, y: pageY - top, viewport: { left, top, width, height },
             rect: rect && { left: rect.left, top: rect.top, width: rect.width, height: rect.height } });
     }, []);
-    useTabSwipeLock(Boolean(menu || selecting));
     const pendingById = useMemo(() => new Map(pendingSendQueue.map(item => [item.messageId, item])), [pendingSendQueue]);
     useEffect(() => {
         if (!menu && !selecting) return;
