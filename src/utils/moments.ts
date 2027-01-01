@@ -1,5 +1,3 @@
-import type { TFunction } from 'i18next';
-
 export interface Moment {
     id: string;
     filePath: string;
@@ -8,7 +6,7 @@ export interface Moment {
     canRewrite: boolean;
     title: string;
     sourceUrl?: string;
-    clippedAt: number;
+    published: string;
     summary: string;
     revision: string;
     rating?: number;
@@ -36,15 +34,19 @@ export function isMomentChanged(error: unknown): boolean {
     return status === 404 || status === 409;
 }
 
-export const MOMENT_TIME_TICK_MS = 60_000;
+function isLiteratureId(id: unknown): id is string {
+    return typeof id === 'string' && id.endsWith('.md') && id.split('/').every(part =>
+        // eslint-disable-next-line no-control-regex -- 与服务端相同，不接收隐藏目录和路径控制字符。
+        /^(?!\.)[^/\\:\u0000-\u001f\u007f\ud800-\udfff]+$/u.test(part) && part.toLowerCase() !== 'weread');
+}
 
 export function isMoment(value: unknown): value is Moment {
     if (!value || typeof value !== 'object') return false;
     const item = value as Record<string, unknown>;
-    return typeof item.id === 'string' && /^(?:\d{4}Q[1-4]\/\d{8}\/)?(?!\.)[^/\\:]+\.md$/.test(item.id)
+    return isLiteratureId(item.id)
         && typeof item.title === 'string'
         && typeof item.summary === 'string'
-        && typeof item.clippedAt === 'number' && Number.isFinite(item.clippedAt)
+        && typeof item.published === 'string' && /^\d{4}-\d{2}-\d{2}(?:T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?)?$/.test(item.published)
         && (item.sourceUrl === undefined || (typeof item.sourceUrl === 'string' && /^https?:\/\//i.test(item.sourceUrl)))
         && typeof item.filePath === 'string' && item.filePath.replaceAll('\\', '/').endsWith('/' + item.id)
         && typeof item.fileKey === 'string' && item.fileKey.length > 0
@@ -89,12 +91,9 @@ export function splitMomentSummary(summary: string, fallbackTitle = ''): { title
     };
 }
 
-export function formatMomentClippedTime(clippedAt: number, now: number, t: TFunction): string {
-    const minutes = Math.floor((now - clippedAt) / MOMENT_TIME_TICK_MS);
-    if (minutes < 1) return t('moments.justNow');
-    if (minutes < 60) return t('moments.minutesAgo', { count: minutes });
-    if (minutes < 1440) return t('moments.hoursAgo', { count: Math.floor(minutes / 60) });
-    return t('moments.daysAgo', { count: Math.floor(minutes / 1440) });
+export function formatMomentPublished(published: string): string {
+    // 服务端已统一到北京时间；只有日期时不补时刻，也不受设备时区影响。
+    return published.slice(0, 16).replace('T', ' ');
 }
 
 export function mergeMomentsFirstPage(previous: MomentsPage | undefined, next: MomentsPage): MomentsPage {
@@ -107,10 +106,9 @@ export function mergeMomentsFirstPage(previous: MomentsPage | undefined, next: M
 }
 
 export function mergeMomentsNextPage(previous: MomentsPage | undefined, next: MomentsPage): MomentsPage {
-    if (!previous) return next;
+    if (!previous || previous.snapshot !== next.snapshot) return next;
     const ids = new Set(previous.items.map(item => item.id));
-    // 翻页仍以原首页的快照为准；文件移动后下次刷新不能拼接旧路径。
-    return { ...next, snapshot: previous.snapshot, items: [...previous.items, ...next.items.filter(item => !ids.has(item.id))] };
+    return { ...next, items: [...previous.items, ...next.items.filter(item => !ids.has(item.id))] };
 }
 
 export function updateMomentInPage(page: MomentsPage, id: string, replacement?: Moment): MomentsPage {

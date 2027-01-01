@@ -5,7 +5,7 @@ import { isMomentChanged } from '../utils/moments';
 import { displayKey, invalidateDisplayCopy, readDisplayResource } from './displayCache';
 import { momentsService, isMomentsPage, type MomentsConnection, type MomentsPage } from './MomentsService';
 
-const storageKey = 'lvtian-moments-first-page-v2';
+const storageKey = 'lvtian-moments-first-page-v3';
 const maxBytes = 1024 * 1024;
 let writes = Promise.resolve();
 

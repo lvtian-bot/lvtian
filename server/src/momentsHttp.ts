@@ -1,6 +1,6 @@
 import type http from 'node:http';
 import { sendJson } from './httpJson.js';
-import { isMomentId } from './momentClip.js';
+import { isClipperId, isMomentId } from './momentClip.js';
 import { ClipperMomentsClient, MomentsArchive } from './moments.js';
 
 function json(req: http.IncomingMessage, res: http.ServerResponse, status: number, value: unknown): Promise<void> {
@@ -37,7 +37,7 @@ export async function handleMomentsHttp(
             || endpoint === '/api/moments/delete')) {
             if (draining || !clipper.configured) { await json(req, res, 503, { code: 'moments_unavailable' }); return; }
             const body = await readBody().catch(() => null);
-            if (!body || typeof body !== 'object' || !('id' in body) || !isMomentId(body.id)
+            if (!body || typeof body !== 'object' || !('id' in body) || !isClipperId(body.id)
                 || !('revision' in body) || typeof body.revision !== 'string' || !/^[a-f0-9]{64}$/.test(body.revision)
                 || !('fileKey' in body) || typeof body.fileKey !== 'string' || !/^[a-f0-9]{64}$/.test(body.fileKey)) return invalid();
             const { id, revision, fileKey } = body;

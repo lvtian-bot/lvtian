@@ -2,24 +2,29 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { parse } from 'yaml';
 
-export const quarterPattern = /^\d{4}Q[1-4]$/;
-// eslint-disable-next-line no-control-regex -- 同 Web Clipper，拒绝隐藏文件、路径分隔符和控制字符。
-const filePattern = /^(?!\.)[^/\\:\u0000-\u001f\u007f\ud800-\udfff]+\.md$/u;
+// eslint-disable-next-line no-control-regex -- 各层均拒绝隐藏项、路径分隔符和控制字符。
+const segmentPattern = /^(?!\.)[^/\\:\u0000-\u001f\u007f\ud800-\udfff]+$/u;
 
-export function isClipWeek(quarter: string, week: string): boolean {
-    if (!quarterPattern.test(quarter) || !/^\d{8}$/.test(week) || week.startsWith('0000')) return false;
+export function isMomentFolder(name: string): boolean {
+    return segmentPattern.test(name) && Buffer.byteLength(name) <= 255 && name.toLowerCase() !== 'weread';
+}
+
+export function isMomentId(value: unknown): value is string {
+    if (typeof value !== 'string' || !value.endsWith('.md') || Buffer.byteLength(value) > 4095) return false;
+    return value.split('/').every(isMomentFolder);
+}
+
+// 递归发现只用于阅读；Web Clipper 的写入契约仍限根目录和合法季度/周次。
+export function isClipperId(value: unknown): value is string {
+    if (!isMomentId(value)) return false;
+    const parts = value.split('/');
+    if (parts.length === 1) return true;
+    const [quarter, week] = parts;
+    if (parts.length !== 3 || !/^\d{4}Q[1-4]$/.test(quarter) || !/^\d{8}$/.test(week) || week.startsWith('0000')) return false;
     const date = `${week.slice(0, 4)}-${week.slice(4, 6)}-${week.slice(6)}`;
     const time = Date.parse(date);
     return Number.isFinite(time) && new Date(time).toISOString().slice(0, 10) === date
         && quarter === `${week.slice(0, 4)}Q${Math.ceil(Number(week.slice(4, 6)) / 3)}`;
-}
-
-export function isMomentId(value: unknown): value is string {
-    if (typeof value !== 'string') return false;
-    const folders = value.split('/');
-    const file = folders.pop()!;
-    return filePattern.test(file) && Buffer.byteLength(file) <= 255
-        && (!folders.length || (folders.length === 2 && isClipWeek(folders[0], folders[1])));
 }
 
 function publicSource(source: string): string | undefined {
@@ -33,12 +38,23 @@ function publicSource(source: string): string | undefined {
     } catch { return; }
 }
 
-function captureTime(created: unknown, fallback: number): number {
-    if (typeof created !== 'string' || !/^\d{4}-\d{2}-\d{2}(?:$|T)/.test(created)) return fallback;
-    const calendarDate = Date.parse(created.slice(0, 10));
-    const clippedAt = Date.parse(created.length === 10 ? created + 'T00:00:00' : created);
-    return Number.isFinite(clippedAt) && Number.isFinite(calendarDate)
-        && new Date(calendarDate).toISOString().slice(0, 10) === created.slice(0, 10) ? clippedAt : fallback;
+// 统一为北京时间的可排序字符串。日精度只保留日期，排在当日有具体时刻的文献之后。
+export function publication(value: unknown): string | null {
+    if (typeof value !== 'string') return null;
+    const text = value.trim().replace(/^(\d{4})年(\d{1,2})月(\d{1,2})日/,
+        (_, year: string, month: string, day: string) => `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`);
+    const match = /^(\d{4}-\d{2}-\d{2})(?:[T ]([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d)(\.\d{1,9})?)?(Z|[+-](?:0\d|1[0-4]):?[0-5]\d)?)?$/i.exec(text);
+    if (!match) return null;
+    const [, date, hour, minute, second = '00', fraction = '', zone = '+08:00'] = match;
+    const day = Date.parse(date);
+    if (date.startsWith('0000') || !Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== date) return null;
+    if (hour === undefined) return date;
+    if (/^[+-]14/.test(zone) && !zone.endsWith('00')) return null;
+    const instant = Date.parse(`${date}T${hour}:${minute}:${second}${zone.toUpperCase()}`);
+    if (!Number.isFinite(instant)) return null;
+    const local = new Date(instant + 8 * 3600_000).toISOString();
+    if (local.startsWith('0000') || local.startsWith('+')) return null;
+    return local.slice(0, 19) + fraction.replace(/0+$/, '').replace(/\.$/, '');
 }
 
 // 只匹配第一段文件头；不可回溯到正文中的另一份模板。
@@ -47,32 +63,32 @@ export function hasClipHeader(text: string): boolean {
     return frontMatter.test(text);
 }
 
-export function clipHeader(text: string, fallback: number) {
+export function clipHeader(text: string) {
     const header = frontMatter.exec(text);
     if (!header) return null;
     const raw = header[1];
     let metadata: unknown;
     try { metadata = parse(raw, { maxAliasCount: 0 }); } catch { return null; }
     if (!metadata || typeof metadata !== 'object' || !('note_type' in metadata)
-        || metadata.note_type !== '文献笔记' || !('source' in metadata) || typeof metadata.source !== 'string') return null;
-    const sourceUrl = publicSource(metadata.source);
-    if (!sourceUrl) return null;
+        || metadata.note_type !== '文献笔记' || !('published' in metadata)) return null;
+    const published = publication(metadata.published);
+    if (!published) return null;
+    const sourceUrl = 'source' in metadata && typeof metadata.source === 'string' ? publicSource(metadata.source) : undefined;
     const rawRating = 'rating' in metadata ? metadata.rating : undefined;
     const rating = typeof rawRating === 'string' && /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/.test(rawRating)
         ? Number(rawRating) : rawRating;
     return {
         offset: header[0].length,
-        standard: /^note_type: "文献笔记"[ \t]*\r?$/m.test(raw)
+        standard: !!sourceUrl && /^note_type: "文献笔记"[ \t]*\r?$/m.test(raw)
             && /^source: "https?:\/\/[^\s"]+"[ \t]*\r?$/im.test(raw)
             && /^content_type: "(新闻报道|观点视角|知识教程)"[ \t]*\r?$/m.test(raw),
-        sourceUrl,
-        clippedAt: captureTime('created' in metadata ? metadata.created : undefined, fallback),
+        sourceUrl, published,
         ...(typeof rating === 'number' && Number.isFinite(rating) ? { rating } : {}),
     };
 }
 
-export function parseMoment(id: string, filePath: string, fileKey: string, content: string, fallback: number) {
-    const header = clipHeader(content, fallback);
+export function parseMoment(id: string, filePath: string, fileKey: string, content: string) {
+    const header = clipHeader(content);
     if (!header) return null;
     const { offset, standard, ...fields } = header;
     const body = content.slice(offset);
@@ -81,12 +97,14 @@ export function parseMoment(id: string, filePath: string, fileKey: string, conte
     // 模板在分隔线前留两个空行、后留一个。缺模板的旧文献只读，不能把正文当摘要。
     const separator = /(?:^|\r?\n)(?:[ \t]*\r?\n){2}---[ \t]*\r?\n[ \t]*\r?\n/;
     const boundary = separator.exec(section);
-    const editable = standard && !!boundary && !!section.slice(boundary.index + boundary[0].length).trim();
+    const editable = isClipperId(id) && standard && !!boundary && !!section.slice(boundary.index + boundary[0].length).trim();
     const canRewrite = editable && !!boundary && !separator.test(section.slice(boundary.index + boundary[0].indexOf('---') + 3));
     // 长字符串的切片可能引用整篇原文；缓存卡片只持有摘要本身。
     const summary = boundary ? Buffer.from(section.slice(0, boundary.index).trim()).toString('utf8') : '';
     return {
         id, filePath, fileKey, ...fields, editable, canRewrite, summary,
+        // 只供旧客户端通过数字字段校验；新版展示及排序不使用此兼容值。
+        clippedAt: Date.parse((fields.published.length === 10 ? fields.published + 'T00:00' : fields.published) + '+08:00'),
         title: path.posix.basename(id, '.md'),
         revision: createHash('sha256').update(content).digest('hex'),
     };

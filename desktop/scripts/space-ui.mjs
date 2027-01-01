@@ -16,7 +16,7 @@ try {
         const archive = '~/nascence/7-闪念笔记';
         const item = { id: '2026Q4/20261206/clip.md', revision: 'r1', title: '剪藏文件名', filePath: '/project/2026Q4/20261206/clip.md',
             fileKey: 'archived', editable: true, canRewrite: true,
-            clippedAt: Date.now(), summary: '## 剪藏测试文章\n\n第一段摘要正文', rating: 0, sourceUrl: 'https://example.org/article' };
+            published: '2026-12-05', summary: '## 剪藏测试文章\n\n第一段摘要正文', rating: 0, sourceUrl: 'https://example.org/article' };
         let releaseFirstRating;
         window.finishFirstRating = () => releaseFirstRating?.();
         const file = { path: '/project/doc.md', name: 'doc.md', mtime: 100, isDirectory: false, size: 7 };
@@ -53,7 +53,12 @@ try {
                 }
                 if (pathname === '/api/files/conditional') { window.flash = body.content; return ok({ success: true }); }
                 if (pathname === '/api/files/copy') return ok({ success: true });
-                if (pathname === '/api/moments') return ok({ items: [item], nextCursor: null, canEditClips: true, snapshot: 'vault' });
+                if (pathname === '/api/moments') {
+                    if (searchParams.get('cursor') === 'older') return ok({ items: [{ ...item, title: '历史文献', summary: '',
+                        id: '2022/01/old.md', filePath: '/project/2022/01/old.md', fileKey: 'old', editable: false, canRewrite: false,
+                        published: '2022-01-15T00:30:00.25', sourceUrl: undefined }], nextCursor: null, canEditClips: true, snapshot: 'vault' });
+                    return ok({ items: [item], nextCursor: window.historyTest ? 'older' : null, canEditClips: true, snapshot: 'vault' });
+                }
                 if (pathname === '/api/moments/content') return ok({ content: '# 剪藏正文' });
                 if (pathname === '/api/moments/rating') {
                     if (body.revision === 'r1') {
@@ -91,7 +96,7 @@ try {
     await click('返回');
     await click('动态');
     await wait('第一段摘要正文');
-    await wait('刚刚');
+    await wait('2026-12-05');
     assert.equal(await page.getByText('剪藏测试文章', { exact: true }).count(), 1);
     assert.equal(await page.getByText('剪藏文件名', { exact: true }).count(), 0);
     const footerActions = await page.locator('.sp-moment-actions button').evaluateAll(buttons =>
@@ -121,6 +126,15 @@ try {
     const edits = await page.evaluate(() => window.calls.filter(([route, body]) => route.startsWith('/api/moments/') && body));
     assert.deepEqual(edits.map(([, body]) => body.revision), ['r1', 'r2', 'r3', 'r4']);
     assert.deepEqual(edits.at(-1)[1], { id: '2026Q4/20261206/clip.md', revision: 'r4', fileKey: 'archived', confirmDelete: true });
+    await page.evaluate(() => { window.historyTest = true; });
+    await click('返回');
+    await click('动态');
+    await wait('历史文献');
+    await wait('2022-01-15 00:30');
+    const historyCard = page.locator('.sp-moment-card', { hasText: '历史文献' });
+    assert.equal(await historyCard.getByRole('button', { name: '删除' }).isDisabled(), true);
+    assert.equal(await historyCard.getByRole('button', { name: '讨论' }).isEnabled(), true);
+    assert.equal(await historyCard.locator('.sp-moment-source').count(), 0);
     await tab('闪念');
     await wait('原有闪念');
     await page.getByRole('button', { name: /2025.md/ }).click();

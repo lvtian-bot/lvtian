@@ -89,10 +89,6 @@
     "rating": "评分 {{score}}",
     "unrated": "未评分",
     "actionsUnavailable": "暂不可用",
-    "justNow": "刚刚",
-    "minutesAgo_other": "{{count}} 分钟前",
-    "hoursAgo_other": "{{count}} 小时前",
-    "daysAgo_other": "{{count}} 天前",
     "confirmDelete": "确定从笔记仓库删除《{{fileName}}》吗？这会删除唯一一份剪藏正文，无法在动态中撤销。",
     "changed": "这篇剪藏已移动、修改或删除，请刷新动态后重试。"
   },

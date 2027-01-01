@@ -22,11 +22,10 @@ import { useAssistantStore } from '../store/useAssistantStore';
 import type { RootStackParamList } from '../types/navigation';
 import { auxFontSizes, type FontSizeMetrics } from '../utils/fontSize';
 import {
-    formatMomentClippedTime,
+    formatMomentPublished,
     isMomentChanged,
     mergeMomentsFirstPage,
     mergeMomentsNextPage,
-    MOMENT_TIME_TICK_MS,
     splitMomentSummary,
     updateMomentInPage,
 } from '../utils/moments';
@@ -94,7 +93,6 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
     const [loading, setLoading] = useState<'refresh' | 'more'>();
     const [failure, setFailure] = useState<{ cursor: string | null }>();
     const [editing, setEditing] = useState<{ id: string; rating: boolean }>();
-    const [now, setNow] = useState(Date.now);
     const snapshot = useRef<MomentsSnapshot | undefined>(undefined);
     const cacheRead = useRef<Promise<MomentsSnapshot | undefined> | undefined>(undefined);
     const activeRead = useRef<ReadRequest | null>(null);
@@ -137,13 +135,12 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         try {
             const next = await momentsService.list(connection, cursor, controller.signal);
             if (controller.signal.aborted || !isForeground()) return;
-            if (cursor) {
+            if (cursor && next.snapshot === snapshot.current?.page.snapshot) {
                 setPage(previous => mergeMomentsNextPage(previous, next));
             } else {
                 const refreshedAt = Date.now();
                 lastSuccess.current = performance.now();
                 setPage(previous => mergeMomentsFirstPage(previous, next));
-                setNow(refreshedAt);
                 saveSnapshot({ page: next, refreshedAt });
             }
         } catch {
@@ -188,17 +185,11 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
             queuedRefresh.current = false;
             setLoading(undefined);
         };
-        const updateTime = () => {
-            if (isForeground()) setNow(Date.now());
-        };
-        updateTime();
         enter();
-        const clock = setInterval(updateTime, MOMENT_TIME_TICK_MS);
         const subscription = AppState.addEventListener('change', next => {
             const wasActive = appState.current === 'active';
             appState.current = next;
             if (next === 'active' && !wasActive) {
-                updateTime();
                 enter();
             } else if (wasActive && next !== 'active') {
                 stopReading();
@@ -206,11 +197,10 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
         });
         return () => {
             focused.current = false;
-            clearInterval(clock);
             subscription.remove();
             stopReading();
         };
-    }, [enter, isForeground]));
+    }, [enter]));
 
     React.useEffect(() => () => { activeEdit.current?.abort(); }, []);
 
@@ -291,7 +281,7 @@ function Feed({ connection, identity }: { connection: MomentsConnection; identit
                         }) : undefined}
                         style={[styles.title, filePath && styles.titleLink, { fontSize: metrics.chatHeading2 }]}>{title}</Text>
                     <View style={styles.cardMeta}>
-                        <Text style={styles.time}>{formatMomentClippedTime(item.clippedAt, now, t)}</Text>
+                        <Text style={styles.time}>{formatMomentPublished(item.published)}</Text>
                         {editing?.id === item.id && <ActivityIndicator size="small" color={colors.textSecondary} />}
                     </View>
                 </View>

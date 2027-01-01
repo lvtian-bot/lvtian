@@ -8,7 +8,7 @@ import { link, mkdir, mkdtemp, readFile, rename, rm, symlink, unlink, utimes, wr
 import { createHash } from 'node:crypto';
 import { MomentsArchive } from '../dist/moments.js';
 import { FileManager } from '../dist/fileManager.js';
-import { isMomentId } from '../dist/momentClip.js';
+import { isClipperId, isMomentId, publication } from '../dist/momentClip.js';
 import { LvtianServer } from '../dist/server.js';
 import { exchangeSessionToken, setupTestAuth } from './fixtures/sshAuthHelper.mjs';
 import { SessionManager } from '../dist/sessionManager.js';
@@ -17,8 +17,8 @@ import { WebEngineManager } from '../dist/webEngineManager.js';
 
 const completeSummary = '### 一、第一段\n\n完整内容 **保留粗体**。\n\n---\n\n### 二、最后一段\n\n摘要末尾。';
 const articleBody = '正文不在列表中。\n\n---\n\n正文第二段，原样保留。\n';
-const markdown = (created, summary, body = articleBody, nl = '\n') => (
-    `---\nnote_type: "文献笔记"\ncontent_type: "新闻报道"\ncreated: "${created}"\npublished: "2023-06-01"\nsource: "https://example.com/article?tracking=123#top"\n---\n\n# 总结提炼\n${summary ? summary + '\n' : ''}\n\n---\n\n${body}`.replaceAll('\n', nl)
+const markdown = (published, summary, body = articleBody, nl = '\n') => (
+    `---\nnote_type: "文献笔记"\ncontent_type: "新闻报道"\ncreated: "2030-01-01"\npublished: "${published}"\nsource: "https://example.com/article?tracking=123#top"\ntags:\n  - 人工智能/行业格局\n  - 人工智能/模型\n  - 人工智能/应用\n---\n\n# 总结提炼\n${summary ? summary + '\n' : ''}\n\n---\n\n${body}`.replaceAll('\n', nl)
 );
 
 const target = ({ id, revision, fileKey }) => ({ id, revision, fileKey });
@@ -80,7 +80,7 @@ async function fixture(t, companionHandler, configured = true) {
     return { root, vault, origin, request, post, create, sessionToken };
 }
 
-test('动态列表读取指定笔记仓库，按剪藏时间分页，不混入其他目录或链接', async t => {
+test('动态按原文发布时间分页，排除隐藏项、微信读书和链接，续页复用当前快照', async t => {
     const { root, vault, request, create } = await fixture(t);
     assert.equal((await request('', { headers: { Authorization: '' } })).status, 401);
     const empty = await (await request()).json();
@@ -96,8 +96,7 @@ test('动态列表读取指定笔记仓库，按剪藏时间分页，不混入�
         await create(`2026Q1/20260125/剪藏-${day}.md`, markdown(captured, day === 20 ? completeSummary : '', articleBody, '\r\n'));
     }
     await create('其他.md', '## unrelated file');
-    for (const id of ['2026/01/旧.md', '.隐藏.md', '微信读书/书.md', '其他分类/剪藏.md', '2026Q2/20260125/错季.md',
-        '2026Q1/20260230/错误日期.md', '2026Q1/20260125/其他/剪藏.md']) {
+    for (const id of ['.隐藏.md', '.git/x.md', 'weread/书.md', '历史/WeRead/书.md', 'a/.cache/x.md', 'a/b.MD']) {
         await create(id, markdown('2026-01-31', '不应显示'));
         assert.equal((await request('/content?id=' + encodeURIComponent(id))).status, 400);
     }
@@ -110,7 +109,8 @@ test('动态列表读取指定笔记仓库，按剪藏时间分页，不混入�
     const first = await (await request()).json();
     assert.equal(first.items.length, 20);
     assert.equal(first.items[0].title, '剪藏-20');
-    assert.equal(first.items[0].clippedAt, Date.parse('2026-01-20T22:00:00'));
+    assert.equal(first.items[0].published, '2026-01-20T22:00:00');
+    assert.equal(first.items[0].clippedAt, Date.parse('2026-01-20T22:00:00+08:00'));
     assert.equal(first.items[0].summary, completeSummary.replaceAll('\n', '\r\n'));
     assert.equal(first.items[1].summary, '');
     assert.equal(first.items[0].sourceUrl, 'https://example.com/article');
@@ -129,31 +129,97 @@ test('动态列表读取指定笔记仓库，按剪藏时间分页，不混入�
     await create('刚剪藏.md', markdown('2026-01-21T22:00:00', '新文章'));
     const next = await (await request('?cursor=' + first.nextCursor)).json();
     assert.deepEqual(next.items.map(item => item.title), ['最早']);
-    assert.notEqual(next.snapshot, first.snapshot);
+    assert.equal(next.snapshot, first.snapshot);
     assert.equal(next.nextCursor, null);
+    const refreshed = await (await request()).json();
+    assert.notEqual(refreshed.snapshot, first.snapshot);
+    assert.equal(refreshed.items[0].title, '刚剪藏');
+    const stale = await (await request('?cursor=' + first.nextCursor)).json();
+    assert.deepEqual(stale.items, refreshed.items);
+    assert.equal(stale.nextCursor, refreshed.nextCursor);
 });
 
-test('跨月剪藏按同一时间基准排序', async t => {
+test('严格解析有效 published，兼容中文、带时区和无时区、亚秒和纯日期', () => {
+    for (const value of [null, false, 20251231, 'null', '', '未知', '2026', '2026-12', '2024年3月',
+        '0000-01-01', '2025-02-29', '2026-06-31', '2026-13-01', '2026-00-00', '2026年4月31日 02:30',
+        '2026-07-01T24:00', '2026-07-01T12:60:00', '2026-07-01T09:30:65', '2026-07-01T00:00:00+14:15',
+        '2026-07-01T00:00:00+25:00', '2026-07-01T06:00:00ZZ', '2026-07-01 xxx']) {
+        assert.equal(publication(value), null, String(value));
+    }
+    assert.equal(publication('2024-02-29'), '2024-02-29');
+    assert.equal(publication('2024年2月9日 01:03'), '2024-02-09T01:03:00');
+    assert.equal(publication('2024年12月31日 13:03'), '2024-12-31T13:03:00');
+    for (const time of ['2024-03-01 00:30:00', '2024-03-01T00:30:00', '2024-02-29T16:30:00Z',
+        '2024-03-01T00:30:00+0800', '2024-02-29T12:30:00-04:00']) {
+        assert.equal(publication(time), '2024-03-01T00:30:00');
+    }
+    for (const digits of ['12', '123', '123456']) {
+        assert.equal(publication(`2025-12-31T18:00:01.${digits}Z`), `2026-01-01T02:00:01.${digits}`);
+    }
+    assert.equal(publication('2026-01-01T22:30:00.123-05:00'), '2026-01-02T11:30:00.123');
+});
+
+test('发布时间跨年换算、同日纯日期置后；非法日期不回退且不允许按路径直接预览', async t => {
     const { request, create } = await fixture(t);
     await create('2025Q4/20251231/跨年.md', markdown('2025-12-31T23:30:00-02:00', 'UTC 一月一日 01:30'));
     await create('另一篇.md', markdown('2026-01-01T00:15:00Z', 'UTC 一月一日 00:15'));
+    await create('纯日.md', markdown('2026-01-01', '只到日'));
+    await create('零点.md', markdown('2026年1月1日 00:00', '明确时刻'));
+    await create('次日.md', markdown('2026-01-02', '新日期').replace('2030-01-01', '2010-01-01'));
+    await create('无日期.md', markdown('2026-01-01', '不展示').replace(/^published: .*$/m, ''));
+    await create('占位.md', markdown('2026-01-01', '不展示').replace(/^published: .*$/m, 'published: null'));
+    for (const [i, published] of ['', 'null', '2026-05', '2026-02-29'].entries()) {
+        await create(`bad${i}.md`, markdown(published, '不展示'));
+        assert.equal((await request(`/content?id=bad${i}.md`)).status, 404);
+    }
     const page = await (await request()).json();
-    assert.deepEqual(page.items.map(item => item.title), ['跨年', '另一篇']);
+    assert.deepEqual(page.items.map(item => item.title), ['次日', '跨年', '另一篇', '零点', '纯日']);
 });
 
-test('归档月份早于文件创建时间的剪藏仍可在分页中找到', async t => {
+test('同日路径稳定跨页，不受归档目录或剪藏时间影响', async t => {
     const { request, create } = await fixture(t);
-    for (let i = 0; i < 21; i++) {
-        await create(`2025Q4/20251130/${i}.md`, markdown('2025-11-28T09:00:00Z', '最近的归档目录'));
+    const ids = [];
+    for (let i = 0; i < 41; i++) {
+        const id = `分类/${2026 - i}/11/资料/${i}.md`;
+        ids.push(id);
+        await create(id, markdown('2025-11-28', '同日文献'));
     }
-    await create('2025Q1/20250105/创建时间回退.md', markdown('invalid', '实际文件创建于归档月份之后'));
+    await create('2025Q1/20250105/新发布.md', markdown('2026-03-03', '新文献'));
     const first = await (await request()).json();
-    assert.equal(first.items[0].title, '创建时间回退');
+    assert.equal(first.items[0].title, '新发布');
     const next = await (await request('?cursor=' + first.nextCursor)).json();
+    const last = await (await request('?cursor=' + next.nextCursor)).json();
     assert.equal(first.items.length, 20);
-    assert.equal(next.items.length, 2);
-    assert.equal(new Set([...first.items, ...next.items].map(item => item.id)).size, 22);
-    assert.equal(next.nextCursor, null);
+    assert.equal(next.items.length, 20);
+    assert.equal(last.items.length, 2);
+    assert.deepEqual([...first.items.slice(1), ...next.items, ...last.items].map(item => item.id), ids.sort());
+    assert.equal(last.nextCursor, null);
+});
+
+test('任意层级仅浏览文献，不能按标准模板绕过 Web Clipper 路径限制', async t => {
+    let calls = 0;
+    const { request, post, create } = await fixture(t, (_, res) => { calls++; res.end(); });
+    const ids = ['2026/01/旧.md', '旧分类/剪藏.md', '2026Q2/20260125/错季.md',
+        '2026Q1/20260230/错误日期.md', '2026Q1/20260125/其他/剪藏.md'];
+    for (const id of ids) await create(id, markdown('2026-02-01', '历史文献'));
+    const old = '\uFEFF---\nnote_type: 文献笔记\npublished: 2024-02-29\n---\n无摘要、来源和剪藏时间的正文';
+    await create('旧/无来源.md', old);
+    await create('旧/其他.md', old.replace('文献笔记', '普通笔记'));
+    const { items } = await (await request()).json();
+    assert.deepEqual(items.map(item => item.id), [...ids.sort(), '旧/无来源.md']);
+    const history = items.at(-1);
+    assert.equal(history.sourceUrl, undefined);
+    assert.equal(history.summary, '');
+    assert.equal(history.title, '无来源');
+    assert.equal((await (await request(`/content?id=${encodeURIComponent(history.id)}&fileKey=${history.fileKey}`)).json()).content, old);
+    for (const item of items) {
+        assert.equal(item.editable, false);
+        assert.equal(item.canRewrite, false);
+        assert.equal((await post('/delete', { ...target(item), confirmDelete: true })).status, 400);
+        assert.equal((await post('/rating', { ...target(item), direction: 'up' })).status, 400);
+        assert.equal((await post('/summary', { ...target(item), action: 'regenerate' })).status, 400);
+    }
+    assert.equal(calls, 0);
 });
 
 test('重写沿用摘要接口，更新卡片并保留笔记正文和时间', async t => {
@@ -287,10 +353,11 @@ test('路径未配置、越界、受保护或为链接时不回退到工作区�
     }
     files.protectDirectory(vault);
     assert.equal(await new MomentsArchive(files, vault).read('a.md'), null);
-    for (const id of ['.x.md', '/a.md', 'a\\b.md', 'a.md\n', 'a:b.md', 'a'.repeat(253) + '.md', '0000Q1/00000101/a.md']) {
+    for (const id of ['.x.md', '/a.md', 'a\\b.md', 'a.md\n', 'a:b.md', 'a'.repeat(253) + '.md', 'a/../b.md', 'x//b.md', 'x/weread/b.md']) {
         assert.equal(isMomentId(id), false);
     }
-    assert.equal(isMomentId('2024Q1/20240229/🍃.md'), true);
+    assert.equal(isClipperId('0000Q1/00000101/a.md'), false);
+    assert.equal(isClipperId('2024Q1/20240229/🍃.md'), true);
 });
 
 test('缺摘要区的旧文献仍能阅读，模板不合规不能写，分隔线不唯一不能重写', async t => {
@@ -305,7 +372,8 @@ test('缺摘要区的旧文献仍能阅读，模板不合规不能写，分隔�
     await create('伪造.md', '---\nnote_type: other\n---\n' + template);
     await create('无来源.md', template.replace('https://', 'file://'));
     const { items } = await (await request()).json();
-    assert.equal(items.length, 3);
+    assert.equal(items.length, 4);
+    assert.equal(items.find(item => item.id === '无来源.md').sourceUrl, undefined);
     const old = items.find(item => item.id === '历史.md');
     assert.equal(old.summary, '');
     assert.equal(old.title, '历史');
@@ -342,6 +410,43 @@ test('周报归档或同名重建后旧预览和写入不能跟随原文或误�
     assert.equal((await read()).status, 409);
     assert.equal((await remove()).status, 409);
     assert.equal(calls, 0);
+});
+
+test('续页不重扫，缓存与未读卡片均跳过同名替换；无效文件头修改后再识别', async t => {
+    const { root, vault, create } = await fixture(t);
+    const archive = new MomentsArchive(new FileManager(root, root), vault);
+    const ids = archive.ids.bind(archive);
+    let scans = 0;
+    archive.ids = async () => { scans++; return ids(); };
+    for (let i = 0; i < 23; i++) await create(`旧/${String(i).padStart(2, '0')}.md`, markdown('2026-01-01', '旧文献'));
+    const invalid = await create('无日期.md', markdown('2026-01', '没有日'));
+    const [first, concurrent] = await Promise.all([archive.list(null), archive.list(null)]);
+    assert.equal(first.snapshot, concurrent.snapshot);
+    assert.equal(scans, 1);
+    const rejected = archive.cache.get('无日期.md');
+    assert.equal(rejected.published, null);
+    await writeFile(path.join(vault, '旧/20.md'), markdown('2026-01-01', '同名替换1'));
+    const second = await archive.list(first.nextCursor);
+    assert.deepEqual(second.items.map(item => item.id), ['旧/21.md', '旧/22.md']);
+    await writeFile(path.join(vault, '旧/21.md'), markdown('2026-01-01', '同名替换2'));
+    assert.deepEqual((await archive.list(first.nextCursor)).items.map(item => item.id), ['旧/22.md']);
+    assert.equal(scans, 1);
+    await archive.list(null);
+    assert.equal(archive.cache.get('无日期.md'), rejected);
+    await writeFile(invalid, markdown('2026-01-02', '更新后'));
+    assert.equal((await archive.list(null)).items[0].summary, '更新后');
+});
+
+test('长文件头分段读取，超限、非法 UTF-8 与过大文件不可预览', async t => {
+    const { request, create } = await fixture(t);
+    const template = markdown('2026-01-01', '摘要');
+    const extended = size => template.replace('tags:', `author: "${'x'.repeat(size)}"\ntags:`);
+    await create('长头.md', extended(6000));
+    await create('head.md', extended(65536));
+    await create('large.md', template + 'x'.repeat(5 * 1024 * 1024));
+    await create('bad.md', Buffer.concat([Buffer.from(template), Buffer.from([255])]));
+    assert.deepEqual((await (await request()).json()).items.map(item => item.id), ['长头.md']);
+    for (const id of ['head.md', 'large.md', 'bad.md']) assert.equal((await request('/content?id=' + id)).status, 404);
 });
 
 test('MomentsArchive 复用 stat 缓存、外部修改/删除后失效，且列表支持 gzip 响应压缩', async t => {

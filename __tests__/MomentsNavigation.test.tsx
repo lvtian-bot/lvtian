@@ -119,7 +119,7 @@ jest.mock('@react-navigation/native-stack', () => {
 });
 
 const first = {
-    id: 'latest.md', title: '最近剪藏', clippedAt: Date.parse('2026-11-28T09:00:00Z'),
+    id: 'latest.md', title: '最近剪藏', clippedAt: Date.parse('2026-11-28T09:00:00Z'), published: '2026-11-28T17:00:00.123',
     filePath: '/vault/literature/latest.md', fileKey: 'root', editable: true, canRewrite: true,
     sourceUrl: 'https://example.com/article',
     summary: '## 摘要标题\n\n发布时间：2025-10-01\n\n**完整摘要末尾**', revision: 'first',
@@ -127,7 +127,7 @@ const first = {
 const second = {
     ...first, id: '2026Q4/20261004/latest.md', title: '历史剪藏原名',
     filePath: '/vault/literature/2026Q4/20261004/latest.md', fileKey: 'archived',
-    clippedAt: first.clippedAt - 3 * 60 * 60_000, summary: '历史摘要标题', revision: 'second',
+    published: '2026-10-03', summary: '历史摘要标题', revision: 'second',
 };
 const page = { items: [first], nextCursor: 'next-page', canEditClips: true, snapshot: 'vault' };
 const response = (data: object) => ({ ok: true, redirected: false, json: async () => data }) as Awaited<ReturnType<typeof fetch>>;
@@ -848,7 +848,7 @@ describe('从绿天底栏进入动态', () => {
         expect(renderer.root.findByType(MomentsScreen).findAllByType(Text).some(node => node.props.children === '动态')).toBe(true);
         expect(texts().filter(value => value === '摘要标题')).toHaveLength(1);
         expect(texts()).not.toContain('最近剪藏');
-        expect(texts()).toContain('刚刚');
+        expect(texts()).toContain('2026-11-28 17:00');
         expect(renderer.root.findByType(MomentsScreen).findByType(EnrichedMarkdownText).props.markdown)
             .toBe('发布时间：2025-10-01\n\n**完整摘要末尾**');
         await press('原文');
@@ -856,7 +856,7 @@ describe('从绿天底栏进入动态', () => {
 
         await act(async () => { feed().props.onEndReached(); });
         expect(mockFetch.mock.calls[1][0]).toBe('https://lvtian.example/api/moments?cursor=next-page');
-        expect(texts()).toEqual(expect.arrayContaining(['历史摘要标题', '3 小时前']));
+        expect(texts()).toEqual(expect.arrayContaining(['历史摘要标题', '2026-10-03']));
 
         await press('重写');
         expect(mockFetch.mock.calls[2][0]).toBe('https://lvtian.example/api/moments/summary');
@@ -904,15 +904,32 @@ describe('从绿天底栏进入动态', () => {
     });
 
     it('非标准文献可以阅读讨论，不能操作正文', async () => {
-        mockFetch.mockResolvedValueOnce(response({ ...page, items: [{ ...first, summary: '', editable: false, canRewrite: false }] }));
+        const old = { ...first, id: '旧分类/2024/02/a.md', filePath: '/vault/旧分类/2024/02/a.md',
+            sourceUrl: undefined, summary: '', editable: false, canRewrite: false };
+        mockFetch.mockResolvedValueOnce(response({ ...page, items: [old] }));
         await mount();
         await openMoments();
         expect(texts()).toContain(first.title);
+        expect(texts()).not.toContain('原文');
         for (const label of ['删除', '重写', '点赞', '差评']) {
             expect(renderer.root.findAllByProps({ accessibilityLabel: label }).some(node => node.props.disabled)).toBe(true);
         }
         await press('讨论');
-        expect(navigation.getCurrentRoute()).toMatchObject({ params: { articleReference: { filePath: first.filePath } } });
+        expect(navigation.getCurrentRoute()).toMatchObject({ params: { articleReference: { filePath: old.filePath } } });
+    });
+
+    it('续页遇到另一端更新后的目录快照时替换旧列表和首屏缓存', async () => {
+        mockFetch.mockResolvedValueOnce(response(page))
+            .mockResolvedValueOnce(response({ ...page, items: [second], snapshot: 'new', nextCursor: null }));
+        await mount();
+        await openMoments();
+        await act(async () => { feed().props.onEndReached(); });
+        expect(feed().props.data).toEqual([second]);
+        await act(async () => renderer.unmount());
+        await mount();
+        mockFetch.mockRejectedValueOnce(new Error('offline'));
+        await openMoments();
+        expect(feed().props.data).toEqual([second]);
     });
 
     it('重新打开立即刷新，失败保留缓存，回到前台不重复刷新', async () => {

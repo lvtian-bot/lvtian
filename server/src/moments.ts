@@ -4,7 +4,7 @@ import { constants, type Stats } from 'node:fs';
 import { lstat, open, readdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { FileManager, FileManagerError } from './fileManager.js';
-import { clipHeader, hasClipHeader, isClipWeek, isMomentId, parseMoment, quarterPattern, type Moment } from './momentClip.js';
+import { clipHeader, hasClipHeader, isMomentFolder, isMomentId, parseMoment, type Moment } from './momentClip.js';
 
 const pageSize = 20;
 const maxBytes = 5 * 1024 * 1024;
@@ -12,27 +12,21 @@ const maxHeader = 64 * 1024;
 // eslint-disable-next-line no-bitwise -- 禁止跟随尾段链接，文件被替换成管道时也不能阻塞读取。
 const readFlags = constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK;
 
-interface Cursor { id: string; clippedAt: number }
-interface Entry extends Cursor { fileKey: string; moment?: Moment }
+interface Entry { id: string; fileKey: string; published: string | null; moment?: Moment }
+interface Index { entries: Entry[]; snapshot: string }
 
-function compare(left: Cursor, right: Cursor): number {
-    return right.clippedAt - left.clippedAt || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0);
+function compare(left: Entry, right: Entry): number {
+    const a = left.published ?? '', b = right.published ?? '';
+    return a !== b ? (a > b ? -1 : 1) : left.id < right.id ? -1 : left.id > right.id ? 1 : 0;
 }
 
-function decodeCursor(encoded: string): Cursor | null {
-    if (!/^[A-Za-z0-9_-]{1,2048}$/.test(encoded)) return null;
-    try {
-        const value: unknown = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
-        if (value && typeof value === 'object' && 'id' in value && isMomentId(value.id)
-            && 'clippedAt' in value && typeof value.clippedAt === 'number' && Number.isFinite(value.clippedAt)) {
-            return { id: value.id, clippedAt: value.clippedAt };
-        }
-    } catch { /* 无效游标由 HTTP 层处理。 */ }
-    return null;
+function decodeCursor(encoded: string) {
+    const match = /^([a-f0-9]{64})-([1-9]\d{0,9})$/.exec(encoded);
+    return match && { snapshot: match[1], offset: Number(match[2]) };
 }
 
 function unavailable(error: unknown): boolean {
-    return error instanceof FileManagerError || ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM', 'EISDIR']
+    return error instanceof FileManagerError || ['ENOENT', 'ENOTDIR', 'ELOOP', 'EACCES', 'EPERM', 'EISDIR', 'ENAMETOOLONG']
         .includes((error as NodeJS.ErrnoException)?.code ?? '');
 }
 
@@ -56,7 +50,8 @@ function configuredRoot(files: FileManager, setting?: string): string | undefine
 export class MomentsArchive {
     private readonly root: string | undefined;
     private cache = new Map<string, Entry>();
-    private scanning?: Promise<Entry[]>;
+    private scanning?: Promise<Index>;
+    private index?: Index;
 
     constructor(private readonly files: FileManager, setting?: string) {
         this.root = configuredRoot(files, setting);
@@ -79,28 +74,26 @@ export class MomentsArchive {
 
     private async ids(): Promise<string[]> {
         if (!this.root) return [];
-        const top = await this.entries(this.root);
-        const ids = top.filter(item => item.isFile() && isMomentId(item.name)).map(item => item.name);
-        for (const quarter of top) {
-            if (!quarter.isDirectory() || !quarterPattern.test(quarter.name)) continue;
-            const dir = path.join(this.root, quarter.name);
-            for (const week of await this.entries(dir)) {
-                if (!week.isDirectory() || !isClipWeek(quarter.name, week.name)) continue;
-                for (const file of await this.entries(path.join(dir, week.name))) {
-                    if (file.isFile() && isMomentId(file.name)) ids.push(`${quarter.name}/${week.name}/${file.name}`);
-                }
+        const ids: string[] = [];
+        const pending = [''];
+        while (pending.length) {
+            const folder = pending.pop()!;
+            for (const item of await this.entries(path.join(this.root, folder))) {
+                const id = folder ? `${folder}/${item.name}` : item.name;
+                if (item.isDirectory() && isMomentFolder(item.name)) pending.push(id);
+                else if (item.isFile() && isMomentId(id)) ids.push(id);
             }
         }
         return ids;
     }
 
-    private async load(id: string, headerOnly: boolean, cached?: Entry): Promise<{ entry: Entry; content?: string } | null> {
+    private async load(id: string, headerOnly: boolean, cached?: Entry, expectedKey?: string): Promise<{ entry: Entry; content?: string } | null> {
         if (!this.root || !isMomentId(id)) return null;
         const filename = path.join(this.root, ...id.split('/'));
         try {
             const stats = await lstat(filename);
             const fileKey = keyFor(filename, stats);
-            if (!fileKey || this.files.resolvePath(filename) !== filename) return null;
+            if (!fileKey || (expectedKey && expectedKey !== fileKey) || this.files.resolvePath(filename) !== filename) return null;
             if (headerOnly && cached?.fileKey === fileKey) return { entry: cached };
             const handle = await open(filename, readFlags);
             try {
@@ -109,23 +102,27 @@ export class MomentsArchive {
                 const bytes = Buffer.allocUnsafe(limit);
                 let length = 0;
                 while (length < limit) {
-                    const size = headerOnly ? Math.min(8192, limit - length) : limit - length;
+                    // 常规文件头在首个小块内结束；只有长 YAML 才继续读取，普通 Markdown 不读正文。
+                    const size = headerOnly ? Math.min(length ? 4096 : 512, limit - length) : limit - length;
                     const { bytesRead } = await handle.read(bytes, length, size, length);
                     if (!bytesRead) return null;
                     length += bytesRead;
-                    if (headerOnly && hasClipHeader(bytes.toString('utf8', 0, length))) break;
+                    if (headerOnly) {
+                        const text = bytes.toString('utf8', 0, length);
+                        if (hasClipHeader(text) || (length >= 8 && !/^\uFEFF?---\r?\n/.test(text))) break;
+                    }
                 }
                 if (keyFor(filename, await handle.stat()) !== fileKey || keyFor(filename, await lstat(filename)) !== fileKey
                     || await realpath(filename) !== filename) return null;
-                const fallback = stats.birthtimeMs || stats.mtimeMs;
                 if (headerOnly) {
-                    const header = clipHeader(bytes.toString('utf8', 0, length), fallback);
-                    return header ? { entry: { id, fileKey, clippedAt: header.clippedAt } } : null;
+                    const header = clipHeader(bytes.toString('utf8', 0, length));
+                    // 也缓存不合格的文件头，直至文件身份变化；不把它们放进分页索引。
+                    return { entry: { id, fileKey, published: header?.published ?? null } };
                 }
                 if (!isUtf8(bytes) || !hasClipHeader(bytes.toString('utf8', 0, maxHeader))) return null;
                 const content = bytes.toString('utf8');
-                const moment = parseMoment(id, filename, fileKey, content, fallback);
-                return moment ? { entry: { id, fileKey, clippedAt: moment.clippedAt, moment }, content } : null;
+                const moment = parseMoment(id, filename, fileKey, content);
+                return moment ? { entry: { id, fileKey, published: moment.published, moment }, content } : null;
             } finally { await handle.close(); }
         } catch (error) {
             if (unavailable(error)) return null;
@@ -133,13 +130,13 @@ export class MomentsArchive {
         }
     }
 
-    async read(id: string) {
-        const result = await this.load(id, false);
+    async read(id: string, expectedKey?: string) {
+        const result = await this.load(id, false, undefined, expectedKey);
         const moment = result?.entry.moment;
         return moment && result?.content !== undefined ? { moment, content: result.content } : null;
     }
 
-    private async scan(): Promise<Entry[]> {
+    private async scan(): Promise<Index> {
         const ids = await this.ids();
         const next = new Map<string, Entry>();
         for (let start = 0; start < ids.length; start += 16) {
@@ -148,37 +145,41 @@ export class MomentsArchive {
             for (const result of results) if (result) next.set(result.entry.id, result.entry);
         }
         this.cache = next;
-        return [...next.values()].sort(compare);
+        const entries = [...next.values()].filter(entry => entry.published !== null).sort(compare);
+        const hash = createHash('sha256');
+        for (const entry of entries) hash.update(entry.fileKey);
+        this.index = { entries, snapshot: hash.digest('hex') };
+        return this.index;
     }
 
     async list(encoded: string | null) {
         const cursor = encoded === null ? null : decodeCursor(encoded);
         if (encoded !== null && !cursor) return null;
-        this.scanning ??= this.scan().finally(() => { this.scanning = undefined; });
-        const entries = await this.scanning;
-        const snapshot = createHash('sha256');
-        for (const entry of entries) snapshot.update(entry.fileKey);
-        const candidates = cursor ? entries.filter(entry => compare(entry, cursor) > 0) : entries;
+        // 仅首页、刷新或重启重建索引。翻页沿用已有排序，其他客户端刷新换代后从新首页开始。
+        if (!cursor || !this.index) this.scanning ??= this.scan().finally(() => { this.scanning = undefined; });
+        const { entries, snapshot } = await (this.scanning ?? this.index!);
+        let index = cursor?.snapshot === snapshot ? cursor.offset : 0;
+        if (index > entries.length) return null;
         const items: Moment[] = [];
         // 只为本页生成摘要和全文版本，不把正文留在内存索引中。
-        let index = 0;
-        while (index < candidates.length && items.length < pageSize) {
-            const batch = candidates.slice(index, index + Math.min(4, pageSize - items.length));
+        while (index < entries.length && items.length < pageSize) {
+            const batch = entries.slice(index, index + Math.min(4, pageSize - items.length));
             index += batch.length;
             const cards = await Promise.all(batch.map(async entry => {
-                if (!entry.moment) {
-                    const card = (await this.read(entry.id))?.moment;
-                    if (card?.fileKey === entry.fileKey) entry.moment = card;
+                if (entry.moment) {
+                    // 首页扫描已核实身份；续页缓存还需核对移动、替换和保护目录变更。
+                    if (cursor && !await this.load(entry.id, true, entry, entry.fileKey)) return;
+                    return entry.moment;
                 }
-                return entry.moment;
+                const card = (await this.read(entry.id, entry.fileKey))?.moment;
+                if (!card) return;
+                entry.moment = card;
+                return card;
             }));
             for (const card of cards) if (card) items.push(card);
         }
-        const last = items.at(-1);
-        const nextCursor = index < candidates.length && last ? Buffer.from(JSON.stringify({
-            id: last.id, clippedAt: last.clippedAt,
-        })).toString('base64url') : null;
-        return { items, nextCursor, snapshot: snapshot.digest('hex') };
+        const nextCursor = index < entries.length ? `${snapshot}-${index}` : null;
+        return { items, nextCursor, snapshot };
     }
 }
 

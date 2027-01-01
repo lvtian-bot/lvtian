@@ -5,14 +5,13 @@ import {
     decodeMomentDeleteResult,
     decodeMomentRatingResult,
     decodeMomentRewriteResult,
-    formatMomentClippedTime,
+    formatMomentPublished,
     isMomentChanged,
     isMomentsPage,
     momentContentPath,
     momentTarget,
     mergeMomentsFirstPage,
     mergeMomentsNextPage,
-    MOMENT_TIME_TICK_MS,
     splitMomentSummary,
     updateMomentInPage,
     type Moment,
@@ -38,7 +37,7 @@ function CardAction({ icon, label, onPress, disabled }: {
 
 export function Moments({ workspace, online, back, open, discuss }: Props & { back: () => void }) {
     const api = useApi(workspace);
-    const { t, i18n } = useTranslation();
+    const { t } = useTranslation();
     const [page, setPage] = useState<MomentsPage>();
     const [detail, show] = useState<{ title: string; content: string }>();
     const [loading, setLoading] = useState<'refresh' | 'more'>();
@@ -47,7 +46,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
     const [editError, setEditError] = useState('');
     const [reading, setReading] = useState(false);
     const [confirm, ask] = useState<{ item: Moment; title: string }>();
-    const [now, setNow] = useState(Date.now);
+    const moreButton = useRef<HTMLButtonElement>(null);
 
     const alive = useRef(true);
     const onlineRef = useRef(online);
@@ -79,7 +78,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
 
     const saveFirstPage = useCallback((next: MomentsPage) => {
         cachedFirstPage.current = next;
-        api.set('moments-v2', next).catch(() => {});
+        api.set('moments-v3', next).catch(() => {});
     }, [api]);
 
     const load = useCallback(async (cursor: string | null) => {
@@ -103,13 +102,11 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
             const data = await api.request<MomentsPage>('/api/moments' + (cursor ? '?cursor=' + encodeURIComponent(cursor) : ''));
             if (!alive.current || activeRead.current !== request) return;
             if (!isMomentsPage(data)) throw new Error('Invalid moments');
-            if (cursor) {
+            if (cursor && data.snapshot === cachedFirstPage.current?.snapshot) {
                 setPage(previous => mergeMomentsNextPage(previous, data));
             } else {
-                const refreshedAt = Date.now();
                 lastSuccess.current = performance.now();
                 setPage(previous => mergeMomentsFirstPage(previous, data));
-                setNow(refreshedAt);
                 saveFirstPage(data);
             }
         } catch {
@@ -125,7 +122,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
     const enter = useCallback(async () => {
         if (!alive.current || detailRef.current || !needsPageRefresh(lastSuccess.current)) return;
         if (!cachedFirstPage.current) {
-            cacheRead.current ??= api.get<MomentsPage>('moments-v2').catch(() => null);
+            cacheRead.current ??= api.get<MomentsPage>('moments-v3').catch(() => null);
             const cached = await cacheRead.current;
             if (!alive.current || detailRef.current || !needsPageRefresh(lastSuccess.current)) return;
             if (cached && isMomentsPage(cached) && !cachedFirstPage.current) {
@@ -137,24 +134,28 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
     }, [api, load]);
 
     useEffect(() => {
-        setNow(Date.now());
         enter();
-        const clock = setInterval(() => {
-            if (!document.hidden) setNow(Date.now());
-        }, MOMENT_TIME_TICK_MS);
         const onResume = () => {
             if (document.hidden || detailRef.current) return;
-            setNow(Date.now());
             enter();
         };
         document.addEventListener('visibilitychange', onResume);
         window.addEventListener('focus', onResume);
         return () => {
-            clearInterval(clock);
             document.removeEventListener('visibilitychange', onResume);
             window.removeEventListener('focus', onResume);
         };
     }, [enter]);
+
+    useEffect(() => {
+        const cursor = page?.nextCursor;
+        if (!cursor || !moreButton.current || !online || detail || failure || loading || editing) return;
+        const observer = new IntersectionObserver(entries => {
+            if (entries.some(entry => entry.isIntersecting)) load(cursor);
+        }, { rootMargin: '0px 0px 160px' });
+        observer.observe(moreButton.current);
+        return () => observer.disconnect();
+    }, [page?.nextCursor, online, detail, failure, loading, editing, load]);
 
     useEffect(() => {
         const previous = wasOnline.current;
@@ -193,7 +194,6 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
         setReading(false);
         show(undefined);
         detailRef.current = undefined;
-        setNow(Date.now());
         enter();
     };
 
@@ -293,9 +293,8 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
                         <h2 className="sp-title sp-moment-title">{title}</h2>
                     )}
                     <div className="sp-moment-meta">
-                        <time dateTime={new Date(item.clippedAt).toISOString()}
-                            title={new Date(item.clippedAt).toLocaleString(i18n.language)}>
-                            {formatMomentClippedTime(item.clippedAt, now, t)}
+                        <time dateTime={item.published.length === 10 ? item.published : item.published + '+08:00'}>
+                            {formatMomentPublished(item.published)}
                         </time>
                         {editing?.id === item.id && <span className="sp-spinner" role="status" aria-label={t('common.loading')} />}
                     </div>
@@ -338,7 +337,7 @@ export function Moments({ workspace, online, back, open, discuss }: Props & { ba
             </div>
         ) : page?.nextCursor ? (
             <div className="sp-moment-list-status">
-                <button disabled={!online || !!editing || !!loading} onClick={loadMore}>{t('common.loadMore')}</button>
+                <button ref={moreButton} disabled={!online || !!editing || !!loading} onClick={loadMore}>{t('common.loadMore')}</button>
             </div>
         ) : null}
         {confirm && <Confirm danger text={t('moments.confirmDelete', { fileName: confirm.title })}

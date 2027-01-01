@@ -9,7 +9,7 @@ const { FlashStore, visibleNotes } = await import('../src/space/flashStore.ts');
 const { changeFile, save, workspacePath, defaults, validConfig, belongs } = await import('../src/space/model.ts');
 const {
     decodeMomentDeleteResult, decodeMomentRatingResult, decodeMomentRewriteResult,
-    formatMomentClippedTime, isMomentsPage, mergeMomentsFirstPage, mergeMomentsNextPage,
+    formatMomentPublished, isMomentsPage, mergeMomentsFirstPage, mergeMomentsNextPage,
     splitMomentSummary, updateMomentInPage,
 } = await import('../../src/utils/moments.ts');
 hooks.deregister();
@@ -174,7 +174,7 @@ test('工作区沿用服务端路径分隔符，文件操作要求版本，另�
     ]);
 });
 
-test('动态摘要拆标题、相对时间、分页衔接与响应校验', () => {
+test('动态摘要拆标题、原文发布时间精度、分页衔接与响应校验', () => {
     assert.deepEqual(
         splitMomentSummary('## 摘要标题\n\n第一段\n\n第二段', '归档文件名'),
         { title: '摘要标题', body: '第一段\n\n第二段' },
@@ -183,22 +183,22 @@ test('动态摘要拆标题、相对时间、分页衔接与响应校验', () =>
     assert.deepEqual(splitMomentSummary('   \n  ', '归档文件名'), { title: '归档文件名', body: '' });
     assert.deepEqual(splitMomentSummary('###   带空格标题\r\n正文', '归档文件名'), { title: '带空格标题', body: '正文' });
 
-    const t = (key, opts) => opts ? `${key}:${opts.count}` : key;
-    const now = Date.parse('2026-12-29T12:00:00Z');
-    assert.equal(formatMomentClippedTime(now - 30_000, now, t), 'moments.justNow');
-    assert.equal(formatMomentClippedTime(now - 5 * 60_000, now, t), 'moments.minutesAgo:5');
-    assert.equal(formatMomentClippedTime(now - 3 * 3600_000, now, t), 'moments.hoursAgo:3');
-    assert.equal(formatMomentClippedTime(now - 2 * 86_400_000, now, t), 'moments.daysAgo:2');
+    assert.equal(formatMomentPublished('2026-12-29'), '2026-12-29');
+    assert.equal(formatMomentPublished('2026-12-29T02:00:00.123456'), '2026-12-29 02:00');
 
-    const a = { id: 'a.md', title: 'a', summary: 'A', clippedAt: 3, revision: 'r1', filePath: '/a.md',
+    const a = { id: 'a.md', title: 'a', summary: 'A', published: '2026-12-29', revision: 'r1', filePath: '/a.md',
         fileKey: 'a', editable: true, canRewrite: true };
-    const b = { ...a, id: 'b.md', title: 'b', summary: 'B', clippedAt: 2, revision: 'r2', filePath: '/b.md' };
-    const c = { ...a, id: '2026Q4/20261206/c.md', title: 'c', summary: 'C', clippedAt: 1, revision: 'r3', filePath: '/2026Q4/20261206/c.md' };
+    const b = { ...a, id: 'b.md', title: 'b', summary: 'B', published: '2026-12-28', revision: 'r2', filePath: '/b.md' };
+    const c = { ...a, id: '2026Q4/20261206/c.md', title: 'c', summary: 'C', published: '2026-12-06', revision: 'r3', filePath: '/2026Q4/20261206/c.md' };
     const page = { items: [a, b], nextCursor: 'c1', canEditClips: true, snapshot: 'original' };
     assert.equal(isMomentsPage(page), true);
     assert.equal(isMomentsPage({ items: [a], nextCursor: null, canEditSummary: true }), false);
     assert.equal(isMomentsPage({ ...page, items: [{ ...a, filePath: '' }] }), false);
-    assert.equal(isMomentsPage({ ...page, items: [{ ...a, id: '2026/12/a.md', filePath: '/2026/12/a.md' }] }), false);
+    assert.equal(isMomentsPage({ ...page, items: [{ ...a, id: '2026/12/a.md', filePath: '/2026/12/a.md', editable: false, canRewrite: false }] }), true);
+    assert.equal(isMomentsPage({ ...page, items: [{ ...a, published: undefined, clippedAt: 1 }] }), false);
+    for (const id of ['weread/a.md', '子目录/../a.md', 'a//b.md', 'x/.hidden/a.md']) {
+        assert.equal(isMomentsPage({ ...page, items: [{ ...a, id, filePath: '/' + id }] }), false);
+    }
     assert.equal(decodeMomentRatingResult({ item: { ...a, rating: undefined }, status: 'saved' }, a.id), null);
     assert.equal(decodeMomentRatingResult({ item: { ...a, rating: 3.5 }, status: 'saved' }, a.id)?.item.rating, 3.5);
     assert.equal(decodeMomentRewriteResult({ item: a, status: 'saved' }, a.id)?.status, 'saved');
@@ -212,6 +212,7 @@ test('动态摘要拆标题、相对时间、分页衔接与响应校验', () =>
     assert.deepEqual(firstTwo.items.map(item => item.id), [a.id, b.id, c.id]);
     const refreshed = mergeMomentsFirstPage(firstTwo, page);
     assert.deepEqual(mergeMomentsFirstPage(firstTwo, { ...page, snapshot: 'moved' }).items, [a, b]);
+    assert.deepEqual(mergeMomentsNextPage(firstTwo, { ...page, snapshot: 'moved' }).items, [a, b]);
     assert.deepEqual(refreshed.items.map(item => item.id), [a.id, b.id, c.id]);
     assert.equal(refreshed.nextCursor, 'c2');
     assert.deepEqual(updateMomentInPage(refreshed, b.id).items.map(item => item.id), [a.id, c.id]);
