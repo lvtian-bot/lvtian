@@ -6,6 +6,7 @@ import { ChatMarkdownBubble, ChatTableViewport } from '../components/ChatMarkdow
 import { isPlainChatText } from '../utils/chatDate';
 import { useIsFocused } from '@react-navigation/native';
 import { Alert, AppState, FlatList, type LayoutChangeEvent, Modal, type NativeScrollEvent, type NativeSyntheticEvent, Pressable, StyleSheet, Text, View } from 'react-native';
+import { GestureDetector, GestureHandlerRootView, usePanGesture } from 'react-native-gesture-handler';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useTranslation } from 'react-i18next';
 import type { SubagentDetail, SubagentSummary } from '../../shared/subagentProtocol';
@@ -86,48 +87,71 @@ function useSubagentRefresh<T>(enabled: boolean, read: (signal: AbortSignal) => 
 
 const historyAnchor = { minIndexForVisible: 0 };
 
-// 保留正常方向的下拉刷新。列表分批挂载、Markdown 重新排版时，按实测高度跟到底部。
-function useConversationScroll(latest: React.RefObject<SubagentDetail | undefined>) {
+// 列表倒序后，偏移 0 是最新记录。只在主动展开工具或翻页时补偿位置。
+function useConversationScroll(latest: React.RefObject<SubagentDetail | undefined>, refresh: () => void) {
     const list = useRef<FlatList<ConversationRow>>(null);
-    const sizes = useRef({ viewport: 0, content: 0 });
-    const offset = useRef(0);
-    // 旧页可能全部折叠进现有工具行，高度不变时也不能影响下一次进展更新。
-    const keepPositionFor = useRef<SubagentDetail | undefined>(undefined);
-    const follow = useRef(true);
+    const position = useRef({ viewport: 0, content: 0, offset: 0 });
+    const adjustment = useRef<{ page: SubagentDetail; distanceFromTop: number; keepTop: boolean } | undefined>(undefined);
     const [readingHistory, setReadingHistory] = useState(false);
-    const setFollow = (enabled: boolean) => {
-        follow.current = enabled;
-        setReadingHistory(!enabled);
+    const [atTop, setAtTop] = useState(false);
+    const updateEdges = () => {
+        const { viewport, content, offset } = position.current;
+        setReadingHistory(offset > 1);
+        setAtTop(viewport > 0 && content - viewport - offset <= 1);
     };
-    const updateSize = (key: 'viewport' | 'content', height: number) => {
-        sizes.current[key] = height;
-        const { viewport, content } = sizes.current;
-        if (viewport <= 0) return;
-        // 手动展开工具或翻页都不算新进展。原来不足一屏时，保持原点即可看到旧记录开头。
-        if (key === 'content' && latest.current && keepPositionFor.current === latest.current) {
-            keepPositionFor.current = undefined;
-            setFollow(content - viewport - offset.current <= 1);
-        } else if (follow.current && content > viewport) {
-            list.current?.scrollToOffset({ offset: content - viewport, animated: false });
+    const onContentSizeChange = (_width: number, height: number) => {
+        const pos = position.current;
+        pos.content = height;
+        const pending = adjustment.current;
+        if (pending && pending.page !== latest.current) adjustment.current = undefined;
+        else if (pending && pos.viewport > 0) {
+            // 使用点击前的位置，避免工具收起时系统先修正滚动偏移，导致重复补偿。
+            const target = Math.max(0, height - pos.viewport - pending.distanceFromTop);
+            if (!pending.keepTop) adjustment.current = undefined;
+            if (target !== pos.offset) {
+                pos.offset = target;
+                list.current?.scrollToOffset({ offset: target, animated: false });
+            }
         }
+        updateEdges();
     };
-    const pause = () => setFollow(false);
-    const settle = ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
-        const { contentOffset, contentSize, layoutMeasurement } = nativeEvent;
-        setFollow(contentSize.height - layoutMeasurement.height - contentOffset.y <= 1);
+    const prepare = (kind: 'earlier' | 'tool') => {
+        const { viewport, content, offset } = position.current;
+        // 长对话加载旧页只在列表尾部追加，原有记录的偏移不变。
+        const keepTop = kind === 'earlier' && content <= viewport;
+        adjustment.current = latest.current && (kind === 'tool' || keepTop)
+            ? { page: latest.current, distanceFromTop: Math.max(0, content - viewport - offset), keepTop }
+            : undefined;
     };
+
+    // 原生 RefreshControl 会随列表倒转。在未翻转的外层只识别从可视顶部开始的单指下拉。
+    const start = useRef({ x: 0, y: 0 });
+    const pull = usePanGesture({
+        enabled: atTop, disableReanimated: true, maxPointers: 1,
+        activeOffsetY: 8, failOffsetY: -8, failOffsetX: [-12, 12],
+        onBegin: ({ absoluteX, absoluteY }) => { start.current = { x: absoluteX, y: absoluteY }; },
+        onDeactivate: ({ absoluteX, absoluteY, canceled }) => {
+            const dy = absoluteY - start.current.y;
+            if (!canceled && dy >= 64 && dy >= 2 * Math.abs(absoluteX - start.current.x)) refresh();
+        },
+    });
     return {
-        preserveOnResize: () => { keepPositionFor.current = latest.current; },
+        pull, prepare,
         listProps: {
             ref: list,
+            inverted: true,
             maintainVisibleContentPosition: readingHistory ? historyAnchor : undefined,
-            onScroll: (event: NativeSyntheticEvent<NativeScrollEvent>) => { offset.current = event.nativeEvent.contentOffset.y; },
-            onLayout: ({ nativeEvent }: LayoutChangeEvent) => updateSize('viewport', nativeEvent.layout.height),
-            onContentSizeChange: (_width: number, height: number) => updateSize('content', height),
-            onScrollBeginDrag: pause,
-            onScrollEndDrag: settle,
-            onMomentumScrollBegin: pause,
-            onMomentumScrollEnd: settle,
+            onScroll: ({ nativeEvent }: NativeSyntheticEvent<NativeScrollEvent>) => {
+                position.current.offset = Math.max(0, nativeEvent.contentOffset.y);
+                updateEdges();
+            },
+            scrollEventThrottle: 16,
+            onScrollBeginDrag: () => { adjustment.current = undefined; },
+            onLayout: ({ nativeEvent }: LayoutChangeEvent) => {
+                position.current.viewport = nativeEvent.layout.height;
+                updateEdges();
+            },
+            onContentSizeChange,
         },
     };
 }
@@ -203,7 +227,7 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
             ],
         );
     };
-    const { listProps, preserveOnResize } = useConversationScroll(latest);
+    const { listProps, prepare, pull } = useConversationScroll(latest, feedback.retry);
     const nextBefore = older ? older.nextBefore : value?.nextBefore;
     const loadEarlier = async () => {
         if (olderRequest.current || nextBefore === undefined) return;
@@ -212,7 +236,7 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
         try {
             const page = await getSubagent(connection, summary.id, controller.signal, nextBefore);
             if (controller.signal.aborted) return;
-            preserveOnResize();
+            prepare('earlier');
             setOlder(previous => previous ? mergeActivity(page, previous) : page);
             setOlderError(false);
         } catch {
@@ -221,7 +245,8 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
             olderRequest.current = undefined;
         }
     };
-    const displayRows = React.useMemo(() => value ? conversationRows(older ? mergeActivity(older, value) : value) : [], [older, value]);
+    const displayRows = React.useMemo(() => value
+        ? conversationRows(older ? mergeActivity(older, value) : value).reverse() : [], [older, value]);
     return <SafeAreaView edges={['bottom', 'left', 'right']} style={styles.detail}>
         <PageTopBar>
             <WorkNavigationButton onPress={onClose} />
@@ -244,23 +269,27 @@ function SubagentDetailView({ summary, connection, onClose }: { summary: Subagen
             </Pressable> : <View style={styles.headerBalance} />}
         </PageTopBar>
         {stopNotice ? <Text accessibilityRole="alert" style={[styles.stopError, body]}>{stopNotice}</Text> : null}
-        <ChatTableViewport style={styles.detail}>
-            <FlatList {...listProps} refreshControl={feedback.refreshControl} data={displayRows} keyExtractor={row => String(row.seq)}
-                contentContainerStyle={feedCardStyles(colors).list}
-                ListHeaderComponent={<View>
-                    {(value?.historyUnavailable || (value && !displayRows.length && nextBefore === undefined)) &&
-                        <Text style={[styles.secondary, body]}>{t('subagents.emptyDetail')}</Text>}
-                    {olderError ? <WorkRefreshError onRetry={loadEarlier} /> : nextBefore !== undefined &&
-                        <Pressable accessibilityRole="button" onPress={loadEarlier} style={styles.action}>
-                            <Text style={[styles.link, body]}>{t('subagents.earlier')}</Text>
-                        </Pressable>}
-                </View>}
-                ListFooterComponent={endReason ? <Text style={[styles.secondary, body]}>{endReason}</Text> : undefined}
-                renderItem={({ item }) => <SubagentConversationRow row={item} metrics={metrics} onToolToggle={preserveOnResize}
-                    renderReply={text => isPlainChatText(text) && !/https?:\/\//i.test(text)
-                        ? <Text selectable style={[styles.text, body]}>{text}</Text>
-                        : <ChatMarkdownBubble text={text} metrics={metrics} plain />} />} />
-        </ChatTableViewport>
+        <GestureHandlerRootView style={styles.detail}>
+            <GestureDetector gesture={pull}>
+                <ChatTableViewport style={styles.detail}>
+                    <FlatList {...listProps} data={displayRows} keyExtractor={row => String(row.seq)}
+                        contentContainerStyle={[feedCardStyles(colors).list, styles.conversation]}
+                        ListHeaderComponent={endReason ? <Text style={[styles.secondary, body]}>{endReason}</Text> : undefined}
+                        ListFooterComponent={<View>
+                            {(value?.historyUnavailable || (value && !displayRows.length && nextBefore === undefined)) &&
+                                <Text style={[styles.secondary, body]}>{t('subagents.emptyDetail')}</Text>}
+                            {olderError ? <WorkRefreshError onRetry={loadEarlier} /> : nextBefore !== undefined &&
+                                <Pressable accessibilityRole="button" onPress={loadEarlier} style={styles.action}>
+                                    <Text style={[styles.link, body]}>{t('subagents.earlier')}</Text>
+                                </Pressable>}
+                        </View>}
+                        renderItem={({ item }) => <SubagentConversationRow row={item} metrics={metrics} onToolToggle={() => prepare('tool')}
+                            renderReply={text => isPlainChatText(text) && !/https?:\/\//i.test(text)
+                                ? <Text selectable style={[styles.text, body]}>{text}</Text>
+                                : <ChatMarkdownBubble text={text} metrics={metrics} plain />} />} />
+                </ChatTableViewport>
+            </GestureDetector>
+        </GestureHandlerRootView>
     </SafeAreaView>;
 }
 
@@ -328,6 +357,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     empty: { textAlign: 'center', marginTop: theme.spacing.lg },
     headerBalance: { width: workNavigationButtonSize },
     detail: { flex: 1, backgroundColor: colors.surface },
+    conversation: { flexGrow: 1, justifyContent: 'flex-end', paddingBottom: theme.spacing.sm },
     headerTitle: { flex: 1, alignItems: 'center', paddingVertical: theme.spacing.sm },
     stopButton: { minHeight: workNavigationButtonSize, justifyContent: 'center' },
     stopPill: {

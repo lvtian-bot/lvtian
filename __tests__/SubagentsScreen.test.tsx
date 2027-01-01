@@ -1,5 +1,7 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
+import { GestureDetector, type PanGesture } from 'react-native-gesture-handler';
+import { createGestureController } from 'react-native-gesture-handler/jest-utils';
 import React from 'react';
 import { EnrichedMarkdownText } from 'react-native-enriched-markdown';
 import { Alert, AppState, FlatList, StyleSheet, Text, View } from 'react-native';
@@ -255,18 +257,20 @@ describe('子智能体列表的本机快照', () => {
         await mount();
         await press(fresh.title!);
         const detail = renderer!.root.findAllByType(FlatList).at(-1)!;
-        expect(detail.props.data.map((row: { seq: number }) => row.seq)).toEqual([1, 2, 3, 7, 8, 9]);
+        expect(detail.props.inverted).toBe(true);
+        expect(detail.props.data.map((row: { seq: number }) => row.seq)).toEqual([9, 8, 7, 3, 2, 1]);
         expect(detail.findByType(EnrichedMarkdownText).props.markdown).toBe('**核对完成**');
         expect(texts()).toEqual(expect.arrayContaining(['核对资料', '我先检查目录。', '再核对一次', 'bash']));
         expect(texts()).not.toContain('委派内容');
         const scroll = jest.spyOn(detail.instance, 'scrollToOffset').mockImplementation(() => {});
-        detail.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
-        detail.props.onContentSizeChange(360, 900);
-        detail.props.onScroll({ nativeEvent: { contentOffset: { y: 300 } } });
-        scroll.mockClear();
+        await act(async () => {
+            detail.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+            detail.props.onContentSizeChange(360, 900);
+        });
+        expect(scroll).not.toHaveBeenCalled();
         await press('2 次工具调用 · read、grep · 含失败');
         await act(async () => { detail.props.onContentSizeChange(360, 1000); });
-        expect(scroll).not.toHaveBeenCalled();
+        expect(scroll).toHaveBeenCalledWith({ offset: 100, animated: false });
         expect(detail.props.maintainVisibleContentPosition).toBeDefined();
         expect(texts()).not.toContain('原始内容');
         await press('读取 notes.md');
@@ -276,37 +280,103 @@ describe('子智能体列表的本机快照', () => {
         expect(texts()).toContain('找不到文件');
     });
 
-    it('分批排版后跟到最新记录，上翻时暂停，回到底部后重新跟随', async () => {
+    it('长对话从最新记录开始渲染，首屏、多次排版与追加进展都不执行滚动定位', async () => {
+        jest.useFakeTimers();
+        list.mockResolvedValueOnce([cached]);
+        const detail = (count: number) => ({
+            agent: cached, nextBefore: 10,
+            activity: Array.from({ length: count }, (_, i) => ({ seq: i + 10, type: 'reply' as const, text: '进展 ' + i })),
+        });
+        const pending = deferred<ReturnType<typeof detail>>();
+        jest.mocked(refreshSubagent).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(detail(31))
+            .mockResolvedValueOnce(detail(32));
+        await mount();
+        await press(cached.title!);
+        const messages = renderer!.root.findAllByType(FlatList).at(-1)!;
+        const scroll = jest.spyOn(messages.instance, 'scrollToOffset').mockImplementation(() => {});
+        const toEnd = jest.spyOn(messages.instance, 'scrollToEnd').mockImplementation(() => {});
+        const position = (y: number) => messages.props.onScroll({ nativeEvent: { contentOffset: { y } } });
+        expect(messages.props.data).toHaveLength(0);
+        await act(async () => { pending.resolve(detail(30)); });
+        expect(messages.props.inverted).toBe(true);
+        expect(messages.props.data[0].seq).toBe(39);
+        expect(texts()).toContain('进展 29');
+        expect(texts()).not.toContain('进展 0');
+        await act(async () => {
+            messages.props.onContentSizeChange(360, 1400);
+            messages.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+            messages.props.onContentSizeChange(360, 2200);
+        });
+        expect(messages.props.maintainVisibleContentPosition).toBeUndefined();
+        await act(async () => { messages.props.onScrollBeginDrag(); position(350); });
+        await act(async () => { jest.advanceTimersByTime(5000); });
+        expect(messages.props.data[0].seq).toBe(40);
+        expect(messages.props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
+        await act(async () => { position(0); });
+        await act(async () => { jest.advanceTimersByTime(5000); });
+        expect(messages.props.data[0].seq).toBe(41);
+        expect(messages.props.maintainVisibleContentPosition).toBeUndefined();
+        expect(scroll).not.toHaveBeenCalled();
+        expect(toEnd).not.toHaveBeenCalled();
+    });
+
+    it('只在对话的可视顶部接受向下刷新，忽略短距离、反向和横向手势', async () => {
+        list.mockResolvedValueOnce([fresh]);
+        const refresh = jest.mocked(refreshSubagent).mockResolvedValue({ agent: fresh, activity: [] });
+        await mount();
+        await press(fresh.title!);
+        const messages = renderer!.root.findAllByType(FlatList).at(-1)!;
+        const pull = () => renderer!.root.findByType(GestureDetector).props.gesture as PanGesture;
+        const drag = async (dx: number, dy: number) => {
+            const gesture = createGestureController(pull());
+            await act(async () => {
+                gesture.begin({ absoluteX: 30, absoluteY: 100 });
+                gesture.activate();
+                gesture.end({ absoluteX: 30 + dx, absoluteY: 100 + dy });
+            });
+        };
+        expect(messages.props.refreshControl).toBeUndefined();
+        await act(async () => {
+            messages.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+            messages.props.onContentSizeChange(360, 1200);
+        });
+        expect(pull().config.enabled).toBe(false);
+        await act(async () => { messages.props.onScroll({ nativeEvent: { contentOffset: { y: 600 } } }); });
+        expect(pull().config.enabled).toBe(true);
+        await drag(0, 30);
+        await drag(0, -90);
+        await drag(100, 70);
+        expect(refresh).toHaveBeenCalledTimes(1);
+        await drag(2, 85);
+        expect(refresh).toHaveBeenCalledTimes(2);
+        await act(async () => { messages.props.onScroll({ nativeEvent: { contentOffset: { y: 0 } } }); });
+        expect(pull().config.enabled).toBe(false);
+    });
+
+    it('已上翻的长对话加载旧页时不移动当前记录', async () => {
         list.mockResolvedValueOnce([cached]);
         jest.mocked(refreshSubagent).mockResolvedValueOnce({
-            agent: cached, nextBefore: 10, activity: [{ seq: 10, type: 'reply', text: '最新回复' }],
+            agent: cached, nextBefore: 20, activity: [{ seq: 20, type: 'reply', text: '最新进展' }],
+        });
+        jest.mocked(getSubagent).mockResolvedValueOnce({
+            agent: cached, activity: [{ seq: 1, type: 'reply', text: '更早的进展' }],
         });
         await mount();
         await press(cached.title!);
         const messages = renderer!.root.findAllByType(FlatList).at(-1)!;
         const scroll = jest.spyOn(messages.instance, 'scrollToOffset').mockImplementation(() => {});
-        const resize = (height: number) => messages.props.onContentSizeChange(360, height);
-        const position = (y: number) => ({ nativeEvent: {
-            layoutMeasurement: { height: 600 }, contentSize: { height: 2200 }, contentOffset: { y },
-        } });
-        resize(1400);
+        await act(async () => {
+            messages.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+            messages.props.onContentSizeChange(360, 1500);
+            messages.props.onScroll({ nativeEvent: { contentOffset: { y: 900 } } });
+        });
+        const earlier = messages.findAll(node => typeof node.props.onPress === 'function' &&
+            node.findAllByType(Text).some(text => text.props.children === '查看更早的执行记录')).at(-1)!;
+        await act(async () => { await earlier.props.onPress(); });
+        await act(async () => { messages.props.onContentSizeChange(360, 2100); });
+        expect(messages.props.data.at(-1).text).toBe('更早的进展');
+        expect(messages.props.maintainVisibleContentPosition).toBeDefined();
         expect(scroll).not.toHaveBeenCalled();
-        messages.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
-        expect(scroll).toHaveBeenLastCalledWith({ offset: 800, animated: false });
-        resize(1800);
-        expect(scroll).toHaveBeenLastCalledWith({ offset: 1200, animated: false });
-        scroll.mockClear();
-        await act(async () => { messages.props.onScrollBeginDrag(); });
-        resize(2000);
-        await act(async () => { messages.props.onScrollEndDrag(position(350)); });
-        expect(messages.props.maintainVisibleContentPosition).toEqual({ minIndexForVisible: 0 });
-        resize(2200);
-        expect(scroll).not.toHaveBeenCalled();
-        await act(async () => { messages.props.onMomentumScrollBegin(); });
-        await act(async () => { messages.props.onMomentumScrollEnd(position(1600)); });
-        expect(messages.props.maintainVisibleContentPosition).toBeUndefined();
-        resize(2600);
-        expect(scroll).toHaveBeenCalledWith({ offset: 2000, animated: false });
     });
 
     it('不足一屏时直接加载更早记录，从旧记录开头阅读，回到底部后恢复跟随', async () => {
@@ -321,21 +391,27 @@ describe('子智能体列表的本机快照', () => {
         await press(cached.title!);
         const messages = renderer!.root.findAllByType(FlatList).at(-1)!;
         const scroll = jest.spyOn(messages.instance, 'scrollToOffset').mockImplementation(() => {});
-        messages.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
-        messages.props.onContentSizeChange(360, 300);
+        await act(async () => {
+            messages.props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+            messages.props.onContentSizeChange(360, 300);
+        });
         const earlier = messages.findAll(node => typeof node.props.onPress === 'function' &&
             node.findAllByType(Text).some(text => text.props.children === '查看更早的执行记录')).at(-1)!;
         await act(async () => { await earlier.props.onPress(); });
-        expect(messages.props.data[0].text).toBe('更早的进展');
+        expect(messages.props.data.at(-1).text).toBe('更早的进展');
         await act(async () => { messages.props.onContentSizeChange(360, 1500); });
-        messages.props.onContentSizeChange(360, 1600);
-        expect(scroll).not.toHaveBeenCalled();
+        expect(scroll).toHaveBeenLastCalledWith({ offset: 900, animated: false });
+        await act(async () => { messages.props.onContentSizeChange(360, 1600); });
+        expect(scroll).toHaveBeenLastCalledWith({ offset: 1000, animated: false });
         expect(messages.props.maintainVisibleContentPosition).toBeDefined();
-        await act(async () => { messages.props.onScrollEndDrag({ nativeEvent: {
-            layoutMeasurement: { height: 600 }, contentSize: { height: 1600 }, contentOffset: { y: 1000 },
-        } }); });
-        messages.props.onContentSizeChange(360, 1700);
-        expect(scroll).toHaveBeenCalledWith({ offset: 1100, animated: false });
+        scroll.mockClear();
+        await act(async () => {
+            messages.props.onScrollBeginDrag();
+            messages.props.onScroll({ nativeEvent: { contentOffset: { y: 0 } } });
+            messages.props.onContentSizeChange(360, 1700);
+        });
+        expect(messages.props.maintainVisibleContentPosition).toBeUndefined();
+        expect(scroll).not.toHaveBeenCalled();
     });
 
     it('旧记录只显示已有工具名，连续工具调用合并且可以反复展开', async () => {
