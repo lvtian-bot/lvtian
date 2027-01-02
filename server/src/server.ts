@@ -166,7 +166,7 @@ export class LvtianServer {
         catch { console.warn('[Server] Could not save the background disconnect checkpoint'); }
     }
 
-    private async reconcileBackgroundReports(before: number): Promise<void> {
+    private async reconcileBackgroundReports(before: number, foreground?: Promise<void>): Promise<void> {
         if (!this.webEngine.supportsBackgroundRecovery?.()) return;
         let previous: BackgroundRecoveryCheckpoint | undefined;
         try { previous = readRecoveryCheckpoint(JSON.parse(fs.readFileSync(this.backgroundRecoveryFile, 'utf8'))); }
@@ -183,7 +183,10 @@ export class LvtianServer {
         const autonomousSince = previous?.autonomousSince ?? before;
         const multiStepSince = previous?.multiStepSince ?? before;
         this.writeBackgroundCheckpoint({ since: before, clean: false, pending, autonomousSince, multiStepSince });
+        // A recovered ordinary reply can prove a mixed job report was already delivered.
+        if (foreground) await foreground;
         for (const window of pending) {
+            if (this.isDraining) return;
             try {
                 const entries = await this.webEngine.readBackgroundRecovery(window.sessionId, window.since, window.before);
                 if (this.isDraining) return;
@@ -1996,13 +1999,14 @@ export class LvtianServer {
                 resolve();
             });
         });
-        this.sessionManager.getOrCreateSession('main');
+        const main = this.sessionManager.getOrCreateSession('main');
         this.mainHeartbeat = new MainHeartbeat(path.join(this.config.dataDir, 'heartbeat.json'), async (current, until) => {
             try { await this.webEngine.wakeMain(() => !this.isDraining && current(), until); }
             finally { if (!this.isDraining && this.sessionManager.hasQueued('main')) this.chat.scheduleProcessQueue('main'); }
         });
         this.webEngine.onMainWork = working => this.mainHeartbeat.activity(working);
-        this.reconcileBackgroundReports(backgroundRecoveryBefore).catch(() => {
+        const foreground = main.pendingChat ? this.chat.recoverPending() : undefined;
+        this.reconcileBackgroundReports(backgroundRecoveryBefore, foreground).catch(() => {
             console.warn('[Server] Could not reconcile background jobs; saved checkpoint retained');
         });
         if (this.sessionManager.hasQueued('main')) this.chat.scheduleProcessQueue('main');

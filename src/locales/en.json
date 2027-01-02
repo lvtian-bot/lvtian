@@ -735,6 +735,8 @@
       "path": "Path"
     },
     "errorTaskStopped": "Task was stopped manually",
+    "errorReplyWaitStopped": "Stopped waiting for the reply. The original task may still be running. Check the result before trying again.",
+    "errorReplyUnconfirmed": "The connection was interrupted and the reply could not be confirmed. The original task may still be running. Check the result before trying again.",
     "errorApprovalTimeout": "Approval timed out and the task was stopped",
     "errorEngineRefusal": "The assistant declined this request",
     "errorTaskTimeout": "No progress was reported for 30 minutes, so this turn was stopped. Background tasks may still be running. Check the results before retrying.",

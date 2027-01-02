@@ -214,14 +214,26 @@ export class ChatExecution {
         return true;
     }
 
-    private async runTurn(turn: ChatTurn): Promise<void> {
+    async recoverPending(): Promise<void> {
+        const pending = this.sessionManager.getOrCreateSession('main').pendingChat;
+        if (!pending || this.webEngine.isRunning('main')) return;
+        const reply = this.sessionManager.getMessage('main', pending.request);
+        const user = reply?.replyTo && this.sessionManager.getMessage('main', reply.replyTo, true);
+        if (!user || reply?.status !== 'processing') return;
+        await this.runTurn({ sessionId: 'main', assistantMessageId: pending.request, user,
+            titleSupplements: '', finished: false, receivedModelOutput: false }, true);
+    }
+
+    private async runTurn(turn: ChatTurn, recovering = false): Promise<void> {
         const { sessionId, assistantMessageId, user } = turn;
         try {
-            await this.webEngine.execute(sessionId, assistantMessageId, user.content, this.createCallbacks(turn), user.attachments);
+            if (recovering) await this.webEngine.execute(sessionId, assistantMessageId, '', this.createCallbacks(turn), undefined, 'recovery');
+            else await this.webEngine.execute(sessionId, assistantMessageId, user.content, this.createCallbacks(turn), user.attachments);
         } catch {
             console.warn('[ChatExecution] 引擎执行异常退出');
         } finally {
             // 引擎未给出结果时只标记中断，不重复派发已经受理的指令。
+            if (!turn.finished && this.services.isDraining() && this.sessionManager.getOrCreateSession(sessionId).pendingChat) return;
             if (!turn.finished) this.finishTurn(turn, 'error', { code: 'engine_error' });
             this.scheduleProcessQueue(sessionId);
         }
@@ -231,6 +243,14 @@ export class ChatExecution {
         const { sessionId, assistantMessageId, titleInput } = turn;
         return {
             stateOwner: 'chat',
+            onRecovery: () => {
+                this.questions.cancel(assistantMessageId);
+                const session = this.sessionManager.getOrCreateSession(sessionId);
+                if (session.taskState === 'awaiting_approval') {
+                    const seq = this.sessionManager.expireApprovals(sessionId);
+                    this.services.broadcast(sessionId, { type: 'task_status', sessionId, seq, state: 'processing', pendingApprovals: [] });
+                }
+            },
             quote: turn.user.quote,
             onQuestion: (_id, questions, signal) => {
                 if (turn.finished || sessionId !== 'main' || turn.user.channel || !this.services.canAsk()) return;
@@ -332,6 +352,8 @@ export class ChatExecution {
         turn.finished = true;
         this.questions.cancel(turn.assistantMessageId);
         const { sessionId, assistantMessageId, titleInput, titleSupplements, receivedModelOutput } = turn;
+        const session = this.sessionManager.getOrCreateSession(sessionId);
+        if (payload?.recovered && (session.pendingChat?.request !== assistantMessageId || session.taskState !== 'processing')) return;
         const completedAt = status === 'done' ? Date.now() : undefined;
         const reports = sessionId === 'main' ? this.services.reports() : undefined;
         if (reports) {
@@ -352,7 +374,6 @@ export class ChatExecution {
             ...(errorMessage ? { errorMessage } : {}),
             ...(payload?.stopReason ? { stopReason: payload.stopReason } : {}),
         });
-        const session = this.sessionManager.getOrCreateSession(sessionId);
         this.services.broadcast(sessionId, {
             type: 'task_status', seq: session.currentSeq, sessionId,
             state: session.taskState, error: message?.errorMessage,
@@ -364,7 +385,7 @@ export class ChatExecution {
         if (sessionId === 'main' && (message?.status !== 'done' || !message.content.trim())) {
             void this.services.weixin()?.cancelTyping();
         }
-        if (message?.status === 'done' && titleInput) {
+        if (message?.status === 'done' && titleInput && !payload?.recovered) {
             if (titleSupplements) {
                 titleInput.request = [titleInput.request.slice(0, WORK_REQUEST_LIMIT / 2), titleSupplements]
                     .filter(Boolean).join('\n\n');

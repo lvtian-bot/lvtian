@@ -1,6 +1,8 @@
 import { SessionId, type SessionEvent } from '@deepseek-ai/dsh-session';
 import type { SessionRequestId, PromptContentPart } from '@deepseek-ai/dsh-api-session-controller/types';
 import type { RemoteResult } from '@deepseek-ai/dsh-typert-protocol';
+import type { ImageAttachmentRef } from '@deepseek-ai/dsh-attachment';
+import type { ChatReplyImage } from './chatReplyImages.js';
 import type {} from '@deepseek-ai/dsh-token-meter';
 import type { ChatPromptBlock } from './webEngineManager.js';
 import type { DshModelSelection } from './dshConfigManager.js';
@@ -24,6 +26,7 @@ export interface ChatTransport {
     select(id: string, model: DshModelSelection, effort?: string): Promise<void>;
     prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal, mode: 'queue' | 'steer', wake?: () => Promise<boolean>): Promise<string>;
     cancel(id: string): Promise<void>;
+    readImage(id: string, ref: ImageAttachmentRef, signal: AbortSignal): Promise<ChatReplyImage>;
     closeSession(id: string): Promise<void>;
 }
 
@@ -32,6 +35,14 @@ export class TurnFailure extends Error {
         super(message);
         this.name = 'TurnFailure';
     }
+}
+
+/** Lost observation after submission, not a model failure or an instruction to retry. */
+export class ChatDisconnected extends Error {}
+
+async function* observe<T>(feed: AsyncIterable<T>): AsyncGenerator<T> {
+    try { yield* feed; }
+    catch { throw new ChatDisconnected('web_chat_subscription_lost'); }
 }
 
 async function value<T>(result: Promise<RemoteResult<T>>): Promise<T> {
@@ -152,6 +163,13 @@ export class WebChatSession implements ChatTransport {
         await this.cancel(id);
     }
 
+    async readImage(id: string, ref: ImageAttachmentRef, signal: AbortSignal): Promise<ChatReplyImage> {
+        const { data, attachment } = await raceAbort(
+            value(this.client.chat.attachment({ sessionId: SessionId(id), attachment: ref })), signal, 30000,
+        );
+        return { data, mimeType: attachment.mediaType };
+    }
+
     async prompt(id: string, request: string, blocks: ChatPromptBlock[], signal: AbortSignal, mode: 'queue' | 'steer' = 'queue', wake?: () => Promise<boolean>): Promise<string> {
         const sessionId = SessionId(id);
         const controller = new AbortController();
@@ -172,10 +190,11 @@ export class WebChatSession implements ChatTransport {
         let heartbeatTail = false;
         const post = (event: ChatUpdate) => this.update(id, event);
         try {
-            for await (const frame of feed) {
+            for await (const frame of observe(feed)) {
                 lifetime.throwIfAborted();
                 if (frame.type === 'snapshot') {
                     if (current.submission) {
+                        if (mode === 'steer' && !wake) throw new ChatDisconnected('web_chat_subscription_replaced');
                         try { await this.cancel(id); } catch { /* 订阅已重建时先尽力撤回/取消底层轮次。 */ }
                         throw new Error('web_chat_subscription_replaced');
                     }
@@ -263,12 +282,8 @@ export class WebChatSession implements ChatTransport {
                             if (block.type === 'reasoning') post({ kind: 'thinking', content: { type: 'text', text: block.text } });
                             if (block.type === 'tool-call') post({ kind: 'progress', activity: 'working' });
                             if (block.type === 'image') {
-                                const { data, attachment } = await raceAbort(
-                                    value(remote.attachment({ sessionId, attachment: block.attachment })),
-                                    lifetime,
-                                    30000,
-                                );
-                                post({ kind: 'message', messageId, content: { type: 'image', data, mimeType: attachment.mediaType } });
+                                const image = await this.readImage(id, block.attachment, lifetime);
+                                post({ kind: 'message', messageId, content: { type: 'image', ...image } });
                             }
                         }
                         break;
@@ -300,10 +315,15 @@ export class WebChatSession implements ChatTransport {
                     }
                 }
             }
-            throw new Error('web_chat_stream_ended');
+            throw new ChatDisconnected('web_chat_stream_ended');
         } catch (error) {
             // A real input takes over the subscription, not the running native tools.
             if (wake && signal.aborted) return current.owned ? 'yielded' : 'skipped';
+            if (!current.submission || signal.aborted || controller.signal.aborted) {
+                if (error instanceof ChatDisconnected) throw new Error(error.message);
+            } else if (this.client.lifetime.aborted && !(error instanceof TurnFailure)) {
+                throw new ChatDisconnected('web_chat_connection_lost');
+            }
             throw error;
         } finally {
             signal.removeEventListener('abort', abortBeforeSubmit);

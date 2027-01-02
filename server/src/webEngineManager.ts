@@ -1,6 +1,7 @@
 import { readSubagents, readSubagentDetail, stopSubagent } from './subagentHistory.js';
 import { redact } from './chatRedaction.js';
 import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { answeredQuestions } from './chatQuestions.js';
 import { splitQuickReplies } from './quickReplies.js';
 import { isSilentReplyText } from './silentReply.js';
@@ -11,7 +12,7 @@ import type { ChildProcess } from 'node:child_process';
 import { Readable } from 'node:stream';
 import { sanitizeHostDiagnostic } from './nativeTaskHost.js';
 import { NativeTaskRuntime } from './nativeTaskRuntime.js';
-import { WebChatSession, TurnFailure, type ChatTransport, type ChatUpdate } from './webChatSession.js';
+import { ChatDisconnected, WebChatSession, TurnFailure, type ChatTransport, type ChatUpdate } from './webChatSession.js';
 import type { WebApproval, WebQuestion } from './nativeTaskClient.js';
 import { attachTaskTools } from './webTaskTools.js';
 import path from 'node:path';
@@ -37,7 +38,8 @@ import type { GoogleWorkspaceTools } from './googleWorkspaceTools.js';
 import type { GoogleWorkspaceConnector } from './googleWorkspaceConnector.js';
 import { attachGoogleSkillAvailability } from './googleWorkspaceToolIpc.js';
 import { AutonomousJobReplyBridge, type AutonomousJobReply } from './autonomousJobReplyBridge.js';
-import { engineMessageReceipt, readBackgroundRecovery, type BackgroundRecoveryEntry } from './backgroundJobRecovery.js';
+import { engineMessageReceipt, readBackgroundRecovery, readChatRecovery, type BackgroundRecoveryEntry } from './backgroundJobRecovery.js';
+import type { PendingChat, ChatRecovery } from './chatRecovery.js';
 
 /**
  * 引擎模块用户可见消息的错误码：客户端按码本地化渲染（i18n），码值是持久化与流式的稳定契约。
@@ -47,12 +49,15 @@ export type EngineMessageCode =
     | 'task_stopped' // 任务被用户手动终止
     | 'approval_timeout' // 审批超时未应答，任务已终止
     | 'task_timeout' // 连续无实质进展超时，当前轮已取消
+    | 'reply_wait_stopped' // 只停止本地等待，不能确认原任务已停止
+    | 'reply_unconfirmed' // 断连后无法确认原回复
     | 'chatgpt_auth_expired' // 主聊天当前轮使用的 ChatGPT 授权被拒绝
     | 'engine_refusal' // 模型拒绝了本次请求
     | 'engine_error'; // 引擎执行异常，detail 透传技术原因
 
 /** onStatusChange 的结构化载荷：code 供客户端本地化，stopReason 为引擎结束原因（如 max_tokens 截断） */
 export interface EngineStatusPayload {
+    recovered?: boolean;
     silentHeartbeat?: boolean;
     code?: EngineMessageCode;
     detail?: string;
@@ -145,6 +150,7 @@ function chatPromptBlocks(workspace: string, fullPrompt: string, attachments?: C
 type InterruptReason = 'task_stopped' | 'approval_timeout' | 'task_timeout';
 
 interface ActiveExecution {
+    recovery?: AbortController;
     activity?: 'thinking' | 'replying' | 'working';
     assistantMessageId: string;
     callbacks: EngineCallbacks;
@@ -155,6 +161,7 @@ interface ActiveExecution {
 export interface EngineCallbacks {
     /** 普通聊天由 ChatExecution 合并保存消息和状态。独立调用和缓冲中的后台汇报由引擎维护状态。 */
     stateOwner?: 'chat' | 'engine';
+    onRecovery?: () => void;
     quote?: ChatQuote;
     takeSupplement?: () => { id: string; quote?: ChatQuote; content: string; attachments?: ChatAttachment[]; remaining: number } | undefined;
     onDelta: (delta: string) => void;
@@ -179,6 +186,7 @@ export interface EngineConnection {
     prepareDirectoryDelegation?: ReturnType<typeof bindDirectoryDelegation>;
     probeBackgroundDrain?: (timeoutMs: number, scope?: 'chat' | 'all') => Promise<boolean>;
     readBackgroundRecovery?: (id: string, since: number, before: number) => Promise<BackgroundRecoveryEntry[]>;
+    readChatRecovery?: (id: string, request: string, supplements: string[]) => Promise<ChatRecovery>;
     prepareContextSummary?: (route: DshModelSelection) => Promise<ContextSummaryModel>;
     requestWorkRecordTitle?: (input: WorkRecordTitleInput) => Promise<WorkRecordGenerationResult | undefined>;
     /** 连接关闭（引擎退出或被停）时 resolve，用于崩溃清理 */
@@ -252,6 +260,7 @@ export interface EngineHooks {
 
 /** 引擎连接建立与 initialize 握手的总限时：进程活着但协议挂死时按启动失败回收 */
 const ENGINE_START_TIMEOUT_MS = 30_000;
+const CHAT_RECOVERY_TIMEOUT_MS = 120_000;
 const AGENT_WAIT_GRACE_MS = 60_000;
 
 // 仅承认 DSH wait_agent 的有效显式期限。job_output 默认最多等 10 分钟，
@@ -885,8 +894,9 @@ export class WebEngineManager {
             // 看门狗和审批计时器都可能进入此处，回调异常不能中断服务或跳过取消。
             console.warn('[WebEngine] 未能完整处理任务中断结果');
         } finally {
-            this.scheduleStopRecovery(sessionId, active.assistantMessageId);
-            if (runtime) {
+            if (active.recovery) active.recovery.abort();
+            else this.scheduleStopRecovery(sessionId, active.assistantMessageId);
+            if (runtime && !active.recovery) {
                 this.connection?.transport.cancel(runtime.engineSessionId)
                     .catch(() => console.warn('[WebEngine] 发送取消通知失败'));
             }
@@ -918,6 +928,18 @@ export class WebEngineManager {
                 });
             }
             this.sessionManager.setTaskState(sessionId, status === 'done' ? 'completed' : status);
+        }
+        if (active.recovery && this.sessionManager.getOrCreateSession(sessionId).pendingChat?.request === active.assistantMessageId) {
+            const reply = this.sessionManager.getMessage(sessionId, active.assistantMessageId);
+            for (const tool of reply?.toolCalls ?? []) {
+                if (tool.status === 'running') active.callbacks.onToolCall({ ...tool, status: 'failed', resultUnknown: true });
+            }
+        }
+        if (active.recovery) {
+            const code = payload?.code;
+            payload = { ...payload, recovered: true };
+            if (code === 'task_stopped') payload.code = 'reply_wait_stopped';
+            if (code === 'task_timeout') payload.code = 'reply_unconfirmed';
         }
         active.callbacks.onStatusChange(status, payload);
     }
@@ -1002,7 +1024,8 @@ export class WebEngineManager {
             if (this.activeSessions.get(sessionId)?.assistantMessageId !== assistantMessageId) {
                 return; // 该执行已结束，不属于本次回收范围
             }
-            console.warn(`[WebEngine] 会话 ${sessionId} 连续 ${delayMs}ms 无实质进展，取消当前轮`);
+            const action = this.activeSessions.get(sessionId)?.recovery ? '停止核对原回复' : '取消当前轮';
+            console.warn(`[WebEngine] 会话 ${sessionId} 连续 ${delayMs}ms 无实质进展，${action}`);
             this.interrupt(sessionId, 'task_timeout');
         }, delayMs);
         timer.unref?.();
@@ -1051,8 +1074,12 @@ export class WebEngineManager {
 
     /** 优雅关停：停止全部受理中的任务（含引擎启动窗口）、等待启动中的引擎就位后关闭连接 */
     public async stopAll(): Promise<void> {
-        for (const sessionId of [...this.activeSessions.keys()]) {
-            this.stop(sessionId);
+        for (const [sessionId, active] of this.activeSessions) {
+            if (active.recovery) {
+                // A server shutdown is not a user stop. Leave the durable checkpoint for startup.
+                active.finished = true;
+                active.recovery.abort();
+            } else this.stop(sessionId);
         }
         await this.reclaimConnection();
         if (this.runtime?.chatOnly) await this.runtime.stop();
@@ -1067,7 +1094,7 @@ export class WebEngineManager {
         userPrompt: string,
         callbacks: EngineCallbacks,
         attachments?: ChatAttachment[],
-        source: SessionRuntime['source'] = 'user'
+        source: SessionRuntime['source'] | 'recovery' = 'user'
     ): Promise<void> {
         // 入口同步预留（任何 await 之前）：同一会话的并发消息在此被拒绝，
         // 且交接提炼期间锁定会话，防止在即将回收的旧引擎上并发启动新任务
@@ -1093,6 +1120,10 @@ export class WebEngineManager {
         let promptedProvider: string | undefined;
         const workspaceLifetime = new AbortController();
         try {
+            if (source === 'recovery') {
+                await this.recoverChat(active);
+                return;
+            }
             // Freeze legacy/new-session fallback before background state/usage writes move updatedAt.
             if (source !== 'user' && this.sessionManager.getOrCreateSession(sessionId).lastActiveAt === undefined) {
                 this.sessionManager.recordActivity(sessionId, this.sessionManager.getLastActiveAt(sessionId));
@@ -1244,7 +1275,19 @@ export class WebEngineManager {
                 return steerHeartbeat(this.liveChild, { sessionId: engineSessionId, request: requestId, until: callbacks.heartbeatUntil ?? 0,
                     revision: this.phaseRevision, text: fullPrompt });
             } : undefined;
-            const stopReason = await transport.prompt(engineSessionId, requestId, promptBlocks, workspaceLifetime.signal, mode, wake);
+            const tracked = mode === 'steer' && callbacks.stateOwner === 'chat' && !!this.connection?.readChatRecovery;
+            if (tracked) this.sessionManager.trackChat({ sessionId: engineSessionId, request: requestId, relayStart });
+            let stopReason: string;
+            try {
+                stopReason = await transport.prompt(engineSessionId, requestId, promptBlocks, workspaceLifetime.signal, mode, wake);
+            } catch (error) {
+                if (!tracked || active.finished || !(error instanceof ChatDisconnected)) throw error;
+                this.runtimes.delete(sessionId);
+                this.rejectPendingPermission(sessionId, 'web_chat_disconnected');
+                workspaceLifetime.abort();
+                await this.recoverChat(active);
+                return;
+            }
             if (source === 'heartbeat' && stopReason !== 'end_turn' && stopReason !== 'yielded') return;
             if (active.finished) return;
 
@@ -1263,6 +1306,7 @@ export class WebEngineManager {
             this.rejectPendingPermission(sessionId, 'engine_error');
 
             if (active.finished) return;
+            if (active.recovery) return this.finishExecution(sessionId, 'error', { code: 'reply_unconfirmed' });
             const failureCode = err instanceof TurnFailure ? err.code : undefined;
             const failureStatus = err instanceof TurnFailure ? err.status : undefined;
             const failure = classifyEngineFailure(message, failureCode, failureStatus);
@@ -1308,6 +1352,90 @@ export class WebEngineManager {
                 this.stopRecoveryTimers.delete(sessionId);
             }
         }
+    }
+
+    /** Keep the original queue slot, but never re-enter the prompt, tool or approval paths. */
+    private async recoverChat(active: ActiveExecution): Promise<void> {
+        const session = this.sessionManager.getOrCreateSession('main');
+        const saved = session.pendingChat;
+        if (!saved || saved.request !== active.assistantMessageId) throw new Error('missing_chat_binding');
+        const deadline = Math.min(saved.deadline ?? Infinity, Date.now() + CHAT_RECOVERY_TIMEOUT_MS);
+        const pending = { ...saved, deadline };
+        this.sessionManager.trackChat(pending);
+        active.callbacks.onRecovery?.();
+        const controller = active.recovery = new AbortController();
+        const { signal } = controller;
+        const timeout = setTimeout(() => this.interrupt('main', 'task_timeout'), Math.max(0, deadline - Date.now()));
+        try {
+            // A stop must release the queue even while a host handshake or IPC response is outstanding.
+            await Promise.race([
+                this.reconcileChat(active.callbacks, pending, signal),
+                new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true })),
+            ]);
+        } finally {
+            clearTimeout(timeout);
+            controller.abort();
+        }
+    }
+
+    private async reconcileChat(callbacks: EngineCallbacks, pending: PendingChat & { deadline: number }, signal: AbortSignal): Promise<void> {
+        const { sessionId, request, deadline } = pending;
+        const session = this.sessionManager.getOrCreateSession('main');
+        const reply = this.sessionManager.getMessage('main', request);
+        if (!reply?.replyTo || reply.status !== 'processing') throw new Error('chat_reply_missing');
+        const { replyTo } = reply;
+        let expectedSeq = reply.seq;
+        const supplements = reply.supplementBoundaries?.map(item => item.messageId) ?? [];
+        const current = () => {
+            if (signal.aborted || Date.now() >= deadline || session.pendingChat !== pending
+                || session.dshSessionId !== sessionId || session.taskState !== 'processing') return false;
+            const latest = this.sessionManager.getMessage('main', request);
+            return latest?.seq === expectedSeq && latest.status === 'processing' && latest.replyTo === replyTo
+                && this.sessionManager.getMessage('main', replyTo)?.status === 'sent';
+        };
+        let backoff = 500;
+        while (current()) {
+            let result: ChatRecovery | undefined;
+            try {
+                await this.ensureEngine();
+                signal.throwIfAborted();
+                const connection = this.connection;
+                const snapshot = await connection?.readChatRecovery?.(sessionId, request, supplements);
+                if (connection === this.connection) result = snapshot;
+            } catch { /* An unavailable host is not proof of failure or permission to resubmit. */ }
+            if (!current()) break;
+            if (result?.kind === 'blocked') return this.finishExecution('main', 'error', { code: 'engine_refusal' });
+            if (result?.kind === 'failed') return this.finishExecution('main', 'error', { code: 'engine_error' });
+            if (result?.kind === 'unconfirmed') break;
+            if (result?.kind === 'completed') {
+                if (!result.text.startsWith(reply.content)
+                    || reply.replyImages?.some((image, index) => result.images[index]?.textOffset !== image.textOffset)) break;
+                let offset = reply.content.length;
+                for (const image of result.images.slice(reply.replyImages?.length ?? 0)) {
+                    if (image.textOffset < offset || !callbacks.onImage || !this.connection) throw new Error('chat_image_mismatch');
+                    const data = await this.connection.transport.readImage(sessionId, image.ref, signal);
+                    if (!current()) throw new Error('stale_chat_recovery');
+                    if (image.textOffset > offset) callbacks.onDelta(result.text.slice(offset, image.textOffset));
+                    callbacks.onImage(data);
+                    expectedSeq = this.sessionManager.getMessage('main', request)!.seq;
+                    offset = image.textOffset;
+                }
+                for (const tool of reply.toolCalls ?? []) {
+                    if (tool.status !== 'running') continue;
+                    const known = result.tools.find(item => item.id === tool.id);
+                    if (known) callbacks.onToolCall({ ...tool, status: known.failed ? 'failed' : 'done', outputPartial: true });
+                }
+                if (result.text.length > offset) callbacks.onDelta(result.text.slice(offset));
+                callbacks.onQuickReplies?.(result.replies);
+                if (pending.relayStart !== undefined) this.sessionManager.clearPendingBackground('main', pending.relayStart);
+                this.finishExecution('main', 'done', { nativeReplyReceipt: engineMessageReceipt(sessionId, result.messageId) });
+                if (this.sessionManager.getMessage('main', request)?.status === 'done') this.sessionManager.recordActivity('main');
+                return;
+            }
+            await delay(backoff, undefined, { signal });
+            backoff = Math.min(10000, backoff * 2);
+        }
+        if (!signal.aborted) this.finishExecution('main', 'error', { code: 'reply_unconfirmed' });
     }
 
     private clearTaskWatchdog(sessionId: string): void {
@@ -1370,9 +1498,9 @@ export class WebEngineManager {
                 if (main) this.onUncleanMainDisconnect?.(main);
                 this.engineSessionIndex.clear();
                 for (const sessionId of [...this.runtimes.keys()]) {
-                    this.rejectPendingPermission(sessionId, '引擎进程已退出');
+                    this.rejectPendingPermission(sessionId, '引擎连接已断开');
                 }
-                console.warn('[WebEngine] 引擎连接已断开，将在下次请求时自动重启');
+                console.warn('[WebEngine] 引擎连接已断开');
             }
         });
     }
@@ -1554,6 +1682,7 @@ export class WebEngineManager {
             notifyChatSupplement,
             probeBackgroundDrain,
             readBackgroundRecovery: this.autonomousJobReplies ? (id, since, before) => readBackgroundRecovery(child, id, since, before) : undefined,
+            readChatRecovery: this.autonomousJobReplies ? (id, request, supplements) => readChatRecovery(child, id, request, supplements) : undefined,
             prepareContextSummary: this.autonomousJobReplies ? createContextSummaryClient(child) : undefined,
             requestWorkRecordTitle: this.autonomousJobReplies && this.workRecordTitles
                 ? createWorkRecordTitleClient(child) : undefined,
