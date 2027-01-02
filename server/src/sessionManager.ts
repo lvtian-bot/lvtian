@@ -9,6 +9,18 @@ interface StoredReadCursor extends ChatReadCursor {
     tie?: number;
 }
 
+type SupplementBoundary = { messageId: string; timestamp: number; textOffset: number; replyImageCount?: number };
+
+interface ParsedReadRowBody {
+    role?: string;
+    content?: string;
+    replyImages?: Array<{ textOffset: number }>;
+    attachments?: unknown[];
+    errorMessage?: string;
+    backgroundRecovery?: unknown;
+    supplementBoundaries?: SupplementBoundary[];
+}
+
 /** 版本 2 开始，工作区档案由 DSH 原生指令加载器提供。 */
 export const WORKSPACE_CONTEXT_VERSION = 2;
 
@@ -111,58 +123,174 @@ export class SessionManager {
         return session;
     }
 
-    private effectiveReadPosition(row: Record<string, unknown>, sid: string): StoredReadCursor {
+    private isPartialReadCursor(cursor: StoredReadCursor): boolean {
+        return cursor.contentOffset !== undefined || cursor.replyImageCount !== undefined;
+    }
+
+    private toPublicReadCursor(cursor: StoredReadCursor | undefined): ChatReadCursor | undefined {
+        if (!cursor) return undefined;
+        return {
+            messageId: cursor.messageId,
+            timestamp: cursor.timestamp,
+            ...(cursor.contentOffset !== undefined ? { contentOffset: cursor.contentOffset } : {}),
+            ...(cursor.replyImageCount !== undefined ? { replyImageCount: cursor.replyImageCount } : {}),
+        };
+    }
+
+    private resolveLiveReadRow(
+        row: Record<string, unknown>,
+        sid: string,
+    ): { id: string; at: number; ordinal: number; seq: number; status: string; body: ParsedReadRowBody } | undefined {
+        const id = String(row.id);
+        const at = Number(row.at);
+        const ordinal = Number(row.ordinal);
+        const dirty = this.dirty.get(sid)?.get(id);
+        if (dirty) {
+            return { id, at, ordinal, seq: dirty.seq, status: dirty.status, body: dirty };
+        }
+        const rawBody = typeof row.body === 'string' ? row.body : '';
+        if (!rawBody) return undefined;
+        try {
+            return {
+                id,
+                at,
+                ordinal,
+                seq: Number(row.seq ?? 0),
+                status: String(row.status ?? ''),
+                body: JSON.parse(rawBody) as ParsedReadRowBody,
+            };
+        } catch {
+            return undefined;
+        }
+    }
+
+    private hasVisibleOutputAfterProgress(
+        body: ParsedReadRowBody,
+        status: string,
+        contentOffset: number,
+        replyImageCount?: number,
+    ): boolean {
+        if (body.role !== 'assistant') return false;
+        const content = typeof body.content === 'string' ? body.content : '';
+        if (content.slice(contentOffset).trim().length > 0) return true;
+        const images = Array.isArray(body.replyImages) ? body.replyImages : [];
+        if (replyImageCount !== undefined && Number.isInteger(replyImageCount)) {
+            if (images.length > replyImageCount) return true;
+        } else if (images.some(image => image.textOffset >= contentOffset)) {
+            return true;
+        }
+        if (Array.isArray(body.attachments) && body.attachments.length > 0) return true;
+        if (status === 'error' && body.errorMessage) return true;
+        if (body.backgroundRecovery) return true;
+        return false;
+    }
+
+    private effectiveReadPosition(
+        row: Record<string, unknown>,
+        sid: string,
+        partial?: { contentOffset: number; replyImageCount: number },
+    ): StoredReadCursor {
         const base: StoredReadCursor = {
             messageId: String(row.id),
             timestamp: Number(row.at),
             order: Number(row.ordinal),
             tie: 0,
         };
-        const rawBody = typeof row.body === 'string' ? row.body : '';
-        if (!rawBody.includes('supplementBoundaries')) return base;
-        try {
-            const body = JSON.parse(rawBody) as {
-                role?: string;
-                content?: string;
-                replyImages?: Array<{ textOffset: number }>;
-                attachments?: unknown[];
-                errorMessage?: string;
-                backgroundRecovery?: unknown;
-                supplementBoundaries?: Array<{ messageId: string; timestamp: number; textOffset: number; replyImageCount?: number }>;
-            };
-            const boundaries = body.role === 'assistant' ? body.supplementBoundaries : undefined;
-            if (!boundaries?.length) return base;
-            const last = boundaries[boundaries.length - 1];
-            const content = typeof body.content === 'string' ? body.content : '';
-            const images = Array.isArray(body.replyImages) ? body.replyImages : [];
-            const hasImagesAfter = last.replyImageCount !== undefined && Number.isInteger(last.replyImageCount)
-                ? images.length > last.replyImageCount
-                : images.some(image => image.textOffset >= last.textOffset);
-            const hasOutput = Boolean(
-                content.slice(last.textOffset).trim()
-                || hasImagesAfter
-                || body.attachments?.length
-                || (row.status === 'error' && body.errorMessage)
-                || body.backgroundRecovery,
-            );
-            if (!hasOutput) return base;
-            const bRow = this.storage.sql('SELECT at,ordinal FROM messages WHERE sid=? AND id=?').get(sid, last.messageId);
+        const live = this.resolveLiveReadRow(row, sid);
+        if (!live) return base;
+        const { body, status } = live;
+        const content = typeof body.content === 'string' ? body.content : '';
+        const images = Array.isArray(body.replyImages) ? body.replyImages : [];
+        const boundaries = body.role === 'assistant' ? body.supplementBoundaries : undefined;
+
+        if (partial) {
+            const offset = Math.max(0, Math.min(partial.contentOffset, content.length));
+            const imgCount = Math.max(0, Math.min(partial.replyImageCount, images.length));
+            if (boundaries?.length) {
+                for (let i = boundaries.length - 1; i >= 0; i--) {
+                    const boundary = boundaries[i];
+                    if (!Number.isInteger(boundary.textOffset) || boundary.textOffset < 0
+                        || boundary.textOffset > content.length || !Number.isFinite(boundary.timestamp)) {
+                        continue;
+                    }
+                    if (boundary.textOffset > offset) continue;
+                    const bImgEnd = boundary.replyImageCount !== undefined && Number.isInteger(boundary.replyImageCount)
+                        ? boundary.replyImageCount
+                        : images.filter(image => image.textOffset < boundary.textOffset).length;
+                    if (content.slice(boundary.textOffset, offset).trim().length > 0 || imgCount > bImgEnd) {
+                        const bRow = this.storage.sql('SELECT at,ordinal FROM messages WHERE sid=? AND id=?').get(sid, boundary.messageId);
+                        return {
+                            messageId: base.messageId,
+                            timestamp: Math.max(base.timestamp, bRow ? Number(bRow.at) : boundary.timestamp),
+                            order: bRow ? Number(bRow.ordinal) : base.order,
+                            tie: 1,
+                            contentOffset: offset,
+                            replyImageCount: imgCount,
+                        };
+                    }
+                }
+            }
+            return { ...base, contentOffset: offset, replyImageCount: imgCount };
+        }
+
+        if (!boundaries?.length) return base;
+        for (let i = boundaries.length - 1; i >= 0; i--) {
+            const boundary = boundaries[i];
+            if (!Number.isInteger(boundary.textOffset) || boundary.textOffset < 0
+                || boundary.textOffset > content.length || !Number.isFinite(boundary.timestamp)) {
+                continue;
+            }
+            if (!this.hasVisibleOutputAfterProgress(body, status, boundary.textOffset, boundary.replyImageCount)) {
+                continue;
+            }
+            const bRow = this.storage.sql('SELECT at,ordinal FROM messages WHERE sid=? AND id=?').get(sid, boundary.messageId);
             return {
                 messageId: base.messageId,
-                timestamp: Math.max(base.timestamp, bRow ? Number(bRow.at) : last.timestamp),
+                timestamp: Math.max(base.timestamp, bRow ? Number(bRow.at) : boundary.timestamp),
                 order: bRow ? Number(bRow.ordinal) : base.order,
                 tie: 1,
             };
-        } catch {
-            return base;
         }
+        return base;
+    }
+
+    private compareCursorPosition(a: StoredReadCursor, b: StoredReadCursor): number {
+        if (a.timestamp !== b.timestamp) return a.timestamp - b.timestamp;
+        if (a.order !== b.order) return a.order - b.order;
+        return (a.tie ?? 0) - (b.tie ?? 0);
     }
 
     private isReadCursorNewer(candidate: StoredReadCursor, prev: StoredReadCursor | undefined): boolean {
         if (!prev) return true;
-        if (candidate.timestamp !== prev.timestamp) return candidate.timestamp > prev.timestamp;
-        if (candidate.order !== prev.order) return candidate.order > prev.order;
-        return (candidate.tie ?? 0) > (prev.tie ?? 0);
+        const cmp = this.compareCursorPosition(candidate, prev);
+        if (cmp !== 0) return cmp > 0;
+        if (candidate.messageId !== prev.messageId) return false;
+        const prevPartial = this.isPartialReadCursor(prev);
+        const candPartial = this.isPartialReadCursor(candidate);
+        if (!prevPartial) return false;
+        if (!candPartial) return true;
+        return (candidate.contentOffset ?? 0) > (prev.contentOffset ?? 0)
+            || (candidate.replyImageCount ?? 0) > (prev.replyImageCount ?? 0);
+    }
+
+    private mergeReadCursorIfNewer(candidate: StoredReadCursor, prev: StoredReadCursor | undefined): StoredReadCursor | undefined {
+        if (!prev) return candidate;
+        if (candidate.messageId !== prev.messageId) {
+            return this.isReadCursorNewer(candidate, prev) ? candidate : undefined;
+        }
+        const cmp = this.compareCursorPosition(candidate, prev);
+        if (cmp < 0) return undefined;
+        if (cmp > 0) return candidate;
+        const prevPartial = this.isPartialReadCursor(prev);
+        const candPartial = this.isPartialReadCursor(candidate);
+        if (!prevPartial) return undefined;
+        if (!candPartial) return candidate;
+        const nextOffset = Math.max(prev.contentOffset ?? 0, candidate.contentOffset ?? 0);
+        const nextImg = Math.max(prev.replyImageCount ?? 0, candidate.replyImageCount ?? 0);
+        if (nextOffset > (prev.contentOffset ?? 0) || nextImg > (prev.replyImageCount ?? 0)) {
+            return { ...candidate, contentOffset: nextOffset, replyImageCount: nextImg };
+        }
+        return undefined;
     }
 
     private readCursorAfter(
@@ -172,7 +300,7 @@ export class SessionManager {
     ): StoredReadCursor | undefined {
         if (!row) return prev;
         const candidate = this.effectiveReadPosition(row, sid);
-        return this.isReadCursorNewer(candidate, prev) ? candidate : prev;
+        return this.mergeReadCursorIfNewer(candidate, prev) ?? prev;
     }
 
     private repair(session: SessionData): void {
@@ -347,56 +475,109 @@ export class SessionManager {
     }
 
     public getReadCursor(sid: string): ChatReadCursor | undefined {
-        const cursor = this.getOrCreateSession(sid).readCursor;
-        return cursor ? { messageId: cursor.messageId, timestamp: cursor.timestamp } : undefined;
+        return this.toPublicReadCursor(this.getOrCreateSession(sid).readCursor);
     }
 
-    public markRead(sid: string, messageId: string): ChatReadCursor | undefined {
+    public markRead(
+        sid: string,
+        messageId: string,
+        progress?: { contentOffset?: number; replyImageCount?: number },
+    ): ChatReadCursor | undefined {
         const session = this.getOrCreateSession(sid);
-        const row = this.storage.sql('SELECT id,at,ordinal,status,body FROM messages WHERE sid=? AND id=?').get(sid, messageId);
-        const updated = this.readCursorAfter(session.readCursor, row, sid);
-        if (!updated || updated === session.readCursor) return undefined;
+        if (this.dirty.get(sid)?.has(messageId)) {
+            this.persistSession(session);
+        }
+        const row = this.storage.sql('SELECT id,at,ordinal,seq,status,body FROM messages WHERE sid=? AND id=?').get(sid, messageId);
+        if (!row) return undefined;
+        const live = this.resolveLiveReadRow(row, sid);
+        let candidate: StoredReadCursor;
+        if (!live || live.body.role !== 'assistant') {
+            candidate = this.effectiveReadPosition(row, sid);
+        } else {
+            const content = typeof live.body.content === 'string' ? live.body.content : '';
+            const images = Array.isArray(live.body.replyImages) ? live.body.replyImages : [];
+            if (live.status === 'processing') {
+                const offset = progress?.contentOffset !== undefined
+                    ? Math.max(0, Math.min(progress.contentOffset, content.length))
+                    : content.length;
+                const imgCount = progress?.replyImageCount !== undefined
+                    ? Math.max(0, Math.min(progress.replyImageCount, images.length))
+                    : images.length;
+                if (content.slice(0, offset).trim().length === 0 && imgCount === 0) return undefined;
+                candidate = this.effectiveReadPosition(row, sid, { contentOffset: offset, replyImageCount: imgCount });
+            } else if (progress === undefined || (progress.contentOffset === undefined && progress.replyImageCount === undefined)) {
+                candidate = this.effectiveReadPosition(row, sid);
+            } else {
+                const offset = progress.contentOffset !== undefined
+                    ? Math.max(0, Math.min(progress.contentOffset, content.length))
+                    : content.length;
+                const imgCount = progress.replyImageCount !== undefined
+                    ? Math.max(0, Math.min(progress.replyImageCount, images.length))
+                    : images.filter(image => image.textOffset < offset).length;
+                if (this.hasVisibleOutputAfterProgress(live.body, live.status, offset, imgCount)) {
+                    if (content.slice(0, offset).trim().length === 0 && imgCount === 0) return undefined;
+                    candidate = this.effectiveReadPosition(row, sid, { contentOffset: offset, replyImageCount: imgCount });
+                } else {
+                    candidate = this.effectiveReadPosition(row, sid);
+                }
+            }
+        }
+        const updated = this.mergeReadCursorIfNewer(candidate, session.readCursor);
+        if (!updated) return undefined;
         this.commit(session, { readCursor: updated });
-        return { messageId: updated.messageId, timestamp: updated.timestamp };
+        return this.toPublicReadCursor(updated);
     }
 
-    private hasVisibleAssistantOutput(row: Record<string, unknown>): boolean {
-        const rawBody = typeof row.body === 'string' ? row.body : '';
-        if (!rawBody) return false;
-        try {
-            const body = JSON.parse(rawBody) as {
-                role?: string;
-                content?: string;
-                replyImages?: unknown[];
-                attachments?: unknown[];
-                errorMessage?: string;
-                backgroundRecovery?: unknown;
-            };
-            if (body.role !== 'assistant') return false;
-            return Boolean(
-                (typeof body.content === 'string' && body.content.trim().length > 0)
-                || (Array.isArray(body.replyImages) && body.replyImages.length > 0)
-                || (Array.isArray(body.attachments) && body.attachments.length > 0)
-                || (row.status === 'error' && body.errorMessage)
-                || body.backgroundRecovery,
-            );
-        } catch {
-            return false;
-        }
+    private hasVisibleAssistantOutput(body: ParsedReadRowBody, status: string): boolean {
+        return this.hasVisibleOutputAfterProgress(body, status, 0);
     }
 
     public countUnread(sid: string, clearedSeq = 0): number {
         const cursor = this.getOrCreateSession(sid).readCursor;
         if (!cursor) return 0;
-        const rows = this.storage.sql(
-            `SELECT id,at,ordinal,status,body,chars FROM messages
-             WHERE sid=? AND seq>? AND json_extract(body,'$.role')='assistant'
-             AND (at > ? OR (at = ? AND ordinal > ?) OR body LIKE '%supplementBoundaries%')
-             AND (status != 'processing' OR chars > 0 OR json_extract(body,'$.replyImages') IS NOT NULL)`,
-        ).all(sid, clearedSeq, cursor.timestamp, cursor.timestamp, cursor.order);
-        let count = 0;
+        const partial = this.isPartialReadCursor(cursor);
+        const rows = partial
+            ? this.storage.sql(
+                `SELECT id,at,ordinal,seq,status,body,chars FROM messages
+                 WHERE sid=? AND seq>? AND json_extract(body,'$.role')='assistant'
+                 AND (at > ? OR (at = ? AND ordinal > ?) OR body LIKE '%supplementBoundaries%' OR id = ?)
+                 AND (status != 'processing' OR chars > 0 OR json_extract(body,'$.replyImages') IS NOT NULL OR id = ?)`,
+            ).all(sid, clearedSeq, cursor.timestamp, cursor.timestamp, cursor.order, cursor.messageId, cursor.messageId)
+            : this.storage.sql(
+                `SELECT id,at,ordinal,seq,status,body,chars FROM messages
+                 WHERE sid=? AND seq>? AND json_extract(body,'$.role')='assistant'
+                 AND (at > ? OR (at = ? AND ordinal > ?) OR body LIKE '%supplementBoundaries%')
+                 AND (status != 'processing' OR chars > 0 OR json_extract(body,'$.replyImages') IS NOT NULL)`,
+            ).all(sid, clearedSeq, cursor.timestamp, cursor.timestamp, cursor.order);
+        const candidates = new Map<string, Record<string, unknown>>();
         for (const row of rows) {
-            if (this.hasVisibleAssistantOutput(row) && this.isReadCursorNewer(this.effectiveReadPosition(row, sid), cursor)) {
+            candidates.set(String(row.id), row);
+        }
+        const dirtyMap = this.dirty.get(sid);
+        if (dirtyMap) {
+            for (const [id, dirtyMsg] of dirtyMap.entries()) {
+                if (dirtyMsg.role !== 'assistant' || candidates.has(id)) continue;
+                const row = this.storage.sql('SELECT id,at,ordinal,seq,status,body FROM messages WHERE sid=? AND id=?').get(sid, id);
+                if (row) candidates.set(id, row);
+            }
+        }
+        let count = 0;
+        for (const row of candidates.values()) {
+            const live = this.resolveLiveReadRow(row, sid);
+            if (!live || live.seq <= clearedSeq || live.body.role !== 'assistant') continue;
+            if (live.id === cursor.messageId) {
+                if (partial) {
+                    if (this.hasVisibleOutputAfterProgress(live.body, live.status, cursor.contentOffset ?? 0, cursor.replyImageCount)) {
+                        count += 1;
+                    }
+                } else if (this.hasVisibleAssistantOutput(live.body, live.status)
+                    && this.isReadCursorNewer(this.effectiveReadPosition(row, sid), cursor)) {
+                    count += 1;
+                }
+                continue;
+            }
+            if (this.hasVisibleAssistantOutput(live.body, live.status)
+                && this.isReadCursorNewer(this.effectiveReadPosition(row, sid), cursor)) {
                 count += 1;
             }
         }

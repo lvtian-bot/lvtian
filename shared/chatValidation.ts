@@ -6,11 +6,17 @@ export function validId(id: string): boolean {
     return typeof id === 'string' && id.trim().length > 0;
 }
 
+function validOptionalNonNegativeInt(value: unknown): boolean {
+    return value === undefined || (typeof value === 'number' && Number.isSafeInteger(value) && value >= 0);
+}
+
 export function validReadCursor(cursor: unknown): cursor is ChatReadCursor {
     if (!cursor || typeof cursor !== 'object') return false;
     const candidate = cursor as Record<string, unknown>;
     return typeof candidate.messageId === 'string' && validId(candidate.messageId)
-        && typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp);
+        && typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp)
+        && validOptionalNonNegativeInt(candidate.contentOffset)
+        && validOptionalNonNegativeInt(candidate.replyImageCount);
 }
 
 export function validChatMessage(m: ChatMessage): boolean {

@@ -1,6 +1,6 @@
 import type { ApprovalRequest, ChatActivity, ChatHistoryCursor, ChatHistoryPage, ChatMessage, ChatReadCursor, QuestionRequest, TaskExecutionState } from '../../shared/chatProtocol';
 import { validApproval, validId, validQuestions, validReadCursor, validTask } from '../../shared/chatValidation';
-import { isCursorNewer } from '../../src/utils/chatUnread';
+import { isCursorNewer, readCursorKey } from '../../src/utils/chatUnread';
 import { reconcile, withdraw, type Queued } from './chat/queue';
 import type { Phase, Update } from './bridge';
 
@@ -188,9 +188,14 @@ export function reduce(state: Chat, event: Change): Chat {
         case 'question_state':
             return validQuestions(event.pendingQuestions) ? { ...state, questions: event.pendingQuestions } : state;
         case 'read_state':
-            return validReadCursor(event.readCursor)
-                ? { ...state, readCursor: event.readCursor, serverUnreadCount: 0 }
-                : state;
+            if (!validReadCursor(event.readCursor)) return state;
+            if (!state.readCursor || isCursorNewer(event.readCursor, state.readCursor, state.messages)) {
+                return { ...state, readCursor: event.readCursor, serverUnreadCount: 0 };
+            }
+            if (state.serverUnreadCount !== 0 && readCursorKey(event.readCursor) === readCursorKey(state.readCursor)) {
+                return { ...state, serverUnreadCount: 0 };
+            }
+            return state;
         case 'read_local':
             return { ...state, readCursor: event.readCursor, serverUnreadCount: 0 };
         case 'chat_activity': return { ...state, activity: event.activity };

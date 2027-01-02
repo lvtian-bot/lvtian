@@ -122,6 +122,8 @@ export class Connection {
                 break;
             case 'mark_read':
                 if (action.sessionId !== 'main' || !validId(action.messageId)) return;
+                if (action.contentOffset !== undefined && (typeof action.contentOffset !== 'number' || !Number.isSafeInteger(action.contentOffset) || action.contentOffset < 0)) return;
+                if (action.replyImageCount !== undefined && (typeof action.replyImageCount !== 'number' || !Number.isSafeInteger(action.replyImageCount) || action.replyImageCount < 0)) return;
                 break;
             default: return;
         }

@@ -186,3 +186,122 @@ test('老库升级时若最后一条实际输出在补充消息之后，初始�
     assert.equal(upgraded.getReadCursor('main')?.messageId, 'a1');
     assert.equal(upgraded.countUnread('main'), 0);
 });
+
+test('进行中回复的部分已读游标支持持久化、广播、未落盘增量未读与结束竞态处理', async t => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-read-partial-'));
+    const sessions = new SessionManager(dataDir);
+    const memory = new MemoryManager(dataDir);
+    const engine = new WebEngineManager(dataDir, memory, sessions);
+    const { authorizedKeysPath, keyPair } = setupTestAuth(dataDir);
+    const server = new LvtianServer({
+        port: 0, host: '127.0.0.1', authorizedKeysPath, workspace: dataDir, dataDir, assistantName: 'TestBot',
+    }, sessions, memory, engine);
+    await server.start();
+    const address = server.httpServer.address().port;
+    const baseUrl = `http://127.0.0.1:${address}`;
+    const { sessionToken } = await exchangeSessionToken(baseUrl, keyPair);
+
+    const ws1 = await connectWs(address, sessionToken);
+    const ws2 = await connectWs(address, sessionToken);
+    t.after(async () => {
+        ws1.terminate();
+        ws2.terminate();
+        await server.stop();
+        fs.rmSync(dataDir, { recursive: true, force: true });
+    });
+
+    sessions.beginChatTurn('main', { id: 'u1', role: 'user', content: 'start', timestamp: 1000, status: 'sent' }, 'a1');
+    sessions.appendDelta('main', 'a1', '进度1');
+    // 尚在 dirty 缓冲内（未满 300ms），countUnread 仍能立即统计到
+    assert.equal(sessions.countUnread('main'), 1);
+
+    const sync1Promise = waitForMessage(ws1, m => m.type === 'sync_result');
+    ws1.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0, historyVersion: 1 }));
+    await sync1Promise;
+    const sync2Promise = waitForMessage(ws2, m => m.type === 'sync_result');
+    ws2.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0, historyVersion: 1 }));
+    await sync2Promise;
+
+    const read1 = waitForMessage(ws1, m => m.type === 'read_state');
+    const read2 = waitForMessage(ws2, m => m.type === 'read_state');
+    ws1.send(JSON.stringify({ type: 'mark_read', sessionId: 'main', messageId: 'a1', contentOffset: 3, replyImageCount: 0 }));
+    const [r1, r2] = await Promise.all([read1, read2]);
+    assert.equal(r1.readCursor.messageId, 'a1');
+    assert.equal(r1.readCursor.contentOffset, 3);
+    assert.equal(r1.readCursor.replyImageCount, 0);
+    assert.deepEqual(r2.readCursor, r1.readCursor);
+    assert.equal(sessions.countUnread('main'), 0);
+
+    // 更小的偏移不得倒退
+    assert.equal(sessions.markRead('main', 'a1', { contentOffset: 1, replyImageCount: 0 }), undefined);
+    assert.equal(sessions.getReadCursor('main')?.contentOffset, 3);
+
+    // 新的未落盘 delta 立即让未读数恢复为 1
+    sessions.appendDelta('main', 'a1', '最终答案');
+    assert.equal(sessions.countUnread('main'), 1);
+
+    // 重启前记录部分已读，并验证 dirty 缓冲中的重启修复变为 error 后计为未读
+    sessions.persistSession(sessions.getOrCreateSession('main'));
+    const reopened = new SessionManager(dataDir);
+    t.after(() => reopened.close());
+    assert.equal(reopened.getReadCursor('main')?.contentOffset, 3);
+    // 原回复被 repair() 标为 service_restarted error，应继续显示为未读
+    assert.equal(reopened.countUnread('main'), 1);
+});
+
+test('finishChatTurn 与部分 markRead 竞态：有新增输出保留部分游标，无新增输出升级为整条已读', t => {
+    const dir1 = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-read-race-more-'));
+    t.after(() => fs.rmSync(dir1, { recursive: true, force: true }));
+    const sm1 = new SessionManager(dir1);
+    t.after(() => sm1.close());
+    sm1.beginChatTurn('main', { id: 'u1', role: 'user', content: 'q', timestamp: 1000, status: 'sent' }, 'a1');
+    sm1.appendDelta('main', 'a1', 'abcd');
+    sm1.appendDelta('main', 'a1', 'efgh');
+    sm1.finishChatTurn('main', 'a1', 'completed', { completedAt: 2000 });
+    const partial = sm1.markRead('main', 'a1', { contentOffset: 4, replyImageCount: 0 });
+    assert.equal(partial?.contentOffset, 4);
+    assert.equal(partial?.replyImageCount, 0);
+    assert.equal(sm1.countUnread('main'), 1);
+    // 升级为整条已读后不得再回退为部分已读
+    const full = sm1.markRead('main', 'a1');
+    assert.equal(full?.contentOffset, undefined);
+    assert.equal(full?.replyImageCount, undefined);
+    assert.equal(sm1.countUnread('main'), 0);
+    assert.equal(sm1.markRead('main', 'a1', { contentOffset: 2, replyImageCount: 0 }), undefined);
+
+    const dir2 = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-read-race-done-'));
+    t.after(() => fs.rmSync(dir2, { recursive: true, force: true }));
+    const sm2 = new SessionManager(dir2);
+    t.after(() => sm2.close());
+    sm2.beginChatTurn('main', { id: 'u1', role: 'user', content: 'q', timestamp: 1000, status: 'sent' }, 'a1');
+    sm2.appendDelta('main', 'a1', 'abcd');
+    sm2.finishChatTurn('main', 'a1', 'completed', { completedAt: 2000 });
+    const promoted = sm2.markRead('main', 'a1', { contentOffset: 4, replyImageCount: 0 });
+    assert.equal(promoted?.messageId, 'a1');
+    assert.equal(promoted?.contentOffset, undefined);
+    assert.equal(promoted?.replyImageCount, undefined);
+    assert.equal(sm2.countUnread('main'), 0);
+});
+
+test('陈旧部分 markRead 不能越过 supplementBoundary，补充后有可见输出才可越过', t => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-read-partial-supp-'));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const sm = new SessionManager(dataDir);
+    t.after(() => sm.close());
+
+    const now = Date.now();
+    sm.beginChatTurn('main', { id: 'u1', role: 'user', content: 'q1', timestamp: now, status: 'sent' }, 'a1');
+    sm.appendDelta('main', 'a1', '前半段');
+    sm.addMessage('main', { id: 'u2', role: 'user', content: '补充', timestamp: now + 1000, status: 'queued' });
+    sm.takeQueuedMessage('main', 'u1', undefined, 'a1');
+    // 游标此时已推进到 u2；仅看过前半段（offset=3）的迟到 markRead 不应越过 u2
+    assert.equal(sm.markRead('main', 'a1', { contentOffset: 3, replyImageCount: 0 }), undefined);
+    assert.equal(sm.getReadCursor('main')?.messageId, 'u2');
+
+    // 补充后出现可见输出，部分 markRead 覆盖到新段后可以越过 u2
+    sm.appendDelta('main', 'a1', '后半段');
+    const updated = sm.markRead('main', 'a1', { contentOffset: 6, replyImageCount: 0 });
+    assert.equal(updated?.messageId, 'a1');
+    assert.equal(updated?.contentOffset, 6);
+    assert.equal(sm.countUnread('main'), 0);
+});

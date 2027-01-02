@@ -5,6 +5,8 @@ export interface ChatTimelineMessage extends AssistantMessage {
     timelineKey?: string;
     intermediate?: boolean;
     timelineTimestamp?: number;
+    timelineTextOffset?: number;
+    timelineImageOffset?: number;
 }
 
 /** Project chronological messages before reversing or paginating the chat list. */
@@ -41,6 +43,8 @@ export function getChatTimeline(messages: AssistantMessage[]): ChatTimelineMessa
                 replyImages: replyImages.length ? replyImages : undefined,
                 timelineKey: start === 0 && imageStart === 0 ? message.id : `${message.id}:supplement:${start}${keySuffix}`,
                 timelineTimestamp: timestamp,
+                ...(start > 0 && { timelineTextOffset: start }),
+                ...(imageStart > 0 && { timelineImageOffset: imageStart }),
                 completedAt: final ? message.completedAt : undefined,
                 attachments: final ? message.attachments : undefined,
                 errorMessage: final ? message.errorMessage : undefined,

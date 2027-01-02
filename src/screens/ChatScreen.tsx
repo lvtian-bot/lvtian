@@ -66,10 +66,14 @@ import { AssistantMessage, ChatAttachment, ChatQuote, type ChatReadCursor } from
 import { getAssistantDisplayParts } from '../utils/assistantMessageParts';
 import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import {
+    findFirstUnreadPartIndex,
     findLatestReadableMessage,
     findUnreadState,
-    isCursorNewer,
+    isPartialReadCursor,
     MAX_UNREAD_HISTORY_PAGES,
+    PARTIAL_MARK_READ_DELAY_MS,
+    readCursorKey,
+    shouldReportReadCursor,
 } from '../utils/chatUnread';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import { ChatMessageMenu, type MessageAction, type MessageMenuAnchor } from '../components/ChatMessageMenu';
@@ -728,7 +732,18 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     const [isAtBottom, setIsAtBottom] = useState(true);
     const isAtBottomRef = useRef(true);
     const unreadHistoryPagesLoaded = useRef(0);
-    const reportedReadId = useRef<string | undefined>(undefined);
+    const reportedReadKeyRef = useRef<string | undefined>(undefined);
+    const partialMarkReadTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const messagesRef = useRef(messages);
+    messagesRef.current = messages;
+    const serverReadCursorRef = useRef(serverReadCursor);
+    serverReadCursorRef.current = serverReadCursor;
+    const clearedSeqRef = useRef(clearedSeq);
+    clearedSeqRef.current = clearedSeq;
+    const hasSyncedRef = useRef(hasSynced);
+    hasSyncedRef.current = hasSynced;
+    const historyBeforeRef = useRef(historyBefore);
+    historyBeforeRef.current = historyBefore;
     const wasChatActiveRef = useRef(isChatActive);
     const shouldAnchorUnreadRef = useRef(true);
     const unreadRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
@@ -743,15 +758,21 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         unreadHistoryPagesLoaded.current = 0;
         isUnreadScrollActive.current = false;
         clearTimeout(unreadRetryTimer.current);
+        clearTimeout(partialMarkReadTimerRef.current);
+        partialMarkReadTimerRef.current = undefined;
     }, []);
 
     useEffect(() => {
         clearUnreadState();
         shouldAnchorUnreadRef.current = true;
-        reportedReadId.current = undefined;
+        reportedReadKeyRef.current = undefined;
     }, [serverIdentity, workspaceScope, clearedSeq, clearUnreadState]);
 
-    useEffect(() => () => clearTimeout(unreadRetryTimer.current), []);
+    useEffect(() => () => {
+        clearTimeout(unreadRetryTimer.current);
+        clearTimeout(partialMarkReadTimerRef.current);
+        partialMarkReadTimerRef.current = undefined;
+    }, []);
 
     const liveUnread = useMemo(
         () => findUnreadState(messages, serverReadCursor, clearedSeq, serverUnreadCount, Boolean(historyBefore), historyBefore?.timestamp),
@@ -763,16 +784,58 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
             : undefined,
         [messages, dividerAnchor, clearedSeq, serverUnreadCount, historyBefore],
     );
+    const liveUnreadHistorySettled = !liveUnread.needsEarlierHistory
+        || (!loadingHistory && (
+            unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
+            || !historyBefore
+            || failedHistory === historyBefore
+        ));
+    const liveUnreadHistorySettledRef = useRef(liveUnreadHistorySettled);
+    liveUnreadHistorySettledRef.current = liveUnreadHistorySettled;
+
+    const flushMarkRead = useCallback((): ChatReadCursor | undefined => {
+        clearTimeout(partialMarkReadTimerRef.current);
+        partialMarkReadTimerRef.current = undefined;
+        if (!hasSyncedRef.current || shouldAnchorUnreadRef.current || pendingUnreadScrollRef.current
+            || !liveUnreadHistorySettledRef.current || !isAtBottomRef.current) {
+            return undefined;
+        }
+        const latest = findLatestReadableMessage(messagesRef.current, clearedSeqRef.current);
+        if (!latest) return undefined;
+        const key = readCursorKey(latest);
+        if (reportedReadKeyRef.current === key) return undefined;
+        if (!shouldReportReadCursor(latest, serverReadCursorRef.current, messagesRef.current)) return undefined;
+        const sent = isPartialReadCursor(latest)
+            ? AssistantClient.getInstance().markRead(latest.messageId, latest.timestamp, {
+                contentOffset: latest.contentOffset,
+                replyImageCount: latest.replyImageCount,
+            })
+            : AssistantClient.getInstance().markRead(latest.messageId, latest.timestamp);
+        if (!sent) return undefined;
+        reportedReadKeyRef.current = key;
+        return latest;
+    }, []);
 
     useEffect(() => {
         const wasActive = wasChatActiveRef.current;
         wasChatActiveRef.current = isChatActive;
         if (!isChatActive) {
             if (wasActive) {
+                const flushed = flushMarkRead();
                 shouldAnchorUnreadRef.current = true;
                 pendingUnreadScrollRef.current = false;
                 setPendingUnreadScroll(false);
-                if (liveUnread.unreadCount === 0) {
+                const unreadAfterFlush = flushed
+                    ? findUnreadState(
+                        messagesRef.current,
+                        flushed,
+                        clearedSeqRef.current,
+                        0,
+                        Boolean(historyBeforeRef.current),
+                        historyBeforeRef.current?.timestamp,
+                    ).unreadCount
+                    : liveUnread.unreadCount;
+                if (liveUnread.unreadCount === 0 || unreadAfterFlush === 0) {
                     setDividerAnchor(undefined);
                     unreadHistoryPagesLoaded.current = 0;
                 }
@@ -791,7 +854,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         } else if (hasSynced && liveUnread.unreadCount === 0) {
             shouldAnchorUnreadRef.current = false;
         }
-    }, [isChatActive, hasSynced, scrollTarget, liveUnread.unreadCount, serverReadCursor, dividerAnchor]);
+    }, [isChatActive, hasSynced, scrollTarget, liveUnread.unreadCount, serverReadCursor, dividerAnchor, flushMarkRead]);
 
     const firstUnreadRowIndex = useMemo(() => {
         const id = dividerUnread?.firstUnreadId;
@@ -826,12 +889,6 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     }, [isChatActive, hasSynced, dividerAnchor, dividerUnread?.needsEarlierHistory, loadingHistory, historyBefore, failedHistory, loadEarlierHistory]);
 
     const unreadHistorySettled = !dividerUnread?.needsEarlierHistory
-        || (!loadingHistory && (
-            unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
-            || !historyBefore
-            || failedHistory === historyBefore
-        ));
-    const liveUnreadHistorySettled = !liveUnread.needsEarlierHistory
         || (!loadingHistory && (
             unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
             || !historyBefore
@@ -897,14 +954,29 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     }, [viewportHeight, identityHeight, composerPadding]);
 
     useEffect(() => {
-        if (!isChatActive || !hasSynced || shouldAnchorUnreadRef.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !isAtBottom || !isAtBottomRef.current) return;
-        const latest = findLatestReadableMessage(messages, clearedSeq);
-        if (!latest || reportedReadId.current === latest.messageId) return;
-        if (!isCursorNewer(latest, serverReadCursor, messages)) return;
-        if (AssistantClient.getInstance().markRead(latest.messageId, latest.timestamp)) {
-            reportedReadId.current = latest.messageId;
+        if (!isChatActive || !hasSynced || shouldAnchorUnreadRef.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !isAtBottom || !isAtBottomRef.current) {
+            clearTimeout(partialMarkReadTimerRef.current);
+            partialMarkReadTimerRef.current = undefined;
+            return;
         }
-    }, [isChatActive, hasSynced, connectionState, pendingUnreadScroll, liveUnreadHistorySettled, isAtBottom, messages, clearedSeq, serverReadCursor]);
+        const latest = findLatestReadableMessage(messages, clearedSeq);
+        if (!latest || reportedReadKeyRef.current === readCursorKey(latest)
+            || !shouldReportReadCursor(latest, serverReadCursor, messages)) {
+            clearTimeout(partialMarkReadTimerRef.current);
+            partialMarkReadTimerRef.current = undefined;
+            return;
+        }
+        if (!isPartialReadCursor(latest)) {
+            flushMarkRead();
+            return;
+        }
+        if (!partialMarkReadTimerRef.current) {
+            partialMarkReadTimerRef.current = setTimeout(() => {
+                partialMarkReadTimerRef.current = undefined;
+                flushMarkRead();
+            }, PARTIAL_MARK_READ_DELAY_MS);
+        }
+    }, [isChatActive, hasSynced, connectionState, pendingUnreadScroll, liveUnreadHistorySettled, isAtBottom, messages, clearedSeq, serverReadCursor, flushMarkRead]);
 
     const handleLoadEarlier = useCallback(() => {
         if (renderedCount < reversedMessages.length) {
@@ -1210,7 +1282,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                 renderScrollComponent={renderChatScrollComponent}
                 ListFooterComponent={renderListFooter}
                 ListHeaderComponent={showTypingIndicator ? <TypingIndicator /> : undefined}
-                extraData={`${dateNow}-${chatI18n.language}-${firstUnreadRowKey ?? ''}`}
+                extraData={`${dateNow}-${chatI18n.language}-${firstUnreadRowKey ?? ''}-${dividerUnread?.firstUnreadContentOffset ?? ''}-${dividerUnread?.firstUnreadReplyImageCount ?? ''}`}
                 renderItem={({ item, index }) => {
                     const isUser = item.role === 'user';
                     const streaming = !isUser && item.status === 'processing';
@@ -1218,7 +1290,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                     // 工具调用只用于划分回复段落，聊天展示正文和图片。
                     const recoveryText = getBackgroundRecoveryText(item, t);
                     const assistantParts = isUser ? [] : recoveryText !== undefined
-                        ? [{ type: 'text' as const, key: 'text-0', text: recoveryText }]
+                        ? [{ type: 'text' as const, key: 'text-0', text: recoveryText, startOffset: 0, endOffset: recoveryText.length }]
                         : getAssistantDisplayParts(item).filter(part => part.type !== 'tools'
                             || part.tools.some(tool => tool.answeredQuestions?.length));
                     const questions = streaming && !item.intermediate
@@ -1261,14 +1333,40 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                     if (!assistantParts.length && !hasTail && !suggestions?.length) return null;
                     const separator = formatChatSeparator(item.timelineTimestamp ?? item.timestamp,
                         previousMessageTimes[index], dateNow, chatI18n.language, t);
+                    const unreadSeparator = rowKey === firstUnreadRowKey ? (
+                        <View style={styles.unreadSeparator} testID="chat-unread-divider">
+                            <View style={styles.unreadSeparatorLine} />
+                            <Text selectable={false} style={styles.unreadSeparatorText}>{t('chat.unreadDivider')}</Text>
+                            <View style={styles.unreadSeparatorLine} />
+                        </View>
+                    ) : null;
+                    const hasIntraOffset = !isUser && (
+                        dividerUnread?.firstUnreadContentOffset !== undefined
+                        || dividerUnread?.firstUnreadReplyImageCount !== undefined
+                    );
+                    const unreadPartIndex = rowKey === firstUnreadRowKey && hasIntraOffset && recoveryText === undefined
+                        ? findFirstUnreadPartIndex(
+                            assistantParts,
+                            Math.max(0, (dividerUnread?.firstUnreadContentOffset ?? 0) - (item.timelineTextOffset ?? 0)),
+                            Math.max(0, (dividerUnread?.firstUnreadReplyImageCount ?? 0) - (item.timelineImageOffset ?? 0)),
+                        )
+                        : -1;
+                    const showUnreadAtRowTop = Boolean(unreadSeparator) && (
+                        !hasIntraOffset
+                        || recoveryText !== undefined
+                        || unreadPartIndex === 0
+                        || (unreadPartIndex < 0 && assistantParts.length === 0)
+                    );
+                    const showUnreadBeforeBubble = Boolean(unreadSeparator)
+                        && !showUnreadAtRowTop
+                        && unreadPartIndex < 0;
                     // 回答与前后正文共用整行，分别按用户和助手的宽度排版。
-                    const replyParts = assistantParts.map(part => {
-                        if (part.type === 'tools') return (
+                    const replyParts = assistantParts.map((part, partIndex) => {
+                        const partNode = part.type === 'tools' ? (
                             <View key={part.key} style={[styles.userMessageGroup, styles.answeredGroup]}>
                                 <AnsweredQuestions tools={part.tools} />
                             </View>
-                        );
-                        return (
+                        ) : (
                             <View key={part.key} style={styles.assistantMessageGroup}>
                                 {part.type === 'image' ? (
                                     <ChatBubbleSurface style={[styles.bubble, styles.assistantBubble, styles.replyImageBubble]}>
@@ -1291,6 +1389,15 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                                 )}
                             </View>
                         );
+                        if (unreadSeparator && !showUnreadAtRowTop && partIndex === unreadPartIndex) {
+                            return (
+                                <React.Fragment key={part.key}>
+                                    {unreadSeparator}
+                                    {partNode}
+                                </React.Fragment>
+                            );
+                        }
+                        return partNode;
                     });
                     const bubblePressable = hasTail && (
                         <View style={isUser ? styles.userBubblePressable : styles.assistantMessageGroup}>
@@ -1373,21 +1480,14 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                             </ChatBubbleSurface>}
                         </View>
                     );
-                    const unreadSeparator = rowKey === firstUnreadRowKey ? (
-                        <View style={styles.unreadSeparator} testID="chat-unread-divider">
-                            <View style={styles.unreadSeparatorLine} />
-                            <Text selectable={false} style={styles.unreadSeparatorText}>{t('chat.unreadDivider')}</Text>
-                            <View style={styles.unreadSeparatorLine} />
-                        </View>
-                    ) : null;
                     const dateSeparator = separator ? (
                         <View style={styles.dateSeparator} testID={`chat-date-${rowKey}`}>
                             <Text selectable={false} style={styles.dateSeparatorText}>{separator}</Text>
                         </View>
                     ) : null;
-                    const rowSeparator = unreadSeparator || dateSeparator ? (
+                    const rowSeparator = (showUnreadAtRowTop ? unreadSeparator : null) || dateSeparator ? (
                         <>
-                            {unreadSeparator}
+                            {showUnreadAtRowTop ? unreadSeparator : null}
                             {dateSeparator}
                         </>
                     ) : null;
@@ -1428,7 +1528,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                                         </TouchableOpacity>
                                     )}
                                 </View>
-                            ) : <>{replyParts}{bubblePressable}
+                            ) : <>{replyParts}{showUnreadBeforeBubble && unreadSeparator}{bubblePressable}
                                 {original && !!suggestions?.length && <QuickReplies items={suggestions} choice={quickReplyChoices.get(item.id)}
                                     ready={outboxStatus === 'ready'} metrics={metrics} onSend={text => sendQuickReply(original, text)} />}
                             </>}
@@ -1743,7 +1843,7 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     },
     dateSeparator: { alignItems: 'center', marginTop: 4, marginBottom: 12 },
     dateSeparatorText: { fontSize: auxFontSizes.caption, color: colors.textSecondary, backgroundColor: colors.background, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12 },
-    unreadSeparator: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6, marginBottom: 12, paddingHorizontal: 4 },
+    unreadSeparator: { flexDirection: 'row', alignItems: 'center', alignSelf: 'stretch', gap: 10, marginTop: 6, marginBottom: 12, paddingHorizontal: 4 },
     unreadSeparatorLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.hairline },
     unreadSeparatorText: { fontSize: auxFontSizes.caption, color: colors.primaryDark, fontWeight: '500' },
     messageRow: {
