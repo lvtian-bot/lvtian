@@ -213,7 +213,7 @@ lvtian/
 │   │   ├── AutomaticTaskService.ts  # 服务端原生任务只读接口
 │   │   ├── MomentsService.ts        # 动态剪藏与摘要接口
 │   │   ├── GoogleConnectorService.ts # Google Workspace 连接器接口
-│   │   ├── FileSystemService.ts     # 文件读写唯一入口 (Scoped Storage 封装)
+│   │   ├── FileSystemService.ts     # 移动端通用文件读写入口 (Scoped Storage 封装)
 │   │   ├── FlashNoteService.ts      # 闪念条目操作与刷新
 │   │   ├── flashOutbox.ts          # 闪念待提交操作与在途批次
 │   │   ├── flashRemote.ts          # 取回最新正文、按条应用并条件提交
@@ -235,7 +235,7 @@ lvtian/
 | `src/services/AssistantClient.ts` | 主聊天长连接、增量对账与离线排队 | 聊天协议、连接恢复、消息补发 |
 | `src/services/flashRemote.ts` | 闪念云端读写与重试 | 云端内容变化、提交排查 |
 | `src/services/FlashNoteService.ts` | 闪念时间线与待提交操作 | 闪念功能、时间格式规范 |
-| `src/services/FileSystemService.ts` | 文件系统操作唯一入口 | 文件读写、沙盒路径、Scoped Storage |
+| `src/services/FileSystemService.ts` | 移动端通用文件系统操作入口 | 文件读写、沙盒路径、Scoped Storage |
 | `src/services/flashOutbox.ts` | 保存待提交的闪念操作 | 离线保存、重启与恢复联网 |
 | `src/components/StatusBannerContainer.tsx` | 统一状态横幅容器 | 离线、配置与失败重试提示 |
 | `src/editor-web/` | CodeMirror 6 嵌入式编辑器源码 | 编辑器排版、Bridge 协议、Vite 构建 |
@@ -269,7 +269,7 @@ lvtian/
 *   **组件开发**：全面使用 Functional Components 和 Hooks；样式使用 `StyleSheet.create`，避免行内样式滥用。
 *   **逻辑复用与封装 (DRY)**：
     *   **核心逻辑统一**：严禁在 UI 组件（如 `FlashScreen`, `TodoScreen`, `PreviewScreen`）中重复编写同步、冲突检测或文件读写逻辑。
-    *   **服务层下沉**：所有涉及云同步、文件操作、冲突处理的业务逻辑，必须封装在 `src/services/` 下的独立服务中（如 `FlashNoteService`, `flashRemote`）。
+    *   **服务层下沉**：移动端涉及云同步、文件操作、冲突处理的业务逻辑，必须封装在 `src/services/` 下的独立服务中（如 `FlashNoteService`, `flashRemote`）。
     *   **Hooks 封装**：跨组件的状态逻辑（如监听同步状态）提取为 Custom Hooks（如 `useCloudSync`）。
 *   **状态管理**：全局状态优先使用 Zustand；服务层 (Services) 读取状态时使用 `store.getState()`，规避 Hooks 规则限制。
 *   **异步与异常处理**：妥善处理操作失败、异常中断和长时间无响应等情况，避免数据丢失、状态不一致或界面持续等待。根据具体场景选择合适的实现方式。
@@ -297,8 +297,8 @@ lvtian/
 
 *   **闪念同步身份**：复用绿天连接，按服务地址、设备指纹和闪念路径隔离队列、缓存及草稿。服务身份未就绪时不发起读写。
 *   **闪念时间格式**：`FlashNoteService` 默认追加写入 `~/nascence/闪念笔记.md`，格式严守 `## YYYY-MM-DD HH:mm:ss`。
-*   **文件沙盒权限**：Android 端利用 Scoped Storage。文件操作经 `FileSystemService` 封装，通用文件读写使用 `expo-file-system`，严禁硬编码路径和直接使用第三方 RNFS。Android 公共录音由 `FileSystemService` 通过 `lvtian-recording-storage` 调用系统 MediaStore，仅在指定录音目录内保存、查询、改名和删除。
-*   **文件系统 API**：项目已统一使用 `expo-file-system` 的 `File`、`Directory` 与 `Paths` API；改动文件系统相关代码前先读 `docs/Expo_FileSystem迁移备忘录.md`。
+*   **文件沙盒权限**：Android 端利用 Scoped Storage。移动端通用文件读写由 `FileSystemService` 封装，使用 `expo-file-system`；原生下载、展示缓存等专用操作由对应服务负责。严禁硬编码路径和直接使用第三方 RNFS。Android 公共录音由 `FileSystemService` 通过 `lvtian-recording-storage` 调用系统 MediaStore，仅在指定录音目录内保存、查询、改名和删除。
+*   **文件系统 API**：移动端已统一使用 `expo-file-system` 的 `File`、`Directory` 与 `Paths` API；改动文件系统相关代码前先读 `docs/Expo_FileSystem迁移备忘录.md`。
 
 ### 3.4 国际化强制约束
 
