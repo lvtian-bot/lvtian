@@ -23,14 +23,33 @@ export function getInvertedDistanceFromBottom(offsetY: number, topInset = 0, pla
     return offsetY + Math.max(0, topInset);
 }
 
-/** Only an intentional history drag can reveal the button; layout events cannot. */
+// 回底箭头和 Android 阅读位置共用手势判定，但触发距离不同。
+function shouldTrackHistory(
+    active: boolean,
+    distance: number,
+    isDragging: boolean,
+    dragStartDistance: number,
+    threshold: number,
+): boolean {
+    if (distance <= 32) return false;
+    if (active) return true;
+    return isDragging && distance > threshold && distance - dragStartDistance > threshold;
+}
+
+export function shouldKeepChatHistoryPosition(
+    anchored: boolean,
+    distance: number,
+    isDragging: boolean,
+    dragStartDistance: number,
+): boolean {
+    return shouldTrackHistory(anchored, distance, isDragging, dragStartDistance, 100);
+}
+
 export function shouldShowChatScrollBottom(
     visible: boolean,
     distance: number,
     isDragging: boolean,
     dragStartDistance: number,
 ): boolean {
-    if (distance <= 32) return false;
-    if (visible) return true;
-    return isDragging && distance > 100 && distance - dragStartDistance > 100;
+    return shouldTrackHistory(visible, distance, isDragging, dragStartDistance, 200);
 }
