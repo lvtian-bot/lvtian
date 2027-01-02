@@ -1,5 +1,5 @@
 import { validId, validApproval, validQuestions, validTask, validChatMessage, validChatSync, validReadCursor, type ChatSyncResult } from '../../shared/chatValidation';
-import { isCursorNewer } from '../utils/chatUnread';
+import { isCursorNewer, readCursorKey } from '../utils/chatUnread';
 import { AppState, type AppStateStatus } from 'react-native';
 import { expireOverdueHttpRequests } from './httpDeadline';
 import * as Network from 'expo-network';
@@ -29,6 +29,7 @@ import {
     AssistantMessage,
     ChatAttachment,
     ChatQuote,
+    ChatReadCursor,
     ChatHistoryPage,
     ConnectionPhase,
     ToolCallState,
@@ -1217,13 +1218,29 @@ export class AssistantClient {
         return sent;
     }
 
-    public markRead(messageId: string, timestamp?: number): boolean {
+    public markRead(
+        messageId: string,
+        timestamp?: number,
+        progress?: { contentOffset?: number; replyImageCount?: number },
+    ): boolean {
         if (!this.serverSynced || !validId(messageId)) return false;
-        if (!this.sendRaw({ type: 'mark_read', sessionId: 'main', messageId })) return false;
+        const payload = {
+            type: 'mark_read' as const,
+            sessionId: 'main',
+            messageId,
+            ...(progress?.contentOffset !== undefined ? { contentOffset: progress.contentOffset } : {}),
+            ...(progress?.replyImageCount !== undefined ? { replyImageCount: progress.replyImageCount } : {}),
+        };
+        if (!this.sendRaw(payload)) return false;
         const state = useAssistantStore.getState();
         const target = state.messages.find(m => m.id === messageId);
         if (target) {
-            const candidate = { messageId, timestamp: timestamp ?? target.timestamp };
+            const candidate: ChatReadCursor = {
+                messageId,
+                timestamp: timestamp ?? target.timestamp,
+                ...(progress?.contentOffset !== undefined ? { contentOffset: progress.contentOffset } : {}),
+                ...(progress?.replyImageCount !== undefined ? { replyImageCount: progress.replyImageCount } : {}),
+            };
             if (isCursorNewer(candidate, state.readCursor, state.messages)) {
                 useAssistantStore.setState({
                     readCursor: candidate,
@@ -1885,10 +1902,15 @@ export class AssistantClient {
 
             case 'read_state': {
                 if (!validReadCursor(msg.readCursor)) return;
-                useAssistantStore.setState({
-                    readCursor: msg.readCursor,
-                    serverUnreadCount: 0,
-                });
+                const state = useAssistantStore.getState();
+                if (!state.readCursor || isCursorNewer(msg.readCursor, state.readCursor, state.messages)) {
+                    useAssistantStore.setState({
+                        readCursor: msg.readCursor,
+                        serverUnreadCount: 0,
+                    });
+                } else if (state.serverUnreadCount !== 0 && readCursorKey(msg.readCursor) === readCursorKey(state.readCursor)) {
+                    useAssistantStore.setState({ serverUnreadCount: 0 });
+                }
                 break;
             }
 

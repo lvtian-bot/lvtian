@@ -126,6 +126,9 @@ test('同步校验拒绝错误会话和失配游标，任务终态清除问答�
 test('已读游标随 sync_result、read_state 与 read_local 同步更新并校验', () => {
     const withCursor = { ...snapshot, readCursor: { messageId: 'u', timestamp: 1000 }, unreadCount: 3 };
     expect(validChatSync(withCursor)).toBe(true);
+    expect(validChatSync({ ...snapshot, readCursor: { messageId: 'a1', timestamp: 1000, contentOffset: 4, replyImageCount: 0 } })).toBe(true);
+    expect(validChatSync({ ...snapshot, readCursor: { messageId: 'a1', timestamp: 1000, contentOffset: -1 } })).toBe(false);
+    expect(validChatSync({ ...snapshot, readCursor: { messageId: 'a1', timestamp: 1000, replyImageCount: 1.5 } })).toBe(false);
     expect(validChatSync({ ...snapshot, unreadCount: -1 })).toBe(false);
     expect(validChatSync({ ...snapshot, readCursor: { messageId: '', timestamp: 1000 } })).toBe(false);
     const synced = reduce(initial, withCursor);
@@ -135,9 +138,14 @@ test('已读游标随 sync_result、read_state 与 read_local 同步更新并校
     const partial = reduce(synced, { type: 'sync_result', sessionId: 'main', taskState: 'idle', currentSeq: 2, messages: [] });
     expect(partial.readCursor).toEqual({ messageId: 'u', timestamp: 1000 });
     expect(partial.serverUnreadCount).toBe(3);
-    const remote = reduce(synced, { type: 'read_state', sessionId: 'main', readCursor: { messageId: 'r1', timestamp: 2000 } });
+    const remotePartial = reduce(synced, { type: 'read_state', sessionId: 'main', readCursor: { messageId: 'r1', timestamp: 2000, contentOffset: 3, replyImageCount: 0 } });
+    expect(remotePartial.readCursor).toEqual({ messageId: 'r1', timestamp: 2000, contentOffset: 3, replyImageCount: 0 });
+    const remote = reduce(remotePartial, { type: 'read_state', sessionId: 'main', readCursor: { messageId: 'r1', timestamp: 2000 } });
     expect(remote.readCursor).toEqual({ messageId: 'r1', timestamp: 2000 });
     expect(remote.serverUnreadCount).toBe(0);
+    // 已升级为整条已读后，迟到的部分 read_state 不得倒退
+    const regressed = reduce(remote, { type: 'read_state', sessionId: 'main', readCursor: { messageId: 'r1', timestamp: 2000, contentOffset: 1, replyImageCount: 0 } });
+    expect(regressed.readCursor).toEqual({ messageId: 'r1', timestamp: 2000 });
     const local = reduce(synced, { type: 'read_local', readCursor: { messageId: 'r2', timestamp: 3000 } });
     expect(local.readCursor).toEqual({ messageId: 'r2', timestamp: 3000 });
     expect(local.serverUnreadCount).toBe(0);

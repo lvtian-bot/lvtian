@@ -27,6 +27,7 @@ import { serverFileService } from '../src/services/ServerFileService';
 import * as onlineFiles from '../src/services/onlineFiles';
 import { ImageViewerModal } from '../src/components/ImageViewerModal';
 import i18n from '../src/i18n';
+import { PARTIAL_MARK_READ_DELAY_MS } from '../src/utils/chatUnread';
 import * as chatNotifications from '../src/services/chatNotifications';
 import { theme } from '../src/utils/theme';
 
@@ -2255,6 +2256,230 @@ describe('ChatScreen 输入区与操作菜单', () => {
                 expect(scrollToIndexSpy).not.toHaveBeenCalled();
             } finally {
                 loadEarlierSpy.mockRestore();
+            }
+        } finally {
+            rafSpy.mockRestore();
+            scrollToIndexSpy.mockRestore();
+            markReadSpy.mockRestore();
+            jest.useRealTimers();
+        }
+    });
+
+    it('进行中回复按节流和离页时机上报部分已读，并支持多气泡行内精确插入未读分界线', async () => {
+        const markReadSpy = jest.spyOn(AssistantClient.getInstance(), 'markRead').mockReturnValue(true);
+        const scrollToIndexSpy = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
+        jest.useFakeTimers();
+        const rafSpy = jest.spyOn(global, 'requestAnimationFrame').mockImplementation(cb => {
+            cb(0);
+            return 1;
+        });
+        try {
+            // 1. 流式期间节流上报部分已读，持续追加文字不应重置定时器饿死上报
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    serverUrl: 'https://server.example',
+                    deviceKeyFingerprint: 'SHA256:test-fp',
+                    credentialsStatus: 'ready',
+                    connectionState: 'connected',
+                    hasSynced: true,
+                    chatHistoryBefore: null,
+                    readCursor: { messageId: 'u1', timestamp: 1000 },
+                    serverUnreadCount: 0,
+                    messages: [
+                        { id: 'u1', seq: 1, role: 'user', content: 'hi', timestamp: 1000, status: 'sent' },
+                        { id: 'a1', seq: 2, role: 'assistant', content: '进度1', timestamp: 2000, status: 'processing' },
+                    ],
+                });
+                currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+            });
+            await ReactTestRenderer.act(async () => {
+                currentRenderer!.root.findByType(FlatList).props.onScroll({
+                    nativeEvent: { contentOffset: { y: 0 } },
+                });
+            });
+            expect(markReadSpy).not.toHaveBeenCalled();
+
+            await ReactTestRenderer.act(async () => {
+                jest.advanceTimersByTime(PARTIAL_MARK_READ_DELAY_MS / 2);
+                useAssistantStore.setState({
+                    messages: [
+                        { id: 'u1', seq: 1, role: 'user', content: 'hi', timestamp: 1000, status: 'sent' },
+                        { id: 'a1', seq: 3, role: 'assistant', content: '进度1继续', timestamp: 2000, status: 'processing' },
+                    ],
+                });
+            });
+            expect(markReadSpy).not.toHaveBeenCalled();
+
+            await ReactTestRenderer.act(async () => {
+                jest.advanceTimersByTime(PARTIAL_MARK_READ_DELAY_MS / 2);
+            });
+            expect(markReadSpy).toHaveBeenCalledTimes(1);
+            expect(markReadSpy).toHaveBeenCalledWith('a1', 2000, { contentOffset: 5, replyImageCount: 0 });
+
+            // 2. 离开聊天页前若有未上报的新过程内容，应立即补报；无新增内容重进不显示未读分界线
+            markReadSpy.mockClear();
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    readCursor: { messageId: 'a1', timestamp: 2000, contentOffset: 5, replyImageCount: 0 },
+                    messages: [
+                        { id: 'u1', seq: 1, role: 'user', content: 'hi', timestamp: 1000, status: 'sent' },
+                        { id: 'a1', seq: 4, role: 'assistant', content: '进度1继续更多', timestamp: 2000, status: 'processing' },
+                    ],
+                });
+            });
+            expect(markReadSpy).not.toHaveBeenCalled();
+            await ReactTestRenderer.act(async () => {
+                currentRenderer!.update(<ChatScreen focused={false} identityHeight={60} />);
+            });
+            expect(markReadSpy).toHaveBeenCalledTimes(1);
+            expect(markReadSpy).toHaveBeenCalledWith('a1', 2000, { contentOffset: 7, replyImageCount: 0 });
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    readCursor: { messageId: 'a1', timestamp: 2000, contentOffset: 7, replyImageCount: 0 },
+                    serverUnreadCount: 0,
+                });
+                currentRenderer!.update(<ChatScreen focused={true} identityHeight={60} />);
+            });
+            expect(currentRenderer!.root.findAllByProps({ testID: 'chat-unread-divider' })).toHaveLength(0);
+            await ReactTestRenderer.act(async () => currentRenderer!.unmount());
+
+            // 3. 同一条消息被工具调用拆成多个气泡时，未读分界线渲染在第一段未读气泡上方（两气泡之间）
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    serverUrl: 'https://server.example',
+                    deviceKeyFingerprint: 'SHA256:test-fp',
+                    credentialsStatus: 'ready',
+                    connectionState: 'connected',
+                    hasSynced: true,
+                    chatHistoryBefore: null,
+                    readCursor: { messageId: 'a1', timestamp: 2000, contentOffset: 4, replyImageCount: 0 },
+                    serverUnreadCount: 1,
+                    messages: [
+                        { id: 'u1', seq: 1, role: 'user', content: 'hi', timestamp: 1000, status: 'sent' },
+                        {
+                            id: 'a1',
+                            seq: 5,
+                            role: 'assistant',
+                            content: '已读段落新出段落',
+                            timestamp: 2000,
+                            status: 'processing',
+                            toolCalls: [{ id: 't1', name: 'bash', status: 'done' }],
+                            toolCallPositions: [{ toolCallId: 't1', textOffset: 4 }],
+                        },
+                    ],
+                });
+                currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+            });
+            const row = currentRenderer!.root.findAllByType(ChatBubbleReveal)
+                .find(node => node.findAllByProps({ testID: 'assistant-prose-a1-text-0' }).length > 0)!;
+            const orderedIds = row.findAll(node =>
+                typeof node.props.testID === 'string'
+                && (node.props.testID === 'chat-unread-divider'
+                    || node.props.testID === 'assistant-prose-a1-text-0'
+                    || node.props.testID === 'assistant-prose-a1-text-4'),
+            ).map(node => node.props.testID);
+            const uniqueOrder = orderedIds.filter((id, idx) => orderedIds.indexOf(id) === idx);
+            expect(uniqueOrder).toEqual([
+                'assistant-prose-a1-text-0',
+                'chat-unread-divider',
+                'assistant-prose-a1-text-4',
+            ]);
+            await ReactTestRenderer.act(async () => currentRenderer!.unmount());
+
+            // 4. 已读气泡超高时，自动定位按行内分界线偏移修正 scrollToIndex；剩余高度可容纳时直接贴底并允许上报已读；用户拖拽后迟到 onLayout 不得抢回滚动
+            const scrollToOffsetSpy = jest.spyOn(FlatList.prototype, 'scrollToOffset').mockImplementation(() => {});
+            try {
+                const mountIntraRow = async () => {
+                    scrollToIndexSpy.mockClear();
+                    scrollToOffsetSpy.mockClear();
+                    markReadSpy.mockClear();
+                    await ReactTestRenderer.act(async () => {
+                        useAssistantStore.setState({
+                            serverUrl: 'https://server.example',
+                            deviceKeyFingerprint: 'SHA256:test-fp',
+                            credentialsStatus: 'ready',
+                            connectionState: 'connected',
+                            hasSynced: true,
+                            chatHistoryBefore: null,
+                            readCursor: { messageId: 'a1', timestamp: 2000, contentOffset: 4, replyImageCount: 0 },
+                            serverUnreadCount: 1,
+                            messages: [
+                                { id: 'u1', seq: 1, role: 'user', content: 'hi', timestamp: 1000, status: 'sent' },
+                                {
+                                    id: 'a1',
+                                    seq: 5,
+                                    role: 'assistant',
+                                    content: '已读段落新出段落',
+                                    timestamp: 2000,
+                                    status: 'processing',
+                                    toolCalls: [{ id: 't1', name: 'bash', status: 'done' }],
+                                    toolCallPositions: [{ toolCallId: 't1', textOffset: 4 }],
+                                },
+                            ],
+                        });
+                        currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+                    });
+                    const list = currentRenderer!.root.findByType(FlatList);
+                    const viewport = currentRenderer!.root.findByProps({ testID: 'chat-message-viewport' });
+                    await ReactTestRenderer.act(async () => {
+                        viewport.props.onLayout?.({ nativeEvent: { layout: { width: 400, height: 600, x: 0, y: 0 } } });
+                    });
+                    const targetRow = currentRenderer!.root.findAllByType(ChatBubbleReveal)
+                        .find(node => node.findAllByProps({ testID: 'assistant-prose-a1-text-0' }).length > 0)!;
+                    const divider = targetRow.findByProps({ testID: 'chat-unread-divider' });
+                    return { list, targetRow, divider };
+                };
+
+                // 4a. 剩余未读高度超过视口：先触发 onRowLayout 不得误判贴底，集齐三项布局后按分界线偏移修正 scrollToIndex
+                const tall = await mountIntraRow();
+                await ReactTestRenderer.act(async () => {
+                    tall.targetRow.props.onRowLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 380, height: 1500 } } });
+                });
+                expect(markReadSpy).not.toHaveBeenCalled();
+                await ReactTestRenderer.act(async () => {
+                    tall.targetRow.props.onBodyLayout({ nativeEvent: { layout: { x: 0, y: 20, width: 380, height: 1480 } } });
+                    tall.divider.props.onLayout({ nativeEvent: { layout: { x: 0, y: 900, width: 380, height: 24 } } });
+                });
+                expect(scrollToIndexSpy).toHaveBeenLastCalledWith({
+                    index: 0,
+                    viewPosition: 1,
+                    viewOffset: 920 - (60 + 8),
+                    animated: false,
+                });
+                await ReactTestRenderer.act(async () => {
+                    jest.advanceTimersByTime(PARTIAL_MARK_READ_DELAY_MS);
+                });
+                expect(markReadSpy).not.toHaveBeenCalled();
+                await ReactTestRenderer.act(async () => currentRenderer!.unmount());
+
+                // 4b. 剩余未读高度可在视口内完整展示：直接贴底并允许上报部分已读
+                const fits = await mountIntraRow();
+                await ReactTestRenderer.act(async () => {
+                    fits.targetRow.props.onRowLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 380, height: 1000 } } });
+                    fits.targetRow.props.onBodyLayout({ nativeEvent: { layout: { x: 0, y: 20, width: 380, height: 980 } } });
+                    fits.divider.props.onLayout({ nativeEvent: { layout: { x: 0, y: 900, width: 380, height: 24 } } });
+                });
+                expect(scrollToOffsetSpy).toHaveBeenCalled();
+                await ReactTestRenderer.act(async () => {
+                    jest.advanceTimersByTime(PARTIAL_MARK_READ_DELAY_MS);
+                });
+                expect(markReadSpy).toHaveBeenCalledWith('a1', 2000, { contentOffset: 8, replyImageCount: 0 });
+                await ReactTestRenderer.act(async () => currentRenderer!.unmount());
+
+                // 4c. 用户提前开始拖拽时，迟到的 onLayout 不得抢回滚动
+                const dragged = await mountIntraRow();
+                scrollToIndexSpy.mockClear();
+                scrollToOffsetSpy.mockClear();
+                await ReactTestRenderer.act(async () => {
+                    dragged.list.props.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 120 } } });
+                    dragged.targetRow.props.onRowLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 380, height: 1500 } } });
+                    dragged.targetRow.props.onBodyLayout({ nativeEvent: { layout: { x: 0, y: 20, width: 380, height: 1480 } } });
+                    dragged.divider.props.onLayout({ nativeEvent: { layout: { x: 0, y: 900, width: 380, height: 24 } } });
+                });
+                expect(scrollToIndexSpy).not.toHaveBeenCalled();
+                expect(scrollToOffsetSpy).not.toHaveBeenCalled();
+            } finally {
+                scrollToOffsetSpy.mockRestore();
             }
         } finally {
             rafSpy.mockRestore();

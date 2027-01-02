@@ -1,9 +1,9 @@
 import type { AssistantMessage, AssistantReplyImage, ToolCallState } from '../types/assistantProtocol';
 
 export type AssistantMessagePart =
-    | { type: 'text'; key: string; text: string }
+    | { type: 'text'; key: string; text: string; startOffset: number; endOffset: number }
     | { type: 'tool'; key: string; tool: ToolCallState }
-    | { type: 'image'; key: string; image: AssistantReplyImage };
+    | { type: 'image'; key: string; image: AssistantReplyImage; imageIndex: number };
 
 /** Derive display bubbles without duplicating the canonical text or tool payloads. */
 export function getAssistantMessageParts(
@@ -19,7 +19,7 @@ export function getAssistantMessageParts(
             offset: offsets.get(tool.id) ?? 0,
         })),
         ...(message.replyImages ?? []).map((image, index) => ({
-            part: { type: 'image' as const, key: `image-${index}`, image },
+            part: { type: 'image' as const, key: `image-${index}`, image, imageIndex: index },
             offset: image.textOffset,
         })),
     ];
@@ -31,7 +31,7 @@ export function getAssistantMessageParts(
     let cursor = 0;
     const appendText = (end: number) => {
         const text = message.content.slice(cursor, end);
-        if (text.trim()) parts.push({ type: 'text', key: `text-${cursor}`, text });
+        if (text.trim()) parts.push({ type: 'text', key: `text-${cursor}`, text, startOffset: cursor, endOffset: end });
         cursor = end;
     };
     for (const { part, offset } of anchors) {

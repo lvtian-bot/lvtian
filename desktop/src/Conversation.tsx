@@ -15,8 +15,11 @@ import { getChatTimeline } from '../../src/utils/chatTimeline';
 import {
     findLatestReadableMessage,
     findUnreadState,
-    isCursorNewer,
+    isPartialReadCursor,
     MAX_UNREAD_HISTORY_PAGES,
+    PARTIAL_MARK_READ_DELAY_MS,
+    readCursorKey,
+    shouldReportReadCursor,
 } from '../../src/utils/chatUnread';
 import { shouldShowChatScrollBottom } from '../../src/utils/chatScrollMetrics';
 import { formatChatSeparator } from '../../src/utils/chatDate';
@@ -72,11 +75,23 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     const anchor = useRef<number | null>(null);
     const drafts = useRef(new Map<string, QuestionDraft>());
     const unreadHistoryPages = useRef(0);
-    const reportedReadId = useRef<string | undefined>(undefined);
+    const reportedReadKeyRef = useRef<string | undefined>(undefined);
+    const partialMarkReadTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const shouldAnchorUnread = useRef(true);
     const wasChatActive = useRef(false);
     const { messages, outbox, activity, before, approvals, questions, notice, readCursor: serverReadCursor, serverUnreadCount } = state;
     const isChatActive = visible && !records && windowActive;
+    const online = state.phase === 'online' && state.synced;
+    const messagesRef = useRef(messages);
+    messagesRef.current = messages;
+    const serverReadCursorRef = useRef(serverReadCursor);
+    serverReadCursorRef.current = serverReadCursor;
+    const onlineRef = useRef(online);
+    onlineRef.current = online;
+    const beforeRef = useRef(before);
+    beforeRef.current = before;
+    const workspaceRef = useRef(workspace);
+    workspaceRef.current = workspace;
     useEffect(() => {
         const update = () => setWindowActive(document.hasFocus() && !document.hidden);
         window.addEventListener('focus', update);
@@ -100,7 +115,6 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             if (!questions.some(q => q.requestId === id)) drafts.current.delete(id);
         }
     }, [questions]);
-    const online = state.phase === 'online' && state.synced;
     const running = state.task === 'processing' || state.task === 'awaiting_approval';
     const showTypingIndicator = useTypingIndicator(online && running, questions.length > 0);
     const rows = useMemo(() => getChatTimeline(messages), [messages]);
@@ -166,7 +180,13 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
         setDividerAnchor(undefined);
         setPendingUnreadScroll(false);
         unreadHistoryPages.current = 0;
+        clearTimeout(partialMarkReadTimerRef.current);
+        partialMarkReadTimerRef.current = undefined;
     };
+    useEffect(() => () => {
+        clearTimeout(partialMarkReadTimerRef.current);
+        partialMarkReadTimerRef.current = undefined;
+    }, []);
     const send = (content: string, quote?: ChatQuote, attachments?: ChatAttachmentData[], quick = false) => {
         if (!queue.ready || !content.trim()) return false;
         if (content.length > 5000) { notify('desktopChat.tooLong'); return false; }
@@ -220,15 +240,57 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             .finally(() => { if (active) setJump(undefined); });
         return () => { active = false; };
     }, [visible, jump, records, online, workspace, dispatch, updateScrollPosition]);
+    const liveUnreadHistorySettled = !liveUnread.needsEarlierHistory
+        || (!loading && (
+            unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES
+            || !before
+            || historyFailed
+        ));
+    const liveUnreadHistorySettledRef = useRef(liveUnreadHistorySettled);
+    liveUnreadHistorySettledRef.current = liveUnreadHistorySettled;
+    const flushMarkRead = useCallback((): ChatReadCursor | undefined => {
+        clearTimeout(partialMarkReadTimerRef.current);
+        partialMarkReadTimerRef.current = undefined;
+        if (!onlineRef.current || shouldAnchorUnread.current || pendingUnreadScrollRef.current
+            || !liveUnreadHistorySettledRef.current || !atBottomRef.current) {
+            return undefined;
+        }
+        const latest = findLatestReadableMessage(messagesRef.current, 0);
+        if (!latest) return undefined;
+        const key = readCursorKey(latest);
+        if (reportedReadKeyRef.current === key) return undefined;
+        if (!shouldReportReadCursor(latest, serverReadCursorRef.current, messagesRef.current)) return undefined;
+        reportedReadKeyRef.current = key;
+        api.send({
+            type: 'mark_read',
+            sessionId: 'main',
+            messageId: latest.messageId,
+            ...(latest.contentOffset !== undefined ? { contentOffset: latest.contentOffset } : {}),
+            ...(latest.replyImageCount !== undefined ? { replyImageCount: latest.replyImageCount } : {}),
+        }, workspaceRef.current);
+        dispatch({ type: 'read_local', readCursor: latest });
+        return latest;
+    }, [dispatch]);
     useEffect(() => {
         const wasActive = wasChatActive.current;
         wasChatActive.current = isChatActive;
         if (!isChatActive) {
             if (wasActive) {
+                const flushed = flushMarkRead();
                 shouldAnchorUnread.current = true;
                 pendingUnreadScrollRef.current = false;
                 setPendingUnreadScroll(false);
-                if (liveUnread.unreadCount === 0) {
+                const unreadAfterFlush = flushed
+                    ? findUnreadState(
+                        messagesRef.current,
+                        flushed,
+                        0,
+                        0,
+                        Boolean(beforeRef.current),
+                        beforeRef.current?.timestamp,
+                    ).unreadCount
+                    : liveUnread.unreadCount;
+                if (liveUnread.unreadCount === 0 || unreadAfterFlush === 0) {
                     setDividerAnchor(undefined);
                     unreadHistoryPages.current = 0;
                 }
@@ -250,14 +312,8 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
         } else if (online && liveUnread.unreadCount === 0) {
             shouldAnchorUnread.current = false;
         }
-    }, [isChatActive, online, locate, jump, liveUnread.unreadCount, serverReadCursor, dividerAnchor]);
+    }, [isChatActive, online, locate, jump, liveUnread.unreadCount, serverReadCursor, dividerAnchor, flushMarkRead]);
     const unreadHistorySettled = !dividerUnread?.needsEarlierHistory
-        || (!loading && (
-            unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES
-            || !before
-            || historyFailed
-        ));
-    const liveUnreadHistorySettled = !liveUnread.needsEarlierHistory
         || (!loading && (
             unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES
             || !before
@@ -290,17 +346,36 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
         } else if (follow.current) node.scrollTop = node.scrollHeight;
     }, [rows, questions, outbox, approvals, visible, loading, records, showTypingIndicator, isChatActive, pendingUnreadScroll, jump, unreadHistorySettled, firstUnreadRowKey, updateScrollPosition]);
     useEffect(() => {
-        if (!online) reportedReadId.current = undefined;
+        if (!online) {
+            reportedReadKeyRef.current = undefined;
+            clearTimeout(partialMarkReadTimerRef.current);
+            partialMarkReadTimerRef.current = undefined;
+        }
     }, [online]);
     useEffect(() => {
-        if (!isChatActive || !online || shouldAnchorUnread.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !atBottom || !atBottomRef.current) return;
+        if (!isChatActive || !online || shouldAnchorUnread.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !atBottom || !atBottomRef.current) {
+            clearTimeout(partialMarkReadTimerRef.current);
+            partialMarkReadTimerRef.current = undefined;
+            return;
+        }
         const latest = findLatestReadableMessage(messages, 0);
-        if (!latest || reportedReadId.current === latest.messageId) return;
-        if (!isCursorNewer(latest, serverReadCursor, messages)) return;
-        reportedReadId.current = latest.messageId;
-        api.send({ type: 'mark_read', sessionId: 'main', messageId: latest.messageId }, workspace);
-        dispatch({ type: 'read_local', readCursor: latest });
-    }, [isChatActive, online, pendingUnreadScroll, liveUnreadHistorySettled, atBottom, messages, serverReadCursor, workspace, dispatch]);
+        if (!latest || reportedReadKeyRef.current === readCursorKey(latest)
+            || !shouldReportReadCursor(latest, serverReadCursor, messages)) {
+            clearTimeout(partialMarkReadTimerRef.current);
+            partialMarkReadTimerRef.current = undefined;
+            return;
+        }
+        if (!isPartialReadCursor(latest)) {
+            flushMarkRead();
+            return;
+        }
+        if (!partialMarkReadTimerRef.current) {
+            partialMarkReadTimerRef.current = setTimeout(() => {
+                partialMarkReadTimerRef.current = undefined;
+                flushMarkRead();
+            }, PARTIAL_MARK_READ_DELAY_MS);
+        }
+    }, [isChatActive, online, pendingUnreadScroll, liveUnreadHistorySettled, atBottom, messages, serverReadCursor, flushMarkRead]);
     useEffect(() => {
         const node = list.current;
         if (!node || !visible) return;

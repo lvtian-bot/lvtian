@@ -1646,7 +1646,18 @@ export class LvtianServer {
                 if (typeof msg.messageId !== 'string' || !msg.messageId.trim()) return;
                 const rawSessionId = msg.sessionId || 'main';
                 if (!/^[a-zA-Z0-9_-]+$/.test(rawSessionId)) break;
-                const updated = this.sessionManager.markRead(rawSessionId, msg.messageId);
+                const contentOffset = typeof msg.contentOffset === 'number'
+                    && Number.isSafeInteger(msg.contentOffset) && msg.contentOffset >= 0
+                    ? msg.contentOffset
+                    : undefined;
+                const replyImageCount = typeof msg.replyImageCount === 'number'
+                    && Number.isSafeInteger(msg.replyImageCount) && msg.replyImageCount >= 0
+                    ? msg.replyImageCount
+                    : undefined;
+                const progress = contentOffset !== undefined || replyImageCount !== undefined
+                    ? { contentOffset, replyImageCount }
+                    : undefined;
+                const updated = this.sessionManager.markRead(rawSessionId, msg.messageId, progress);
                 if (updated) {
                     this.broadcastSession(rawSessionId, { type: 'read_state', sessionId: rawSessionId, readCursor: updated });
                 }

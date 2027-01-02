@@ -144,6 +144,10 @@ export interface ChatSyncCursor {
 export interface ChatReadCursor {
     messageId: string;
     timestamp: number;
+    /** 仅针对仍在生成中（或仅阅读到中途）的助手回复：已读到的 content UTF-16 偏移。缺省表示整条消息已读。 */
+    contentOffset?: number;
+    /** 与 contentOffset 配合使用：已读到的 replyImages 数量。缺省表示不按图片数截断。 */
+    replyImageCount?: number;
 }
 
 // 客户端发往服务端的报文
@@ -162,7 +166,7 @@ export type ClientMessage =
     | { type: 'question_response'; requestId: string; answers: QuestionAnswer[] }
     | { type: 'approval_response'; approvalId: string; approved: boolean; reason?: string; choiceId?: string }
     | { type: 'stop'; sessionId: string }
-    | { type: 'mark_read'; sessionId: string; messageId: string }
+    | { type: 'mark_read'; sessionId: string; messageId: string; contentOffset?: number; replyImageCount?: number }
     | { type: 'reset_session'; sessionId?: string }
     | { type: 'ping' };
 
