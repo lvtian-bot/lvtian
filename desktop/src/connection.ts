@@ -120,6 +120,9 @@ export class Connection {
             case 'question_response':
                 if (!validId(action.requestId) || !Array.isArray(action.answers)) return;
                 break;
+            case 'mark_read':
+                if (action.sessionId !== 'main' || !validId(action.messageId)) return;
+                break;
             default: return;
         }
         this.write(action);

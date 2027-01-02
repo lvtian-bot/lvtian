@@ -141,6 +141,11 @@ export interface ChatSyncCursor {
     seq: number;
 }
 
+export interface ChatReadCursor {
+    messageId: string;
+    timestamp: number;
+}
+
 // 客户端发往服务端的报文
 export type ClientMessage =
     | { type: 'auth'; sessionToken: string }
@@ -157,6 +162,7 @@ export type ClientMessage =
     | { type: 'question_response'; requestId: string; answers: QuestionAnswer[] }
     | { type: 'approval_response'; approvalId: string; approved: boolean; reason?: string; choiceId?: string }
     | { type: 'stop'; sessionId: string }
+    | { type: 'mark_read'; sessionId: string; messageId: string }
     | { type: 'reset_session'; sessionId?: string }
     | { type: 'ping' };
 
@@ -209,6 +215,8 @@ export type ServerMessage =
           workspaceScope?: string;
           replaceCache?: boolean;
           historyBefore?: ChatHistoryCursor | null;
+          readCursor?: ChatReadCursor;
+          unreadCount?: number;
       }
     | {
           type: 'message_ack';
@@ -282,5 +290,6 @@ export type ServerMessage =
           sessionId: string;
           success: boolean;
       }
+    | { type: 'read_state'; sessionId: string; readCursor: ChatReadCursor }
     | { type: 'skills_changed' }
     | { type: 'pong' };

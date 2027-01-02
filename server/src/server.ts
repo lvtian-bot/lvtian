@@ -558,9 +558,11 @@ export class LvtianServer {
         const changes = compact && canResume ? visible.map(compactChatMessage) : visible;
         const history = compact && (!canResume || Buffer.byteLength(JSON.stringify(changes)) > CHAT_PAGE_BYTES)
             ? chatHistoryPage(this.sessionManager, boundary, this.chatSyncEpoch, undefined, sessionId) : undefined;
+        const readCursor = this.sessionManager.getReadCursor(sessionId);
         return {
             type: 'sync_result', sessionId, ...reconcile,
             ...(history && { historyBefore: history.historyBefore }),
+            ...(readCursor && { readCursor, unreadCount: this.sessionManager.countUnread(sessionId, boundary) }),
             messages: history?.messages ?? (compact ? changes : visible.map(publicChatMessage)),
             syncEpoch: this.chatSyncEpoch, workspaceScope,
             replaceCache: Boolean(history) || (!canResume && boundary === 0),
@@ -1634,6 +1636,17 @@ export class LvtianServer {
 
             case 'approval_response': {
                 this.chat.respondToApproval(ws.sessionId || 'main', msg);
+                break;
+            }
+
+            case 'mark_read': {
+                if (typeof msg.messageId !== 'string' || !msg.messageId.trim()) return;
+                const rawSessionId = msg.sessionId || 'main';
+                if (!/^[a-zA-Z0-9_-]+$/.test(rawSessionId)) break;
+                const updated = this.sessionManager.markRead(rawSessionId, msg.messageId);
+                if (updated) {
+                    this.broadcastSession(rawSessionId, { type: 'read_state', sessionId: rawSessionId, readCursor: updated });
+                }
                 break;
             }
 

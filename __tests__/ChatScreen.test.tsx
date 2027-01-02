@@ -2025,4 +2025,99 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(mockNavigate).toHaveBeenCalledWith('ConnectionSettings');
     });
 
+    it('未读消息分界线渲染在第一条未读上方并按单条/多条自动定位与显示角标', async () => {
+        const markReadSpy = jest.spyOn(AssistantClient.getInstance(), 'markRead').mockImplementation(() => {});
+        const scrollToIndexSpy = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
+        jest.useFakeTimers();
+        const rafSpy = jest.spyOn(global, 'requestAnimationFrame').mockImplementation(cb => {
+            cb(0);
+            return 1;
+        });
+        try {
+            // 单条短未读也渲染分界线，viewOffset 为 0，且回到底部后上报 markRead 但保留分界线
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    serverUrl: 'https://server.example',
+                    deviceKeyFingerprint: 'SHA256:test-fp',
+                    credentialsStatus: 'ready',
+                    hasSynced: true,
+                    readCursor: { messageId: 'u1', timestamp: 1000 },
+                    serverUnreadCount: 1,
+                    messages: [
+                        { id: 'u1', seq: 1, role: 'user', content: 'hi', timestamp: 1000, status: 'sent' },
+                        { id: 'a1', seq: 2, role: 'assistant', content: 'reply 1', timestamp: 2000, status: 'done' },
+                    ],
+                });
+                currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+            });
+            expect(currentRenderer!.root.findByProps({ testID: 'chat-unread-divider' })).toBeDefined();
+            expect(scrollToIndexSpy).toHaveBeenCalledWith({
+                index: 0,
+                viewPosition: 1,
+                viewOffset: 0,
+                animated: false,
+            });
+            expect(markReadSpy).toHaveBeenCalledWith('a1');
+            // 已读上报后分界线仍暂留
+            expect(currentRenderer!.root.findByProps({ testID: 'chat-unread-divider' })).toBeDefined();
+            // 离开并重新进入后，无未读时分界线消失
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    readCursor: { messageId: 'a1', timestamp: 2000 },
+                    serverUnreadCount: 0,
+                });
+                currentRenderer!.update(<ChatScreen focused={false} identityHeight={60} />);
+            });
+            await ReactTestRenderer.act(async () => {
+                currentRenderer!.update(<ChatScreen focused={true} identityHeight={60} />);
+            });
+            expect(currentRenderer!.root.findAllByProps({ testID: 'chat-unread-divider' })).toHaveLength(0);
+            await ReactTestRenderer.act(async () => currentRenderer!.unmount());
+
+            // 多条未读：viewOffset 避开顶栏，且角标显示准确数字
+            scrollToIndexSpy.mockClear();
+            markReadSpy.mockClear();
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    serverUrl: 'https://server.example',
+                    deviceKeyFingerprint: 'SHA256:test-fp',
+                    credentialsStatus: 'ready',
+                    hasSynced: true,
+                    readCursor: { messageId: 'u1', timestamp: 1000 },
+                    serverUnreadCount: 2,
+                    messages: [
+                        { id: 'u1', seq: 1, role: 'user', content: 'hi', timestamp: 1000, status: 'sent' },
+                        { id: 'a1', seq: 2, role: 'assistant', content: 'reply 1', timestamp: 2000, status: 'done' },
+                        { id: 'a2', seq: 3, role: 'assistant', content: 'reply 2', timestamp: 3000, status: 'done' },
+                    ],
+                });
+                currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+            });
+            expect(scrollToIndexSpy).toHaveBeenCalledWith({
+                index: 1,
+                viewPosition: 1,
+                viewOffset: -(60 + 8),
+                animated: false,
+            });
+            expect(markReadSpy).not.toHaveBeenCalled();
+            const badge = currentRenderer!.root.findByProps({ testID: 'chat-unread-badge' });
+            expect(badge.findByType(Text).props.children).toBe('2');
+
+            // 超过 99 条未读时显示 99+
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    chatHistoryBefore: { epoch: 'e', timestamp: 1000, order: 1 },
+                    readCursor: { messageId: 'old', timestamp: 100 },
+                    serverUnreadCount: 120,
+                });
+            });
+            expect(currentRenderer!.root.findByProps({ testID: 'chat-unread-badge' }).findByType(Text).props.children).toBe('99+');
+        } finally {
+            rafSpy.mockRestore();
+            scrollToIndexSpy.mockRestore();
+            markReadSpy.mockRestore();
+            jest.useRealTimers();
+        }
+    });
+
 });

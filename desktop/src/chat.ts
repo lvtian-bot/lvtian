@@ -1,5 +1,6 @@
-import type { ApprovalRequest, ChatActivity, ChatHistoryCursor, ChatHistoryPage, ChatMessage, QuestionRequest, TaskExecutionState } from '../../shared/chatProtocol';
-import { validApproval, validId, validQuestions, validTask } from '../../shared/chatValidation';
+import type { ApprovalRequest, ChatActivity, ChatHistoryCursor, ChatHistoryPage, ChatMessage, ChatReadCursor, QuestionRequest, TaskExecutionState } from '../../shared/chatProtocol';
+import { validApproval, validId, validQuestions, validReadCursor, validTask } from '../../shared/chatValidation';
+import { isCursorNewer } from '../../src/utils/chatUnread';
 import { reconcile, withdraw, type Queued } from './chat/queue';
 import type { Phase, Update } from './bridge';
 
@@ -9,6 +10,8 @@ export interface Chat {
     scope?: string;
     messages: ChatMessage[];
     before?: ChatHistoryCursor | null;
+    readCursor?: ChatReadCursor;
+    serverUnreadCount: number;
     outbox: Queued[];
     loaded: boolean;
     synced: boolean;
@@ -21,7 +24,7 @@ export interface Chat {
 }
 
 export const initial: Chat = {
-    phase: 'offline', address: '', messages: [], task: 'idle', activity: 'idle',
+    phase: 'offline', address: '', messages: [], serverUnreadCount: 0, task: 'idle', activity: 'idle',
     approvals: [], questions: [], deleted: new Set(), outbox: [], loaded: false, synced: false,
 };
 
@@ -31,6 +34,7 @@ type Change = Update
     | { type: 'restored'; address: string; scope?: string; queue: Queued[] }
     | { type: 'cached'; address: string; scope?: string; messages: ChatMessage[] }
     | { type: 'notice'; text?: string }
+    | { type: 'read_local'; readCursor: ChatReadCursor }
     | { type: 'earlier'; cursor: ChatHistoryCursor; page: ChatHistoryPage };
 
 export type Dispatch = (change: Change) => void;
@@ -81,6 +85,8 @@ export function reduce(state: Chat, event: Change): Chat {
             const next = merge(reset ? [] : messages, event.messages, removed);
             return { ...state, synced: true, scope: event.workspaceScope ?? state.scope, messages: next, deleted: removed,
                 ...(reset && { before: event.historyBefore, activity: 'idle' }),
+                readCursor: event.readCursor ?? (reset ? undefined : state.readCursor),
+                serverUnreadCount: event.unreadCount ?? 0,
                 loaded: !changed && state.loaded, outbox: changed ? [] : reconcile(outbox, next, removed),
                 task: event.taskState, approvals: event.pendingApprovals ?? [],
                 questions: event.pendingQuestions && validQuestions(event.pendingQuestions) ? event.pendingQuestions : reset ? [] : state.questions };
@@ -117,8 +123,16 @@ export function reduce(state: Chat, event: Change): Chat {
                 status: event.status ?? 'sent', errorMessage: event.error,
                 timestamp: event.timestamp ?? old?.timestamp ?? Date.now(),
             };
+            const nextMessages = merge(messages, [message], deleted);
+            const nextCursor = event.status !== 'error' && isCursorNewer(
+                { messageId: message.id, timestamp: message.timestamp },
+                state.readCursor,
+                nextMessages,
+            ) ? { messageId: message.id, timestamp: message.timestamp } : state.readCursor;
             return { ...state, outbox: reconcile(outbox, [message], deleted),
-                messages: merge(messages, [message], deleted) };
+                messages: nextMessages,
+                readCursor: nextCursor,
+                ...(nextCursor !== state.readCursor ? { serverUnreadCount: 0 } : {}) };
         }
         case 'event_chunk': {
             if (!validId(event.messageId) || !Number.isSafeInteger(event.seq) || event.seq <= 0 || deleted.has(event.messageId)
@@ -173,6 +187,12 @@ export function reduce(state: Chat, event: Change): Chat {
             return { ...state, approvals: [...state.approvals, { ...event, status: 'pending' }] };
         case 'question_state':
             return validQuestions(event.pendingQuestions) ? { ...state, questions: event.pendingQuestions } : state;
+        case 'read_state':
+            return validReadCursor(event.readCursor)
+                ? { ...state, readCursor: event.readCursor, serverUnreadCount: 0 }
+                : state;
+        case 'read_local':
+            return { ...state, readCursor: event.readCursor, serverUnreadCount: 0 };
         case 'chat_activity': return { ...state, activity: event.activity };
         default: return state;
     }

@@ -1,7 +1,11 @@
 import { ChatDatabase, sessionState, type SessionState } from './chatDatabase.js';
 import { safeTool, redact } from './chatRedaction.js';
-import type { ChatHistoryCursor, QuestionRequest } from './protocol.js';
+import type { ChatHistoryCursor, ChatReadCursor, QuestionRequest } from './protocol.js';
 import { AssistantMessage, TaskExecutionState, ApprovalRequest, ToolCallState, WorkRecordToolGroup } from './protocol.js';
+
+interface StoredReadCursor extends ChatReadCursor {
+    order: number;
+}
 
 /** 版本 2 开始，工作区档案由 DSH 原生指令加载器提供。 */
 export const WORKSPACE_CONTEXT_VERSION = 2;
@@ -36,6 +40,8 @@ export interface SessionData {
     handoffEndSeq?: number;
     /** 换机恢复的档案在下一次真实交互前不自动发起提炼。 */
     archiveRestored?: boolean;
+    /** 跨端共享的主会话已读游标。 */
+    readCursor?: StoredReadCursor;
     /** 被删除的消息历史与序列号记录，用于断线重连增量对账剔除 */
     deletedMessages?: Array<{ id: string; seq: number }>;
 }
@@ -101,19 +107,48 @@ export class SessionManager {
         return session;
     }
 
+    private readCursorAfter(
+        prev: StoredReadCursor | undefined,
+        row: Record<string, unknown> | undefined,
+    ): StoredReadCursor | undefined {
+        if (!row) return prev;
+        const candidate: StoredReadCursor = {
+            messageId: String(row.id),
+            timestamp: Number(row.at),
+            order: Number(row.ordinal),
+        };
+        if (!prev || candidate.timestamp > prev.timestamp
+            || (candidate.timestamp === prev.timestamp && candidate.order > prev.order)) {
+            return candidate;
+        }
+        return prev;
+    }
+
     private repair(session: SessionData): void {
         const sid = session.sessionId;
         const store = this.storage;
         const busy = session.taskState === 'processing' || session.taskState === 'awaiting_approval';
         const interrupted = store.sql("SELECT * FROM messages WHERE sid=? AND status IN ('processing',?) ORDER BY ordinal")
             .all(sid, store.restored ? 'queued' : 'processing');
+        let readCursorInitialized = false;
+        if (session.readCursor === undefined) {
+            const latest = store.sql('SELECT id,at,ordinal FROM messages WHERE sid=? ORDER BY at DESC, ordinal DESC LIMIT 1').get(sid);
+            if (latest) {
+                session.readCursor = {
+                    messageId: String(latest.id),
+                    timestamp: Number(latest.at),
+                    order: Number(latest.ordinal),
+                };
+                readCursorInitialized = true;
+            }
+        }
         store.expire(sid);
         if (store.restored) {
             session.archiveRestored = true;
             store.sql(`INSERT OR IGNORE INTO deliveries SELECT sid,id,'weixin',? FROM messages
                 WHERE sid=? AND status='done' AND json_extract(body,'$.role')='assistant'`).run(Date.now(), sid);
         }
-        if (!store.restored && !busy && !interrupted.length && !session.pendingApprovals.length) return;
+        if (!store.restored && !busy && !interrupted.length && !session.pendingApprovals.length && !readCursorInitialized) return;
         if (busy) session.taskState = 'stopped';
         session.pendingApprovals = [];
         for (const row of interrupted) {
@@ -139,7 +174,7 @@ export class SessionManager {
         return this.register(state);
     }
 
-    private commit(session: SessionData, patch: StatePatch, write?: () => void, replacing?: string): void {
+    private commit(session: SessionData, patch: StatePatch, write?: () => void, replacing?: string, advanceReadForMessageId?: string): void {
         const sid = session.sessionId;
         const next = { ...sessionState(session), updatedAt: Date.now(), ...patch };
         this.storage.transaction(() => {
@@ -147,6 +182,11 @@ export class SessionManager {
                 if (message.id !== replacing) this.storage.writeMessage(sid, message, false);
             }
             write?.();
+            if (advanceReadForMessageId) {
+                const row = this.storage.sql('SELECT id,at,ordinal FROM messages WHERE sid=? AND id=?').get(sid, advanceReadForMessageId);
+                const updatedCursor = this.readCursorAfter(next.readCursor, row);
+                if (updatedCursor !== next.readCursor) next.readCursor = updatedCursor;
+            }
             this.storage.saveState(next);
         });
         Object.assign(session, next);
@@ -245,11 +285,43 @@ export class SessionManager {
         return session.currentSeq;
     }
 
+    public getReadCursor(sid: string): ChatReadCursor | undefined {
+        const cursor = this.getOrCreateSession(sid).readCursor;
+        return cursor ? { messageId: cursor.messageId, timestamp: cursor.timestamp } : undefined;
+    }
+
+    public markRead(sid: string, messageId: string): ChatReadCursor | undefined {
+        const session = this.getOrCreateSession(sid);
+        const row = this.storage.sql('SELECT id,at,ordinal FROM messages WHERE sid=? AND id=?').get(sid, messageId);
+        const updated = this.readCursorAfter(session.readCursor, row);
+        if (!updated || updated === session.readCursor) return undefined;
+        this.commit(session, { readCursor: updated });
+        return { messageId: updated.messageId, timestamp: updated.timestamp };
+    }
+
+    public countUnread(sid: string, clearedSeq = 0): number {
+        const cursor = this.getOrCreateSession(sid).readCursor;
+        if (!cursor) return 0;
+        const row = this.storage.sql(
+            `SELECT COUNT(*) AS count FROM messages
+             WHERE sid=? AND seq>? AND (at > ? OR (at = ? AND ordinal > ?))
+             AND json_extract(body,'$.role')='assistant'
+             AND (status != 'processing' OR chars > 0 OR json_extract(body,'$.replyImages') IS NOT NULL)`,
+        ).get(sid, clearedSeq, cursor.timestamp, cursor.timestamp, cursor.order);
+        return Number(row?.count ?? 0);
+    }
+
     public addMessage(sid: string, input: Omit<AssistantMessage, 'seq'>): AssistantMessage {
         const session = this.getOrCreateSession(sid);
         const message = { ...input, seq: session.currentSeq + 1 };
         if (message.toolCalls) message.toolCalls = message.toolCalls.map(safeTool);
-        this.commit(session, { currentSeq: message.seq }, () => this.storage.writeMessage(sid, message, true));
+        this.commit(
+            session,
+            { currentSeq: message.seq },
+            () => this.storage.writeMessage(sid, message, true),
+            undefined,
+            message.role === 'user' ? message.id : undefined,
+        );
         return this.remember(sid, message);
     }
 
@@ -268,7 +340,7 @@ export class SessionManager {
                     .run(user.seq, sessionId, user.id).changes) throw new Error('chat_already_started');
             } else this.storage.writeMessage(sessionId, user, true);
             this.storage.writeMessage(sessionId, reply, true);
-        });
+        }, undefined, user.id);
         this.remember(sessionId, user);
         this.remember(sessionId, reply);
         return { user, reply, seq };

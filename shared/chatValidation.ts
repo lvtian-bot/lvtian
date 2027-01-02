@@ -1,9 +1,16 @@
-import type { ApprovalRequest, ChatMessage, QuestionRequest, ServerMessage } from './chatProtocol';
+import type { ApprovalRequest, ChatMessage, ChatReadCursor, QuestionRequest, ServerMessage } from './chatProtocol';
 
 export type ChatSyncResult = Extract<ServerMessage, { type: 'sync_result' }>;
 
 export function validId(id: string): boolean {
     return typeof id === 'string' && id.trim().length > 0;
+}
+
+export function validReadCursor(cursor: unknown): cursor is ChatReadCursor {
+    if (!cursor || typeof cursor !== 'object') return false;
+    const candidate = cursor as Record<string, unknown>;
+    return typeof candidate.messageId === 'string' && validId(candidate.messageId)
+        && typeof candidate.timestamp === 'number' && Number.isFinite(candidate.timestamp);
 }
 
 export function validChatMessage(m: ChatMessage): boolean {
@@ -43,6 +50,8 @@ export function validChatSync(msg: ChatSyncResult): boolean {
         && (msg.replaceCache === undefined || typeof msg.replaceCache === 'boolean')
         && (before === undefined || before === null || (validId(before.epoch) && before.epoch === msg.syncEpoch
             && Number.isSafeInteger(before.timestamp) && Number.isSafeInteger(before.order) && before.order > 0))
+        && (msg.readCursor === undefined || validReadCursor(msg.readCursor))
+        && (msg.unreadCount === undefined || (Number.isSafeInteger(msg.unreadCount) && msg.unreadCount >= 0))
         && validTask(msg.taskState, msg.pendingApprovals)
         && Array.isArray(msg.messages) && msg.messages.every(validChatMessage)
         && (msg.deletedMessageIds === undefined
