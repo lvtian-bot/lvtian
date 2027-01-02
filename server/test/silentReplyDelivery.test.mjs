@@ -8,6 +8,7 @@ import { WebEngineManager } from '../dist/webEngineManager.js';
 import { MemoryManager } from '../dist/memoryManager.js';
 import { SessionManager } from '../dist/sessionManager.js';
 import { LvtianServer } from '../dist/server.js';
+import { TaskReportStore } from '../dist/nativeTaskReporting.js';
 import { isSilentReplyText, SILENT_REPORT } from '../dist/silentReply.js';
 
 function createSessionClient(events) {
@@ -40,22 +41,24 @@ function createSessionClient(events) {
     };
 }
 
-async function runWithEvents(events, source = 'user', requestId = 'req-1') {
-    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-silent-'));
-    const dataDir = path.join(root, 'data');
-    const sessions = new SessionManager(dataDir);
-    const deltas = [];
-    let status;
-    let quickReplies;
-    let transport;
-    const engine = new WebEngineManager(root, new MemoryManager(root), sessions, {
+function createEngine(root, memory, sessions, events) {
+    return new WebEngineManager(root, memory, sessions, {
         connectEngine: async hooks => {
             let closeResolve;
             const closed = new Promise(resolve => { closeResolve = resolve; });
-            transport = new WebChatSession(createSessionClient(events), hooks.update);
+            const transport = new WebChatSession(createSessionClient(events), hooks.update);
             return { transport, closed, close: async () => { transport.dispose(); closeResolve(); } };
         },
     });
+}
+
+async function runWithEvents(events, source = 'user', requestId = 'req-1') {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-silent-'));
+    const sessions = new SessionManager(path.join(root, 'data'));
+    const engine = createEngine(root, new MemoryManager(root), sessions, events);
+    const deltas = [];
+    let status;
+    let quickReplies;
     try {
         await engine.execute('main', requestId, '用户请求', {
             beforePrompt: () => true,
@@ -161,6 +164,68 @@ test('前台正常对话讨论静默标记原样保留，定时任务报告仍�
     assert.equal(reportResult.text, SILENT_REPORT);
     assert.deepEqual(reportResult.quickReplies, ['继续']);
     assert.equal(reportResult.status.next, 'done');
+});
+
+async function runReport(t, steps, endReason = 'completed') {
+    const events = [{ type: 'turn/start', data: { turn: 1 } }];
+    for (const [index, text] of steps.entries()) {
+        const step = index + 1;
+        const source = index === 0 ? { kind: 'user', rpcId: '__REQUEST_ID__' }
+            : { kind: 'subagent-settled', form: 'notice', senderSessionId: 'child', stopReason: 'completed' };
+        const content = [text].flat().map(part => ({ type: 'text', text: part }));
+        events.push(
+            { type: 'step/start', data: { turn: 1, step } },
+            { type: 'user/message', surfaceOp: 'append', data: { id: `u${step}`, source, content: [{ type: 'text', text: 'notice' }] } },
+            { type: 'assistant/message', surfaceOp: 'append', data: { turn: 1, step, message: { id: `m${step}`, content } } },
+            { type: 'step/end', data: { turn: 1, step } },
+        );
+    }
+    events.push({ type: 'turn/end', data: { turn: 1, reason: { kind: 'completed' } } });
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lvtian-silent-report-'));
+    const dataDir = path.join(root, 'data');
+    const sessions = new SessionManager(dataDir);
+    const memory = new MemoryManager(root);
+    const store = new TaskReportStore(path.join(root, 'reports.sqlite'), 0);
+    const server = new LvtianServer({ workspace: root, dataDir, host: '127.0.0.1', port: 0, assistantName: 'test' },
+        sessions, memory, createEngine(root, memory, sessions, events));
+    server.taskReportStore = store;
+    t.after(async () => {
+        await server.stop();
+        sessions.close();
+        store.close();
+        await fs.rm(root, { recursive: true, force: true });
+    });
+    store.observe('task', '检查', { status: 'ended', endReason, truncated: false, assistantText: ['检查结果'],
+        delivery: { messageId: 'report', deliveredAt: new Date().toISOString() } });
+    assert.equal(await server.reportNativeTask(store.next()), true);
+    assert.equal(store.next(), undefined);
+    const restored = new SessionManager(dataDir);
+    try {
+        const messages = restored.getOrCreateSession('main').messages;
+        return { messages: messages.map(m => [m.content, m.quickReplies]), alert: store.nextAlert()?.id };
+    } finally {
+        restored.close();
+    }
+}
+
+test('定时任务汇报后收到子智能体通知：静默步不追加正文也不清空快捷回复', async t => {
+    const report = await runReport(t, ['检查完成。\n<!--lvtian-replies:["查看明细"]-->', SILENT_REPORT]);
+    assert.deepEqual(report.messages, [['检查完成。', ['查看明细']]]);
+});
+
+test('定时任务汇报只拼接可见步骤，保留正文中跨文本块的标记和最后的快捷回复', async t => {
+    const silent = `${SILENT_REPORT}\n<!--lvtian-replies:["不应显示"]-->`;
+    const report = await runReport(t, [silent, '标记说明：', SILENT_REPORT,
+        [SILENT_REPORT, ' 代表静默。\n<!--lvtian-replies:["继续"]-->'], silent]);
+    assert.deepEqual(report.messages, [[`标记说明：${SILENT_REPORT} 代表静默。`, ['继续']]]);
+});
+
+test('定时任务连续静默仍须校验原始任务结果和任一步附带的快捷回复', async t => {
+    const steps = [SILENT_REPORT, SILENT_REPORT];
+    assert.deepEqual(await runReport(t, steps), { messages: [], alert: undefined });
+    assert.deepEqual(await runReport(t, steps, 'error'), { messages: [], alert: 'report' });
+    assert.deepEqual(await runReport(t, [`${SILENT_REPORT}\n<!--lvtian-replies:["继续"]-->`, SILENT_REPORT]),
+        { messages: [], alert: 'report' });
 });
 
 test('WebEngineManager 兜底拦截直接通过 message 到达的纯静默标记', async () => {
