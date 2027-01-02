@@ -13,7 +13,7 @@ const sections = [
     [
         { label: 'tabs.files', icon: 'folder-outline' },
         { label: 'space.workspace', icon: 'folder-open-outline', workspace: true },
-        { label: 'space.permanentNotes', icon: 'notebook-outline', path: '~/nascence/8-永久笔记' },
+        { label: 'space.nascence', icon: 'notebook-outline', path: '~/nascence' },
     ],
     [
         { label: 'space.instructions', icon: 'clipboard-text-outline', workspace: true, file: 'AGENTS.md' },

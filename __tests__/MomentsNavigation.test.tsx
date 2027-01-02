@@ -990,28 +990,28 @@ describe('从绿天底栏进入动态', () => {
         expect(mockFetch).toHaveBeenCalledTimes(4);
     });
 
-    it('空间按需打开系统、工作区和永久笔记，返回后不发起请求', async () => {
+    it('空间按需打开系统、工作区和云雷屯，返回后不发起请求', async () => {
         const list = { currentPath: '/home/test', parentPath: null, items: [] };
         await mount();
         await tapTab('Space');
         const rows = (screen: Renderer.ReactTestInstance) => screen.findAllByType(SettingsRow).map(row => row.props.title);
         expect(rows(renderer.root.findByType(SpaceScreen))).toEqual([
-            '动态', '系统文件', '工作区文件', '永久笔记', '工作区指令', '用户档案', '长期记忆', '智能体身份', '智能体人设',
+            '动态', '系统文件', '工作区文件', '云雷屯', '工作区指令', '用户档案', '长期记忆', '智能体身份', '智能体人设',
         ]);
         expect(rows(renderer.root.findByType(MeScreen))).not.toContain('系统文件');
         expect(mockFetch).not.toHaveBeenCalled();
         mockFetch.mockResolvedValueOnce(response(list))
             .mockResolvedValueOnce(response({ workspaceDir: '/custom/work', separator: '/' }))
             .mockResolvedValueOnce(response({ ...list, currentPath: '/custom/work' }))
-            .mockResolvedValueOnce(response({ ...list, currentPath: '/home/test/nascence/8-永久笔记' }));
-        for (const label of ['系统文件', '工作区文件', '永久笔记']) {
+            .mockResolvedValueOnce(response({ ...list, currentPath: '/home/test/nascence' }));
+        for (const label of ['系统文件', '工作区文件', '云雷屯']) {
             await openRow(label);
             expect(navigation.getCurrentRoute()?.name).toBe('ServerFileList');
             await act(async () => navigation.goBack());
             expect(navigation.getCurrentRoute()?.name).toBe('Space');
         }
         expect(mockFetch.mock.calls.map(([url]) => decodeURIComponent(String(url).split('/api/files/')[1]))).toEqual([
-            'list', 'info', 'list?path=/custom/work', 'list?path=~/nascence/8-永久笔记',
+            'list', 'info', 'list?path=/custom/work', 'list?path=~/nascence',
         ]);
     });
 
