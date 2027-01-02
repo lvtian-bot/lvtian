@@ -1,4 +1,5 @@
-import { validId, validApproval, validQuestions, validTask, validChatMessage, validChatSync, type ChatSyncResult } from '../../shared/chatValidation';
+import { validId, validApproval, validQuestions, validTask, validChatMessage, validChatSync, validReadCursor, type ChatSyncResult } from '../../shared/chatValidation';
+import { isCursorNewer } from '../utils/chatUnread';
 import { AppState, type AppStateStatus } from 'react-native';
 import { expireOverdueHttpRequests } from './httpDeadline';
 import * as Network from 'expo-network';
@@ -1216,6 +1217,23 @@ export class AssistantClient {
         return sent;
     }
 
+    public markRead(messageId: string, timestamp?: number): boolean {
+        if (!this.serverSynced || !validId(messageId)) return false;
+        if (!this.sendRaw({ type: 'mark_read', sessionId: 'main', messageId })) return false;
+        const state = useAssistantStore.getState();
+        const target = state.messages.find(m => m.id === messageId);
+        if (target) {
+            const candidate = { messageId, timestamp: timestamp ?? target.timestamp };
+            if (isCursorNewer(candidate, state.readCursor, state.messages)) {
+                useAssistantStore.setState({
+                    readCursor: candidate,
+                    serverUnreadCount: 0,
+                });
+            }
+        }
+        return true;
+    }
+
     /**
      * 自动静默补发离线期间积压的撤销排队报文
      * 注意：此处仅执行发送，不立即从 pendingCancelQueue 移除；
@@ -1474,6 +1492,9 @@ export class AssistantClient {
             currentSeq: msg.currentSeq,
             taskState: msg.taskState,
             chatHistoryBefore: replaceCache ? msg.historyBefore : msg.historyBefore ?? store.chatHistoryBefore,
+            readCursor: msg.readCursor ?? (replaceCache ? undefined : store.readCursor),
+            serverUnreadCount: msg.unreadCount ?? (replaceCache ? 0 : store.serverUnreadCount),
+            hasSynced: true,
         });
     }
 
@@ -1695,6 +1716,13 @@ export class AssistantClient {
                     attachments: existing?.attachments || msg.attachments,
                 });
                 store.setCurrentSeq(msg.seq);
+                if (msg.seq > 0 && !isError && Number.isFinite(acceptedAt)) {
+                    const updated = useAssistantStore.getState();
+                    const candidate = { messageId: msg.messageId, timestamp: acceptedAt };
+                    if (isCursorNewer(candidate, updated.readCursor, updated.messages)) {
+                        useAssistantStore.setState({ readCursor: candidate, serverUnreadCount: 0 });
+                    }
+                }
                 // An accepted message can have a later execution error and still has a receipt.
                 store.removeFromPendingSendQueue(msg.messageId);
                 this.flushPendingSendQueue();
@@ -1852,6 +1880,15 @@ export class AssistantClient {
                 const finish = this.resetAcks.get(msg.sessionId);
                 this.resetAcks.delete(msg.sessionId);
                 finish?.(msg.success === true ? 'success' : msg.success === false ? 'failed' : 'unconfirmed');
+                break;
+            }
+
+            case 'read_state': {
+                if (!validReadCursor(msg.readCursor)) return;
+                useAssistantStore.setState({
+                    readCursor: msg.readCursor,
+                    serverUnreadCount: 0,
+                });
                 break;
             }
 

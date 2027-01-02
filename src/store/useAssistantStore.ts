@@ -23,6 +23,7 @@ import {
     regenerateDeviceKey as regenerateStoredDeviceKey,
     saveServerUrl,
 } from '../services/connectionConfig';
+import { validReadCursor } from '../../shared/chatValidation';
 import {
     AssistantMessage,
     ConnectionState,
@@ -35,6 +36,7 @@ import {
     AgentSkill,
     ChatSyncCursor,
     ChatHistoryCursor,
+    ChatReadCursor,
 } from '../types/assistantProtocol';
 
 // Defer disposable cache writes until its first read finishes; server connection
@@ -169,6 +171,9 @@ interface AssistantState {
     currentSeq: number;
     chatSyncCursor?: ChatSyncCursor;
     chatHistoryBefore?: ChatHistoryCursor | null;
+    readCursor?: ChatReadCursor;
+    serverUnreadCount: number;
+    hasSynced: boolean;
     credentialsStatus: 'loading' | 'ready' | 'error';
     credentialsError: CredentialsErrorCode | null;
     workspaceScope?: string;
@@ -241,6 +246,9 @@ export const useAssistantStore = create<AssistantState>()(
                 currentSeq: 0,
                 chatSyncCursor: undefined,
                 chatHistoryBefore: undefined,
+                readCursor: undefined,
+                serverUnreadCount: 0,
+                hasSynced: false,
                 clearedSeq: 0,
                 credentialsStatus: 'loading',
                 credentialsError: null,
@@ -303,6 +311,9 @@ export const useAssistantStore = create<AssistantState>()(
                                 currentSeq: 0,
                                 chatSyncCursor: undefined,
                                 chatHistoryBefore: undefined,
+                                readCursor: undefined,
+                                serverUnreadCount: 0,
+                                hasSynced: false,
                                 clearedSeq: 0,
                                 taskState: 'idle',
                                 pendingApprovals: [], pendingQuestions: [],
@@ -353,6 +364,9 @@ export const useAssistantStore = create<AssistantState>()(
                                 currentSeq: 0,
                                 chatSyncCursor: undefined,
                                 chatHistoryBefore: undefined,
+                                readCursor: undefined,
+                                serverUnreadCount: 0,
+                                hasSynced: false,
                                 clearedSeq: 0,
                                 taskState: 'idle',
                                 pendingApprovals: [], pendingQuestions: [],
@@ -410,7 +424,7 @@ export const useAssistantStore = create<AssistantState>()(
                             credentialsError: null,
                             ...(identityChanged ? {
                                 workspaceScope: undefined, outboxStatus: 'loading' as const,
-                                messages: [], currentSeq: 0, chatSyncCursor: undefined, chatHistoryBefore: undefined, clearedSeq: 0,
+                                messages: [], currentSeq: 0, chatSyncCursor: undefined, chatHistoryBefore: undefined, readCursor: undefined, serverUnreadCount: 0, hasSynced: false, clearedSeq: 0,
                                 pendingSendQueue: [], pendingCancelQueue: [], pendingApprovals: [], pendingQuestions: [],
                                 taskState: 'idle' as const, isServerUpgrading: false,
                                 skills: [], agentModelSelection: null, agentModelSelectionUpdatedAt: 0,
@@ -550,6 +564,9 @@ export const useAssistantStore = create<AssistantState>()(
                             currentSeq: 0,
                             chatSyncCursor: undefined,
                             chatHistoryBefore: undefined,
+                            readCursor: undefined,
+                            serverUnreadCount: 0,
+                            hasSynced: false,
                             clearedSeq: maxSeq,
                             taskState: 'idle',
                             pendingApprovals: [], pendingQuestions: [],
@@ -605,8 +622,10 @@ export const useAssistantStore = create<AssistantState>()(
                 const before = saved.chatHistoryBefore;
                 const chatHistoryBefore = before === null || (before && before.epoch === cursor?.epoch
                     && Number.isSafeInteger(before.timestamp) && Number.isSafeInteger(before.order)) ? before : undefined;
+                const readCursor = validReadCursor(saved.readCursor) ? saved.readCursor : undefined;
                 return { ...current, messages: saved.messages ?? [], chatSyncCursor,
-                    chatHistoryBefore: chatSyncCursor ? chatHistoryBefore : undefined };
+                    chatHistoryBefore: chatSyncCursor ? chatHistoryBefore : undefined,
+                    readCursor };
             },
             partialize: (state) => {
                 const cacheableMessages = state.messages
@@ -655,6 +674,7 @@ export const useAssistantStore = create<AssistantState>()(
                     // new snapshot whenever the disk cache drops image data.
                     chatSyncCursor: completeCache ? state.chatSyncCursor : undefined,
                     chatHistoryBefore: completeCache ? state.chatHistoryBefore : undefined,
+                    readCursor: state.readCursor,
                 };
             },
             onRehydrateStorage: () => {
@@ -730,7 +750,7 @@ export function selectChatWorkspace(scope: string): void {
         useAssistantStore.setState({
             workspaceScope: scope, messages: [], currentSeq: 0, clearedSeq: 0, outboxStatus: 'loading',
             pendingSendQueue: [], pendingCancelQueue: [], pendingApprovals: [], pendingQuestions: [],
-            chatSyncCursor: undefined, chatHistoryBefore: undefined,
+            chatSyncCursor: undefined, chatHistoryBefore: undefined, readCursor: undefined, serverUnreadCount: 0, hasSynced: false,
         });
         outboxRead = initializeOutbox();
     } else {

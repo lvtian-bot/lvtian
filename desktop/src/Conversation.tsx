@@ -7,11 +7,18 @@ import { Files, makeQuote, MessageBody, messageMenu, MessageMenu, Pending, Reade
 import { useOutbox } from './chat/useOutbox';
 import { usePreferences } from './preferences';
 import { request } from './client';
-import type { ChatMessage, ChatAttachmentData, ChatQuote } from '../../shared/chatProtocol';
+import type { ChatMessage, ChatAttachmentData, ChatQuote, ChatReadCursor } from '../../shared/chatProtocol';
 import { validChatMessage } from '../../shared/chatValidation';
 import './chat/chat.css';
 import { WorkRecords } from './WorkRecords';
 import { getChatTimeline } from '../../src/utils/chatTimeline';
+import {
+    findLatestReadableMessage,
+    findUnreadState,
+    formatUnreadBadge,
+    isCursorNewer,
+    MAX_UNREAD_HISTORY_PAGES,
+} from '../../src/utils/chatUnread';
 import { formatChatSeparator } from '../../src/utils/chatDate';
 import { useAppColors } from '../../src/utils/appearance';
 import { ChatApprovalCard } from '../../src/components/ChatApprovalCard';
@@ -52,12 +59,34 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     const workspace = useMemo(() => ({ address: state.address, scope: state.scope }), [state.address, state.scope]);
     const [loading, setLoading] = useState(false);
     const [historyFailed, setHistoryFailed] = useState(false);
+    const [windowActive, setWindowActive] = useState(() => document.hasFocus() && !document.hidden);
+    const [dividerAnchor, setDividerAnchor] = useState<ChatReadCursor>();
+    const [pendingUnreadScroll, setPendingUnreadScroll] = useState(false);
+    const pendingUnreadScrollRef = useRef(false);
+    const [atBottom, setAtBottom] = useState(true);
+    const atBottomRef = useRef(true);
     const input = useRef<ComposerRef>(null);
     const list = useRef<HTMLDivElement>(null);
     const follow = useRef(true);
     const anchor = useRef<number | null>(null);
     const drafts = useRef(new Map<string, QuestionDraft>());
-    const { messages, outbox, activity, before, approvals, questions, notice } = state;
+    const unreadHistoryPages = useRef(0);
+    const reportedReadId = useRef<string | undefined>(undefined);
+    const shouldAnchorUnread = useRef(true);
+    const wasChatActive = useRef(false);
+    const { messages, outbox, activity, before, approvals, questions, notice, readCursor: serverReadCursor, serverUnreadCount } = state;
+    const isChatActive = visible && !records && windowActive;
+    useEffect(() => {
+        const update = () => setWindowActive(document.hasFocus() && !document.hidden);
+        window.addEventListener('focus', update);
+        window.addEventListener('blur', update);
+        document.addEventListener('visibilitychange', update);
+        return () => {
+            window.removeEventListener('focus', update);
+            window.removeEventListener('blur', update);
+            document.removeEventListener('visibilitychange', update);
+        };
+    }, []);
     const queue = useOutbox(state, workspace, dispatch);
     const notify = (text: string) => dispatch({ type: 'notice', text });
     useEffect(() => {
@@ -74,6 +103,27 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     const running = state.task === 'processing' || state.task === 'awaiting_approval';
     const showTypingIndicator = useTypingIndicator(online && running, questions.length > 0);
     const rows = useMemo(() => getChatTimeline(messages), [messages]);
+    const liveUnread = useMemo(
+        () => findUnreadState(messages, serverReadCursor, 0, serverUnreadCount, Boolean(before), before?.timestamp),
+        [messages, serverReadCursor, serverUnreadCount, before],
+    );
+    const dividerUnread = useMemo(
+        () => dividerAnchor
+            ? findUnreadState(messages, dividerAnchor, 0, serverUnreadCount, Boolean(before), before?.timestamp)
+            : undefined,
+        [messages, dividerAnchor, serverUnreadCount, before],
+    );
+    const firstUnreadRowKey = useMemo(() => {
+        const id = dividerUnread?.firstUnreadId;
+        if (!id) return undefined;
+        const boundaryId = dividerUnread?.firstUnreadBoundaryId;
+        const boundaryIdx = boundaryId ? rows.findIndex(item => item.id === boundaryId) : -1;
+        const candidates = boundaryIdx >= 0 ? rows.slice(boundaryIdx + 1) : rows;
+        const row = candidates.find(item => item.id === id && Boolean(
+            item.content.trim() || item.attachments?.length || item.replyImages?.length || item.errorMessage,
+        ));
+        return row ? (row.timelineKey ?? row.id) : undefined;
+    }, [dividerUnread?.firstUnreadId, dividerUnread?.firstUnreadBoundaryId, rows]);
     const originals = useMemo(() => new Map(messages.map(item => [item.id, item])), [messages]);
     const withdrawing = useMemo(() => new Set(outbox.filter(item => item.withdrawal === 'queued')
         .map(item => item.message.messageId)), [outbox]);
@@ -84,9 +134,21 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     const cue = approvals.length ? 'approval' : questions.length ? 'question' : activity !== 'idle'
         ? activity : running ? 'thinking' : '';
     const end = () => {
+        shouldAnchorUnread.current = false;
+        pendingUnreadScrollRef.current = false;
+        setPendingUnreadScroll(false);
+        unreadHistoryPages.current = MAX_UNREAD_HISTORY_PAGES;
         follow.current = true;
+        atBottomRef.current = true;
+        setAtBottom(true);
         setShowBottom(false);
         if (list.current) list.current.scrollTop = list.current.scrollHeight;
+    };
+    const clearUnread = () => {
+        pendingUnreadScrollRef.current = false;
+        setDividerAnchor(undefined);
+        setPendingUnreadScroll(false);
+        unreadHistoryPages.current = 0;
     };
     const send = (content: string, quote?: ChatQuote, attachments?: ChatAttachmentData[], quick = false) => {
         if (!queue.ready || !content.trim()) return false;
@@ -101,6 +163,7 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             notify('desktopChat.full');
             return false;
         }
+        clearUnread();
         end();
         dispatch({ type: 'queued', item: { message, quote } });
         input.current?.focus();
@@ -138,14 +201,89 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             .finally(() => { if (active) setJump(undefined); });
         return () => { active = false; };
     }, [visible, jump, records, online, workspace, dispatch]);
+    useEffect(() => {
+        const wasActive = wasChatActive.current;
+        wasChatActive.current = isChatActive;
+        if (!isChatActive) {
+            if (wasActive) {
+                shouldAnchorUnread.current = true;
+                pendingUnreadScrollRef.current = false;
+                setPendingUnreadScroll(false);
+                if (liveUnread.unreadCount === 0) {
+                    setDividerAnchor(undefined);
+                    unreadHistoryPages.current = 0;
+                }
+            }
+            return;
+        }
+        if (locate || jump) return;
+        if (!shouldAnchorUnread.current) return;
+        if (liveUnread.unreadCount > 0 && serverReadCursor) {
+            shouldAnchorUnread.current = false;
+            if (!dividerAnchor) {
+                pendingUnreadScrollRef.current = true;
+                atBottomRef.current = false;
+                setDividerAnchor(serverReadCursor);
+                setPendingUnreadScroll(true);
+                setAtBottom(false);
+                follow.current = false;
+            }
+        } else if (online && liveUnread.unreadCount === 0) {
+            shouldAnchorUnread.current = false;
+        }
+    }, [isChatActive, online, locate, jump, liveUnread.unreadCount, serverReadCursor, dividerAnchor]);
+    const unreadHistorySettled = !dividerUnread?.needsEarlierHistory
+        || (!loading && (
+            unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES
+            || !before
+            || historyFailed
+        ));
+    const liveUnreadHistorySettled = !liveUnread.needsEarlierHistory
+        || (!loading && (
+            unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES
+            || !before
+            || historyFailed
+        ));
     useLayoutEffect(() => {
         const node = list.current;
         if (!visible || !node) return;
+        if (isChatActive && pendingUnreadScroll && !jump && unreadHistorySettled) {
+            const divider = node.querySelector<HTMLElement>('[data-unread-divider="true"]');
+            if (divider) {
+                anchor.current = null;
+                follow.current = false;
+                const top = divider.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop - 12;
+                node.scrollTop = Math.max(0, top);
+                const bottom = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
+                atBottomRef.current = bottom;
+                pendingUnreadScrollRef.current = false;
+                setAtBottom(bottom);
+                setShowBottom(!bottom);
+                setPendingUnreadScroll(false);
+                return;
+            }
+            if (!firstUnreadRowKey) {
+                pendingUnreadScrollRef.current = false;
+                setPendingUnreadScroll(false);
+            }
+        }
         if (anchor.current !== null) {
             node.scrollTop = node.scrollHeight - anchor.current;
             anchor.current = null;
         } else if (follow.current) node.scrollTop = node.scrollHeight;
-    }, [rows, questions, outbox, approvals, visible, loading, records, showTypingIndicator]);
+    }, [rows, questions, outbox, approvals, visible, loading, records, showTypingIndicator, isChatActive, pendingUnreadScroll, jump, unreadHistorySettled, firstUnreadRowKey]);
+    useEffect(() => {
+        if (!online) reportedReadId.current = undefined;
+    }, [online]);
+    useEffect(() => {
+        if (!isChatActive || !online || shouldAnchorUnread.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !atBottom || !atBottomRef.current) return;
+        const latest = findLatestReadableMessage(messages, 0);
+        if (!latest || reportedReadId.current === latest.messageId) return;
+        if (!isCursorNewer(latest, serverReadCursor, messages)) return;
+        reportedReadId.current = latest.messageId;
+        api.send({ type: 'mark_read', sessionId: 'main', messageId: latest.messageId }, workspace);
+        dispatch({ type: 'read_local', readCursor: latest });
+    }, [isChatActive, online, pendingUnreadScroll, liveUnreadHistorySettled, atBottom, messages, serverReadCursor, workspace, dispatch]);
     useEffect(() => {
         const node = list.current;
         if (!node || !visible) return;
@@ -175,6 +313,13 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             dispatch({ type: 'earlier', page, cursor: before });
         }
     };
+    useEffect(() => {
+        if (!isChatActive || !online || !dividerAnchor || !dividerUnread?.needsEarlierHistory) return;
+        if (unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES || loading || !before || historyFailed) return;
+        unreadHistoryPages.current += 1;
+        earlier();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [isChatActive, online, dividerAnchor, dividerUnread?.needsEarlierHistory, loading, before, historyFailed]);
     return <div className="workspace">
         <div className="thread">
         <header>
@@ -188,8 +333,11 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
         </header>
         <div className="scroll" ref={list} onScroll={e => {
             const node = e.currentTarget;
-            follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
-            setShowBottom(!follow.current);
+            const bottom = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
+            follow.current = bottom;
+            atBottomRef.current = bottom;
+            setAtBottom(bottom);
+            setShowBottom(!bottom);
             if (node.scrollTop < 10 && !historyFailed) earlier();
         }}>
             <div className="column timeline">
@@ -209,6 +357,11 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
                     const choice = choices.get(row.id);
                     const show = row.content.trim() || row.attachments?.length || row.replyImages?.length || error;
                     return <React.Fragment key={row.timelineKey ?? row.id}>
+                        {(row.timelineKey ?? row.id) === firstUnreadRowKey && (
+                            <div className="unread-divider" data-unread-divider="true">
+                                <span>{t('chat.unreadDivider')}</span>
+                            </div>
+                        )}
                         {time && <time>{time}</time>}
                         {!!show && <article data-message={row.id} className={user ? 'user' : 'reply'}
                             onContextMenu={event => setMenu(messageMenu(event, message))}>
@@ -265,8 +418,12 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             {online && !!approvals.length && <div className="approval"><ChatApprovalCard approvals={approvals}
                 metrics={metrics} onRespond={(approvalId, approved, choiceId) =>
                     api.send({ type: 'approval_response', approvalId, approved, choiceId }, workspace)}/></div>}
-            {showBottom && <button className="to-bottom" title={t('desktopChat.bottom')} onClick={end}>
-                <Icon name="arrow-downward" size={22}/></button>}
+            {(showBottom || liveUnread.unreadCount > 0) && <button className="to-bottom"
+                aria-label={liveUnread.unreadCount > 0 ? t('chat.scrollToBottomUnread', { count: liveUnread.unreadCount }) : t('desktopChat.bottom')}
+                title={t('desktopChat.bottom')} onClick={end}>
+                <Icon name="arrow-downward" size={22}/>
+                {liveUnread.unreadCount > 0 && <span className="unread-badge">{formatUnreadBadge(liveUnread.unreadCount)}</span>}
+            </button>}
             {queue.failed ? <div className="chat-toast" role="alert">{t('desktopChat.storage')}
                 <button onClick={queue.retry}>{t('common.retry')}</button></div>
                 : notice && <div className="chat-toast" role="status">{t(notice)}</div>}

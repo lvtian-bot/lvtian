@@ -61,9 +61,16 @@ import { TypingIndicator, useTypingIndicator } from '../components/TypingIndicat
 import { AssistantClient } from '../services/AssistantClient';
 import { indexQuickReplyChoices } from '../services/chatQuickReplies';
 import { getChatTimeline, ChatTimelineMessage } from '../utils/chatTimeline';
-import { AssistantMessage, ChatAttachment, ChatQuote } from '../types/assistantProtocol';
+import { AssistantMessage, ChatAttachment, ChatQuote, type ChatReadCursor } from '../types/assistantProtocol';
 import { getAssistantDisplayParts } from '../utils/assistantMessageParts';
 import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
+import {
+    findLatestReadableMessage,
+    findUnreadState,
+    formatUnreadBadge,
+    isCursorNewer,
+    MAX_UNREAD_HISTORY_PAGES,
+} from '../utils/chatUnread';
 import { isAttachmentBudgetExceeded } from '../utils/attachmentBudget';
 import { ChatMessageMenu, type MessageAction, type MessageMenuAnchor } from '../components/ChatMessageMenu';
 import { ChatSlashMenu, type SlashItem } from '../components/ChatSlashMenu';
@@ -127,8 +134,9 @@ const ChatScrollView = forwardRef<
 });
 ChatScrollView.displayName = 'ChatScrollView';
 
-export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsumed }: {
+export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticleReferenceConsumed }: {
     route?: RouteProp<ChatStackParamList, 'ChatScreen'>;
+    focused?: boolean;
     identityHeight?: number;
     onArticleReferenceConsumed?: () => void;
 } = {}) => {
@@ -301,6 +309,9 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         isServerUpgrading,
         messages,
         clearedSeq,
+        readCursor: serverReadCursor,
+        serverUnreadCount,
+        hasSynced,
         taskState,
         pendingApprovals,
         pendingQuestions,
@@ -701,6 +712,199 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         });
     }, [historyBefore]);
 
+    const [appActive, setAppActive] = useState(() => AppState.currentState !== 'background' && AppState.currentState !== 'inactive');
+    useEffect(() => {
+        const subscription = AppState.addEventListener('change', (state) => {
+            setAppActive(state === 'active');
+        });
+        return () => subscription.remove();
+    }, []);
+    const isChatActive = focused && appActive;
+
+    const [dividerAnchor, setDividerAnchor] = useState<ChatReadCursor>();
+    const [pendingUnreadScroll, setPendingUnreadScroll] = useState(false);
+    const pendingUnreadScrollRef = useRef(false);
+    const [isAtBottom, setIsAtBottom] = useState(true);
+    const isAtBottomRef = useRef(true);
+    const unreadHistoryPagesLoaded = useRef(0);
+    const reportedReadId = useRef<string | undefined>(undefined);
+    const wasChatActiveRef = useRef(isChatActive);
+    const shouldAnchorUnreadRef = useRef(true);
+    const unreadRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+    const isUnreadScrollActive = useRef(false);
+    const pendingSingleUnreadKeyRef = useRef<string | undefined>(undefined);
+
+    const clearUnreadState = useCallback(() => {
+        pendingUnreadScrollRef.current = false;
+        pendingSingleUnreadKeyRef.current = undefined;
+        setDividerAnchor(undefined);
+        setPendingUnreadScroll(false);
+        unreadHistoryPagesLoaded.current = 0;
+        isUnreadScrollActive.current = false;
+        clearTimeout(unreadRetryTimer.current);
+    }, []);
+
+    useEffect(() => {
+        clearUnreadState();
+        shouldAnchorUnreadRef.current = true;
+        reportedReadId.current = undefined;
+    }, [serverIdentity, workspaceScope, clearedSeq, clearUnreadState]);
+
+    useEffect(() => () => clearTimeout(unreadRetryTimer.current), []);
+
+    const liveUnread = useMemo(
+        () => findUnreadState(messages, serverReadCursor, clearedSeq, serverUnreadCount, Boolean(historyBefore), historyBefore?.timestamp),
+        [messages, serverReadCursor, clearedSeq, serverUnreadCount, historyBefore],
+    );
+    const dividerUnread = useMemo(
+        () => dividerAnchor
+            ? findUnreadState(messages, dividerAnchor, clearedSeq, serverUnreadCount, Boolean(historyBefore), historyBefore?.timestamp)
+            : undefined,
+        [messages, dividerAnchor, clearedSeq, serverUnreadCount, historyBefore],
+    );
+
+    useEffect(() => {
+        const wasActive = wasChatActiveRef.current;
+        wasChatActiveRef.current = isChatActive;
+        if (!isChatActive) {
+            if (wasActive) {
+                shouldAnchorUnreadRef.current = true;
+                pendingUnreadScrollRef.current = false;
+                setPendingUnreadScroll(false);
+                if (liveUnread.unreadCount === 0) {
+                    setDividerAnchor(undefined);
+                    unreadHistoryPagesLoaded.current = 0;
+                }
+            }
+            return;
+        }
+        if (scrollTarget) return;
+        if (!shouldAnchorUnreadRef.current) return;
+        if (liveUnread.unreadCount > 0 && serverReadCursor) {
+            shouldAnchorUnreadRef.current = false;
+            if (!dividerAnchor) {
+                pendingUnreadScrollRef.current = true;
+                setDividerAnchor(serverReadCursor);
+                setPendingUnreadScroll(true);
+            }
+        } else if (hasSynced && liveUnread.unreadCount === 0) {
+            shouldAnchorUnreadRef.current = false;
+        }
+    }, [isChatActive, hasSynced, scrollTarget, liveUnread.unreadCount, serverReadCursor, dividerAnchor]);
+
+    const firstUnreadRowIndex = useMemo(() => {
+        const id = dividerUnread?.firstUnreadId;
+        if (!id) return -1;
+        const boundaryId = dividerUnread?.firstUnreadBoundaryId;
+        const boundaryIndex = boundaryId
+            ? reversedMessages.findIndex(message => message.id === boundaryId)
+            : -1;
+        const start = boundaryIndex >= 0 ? boundaryIndex - 1 : reversedMessages.length - 1;
+        for (let index = start; index >= 0; index--) {
+            const message = reversedMessages[index];
+            if (message.id === id && Boolean(
+                hasStandaloneBubble(message) || message.content.trim() || message.replyImages?.length
+                || getBackgroundRecoveryText(message, t),
+            )) {
+                return index;
+            }
+        }
+        return -1;
+    }, [dividerUnread?.firstUnreadId, dividerUnread?.firstUnreadBoundaryId, reversedMessages, t]);
+
+    const firstUnreadRowKey = firstUnreadRowIndex >= 0
+        ? (reversedMessages[firstUnreadRowIndex].timelineKey ?? reversedMessages[firstUnreadRowIndex].id)
+        : undefined;
+
+    useEffect(() => {
+        if (!isChatActive || !hasSynced || !dividerAnchor || !dividerUnread?.needsEarlierHistory) return;
+        if (unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES) return;
+        if (loadingHistory || !historyBefore || failedHistory === historyBefore) return;
+        unreadHistoryPagesLoaded.current += 1;
+        loadEarlierHistory();
+    }, [isChatActive, hasSynced, dividerAnchor, dividerUnread?.needsEarlierHistory, loadingHistory, historyBefore, failedHistory, loadEarlierHistory]);
+
+    const unreadHistorySettled = !dividerUnread?.needsEarlierHistory
+        || (!loadingHistory && (
+            unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
+            || !historyBefore
+            || failedHistory === historyBefore
+        ));
+    const liveUnreadHistorySettled = !liveUnread.needsEarlierHistory
+        || (!loadingHistory && (
+            unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
+            || !historyBefore
+            || failedHistory === historyBefore
+        ));
+
+    useEffect(() => {
+        if (!isChatActive || !pendingUnreadScroll || scrollTarget || !unreadHistorySettled) return;
+        if (firstUnreadRowIndex < 0) {
+            pendingUnreadScrollRef.current = false;
+            setPendingUnreadScroll(false);
+            return;
+        }
+        if (firstUnreadRowIndex >= renderedCount) {
+            setRenderedCount(firstUnreadRowIndex + 1);
+            return;
+        }
+        let retries = 0;
+        const targetIdx = firstUnreadRowIndex;
+        const targetKey = firstUnreadRowKey;
+        const viewOffset = targetIdx === 0 ? 0 : -(identityHeight + theme.spacing.sm);
+        const scroll = () => {
+            const list = flatListRef.current;
+            if (!list) return;
+            isUnreadScrollActive.current = true;
+            isAtBottomRef.current = false;
+            setIsAtBottom(false);
+            if (targetIdx > 0) {
+                pendingSingleUnreadKeyRef.current = undefined;
+                setReadingHistory(true);
+            } else {
+                pendingSingleUnreadKeyRef.current = targetKey;
+            }
+            list.scrollToIndex({ index: targetIdx, viewPosition: 1, viewOffset, animated: false });
+            pendingUnreadScrollRef.current = false;
+            setPendingUnreadScroll(false);
+        };
+        retryTargetScroll.current = ({ index, averageItemLength }) => {
+            if (!isUnreadScrollActive.current || index !== targetIdx || retries >= 4) return;
+            retries += 1;
+            flatListRef.current?.scrollToOffset({ offset: averageItemLength * index, animated: false });
+            clearTimeout(unreadRetryTimer.current);
+            unreadRetryTimer.current = setTimeout(scroll, 100);
+        };
+        const frame = requestAnimationFrame(scroll);
+        return () => {
+            cancelAnimationFrame(frame);
+        };
+    }, [isChatActive, pendingUnreadScroll, scrollTarget, unreadHistorySettled, firstUnreadRowIndex, firstUnreadRowKey, renderedCount, identityHeight]);
+
+    const handleUnreadRowLayout = useCallback((rowKey: string, event: LayoutChangeEvent) => {
+        if (pendingSingleUnreadKeyRef.current !== rowKey) return;
+        const height = event.nativeEvent.layout.height;
+        const available = viewportHeight.value - identityHeight - composerPadding;
+        if (height <= 0 || available <= 0) return;
+        pendingSingleUnreadKeyRef.current = undefined;
+        if (height <= available - 48) {
+            isAtBottomRef.current = true;
+            setIsAtBottom(true);
+        } else {
+            setReadingHistory(true);
+        }
+    }, [viewportHeight, identityHeight, composerPadding]);
+
+    useEffect(() => {
+        if (!isChatActive || !hasSynced || shouldAnchorUnreadRef.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !isAtBottom || !isAtBottomRef.current) return;
+        const latest = findLatestReadableMessage(messages, clearedSeq);
+        if (!latest || reportedReadId.current === latest.messageId) return;
+        if (!isCursorNewer(latest, serverReadCursor, messages)) return;
+        if (AssistantClient.getInstance().markRead(latest.messageId, latest.timestamp)) {
+            reportedReadId.current = latest.messageId;
+        }
+    }, [isChatActive, hasSynced, connectionState, pendingUnreadScroll, liveUnreadHistorySettled, isAtBottom, messages, clearedSeq, serverReadCursor]);
+
     const handleLoadEarlier = useCallback(() => {
         if (renderedCount < reversedMessages.length) {
             setRenderedCount((prev) => Math.min(prev + WINDOW_BATCH_SIZE, reversedMessages.length));
@@ -714,6 +918,10 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         scrollOffset.current = offsetY;
         // 倒序列表中，根据顶部 inset 补偿计算视口距最新消息的物理距离；向旧消息上滑时距离增大
         const distanceFromBottom = getInvertedDistanceFromBottom(offsetY, contentInsetsRef.current.top);
+        const bottom = distanceFromBottom <= 48;
+        pendingSingleUnreadKeyRef.current = undefined;
+        isAtBottomRef.current = bottom;
+        setIsAtBottom(bottom);
         const gesture = scrollGestureRef.current;
         if (distanceFromBottom <= 32 || (gesture.active && !Number.isFinite(gesture.startDistance))) {
             gesture.startDistance = distanceFromBottom;
@@ -741,7 +949,16 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
 
     const scrollToBottom = useCallback(() => {
         scrollGestureRef.current = { active: false, startDistance: Number.NaN };
+        isUnreadScrollActive.current = false;
+        shouldAnchorUnreadRef.current = false;
+        pendingUnreadScrollRef.current = false;
+        setPendingUnreadScroll(false);
+        unreadHistoryPagesLoaded.current = MAX_UNREAD_HISTORY_PAGES;
+        clearTimeout(unreadRetryTimer.current);
+        pendingSingleUnreadKeyRef.current = undefined;
+        isAtBottomRef.current = true;
         setReadingHistory(false);
+        setIsAtBottom(true);
         const targetOffset = getInvertedChatScrollTarget(contentInsetsRef.current.top);
         flatListRef.current?.scrollToOffset({ offset: targetOffset, animated: true });
     }, []);
@@ -860,6 +1077,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             releaseFrozenComposer();
         }
         setSubmittedId(taskRunning ? undefined : messageId);
+        clearUnreadState();
         finishComposer();
         if (!atBottom) scrollToBottom();
     };
@@ -874,6 +1092,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
         const id = AssistantClient.getInstance().sendQuickReply(label, source, message.quickReplies);
         if (!id) return;
         setSubmittedId(taskRunning ? undefined : id);
+        clearUnreadState();
         scrollToBottom();
     };
 
@@ -959,8 +1178,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 inverted={true}
                 decelerationRate={Platform.OS === 'android' ? ANDROID_CHAT_DECELERATION_RATE : undefined}
                 overScrollMode={Platform.OS === 'android' ? 'never' : undefined}
-                // 仅主动翻阅历史时保持可见消息的位置，避免新消息和气泡重排带动视口。
-                maintainVisibleContentPosition={Platform.OS === 'android' && readingHistory ? HISTORY_ANCHOR : undefined}
+                // 主动翻阅历史或离开聊天页时保持可见消息的位置，避免新消息和气泡重排带动视口。
+                maintainVisibleContentPosition={Platform.OS === 'android' && (readingHistory || !isChatActive) ? HISTORY_ANCHOR : undefined}
                 keyExtractor={(item) => item.timelineKey ?? item.id}
                 contentContainerStyle={[styles.messageList, {
                     paddingTop: composerPadding + theme.spacing.md,
@@ -985,7 +1204,7 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                 renderScrollComponent={renderChatScrollComponent}
                 ListFooterComponent={renderListFooter}
                 ListHeaderComponent={showTypingIndicator ? <TypingIndicator /> : undefined}
-                extraData={`${dateNow}-${chatI18n.language}`}
+                extraData={`${dateNow}-${chatI18n.language}-${firstUnreadRowKey ?? ''}`}
                 renderItem={({ item, index }) => {
                     const isUser = item.role === 'user';
                     const streaming = !isUser && item.status === 'processing';
@@ -1148,13 +1367,27 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                             </ChatBubbleSurface>}
                         </View>
                     );
+                    const unreadSeparator = rowKey === firstUnreadRowKey ? (
+                        <View style={styles.unreadSeparator} testID="chat-unread-divider">
+                            <View style={styles.unreadSeparatorLine} />
+                            <Text selectable={false} style={styles.unreadSeparatorText}>{t('chat.unreadDivider')}</Text>
+                            <View style={styles.unreadSeparatorLine} />
+                        </View>
+                    ) : null;
                     const dateSeparator = separator ? (
                         <View style={styles.dateSeparator} testID={`chat-date-${rowKey}`}>
                             <Text selectable={false} style={styles.dateSeparatorText}>{separator}</Text>
                         </View>
                     ) : null;
+                    const rowSeparator = unreadSeparator || dateSeparator ? (
+                        <>
+                            {unreadSeparator}
+                            {dateSeparator}
+                        </>
+                    ) : null;
                     return (
-                        <ChatBubbleReveal dateSeparator={dateSeparator}
+                        <ChatBubbleReveal dateSeparator={rowSeparator}
+                            onRowLayout={rowKey === firstUnreadRowKey ? event => handleUnreadRowLayout(rowKey, event) : undefined}
                             entrancePending={isUser && sendSlides.get(item.id) === 'measuring'}
                             onEntranceReady={isUser && sendSlides.get(item.id) === 'measuring'
                                 ? () => handleSendSlideReady(item.id) : undefined}
@@ -1210,8 +1443,8 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
             {selecting && <ChatBubbleSelection anchor={selecting} metrics={metrics} copy={text => copyText(text, selecting)} close={closeSelection} />}
             </ChatTableViewport>
 
-            {/* 向上滚动时出现的快速回到底部悬浮小圆钮：置于主容器内保证触摸响应边界完整，并跟随键盘与输入框高度平滑位移 */}
-            {readingHistory && !menu && !selecting && (
+            {/* 向上滚动或有未读消息时出现的快速回到底部悬浮小圆钮：置于主容器内保证触摸响应边界完整，并跟随键盘与输入框高度平滑位移 */}
+            {(readingHistory || liveUnread.unreadCount > 0) && !menu && !selecting && (
                 <Animated.View
                     testID="chat-scroll-bottom-container"
                     style={[styles.scrollBottomContainer, animatedScrollBottomStyle]}
@@ -1221,8 +1454,17 @@ export const ChatScreen = ({ route, identityHeight = 0, onArticleReferenceConsum
                         style={styles.scrollBottomBtn}
                         onPress={scrollToBottom}
                         activeOpacity={0.85}
+                        accessibilityRole="button"
+                        accessibilityLabel={liveUnread.unreadCount > 0
+                            ? t('chat.scrollToBottomUnread', { count: liveUnread.unreadCount })
+                            : undefined}
                     >
                         <Icon name="arrow-downward" size={18} color={colors.primaryDark} />
+                        {liveUnread.unreadCount > 0 && (
+                            <View style={styles.scrollBottomBadge} testID="chat-unread-badge">
+                                <Text style={styles.scrollBottomBadgeText}>{formatUnreadBadge(liveUnread.unreadCount)}</Text>
+                            </View>
+                        )}
                     </TouchableOpacity>
                 </Animated.View>
             )}
@@ -1502,6 +1744,9 @@ const getStyles = themedStyles(colors => StyleSheet.create({
     },
     dateSeparator: { alignItems: 'center', marginTop: 4, marginBottom: 12 },
     dateSeparatorText: { fontSize: auxFontSizes.caption, color: colors.textSecondary, backgroundColor: colors.background, paddingHorizontal: 12, paddingVertical: 4, borderRadius: 12 },
+    unreadSeparator: { flexDirection: 'row', alignItems: 'center', gap: 10, marginTop: 6, marginBottom: 12, paddingHorizontal: 4 },
+    unreadSeparatorLine: { flex: 1, height: StyleSheet.hairlineWidth, backgroundColor: colors.hairline },
+    unreadSeparatorText: { fontSize: auxFontSizes.caption, color: colors.primaryDark, fontWeight: '500' },
     messageRow: {
         marginBottom: 12,
     },
@@ -1805,6 +2050,23 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         backgroundColor: colors.userBubble,
         justifyContent: 'center',
         alignItems: 'center',
+    },
+    scrollBottomBadge: {
+        position: 'absolute',
+        top: -6,
+        right: -8,
+        minWidth: 18,
+        height: 18,
+        paddingHorizontal: 5,
+        borderRadius: 9,
+        backgroundColor: colors.primary,
+        justifyContent: 'center',
+        alignItems: 'center',
+    },
+    scrollBottomBadgeText: {
+        fontSize: auxFontSizes.badge,
+        color: colors.white,
+        fontWeight: '600',
     },
     toastContainer: {
         position: 'absolute',

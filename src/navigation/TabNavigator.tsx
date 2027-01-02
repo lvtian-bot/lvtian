@@ -42,7 +42,7 @@ function ChatHome({ route, navigation }: NativeStackScreenProps<ChatStackParamLi
     return (
         <View style={styles.home} pointerEvents={focused ? 'auto' : 'none'} accessibilityElementsHidden={!focused}
             importantForAccessibility={focused ? 'auto' : 'no-hide-descendants'}>
-            <ChatScreen route={route} identityHeight={identityHeight} onArticleReferenceConsumed={consumeArticleReference} />
+            <ChatScreen route={route} focused={focused} identityHeight={identityHeight} onArticleReferenceConsumed={consumeArticleReference} />
             <HomeStatusBarShade fadeHeight={nameCapsuleBottom} />
             <ChatHeader avatarRef={source?.avatar} onHeightChange={setIdentityHeight} onNameCapsuleBottomChange={setNameCapsuleBottom}
                 onOpenWorkRecords={() => { if (navigation.isFocused()) navigation.navigate('WorkRecords'); }} />

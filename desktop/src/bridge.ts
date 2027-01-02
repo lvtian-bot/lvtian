@@ -3,7 +3,7 @@ import type { ClientMessage, ServerMessage, ChatHistoryPage, ChatHistoryCursor }
 import type { UpdateAction, UpdateStatus } from './updates';
 
 export type Phase = 'offline' | 'connecting' | 'syncing' | 'online' | 'retrying' | 'unauthorized' | 'failed' | 'invalid' | 'insecure' | 'storage';
-export type Action = Extract<ClientMessage, { type: 'chat' | 'chat_quote' | 'stop' | 'withdraw_unreceived' | 'cancel_queued' | 'approval_response' | 'question_response' }>;
+export type Action = Extract<ClientMessage, { type: 'chat' | 'chat_quote' | 'stop' | 'withdraw_unreceived' | 'cancel_queued' | 'approval_response' | 'question_response' | 'mark_read' }>;
 export type Update = Exclude<ServerMessage, { type: 'auth_result' }> | { type: 'connection'; phase: Phase; address: string };
 export type Workspace = { address: string; scope?: string };
 export type Preview = { name: string } & (

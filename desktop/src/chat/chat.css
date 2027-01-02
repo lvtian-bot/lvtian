@@ -11,7 +11,10 @@
 .chat-slash button { width: 100%; text-align: left; justify-content: flex-start; gap: 12px; padding: 8px; overflow-wrap: anywhere }
 .chat-slash button:hover, .chat-slash button[aria-pressed=true] { background: var(--primaryLight) }
 .chat-toast { justify-content: center }
-.to-bottom { position: absolute; right: 0; bottom: 100%; width: 38px; height: 38px; border-radius: 50%; box-shadow: 0 4px 18px #0001 }
+.to-bottom { position: absolute; right: 0; bottom: 100%; width: 38px; height: 38px; border-radius: 50%; box-shadow: 0 4px 18px #0001; overflow: visible }
+.to-bottom .unread-badge { position: absolute; top: -6px; right: -8px; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px; background: var(--primary); color: var(--white); font-size: 10px; font-weight: 600; display: flex; align-items: center; justify-content: center; line-height: 1 }
+.unread-divider { display: flex; align-items: center; gap: 10px; margin: 6px 0 12px; color: var(--primaryDark); font-size: 12px; font-weight: 500 }
+.unread-divider::before, .unread-divider::after { content: ''; flex: 1; height: 1px; background: var(--hairline) }
 .chat-file, .chat-toast button, .queued-message button, .cancel-queued, .chat-quote { color: var(--primaryDark); font-size: 13px }
 .chat-file, .chat-quote { gap: 6px; justify-content: flex-start; padding: 4px 0; text-align: left; overflow-wrap: anywhere }
 .chat-quote { border-left: 3px solid var(--chevron); margin-bottom: 4px; padding-left: 8px; color: var(--textSecondary) }
