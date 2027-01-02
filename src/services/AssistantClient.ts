@@ -1217,17 +1217,21 @@ export class AssistantClient {
         return sent;
     }
 
-    public markRead(messageId: string): void {
-        if (!this.serverSynced || !validId(messageId)) return;
-        this.sendRaw({ type: 'mark_read', sessionId: 'main', messageId });
+    public markRead(messageId: string, timestamp?: number): boolean {
+        if (!this.serverSynced || !validId(messageId)) return false;
+        if (!this.sendRaw({ type: 'mark_read', sessionId: 'main', messageId })) return false;
         const state = useAssistantStore.getState();
         const target = state.messages.find(m => m.id === messageId);
-        if (target && isCursorNewer({ messageId, timestamp: target.timestamp }, state.readCursor, state.messages)) {
-            useAssistantStore.setState({
-                readCursor: { messageId, timestamp: target.timestamp },
-                serverUnreadCount: 0,
-            });
+        if (target) {
+            const candidate = { messageId, timestamp: timestamp ?? target.timestamp };
+            if (isCursorNewer(candidate, state.readCursor, state.messages)) {
+                useAssistantStore.setState({
+                    readCursor: candidate,
+                    serverUnreadCount: 0,
+                });
+            }
         }
+        return true;
     }
 
     /**

@@ -778,11 +778,13 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         }
         if (scrollTarget) return;
         if (!shouldAnchorUnreadRef.current) return;
-        if (liveUnread.unreadCount > 0 && serverReadCursor && !dividerAnchor) {
+        if (liveUnread.unreadCount > 0 && serverReadCursor) {
             shouldAnchorUnreadRef.current = false;
-            pendingUnreadScrollRef.current = true;
-            setDividerAnchor(serverReadCursor);
-            setPendingUnreadScroll(true);
+            if (!dividerAnchor) {
+                pendingUnreadScrollRef.current = true;
+                setDividerAnchor(serverReadCursor);
+                setPendingUnreadScroll(true);
+            }
         } else if (hasSynced && liveUnread.unreadCount === 0) {
             shouldAnchorUnreadRef.current = false;
         }
@@ -791,7 +793,12 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     const firstUnreadRowIndex = useMemo(() => {
         const id = dividerUnread?.firstUnreadId;
         if (!id) return -1;
-        for (let index = reversedMessages.length - 1; index >= 0; index--) {
+        const boundaryId = dividerUnread?.firstUnreadBoundaryId;
+        const boundaryIndex = boundaryId
+            ? reversedMessages.findIndex(message => message.id === boundaryId)
+            : -1;
+        const start = boundaryIndex >= 0 ? boundaryIndex - 1 : reversedMessages.length - 1;
+        for (let index = start; index >= 0; index--) {
             const message = reversedMessages[index];
             if (message.id === id && Boolean(
                 hasStandaloneBubble(message) || message.content.trim() || message.replyImages?.length
@@ -801,7 +808,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
             }
         }
         return -1;
-    }, [dividerUnread?.firstUnreadId, reversedMessages, t]);
+    }, [dividerUnread?.firstUnreadId, dividerUnread?.firstUnreadBoundaryId, reversedMessages, t]);
 
     const firstUnreadRowKey = firstUnreadRowIndex >= 0
         ? (reversedMessages[firstUnreadRowIndex].timelineKey ?? reversedMessages[firstUnreadRowIndex].id)
@@ -816,6 +823,10 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     }, [isChatActive, hasSynced, dividerAnchor, dividerUnread?.needsEarlierHistory, loadingHistory, historyBefore, failedHistory, loadEarlierHistory]);
 
     const unreadHistorySettled = !dividerUnread?.needsEarlierHistory
+        || unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
+        || !historyBefore
+        || failedHistory === historyBefore;
+    const liveUnreadHistorySettled = !liveUnread.needsEarlierHistory
         || unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
         || !historyBefore
         || failedHistory === historyBefore;
@@ -861,13 +872,14 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     }, [isChatActive, pendingUnreadScroll, scrollTarget, unreadHistorySettled, firstUnreadRowIndex, renderedCount, identityHeight]);
 
     useEffect(() => {
-        if (!isChatActive || !hasSynced || shouldAnchorUnreadRef.current || pendingUnreadScrollRef.current || pendingUnreadScroll || liveUnread.needsEarlierHistory || !isAtBottom || !isAtBottomRef.current) return;
+        if (!isChatActive || !hasSynced || shouldAnchorUnreadRef.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !isAtBottom || !isAtBottomRef.current) return;
         const latest = findLatestReadableMessage(messages, clearedSeq);
         if (!latest || reportedReadId.current === latest.messageId) return;
         if (!isCursorNewer(latest, serverReadCursor, messages)) return;
-        reportedReadId.current = latest.messageId;
-        AssistantClient.getInstance().markRead(latest.messageId);
-    }, [isChatActive, hasSynced, pendingUnreadScroll, liveUnread.needsEarlierHistory, isAtBottom, messages, clearedSeq, serverReadCursor]);
+        if (AssistantClient.getInstance().markRead(latest.messageId, latest.timestamp)) {
+            reportedReadId.current = latest.messageId;
+        }
+    }, [isChatActive, hasSynced, connectionState, pendingUnreadScroll, liveUnreadHistorySettled, isAtBottom, messages, clearedSeq, serverReadCursor]);
 
     const handleLoadEarlier = useCallback(() => {
         if (renderedCount < reversedMessages.length) {

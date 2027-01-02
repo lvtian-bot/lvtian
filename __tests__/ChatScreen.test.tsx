@@ -2026,7 +2026,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
     });
 
     it('未读消息分界线渲染在第一条未读上方并按单条/多条自动定位与显示角标', async () => {
-        const markReadSpy = jest.spyOn(AssistantClient.getInstance(), 'markRead').mockImplementation(() => {});
+        const markReadSpy = jest.spyOn(AssistantClient.getInstance(), 'markRead').mockReturnValue(true);
         const scrollToIndexSpy = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
         jest.useFakeTimers();
         const rafSpy = jest.spyOn(global, 'requestAnimationFrame').mockImplementation(cb => {
@@ -2057,7 +2057,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
                 viewOffset: 0,
                 animated: false,
             });
-            expect(markReadSpy).toHaveBeenCalledWith('a1');
+            expect(markReadSpy).toHaveBeenCalledWith('a1', 2000);
             // 已读上报后分界线仍暂留
             expect(currentRenderer!.root.findByProps({ testID: 'chat-unread-divider' })).toBeDefined();
             // 离开并重新进入后，无未读时分界线消失
@@ -2112,6 +2112,32 @@ describe('ChatScreen 输入区与操作菜单', () => {
                 });
             });
             expect(currentRenderer!.root.findByProps({ testID: 'chat-unread-badge' }).findByType(Text).props.children).toBe('99+');
+            await ReactTestRenderer.act(async () => currentRenderer!.unmount());
+
+            // 断线时 markRead 返回 false 不锁定 reportedReadId，重连后自动补报
+            markReadSpy.mockReset().mockReturnValueOnce(false).mockReturnValueOnce(true);
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({
+                    serverUrl: 'https://server.example',
+                    deviceKeyFingerprint: 'SHA256:test-fp',
+                    credentialsStatus: 'ready',
+                    connectionState: 'disconnected',
+                    hasSynced: true,
+                    chatHistoryBefore: null,
+                    readCursor: { messageId: 'u1', timestamp: 1000 },
+                    serverUnreadCount: 1,
+                    messages: [
+                        { id: 'u1', seq: 1, role: 'user', content: 'hi', timestamp: 1000, status: 'sent' },
+                        { id: 'a1', seq: 2, role: 'assistant', content: 'reply 1', timestamp: 2000, status: 'done' },
+                    ],
+                });
+                currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+            });
+            expect(markReadSpy).toHaveBeenCalledTimes(1);
+            await ReactTestRenderer.act(async () => {
+                useAssistantStore.setState({ connectionState: 'connected' });
+            });
+            expect(markReadSpy).toHaveBeenCalledTimes(2);
         } finally {
             rafSpy.mockRestore();
             scrollToIndexSpy.mockRestore();

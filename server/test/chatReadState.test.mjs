@@ -135,3 +135,26 @@ test('mark_read 单调推进、重启持久化并广播给在线客户端，用�
         reopened.close();
     }
 });
+
+test('补充消息之后的助手新增输出计入未读且 markRead 可推进到该回复', t => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-read-supplement-'));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+    const sm = new SessionManager(dataDir);
+    t.after(() => sm.close());
+
+    const now = Date.now();
+    sm.beginChatTurn('main', { id: 'u1', role: 'user', content: 'q1', timestamp: now, status: 'sent' }, 'a1');
+    sm.appendDelta('main', 'a1', '前半段');
+    sm.addMessage('main', { id: 'u2', role: 'user', content: '补充', timestamp: now + 1000, status: 'queued' });
+    sm.takeQueuedMessage('main', 'u1', undefined, 'a1');
+    // 尚无补充后输出，不计入未读
+    assert.equal(sm.countUnread('main'), 0);
+
+    sm.appendDelta('main', 'a1', '后半段');
+    sm.finishChatTurn('main', 'a1', 'completed', { completedAt: now + 2000 });
+    assert.equal(sm.countUnread('main'), 1);
+
+    const updated = sm.markRead('main', 'a1');
+    assert.equal(updated?.messageId, 'a1');
+    assert.equal(sm.countUnread('main'), 0);
+});

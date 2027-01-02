@@ -106,4 +106,49 @@ describe('chatUnread', () => {
         expect(formatUnreadBadge(99)).toBe('99');
         expect(formatUnreadBadge(100)).toBe('99+');
     });
+
+    it('detects unread output produced after a supplementary user message and advances cursor past it', () => {
+        const list: ChatMessage[] = [
+            msg({ id: 'u1', seq: 1, role: 'user', timestamp: 100, content: '开始' }),
+            msg({
+                id: 'a1',
+                seq: 5,
+                role: 'assistant',
+                timestamp: 200,
+                status: 'done',
+                content: '前半段后半段',
+                supplementBoundaries: [{ messageId: 'u2', timestamp: 300, textOffset: 3 }],
+            }),
+            msg({ id: 'u2', seq: 3, role: 'user', timestamp: 300, content: '补充' }),
+        ];
+        expect(findUnreadState(list, { messageId: 'u2', timestamp: 300 }, 0, 0, false)).toEqual({
+            firstUnreadId: 'a1',
+            firstUnreadBoundaryId: 'u2',
+            unreadCount: 1,
+            cursorResolved: true,
+            needsEarlierHistory: false,
+        });
+        expect(findLatestReadableMessage(list, 0)).toEqual({ messageId: 'a1', timestamp: 300 });
+        expect(isCursorNewer({ messageId: 'a1', timestamp: 300 }, { messageId: 'u2', timestamp: 300 }, list)).toBe(true);
+        expect(findUnreadState(list, { messageId: 'a1', timestamp: 300 }, 0, 0, false)).toEqual({
+            firstUnreadId: undefined,
+            unreadCount: 0,
+            cursorResolved: true,
+            needsEarlierHistory: false,
+        });
+
+        // 夹在原回复 a1(t=200) 与补充 u2(t=300) 之间的旧后台回复，在游标推进到 a1 后不应复活为未读
+        const withBgBetween: ChatMessage[] = [
+            list[0],
+            list[1],
+            msg({ id: 'a-bg', seq: 2, role: 'assistant', timestamp: 250, status: 'done', content: '后台提醒' }),
+            list[2],
+        ];
+        expect(findUnreadState(withBgBetween, { messageId: 'a1', timestamp: 300 }, 0, 0, false)).toEqual({
+            firstUnreadId: undefined,
+            unreadCount: 0,
+            cursorResolved: true,
+            needsEarlierHistory: false,
+        });
+    });
 });
