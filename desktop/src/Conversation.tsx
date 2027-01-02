@@ -1,4 +1,4 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { View } from 'react-native';
 import { useTranslation } from 'react-i18next';
 import { FileDialog, type Target } from './ChatContent';
@@ -15,10 +15,10 @@ import { getChatTimeline } from '../../src/utils/chatTimeline';
 import {
     findLatestReadableMessage,
     findUnreadState,
-    formatUnreadBadge,
     isCursorNewer,
     MAX_UNREAD_HISTORY_PAGES,
 } from '../../src/utils/chatUnread';
+import { shouldShowChatScrollBottom } from '../../src/utils/chatScrollMetrics';
 import { formatChatSeparator } from '../../src/utils/chatDate';
 import { useAppColors } from '../../src/utils/appearance';
 import { ChatApprovalCard } from '../../src/components/ChatApprovalCard';
@@ -68,6 +68,7 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     const input = useRef<ComposerRef>(null);
     const list = useRef<HTMLDivElement>(null);
     const follow = useRef(true);
+    const scrollStartTop = useRef(0);
     const anchor = useRef<number | null>(null);
     const drafts = useRef(new Map<string, QuestionDraft>());
     const unreadHistoryPages = useRef(0);
@@ -133,16 +134,32 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     }))), [messages, outbox]);
     const cue = approvals.length ? 'approval' : questions.length ? 'question' : activity !== 'idle'
         ? activity : running ? 'thinking' : '';
+    const updateScrollPosition = useCallback((node: HTMLDivElement, automatic: boolean) => {
+        const top = node.scrollTop;
+        const maxTop = node.scrollHeight - node.clientHeight;
+        const distance = maxTop - top;
+        // 跟随新消息和上报已读沿用桌面端的近底判定。
+        const bottom = distance < 64;
+        follow.current = bottom;
+        atBottomRef.current = bottom;
+        setAtBottom(bottom);
+
+        // 只累计列表实际上翻的距离。自动定位重置起点，追加消息增加的高度不算上翻。
+        const startTop = Math.max(scrollStartTop.current, top);
+        scrollStartTop.current = automatic || distance <= 32 ? top : startTop;
+        setShowBottom(shown => !automatic && shouldShowChatScrollBottom(
+            shown, distance, top < startTop, maxTop - startTop,
+        ));
+    }, []);
     const end = () => {
         shouldAnchorUnread.current = false;
         pendingUnreadScrollRef.current = false;
         setPendingUnreadScroll(false);
         unreadHistoryPages.current = MAX_UNREAD_HISTORY_PAGES;
-        follow.current = true;
-        atBottomRef.current = true;
-        setAtBottom(true);
-        setShowBottom(false);
-        if (list.current) list.current.scrollTop = list.current.scrollHeight;
+        if (list.current) {
+            list.current.scrollTop = list.current.scrollHeight;
+            updateScrollPosition(list.current, true);
+        }
     };
     const clearUnread = () => {
         pendingUnreadScrollRef.current = false;
@@ -181,9 +198,11 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     }, [visible, article]);
     useEffect(() => {
         if (!visible || !jump || records) return;
-        const node = list.current?.querySelector<HTMLElement>('[data-message="' + CSS.escape(jump) + '"]');
-        if (node) {
+        const container = list.current;
+        const node = container?.querySelector<HTMLElement>('[data-message="' + CSS.escape(jump) + '"]');
+        if (container && node) {
             node.scrollIntoView({ block: 'center' });
+            updateScrollPosition(container, true);
             node.animate([{ backgroundColor: 'var(--primaryLight)' }, { backgroundColor: 'transparent' }], 1400);
             setJump(undefined);
             return;
@@ -200,7 +219,7 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             }).catch(() => { if (active) dispatch({ type: 'notice', text: 'desktopChat.missing' }); })
             .finally(() => { if (active) setJump(undefined); });
         return () => { active = false; };
-    }, [visible, jump, records, online, workspace, dispatch]);
+    }, [visible, jump, records, online, workspace, dispatch, updateScrollPosition]);
     useEffect(() => {
         const wasActive = wasChatActive.current;
         wasChatActive.current = isChatActive;
@@ -251,14 +270,10 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             const divider = node.querySelector<HTMLElement>('[data-unread-divider="true"]');
             if (divider) {
                 anchor.current = null;
-                follow.current = false;
                 const top = divider.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop - 12;
                 node.scrollTop = Math.max(0, top);
-                const bottom = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
-                atBottomRef.current = bottom;
                 pendingUnreadScrollRef.current = false;
-                setAtBottom(bottom);
-                setShowBottom(!bottom);
+                updateScrollPosition(node, true);
                 setPendingUnreadScroll(false);
                 return;
             }
@@ -268,10 +283,12 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             }
         }
         if (anchor.current !== null) {
+            const previousTop = node.scrollTop;
             node.scrollTop = node.scrollHeight - anchor.current;
+            scrollStartTop.current += node.scrollTop - previousTop;
             anchor.current = null;
         } else if (follow.current) node.scrollTop = node.scrollHeight;
-    }, [rows, questions, outbox, approvals, visible, loading, records, showTypingIndicator, isChatActive, pendingUnreadScroll, jump, unreadHistorySettled, firstUnreadRowKey]);
+    }, [rows, questions, outbox, approvals, visible, loading, records, showTypingIndicator, isChatActive, pendingUnreadScroll, jump, unreadHistorySettled, firstUnreadRowKey, updateScrollPosition]);
     useEffect(() => {
         if (!online) reportedReadId.current = undefined;
     }, [online]);
@@ -333,11 +350,7 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
         </header>
         <div className="scroll" ref={list} onScroll={e => {
             const node = e.currentTarget;
-            const bottom = node.scrollHeight - node.scrollTop - node.clientHeight < 64;
-            follow.current = bottom;
-            atBottomRef.current = bottom;
-            setAtBottom(bottom);
-            setShowBottom(!bottom);
+            updateScrollPosition(node, false);
             if (node.scrollTop < 10 && !historyFailed) earlier();
         }}>
             <div className="column timeline">
@@ -418,11 +431,10 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             {online && !!approvals.length && <div className="approval"><ChatApprovalCard approvals={approvals}
                 metrics={metrics} onRespond={(approvalId, approved, choiceId) =>
                     api.send({ type: 'approval_response', approvalId, approved, choiceId }, workspace)}/></div>}
-            {(showBottom || liveUnread.unreadCount > 0) && <button className="to-bottom"
-                aria-label={liveUnread.unreadCount > 0 ? t('chat.scrollToBottomUnread', { count: liveUnread.unreadCount }) : t('desktopChat.bottom')}
+            {showBottom && <button className="to-bottom"
+                aria-label={t('chat.scrollToBottom')}
                 title={t('desktopChat.bottom')} onClick={end}>
                 <Icon name="arrow-downward" size={22}/>
-                {liveUnread.unreadCount > 0 && <span className="unread-badge">{formatUnreadBadge(liveUnread.unreadCount)}</span>}
             </button>}
             {queue.failed ? <div className="chat-toast" role="alert">{t('desktopChat.storage')}
                 <button onClick={queue.retry}>{t('common.retry')}</button></div>
