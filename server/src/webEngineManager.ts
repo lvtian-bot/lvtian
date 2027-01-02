@@ -233,6 +233,7 @@ interface SessionRuntime {
     nativeReplyReceipt?: string;
     deliveredVisibleOutput?: boolean;
     unexpectedSilent?: boolean;
+    pendingSilentReport?: ReturnType<typeof splitQuickReplies>;
 }
 
 /** 挂起中的审批：等待客户端应答或超时；协议允许同一会话并发多个审批，按 approvalId 独立记账 */
@@ -1629,13 +1630,9 @@ export class WebEngineManager {
             case 'progress': if (update.activity) phase(update.activity); progress(); break;
             case 'silent': {
                 if (runtime.source === 'task_report') {
-                    const { text, replies } = splitQuickReplies(update.raw);
-                    if (update.raw.trim()) runtime.callbacks.onQuickReplies?.(replies);
-                    if (text) {
-                        phase('replying');
-                        progress();
-                        runtime.callbacks.onDelta(text);
-                    }
+                    // 静默步不参与正文拼接。任一步附带的快捷回复都要保留给整轮静默校验。
+                    if (!runtime.pendingSilentReport?.replies) runtime.pendingSilentReport = splitQuickReplies(update.raw);
+                    progress();
                 } else if (!update.backgroundWake) {
                     runtime.unexpectedSilent = true;
                 }
@@ -1799,6 +1796,12 @@ export class WebEngineManager {
         if (source === 'task_report' && stopReason !== 'end_turn') {
             this.finishExecution(sessionId, 'error', { code: stopReason === 'refusal' ? 'engine_refusal' : 'engine_error', stopReason });
             return;
+        }
+
+        if (source === 'task_report' && !runtime.deliveredVisibleOutput && runtime.pendingSilentReport) {
+            // 仅整轮无可见输出时交给 reportNativeTask 核验原始任务结果，不能当成空回复重试。
+            runtime.callbacks.onQuickReplies?.(runtime.pendingSilentReport.replies);
+            runtime.callbacks.onDelta(runtime.pendingSilentReport.text);
         }
 
         if (stopReason === 'refusal') {
