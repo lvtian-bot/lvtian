@@ -53,5 +53,5 @@ export type RootStackParamList = {
     AgentConfig: undefined; // AI 智能体配置页面
     Connectors: undefined;
     AppSettings: undefined; // App 设置页面（阅读与显示、通知）
-    ServerFileList: { initialPath?: string; folder: 'workspace' | 'permanentNotes' } | undefined;
+    ServerFileList: { initialPath?: string; folder: 'workspace' | 'nascence' } | undefined;
 };

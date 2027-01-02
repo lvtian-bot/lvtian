@@ -41,9 +41,9 @@ export function SpaceScreen() {
                             onPress={() => navigation.navigate('ServerFileList')} />
                         <SettingsRow title={t('space.workspace')} icon="folder-open-outline"
                             onPress={() => navigation.navigate('ServerFileList', { folder: 'workspace' })} />
-                        <SettingsRow title={t('space.permanentNotes')} icon="notebook-outline" last
+                        <SettingsRow title={t('space.nascence')} icon="notebook-outline" last
                             onPress={() => navigation.navigate('ServerFileList', {
-                                folder: 'permanentNotes', initialPath: '~/nascence/8-永久笔记',
+                                folder: 'nascence', initialPath: '~/nascence',
                             })} />
                     </SettingsGroup>
                     <SettingsGroup>

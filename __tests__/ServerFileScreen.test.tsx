@@ -42,7 +42,7 @@ describe('ServerFileScreen identity and focus lifecycle', () => {
     const list = jest.mocked(serverFileService.listDirectory);
     const texts = () => renderer!.root.findAllByType(Text).map(node => node.props.children);
     const loading = () => renderer!.root.findAllByType(FlatList).length ? 0 : 1;
-    const mount = async (params?: { folder: 'workspace' | 'permanentNotes'; initialPath: string }) => {
+    const mount = async (params?: { folder: 'workspace' | 'nascence'; initialPath: string }) => {
         await act(async () => {
             renderer = Renderer.create(<NavigationContext.Provider value={navigation}><ServerFileScreen
                 route={{ key: 'files', name: 'ServerFileList', params }} /></NavigationContext.Provider>);
