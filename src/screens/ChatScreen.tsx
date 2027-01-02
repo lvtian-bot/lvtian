@@ -53,6 +53,7 @@ import { textInputColors, theme } from '../utils/theme';
 import {
     getInvertedChatScrollTarget,
     getInvertedDistanceFromBottom,
+    shouldKeepChatHistoryPosition,
     shouldShowChatScrollBottom,
 } from '../utils/chatScrollMetrics';
 import { useChatShareStore } from '../store/useChatShareStore';
@@ -67,7 +68,6 @@ import { getBackgroundRecoveryText } from '../utils/backgroundRecoveryText';
 import {
     findLatestReadableMessage,
     findUnreadState,
-    formatUnreadBadge,
     isCursorNewer,
     MAX_UNREAD_HISTORY_PAGES,
 } from '../utils/chatUnread';
@@ -463,6 +463,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     };
 
     const [readingHistory, setReadingHistory] = useState(false);
+    const [showScrollBottom, setShowScrollBottom] = useState(false);
     const scrollGestureRef = useRef({ active: false, startDistance: Number.NaN });
     useEffect(() => {
         // Keyboard/layout movement is not evidence that the user is browsing history.
@@ -926,8 +927,12 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         if (distanceFromBottom <= 32 || (gesture.active && !Number.isFinite(gesture.startDistance))) {
             gesture.startDistance = distanceFromBottom;
         }
-        setReadingHistory((visible) => shouldShowChatScrollBottom(
-            visible, distanceFromBottom, gesture.active, gesture.startDistance,
+        const { active, startDistance } = gesture;
+        setReadingHistory(anchored => shouldKeepChatHistoryPosition(
+            anchored, distanceFromBottom, active, startDistance,
+        ));
+        setShowScrollBottom(visible => shouldShowChatScrollBottom(
+            visible, distanceFromBottom, active, startDistance,
         ));
     }, []);
 
@@ -958,6 +963,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         pendingSingleUnreadKeyRef.current = undefined;
         isAtBottomRef.current = true;
         setReadingHistory(false);
+        setShowScrollBottom(false);
         setIsAtBottom(true);
         const targetOffset = getInvertedChatScrollTarget(contentInsetsRef.current.top);
         flatListRef.current?.scrollToOffset({ offset: targetOffset, animated: true });
@@ -1443,8 +1449,8 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
             {selecting && <ChatBubbleSelection anchor={selecting} metrics={metrics} copy={text => copyText(text, selecting)} close={closeSelection} />}
             </ChatTableViewport>
 
-            {/* 向上滚动或有未读消息时出现的快速回到底部悬浮小圆钮：置于主容器内保证触摸响应边界完整，并跟随键盘与输入框高度平滑位移 */}
-            {(readingHistory || liveUnread.unreadCount > 0) && !menu && !selecting && (
+            {/* 仅主动翻阅历史时显示回底箭头，自动定位未读消息只影响阅读位置。 */}
+            {showScrollBottom && !menu && !selecting && (
                 <Animated.View
                     testID="chat-scroll-bottom-container"
                     style={[styles.scrollBottomContainer, animatedScrollBottomStyle]}
@@ -1455,16 +1461,9 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                         onPress={scrollToBottom}
                         activeOpacity={0.85}
                         accessibilityRole="button"
-                        accessibilityLabel={liveUnread.unreadCount > 0
-                            ? t('chat.scrollToBottomUnread', { count: liveUnread.unreadCount })
-                            : undefined}
+                        accessibilityLabel={t('chat.scrollToBottom')}
                     >
                         <Icon name="arrow-downward" size={18} color={colors.primaryDark} />
-                        {liveUnread.unreadCount > 0 && (
-                            <View style={styles.scrollBottomBadge} testID="chat-unread-badge">
-                                <Text style={styles.scrollBottomBadgeText}>{formatUnreadBadge(liveUnread.unreadCount)}</Text>
-                            </View>
-                        )}
                     </TouchableOpacity>
                 </Animated.View>
             )}
@@ -2050,23 +2049,6 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         backgroundColor: colors.userBubble,
         justifyContent: 'center',
         alignItems: 'center',
-    },
-    scrollBottomBadge: {
-        position: 'absolute',
-        top: -6,
-        right: -8,
-        minWidth: 18,
-        height: 18,
-        paddingHorizontal: 5,
-        borderRadius: 9,
-        backgroundColor: colors.primary,
-        justifyContent: 'center',
-        alignItems: 'center',
-    },
-    scrollBottomBadgeText: {
-        fontSize: auxFontSizes.badge,
-        color: colors.white,
-        fontWeight: '600',
     },
     toastContainer: {
         position: 'absolute',

@@ -44,10 +44,11 @@ describe('scroll-to-bottom visibility', () => {
     it('ignores keyboard and programmatic movement', () => {
         expect(shouldShowChatScrollBottom(false, 340, false, 0)).toBe(false);
     });
-    it('requires an intentional history drag beyond 100 logical pixels', () => {
+    it('距底和主动上滑距离都超过 200 dp 才显示箭头', () => {
         expect(shouldShowChatScrollBottom(false, 380, true, 320)).toBe(false);
-        expect(shouldShowChatScrollBottom(false, 100, true, 0)).toBe(false);
-        expect(shouldShowChatScrollBottom(false, 421, true, 320)).toBe(true);
+        expect(shouldShowChatScrollBottom(false, 200, true, -10)).toBe(false);
+        expect(shouldShowChatScrollBottom(false, 520, true, 320)).toBe(false);
+        expect(shouldShowChatScrollBottom(false, 521, true, 320)).toBe(true);
     });
     it('retains the button during layout changes while reading history', () => {
         expect(shouldShowChatScrollBottom(true, 200, false, 0)).toBe(true);

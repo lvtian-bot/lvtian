@@ -1581,7 +1581,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(hasArrow()).toBe(false);
         await ReactTestRenderer.act(async () => {
             list().props.onScrollBeginDrag(event(380));
-            list().props.onScroll(event(430));
+            list().props.onScroll(event(520));
+            list().props.onScrollEndDrag();
+        });
+        expect(hasArrow()).toBe(false);
+        await ReactTestRenderer.act(async () => {
+            list().props.onScrollBeginDrag(event(520));
+            list().props.onScroll(event(521));
             list().props.onScrollEndDrag();
         });
         expect(hasArrow()).toBe(true);
@@ -1598,6 +1604,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(hasArrow()).toBe(true);
         const arrowButton = root.findAllByType(TouchableOpacity).find((button) =>
             button.findAllByType(Text).some((node) => node.props.children === 'arrow-downward'));
+        expect(arrowButton!.props.accessibilityLabel).toBe(i18n.t('chat.scrollToBottom'));
         await ReactTestRenderer.act(async () => arrowButton!.props.onPress());
         expect(hasArrow()).toBe(false);
 
@@ -1610,7 +1617,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
             list().props.onScroll(event(350));
         });
         expect(hasArrow()).toBe(false);
-        await ReactTestRenderer.act(async () => list().props.onScroll(event(451)));
+        await ReactTestRenderer.act(async () => list().props.onScroll(event(551)));
         expect(hasArrow()).toBe(true);
         await ReactTestRenderer.act(async () => {
             list().props.onScrollEndDrag();
@@ -2048,7 +2055,43 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(mockNavigate).toHaveBeenCalledWith('ConnectionSettings');
     });
 
-    it('未读消息分界线渲染在第一条未读上方并按单条/多条自动定位与显示角标', async () => {
+    it('正在回复时底部保留未读分界线，主动上滑才显示无角标的回底箭头', async () => {
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({
+                serverUrl: 'https://server.example',
+                deviceKeyFingerprint: 'SHA256:test-fp',
+                credentialsStatus: 'ready',
+                hasSynced: true,
+                readCursor: { messageId: 'u1', timestamp: 1000 },
+                serverUnreadCount: 1,
+                messages: [
+                    { id: 'u1', seq: 1, role: 'user', content: 'hi', timestamp: 1000, status: 'sent' },
+                    { id: 'a1', seq: 2, role: 'assistant', content: 'reply', timestamp: 2000, status: 'processing' },
+                ],
+            });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+        });
+        const root = currentRenderer!.root;
+        const list = () => root.findByType(FlatList);
+        const event = (y: number) => ({ nativeEvent: { contentOffset: { y } } });
+        const arrows = () => root.findAllByProps({ testID: 'chat-scroll-bottom-container' });
+        await ReactTestRenderer.act(async () => list().props.onScroll(event(0)));
+        expect(root.findByProps({ testID: 'chat-unread-divider' })).toBeDefined();
+        expect(arrows()).toHaveLength(0);
+        await ReactTestRenderer.act(async () => {
+            list().props.onScrollBeginDrag(event(0));
+            list().props.onScroll(event(201));
+            list().props.onScrollEndDrag();
+        });
+        const button = arrows()[0].findByType(TouchableOpacity);
+        expect(button.findAllByProps({ testID: 'chat-unread-badge' })).toHaveLength(0);
+        expect(button.props.accessibilityLabel).toBe(i18n.t('chat.scrollToBottom'));
+        await ReactTestRenderer.act(async () => list().props.onScroll(event(32)));
+        expect(arrows()).toHaveLength(0);
+        expect(root.findByProps({ testID: 'chat-unread-divider' })).toBeDefined();
+    });
+
+    it('未读消息分界线渲染在第一条未读上方，自动定位不显示回底箭头', async () => {
         const markReadSpy = jest.spyOn(AssistantClient.getInstance(), 'markRead').mockReturnValue(true);
         const scrollToIndexSpy = jest.spyOn(FlatList.prototype, 'scrollToIndex').mockImplementation(() => {});
         jest.useFakeTimers();
@@ -2104,7 +2147,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
             expect(currentRenderer!.root.findAllByProps({ testID: 'chat-unread-divider' })).toHaveLength(0);
             await ReactTestRenderer.act(async () => currentRenderer!.unmount());
 
-            // 多条未读：viewOffset 避开顶栏，且角标显示准确数字
+            // 多条未读自动定位时避开顶栏
             scrollToIndexSpy.mockClear();
             markReadSpy.mockClear();
             await ReactTestRenderer.act(async () => {
@@ -2130,18 +2173,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
                 animated: false,
             });
             expect(markReadSpy).not.toHaveBeenCalled();
-            const badge = currentRenderer!.root.findByProps({ testID: 'chat-unread-badge' });
-            expect(badge.findByType(Text).props.children).toBe('2');
-
-            // 超过 99 条未读时显示 99+
-            await ReactTestRenderer.act(async () => {
-                useAssistantStore.setState({
-                    chatHistoryBefore: { epoch: 'e', timestamp: 1000, order: 1 },
-                    readCursor: { messageId: 'old', timestamp: 100 },
-                    serverUnreadCount: 120,
-                });
-            });
-            expect(currentRenderer!.root.findByProps({ testID: 'chat-unread-badge' }).findByType(Text).props.children).toBe('99+');
+            expect(currentRenderer!.root.findAllByProps({ testID: 'chat-scroll-bottom-container' })).toHaveLength(0);
             await ReactTestRenderer.act(async () => currentRenderer!.unmount());
 
             // 断线时 markRead 返回 false 不锁定 reportedReadId，重连后自动补报
@@ -2198,6 +2230,12 @@ describe('ChatScreen 输入区与操作菜单', () => {
                         ],
                     });
                     currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+                });
+                await ReactTestRenderer.act(async () => {
+                    const list = currentRenderer!.root.findByType(FlatList);
+                    list.props.onScrollBeginDrag({ nativeEvent: { contentOffset: { y: 0 } } });
+                    list.props.onScroll({ nativeEvent: { contentOffset: { y: 250 } } });
+                    list.props.onScrollEndDrag();
                 });
                 const bottomBtn = currentRenderer!.root.findByProps({ testID: 'chat-scroll-bottom-container' }).findByType(TouchableOpacity);
                 await ReactTestRenderer.act(async () => {
