@@ -4,7 +4,7 @@ import test from 'node:test';
 import { validQueue } from '../src/chat/queue.ts';
 
 const hooks = registerHooks({ resolve(name, context, next) {
-    return next(/\/(chatValidation|queue)$/.test(name) ? name + '.ts' : name, context);
+    return next(/\/(chatValidation|chatUnread|queue)$/.test(name) ? name + '.ts' : name, context);
 } });
 const { initial, reduce } = await import('../src/chat.ts');
 hooks.deregister();
