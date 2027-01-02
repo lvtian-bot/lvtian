@@ -4,9 +4,11 @@ import type { ChildProcess } from 'node:child_process';
 
 export const HEARTBEAT_PROMPT = `当前是一次心跳唤醒，并非用户发来的消息。
 
-结合当前上下文，重点关注尚未闭环的事项。在已有授权范围内主动推进；需要用户决定或介入时，及时提醒。已完成、取消或明确搁置的事项不重复提出。其他值得关注、思考或推进的事情，由你自主判断。
+结合当前上下文，排查所有尚未完成的工作，包括正在进行、等待用户决定或介入、尚未交付结果的事项。在已有授权范围内主动推进。已完成、取消或明确搁置的事项不再列入。
 
-自主判断是否需要联系用户。无需打扰用户时，仅输出 [LVTIAN_SILENT]。`;
+如果有尚未完成的工作，向用户列出完整清单，逐项简要说明当前进展和下一步行动。即使此前已经提醒过，只要尚未完成，仍应列出。
+
+如果没有尚未完成的工作，仅输出 [LVTIAN_SILENT]。`;
 
 export function validMinutes(value: unknown): value is number {
     return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
