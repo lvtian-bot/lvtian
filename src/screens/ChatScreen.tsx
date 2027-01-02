@@ -950,6 +950,11 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     const scrollToBottom = useCallback(() => {
         scrollGestureRef.current = { active: false, startDistance: Number.NaN };
         isUnreadScrollActive.current = false;
+        shouldAnchorUnreadRef.current = false;
+        pendingUnreadScrollRef.current = false;
+        setPendingUnreadScroll(false);
+        unreadHistoryPagesLoaded.current = MAX_UNREAD_HISTORY_PAGES;
+        clearTimeout(unreadRetryTimer.current);
         pendingSingleUnreadKeyRef.current = undefined;
         isAtBottomRef.current = true;
         setReadingHistory(false);

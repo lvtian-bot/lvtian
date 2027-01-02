@@ -2150,6 +2150,51 @@ describe('ChatScreen 输入区与操作菜单', () => {
                 useAssistantStore.setState({ connectionState: 'connected' });
             });
             expect(markReadSpy).toHaveBeenCalledTimes(2);
+            await ReactTestRenderer.act(async () => currentRenderer!.unmount());
+
+            // 自动补拉历史在途时点击回到底部按钮，应取消待定位且补拉结束后不再拉回未读位置
+            scrollToIndexSpy.mockClear();
+            let resolveHistory!: (count: number) => void;
+            const loadEarlierSpy = jest.spyOn(AssistantClient.getInstance(), 'loadEarlierChat').mockImplementation(
+                () => new Promise<number>(resolve => { resolveHistory = resolve; }),
+            );
+            try {
+                await ReactTestRenderer.act(async () => {
+                    useAssistantStore.setState({
+                        serverUrl: 'https://server.example',
+                        deviceKeyFingerprint: 'SHA256:test-fp',
+                        credentialsStatus: 'ready',
+                        connectionState: 'connected',
+                        hasSynced: true,
+                        chatHistoryBefore: { epoch: 'e', timestamp: 1000, order: 1 },
+                        readCursor: { messageId: 'older', timestamp: 100 },
+                        serverUnreadCount: 40,
+                        messages: [
+                            { id: 'a1', seq: 2, role: 'assistant', content: 'reply 1', timestamp: 1000, status: 'done' },
+                            { id: 'a2', seq: 3, role: 'assistant', content: 'reply 2', timestamp: 2000, status: 'done' },
+                        ],
+                    });
+                    currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+                });
+                const bottomBtn = currentRenderer!.root.findByProps({ testID: 'chat-scroll-bottom-container' }).findByType(TouchableOpacity);
+                await ReactTestRenderer.act(async () => {
+                    bottomBtn.props.onPress();
+                });
+                await ReactTestRenderer.act(async () => {
+                    useAssistantStore.setState({
+                        chatHistoryBefore: null,
+                        messages: [
+                            { id: 'older', seq: 1, role: 'user', content: 'old', timestamp: 100, status: 'sent' },
+                            { id: 'a1', seq: 2, role: 'assistant', content: 'reply 1', timestamp: 1000, status: 'done' },
+                            { id: 'a2', seq: 3, role: 'assistant', content: 'reply 2', timestamp: 2000, status: 'done' },
+                        ],
+                    });
+                    resolveHistory(1);
+                });
+                expect(scrollToIndexSpy).not.toHaveBeenCalled();
+            } finally {
+                loadEarlierSpy.mockRestore();
+            }
         } finally {
             rafSpy.mockRestore();
             scrollToIndexSpy.mockRestore();

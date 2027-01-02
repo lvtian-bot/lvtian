@@ -180,9 +180,15 @@ export class SessionManager {
             .all(sid, store.restored ? 'queued' : 'processing');
         let readCursorInitialized = false;
         if (session.readCursor === undefined) {
+            let best: StoredReadCursor | undefined;
             const latest = store.sql('SELECT id,at,ordinal,status,body FROM messages WHERE sid=? ORDER BY at DESC, ordinal DESC LIMIT 1').get(sid);
-            if (latest) {
-                session.readCursor = this.effectiveReadPosition(latest, sid);
+            if (latest) best = this.effectiveReadPosition(latest, sid);
+            for (const row of store.sql("SELECT id,at,ordinal,status,body FROM messages WHERE sid=? AND body LIKE '%supplementBoundaries%'").iterate(sid)) {
+                const candidate = this.effectiveReadPosition(row, sid);
+                if (this.isReadCursorNewer(candidate, best)) best = candidate;
+            }
+            if (best) {
+                session.readCursor = best;
                 readCursorInitialized = true;
             }
         }

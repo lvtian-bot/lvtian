@@ -134,6 +134,10 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     const cue = approvals.length ? 'approval' : questions.length ? 'question' : activity !== 'idle'
         ? activity : running ? 'thinking' : '';
     const end = () => {
+        shouldAnchorUnread.current = false;
+        pendingUnreadScrollRef.current = false;
+        setPendingUnreadScroll(false);
+        unreadHistoryPages.current = MAX_UNREAD_HISTORY_PAGES;
         follow.current = true;
         atBottomRef.current = true;
         setAtBottom(true);
@@ -267,6 +271,9 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
             anchor.current = null;
         } else if (follow.current) node.scrollTop = node.scrollHeight;
     }, [rows, questions, outbox, approvals, visible, loading, records, showTypingIndicator, isChatActive, pendingUnreadScroll, jump, unreadHistorySettled, firstUnreadRowKey]);
+    useEffect(() => {
+        if (!online) reportedReadId.current = undefined;
+    }, [online]);
     useEffect(() => {
         if (!isChatActive || !online || shouldAnchorUnread.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !atBottom || !atBottomRef.current) return;
         const latest = findLatestReadableMessage(messages, 0);

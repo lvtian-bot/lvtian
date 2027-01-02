@@ -158,3 +158,26 @@ test('补充消息之后的助手新增输出计入未读且 markRead 可推进�
     assert.equal(updated?.messageId, 'a1');
     assert.equal(sm.countUnread('main'), 0);
 });
+
+test('老库升级时若最后一条实际输出在补充消息之后，初始化 readCursor 指向该助手回复且未读为 0', t => {
+    const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'lvtian-read-legacy-supp-'));
+    t.after(() => fs.rmSync(dataDir, { recursive: true, force: true }));
+
+    const first = new SessionManager(dataDir);
+    const now = Date.now();
+    first.beginChatTurn('main', { id: 'u1', role: 'user', content: 'q1', timestamp: now, status: 'sent' }, 'a1');
+    first.appendDelta('main', 'a1', '前半段');
+    first.addMessage('main', { id: 'u2', role: 'user', content: '补充', timestamp: now + 1000, status: 'queued' });
+    first.takeQueuedMessage('main', 'u1', undefined, 'a1');
+    first.appendDelta('main', 'a1', '后半段');
+    first.finishChatTurn('main', 'a1', 'completed', { completedAt: now + 2000 });
+    const state = JSON.parse(first.storage.sql('SELECT state FROM sessions WHERE sid=?').get('main').state);
+    delete state.readCursor;
+    first.storage.sql('UPDATE sessions SET state=? WHERE sid=?').run(JSON.stringify(state), 'main');
+    first.close();
+
+    const upgraded = new SessionManager(dataDir);
+    t.after(() => upgraded.close());
+    assert.equal(upgraded.getReadCursor('main')?.messageId, 'a1');
+    assert.equal(upgraded.countUnread('main'), 0);
+});
