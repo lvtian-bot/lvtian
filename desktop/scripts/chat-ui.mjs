@@ -19,10 +19,14 @@ try {
         }));
         Object.assign(history[26], { role: 'user', status: 'sent', content: '多行消息\n'.repeat(20) + '末行' });
         window.sent = [];
+        window.read = [];
         window.sync = () => {
             window.emit({ type: 'connection', address, phase: 'online' });
             window.emit({ type: 'sync_result', sessionId: 'main', workspaceScope: scope, replaceCache: true,
-                taskState: 'idle', messages: history });
+                taskState: 'idle', messages: history,
+                ...(window.sessionStorage.getItem('unread') && {
+                    readCursor: { messageId: 'a12', timestamp: history[12].timestamp }, unreadCount: 14,
+                }) });
         };
         window.lvtian = {
             info: async () => ({ address }),
@@ -50,6 +54,10 @@ try {
             copyText: async text => { window.copied = text; return true; },
             saveAttachment: async (name, value) => { window.saved = { name, value }; return true; },
             send: (action, workspace) => {
+                if (action.type === 'mark_read') {
+                    window.read.push(action.messageId);
+                    return;
+                }
                 const durable = JSON.parse(window.localStorage.getItem(key(workspace, 'chat-outbox-v1')) || '[]');
                 const item = durable.find(entry => entry.message.messageId === action.messageId);
                 if (!item?.attempted || workspace.scope !== scope || workspace.address !== address) throw new Error('early send');
@@ -85,11 +93,28 @@ try {
     assert.ok(await scroll.evaluate(node => node.scrollHeight - node.scrollTop - node.clientHeight <= 1));
     await questions(true);
     await dots.waitFor({ state: 'hidden' });
-    await scroll.evaluate(node => { node.scrollTop = 120; });
-    await page.locator('.to-bottom').waitFor();
+    const arrow = page.locator('.to-bottom');
+    const roll = async amount => {
+        const start = await scroll.evaluate(node => node.scrollTop);
+        await scroll.hover();
+        await page.mouse.wheel(0, amount);
+        await page.waitForFunction(top => document.querySelector('.thread .scroll').scrollTop === top, start + amount);
+    };
+    await roll(-110);
+    await roll(-90);
+    assert.equal(await arrow.count(), 0);
+    await roll(-1);
+    await arrow.waitFor();
+    await roll(168);
+    assert.equal(await arrow.count(), 1);
+    await roll(1);
+    await arrow.waitFor({ state: 'hidden' });
+    await roll(-250);
+    await arrow.waitFor();
+    const historyTop = await scroll.evaluate(node => node.scrollTop);
     await questions(false);
     await dots.waitFor();
-    assert.equal(await scroll.evaluate(node => node.scrollTop), 120);
+    assert.equal(await scroll.evaluate(node => node.scrollTop), historyTop);
     await task('completed');
     await dots.waitFor({ state: 'hidden' });
     await click('.to-bottom');
@@ -190,7 +215,9 @@ try {
     await page.waitForFunction(() => window.reset === 'main');
     assert.equal(await page.evaluate(() => window.sent.length), 4);
     await page.evaluate(() => window.clickNotice('a0'));
-    await click('.to-bottom');
+    await page.waitForFunction(() => document.querySelector('.thread .scroll').scrollTop === 0);
+    assert.equal(await arrow.count(), 0);
+    await scroll.evaluate(node => { node.scrollTop = node.scrollHeight; });
     await page.evaluate(() => window.clickNotice('old'));
     await page.locator('dialog:has-text("更早的消息")').waitFor();
     await page.keyboard.press('Escape');
@@ -203,8 +230,50 @@ try {
     await page.keyboard.press('Escape');
     await queued.getByText('取消排队').click();
     await page.waitForFunction(() => window.sent.some(item => item.type === 'cancel_queued' && item.messageId === 'queued'));
+    // 从第一条未读开始阅读时，自动定位不累计上翻距离。
+    await page.evaluate(() => {
+        window.sessionStorage.removeItem('offline');
+        window.sessionStorage.setItem('unread', '1');
+    });
+    await page.reload();
+    const divider = page.locator('.unread-divider');
+    await divider.waitFor();
+    await page.waitForFunction(() => {
+        const list = document.querySelector('.thread .scroll');
+        return list.scrollHeight - list.clientHeight - list.scrollTop > 200;
+    });
+    assert.equal(await arrow.count(), 0);
+    await roll(-150);
+    assert.equal(await arrow.count(), 0);
+    await roll(-51);
+    await arrow.waitFor();
+    assert.equal(await arrow.getAttribute('aria-label'), '回到底部');
+    assert.equal(await arrow.locator('.unread-badge').count(), 0);
+    assert.deepEqual(await page.evaluate(() => window.read), []);
+    await arrow.click();
+    await page.waitForFunction(() => window.read.includes('a27'));
+    await arrow.waitFor({ state: 'hidden' });
+    assert.ok(await divider.isVisible());
+
+    // 回复还在生成时，即使有未读内容，底部也不显示箭头。
+    const chunk = (seq, delta) => page.evaluate(update => window.emit({
+        type: 'event_chunk', messageId: 'stream', ...update,
+    }), { seq, delta });
+    await chunk(101, '正在回复');
+    await page.locator('[data-message="stream"]').waitFor();
+    assert.ok(await scroll.evaluate(node => node.scrollHeight - node.clientHeight - node.scrollTop <= 1));
+    assert.equal(await arrow.count(), 0);
+    await roll(-120);
+    await chunk(102, '追加内容'.repeat(400));
+    await page.locator('[data-message="stream"]').getByText(/追加内容/).first().waitFor();
+    await roll(-80);
+    assert.equal(await arrow.count(), 0);
+    await roll(-1);
+    await arrow.waitFor();
+    await arrow.click();
+    await arrow.waitFor({ state: 'hidden' });
     assert.deepEqual(errors, []);
-    console.log('三点等待、历史滚动、长文、右键复制与引用、取消排队、离线编辑、附件、重启补发、原编号重试、写入失败保护、技能与重置、通知定位通过');
+    console.log('三点等待、历史滚动、未读定位和回底箭头、长文、右键复制与引用、取消排队、离线编辑、附件、重启补发、原编号重试、写入失败保护、技能与重置、通知定位通过');
 } finally {
     await browser.close();
 }
