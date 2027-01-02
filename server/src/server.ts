@@ -1889,11 +1889,13 @@ export class LvtianServer {
         const snapshot = this.sessionManager.getReconcileData(sessionId, 0);
         const message = this.sessionManager.getMessage(sessionId, messageId, true);
         const compact = message ? [compactChatMessage(message)] : [];
+        const readCursor = this.sessionManager.getReadCursor(sessionId);
+        const readMeta = readCursor ? { readCursor, unreadCount: this.sessionManager.countUnread(sessionId) } : {};
         this.wss.clients.forEach(client => {
             const ws = client as AuthenticatedSocket;
             if (ws.isAuthenticated && ws.sessionId === sessionId) {
                 this.send(ws, {
-                    type: 'sync_result', sessionId, ...snapshot,
+                    type: 'sync_result', sessionId, ...snapshot, ...readMeta,
                     messages: ws.compactHistory ? compact : snapshot.messages.map(publicChatMessage),
                 });
             }

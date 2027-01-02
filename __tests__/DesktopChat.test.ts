@@ -117,6 +117,10 @@ test('已读游标随 sync_result、read_state 与 read_local 同步更新并校
     const synced = reduce(initial, withCursor);
     expect(synced.readCursor).toEqual({ messageId: 'u', timestamp: 1000 });
     expect(synced.serverUnreadCount).toBe(3);
+    // 局部 sync_result 缺省 readCursor/unreadCount 时保留既有计数
+    const partial = reduce(synced, { type: 'sync_result', sessionId: 'main', taskState: 'idle', currentSeq: 2, messages: [] });
+    expect(partial.readCursor).toEqual({ messageId: 'u', timestamp: 1000 });
+    expect(partial.serverUnreadCount).toBe(3);
     const remote = reduce(synced, { type: 'read_state', sessionId: 'main', readCursor: { messageId: 'r1', timestamp: 2000 } });
     expect(remote.readCursor).toEqual({ messageId: 'r1', timestamp: 2000 });
     expect(remote.serverUnreadCount).toBe(0);

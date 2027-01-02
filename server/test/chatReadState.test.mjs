@@ -87,8 +87,13 @@ test('mark_read 单调推进、重启持久化并广播给在线客户端，用�
     sessions.addMessage('main', { id: 'u1', role: 'user', content: 'q1', timestamp: 1000, status: 'sent' });
     sessions.addMessage('main', { id: 'a1', role: 'assistant', content: 'r1', timestamp: 2000, status: 'done' });
     sessions.addMessage('main', { id: 'a2', role: 'assistant', content: 'r2', timestamp: 3000, status: 'done' });
-    // 处理中且尚无正文的消息不计入未读
+    // 处理中且尚无正文的消息、纯空白/仅工具调用的已完成回复均不计入未读
     sessions.addMessage('main', { id: 'a3-empty', role: 'assistant', content: '', timestamp: 4000, status: 'processing' });
+    sessions.addMessage('main', { id: 'a4-blank', role: 'assistant', content: '   ', timestamp: 4500, status: 'done' });
+    sessions.addMessage('main', {
+        id: 'a5-tools-only', role: 'assistant', content: '', timestamp: 4600, status: 'done',
+        toolCalls: [{ id: 't1', name: 'search', status: 'done' }],
+    });
 
     const sync1Promise = waitForMessage(ws1, m => m.type === 'sync_result');
     ws1.send(JSON.stringify({ type: 'sync', sessionId: 'main', lastSeq: 0, historyVersion: 1 }));

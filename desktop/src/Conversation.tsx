@@ -250,6 +250,7 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
         if (isChatActive && pendingUnreadScroll && !jump && unreadHistorySettled) {
             const divider = node.querySelector<HTMLElement>('[data-unread-divider="true"]');
             if (divider) {
+                anchor.current = null;
                 follow.current = false;
                 const top = divider.getBoundingClientRect().top - node.getBoundingClientRect().top + node.scrollTop - 12;
                 node.scrollTop = Math.max(0, top);

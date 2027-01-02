@@ -1493,7 +1493,7 @@ export class AssistantClient {
             taskState: msg.taskState,
             chatHistoryBefore: replaceCache ? msg.historyBefore : msg.historyBefore ?? store.chatHistoryBefore,
             readCursor: msg.readCursor ?? (replaceCache ? undefined : store.readCursor),
-            serverUnreadCount: msg.unreadCount ?? 0,
+            serverUnreadCount: msg.unreadCount ?? (replaceCache ? 0 : store.serverUnreadCount),
             hasSynced: true,
         });
     }

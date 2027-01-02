@@ -86,7 +86,7 @@ export function reduce(state: Chat, event: Change): Chat {
             return { ...state, synced: true, scope: event.workspaceScope ?? state.scope, messages: next, deleted: removed,
                 ...(reset && { before: event.historyBefore, activity: 'idle' }),
                 readCursor: event.readCursor ?? (reset ? undefined : state.readCursor),
-                serverUnreadCount: event.unreadCount ?? 0,
+                serverUnreadCount: event.unreadCount ?? (reset ? 0 : state.serverUnreadCount),
                 loaded: !changed && state.loaded, outbox: changed ? [] : reconcile(outbox, next, removed),
                 task: event.taskState, approvals: event.pendingApprovals ?? [],
                 questions: event.pendingQuestions && validQuestions(event.pendingQuestions) ? event.pendingQuestions : reset ? [] : state.questions };

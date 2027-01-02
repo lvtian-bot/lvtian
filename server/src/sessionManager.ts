@@ -349,6 +349,31 @@ export class SessionManager {
         return { messageId: updated.messageId, timestamp: updated.timestamp };
     }
 
+    private hasVisibleAssistantOutput(row: Record<string, unknown>): boolean {
+        const rawBody = typeof row.body === 'string' ? row.body : '';
+        if (!rawBody) return false;
+        try {
+            const body = JSON.parse(rawBody) as {
+                role?: string;
+                content?: string;
+                replyImages?: unknown[];
+                attachments?: unknown[];
+                errorMessage?: string;
+                backgroundRecovery?: unknown;
+            };
+            if (body.role !== 'assistant') return false;
+            return Boolean(
+                (typeof body.content === 'string' && body.content.trim().length > 0)
+                || (Array.isArray(body.replyImages) && body.replyImages.length > 0)
+                || (Array.isArray(body.attachments) && body.attachments.length > 0)
+                || (row.status === 'error' && body.errorMessage)
+                || body.backgroundRecovery,
+            );
+        } catch {
+            return false;
+        }
+    }
+
     public countUnread(sid: string, clearedSeq = 0): number {
         const cursor = this.getOrCreateSession(sid).readCursor;
         if (!cursor) return 0;
@@ -360,7 +385,7 @@ export class SessionManager {
         ).all(sid, clearedSeq, cursor.timestamp, cursor.timestamp, cursor.order);
         let count = 0;
         for (const row of rows) {
-            if (this.isReadCursorNewer(this.effectiveReadPosition(row, sid), cursor)) {
+            if (this.hasVisibleAssistantOutput(row) && this.isReadCursorNewer(this.effectiveReadPosition(row, sid), cursor)) {
                 count += 1;
             }
         }
