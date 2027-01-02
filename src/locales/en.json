@@ -56,6 +56,7 @@
     "fullMessage": "Full message",
     "quote": "Quote",
     "unreadDivider": "Unread messages",
+    "scrollToBottom": "Scroll to bottom",
     "scrollToBottomUnread": "Scroll to bottom, {{count}} unread messages",
     "codeCopied": "Copied",
     "copyError": "Copy failed",

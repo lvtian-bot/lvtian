@@ -56,6 +56,7 @@
     "fullMessage": "消息全文",
     "quote": "引用",
     "unreadDivider": "未读消息",
+    "scrollToBottom": "回到底部",
     "scrollToBottomUnread": "回到底部，{{count}} 条未读消息",
     "codeCopied": "已复制",
     "copyError": "复制失败",

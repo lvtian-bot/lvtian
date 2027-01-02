@@ -1604,6 +1604,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(hasArrow()).toBe(true);
         const arrowButton = root.findAllByType(TouchableOpacity).find((button) =>
             button.findAllByType(Text).some((node) => node.props.children === 'arrow-downward'));
+        expect(arrowButton!.props.accessibilityLabel).toBe(i18n.t('chat.scrollToBottom'));
         await ReactTestRenderer.act(async () => arrowButton!.props.onPress());
         expect(hasArrow()).toBe(false);
 
@@ -2084,7 +2085,7 @@ describe('ChatScreen 输入区与操作菜单', () => {
         });
         const button = arrows()[0].findByType(TouchableOpacity);
         expect(button.findAllByProps({ testID: 'chat-unread-badge' })).toHaveLength(0);
-        expect(button.props.accessibilityLabel).not.toBe(i18n.t('chat.scrollToBottomUnread', { count: 1 }));
+        expect(button.props.accessibilityLabel).toBe(i18n.t('chat.scrollToBottom'));
         await ReactTestRenderer.act(async () => list().props.onScroll(event(32)));
         expect(arrows()).toHaveLength(0);
         expect(root.findByProps({ testID: 'chat-unread-divider' })).toBeDefined();

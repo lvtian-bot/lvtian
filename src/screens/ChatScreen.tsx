@@ -1461,6 +1461,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                         onPress={scrollToBottom}
                         activeOpacity={0.85}
                         accessibilityRole="button"
+                        accessibilityLabel={t('chat.scrollToBottom')}
                     >
                         <Icon name="arrow-downward" size={18} color={colors.primaryDark} />
                     </TouchableOpacity>
