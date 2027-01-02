@@ -4,7 +4,7 @@ import { ActivityIndicator, AppState, StyleSheet, Text, type AppStateStatus } fr
 import { Image } from 'expo-image';
 import { AssistantAvatar } from '../src/components/AssistantAvatar';
 import { ChatHeader } from '../src/components/ChatHeader';
-import { floatingAvatarShadow, floatingSurfaceShadow } from '../src/components/surfaceShadows';
+import { floatingIdentityShadow } from '../src/components/surfaceShadows';
 import { ChatScreen } from '../src/screens/ChatScreen';
 import { AssistantClient } from '../src/services/AssistantClient';
 import { useAssistantStore } from '../src/store/useAssistantStore';
@@ -123,8 +123,9 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
                 await act(async () => { useSettingsStore.getState().setChatAvatarSize(size); });
                 const avatarShape = { width: size, height: size, borderRadius: size / 2 };
                 const avatarSurface = headerRenderer!.root.findByType(AssistantAvatar).parent;
-                expect(StyleSheet.flatten(avatarSurface?.props.style)).toMatchObject({ ...avatarShape, ...floatingAvatarShadow });
-                expect(StyleSheet.flatten(avatarSurface?.props.style).overflow).toBeUndefined();
+                const avatarSurfaceStyle = StyleSheet.flatten(avatarSurface?.props.style);
+                expect(avatarSurfaceStyle).toMatchObject({ ...avatarShape, ...floatingIdentityShadow });
+                expect(avatarSurfaceStyle.overflow).toBeUndefined();
                 const avatar = StyleSheet.flatten(headerRenderer!.root.findByType(Image).props.style);
                 expect(avatar).toMatchObject(avatarShape);
                 expect(avatar.borderWidth).toBeUndefined();
@@ -133,7 +134,10 @@ describe('ChatConnectionHeader 与主聊天分级连接提示', () => {
                 expect(avatar.boxShadow).toBeUndefined();
                 expect(avatar.elevation).toBeUndefined();
                 const capsule = headerRenderer!.root.findAllByProps({ testID: 'chat-identity-capsule' })[0];
-                expect(StyleSheet.flatten(capsule.props.style)).toMatchObject(floatingSurfaceShadow);
+                const capsuleStyle = StyleSheet.flatten(capsule.props.style);
+                expect(capsuleStyle).toMatchObject(floatingIdentityShadow);
+                expect(avatarSurfaceStyle.boxShadow).toEqual(capsuleStyle.boxShadow);
+                expect(avatarSurfaceStyle.elevation).toEqual(capsuleStyle.elevation);
                 expect(headerRenderer!.root.findAllByProps({ testID: 'chat-identity-shade' })).toHaveLength(0);
             }
         } finally { await act(async () => { useSettingsStore.getState().setChatAvatarSize(previous); }); }

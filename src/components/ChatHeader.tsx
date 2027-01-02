@@ -15,7 +15,7 @@ import { useSettingsStore } from '../store/useSettingsStore';
 import { type ChatHeaderConnectionMode } from '../utils/chatConnectionPresentation';
 import { theme } from '../utils/theme';
 import { AssistantAvatar } from './AssistantAvatar';
-import { floatingAvatarShadow, floatingSurfaceShadow } from './surfaceShadows';
+import { floatingIdentityShadow } from './surfaceShadows';
 
 const STATUS_TRANSITION_MS = 180;
 
@@ -228,11 +228,11 @@ const getStyles = themedStyles(colors => StyleSheet.create({
         opacity: 0.65,
     },
     avatarSurface: {
-        ...floatingAvatarShadow,
+        ...floatingIdentityShadow,
         backgroundColor: colors.surface,
     },
     capsule: {
-        ...floatingSurfaceShadow,
+        ...floatingIdentityShadow,
         alignItems: 'center',
         maxWidth: '100%',
         paddingHorizontal: 12,
