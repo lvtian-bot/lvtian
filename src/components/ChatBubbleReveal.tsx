@@ -1,5 +1,5 @@
 import React, { useRef, type ReactNode } from 'react';
-import { StyleSheet, View, type StyleProp, type ViewStyle } from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent, type StyleProp, type ViewStyle } from 'react-native';
 
 interface ChatBubbleRevealProps {
     children: ReactNode;
@@ -7,13 +7,14 @@ interface ChatBubbleRevealProps {
     style: StyleProp<ViewStyle>;
     entrancePending?: boolean;
     onEntranceReady?: () => void;
+    onRowLayout?: (event: LayoutChangeEvent) => void;
 }
 
 /** 仅本机发送的新行等待一次布局，以便和输入区回缩同步滑入。历史消息直接参与排版。 */
-export function ChatBubbleReveal({ children, dateSeparator, style, entrancePending = false, onEntranceReady }: ChatBubbleRevealProps) {
+export function ChatBubbleReveal({ children, dateSeparator, style, entrancePending = false, onEntranceReady, onRowLayout }: ChatBubbleRevealProps) {
     const signaled = useRef(false);
     return (
-        <View collapsable={false} style={entrancePending && styles.measuringEntrance}
+        <View collapsable={false} onLayout={onRowLayout} style={entrancePending && styles.measuringEntrance}
             pointerEvents={entrancePending ? 'none' : 'auto'} accessibilityElementsHidden={entrancePending}
             importantForAccessibility={entrancePending ? 'no-hide-descendants' : 'auto'}>
             {dateSeparator}

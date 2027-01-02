@@ -104,12 +104,12 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
     const showTypingIndicator = useTypingIndicator(online && running, questions.length > 0);
     const rows = useMemo(() => getChatTimeline(messages), [messages]);
     const liveUnread = useMemo(
-        () => findUnreadState(messages, serverReadCursor, 0, serverUnreadCount, Boolean(before)),
+        () => findUnreadState(messages, serverReadCursor, 0, serverUnreadCount, Boolean(before), before?.timestamp),
         [messages, serverReadCursor, serverUnreadCount, before],
     );
     const dividerUnread = useMemo(
         () => dividerAnchor
-            ? findUnreadState(messages, dividerAnchor, 0, serverUnreadCount, Boolean(before))
+            ? findUnreadState(messages, dividerAnchor, 0, serverUnreadCount, Boolean(before), before?.timestamp)
             : undefined,
         [messages, dividerAnchor, serverUnreadCount, before],
     );
@@ -229,13 +229,17 @@ export function Conversation({ state, dispatch, visible, status, configure, arti
         }
     }, [isChatActive, online, locate, jump, liveUnread.unreadCount, serverReadCursor, dividerAnchor]);
     const unreadHistorySettled = !dividerUnread?.needsEarlierHistory
-        || unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES
-        || !before
-        || historyFailed;
+        || (!loading && (
+            unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES
+            || !before
+            || historyFailed
+        ));
     const liveUnreadHistorySettled = !liveUnread.needsEarlierHistory
-        || unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES
-        || !before
-        || historyFailed;
+        || (!loading && (
+            unreadHistoryPages.current >= MAX_UNREAD_HISTORY_PAGES
+            || !before
+            || historyFailed
+        ));
     useLayoutEffect(() => {
         const node = list.current;
         if (!visible || !node) return;

@@ -732,9 +732,11 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     const shouldAnchorUnreadRef = useRef(true);
     const unreadRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const isUnreadScrollActive = useRef(false);
+    const pendingSingleUnreadKeyRef = useRef<string | undefined>(undefined);
 
     const clearUnreadState = useCallback(() => {
         pendingUnreadScrollRef.current = false;
+        pendingSingleUnreadKeyRef.current = undefined;
         setDividerAnchor(undefined);
         setPendingUnreadScroll(false);
         unreadHistoryPagesLoaded.current = 0;
@@ -751,12 +753,12 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     useEffect(() => () => clearTimeout(unreadRetryTimer.current), []);
 
     const liveUnread = useMemo(
-        () => findUnreadState(messages, serverReadCursor, clearedSeq, serverUnreadCount, Boolean(historyBefore)),
+        () => findUnreadState(messages, serverReadCursor, clearedSeq, serverUnreadCount, Boolean(historyBefore), historyBefore?.timestamp),
         [messages, serverReadCursor, clearedSeq, serverUnreadCount, historyBefore],
     );
     const dividerUnread = useMemo(
         () => dividerAnchor
-            ? findUnreadState(messages, dividerAnchor, clearedSeq, serverUnreadCount, Boolean(historyBefore))
+            ? findUnreadState(messages, dividerAnchor, clearedSeq, serverUnreadCount, Boolean(historyBefore), historyBefore?.timestamp)
             : undefined,
         [messages, dividerAnchor, clearedSeq, serverUnreadCount, historyBefore],
     );
@@ -823,13 +825,17 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     }, [isChatActive, hasSynced, dividerAnchor, dividerUnread?.needsEarlierHistory, loadingHistory, historyBefore, failedHistory, loadEarlierHistory]);
 
     const unreadHistorySettled = !dividerUnread?.needsEarlierHistory
-        || unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
-        || !historyBefore
-        || failedHistory === historyBefore;
+        || (!loadingHistory && (
+            unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
+            || !historyBefore
+            || failedHistory === historyBefore
+        ));
     const liveUnreadHistorySettled = !liveUnread.needsEarlierHistory
-        || unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
-        || !historyBefore
-        || failedHistory === historyBefore;
+        || (!loadingHistory && (
+            unreadHistoryPagesLoaded.current >= MAX_UNREAD_HISTORY_PAGES
+            || !historyBefore
+            || failedHistory === historyBefore
+        ));
 
     useEffect(() => {
         if (!isChatActive || !pendingUnreadScroll || scrollTarget || !unreadHistorySettled) return;
@@ -844,15 +850,19 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         }
         let retries = 0;
         const targetIdx = firstUnreadRowIndex;
+        const targetKey = firstUnreadRowKey;
         const viewOffset = targetIdx === 0 ? 0 : -(identityHeight + theme.spacing.sm);
         const scroll = () => {
             const list = flatListRef.current;
             if (!list) return;
             isUnreadScrollActive.current = true;
+            isAtBottomRef.current = false;
+            setIsAtBottom(false);
             if (targetIdx > 0) {
-                isAtBottomRef.current = false;
+                pendingSingleUnreadKeyRef.current = undefined;
                 setReadingHistory(true);
-                setIsAtBottom(false);
+            } else {
+                pendingSingleUnreadKeyRef.current = targetKey;
             }
             list.scrollToIndex({ index: targetIdx, viewPosition: 1, viewOffset, animated: false });
             pendingUnreadScrollRef.current = false;
@@ -869,7 +879,21 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         return () => {
             cancelAnimationFrame(frame);
         };
-    }, [isChatActive, pendingUnreadScroll, scrollTarget, unreadHistorySettled, firstUnreadRowIndex, renderedCount, identityHeight]);
+    }, [isChatActive, pendingUnreadScroll, scrollTarget, unreadHistorySettled, firstUnreadRowIndex, firstUnreadRowKey, renderedCount, identityHeight]);
+
+    const handleUnreadRowLayout = useCallback((rowKey: string, event: LayoutChangeEvent) => {
+        if (pendingSingleUnreadKeyRef.current !== rowKey) return;
+        const height = event.nativeEvent.layout.height;
+        const available = viewportHeight.value - identityHeight - composerPadding;
+        if (height <= 0 || available <= 0) return;
+        pendingSingleUnreadKeyRef.current = undefined;
+        if (height <= available - 48) {
+            isAtBottomRef.current = true;
+            setIsAtBottom(true);
+        } else {
+            setReadingHistory(true);
+        }
+    }, [viewportHeight, identityHeight, composerPadding]);
 
     useEffect(() => {
         if (!isChatActive || !hasSynced || shouldAnchorUnreadRef.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !isAtBottom || !isAtBottomRef.current) return;
@@ -895,6 +919,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         // 倒序列表中，根据顶部 inset 补偿计算视口距最新消息的物理距离；向旧消息上滑时距离增大
         const distanceFromBottom = getInvertedDistanceFromBottom(offsetY, contentInsetsRef.current.top);
         const bottom = distanceFromBottom <= 48;
+        pendingSingleUnreadKeyRef.current = undefined;
         isAtBottomRef.current = bottom;
         setIsAtBottom(bottom);
         const gesture = scrollGestureRef.current;
@@ -925,6 +950,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     const scrollToBottom = useCallback(() => {
         scrollGestureRef.current = { active: false, startDistance: Number.NaN };
         isUnreadScrollActive.current = false;
+        pendingSingleUnreadKeyRef.current = undefined;
         isAtBottomRef.current = true;
         setReadingHistory(false);
         setIsAtBottom(true);
@@ -1356,6 +1382,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                     ) : null;
                     return (
                         <ChatBubbleReveal dateSeparator={rowSeparator}
+                            onRowLayout={rowKey === firstUnreadRowKey ? event => handleUnreadRowLayout(rowKey, event) : undefined}
                             entrancePending={isUser && sendSlides.get(item.id) === 'measuring'}
                             onEntranceReady={isUser && sendSlides.get(item.id) === 'measuring'
                                 ? () => handleSendSlideReady(item.id) : undefined}

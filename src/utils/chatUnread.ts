@@ -88,6 +88,7 @@ export function findUnreadState(
     clearedSeq = 0,
     serverUnreadCount = 0,
     hasEarlierHistory = false,
+    historyBeforeTimestamp?: number,
 ): UnreadState {
     if (!readCursor) {
         return {
@@ -105,25 +106,37 @@ export function findUnreadState(
     let cursorResolved = true;
     let needsEarlierHistory = false;
     let sliceStart = 0;
+    const boundaryTime = hasEarlierHistory
+        ? (historyBeforeTimestamp ?? messages.find(m => m.seq > clearedSeq && m.status !== 'processing')?.timestamp)
+        : undefined;
 
     if (cursorIndex >= 0) {
         sliceStart = 0;
+    } else if (hasEarlierHistory && boundaryTime !== undefined && boundaryTime >= readCursor.timestamp) {
+        cursorResolved = false;
+        needsEarlierHistory = true;
+        sliceStart = 0;
     } else {
-        const earliest = messages.find(m => m.seq > clearedSeq);
-        if (earliest && earliest.timestamp > readCursor.timestamp && hasEarlierHistory) {
-            cursorResolved = false;
-            needsEarlierHistory = true;
-            sliceStart = 0;
-        } else {
-            sliceStart = messages.findIndex(m => m.seq > clearedSeq && m.timestamp > readCursor.timestamp);
-            if (sliceStart < 0) sliceStart = messages.length;
-        }
+        sliceStart = messages.findIndex(m => m.seq > clearedSeq && m.timestamp > readCursor.timestamp);
+        if (sliceStart < 0) sliceStart = messages.length;
     }
 
     const unreadItems: Array<{ message: UnreadMessage; boundaryId?: string; sortPos: number }> = [];
     for (let i = 0; i < messages.length; i++) {
         const message = messages[i];
         if (message.seq <= clearedSeq) continue;
+        if (!cursorResolved && boundaryTime !== undefined && message.timestamp < boundaryTime && message.status === 'processing') {
+            const boundary = getSupplementBoundaryForCursor(message, messages, readCursor, cursorIndex);
+            if (boundary) {
+                const bIdx = messages.findIndex(item => item.id === boundary.messageId);
+                unreadItems.push({
+                    message,
+                    boundaryId: boundary.messageId,
+                    sortPos: bIdx >= 0 ? bIdx + 0.5 : i + 0.5,
+                });
+            }
+            continue;
+        }
         const msgPos = effectivePosition(message, i, messages);
         const isAfterCursor = cursorPos
             ? comparePos(msgPos, cursorPos) > 0

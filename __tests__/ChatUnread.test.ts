@@ -57,7 +57,21 @@ describe('chatUnread', () => {
             msg({ id: 'a10', seq: 10, role: 'assistant', timestamp: 1000 }),
             msg({ id: 'a11', seq: 11, role: 'assistant', timestamp: 1100 }),
         ];
-        expect(findUnreadState(list, { messageId: 'u1', timestamp: 100 }, 0, 120, true)).toEqual({
+        expect(findUnreadState(list, { messageId: 'u1', timestamp: 100 }, 0, 120, true, 1000)).toEqual({
+            firstUnreadId: 'a10',
+            unreadCount: 120,
+            cursorResolved: false,
+            needsEarlierHistory: true,
+        });
+    });
+
+    it('keeps cursor unresolved when an off-page processing reply precedes the missing cursor', () => {
+        const list = [
+            msg({ id: 'old-streaming', seq: 1, role: 'assistant', timestamp: 100, status: 'processing', content: 'still running' }),
+            msg({ id: 'a10', seq: 10, role: 'assistant', timestamp: 1000 }),
+            msg({ id: 'a11', seq: 11, role: 'assistant', timestamp: 1100 }),
+        ];
+        expect(findUnreadState(list, { messageId: 'cursor-500', timestamp: 500 }, 0, 120, true, 1000)).toEqual({
             firstUnreadId: 'a10',
             unreadCount: 120,
             cursorResolved: false,

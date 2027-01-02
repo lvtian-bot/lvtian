@@ -2057,6 +2057,13 @@ describe('ChatScreen 输入区与操作菜单', () => {
                 viewOffset: 0,
                 animated: false,
             });
+            // 未确认底部可见前不应提前上报已读（防止单条超长回复误标已读）
+            expect(markReadSpy).not.toHaveBeenCalled();
+            await ReactTestRenderer.act(async () => {
+                currentRenderer!.root.findByType(FlatList).props.onScroll({
+                    nativeEvent: { contentOffset: { y: 0 } },
+                });
+            });
             expect(markReadSpy).toHaveBeenCalledWith('a1', 2000);
             // 已读上报后分界线仍暂留
             expect(currentRenderer!.root.findByProps({ testID: 'chat-unread-divider' })).toBeDefined();
@@ -2132,6 +2139,11 @@ describe('ChatScreen 输入区与操作菜单', () => {
                     ],
                 });
                 currentRenderer = ReactTestRenderer.create(<ChatScreen focused={true} identityHeight={60} />);
+            });
+            await ReactTestRenderer.act(async () => {
+                currentRenderer!.root.findByType(FlatList).props.onScroll({
+                    nativeEvent: { contentOffset: { y: 0 } },
+                });
             });
             expect(markReadSpy).toHaveBeenCalledTimes(1);
             await ReactTestRenderer.act(async () => {
