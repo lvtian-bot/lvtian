@@ -8,6 +8,8 @@ import type { FontSizeMetrics } from '../utils/fontSize';
 /** 服务端稳定错误码 → i18n 键：按码本地化渲染，未知码与历史中文文案按原文兜底显示 */
 export const ERROR_CODE_I18N_KEYS: Record<string, string> = {
     task_stopped: 'assistant.errorTaskStopped',
+    reply_wait_stopped: 'assistant.errorReplyWaitStopped',
+    reply_unconfirmed: 'assistant.errorReplyUnconfirmed',
     approval_timeout: 'assistant.errorApprovalTimeout',
     engine_refusal: 'assistant.errorEngineRefusal',
     engine_error: 'assistant.errorEngineError',

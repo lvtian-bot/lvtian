@@ -1,6 +1,7 @@
 import { initial, reduce, type Chat } from '../desktop/src/chat';
 import type { ChatMessage, ServerMessage } from '../shared/chatProtocol';
 import { getChatTimeline } from '../src/utils/chatTimeline';
+import { ERROR_CODE_I18N_KEYS } from '../src/components/ChatSurfaces';
 import { validChatSync } from '../shared/chatValidation';
 
 const user: ChatMessage = { id: 'u', role: 'user', seq: 1, timestamp: 1000, status: 'sent', content: '整理周报' };
@@ -58,6 +59,19 @@ test('接收手机端消息、增量回复和后台单条广播，重复片段�
         messages: [{ ...user, id: 'report', role: 'assistant', timestamp: 1002, seq: 5, content: '后台汇报' }] });
     expect(report.messages.map(m => m.content)).toEqual([user.content, '周报完成', '后台汇报']);
     expect(report.messages[1].quickReplies).toEqual(['查看']);
+});
+
+test.each([
+    ['reply_wait_stopped', 'assistant.errorReplyWaitStopped'],
+    ['reply_unconfirmed', 'assistant.errorReplyUnconfirmed'],
+    ['task_stopped', 'assistant.errorTaskStopped'],
+    ['task_timeout', 'assistant.errorTaskTimeout'],
+])('桌面端保留进度并按共用错误码表区分 %s', (error, key) => {
+    const partial = reduce(initial, { type: 'event_chunk', sessionId: 'main', messageId: 'reply', seq: 1, timestamp: 1, delta: '正在整理' });
+    const state = error.endsWith('stopped') ? 'stopped' : 'error';
+    const result = reduce(partial, { type: 'task_status', sessionId: 'main', state, seq: 2, error });
+    expect(result.messages).toMatchObject([{ content: '正在整理', status: 'error', errorMessage: error }]);
+    expect(ERROR_CODE_I18N_KEYS[result.messages[0].errorMessage!]).toBe(key);
 });
 
 test('停止任务会结清已排队的补充消息，未受理的请求仍可重试', () => {

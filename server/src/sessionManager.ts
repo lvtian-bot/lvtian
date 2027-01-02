@@ -1,4 +1,5 @@
 import { ChatDatabase, sessionState, type SessionState } from './chatDatabase.js';
+import type { PendingChat } from './chatRecovery.js';
 import { safeTool, redact } from './chatRedaction.js';
 import type { ChatHistoryCursor, ChatReadCursor, QuestionRequest } from './protocol.js';
 import { AssistantMessage, TaskExecutionState, ApprovalRequest, ToolCallState, WorkRecordToolGroup } from './protocol.js';
@@ -21,6 +22,8 @@ export interface SessionData {
     /** 待审批队列：协议允许同一会话并发多个工具各自请求审批，按登记顺序展示与应答 */
     pendingApprovals: ApprovalRequest[];
     dshSessionId?: string;
+    /** Only the in-flight ordinary main chat may claim a native result after a disconnect. */
+    pendingChat?: PendingChat;
     /** 底层会话采用的工作区上下文版本；旧日志缺失时首次请求迁移。 */
     workspaceContextVersion?: number;
     updatedAt: number;
@@ -198,10 +201,18 @@ export class SessionManager {
             store.sql(`INSERT OR IGNORE INTO deliveries SELECT sid,id,'weixin',? FROM messages
                 WHERE sid=? AND status='done' AND json_extract(body,'$.role')='assistant'`).run(Date.now(), sid);
         }
-        if (!store.restored && !busy && !interrupted.length && !session.pendingApprovals.length && !readCursorInitialized) return;
-        if (busy) session.taskState = 'stopped';
+        if (!store.restored && !busy && !interrupted.length && !session.pendingApprovals.length
+            && !readCursorInitialized && !session.pendingChat) return;
+        const pending = session.pendingChat;
+        const candidate = pending && !store.restored && busy && sid === 'main' && interrupted.length === 1
+            && pending.sessionId === session.dshSessionId && interrupted[0]?.id === pending.request
+            ? store.hydrate(interrupted[0]) : undefined;
+        const user = candidate?.replyTo ? this.getMessage(sid, candidate.replyTo, true) : undefined;
+        if (candidate?.role !== 'assistant' || candidate.source || user?.role !== 'user' || user.status !== 'sent') session.pendingChat = undefined;
+        if (busy) session.taskState = session.pendingChat ? 'processing' : 'stopped';
         session.pendingApprovals = [];
         for (const row of interrupted) {
+            if (session.pendingChat?.request === row.id) continue;
             const message = store.hydrate(row);
             message.status = 'error';
             message.errorMessage = 'service_restarted';
@@ -414,7 +425,7 @@ export class SessionManager {
             content: '', timestamp: Date.now(), status: 'processing', seq: user.seq + 1,
         };
         const seq = reply.seq + 1;
-        this.commit(session, { currentSeq: seq, taskState: 'processing', pendingApprovals: [] }, () => {
+        this.commit(session, { currentSeq: seq, taskState: 'processing', pendingApprovals: [], pendingChat: undefined }, () => {
             if (this.deleted(sessionId, user.id)) throw new Error('withdrawn_chat_message');
             if (input.status === 'queued') {
                 if (!this.storage.sql("UPDATE messages SET status='sent',seq=? WHERE sid=? AND id=? AND status='queued'")
@@ -427,6 +438,14 @@ export class SessionManager {
         return { user, reply, seq };
     }
 
+    public trackChat(pendingChat: PendingChat): void {
+        const session = this.getOrCreateSession('main');
+        const reply = this.getMessage('main', pendingChat.request);
+        if (session.dshSessionId !== pendingChat.sessionId || reply?.status !== 'processing' || !reply.replyTo
+            || reply.role !== 'assistant' || reply.source) throw new Error('chat_binding_changed');
+        this.commit(session, { pendingChat });
+    }
+
     public finishChatTurn(
         sid: string, replyId: string, taskState: 'completed' | 'error' | 'stopped',
         details: Pick<AssistantMessage, 'quickReplies' | 'completedAt' | 'errorMessage' | 'stopReason' | 'nativeReplyReceipt'>,
@@ -436,7 +455,7 @@ export class SessionManager {
         if (previous?.role !== 'assistant' || previous.status !== 'processing') return;
         const currentSeq = session.currentSeq + 2;
         const finish = (message: AssistantMessage, state: TaskExecutionState) => {
-            this.commit(session, { currentSeq, taskState: state, pendingApprovals: [] }, () => {
+            this.commit(session, { currentSeq, taskState: state, pendingApprovals: [], pendingChat: undefined }, () => {
                 this.storage.writeMessage(sid, message, false);
                 this.storage.expire(sid);
             }, replyId);
@@ -448,7 +467,7 @@ export class SessionManager {
             // 不能重放可能已经产生外部影响的指令。持续写入失败时只在内存报错，冷启动修复已落盘部分。
             const failed: AssistantMessage = { ...previous, status: 'error', seq: currentSeq - 1, errorMessage: details.errorMessage ?? 'engine_error' };
             try { return finish(failed, 'error'); } catch {
-                Object.assign(session, { currentSeq, taskState: 'error', pendingApprovals: [] });
+                Object.assign(session, { currentSeq, taskState: 'error', pendingApprovals: [], pendingChat: undefined });
                 this.dirty.get(sid)?.set(replyId, failed);
                 return this.remember(sid, failed);
             }
@@ -518,7 +537,8 @@ export class SessionManager {
         const session = this.getOrCreateSession(sid);
         if (!this.getMessage(sid, id) && (!reserveMissing || this.deleted(sid, id))) return false;
         const currentSeq = session.currentSeq + 1;
-        this.commit(session, { currentSeq }, () => {
+        const cancel = session.pendingChat?.request === id;
+        this.commit(session, { currentSeq, ...(cancel && { pendingChat: undefined, taskState: 'stopped', pendingApprovals: [] }) }, () => {
             this.storage.sql('DELETE FROM messages WHERE sid=? AND id=?').run(sid, id);
             this.storage.sql('INSERT INTO deleted VALUES(?,?,?)').run(sid, id, currentSeq);
         }, id);
@@ -578,6 +598,12 @@ export class SessionManager {
             if (approval && mid) this.storage.decision(sid, mid, 'approval', approval.approvalId, approval);
             if (terminal) this.storage.expire(sid);
         });
+        return session.currentSeq;
+    }
+
+    public expireApprovals(sid: string): number {
+        const session = this.getOrCreateSession(sid);
+        this.commit(session, { taskState: 'processing', pendingApprovals: [], currentSeq: session.currentSeq + 1 }, () => this.storage.expire(sid));
         return session.currentSeq;
     }
 

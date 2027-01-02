@@ -6,6 +6,8 @@ import type {} from '@deepseek-ai/dsh-session-query';
 import type {} from '@deepseek-ai/dsh-agent';
 import type {} from '@deepseek-ai/dsh-jobs';
 import { isSilentReplyText } from './silentReply.js';
+import { collectChatRecovery, nativeContext, type ChatRecovery } from './chatRecovery.js';
+import { CHAT_PRESET } from './webChatPreset.js';
 
 export interface BackgroundRecoveryWindow {
     sessionId: string;
@@ -78,7 +80,6 @@ export interface BackgroundRecoveryJob {
 export type BackgroundRecoveryEntry = BackgroundRecoveryJob | { standalone: { turn: number; step?: number; text: string; started: number } };
 
 interface Input { id: string; source: { kind: string; form?: string } }
-const nativeContext = new Set(['runtime-context', 'time-context', 'agent-instructions', 'skill-catalog']);
 
 export function isAutonomousWake({ source: { kind, form } }: Pick<Input, 'source'>): boolean {
     return kind === 'lvtian-heartbeat' || (kind === 'tool-jobs' || kind === 'subagent-settled' || kind === 'tool-goal') && form === 'notice'
@@ -407,12 +408,14 @@ export function registerBackgroundRecoveryReader(ctx: Context): () => void {
     const lifetime = new AbortController();
     const receive = (value: unknown) => {
         if (!value || typeof value !== 'object') return;
-        const { type, requestId, sessionId, since, before } = value as Record<string, unknown>;
-        if (type !== 'background_recovery_request' || typeof requestId !== 'string' || typeof sessionId !== 'string'
-            || typeof since !== 'number' || typeof before !== 'number' || !Number.isSafeInteger(since)
-            || !Number.isSafeInteger(before) || since >= before) return;
-        const respond = (jobs?: BackgroundRecoveryEntry[]) => {
-            if (process.connected) process.send?.({ type: 'background_recovery_result', requestId, jobs }, () => {});
+        const { type, requestId, sessionId, since, before, request, supplements } = value as Record<string, unknown>;
+        if (type !== 'background_recovery_request' || typeof requestId !== 'string' || typeof sessionId !== 'string') return;
+        const chat = typeof request === 'string' && request.length > 0 && Array.isArray(supplements) && supplements.every(id => typeof id === 'string');
+        const window = validTime(since) && validTime(before) && since < before ? { since, before } : undefined;
+        if (!chat && !window) return;
+        const respond = (result?: BackgroundRecoveryEntry[] | ChatRecovery) => {
+            if (process.connected) process.send?.({ type: 'background_recovery_result', requestId,
+                ...(chat ? { reply: result } : { jobs: result }) }, () => {});
         };
         const signal = AbortSignal.any([lifetime.signal, AbortSignal.timeout(RECOVERY_TIMEOUT - 500)]);
         Promise.resolve().then(async () => {
@@ -420,8 +423,18 @@ export function registerBackgroundRecoveryReader(ctx: Context): () => void {
             if (!query) throw new Error('query_unavailable');
             using snapshot = await query.observeSession(sessionId as SessionId, { projectionMode: 'none', signal });
             if (snapshot.header.id !== sessionId || snapshot.header.parentSession || snapshot.header.origin === 'subagent'
-                || (snapshot.header.delegationDepth ?? 0) !== 0) throw new Error('unexpected_session');
-            return collectBackgroundRecovery(sessionId, snapshot.events.slice(snapshot.inheritedEventCount), since, before);
+                || (snapshot.header.delegationDepth ?? 0) !== 0) {
+                if (chat) return { kind: 'unconfirmed' } as const;
+                throw new Error('unexpected_session');
+            }
+            if (chat) {
+                if (snapshot.header.agentPreset !== CHAT_PRESET) return { kind: 'unconfirmed' } as const;
+                const events = await snapshot.data.readEvents(snapshot.inheritedEventCount, snapshot.persistedEventCount);
+                const reply = collectChatRecovery(request, events, supplements);
+                if (Buffer.byteLength(JSON.stringify(reply)) > 1024 * 1024) return { kind: 'unconfirmed' } as const;
+                return reply;
+            }
+            if (window) return collectBackgroundRecovery(sessionId, snapshot.events.slice(snapshot.inheritedEventCount), window.since, window.before);
         }).then(respond, error => {
             const code = error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
                 && /^SESSION_QUERY_[A-Z_]+$/.test(error.code) ? error.code : 'query_unavailable';
@@ -434,20 +447,30 @@ export function registerBackgroundRecoveryReader(ctx: Context): () => void {
 }
 
 export function readBackgroundRecovery(child: ChildProcess, sessionId: string, since: number, before: number): Promise<BackgroundRecoveryEntry[]> {
+    return readRecovery(child, { sessionId, since, before }, result => Array.isArray(result.jobs) ? result.jobs : undefined);
+}
+
+export function readChatRecovery(child: ChildProcess, sessionId: string, request: string, supplements: string[]): Promise<ChatRecovery> {
+    return readRecovery(child, { sessionId, request, supplements }, result => result.reply);
+}
+
+interface RecoveryResponse { type: string; requestId: string; jobs?: BackgroundRecoveryEntry[]; reply?: ChatRecovery }
+
+function readRecovery<T>(child: ChildProcess, query: object, select: (result: RecoveryResponse) => T | undefined): Promise<T> {
     const requestId = randomUUID();
     return new Promise((resolve, reject) => {
-        const finish = (jobs?: BackgroundRecoveryEntry[]) => {
+        const finish = (result?: T) => {
             clearTimeout(timer);
             child.off('message', receive);
             child.off('disconnect', disconnected);
-            if (jobs) resolve(jobs);
+            if (result) resolve(result);
             else reject(new Error('background_recovery_unavailable'));
         };
         const receive = (value: unknown) => {
             if (!value || typeof value !== 'object') return;
-            const reply = value as { type?: unknown; requestId?: unknown; jobs?: BackgroundRecoveryEntry[] };
+            const reply = value as RecoveryResponse;
             if (reply.type === 'background_recovery_result' && reply.requestId === requestId) {
-                finish(Array.isArray(reply.jobs) ? reply.jobs : undefined);
+                finish(select(reply));
             }
         };
         const disconnected = () => finish();
@@ -456,7 +479,7 @@ export function readBackgroundRecovery(child: ChildProcess, sessionId: string, s
         child.once('disconnect', disconnected);
         if (!child.connected) return disconnected();
         try {
-            child.send({ type: 'background_recovery_request', requestId, sessionId, since, before }, error => { if (error) disconnected(); });
+            child.send({ type: 'background_recovery_request', requestId, ...query }, error => { if (error) disconnected(); });
         } catch { disconnected(); }
     });
 }

@@ -1405,6 +1405,29 @@ describe('ChatScreen 输入区与操作菜单', () => {
         expect(i18n.t('assistant.errorChatGptAuthExpired', { lng: 'en' })).toContain('Me → AI Agent → ChatGPT account');
     });
 
+    it.each([
+        ['reply_wait_stopped', 'assistant.errorReplyWaitStopped', '已停止等待回复。', 'Stopped waiting for the reply.'],
+        ['reply_unconfirmed', 'assistant.errorReplyUnconfirmed', '连接中断，未能确认本次回复。', 'The connection was interrupted and the reply could not be confirmed.'],
+    ])('主聊天断连恢复 %s 保留进度并提醒先确认原任务结果', async (errorMessage, key, zh, en) => {
+        await ReactTestRenderer.act(async () => {
+            useAssistantStore.setState({
+                taskState: errorMessage === 'reply_wait_stopped' ? 'stopped' : 'error',
+                messages: [{
+                    id: 'recovery', seq: 1, role: 'assistant', content: '正在整理',
+                    timestamp: Date.now(), status: 'error', errorMessage,
+                }],
+            });
+            currentRenderer = ReactTestRenderer.create(<ChatScreen />);
+        });
+        const texts = currentRenderer!.root.findAllByType(Text).map(node => node.props.children);
+        expect(texts).toContain(i18n.t(key));
+        expect(texts).not.toContain(errorMessage);
+        expect(texts).not.toContain(i18n.t('assistant.errorTaskStopped'));
+        expect(texts).not.toContain(i18n.t('assistant.errorTaskTimeout'));
+        expect(i18n.t(key, { lng: 'zh' })).toBe(`${zh}原任务可能仍在运行，请先确认执行结果。`);
+        expect(i18n.t(key, { lng: 'en' })).toBe(`${en} The original task may still be running. Check the result before trying again.`);
+    });
+
     it('任务超时单独说明后台任务可能仍在运行，不提示直接重试', async () => {
         await ReactTestRenderer.act(async () => {
             useAssistantStore.setState({
