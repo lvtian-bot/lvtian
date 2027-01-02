@@ -749,10 +749,20 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     const unreadRetryTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
     const isUnreadScrollActive = useRef(false);
     const pendingSingleUnreadKeyRef = useRef<string | undefined>(undefined);
+    const pendingIntraUnreadRef = useRef<{ key: string; targetIdx: number } | undefined>(undefined);
+    const intraDividerLayoutRef = useRef<{
+        key: string;
+        rowHeight?: number;
+        bodyY?: number;
+        dividerY?: number;
+        appliedViewOffset?: number;
+    } | undefined>(undefined);
 
     const clearUnreadState = useCallback(() => {
         pendingUnreadScrollRef.current = false;
         pendingSingleUnreadKeyRef.current = undefined;
+        pendingIntraUnreadRef.current = undefined;
+        intraDividerLayoutRef.current = undefined;
         setDividerAnchor(undefined);
         setPendingUnreadScroll(false);
         unreadHistoryPagesLoaded.current = 0;
@@ -824,6 +834,8 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                 const flushed = flushMarkRead();
                 shouldAnchorUnreadRef.current = true;
                 pendingUnreadScrollRef.current = false;
+                pendingIntraUnreadRef.current = undefined;
+                intraDividerLayoutRef.current = undefined;
                 setPendingUnreadScroll(false);
                 const unreadAfterFlush = flushed
                     ? findUnreadState(
@@ -879,6 +891,47 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
     const firstUnreadRowKey = firstUnreadRowIndex >= 0
         ? (reversedMessages[firstUnreadRowIndex].timelineKey ?? reversedMessages[firstUnreadRowIndex].id)
         : undefined;
+    const firstUnreadDividerKey = firstUnreadRowKey
+        ? `${firstUnreadRowKey}:${dividerUnread?.firstUnreadContentOffset ?? ''}:${dividerUnread?.firstUnreadReplyImageCount ?? ''}`
+        : undefined;
+    const firstUnreadIsIntraRow = Boolean(
+        firstUnreadRowIndex >= 0
+        && reversedMessages[firstUnreadRowIndex].role === 'assistant'
+        && (dividerUnread?.firstUnreadContentOffset !== undefined || dividerUnread?.firstUnreadReplyImageCount !== undefined),
+    );
+
+    const applyIntraUnreadScroll = useCallback((dividerKey: string) => {
+        const pending = pendingIntraUnreadRef.current;
+        const measured = intraDividerLayoutRef.current;
+        if (!pending || !measured || pending.key !== dividerKey || measured.key !== dividerKey) return;
+        if (measured.bodyY === undefined || measured.dividerY === undefined) return;
+        const offsetFromRowTop = Math.max(0, measured.bodyY + measured.dividerY);
+        const list = flatListRef.current;
+        if (!list) return;
+        if (pending.targetIdx === 0) {
+            if (measured.rowHeight === undefined) return;
+            const remainingHeight = Math.max(0, measured.rowHeight - offsetFromRowTop);
+            const available = viewportHeight.value - identityHeight - composerPadding;
+            if (available > 0 && remainingHeight <= available - 48) {
+                pendingIntraUnreadRef.current = undefined;
+                pendingSingleUnreadKeyRef.current = undefined;
+                isAtBottomRef.current = true;
+                setIsAtBottom(true);
+                list.scrollToOffset({ offset: getInvertedChatScrollTarget(contentInsetsRef.current.top), animated: false });
+                return;
+            }
+            if (available > 0) {
+                pendingSingleUnreadKeyRef.current = undefined;
+                setReadingHistory(true);
+            }
+        }
+        const adjustedViewOffset = pending.targetIdx === 0 && offsetFromRowTop === 0
+            ? 0
+            : offsetFromRowTop - (identityHeight + theme.spacing.sm);
+        measured.appliedViewOffset = adjustedViewOffset;
+        pendingIntraUnreadRef.current = undefined;
+        list.scrollToIndex({ index: pending.targetIdx, viewPosition: 1, viewOffset: adjustedViewOffset, animated: false });
+    }, [viewportHeight, identityHeight, composerPadding]);
 
     useEffect(() => {
         if (!isChatActive || !hasSynced || !dividerAnchor || !dividerUnread?.needsEarlierHistory) return;
@@ -909,7 +962,8 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         let retries = 0;
         const targetIdx = firstUnreadRowIndex;
         const targetKey = firstUnreadRowKey;
-        const viewOffset = targetIdx === 0 ? 0 : -(identityHeight + theme.spacing.sm);
+        const targetDividerKey = firstUnreadDividerKey;
+        const baseViewOffset = targetIdx === 0 ? 0 : -(identityHeight + theme.spacing.sm);
         const scroll = () => {
             const list = flatListRef.current;
             if (!list) return;
@@ -922,6 +976,27 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
             } else {
                 pendingSingleUnreadKeyRef.current = targetKey;
             }
+            if (targetDividerKey && firstUnreadIsIntraRow) {
+                const measured = intraDividerLayoutRef.current;
+                if (!measured || measured.key !== targetDividerKey) {
+                    intraDividerLayoutRef.current = { key: targetDividerKey };
+                }
+                pendingIntraUnreadRef.current = { key: targetDividerKey, targetIdx };
+                if (measured && measured.key === targetDividerKey && measured.bodyY !== undefined && measured.dividerY !== undefined
+                    && (targetIdx > 0 || measured.rowHeight !== undefined)) {
+                    pendingUnreadScrollRef.current = false;
+                    setPendingUnreadScroll(false);
+                    applyIntraUnreadScroll(targetDividerKey);
+                    return;
+                }
+            } else {
+                pendingIntraUnreadRef.current = undefined;
+            }
+            const viewOffset = targetDividerKey
+                && intraDividerLayoutRef.current?.key === targetDividerKey
+                && intraDividerLayoutRef.current.appliedViewOffset !== undefined
+                ? intraDividerLayoutRef.current.appliedViewOffset
+                : baseViewOffset;
             list.scrollToIndex({ index: targetIdx, viewPosition: 1, viewOffset, animated: false });
             pendingUnreadScrollRef.current = false;
             setPendingUnreadScroll(false);
@@ -937,21 +1012,54 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         return () => {
             cancelAnimationFrame(frame);
         };
-    }, [isChatActive, pendingUnreadScroll, scrollTarget, unreadHistorySettled, firstUnreadRowIndex, firstUnreadRowKey, renderedCount, identityHeight]);
+    }, [isChatActive, pendingUnreadScroll, scrollTarget, unreadHistorySettled, firstUnreadRowIndex, firstUnreadRowKey, firstUnreadDividerKey, firstUnreadIsIntraRow, renderedCount, identityHeight, applyIntraUnreadScroll]);
 
-    const handleUnreadRowLayout = useCallback((rowKey: string, event: LayoutChangeEvent) => {
-        if (pendingSingleUnreadKeyRef.current !== rowKey) return;
+    const handleUnreadRowLayout = useCallback((rowKey: string, dividerKey: string | undefined, event: LayoutChangeEvent) => {
         const height = event.nativeEvent.layout.height;
+        if (dividerKey && height > 0) {
+            const existing = intraDividerLayoutRef.current;
+            const next = existing && existing.key === dividerKey ? existing : { key: dividerKey };
+            next.rowHeight = height;
+            intraDividerLayoutRef.current = next;
+            if (pendingIntraUnreadRef.current?.key === dividerKey) {
+                applyIntraUnreadScroll(dividerKey);
+                return;
+            }
+        }
+        if (pendingSingleUnreadKeyRef.current !== rowKey) return;
+        const measured = intraDividerLayoutRef.current;
+        const offsetFromRowTop = dividerKey && measured && measured.key === dividerKey
+            && measured.bodyY !== undefined && measured.dividerY !== undefined
+            ? Math.max(0, measured.bodyY + measured.dividerY)
+            : 0;
+        const remainingHeight = Math.max(0, height - offsetFromRowTop);
         const available = viewportHeight.value - identityHeight - composerPadding;
         if (height <= 0 || available <= 0) return;
         pendingSingleUnreadKeyRef.current = undefined;
-        if (height <= available - 48) {
+        if (remainingHeight <= available - 48) {
             isAtBottomRef.current = true;
             setIsAtBottom(true);
         } else {
             setReadingHistory(true);
         }
-    }, [viewportHeight, identityHeight, composerPadding]);
+    }, [viewportHeight, identityHeight, composerPadding, applyIntraUnreadScroll]);
+
+    const handleUnreadBodyLayout = useCallback((dividerKey: string, event: LayoutChangeEvent) => {
+        const existing = intraDividerLayoutRef.current;
+        const next = existing && existing.key === dividerKey ? existing : { key: dividerKey };
+        next.bodyY = event.nativeEvent.layout.y;
+        intraDividerLayoutRef.current = next;
+        applyIntraUnreadScroll(dividerKey);
+    }, [applyIntraUnreadScroll]);
+
+    const handleUnreadDividerLayout = useCallback((dividerKey: string, atRowTop: boolean, event: LayoutChangeEvent) => {
+        const existing = intraDividerLayoutRef.current;
+        const next = existing && existing.key === dividerKey ? existing : { key: dividerKey };
+        next.dividerY = atRowTop ? 0 : event.nativeEvent.layout.y;
+        if (atRowTop) next.bodyY = 0;
+        intraDividerLayoutRef.current = next;
+        applyIntraUnreadScroll(dividerKey);
+    }, [applyIntraUnreadScroll]);
 
     useEffect(() => {
         if (!isChatActive || !hasSynced || shouldAnchorUnreadRef.current || pendingUnreadScrollRef.current || pendingUnreadScroll || !liveUnreadHistorySettled || !isAtBottom || !isAtBottomRef.current) {
@@ -1010,6 +1118,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
 
     const handleScrollBeginDrag = useCallback((event: NativeSyntheticEvent<NativeScrollEvent>) => {
         setIsAttachMenuVisible(false);
+        pendingIntraUnreadRef.current = undefined;
         const distance = getInvertedDistanceFromBottom(
             event.nativeEvent.contentOffset.y, contentInsetsRef.current.top,
         );
@@ -1033,6 +1142,7 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
         unreadHistoryPagesLoaded.current = MAX_UNREAD_HISTORY_PAGES;
         clearTimeout(unreadRetryTimer.current);
         pendingSingleUnreadKeyRef.current = undefined;
+        pendingIntraUnreadRef.current = undefined;
         isAtBottomRef.current = true;
         setReadingHistory(false);
         setShowScrollBottom(false);
@@ -1333,13 +1443,6 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                     if (!assistantParts.length && !hasTail && !suggestions?.length) return null;
                     const separator = formatChatSeparator(item.timelineTimestamp ?? item.timestamp,
                         previousMessageTimes[index], dateNow, chatI18n.language, t);
-                    const unreadSeparator = rowKey === firstUnreadRowKey ? (
-                        <View style={styles.unreadSeparator} testID="chat-unread-divider">
-                            <View style={styles.unreadSeparatorLine} />
-                            <Text selectable={false} style={styles.unreadSeparatorText}>{t('chat.unreadDivider')}</Text>
-                            <View style={styles.unreadSeparatorLine} />
-                        </View>
-                    ) : null;
                     const hasIntraOffset = !isUser && (
                         dividerUnread?.firstUnreadContentOffset !== undefined
                         || dividerUnread?.firstUnreadReplyImageCount !== undefined
@@ -1351,15 +1454,29 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                             Math.max(0, (dividerUnread?.firstUnreadReplyImageCount ?? 0) - (item.timelineImageOffset ?? 0)),
                         )
                         : -1;
-                    const showUnreadAtRowTop = Boolean(unreadSeparator) && (
+                    const isFirstUnreadRow = rowKey === firstUnreadRowKey;
+                    const showUnreadAtRowTop = isFirstUnreadRow && (
                         !hasIntraOffset
                         || recoveryText !== undefined
                         || unreadPartIndex === 0
                         || (unreadPartIndex < 0 && assistantParts.length === 0)
                     );
-                    const showUnreadBeforeBubble = Boolean(unreadSeparator)
+                    const showUnreadBeforeBubble = isFirstUnreadRow
                         && !showUnreadAtRowTop
                         && unreadPartIndex < 0;
+                    const unreadSeparator = isFirstUnreadRow ? (
+                        <View
+                            style={styles.unreadSeparator}
+                            testID="chat-unread-divider"
+                            onLayout={hasIntraOffset && firstUnreadDividerKey
+                                ? event => handleUnreadDividerLayout(firstUnreadDividerKey, showUnreadAtRowTop, event)
+                                : undefined}
+                        >
+                            <View style={styles.unreadSeparatorLine} />
+                            <Text selectable={false} style={styles.unreadSeparatorText}>{t('chat.unreadDivider')}</Text>
+                            <View style={styles.unreadSeparatorLine} />
+                        </View>
+                    ) : null;
                     // 回答与前后正文共用整行，分别按用户和助手的宽度排版。
                     const replyParts = assistantParts.map((part, partIndex) => {
                         const partNode = part.type === 'tools' ? (
@@ -1493,7 +1610,12 @@ export const ChatScreen = ({ route, focused = true, identityHeight = 0, onArticl
                     ) : null;
                     return (
                         <ChatBubbleReveal dateSeparator={rowSeparator}
-                            onRowLayout={rowKey === firstUnreadRowKey ? event => handleUnreadRowLayout(rowKey, event) : undefined}
+                            onRowLayout={rowKey === firstUnreadRowKey
+                                ? event => handleUnreadRowLayout(rowKey, hasIntraOffset ? firstUnreadDividerKey : undefined, event)
+                                : undefined}
+                            onBodyLayout={rowKey === firstUnreadRowKey && hasIntraOffset && !showUnreadAtRowTop && firstUnreadDividerKey
+                                ? event => handleUnreadBodyLayout(firstUnreadDividerKey, event)
+                                : undefined}
                             entrancePending={isUser && sendSlides.get(item.id) === 'measuring'}
                             onEntranceReady={isUser && sendSlides.get(item.id) === 'measuring'
                                 ? () => handleSendSlideReady(item.id) : undefined}
